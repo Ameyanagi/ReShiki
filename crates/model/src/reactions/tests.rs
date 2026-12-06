@@ -163,3 +163,148 @@ fn resting_caption_variants_require_a_molecule_link() {
         assert_eq!(resting_states(&doc), [vec![atom]]);
     }
 }
+
+#[test]
+fn linked_species_captions_are_not_reaction_conditions() {
+    use crate::document::Annotation;
+    let mut doc = Document::default();
+    let atom = doc.add_atom("C", Point::default());
+    let caption = doc.next_id();
+    for (id, text) in [(caption, "Methane"), (caption + 1, "heat")] {
+        doc.annotations.push(Annotation {
+            id,
+            text: text.into(),
+            position: Point::default(),
+            angle: 0.,
+            format: Default::default(),
+        });
+    }
+    doc.molecule_names
+        .push(crate::molecule_names::MoleculeName {
+            annotation: caption,
+            atoms: vec![atom],
+            smiles: "C".into(),
+            text: "Methane".into(),
+        });
+    let mut reaction = Reaction::new(caption + 2);
+    reaction.annotations = vec![caption, caption + 1];
+    assert_eq!(
+        condition_text(&doc, &reaction).collect::<Vec<_>>(),
+        ["heat"]
+    );
+}
+
+#[test]
+fn legacy_species_caption_ignores_yield_and_equivalents_below_a_molecule() {
+    use crate::document::Annotation;
+
+    let mut doc = Document::default();
+    let atom = doc.add_atom("C", Point::default());
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(160., 0.),
+        Point::new(240., 0.),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    ));
+    let caption = doc.next_id();
+    doc.annotations.push(Annotation {
+        id: caption,
+        text: "85%".into(),
+        position: Point::new(0., 20.),
+        angle: 0.,
+        format: Default::default(),
+    });
+    let mut reaction = Reaction::new(arrow);
+    reaction.annotations.push(caption);
+    reaction.reactants.push(Participant {
+        atoms: vec![atom],
+        coefficient: 1,
+    });
+
+    let place_text = |doc: &mut Document, text: &str| {
+        let annotation = &mut doc.annotations[0];
+        annotation.text = text.into();
+        annotation.position.x = -annotation.size().0 / 2.;
+    };
+    for note in [
+        "85%",
+        "85 %",
+        "1.2 equiv",
+        "1.2 equiv.",
+        "2 eq",
+        "0.5 mmol",
+        "25 mg",
+        "quant.",
+        "85% yield",
+        "(1.2 equiv)",
+        "rt, 2 h",
+        ">99% ee",
+        "92% ee",
+        "≥95% de",
+        "1.2equiv",
+        "10 mol%",
+        "5 mol %",
+        "25°C",
+        "−78 °C",
+        "dr > 20:1",
+        "92% (2 steps)",
+        "d.r. > 20:1",
+        "er 95:5",
+        "95:5 er",
+        "0 °C to rt",
+        "1 atm",
+        "50 psi",
+        "3 days",
+        "10 mol % Pd",
+        "25 mg\n85% yield",
+    ] {
+        place_text(&mut doc, note);
+        assert!(
+            legacy_species_caption(&doc, &reaction, &[atom]).is_none(),
+            "{note}"
+        );
+        assert!(condition_text(&doc, &reaction).next().is_none(), "{note}");
+    }
+    for (name, expected) in [
+        ("Methane", "Methane"),
+        ("1a", "1a"),
+        ("3g", "3g"),
+        ("3 (85%)", "3"),
+        ("1a, 85%", "1a"),
+        ("3; >99% ee", "3"),
+        ("1a (85%, 2 steps)", "1a"),
+        ("3a: 85%", "3a"),
+        ("Allyl vinyl\nether", "Allyl vinyl ether"),
+        ("Allyl vinyl\n(85%) ether", "Allyl vinyl ether"),
+        ("(S)-2", "(S)-2"),
+        ("2,3-dimethylbutane", "2,3-dimethylbutane"),
+        ("2-methylbutane", "2-methylbutane"),
+        ("1H NMR", "1H NMR"),
+        ("R = Me", "R = Me"),
+        ("25 mg\nAllyl ether\n85% yield", "Allyl ether"),
+    ] {
+        place_text(&mut doc, name);
+        assert_eq!(
+            legacy_species_caption(&doc, &reaction, &[atom]).as_deref(),
+            Some(expected),
+        );
+        assert!(condition_text(&doc, &reaction).next().is_none(), "{name}");
+    }
+}
+
+#[test]
+fn legacy_esterification_only_lists_the_actual_conditions() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/esterification-scheme.rsk"
+    ))
+    .unwrap();
+    let reaction = doc.reactions.first().unwrap();
+    assert_eq!(
+        condition_text(&doc, reaction)
+            .filter(|text| *text != "+")
+            .collect::<Vec<_>>(),
+        ["H₂SO₄, heat"]
+    );
+}

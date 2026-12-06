@@ -334,12 +334,11 @@ impl App {
             .on_resize(Message::Viewport)
             .into(),
         );
-        // The stack stays when the notice goes, so the canvas keeps its state.
         let paper = iced::widget::Stack::with_children([paper])
             .extend(self.file_feedback_view().map(background));
-        #[cfg(target_arch = "wasm32")]
-        let paper = paper.extend(self.recovery_notice());
-        let workspace = column![background(self.context_bar()), paper]
+        // Keep the paper in the same slot when the recovery banner changes.
+        let recovery = column![].extend(self.recovery_notice().map(background));
+        let workspace = column![background(self.context_bar()), recovery, paper]
             .height(Length::Fill)
             .width(Length::Fill);
         let mut body = row![background(self.tool_palette()), workspace].height(Length::Fill);
@@ -2168,7 +2167,7 @@ impl App {
         if self.inspector_open && width.is_finite() {
             let old_width = self.inspector_width();
             let max = self.max_inspector_width();
-            self.inspector_preferred_width = width.round().clamp(260_f32.min(max), max);
+            self.inspector_preferred_width = width.round().clamp(260., max.max(260.));
             self.preserve_inspector_page_position(old_width, self.viewport);
         }
     }
@@ -3321,9 +3320,6 @@ impl App {
         {
             status = status.push(self.github_chip());
         }
-        if self.recovery_banner_shown() {
-            status = status.push(self.recovery_banner());
-        }
         status = if let Some((key, progress, owns_status)) = self.engine_progress() {
             let id = if owns_status {
                 "status-message"
@@ -3358,7 +3354,10 @@ impl App {
                         .on_press(Message::Orca(super::files::orca::Action::Cancel(id))),
                 );
         }
-        if self.xtb_running() {
+        if self.xtb_running()
+            && !self.xtb_live_path_controls_visible()
+            && !self.xtb_reaction_card_shows_live_search()
+        {
             status = status.push(hover_hint(
                 accessible_command("xtb.status.cancel", "Cancel xTB calculation", "Cancel")
                     .on_press(Message::Xtb(super::xtb::Action::Cancel)),
@@ -3934,7 +3933,7 @@ pub(super) fn command(label: &str, message: Message) -> button::Button<'_, Messa
     button(text(label).size(12))
         .padding([7, 9])
         .on_press(message)
-        .style(control(false))
+        .style(crate::appearance::secondary)
 }
 /// A `command` with an accessibility id and name, for controls that
 /// assistive technology and tests activate by id. The caller sets its action.
@@ -3945,8 +3944,49 @@ pub(super) fn accessible_command<'a>(
 ) -> reshiki::accessibility::Button<'a, Message> {
     reshiki::accessibility::button(id, name, text(label).size(12))
         .padding([7, 9])
+        .style(crate::appearance::secondary)
+}
+/// A fold's heading, with the state marker aligned to the panel's right edge.
+pub(super) fn disclosure_heading<'a>(
+    title: impl text::IntoFragment<'a>,
+    expanded: bool,
+) -> iced::widget::Row<'a, Message> {
+    row![
+        text(title).size(13).width(Length::Fill),
+        text(if expanded { "−" } else { "+" })
+            .size(16)
+            .style(muted_text),
+    ]
+    .align_y(Alignment::Center)
+}
+
+pub(super) fn disclosure_control<'a>(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    heading: impl Into<Element<'a, Message>>,
+    expanded: bool,
+) -> reshiki::accessibility::Button<'a, Message> {
+    reshiki::accessibility::button(id, name, heading)
+        .expanded(expanded)
+        .padding([6, 8])
+        .width(Length::Fill)
         .style(control(false))
 }
+
+pub(super) fn disclosure<'a>(
+    id: impl Into<String>,
+    title: impl Into<std::borrow::Cow<'a, str>>,
+    expanded: bool,
+) -> reshiki::accessibility::Button<'a, Message> {
+    let title = title.into();
+    disclosure_control(
+        id,
+        title.to_string(),
+        disclosure_heading(title, expanded),
+        expanded,
+    )
+}
+
 /// A checkbox that publishes its id, name and checked state; `message` is
 /// the toggle, or `None` while it is unavailable.
 pub(super) fn accessible_checkbox<'a>(
@@ -3997,7 +4037,7 @@ pub(super) fn keyed_command<'a>(label: &str, message: Message) -> button::Button
     button(keyed_text(label, super::shortcuts::label(&message), ""))
         .padding([7, 9])
         .on_press(message)
-        .style(control(false))
+        .style(crate::appearance::secondary)
 }
 pub(super) fn icon_button(
     icon: Icon,
@@ -4449,7 +4489,15 @@ fn panel_styles_follow_surface_contrast_in_both_modes() {
         assert!(contrast(rgb(disabled_selected.text_color), rgb(selected_surface)) >= 3.);
         let secondary = crate::appearance::secondary(&theme, button::Status::Active);
         let primary = crate::appearance::primary(&theme, button::Status::Active);
-        for style in [selected, active_document, secondary, primary] {
+        let destructive = |status| crate::appearance::destructive(&theme, status);
+        for style in [
+            selected,
+            active_document,
+            secondary,
+            primary,
+            destructive(button::Status::Active),
+            destructive(button::Status::Hovered),
+        ] {
             let Some(iced::Background::Color(background)) = style.background else {
                 panic!("the button must have an opaque surface");
             };

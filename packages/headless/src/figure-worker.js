@@ -1,6 +1,8 @@
 // Only failures before an operation is posted may fall back to the caller.
 // A timed-out operation must never run twice.
 const failed = (message) => Object.assign(new Error(message), { code: "failed" });
+// The calling thread; workers are numbered from 1 as they start.
+const DIRECT = 0;
 
 export function createFigureWorker({
   module,
@@ -14,12 +16,21 @@ export function createFigureWorker({
   maxPending = 8,
 }) {
   let worker;
+  let generation = DIRECT;
   let ready;
   let active;
   let sentFonts = 0;
   let next = 0;
   let pumping = false;
   const queue = [];
+
+  // State kept by one backend (a scene) is reachable only there.
+  const stale = (pin) => pin !== undefined && pin !== DIRECT && (!worker || pin !== generation);
+  const lost = () =>
+    Object.assign(new Error("The rendering worker holding this restarted; open it again"), {
+      code: "invalid_arguments",
+      lost: true,
+    });
 
   const stop = () => {
     if (worker) {
@@ -28,6 +39,13 @@ export function createFigureWorker({
     }
     worker = ready = undefined;
     sentFonts = 0;
+    // Calls queued for the stopped worker's scenes hear so now, not when
+    // their queue wait ends.
+    for (const job of queue.filter((job) => stale(job.pin))) {
+      queue.splice(queue.indexOf(job), 1);
+      clearTimeout(job.wait);
+      job.reject(lost());
+    }
   };
 
   const start = () => {
@@ -43,6 +61,7 @@ export function createFigureWorker({
         reject(failed(message));
       };
       try {
+        generation += 1;
         worker = createWorker();
         // Node-compatible hosts may offer Worker too; an idle renderer need
         // not keep their process alive. Browsers have no unref method.
@@ -95,9 +114,9 @@ export function createFigureWorker({
       while (queue.length) {
         const job = queue.shift();
         clearTimeout(job.wait);
-        if (!available()) {
+        if (job.pin === DIRECT || !available()) {
           try {
-            job.resolve(await direct(job.operation, job.args));
+            job.resolve(await direct(job.operation, job.args), DIRECT);
           } catch (error) {
             job.reject(error);
           }
@@ -110,7 +129,7 @@ export function createFigureWorker({
           // cannot start module workers (including restrictive CSPs).
           stop();
           try {
-            job.resolve(await direct(job.operation, job.args));
+            job.resolve(await direct(job.operation, job.args), DIRECT);
           } catch (error) {
             job.reject(error);
           }
@@ -145,12 +164,22 @@ export function createFigureWorker({
                 fonts: fonts.slice(sentFonts, job.fonts),
               });
             } catch (error) {
-              active.reject(
-                failed(`Could not reach the rendering worker: ${error?.message ?? error}`),
-              );
+              // An argument that cannot be cloned was never sent: only this
+              // call is wrong, and the worker keeps its scenes.
+              if (error?.name === "DataCloneError")
+                active.reject(
+                  Object.assign(new Error(`An argument cannot be sent: ${error.message}`), {
+                    code: "invalid_arguments",
+                  }),
+                  false,
+                );
+              else
+                active.reject(
+                  failed(`Could not reach the rendering worker: ${error?.message ?? error}`),
+                );
             }
           });
-          job.resolve(value);
+          job.resolve(value, generation);
         } catch (error) {
           job.reject(error);
         }
@@ -161,14 +190,26 @@ export function createFigureWorker({
   };
 
   return {
-    run(operation, args) {
+    /** `pin` runs the job only on that backend; `report` resolves
+     * `[value, backend]` to pin later jobs with. */
+    run(operation, args, { pin, report = false } = {}) {
+      if (stale(pin)) return Promise.reject(lost());
       if (queue.length + Number(pumping) >= maxPending) {
         return Promise.reject(failed("The rendering queue is full"));
       }
       // Queued jobs own their input. postMessage never transfers caller memory.
-      const owned = [new Uint8Array(args[0]), ...args.slice(1)];
+      const owned = args.map((arg) => (arg instanceof Uint8Array ? new Uint8Array(arg) : arg));
       return new Promise((resolve, reject) => {
-        const job = { id: ++next, operation, args: owned, fonts: fonts.length, resolve, reject };
+        const job = {
+          id: ++next,
+          operation,
+          args: owned,
+          fonts: fonts.length,
+          pin,
+          // With `report`, the value comes with the backend that made it.
+          resolve: (value, backend) => resolve(report ? [value, backend] : value),
+          reject,
+        };
         job.wait = setTimeout(() => {
           const index = queue.indexOf(job);
           if (index >= 0) {

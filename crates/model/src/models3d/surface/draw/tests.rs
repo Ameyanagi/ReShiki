@@ -210,7 +210,7 @@ fn cached_surface_matches_fresh_surface_translated_to_a_new_origin() {
     assert!(Rc::ptr_eq(&warm, &same));
 
     let inputs = SurfacePaint {
-        colors: phase_colors(model, paint.dark),
+        colors: vec![phase_colors(model, paint.dark)],
         backdrop: float(paint.backdrop),
         fade: paint.fade(view.reach, 0.),
         painted: paint.line,
@@ -613,6 +613,7 @@ fn translated_mesh_line_crosses_the_diagonal_in_one_run() {
         positions: &positions,
         triangles: &mesh.triangles,
         positive: &mesh.positive,
+        orbital: &[],
         front: &front,
         lightness: &[0.; 4],
         occluders: &[],
@@ -637,7 +638,7 @@ fn mesh_strokes_keep_subunit_runs() {
         triangles: Rc::from([]),
         front: Rc::from([]),
         visible: Rc::new(Visible {
-            lines: vec![[short.clone(), Vec::new()]],
+            lines: vec![vec![short.clone(), Vec::new()]],
             rims: vec![short],
             ..Visible::default()
         }),
@@ -652,7 +653,7 @@ fn mesh_strokes_keep_subunit_runs() {
         width: 1.,
     };
     let Some(Primitive::Surface { groups }) =
-        prepared.paint(demo_colors(false), [255.; 3], 0., Some(outline), 1.)
+        prepared.paint(&[demo_colors(false)], [255.; 3], 0., Some(outline), 1.)
     else {
         panic!("the 0.3-unit mesh line should be painted");
     };
@@ -780,7 +781,7 @@ fn finishing_a_turn_restores_the_same_surface_primitives() {
         assert!(Arc::ptr_eq(view.orbital_meshes.as_ref().unwrap(), &meshes));
         let paint = ModelPaint::new(&doc, model);
         let inputs = SurfacePaint {
-            colors: phase_colors(model, paint.dark),
+            colors: vec![phase_colors(model, paint.dark)],
             backdrop: float(paint.backdrop),
             fade: paint.fade(view.reach, 0.),
             painted: paint.line,
@@ -827,12 +828,12 @@ fn tone_counts_follow_the_faded_endpoint_range_and_group_weights() {
     // The ramp bends at lightness 0.6: 33 levels below it (blue), 80 above (red).
     let colors = demo_colors(false);
     assert_eq!(
-        phase_tone_counts(Look::default(), colors, backdrop, fade),
+        phase_tone_counts(Look::default(), &colors, backdrop, fade),
         [114]
     );
     let film = Look::new(Fill::Shaded, false, 60).unwrap();
     assert_eq!(
-        phase_tone_counts(film, colors, backdrop, fade),
+        phase_tone_counts(film, &colors, backdrop, fade),
         [68, 28, 11, 5]
     );
 }

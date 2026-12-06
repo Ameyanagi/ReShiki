@@ -172,10 +172,31 @@ pub(super) fn run<P: Potential + Send>(
     energies[0] = endpoints[0];
     energies[images - 1] = endpoints[1];
     let mut gradients = vec![vec![0.0; dimensions]; images];
+    let mut temperatures = vec![None; images];
     let mut force_scale = 1.0_f64;
 
     for iteration in 0..=options.neb_max_iterations {
-        evaluate_images(potentials, &band, &mut energies, &mut gradients)?;
+        energies[1..images - 1].fill(f64::NAN);
+        temperatures.fill(None);
+        let evaluated = evaluate_images(
+            potentials,
+            &band,
+            &mut energies,
+            &mut gradients,
+            &mut temperatures,
+        );
+        if evaluated != Err(TsError::Cancelled) {
+            emit(
+                on_event,
+                Event::Band {
+                    iteration,
+                    positions: &band,
+                    energies: &energies,
+                    electronic_temperatures_k: &temperatures,
+                },
+            )?;
+        }
+        evaluated?;
         if iteration == 0 {
             force_scale = gradients.iter().map(|g| maximum(g)).fold(1.0, f64::max);
         }
@@ -254,13 +275,16 @@ fn evaluate_images<P: Potential + Send>(
     band: &[Vec<f64>],
     energies: &mut [f64],
     gradients: &mut [Vec<f64>],
+    temperatures: &mut [Option<f64>],
 ) -> Result<(), TsError> {
     let workers = potentials.len();
     if workers == 1 {
         for i in 1..band.len() - 1 {
-            let (energy, gradient) = evaluate(&mut potentials[0], &band[i])?;
+            let (energy, gradient, temperature) =
+                evaluate_image(&mut potentials[0], &band[i]).map_err(|error| at_image(i, error))?;
             energies[i] = energy;
             gradients[i] = gradient;
+            temperatures[i] = temperature;
         }
         return Ok(());
     }
@@ -273,7 +297,7 @@ fn evaluate_images<P: Potential + Send>(
                 scope.spawn(move || {
                     let mut results = Vec::new();
                     for i in (1..band.len() - 1).filter(|i| i % workers == worker) {
-                        let result = evaluate(potential, &band[i]);
+                        let result = evaluate_image(potential, &band[i]);
                         let failed = result.is_err();
                         results.push((i, result));
                         if failed {
@@ -296,12 +320,42 @@ fn evaluate_images<P: Potential + Send>(
     })?;
     let mut evaluated = evaluated;
     evaluated.sort_by_key(|(i, _)| *i);
+    let mut failure = None;
     for (i, result) in evaluated {
-        let (energy, gradient) = result?;
-        energies[i] = energy;
-        gradients[i] = gradient;
+        match result {
+            Ok((energy, gradient, temperature)) => {
+                energies[i] = energy;
+                gradients[i] = gradient;
+                temperatures[i] = temperature;
+            }
+            Err(error) => {
+                failure.get_or_insert_with(|| at_image(i, error));
+            }
+        }
     }
-    Ok(())
+    failure.map_or(Ok(()), Err)
+}
+
+fn evaluate_image(
+    potential: &mut impl Potential,
+    positions: &[f64],
+) -> Result<(f64, Vec<f64>, Option<f64>), TsError> {
+    let (energy, gradient) = evaluate(potential, positions)?;
+    Ok((
+        energy,
+        gradient,
+        potential.electronic_temperature_k(positions, energy),
+    ))
+}
+
+fn at_image(i: usize, error: TsError) -> TsError {
+    match error {
+        TsError::Cancelled => error,
+        source => TsError::Image {
+            index: i + 1,
+            source: Box::new(source),
+        },
+    }
 }
 
 fn highest(energies: &[f64]) -> usize {

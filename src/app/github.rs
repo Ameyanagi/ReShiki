@@ -58,8 +58,9 @@ const UNREAD: &str = "unread";
 pub(super) enum Account {
     /// This build has no GitHub App client id.
     NotConfigured,
-    /// With a note on why, such as `Code expired.`
+    /// With a note when a sign-in attempt ended.
     SignedOut(Option<String>),
+    CodeExpired,
     Requesting,
     Waiting(auth::DeviceCode),
     SignedIn {
@@ -827,7 +828,9 @@ impl App {
                         return poll_after(generation, code.interval);
                     }
                     Ok(auth::Poll::Expired) => {
-                        self.github_signed_out(Some("Code expired.".into()));
+                        self.github_signed_out(None);
+                        self.github.account = Account::CodeExpired;
+                        return self.account_focus();
                     }
                     Ok(auth::Poll::Denied) => {
                         self.github_signed_out(Some("Sign-in canceled.".into()));
@@ -2750,6 +2753,12 @@ impl App {
                 self.viewport.height,
                 super::help::Placement::Fit,
             ),
+            Dialog::Picker(picker) if picker.compact_sign_in() => (
+                self.picker_view(picker),
+                420.,
+                self.viewport.height,
+                super::help::Placement::Fit,
+            ),
             // The tree has a preview pane beside it.
             Dialog::Picker(picker) => (
                 self.picker_view(picker),
@@ -2799,17 +2808,8 @@ impl App {
         let mut body = column![].spacing(10);
         if draft.files.len() > 1 {
             body = body.push(
-                reshiki::accessibility::button(
-                    "github-send-files",
-                    format!("{what}, list them"),
-                    row![line, super::workspace::caret(10.)]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                )
-                .expanded(draft.listed)
-                .padding([2, 0])
-                .style(button::text)
-                .on_press(Message::GitHub(Action::SendList)),
+                super::workspace::disclosure("github-send-files", what.clone(), draft.listed)
+                    .on_press(Message::GitHub(Action::SendList)),
             );
             if draft.listed {
                 body = body.push(

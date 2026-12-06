@@ -30,7 +30,7 @@ impl Presentation {
                 Site {
                     description: view::site_description(report.nucleus, row, &label),
                     label,
-                    shift: row_shift(row),
+                    shift: row_shift(report.nucleus, row),
                     details: row_details(row),
                 }
             })
@@ -76,24 +76,27 @@ pub(super) fn row_label(nucleus: Nucleus, row: &Row, element: Option<&str>) -> S
     }
 }
 
-pub(super) fn row_shift(row: &Row) -> String {
+pub(super) fn row_shift(nucleus: Nucleus, row: &Row) -> String {
     row.statistics
         .as_ref()
-        .map(|statistics| format!("{:.3}", statistics.median))
+        .map(|statistics| nucleus.format_ppm(statistics.median))
         .unwrap_or_else(|| "—".into())
 }
 
 pub(super) fn row_details(row: &Row) -> String {
-    let shell = row
-        .radius
-        .map_or_else(|| "—".into(), |radius| radius.to_string());
     match &row.statistics {
-        Some(statistics) => format!(
-            "Shell {shell} · {} references · SD {:.3} ppm",
-            statistics.support, statistics.standard_deviation
-        ),
-        None => format!("Shell {shell} · no references"),
+        Some(statistics) => format!("{} reference shifts", statistics.support),
+        None => "No reference shifts".into(),
     }
+}
+
+pub(super) fn row_method(nucleus: Nucleus, row: &Row) -> Option<String> {
+    let statistics = row.statistics.as_ref()?;
+    let shell = row.radius?;
+    Some(format!(
+        "Match radius: shell {shell} · SD {} ppm",
+        nucleus.format_ppm(statistics.standard_deviation)
+    ))
 }
 
 #[cfg(test)]

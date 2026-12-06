@@ -515,6 +515,9 @@ fn calculate(
                                 progress.label = format!("Finding a path · iteration {iteration}")
                             }
                             job::Event::Discovery(label) => progress.label = label,
+                            job::Event::ScfRetry(temperature) => {
+                                progress.label = format!("SCF retried at {temperature} K")
+                            }
                             job::Event::Saddle { step } => {
                                 progress.label =
                                     format!("Refining the transition state · step {step}")
@@ -876,6 +879,7 @@ impl Backend for Native {
             arrow,
             free_energy: free,
             bonds,
+            display_title: None,
             context,
             plan: input.plan.clone(),
             images: input.images,
@@ -988,6 +992,7 @@ fn transition_result(
     let extras = &report.extras;
     if let Some(run) = &mut result.run {
         run.transition_state = Some(Box::new(qcdata::TransitionStateRun {
+            independent_endpoints: None,
             method: request.method,
             refined_from: None,
             arrow: (!local).then_some(request.arrow),

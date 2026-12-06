@@ -59,7 +59,7 @@ async fn long_status_keeps_its_full_message_cue_outside_the_clipped_text() {
     let refusal = format!(
         "Could not copy CDXML: CDXML/CDX cannot keep text label “MeO” yet · Try {shortcut} for an editable copy · Save as .rsk keeps everything · Clipboard unchanged"
     );
-    for width in [1040., 1279., 1280., 1600.] {
+    for width in [crate::MIN_DESKTOP_SIZE.width, 1279., 1280., 1600.] {
         let mut footer_height = None;
         let mut fit_bounds = None;
         for recovery in [false, true] {
@@ -222,7 +222,7 @@ async fn atom_tool_feedback_does_not_resize_the_drawing() {
 }
 
 #[tokio::test]
-#[ignore = "Opt-in native renderer for file feedback above the status bar"]
+#[ignore = "Opt-in native renderer for file feedback inside the drawing"]
 async fn feedback_export_reveals_the_written_file() {
     let (mut app, _) = App::new();
     app.recovered.clear();
@@ -253,14 +253,19 @@ async fn file_result_stays_inside_the_drawing_workspace() {
     use reshiki::canvas_theme::CanvasTheme;
 
     #[derive(Default)]
-    struct Toast(Option<Rectangle>);
-    impl Operation for Toast {
+    struct FeedbackBounds {
+        toast: Option<Rectangle>,
+        status_bar: Option<Rectangle>,
+    }
+    impl Operation for FeedbackBounds {
         fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
             operate(self);
         }
         fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
             if id == Some(&Id::new("file-feedback-toast")) {
-                self.0 = Some(bounds);
+                self.toast = Some(bounds);
+            } else if id == Some(&Id::new("status-bar")) {
+                self.status_bar = Some(bounds);
             }
         }
     }
@@ -283,11 +288,12 @@ async fn file_result_stays_inside_the_drawing_workspace() {
         let _ = app.update(Message::WindowSize(size));
         let mut ui =
             iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
-        let mut toast = Toast::default();
-        ui.operate(&renderer, &mut toast);
-        let toast = toast.0.unwrap();
+        let mut bounds = FeedbackBounds::default();
+        ui.operate(&renderer, &mut bounds);
+        let toast = bounds.toast.unwrap();
         assert!(toast.x >= PALETTE_WIDTH);
         assert!(toast.x + toast.width <= size.width - app.inspector_width());
+        assert!(toast.y + toast.height <= bounds.status_bar.unwrap().y);
         drop(ui);
 
         if let Some(dir) = std::env::var_os("RESHIKI_FILE_FEEDBACK_REVIEW_QA") {

@@ -37,6 +37,7 @@ pub(crate) const BOND_ORDER_MIN: f64 = reshiki::qcdata::LIGHT_BOND_ORDER_MIN;
 /// The palette's tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum View {
+    Reaction,
     #[default]
     Summary,
     /// A conformer search's ranked conformers.
@@ -82,6 +83,7 @@ impl View {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Reaction => "Reaction",
             Self::Summary => "Summary",
             Self::Conformers => "Conformers",
             Self::Path => "Path",
@@ -174,14 +176,107 @@ fn imported_source(result: &CalcResult) -> Option<String> {
     )
 }
 
-pub(in crate::app) fn title(result: Option<&CalcResult>, reaction: Option<&str>) -> String {
-    match result.map(|result| &result.provenance.source) {
-        Some(Source::Imported { file_name, .. }) => format!("Results · {file_name}"),
-        _ => reaction.map_or_else(
-            || "xTB results".into(),
-            |name| format!("xTB results · {name}"),
-        ),
+pub(in crate::app) fn title(name: Option<&str>) -> String {
+    name.map_or_else(|| "Results".into(), |name| format!("Results · {name}"))
+}
+
+pub(super) fn single_reaction_title(title: &str) -> &str {
+    title
+        .split_once(" → ")
+        .filter(|(left, right)| left == right)
+        .map_or(title, |(side, _)| side)
+}
+
+pub(super) fn display_saved_reaction_title(title: &str, ends: [Option<&Frame>; 2]) -> String {
+    let [reactant, product] = ends;
+    let display_side = |side: &str, frame: Option<&Frame>| {
+        let formulas = frame.map_or_else(Vec::new, |frame| {
+            let mut formulas = endpoint_species_formulas(frame);
+            formulas.push(super::state::formula(&frame.numbers));
+            formulas
+        });
+        side.split(" + ")
+            .map(|name| {
+                let (coefficient, formula) = name
+                    .split_once(' ')
+                    .filter(|(count, _)| {
+                        !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
+                    })
+                    .map_or(("", name), |(count, formula)| {
+                        (&name[..count.len() + 1], formula)
+                    });
+                if formulas.iter().any(|expected| expected == formula) {
+                    format!("{coefficient}{}", display_formula(formula))
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" + ")
+    };
+    if let Some((left, right)) = title.split_once(" → ") {
+        let left = display_side(left, reactant);
+        let right = display_side(right, product);
+        if left == right {
+            left
+        } else {
+            format!("{left} → {right}")
+        }
+    } else {
+        display_side(title, reactant.or(product))
     }
+}
+
+fn endpoint_species_formulas(frame: &Frame) -> Vec<String> {
+    // Search endpoints have at most MAX_TS_ATOMS. Legacy imports can store larger frames.
+    if frame.numbers.len() > reshiki::qcdata::MAX_TS_ATOMS {
+        return vec![];
+    }
+    let Some(bonds) = super::ts::thumbnails::bonds(frame) else {
+        return vec![];
+    };
+    let mut parent: Vec<_> = (0..frame.numbers.len()).collect();
+    let root = |parent: &[usize], mut i: usize| {
+        while let Some(&next) = parent.get(i).filter(|&&next| next != i) {
+            i = next;
+        }
+        i
+    };
+    for [a, b] in bonds {
+        let a = root(&parent, a);
+        let b = root(&parent, b);
+        if let Some(parent) = parent.get_mut(b) {
+            *parent = a;
+        }
+    }
+    let mut species = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (atom, &number) in frame.numbers.iter().enumerate() {
+        species.entry(root(&parent, atom)).or_default().push(number);
+    }
+    species
+        .into_values()
+        .map(|numbers| super::state::formula(&numbers))
+        .collect()
+}
+
+/// Set atom counts as subscripts while retaining isotope numbers in brackets.
+pub(super) fn display_formula(formula: &str) -> String {
+    let mut isotope = false;
+    formula
+        .chars()
+        .map(|character| {
+            match character {
+                '[' => isotope = true,
+                ']' => isotope = false,
+                '0'..='9' if !isotope => {
+                    return char::from_u32(character as u32 - '0' as u32 + '₀' as u32)
+                        .unwrap_or(character);
+                }
+                _ => {}
+            }
+            character
+        })
+        .collect()
 }
 
 /// The outcome, method, medium and electronic state at a glance.
@@ -280,7 +375,7 @@ pub(super) fn previous_result(result: &CalcResult) -> String {
     }
 }
 
-fn solvent(result: &CalcResult) -> String {
+pub(super) fn solvent(result: &CalcResult) -> String {
     match &result.settings {
         Settings::Xtb(settings) => settings.solvent.as_ref().map_or_else(
             || "gas phase".into(),

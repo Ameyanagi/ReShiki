@@ -15,6 +15,9 @@
     "dist"
   ],
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "sideEffects": false,
   "types": "./src/index.d.ts",
   "exports": {

@@ -87,9 +87,9 @@ pub(super) fn clip_line(line: &Line, contour: &[[f64; 2]]) -> Option<(f64, f64)>
 pub(super) fn chain_lines(
     segments: Vec<LineInterval>,
     input: &Input<'_>,
-) -> Vec<[Vec<Vec<[f32; 2]>>; 2]> {
+) -> Vec<Vec<Vec<Vec<[f32; 2]>>>> {
     let depths = input.tones.len();
-    let mut resolved = vec![[Vec::new(), Vec::new()]; depths];
+    let mut resolved = vec![vec![Vec::new(); input.classes()]; depths];
     let mut sources = vec![Vec::new(); input.lines.len()];
     for span in segments {
         sources[span.source].push((span.depth, span.interval));
@@ -98,7 +98,7 @@ pub(super) fn chain_lines(
         if spans.is_empty() {
             continue;
         }
-        let sign = usize::from(!input.positive[line.triangle as usize]);
+        let class = input.class(line.triangle as usize);
         let [a, b] = line.ends.map(|p| [f64::from(p[0]), f64::from(p[1])]);
         let mut events = Vec::with_capacity(2 * spans.len());
         for (depth, (start, end)) in spans {
@@ -153,24 +153,27 @@ pub(super) fn chain_lines(
             }
         };
         for (depth, start, end) in intervals {
-            resolved[depth][sign].push((at(start), at(end)));
+            resolved[depth][class].push((at(start), at(end)));
         }
     }
     resolved
         .into_iter()
         .map(|groups| {
-            groups.map(|segments| {
-                let mut seen = HashSet::new();
-                let segments = segments
-                    .into_iter()
-                    .filter(|&(a, b)| {
-                        let [ka, kb] = [a, b].map(endpoint_key);
-                        let key = if ka <= kb { (ka, kb) } else { (kb, ka) };
-                        seen.insert(key)
-                    })
-                    .collect();
-                chain(segments, f64::from(input.tolerance))
-            })
+            groups
+                .into_iter()
+                .map(|segments| {
+                    let mut seen = HashSet::new();
+                    let segments = segments
+                        .into_iter()
+                        .filter(|&(a, b)| {
+                            let [ka, kb] = [a, b].map(endpoint_key);
+                            let key = if ka <= kb { (ka, kb) } else { (kb, ka) };
+                            seen.insert(key)
+                        })
+                        .collect();
+                    chain(segments, f64::from(input.tolerance))
+                })
+                .collect()
         })
         .collect()
 }
@@ -192,6 +195,7 @@ mod tests {
             positions: &[],
             triangles: &[],
             positive: &[true],
+            orbital: &[],
             front: &[],
             lightness: &[],
             occluders: &[],

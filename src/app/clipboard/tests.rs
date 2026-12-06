@@ -438,7 +438,7 @@ async fn chemdraw_paste_keeps_all_authored_vectors_through_labels_undo_and_redo(
         app.tab.doc.drawing_style.bond_length_world = 70.;
         app.tab.doc.add_atom("O", Point::new(-160., 40.));
         app.tab.busy = false;
-        app.viewport = iced::Size::new(1040., 680.);
+        app.viewport = crate::MIN_DESKTOP_SIZE;
         let before = app.tab.doc.clone();
         assert_ne!(
             before.drawing_style.bond_length_pt,

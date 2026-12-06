@@ -594,6 +594,7 @@ fn transition_state_context_survives_light_save_and_old_metadata_loads() {
         finished: Some("2026-11-26T05:03:00Z".into()),
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
+            independent_endpoints: None,
             method: Default::default(),
             refined_from: None,
             irc: None,

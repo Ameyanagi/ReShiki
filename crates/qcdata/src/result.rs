@@ -165,6 +165,9 @@ pub struct TransitionStateRun {
     /// single-point geometries, including any product displacement recorded on the path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_energies_hartree: Option<[f64; 2]>,
+    /// Energy from independent species optimizations after an unverified search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub independent_endpoints: Option<IndependentEndpoints>,
     /// Corrections for those same endpoints, in [reactant, product] order.
     /// A missing slot means that endpoint's frequency analysis failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,6 +188,18 @@ pub struct TransitionStateRun {
     pub breaking_bonds: Vec<[usize; 2]>,
     pub mapping: TransitionStateMapping,
     pub diagnostics: Vec<(String, String)>,
+}
+
+/// Independently optimized species at the search level, in reaction arrow order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IndependentEndpoints {
+    /// Product minus reactant electronic energy, in kcal/mol.
+    pub energy_kcal: f64,
+    /// Product minus reactant Gibbs energy at 298.15 K, in kcal/mol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gibbs_kcal: Option<f64>,
+    /// Geometries of the individual species on the reactant and product sides.
+    pub frames: [Vec<FrameHash>; 2],
 }
 
 /// Digest identifying one saved saddle calculation across light and full saves.
@@ -233,6 +248,7 @@ impl TransitionStateRun {
             context: self.context.clone(),
             free_energy: self.free_energy,
             endpoint_energies_hartree: self.endpoint_energies_hartree,
+            independent_endpoints: self.independent_endpoints.clone(),
             endpoint_thermo: self.endpoint_thermo.clone(),
             reached_positions_angstrom: self.reached_positions_angstrom.clone(),
             saddle_converged: self.saddle_converged,
@@ -311,6 +327,20 @@ impl TransitionStateRun {
             || self.endpoint_energies_hartree.is_some_and(|energies| {
                 result.endpoints.is_none() || energies.iter().any(|energy| !energy.is_finite())
             })
+            || self
+                .independent_endpoints
+                .as_ref()
+                .is_some_and(|endpoints| {
+                    result.task != Task::TransitionState
+                        || !endpoints.energy_kcal.is_finite()
+                        || endpoints
+                            .gibbs_kcal
+                            .is_some_and(|gibbs| !self.free_energy || !gibbs.is_finite())
+                        || endpoints
+                            .frames
+                            .iter()
+                            .any(|side| side.is_empty() || side.len() > atoms)
+                })
             || self.endpoint_thermo.as_ref().is_some_and(|corrections| {
                 !self.free_energy
                     || self.endpoint_energies_hartree.is_none()
@@ -382,6 +412,13 @@ impl TransitionStateRun {
         };
         size_of::<Self>()
             + self.irc.as_ref().map_or(0, crate::IrcPath::heap_bytes)
+            + self.independent_endpoints.as_ref().map_or(0, |endpoints| {
+                endpoints
+                    .frames
+                    .iter()
+                    .map(|side| side.capacity() * size_of::<FrameHash>())
+                    .sum()
+            })
             + self.reached_positions_angstrom.capacity() * size_of::<[f64; 3]>()
             + self.endpoint_thermo.as_ref().map_or(0, |corrections| {
                 corrections

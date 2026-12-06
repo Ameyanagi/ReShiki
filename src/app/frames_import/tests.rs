@@ -50,7 +50,7 @@ async fn import_calculation(app: &mut App) {
 
 #[tokio::test]
 async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
-    use crate::app::xtb::{View, headline, method_line, results_title};
+    use crate::app::xtb::{View, headline, method_line};
     use reshiki::models3d::Display;
 
     let (mut app, _) = App::new();
@@ -135,14 +135,10 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
         headline(&stored.result, frame),
         "Frequencies · Gaussian 09 · RB3LYP/6-31G · from CH2O_CO2.log · neutral singlet"
     );
-    assert_eq!(
-        results_title(Some(&stored.result), None),
-        "Results · CH2O_CO2.log"
-    );
     assert!(app.xtb_inspector_palette().is_some());
     assert!(
         app.status
-            .starts_with("Job 1 of 3 opened · CH₂O · Frequencies · results in the palette"),
+            .starts_with("Job 1 of 3 opened · CH₂O · Frequencies · results at the right"),
         "{}",
         app.status
     );
@@ -156,7 +152,7 @@ async fn gaussian_job_rows_choose_the_molecule_and_its_results() {
     assert!(app.xtb_inspector_palette().is_some());
     assert!(
         app.status
-            .starts_with("Job 3 of 3 opened · CO₂ · Frequencies · results in the palette"),
+            .starts_with("Job 3 of 3 opened · CO₂ · Frequencies · results at the right"),
         "{}",
         app.status
     );
@@ -802,12 +798,6 @@ fn a_sorted_file_is_an_ensemble_with_a_turnable_preview_and_the_lowest_overlaid(
     send(&mut app, Action::Import);
     use crate::app::xtb::{Action as XtbAction, palette::Action as PaletteAction};
     let _ = app.update(Message::Xtb(XtbAction::Palette(PaletteAction::Show)));
-    let result = &app.tab.doc.science.results[0].result;
-    assert_eq!(
-        crate::app::xtb::results_title(Some(result), None),
-        "Results · crest_conformers.xyz"
-    );
-    assert_eq!(crate::app::xtb::results_title(None, None), "xTB results");
     let _ = app.update(Message::Xtb(XtbAction::Palette(PaletteAction::Step(1))));
     assert!(app.status.contains("Conformer 2 of 3"), "{}", app.status);
     let _ = app.update(Message::Xtb(XtbAction::Palette(PaletteAction::StepBack)));

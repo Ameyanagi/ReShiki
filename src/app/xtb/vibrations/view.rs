@@ -213,8 +213,10 @@ impl App {
                 accessible_command(
                     "xtb-vibration-place-arrows",
                     "Add the displacement arrows to the drawing",
-                    "Add to drawing",
+                    "Place arrows view",
                 )
+                .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                .style(crate::appearance::outline)
                 .on_press_maybe(
                     (live && settings.arrows && self.xtb_model_at_result(shown))
                         .then(|| send(Action::PlaceArrows)),
@@ -279,16 +281,11 @@ fn thermochemistry<'a>(
     shown: &Shown<'a>,
     saved: &Thermo,
 ) -> Element<'a, Message> {
-    let toggle = accessible_command(
+    let toggle = crate::app::workspace::disclosure(
         "xtb-thermochemistry",
-        "Show or hide the thermochemistry",
-        if settings.thermo {
-            "Thermochemistry ▾"
-        } else {
-            "Thermochemistry ▸"
-        },
+        "Thermochemistry",
+        settings.thermo,
     )
-    .expanded(settings.thermo)
     .on_press(send(Action::Thermo));
     if !settings.thermo {
         return toggle.into();
@@ -504,7 +501,9 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
         .push(
             column![
                 row![
-                    command("xtb-ir-place", "Place in drawing", Action::PlaceSpectrum),
+                    command("xtb-ir-place", "Place IR spectrum", Action::PlaceSpectrum)
+                        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                        .style(crate::appearance::outline),
                     command("xtb-ir-copy-caption", "Copy caption", Action::CopyCaption),
                 ]
                 .spacing(4),

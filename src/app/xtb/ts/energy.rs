@@ -42,6 +42,7 @@ struct Batch {
     level: Level,
     snapshot: String,
     barrier_refusal: Option<String>,
+    unverified_searches: Vec<Weak<CalcResult>>,
     next: usize,
     reused: usize,
     inputs: Vec<Input>,
@@ -70,9 +71,9 @@ struct Summary {
 /// The exact stored calculation used for one term, retained across later
 /// calculations of the same species. Attachment IDs alone are not unique to
 /// results, and a frame can have several calculations with different values.
-struct Input {
-    attachment: Option<u64>,
-    result: Arc<CalcResult>,
+pub(in crate::app::xtb) struct Input {
+    pub(in crate::app::xtb) attachment: Option<u64>,
+    pub(in crate::app::xtb) result: Arc<CalcResult>,
     previous: Vec<Weak<CalcResult>>,
     calculation_frame: Option<Arc<Frame>>,
 }
@@ -95,7 +96,7 @@ impl Input {
                 .any(|previous| xtb::is(previous, result))
     }
 
-    fn frame<'a>(&'a self, doc: &'a Document) -> Option<&'a Arc<Frame>> {
+    pub(in crate::app::xtb) fn frame<'a>(&'a self, doc: &'a Document) -> Option<&'a Arc<Frame>> {
         self.calculation_frame
             .as_ref()
             .or_else(|| doc.science.frame(&self.result.frame))
@@ -103,7 +104,7 @@ impl Input {
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) struct Totals {
+pub(in crate::app::xtb) struct Totals {
     pub level: Level,
     pub energy: f64,
     pub gibbs: Option<f64>,
@@ -112,6 +113,30 @@ pub(super) struct Totals {
 pub(super) struct EndpointResult {
     pub(super) totals: Totals,
     pub(super) frames: [Vec<Arc<Frame>>; 2],
+}
+
+impl EndpointResult {
+    pub(super) fn from_search(doc: &Document, result: &CalcResult) -> Option<Self> {
+        let endpoints = super::saved_search(result)?
+            .independent_endpoints
+            .as_ref()?;
+        let qcdata::Settings::Xtb(settings) = &result.settings else {
+            return None;
+        };
+        let frames = endpoints.frames.each_ref().map(|side| {
+            side.iter()
+                .filter_map(|hash| doc.science.frame(hash).cloned())
+                .collect()
+        });
+        Some(Self {
+            totals: Totals {
+                level: Level::of(settings),
+                energy: endpoints.energy_kcal,
+                gibbs: endpoints.gibbs_kcal,
+            },
+            frames,
+        })
+    }
 }
 
 impl Totals {
@@ -191,7 +216,7 @@ fn snapshot(doc: &Document, arrow: u64, species: &[Species]) -> Option<String> {
         .map(|species| science::baseline(doc, &species.atoms))
         .collect();
     let conditions = added_hydrogen_note(species)
-        .map(|_| reshiki::reactions::condition_text(doc, reaction).collect::<Vec<_>>());
+        .map(|_| reshiki::reactions::calculation_condition_text(doc, reaction).collect::<Vec<_>>());
     Some(
         serde_json::json!([
             reaction.reactants,
@@ -572,16 +597,22 @@ impl State {
         old: &science::Stored,
         new: &science::Stored,
     ) {
-        for summary in &mut self.summaries {
-            if summary
-                .preceding_ts
+        let searches = self
+            .batch
+            .iter_mut()
+            .map(|batch| &mut batch.unverified_searches)
+            .chain(
+                self.summaries
+                    .iter_mut()
+                    .map(|summary| &mut summary.preceding_ts),
+            );
+        for searches in searches {
+            if searches
                 .iter()
                 .any(|previous| xtb::is(previous, &old.result))
             {
-                summary
-                    .preceding_ts
-                    .retain(|previous| previous.strong_count() > 0);
-                summary.preceding_ts.push(Arc::downgrade(&new.result));
+                searches.retain(|previous| previous.strong_count() > 0);
+                searches.push(Arc::downgrade(&new.result));
             }
         }
         let inputs = self
@@ -650,7 +681,7 @@ impl App {
         barrier_refusal: Option<String>,
     ) -> Task<Message> {
         let level = self.xtb_level();
-        self.xtb_reaction_energy_begin_at_level(arrow, species, task, barrier_refusal, level)
+        self.xtb_reaction_energy_begin_at_level(arrow, species, task, barrier_refusal, level, None)
     }
 
     pub(super) fn xtb_reaction_energy_begin_at_level(
@@ -660,6 +691,7 @@ impl App {
         task: CalcTask,
         barrier_refusal: Option<String>,
         level: Level,
+        unverified_search: Option<Arc<CalcResult>>,
     ) -> Task<Message> {
         // GFN-FF in any solvent is the gas phase, one level.
         let level = level.effective();
@@ -684,6 +716,7 @@ impl App {
             level,
             snapshot,
             barrier_refusal,
+            unverified_searches: unverified_search.iter().map(Arc::downgrade).collect(),
             next: 0,
             reused: 0,
             inputs: Vec::new(),
@@ -746,7 +779,8 @@ impl App {
                     inputs: batch.inputs,
                     preceding_ts,
                 });
-                self.xtb_follow_energy_batch_profile(batch.arrow);
+                self.xtb_follow_energy_batch_profile(batch.arrow, &batch.unverified_searches);
+                self.xtb_show_reaction_energy(batch.arrow, batch.level);
                 return Task::none();
             };
             if let Some(input) = reusable(&self.tab.doc, &species, batch.task, batch.level) {
@@ -996,6 +1030,66 @@ impl App {
                 .totals
                 .line_with_species(self.appearance.energy_unit, &summary.species),
         )
+    }
+
+    pub(in crate::app::xtb) fn xtb_reaction_species_result(
+        &self,
+        arrow: u64,
+        level: Level,
+        index: usize,
+    ) -> Option<Arc<CalcResult>> {
+        let (_, inputs, _) = self.xtb_reaction_energy_for_dock(arrow, level)?;
+        let input = inputs.get(index)?;
+        self.tab
+            .doc
+            .science
+            .results
+            .iter()
+            .find(|stored| {
+                input.attachment == Some(stored.attachment) && input.matches(&stored.result)
+            })
+            .map(|stored| Arc::clone(&stored.result))
+    }
+
+    pub(in crate::app::xtb) fn xtb_reaction_energy_for_dock(
+        &self,
+        arrow: u64,
+        level: Level,
+    ) -> Option<(&[Species], &[Input], Totals)> {
+        // On reopen without a newer search, the newest summary at each level wins.
+        let (summary, result) = self
+            .xtb_dock_energy_candidates(arrow, None)
+            .into_iter()
+            .find(|(summary, _)| summary.level == level)?;
+        Some((&summary.species, &summary.inputs, result.totals))
+    }
+
+    pub(in crate::app::xtb) fn xtb_available_reaction_energy_level(
+        &self,
+        arrow: u64,
+        preferred: Option<Level>,
+        newer_ts: Option<&Arc<CalcResult>>,
+    ) -> Option<Level> {
+        let candidates = self.xtb_dock_energy_candidates(arrow, newer_ts);
+        preferred
+            .filter(|level| {
+                candidates
+                    .iter()
+                    .any(|(summary, _)| summary.level == *level)
+            })
+            .or_else(|| candidates.first().map(|(summary, _)| summary.level))
+    }
+
+    fn xtb_dock_energy_candidates(
+        &self,
+        arrow: u64,
+        newer_ts: Option<&Arc<CalcResult>>,
+    ) -> Vec<(&Summary, EndpointResult)> {
+        let newer_ts = newer_ts.or_else(|| {
+            self.xtb_palette_path_energy(arrow)
+                .map(|(shown, _)| &shown.stored.result)
+        });
+        self.xtb_energy_candidates(&self.tab.doc, arrow, newer_ts)
     }
 
     /// `others`: the levels with energies the card can show instead, after
