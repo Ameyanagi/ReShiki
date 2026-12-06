@@ -1169,6 +1169,7 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/optimizer/trust.rs`: Trust-region acceptance and radius adjustment shared by both RFO coordinate models.
 - `crates/optimize/src/ts.rs`: Transition-state searches on mapped Cartesian geometries in atomic units.
 - `crates/optimize/src/ts/discovery.rs`: Bounded discovery of elementary steps from an actual mapped NEB profile.
+- `crates/optimize/src/ts/encounter.rs`: Two molecules placed as an encounter complex for a bimolecular step.
 - `crates/optimize/src/ts/endpoint.rs`: Distance-restrained endpoint construction and covalent connectivity.
 - `crates/optimize/src/ts/idpp.rs`: Image-dependent pair-potential interpolation
 - `crates/optimize/src/ts/irc.rs`: Mass-weighted steepest descent on a local quadratic surface (Page & McIver, J.
