@@ -64,7 +64,7 @@ await init(new URL("/assets/reshiki_web_bg.wasm", location.href));
 | `read(data, format)`                               | `{ drawing, warnings }`: the native drawing (`rsk`) and the import warnings.  |
 | `convert(data, from, to, { svgText })`             | The structure or drawing in another format.                                   |
 | `renderSvg(data, format, { svgText, theme })`      | The editor's SVG preview, with a transparent surround.                        |
-| `openScene(data, { result })`                      | A calculation's molecule and orbitals, drawn at any rotation (below).         |
+| `openScene(data, format, { result })`              | A calculation's molecule and orbitals, drawn at any rotation (below).         |
 | `renderPng(data, format, { maxWidth, maxHeight })` | The editor's PNG preview on white, scaled to fit (1600 × 1000 by default).    |
 | `smiles(data, format)`                             | The canonical SMILES.                                                         |
 | `inchi(data, format)`                              | The standard InChI.                                                           |
@@ -130,10 +130,11 @@ const mol = await convert(drawing, "rsk", "mol");
 
 ## Orbitals
 
-`openScene` opens a ReShiki drawing (`.rsk`) with xTB results and draws its
-orbitals as the desktop does: the same mesher, lobe colours, banded shading,
-outline and stick model. Each orbital is meshed once per isovalue in the
-rendering worker; `render` then redraws at any rotation.
+`openScene` opens a ReShiki drawing (`.rsk`) with xTB results, or a Molden
+file (`format: "molden"`), and draws its orbitals as the desktop does: the
+same mesher, lobe colours, banded shading, outline and stick model. Each
+orbital is meshed once per isovalue in the rendering worker; `render` then
+redraws at any rotation.
 
 ```js
 import { openScene } from "@ameyanagi/reshiki-headless";
@@ -148,6 +149,27 @@ await scene.showOrbital({ orbital: "HOMO", iso: 0.05 });
 figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" });
 ```
 
+- `format` is `"rsk"` (the default) or `"molden"`. A Molden file is read as
+  the desktop reads it, so its lobes keep the desktop's signs and colours.
+  The reader decides for the whole basis: if one shell has no verified
+  convention, no orbital of the file is drawn. It draws:
+  - s and p shells from any writer, so GFN1 and GFN2 xTB files for elements
+    up to neon;
+  - every shell from PySCF 2 or later, recognized by PySCF's version header (a
+    file that names PySCF only in its title is not);
+  - pure d and f shells from ORCA's `orca_2mkl` (not its Cartesian d and f,
+    nor g);
+  - every shell of a file whose producer is not named, by the Molden
+    convention.
+
+  Other files open with their levels and energies only: g-xTB (it puts d
+  shells on carbon), GFN2 with heavier elements, Gaussian, Psi4 and other
+  named programs with d, f or g shells, and ORCA without the `orca_2mkl`
+  title. `scene.warnings` says why, and showing a level rejects with `failed`.
+
+- Bonds follow the desktop's import rule (covalent radii plus 0.45 Å). The
+  desktop then draws a sandwich ligand, as in ferrocene, as one bond to each
+  ring's centre; the scene draws a bond to every ring atom.
 - The scene draws one calculation result: `{ result }` picks it by index, or
   the first with orbital coefficients is used, a single geometry before a
   reaction path. A path is drawn at its transition-state orbital sample, with
@@ -173,7 +195,7 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   Imported geometries can be larger, but meshing them in a single-threaded
   browser build would take minutes, so they are refused. A geometry with an
   atom of more than 12 bonded neighbours is refused too, whatever its size:
-  atoms piled on one another, but also dense metal clusters (in a 15-atom
+  atoms piled on one another in a reaction path, but also dense metal clusters (in a 15-atom
   caesium cluster each atom has 14).
 - `render` takes `idPrefix` too, as `renderSvg` does.
 
