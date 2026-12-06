@@ -703,8 +703,20 @@ impl App {
         atoms: Vec<u64>,
         reaction: Option<u64>,
     ) -> Task<Message> {
-        let Some(generation) = ModelGeneration::for_calculation(&self.tab.doc, &atoms) else {
-            return Task::none();
+        // A reaction species in a 2→2 search's encounter complex gets a
+        // model of its own.
+        let doc = &self.tab.doc;
+        let generation = if reaction.is_some()
+            && atoms
+                .first()
+                .is_some_and(|&id| crate::app::xtb::ts::in_encounter_complex(doc, id))
+        {
+            ModelGeneration::default()
+        } else {
+            let Some(generation) = ModelGeneration::for_calculation(doc, &atoms) else {
+                return Task::none();
+            };
+            generation
         };
         match generation.target {
             Some(_) => self.regenerate_saved_model(generation, reaction),

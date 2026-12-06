@@ -24,6 +24,16 @@ use std::time::Duration;
 pub(super) mod card;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 mod encounter;
+
+const ENCOUNTER_NOTE: &str = "Encounter complex of the reactants for the transition-state search";
+
+/// Whether `atom` is in a 2→2 search's encounter complex, a model a
+/// reaction species never runs in.
+pub(in crate::app) fn in_encounter_complex(doc: &Document, atom: u64) -> bool {
+    doc.models.iter().any(|model| {
+        model.linked_atoms.contains(&atom) && model.notes.iter().any(|note| note == ENCOUNTER_NOTE)
+    })
+}
 pub(super) mod energy;
 pub(in crate::app) mod export;
 pub(in crate::app) mod irc;
@@ -133,6 +143,12 @@ impl Request {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub(super) fn encounter(&self) -> bool {
         self.plan.shape == (2, 2)
+    }
+
+    /// A 2→2 search's route, as [`encounter::route`] notes it on the complex.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn encounter_route(&self, doc: &Document) -> Option<String> {
+        self.encounter().then(|| encounter::route(doc, &self.plan))
     }
 
     pub(super) fn refined_from(&self) -> Option<TransitionStateId> {
@@ -1098,12 +1114,7 @@ impl App {
                     .energy_state
                     .reactant_frames(&self.tab.doc, request.arrow, request.level())
                     .ok_or("the reactants have no optimized geometry at this level")?;
-                encounter::model(
-                    &self.tab.doc,
-                    &reactants,
-                    &request.plan.form,
-                    &request.plan.break_,
-                )
+                encounter::model(&self.tab.doc, &reactants, &request.plan)
             });
         match built {
             Ok(model) => {

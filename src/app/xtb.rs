@@ -1011,9 +1011,13 @@ impl App {
         // A 2→2 search starts from both reactants in one model: their
         // encounter complex.
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        let encounter = run.ts.as_ref().is_some_and(|live| live.request.encounter());
+        let route = run
+            .ts
+            .as_ref()
+            .and_then(|live| live.request.encounter_route(&self.tab.doc));
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
-        let encounter = false;
+        let route: Option<String> = None;
+        let encounter = route.is_some();
         // A run the user starts takes the whole model, which may hold a
         // complex; a reaction's species and a conformer search take one
         // molecule.
@@ -1040,21 +1044,39 @@ impl App {
         } else {
             launch(&self.tab.doc)
         };
-        // A complex already in the drawing is reused; otherwise one is built.
+        // A complex already in the drawing for the same route is reused;
+        // otherwise one is built.
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        if encounter
+        if let Some(route) = &route
             && run.generated.is_none()
-            && !launch.as_ref().is_ok_and(|launch| {
+            && !(launch.as_ref().is_ok_and(|launch| {
                 launch.atoms.iter().flatten().count() == run.atoms.len()
                     && run.atoms.iter().all(|id| launch.atoms.contains(&Some(*id)))
-            })
+            }) && self
+                .tab
+                .doc
+                .models
+                .iter()
+                .any(|model| model.contains(atom) && model.notes.contains(route)))
         {
             return self.xtb_ts_encounter();
         }
         match launch {
             Ok(launch) => self.xtb_start(launch),
-            Err(science::ScienceError::NoModel | science::ScienceError::StaleModel)
-                if run.model.is_none() && run.generated.is_none() =>
+            // A reaction species in a 2→2 search's encounter complex gets
+            // its own model.
+            Err(
+                science::ScienceError::NoModel
+                | science::ScienceError::StaleModel
+                | science::ScienceError::Fragments,
+            ) if run.model.is_none()
+                && run.generated.is_none()
+                && (!matches!(launch, Err(science::ScienceError::Fragments))
+                    || run.reaction.is_some()
+                        && run
+                            .atoms
+                            .first()
+                            .is_some_and(|&id| ts::in_encounter_complex(&self.tab.doc, id))) =>
             {
                 match reshiki::geometry::metal_cluster_start(&self.tab.doc, &run.atoms) {
                     Ok(Some(mut model)) => {

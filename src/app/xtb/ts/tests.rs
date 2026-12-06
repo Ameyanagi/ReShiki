@@ -3205,6 +3205,69 @@ fn a_two_to_two_search_adds_its_encounter_complex_once() {
     assert_eq!(complex_models(&app, reactants), 1);
 }
 
+/// After a 2→2 run, the encounter complex in the drawing does not block the
+/// next one: in water each reactant is optimized again from its own model,
+/// and the search builds a new complex at that level. A run after an edit
+/// leaves the complex stale builds a new one too.
+#[test]
+fn a_rerun_rebuilds_the_encounter_complex() {
+    for edit in [false, true] {
+        let (mut app, arrow, reactants @ [_, c, _], _) = two_to_two_search();
+        if edit {
+            // ¹³C on both sides keeps the reaction balanced.
+            for atom in &mut app.tab.doc.atoms {
+                if atom.map_num == 2 {
+                    atom.isotope = 13;
+                }
+            }
+            let complex = app.tab.doc.models.iter().find(|m| m.contains(c)).unwrap();
+            assert!(complex.is_stale(&app.tab.doc));
+        } else {
+            app.xtb_set_level(crate::app::xtb::level::Level {
+                method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+                solvent: Some("water"),
+            });
+        }
+        calculate(&mut app, arrow);
+        let mut species = 0;
+        while app.tab.xtb.energy_state.in_progress() && species < 4 {
+            optimize_species(&mut app);
+            species += 1;
+        }
+        // After the edit only the two ¹³C species run again, the reactant
+        // one from its own new model.
+        assert_eq!(species, if edit { 2 } else { 4 }, "{}", app.status);
+        let run = app.tab.xtb.run.as_ref().expect("the search starts");
+        assert!(run.ts.is_some(), "edit {edit}: {}", app.status);
+        assert!(run.generated.is_some(), "a new complex");
+        complete(&mut app);
+        assert_eq!(complex_models(&app, reactants), 1, "edit {edit}");
+    }
+}
+
+/// A complex is reused only for the route it was placed for: one noted for
+/// other bonds, as after a re-map, is replaced by a new one.
+#[test]
+fn an_encounter_complex_for_another_route_is_not_reused() {
+    let (mut app, arrow, reactants @ [_, c, _], _) = two_to_two_search();
+    let complex = app
+        .tab
+        .doc
+        .models
+        .iter_mut()
+        .find(|m| m.contains(c))
+        .unwrap();
+    assert_eq!(complex.notes.len(), 2, "{:?}", complex.notes);
+    assert_eq!(complex.notes[1], "Forms Cl1···C2; breaks C2–Br3");
+    complex.notes[1] = "Forms Br3···C2; breaks C2–Cl1".into();
+    calculate(&mut app, arrow);
+    let run = app.tab.xtb.run.as_ref().expect("the search starts");
+    assert!(run.ts.is_some(), "{}", app.status);
+    assert!(run.generated.is_some(), "a new complex");
+    complete(&mut app);
+    assert_eq!(complex_models(&app, reactants), 1);
+}
+
 /// A 2→2 barrier is measured from the encounter complex, and says so; the
 /// reactant energies that ran with the search do not make it "previous".
 #[tokio::test]
