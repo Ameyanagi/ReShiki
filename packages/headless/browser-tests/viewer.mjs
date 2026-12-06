@@ -1,7 +1,9 @@
 // Optional real-browser checks for <reshiki-viewer>, after scripts/build_wasm.sh:
 //
-//   bun packages/headless/browser-tests/viewer.mjs [chromium|firefox|webkit|software]...
+//   node packages/headless/browser-tests/viewer.mjs [chromium|firefox|webkit|software]...
 //
+// Run it with Node: under Bun, Firefox launched after Chromium in the same
+// process can lose its control pipe and hang.
 // "software" is Chromium with the GPU off. The pages are served from this
 // checkout through Playwright's request routing, so no server runs. Install
 // Playwright separately and set RESHIKI_PLAYWRIGHT_MODULE to its index.mjs

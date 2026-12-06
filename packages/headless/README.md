@@ -275,7 +275,8 @@ reader can turn, zoom and, on a reaction path, scrub or play.
 `examples/viewer.html` shows three viewers; serve it with
 `bun packages/headless/examples/serve.ts` after building. The optional
 `browser-tests/viewer.mjs` checks dragging, keys, focus, zoom and playback in
-Chromium, Firefox and WebKit through Playwright, without a server.
+Chromium, Firefox and WebKit through Playwright, without a server; run it
+with Node (`node packages/headless/browser-tests/viewer.mjs`).
 
 ## Predict NMR
 
