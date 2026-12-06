@@ -4825,6 +4825,24 @@ async fn path_orbitals_refuses_one_file_for_json_and_svg_before_any_work() {
         // A failed run removes the outputs it created.
         assert!(!json.exists() && !svg.exists(), "{svg:?}");
     }
+    // An output that exists may be one an interrupted run created.
+    std::fs::write(&json, "").unwrap();
+    let (code, _, err) = call(&[
+        "path-orbitals",
+        "--from",
+        from,
+        "--json",
+        json.to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(code, FAILURE);
+    assert_eq!(
+        err,
+        format!(
+            "reshiki: error: {} already exists; if it is an empty file left by an interrupted run, delete it\n",
+            json.display()
+        )
+    );
 }
 
 #[cfg(feature = "xtb")]

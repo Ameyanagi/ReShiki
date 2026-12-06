@@ -1043,9 +1043,10 @@ app. Every step uses the solvent: endpoint relaxation, the path, the saddle, bot
 frequency checks and the IRC. The table names the solvent after the method,
 for example `Transition state · g-xTB · water · …`, and `settings.solvent` in the
 JSON report records it (`null` in the gas phase). `irc-path.json` stores it too,
-so `path-orbitals` computes the path's orbitals in the same solvent. After
-`--refine gxtb`, the solvent enters only through the GFN2-xTB correction to the
-path's energies and gradients, so the g-xTB orbitals along it are gas-phase. Refinement `--from` a solvated
+so `path-orbitals` computes the path's orbitals in the same solvent. On a
+g-xTB path (`--method gxtb` or `--refine gxtb`), the solvent enters only through
+the GFN2-xTB correction to the energies and gradients, so the g-xTB orbitals along
+it are gas-phase. Refinement `--from` a solvated
 GFN2-xTB directory keeps its solvent. An `--alpb` that disagrees with the
 source report is an error. `--gbsa` is refused because the app's searches have
 no GBSA option.

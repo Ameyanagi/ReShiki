@@ -41,8 +41,9 @@ pub(super) async fn run(
         .iter()
         .find(|path| std::fs::symlink_metadata(path).is_ok())
     {
+        // Outputs are created before the worker, so an interrupted run can leave one empty.
         return Err(CliError::Failed(format!(
-            "{} already exists",
+            "{} already exists; if it is an empty file left by an interrupted run, delete it",
             path.display()
         )));
     }
