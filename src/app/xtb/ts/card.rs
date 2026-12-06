@@ -1104,8 +1104,13 @@ impl App {
             reaction_gibbs,
         );
         content = if let Some(pair) = linked.filter(|_| barrier_refusal.is_none()) {
+            let separated = pair.map(|result| {
+                encounter
+                    .then(|| self.xtb_separated_barrier(&self.tab.doc, arrow, result))
+                    .flatten()
+            });
             content
-                .push(container(linked_barriers(pair, unit)).style(faint))
+                .push(container(linked_barriers(pair, separated, unit)).style(faint))
                 .push(container(reaction_number).style(faint))
         } else if unreliable && barrier_refusal.is_none() {
             content.push(container(reaction_number).style(faint))
@@ -1555,21 +1560,35 @@ fn stepper(live: &Live) -> Element<'static, Message> {
 
 /// Each method keeps its own barrier and checks; a candidate never borrows the
 /// source's successful frequency or connectivity check.
+/// `separated`: each result's 2→2 barrier from the separated species,
+/// ΔE‡ and ΔG‡, shown in place of the one from the encounter complex.
 pub(super) fn linked_barriers(
     pair: [&Arc<CalcResult>; 2],
+    separated: [Option<(f64, Option<f64>)>; 2],
     unit: EnergyUnit,
 ) -> Element<'static, Message> {
-    row(pair.into_iter().map(|result| {
+    row(pair.into_iter().zip(separated).map(|(result, separated)| {
         let presentation = view::presentation(result, None);
+        let separated = separated.filter(|_| presentation.reliable());
+        let (energy, reference, gibbs) = separated.map_or_else(
+            || {
+                (
+                    presentation.refined_kcal,
+                    None,
+                    view::barrier_gibbs_kcal(result),
+                )
+            },
+            |(energy, gibbs)| (Some(energy), Some("separated species"), gibbs),
+        );
         let mut details = column![
             energy_number(
                 unit,
                 Some(&presentation.method),
                 "Barrier ΔE‡",
-                presentation.refined_kcal,
-                None,
+                energy,
+                reference,
                 "ΔG‡",
-                view::barrier_gibbs_kcal(result)
+                gibbs
             ),
             line(
                 format!("{} {}", presentation.method, presentation.verification),

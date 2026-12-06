@@ -13,7 +13,7 @@ use reshiki::graphics::{
     EnergyProfileState, EnergyProfileStateKind as Kind, EnergyProfileStep, EnergyUnit, Graphic,
     GraphicStyle,
 };
-use reshiki::qcdata::{CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
+use reshiki::qcdata::{self, CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
 use reshiki::reactions::{self, Reaction, Role};
 use reshiki::scene;
 use sha2::{Digest, Sha256};
@@ -661,17 +661,31 @@ impl App {
         let [reactant, product] = self.xtb_reaction_label(reaction.arrow).endpoint_names();
         let mut states = vec![state(Kind::Reactant, reactant, 0.)];
         let mut samples = vec![];
-        if let Some(barrier) = presentation.refined_kcal.filter(|e| e.is_finite()) {
-            states.push(state(Kind::TransitionState, "TS‡".into(), barrier));
-            if let Some(reference) = optimized_reactant_energy(result)
+        let mut method = presentation.method;
+        let barrier = presentation.refined_kcal.filter(|e| e.is_finite());
+        // A 2→2 search's saved separated reactants are its zero, as on the
+        // card: the path's energies move by the gap to the complex, and the
+        // path itself, traced from the complex, is left out.
+        let separated = barrier.zip(
+            self.xtb_separated_barrier(doc, reaction.arrow, result)
+                .map(|(separated, _)| separated),
+        );
+        let shift = separated.map_or(0., |(complex, separated)| separated - complex);
+        if let Some(barrier) = barrier {
+            states.push(state(Kind::TransitionState, "TS‡".into(), barrier + shift));
+            if separated.is_none()
+                && let Some(reference) = optimized_reactant_energy(result)
                 && let Some(path) = irc::saved(result)
             {
                 samples = irc_samples(path, reference, barrier, energy);
             }
         }
-        states.push(state(Kind::Product, product, energy));
-        let mut profile =
-            self.make_energy_profile(doc, reaction, presentation.method, states, samples);
+        if separated.is_some() {
+            method.push_str(" · from the separated species");
+        }
+        states.push(state(Kind::Product, product, energy + shift));
+        let mut profile = self.make_energy_profile(doc, reaction, method, states, samples);
+        profile.encounter_barrier_kcal = separated.map(|(complex, _)| complex);
         if let Some((models, rotation)) = super::thumbnails::profile_geometry(doc, result) {
             profile.rotation = rotation;
             let [r, ts, p] = models;
@@ -750,21 +764,34 @@ impl App {
         reaction: &Reaction,
         answer: ReactionAnswer<'_>,
     ) -> Option<EnergyProfile> {
-        if let Some(batch) = answer.batch {
-            let barrier = answer
-                .result
-                .filter(|_| !answer.stale)
-                .zip(answer.presentation.and_then(|view| view.refined_kcal))
-                .filter(|_| {
-                    super::review::scheme_plan(doc, reaction.arrow)
-                        .is_ok_and(|plan| plan.shape == (2, 2))
-                })
-                .and_then(|(result, complex)| {
-                    Some((
-                        self.xtb_separated_barrier(doc, reaction.arrow, result)?.0,
-                        complex,
-                    ))
-                });
+        let saddle = answer
+            .result
+            .filter(|_| !answer.stale)
+            .zip(
+                answer
+                    .presentation
+                    .as_ref()
+                    .and_then(|view| view.refined_kcal),
+            )
+            .filter(|_| {
+                super::review::scheme_plan(doc, reaction.arrow)
+                    .is_ok_and(|plan| plan.shape == (2, 2))
+            });
+        // A 2→2 saddle's species energies come from its own method and
+        // solvent: a batch at another level leaves the profile to the
+        // saddle's own energies.
+        if let Some(batch) = answer.batch.filter(|batch| {
+            saddle.is_none_or(|(result, _)| {
+                matches!(&result.settings, qcdata::Settings::Xtb(settings)
+                    if batch.totals.level.matches(settings))
+            })
+        }) {
+            let barrier = saddle.and_then(|(result, complex)| {
+                Some((
+                    self.xtb_separated_barrier(doc, reaction.arrow, result)?.0,
+                    complex,
+                ))
+            });
             return Some(self.xtb_endpoint_energy_profile(doc, reaction, batch, barrier));
         }
         let result = answer.result.filter(|_| !answer.stale)?;

@@ -1073,20 +1073,25 @@ impl App {
 
     /// The separated reactants of a 2→2 search on `arrow`, at the search's
     /// level (hartree): as saved with it, else species calculated at that
-    /// level this session.
+    /// level this session. A free-energy search takes only reactants with
+    /// a Gibbs energy.
     pub(in crate::app::xtb) fn xtb_separated_reactants(
         &self,
         doc: &Document,
         arrow: u64,
         search: &CalcResult,
     ) -> Option<(f64, Option<f64>)> {
-        let saved = super::saved_search(search)?.separated_reactants_hartree;
-        saved.or_else(|| {
-            self.xtb_energy_candidates(doc, arrow, None)
-                .into_iter()
-                .find(|(_, result)| result.totals.separated_barrier(search).is_some())
-                .and_then(|(_, result)| result.totals.reactants)
-        })
+        let saved = super::saved_search(search)?;
+        let complete = |&(_, gibbs): &(f64, Option<f64>)| !saved.free_energy || gibbs.is_some();
+        saved
+            .separated_reactants_hartree
+            .filter(complete)
+            .or_else(|| {
+                self.xtb_energy_candidates(doc, arrow, None)
+                    .into_iter()
+                    .filter(|(_, result)| result.totals.separated_barrier(search).is_some())
+                    .find_map(|(_, result)| result.totals.reactants.filter(complete))
+            })
     }
 
     /// A 2→2 search's barrier from its separated reactants, ΔE‡ and ΔG‡ in
