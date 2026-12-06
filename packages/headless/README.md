@@ -172,8 +172,32 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   ring's centre; the scene draws a bond to every ring atom.
 - The scene draws one calculation result: `{ result }` picks it by index, or
   the first with orbital coefficients is used, a single geometry before a
-  reaction path. A path is drawn at its transition-state orbital sample, with
-  its canonical orbitals and its IBO-style localized orbitals (`{ ibo: 0 }`).
+  reaction path. A path lists its canonical orbitals as at its transition
+  state, and its IBO-style localized orbitals (`{ ibo: 0 }`).
+- A reaction path draws any of its frames as a placed path animation does:
+  one scale for every frame, each frame with its nearest orbital sample, and
+  each canonical orbital following its character along the path.
+  `scene.path` gives `frames`, the `ts` frame, the `reactant` and `product`
+  end frames when the path reached them, and its `samples`. A light save
+  keeps only the sampled frames, and no orbital coefficients.
+
+  ```js
+  const redraw = async () => (figure.innerHTML = await scene.render({ frame }));
+  scene.addEventListener("built", redraw);
+  await scene.showOrbital("HOMO");
+  ```
+
+  `showOrbital` meshes the transition state's sample, which sets the scale,
+  and the sample nearest the frame rendered last. The other samples are
+  meshed in the background, one per worker job, outward from the frame
+  rendered last, and only once the worker has had nothing else to do for
+  300 ms, so a drag's frames never wait for one. Until then
+  a frame shows the nearest sample already meshed, and `built` fires when the
+  frame rendered last has a nearer one: render it again then. Several shown
+  orbitals reach each sample together. Scrub with `quality: "turning"` and
+  draw `full` once the scrubbing stops, as the desktop does: a new frame's
+  full-detail surface takes several hundred milliseconds.
+
 - `scene.orbitals` lists every level with its label, energy and whether the
   file keeps its coefficients. A light save keeps only the rows of placed
   orbitals; save with **Keep full results** to draw the others.
@@ -181,8 +205,9 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   or `"HOMO-2"`, `{ ibo: rank }`, or `{ orbital, spin, iso, colors }`.
   `showOrbitals([...])` shows several in one depth-sorted picture, each with
   its own `colors: ["#rrggbb", "#rrggbb"]` (positive, negative) if given.
-- `render({ rotation, theme, background, quality })` returns SVG over a fixed
-  square frame, so the picture keeps its place while it turns. `rotation` is a
+- `render({ rotation, theme, background, quality, frame })` returns SVG over a
+  fixed square frame, so the picture keeps its place while it turns. `frame`
+  is a path's frame index, or `"R"`, `"TS"` (the default) or `"P"`. `rotation` is a
   `[w, x, y, z]` quaternion, `background` is `transparent` or `#rrggbb`, and
   `quality: "turning"` draws the coarse mesh the desktop shows while a model
   turns; draw `full` once the turning stops.

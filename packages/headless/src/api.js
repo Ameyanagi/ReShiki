@@ -4,7 +4,7 @@ import { createScenes, sceneOperations } from "./scenes.js";
 const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
 // The rule the renderer checks, so a bad prefix fails here, before it is sent.
 const PREFIX = /^[A-Za-z][\w-]{0,63}$/;
-const VIEW = ["rotation", "theme", "background", "quality", "idPrefix"];
+const VIEW = ["rotation", "theme", "background", "quality", "idPrefix", "frame"];
 
 // Dependency injection keeps loader and transport checks independent of Wasm.
 export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
@@ -91,13 +91,34 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         report: true,
       });
       let closing;
+      let building = false;
+      const scene = new EventTarget();
+      // A path builds its other samples one per background job, nearest the
+      // frame drawn last first, and says when that frame has a nearer one.
+      const build = () => {
+        if (info.kind !== "path" || building || closing) return;
+        building = true;
+        figure("buildScene", [id], { pin, background: true }).then(
+          ({ remaining, nearer }) => {
+            building = false;
+            if (nearer) scene.dispatchEvent(new Event("built"));
+            if (remaining > 0) build();
+          },
+          () => {
+            building = false;
+          },
+        );
+      };
       const call = (operation, ...args) =>
         closing
           ? Promise.reject(invalid("This scene is closed"))
-          : figure(operation, [id, ...args], { pin });
+          : figure(operation, [id, ...args], { pin }).then((value) => {
+              build();
+              return value;
+            });
       const spec = (shown) =>
         typeof shown === "object" && "orbital" in shown ? shown : { orbital: shown };
-      return {
+      return Object.assign(scene, {
         ...info,
         showOrbital: (shown) =>
           call("showOrbitals", JSON.stringify(shown == null ? [] : [spec(shown)])),
@@ -114,6 +135,7 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
               background: view.background,
               quality: view.quality,
               idPrefix: idPrefix(view.idPrefix),
+              frame: view.frame,
             }),
           );
         },
@@ -125,7 +147,7 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
             closing = undefined;
             throw error;
           })),
-      };
+      });
     },
     async renderPng(data, format, options = {}) {
       await api.init();

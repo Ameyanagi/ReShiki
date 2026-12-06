@@ -84,6 +84,42 @@ describe("orbital scenes", () => {
   );
 
   test(
+    "a reaction path draws any frame and builds nearer samples in the background",
+    async () => {
+      const scene = await openScene(fixture("claisen-path.rsk"));
+      expect([scene.kind, scene.atoms]).toEqual(["path", 14]);
+      expect(scene.path).toEqual({ frames: 121, ts: 60, reactant: 0, product: 120, samples: 30 });
+      const ts = await scene.render({ idPrefix: "f" });
+      expect(await scene.render({ frame: "TS", idPrefix: "f" })).toBe(ts);
+      expect(await scene.render({ frame: 60, idPrefix: "f" })).toBe(ts);
+      expect(await scene.render({ frame: "R", idPrefix: "f" })).not.toBe(ts);
+      // Shown after drawing the reactant: its sample builds with the
+      // transition state's.
+      await scene.showOrbital("HOMO");
+      expect(await scene.render({ frame: "R", idPrefix: "f" })).toContain("fill-rule");
+      // The middle frame shows a farther sample until its own is built.
+      const built = new Promise((resolve) =>
+        scene.addEventListener("built", resolve, { once: true }),
+      );
+      const early = await scene.render({ frame: 30, idPrefix: "f" });
+      await built;
+      expect(await scene.render({ frame: 30, idPrefix: "f" })).not.toBe(early);
+      for (const frame of [121, -1, 1.5, "X"]) {
+        await expect(scene.render({ frame } as never)).rejects.toMatchObject({
+          code: "invalid_arguments",
+        });
+      }
+      const single = await openScene(fixture("butadiene.rsk"));
+      await expect(single.render({ frame: "TS" })).rejects.toMatchObject({
+        code: "invalid_arguments",
+      });
+      await scene.close();
+      await single.close();
+    },
+    MESHES,
+  );
+
+  test(
     "rejects bad requests with the package's error codes",
     async () => {
       const scene = await openScene(fixture("butadiene.rsk"));

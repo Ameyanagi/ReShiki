@@ -1,12 +1,17 @@
 //! A calculation's molecule and orbitals, drawn at any rotation: the headless
 //! package's `openScene`. Each orbital is meshed once per isovalue with the
-//! desktop's mesher, and every render draws the model as the desktop does.
-// The scene's one model, path samples found in its diagram, and mesh pairs.
+//! desktop's mesher, and every render draws the model as the desktop does. A
+//! reaction path draws any of its frames as a placed path animation does,
+//! each with the nearest orbital sample built so far.
+// The scene's one model, its path frames and samples, and mesh pairs.
 #![allow(clippy::indexing_slicing)]
 use crate::qcread;
 use reshiki_model::canvas_theme::CanvasTheme;
-use reshiki_model::document::Document;
-use reshiki_model::graphics::{EnergyProfileGeometry, path_animation};
+use reshiki_model::document::{Document, Point};
+use reshiki_model::graphics::{
+    EnergyProfileGeometry, Graphic, OrbitalPathLink,
+    path_animation::{self, PathAnimation, PathFrames, Scratch, StillFrame},
+};
 use reshiki_model::models3d::{
     self,
     surface::{Figure, Look, OrbitalRef, draw, mesh::Mesh, orbital},
@@ -14,14 +19,18 @@ use reshiki_model::models3d::{
 use reshiki_model::orbital_levels::{self, Column};
 use reshiki_model::scene;
 use reshiki_qcdata::{
-    ANGSTROM_PER_BOHR, BasisSet, Beta, CalcResult, Frame, OrbitalSet, Orbitals, Shell, Spin,
-    walsh::WalshDiagram,
+    ANGSTROM_PER_BOHR, BasisSet, Beta, CalcResult, Frame, IrcEndpoint, OrbitalSet, Orbitals, Shell,
+    Spin, walsh::WalshDiagram,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// The model's size in drawing units; its frame is 0.88 of this.
 const SIZE: f32 = 240.;
+/// Side of a path frame's square, the single model's frame.
+const SIDE: f32 = 0.88 * SIZE;
+/// Orbital samples a path builds in the background after the shown frame's.
+const BACKGROUND: usize = 30;
 /// The desktop's default isovalue.
 const ISO: f32 = 0.05;
 /// Orbitals one render may show.
@@ -61,21 +70,113 @@ pub struct Scene {
     warnings: Vec<String>,
     /// Why an orbital has no coefficients in this file.
     missing: String,
-    built: Vec<(Key, Arc<[Mesh; 2]>)>,
+    /// Meshes by orbital and path sample; a single geometry's sample is 0.
+    built: Vec<(Key, usize, Arc<[Mesh; 2]>)>,
+    /// Samples whose build failed, so background builds pass them by.
+    failed: Vec<(Key, usize)>,
     shown: Vec<(Key, Option<[[u8; 3]; 2]>)>,
-    merged: Option<Arc<[Mesh; 2]>>,
+    /// The shown orbitals' meshes at one sample, merged.
+    merged: Option<(usize, Arc<[Mesh; 2]>)>,
 }
 
 /// Where the coefficient rows come from.
 enum Source {
     /// A single-geometry result's stored rows.
     Result(Box<Orbitals>),
-    /// The orbital sample at a reaction path's transition state: its
-    /// canonical rows and its localized (IBO-style) orbitals.
-    Path {
-        diagram: Arc<WalshDiagram>,
-        sample: usize,
-    },
+    /// A reaction path's frames and orbital samples: phase-aligned canonical
+    /// tracks and localized (IBO-style) orbitals.
+    Path(Box<Path>),
+}
+
+/// A reaction path as a placed path animation plays it.
+struct Path {
+    diagram: Arc<WalshDiagram>,
+    /// The IRC index of each frame the file keeps a geometry for: every
+    /// frame of a full save, only the sampled ones of a light save.
+    indices: Vec<usize>,
+    /// Those frames, with the reaction viewer's bonds.
+    frames: Vec<EnergyProfileGeometry>,
+    /// Each frame's coordinate along the path, as the samples measure theirs.
+    coordinates: Vec<f64>,
+    /// Positions in `frames` of the saddle, and of the ends that reached a
+    /// reactant or a product.
+    ts: usize,
+    reactant: Option<usize>,
+    product: Option<usize>,
+    ends: [IrcEndpoint; 2],
+    /// The sample nearest the saddle, where canonical levels are named.
+    sample: usize,
+    /// The frame drawn last; samples near it build first.
+    current: usize,
+    /// The widest frame's reach (Å): every frame is drawn at one scale.
+    reach: f32,
+    /// How far the shown orbitals at the saddle widen that reach, as a
+    /// placed animation's still orbital does; known once they are built.
+    growth: Option<f32>,
+    kept: Scratch,
+}
+
+impl Path {
+    /// The frame `at` names.
+    fn frame(&self, at: &FrameRef) -> Result<usize, Problem> {
+        match at {
+            FrameRef::Index(i) if *i < self.frames.len() => Ok(*i),
+            FrameRef::Index(i) => Err(invalid(format!(
+                "This path has {} frames; frame {i} is not one",
+                self.frames.len()
+            ))),
+            FrameRef::Name(name) => match name.to_ascii_uppercase().as_str() {
+                "TS" => Ok(self.ts),
+                "R" => self
+                    .reactant
+                    .ok_or_else(|| invalid("This path does not reach a reactant")),
+                "P" => self
+                    .product
+                    .ok_or_else(|| invalid("This path does not reach a product")),
+                _ => Err(invalid(
+                    "frame must be a frame index, \"R\", \"TS\" or \"P\"",
+                )),
+            },
+        }
+    }
+
+    /// The sample nearest frame `frame`, built or not.
+    fn nearest(&self, frame: usize) -> usize {
+        path_animation::nearest_sample(&self.diagram, self.coordinates[frame], |_| true)
+            .unwrap_or(self.sample)
+    }
+
+    /// The placed animation that draws these frames: no card, the saddle as
+    /// its still frame, `reach` already grown by the still orbital.
+    fn animation(&self, reach: f32, surface: Option<Figure>) -> PathAnimation {
+        PathAnimation {
+            link: OrbitalPathLink {
+                result: String::new(),
+                attachment: 0,
+            },
+            path: PathFrames {
+                numbers: vec![],
+                charge: 0,
+                multiplicity: 1,
+                positions: Arc::from([]),
+                samples: vec![],
+            },
+            source: String::new(),
+            ts: self.ts,
+            ends: self.ends,
+            reach,
+            still: StillFrame::Ts,
+            still_geometry: self.frames[self.ts].clone(),
+            rotation: [1., 0., 0., 0.],
+            style: Default::default(),
+            orbital: None,
+            surface,
+            card: false,
+            turn: false,
+            still_only: false,
+            repaired: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -142,6 +243,27 @@ pub struct View {
     /// picture when not given.
     #[serde(default, rename = "idPrefix")]
     pub id_prefix: Option<String>,
+    /// A reaction path's frame: an index into [`PathInfo::frames`], or "R",
+    /// "TS" or "P"; the transition state when not given.
+    #[serde(default)]
+    pub frame: Option<FrameRef>,
+}
+
+/// A path frame by its index, or by name: "R", "TS" or "P".
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum FrameRef {
+    Index(usize),
+    Name(String),
+}
+
+/// What [`Scene::build_next`] did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Progress {
+    /// Samples still to build for the shown orbitals.
+    pub remaining: usize,
+    /// Whether the frame drawn last now has a nearer sample to show.
+    pub nearer: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize)]
@@ -188,13 +310,33 @@ pub struct Listed {
 pub struct Info {
     /// The index of the result drawn, in the file's calculation results.
     pub result: usize,
-    /// `single` for one geometry, `path` for a reaction path's transition state.
+    /// `single` for one geometry, `path` for a reaction path.
     pub kind: &'static str,
     pub atoms: usize,
+    /// A path's levels as at its transition state.
     pub orbitals: Vec<Listed>,
     /// What the reader left out or assumed, such as orbital shapes it
     /// cannot read; empty for ReShiki's own files.
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathInfo>,
+}
+
+/// A reaction path's frames.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PathInfo {
+    /// Frames [`View::frame`] takes: every IRC frame of a full save, the
+    /// sampled ones of a light save.
+    pub frames: usize,
+    /// The transition state's frame, and the ends that reached a reactant
+    /// or a product.
+    pub ts: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactant: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product: Option<usize>,
+    /// Orbital samples: each frame shows the nearest one built.
+    pub samples: usize,
 }
 
 impl Scene {
@@ -276,13 +418,23 @@ impl Scene {
 
     fn from_parts(
         result: usize,
-        source: Source,
+        mut source: Source,
         frame: Frame,
         warnings: Vec<String>,
         missing: String,
     ) -> Result<Self, Problem> {
+        if let Source::Path(path) = &mut source {
+            for geometry in &mut path.frames {
+                geometry.bonds = bonds(&geometry.frame, true)?;
+            }
+            path.reach = path
+                .frames
+                .iter()
+                .filter_map(|g| path_animation::frame_reach(g, Default::default()))
+                .fold(0., f32::max);
+        }
         let geometry = EnergyProfileGeometry {
-            bonds: bonds(&frame, matches!(source, Source::Path { .. }))?,
+            bonds: bonds(&frame, matches!(source, Source::Path(_)))?,
             frame,
             forming: vec![],
             breaking: vec![],
@@ -298,6 +450,7 @@ impl Scene {
             warnings,
             missing,
             built: vec![],
+            failed: vec![],
             shown: vec![],
             merged: None,
         })
@@ -317,13 +470,16 @@ impl Scene {
                     label: column.name(index),
                     energy_ev: column.energies_ev.get(index).copied(),
                     occupation: column.occupations.get(index).copied(),
-                    available: self.row(Level::Canonical(column.spin, index)).is_some(),
+                    available: self
+                        .row(Level::Canonical(column.spin, index), self.saddle())
+                        .is_some(),
                 });
             }
         }
-        if let Source::Path { diagram, sample } = &self.source {
+        if let Source::Path(path) = &self.source {
+            let diagram = &path.diagram;
             for rank in 0..diagram.ibos.len() {
-                let Some(point) = diagram.ibo_point(rank, *sample) else {
+                let Some(point) = diagram.ibo_point(rank, path.sample) else {
                     continue;
                 };
                 orbitals.push(Listed {
@@ -340,11 +496,21 @@ impl Scene {
             result: self.result,
             kind: match self.source {
                 Source::Result(_) => "single",
-                Source::Path { .. } => "path",
+                Source::Path(_) => "path",
             },
             atoms: self.doc.models[0].atoms.len(),
             orbitals,
             warnings: self.warnings.clone(),
+            path: match &self.source {
+                Source::Result(_) => None,
+                Source::Path(path) => Some(PathInfo {
+                    frames: path.frames.len(),
+                    ts: path.ts,
+                    reactant: path.reactant,
+                    product: path.product,
+                    samples: path.diagram.frames.len(),
+                }),
+            },
         }
     }
 
@@ -371,38 +537,134 @@ impl Scene {
             };
             next.push((key, colors));
         }
+        // A path's saddle sample sets its scale, and the frame drawn last
+        // shows its nearest sample; the background builds the rest.
+        let mut samples = vec![self.saddle()];
+        if let Source::Path(path) = &self.source {
+            samples.push(path.nearest(path.current));
+            samples.dedup();
+        }
         // Every build must succeed before the cache keeps any of them.
-        let mut fresh: Vec<(Key, Arc<[Mesh; 2]>)> = vec![];
-        for (key, _) in &next {
-            if !self.built.iter().chain(&fresh).any(|(k, _)| k == key) {
-                let meshes = self.build(key.level, f32::from_bits(key.iso))?;
-                fresh.push((*key, Arc::new(meshes)));
+        let mut fresh: Vec<(Key, usize, Arc<[Mesh; 2]>)> = vec![];
+        for &sample in &samples {
+            for (key, _) in &next {
+                if !self
+                    .built
+                    .iter()
+                    .chain(&fresh)
+                    .any(|(k, s, _)| k == key && *s == sample)
+                {
+                    let meshes = self.build(key.level, f32::from_bits(key.iso), sample)?;
+                    fresh.push((*key, sample, Arc::new(meshes)));
+                }
             }
         }
         self.built.extend(fresh);
-        // Forget the oldest meshes shown neither now nor recently.
-        while self.built.len() > KEPT + next.len() {
-            let Some(old) = self
-                .built
-                .iter()
-                .position(|(k, _)| !next.iter().any(|(n, _)| n == k))
-            else {
-                break;
-            };
-            self.built.remove(old);
+        // Forget the oldest meshes of orbitals shown neither now nor recently.
+        let shown_now = |key: &Key| next.iter().any(|(n, _)| n == key);
+        let mut extra = (self.built.iter())
+            .filter(|(k, ..)| !shown_now(k))
+            .count()
+            .saturating_sub(KEPT);
+        self.built.retain(|(k, ..)| {
+            let old = extra > 0 && !shown_now(k);
+            extra -= usize::from(old);
+            !old
+        });
+        self.failed.retain(|(k, _)| shown_now(k));
+        self.shown = next;
+        self.merged = None;
+        if let Source::Path(path) = &mut self.source {
+            path.growth = None;
         }
-        let meshes: Vec<_> = next
+        Ok(())
+    }
+
+    /// Build the shown orbitals at a path's next sample, all of them at one
+    /// sample so they reach each frame together: outward from the frame drawn
+    /// last, up to [`BACKGROUND`] samples past its own. A build that fails is
+    /// passed by. A single geometry has nothing left to build.
+    pub fn build_next(&mut self) -> Progress {
+        let Source::Path(path) = &self.source else {
+            return Progress::default();
+        };
+        let order: Vec<usize> = path_animation::build_order(
+            path.diagram.frames.len(),
+            path.sample,
+            path.nearest(path.current),
+        )
+        .into_iter()
+        .take(1 + BACKGROUND)
+        .collect();
+        let missing = |scene: &Self, sample: usize| -> Vec<Key> {
+            (scene.shown.iter())
+                .map(|(key, _)| *key)
+                .filter(|&key| {
+                    scene.mesh(key, sample).is_none() && !scene.failed.contains(&(key, sample))
+                })
+                .collect()
+        };
+        let Some((sample, keys)) = order
             .iter()
-            .filter_map(|(key, _)| self.built.iter().find(|(k, _)| k == key))
-            .map(|(_, meshes)| meshes.clone())
-            .collect();
-        self.merged = match meshes.as_slice() {
+            .map(|&sample| (sample, missing(self, sample)))
+            .find(|(_, keys)| !keys.is_empty())
+        else {
+            return Progress::default();
+        };
+        let before = self.drawn();
+        for key in keys {
+            match self.build(key.level, f32::from_bits(key.iso), sample) {
+                Ok(meshes) => self.built.push((key, sample, Arc::new(meshes))),
+                Err(_) => self.failed.push((key, sample)),
+            }
+        }
+        Progress {
+            remaining: (order.iter())
+                .filter(|&&sample| !missing(self, sample).is_empty())
+                .count(),
+            nearer: self.drawn() != before,
+        }
+    }
+
+    /// The sample canonical levels are named at: a path's saddle sample.
+    fn saddle(&self) -> usize {
+        match &self.source {
+            Source::Result(_) => 0,
+            Source::Path(path) => path.sample,
+        }
+    }
+
+    fn mesh(&self, key: Key, sample: usize) -> Option<&Arc<[Mesh; 2]>> {
+        (self.built.iter())
+            .find(|(k, s, _)| *k == key && *s == sample)
+            .map(|(.., meshes)| meshes)
+    }
+
+    /// The sample the frame drawn last shows: the nearest one with every
+    /// shown orbital built.
+    fn drawn(&self) -> Option<usize> {
+        if self.shown.is_empty() {
+            return None;
+        }
+        let ready = |sample| (self.shown.iter()).all(|(key, _)| self.mesh(*key, sample).is_some());
+        match &self.source {
+            Source::Result(_) => ready(0).then_some(0),
+            Source::Path(path) => {
+                path_animation::nearest_sample(&path.diagram, path.coordinates[path.current], ready)
+            }
+        }
+    }
+
+    /// The shown orbitals' meshes at `sample`, merged into one pair.
+    fn merged(&self, sample: usize) -> Option<Arc<[Mesh; 2]>> {
+        let meshes = (self.shown.iter())
+            .map(|(key, _)| self.mesh(*key, sample).cloned())
+            .collect::<Option<Vec<_>>>()?;
+        match meshes.as_slice() {
             [] => None,
             [one] => Some(one.clone()),
             many => Some(Arc::new(merge(many))),
-        };
-        self.shown = next;
-        Ok(())
+        }
     }
 
     /// The model and the shown orbitals at `view`, as SVG over the model's
@@ -435,60 +697,104 @@ impl Scene {
             None | Some("transparent") => None,
             Some(value) => Some(color(value)?),
         };
+        match (&mut self.source, &view.frame) {
+            (Source::Result(_), Some(_)) => {
+                return Err(invalid("Only a reaction path has frames"));
+            }
+            (Source::Path(path), at) => {
+                path.current = match at {
+                    Some(at) => path.frame(at)?,
+                    None => path.ts,
+                };
+            }
+            (Source::Result(_), None) => {}
+        }
         self.doc.canvas_theme = theme;
-        let first = self.shown.first().map(|(key, _)| f32::from_bits(key.iso));
-        let model = &mut self.doc.models[0];
-        model.rotation = rotation;
-        model.turning = view.quality == Quality::Turning;
-        model.surface = first.map(|iso| Figure {
-            orbital: OrbitalRef {
-                result: draw::EXPORT_ORBITAL.into(),
-                spin: Spin::Alpha,
-                index: 0,
-            },
-            iso,
-            look: Look::default(),
-            snapshot: None,
-        });
-        let colors = self
-            .shown
-            .iter()
+        let surface = (self.shown.first()).map(|(key, _)| scene_figure(f32::from_bits(key.iso)));
+        let colors: Vec<_> = (self.shown.iter())
             .map(|(_, colors)| colors.unwrap_or(draw::figure_colors(theme.is_dark())))
             .collect();
-        let doc = &self.doc;
-        let draw = || {
-            let (lo, hi) = models3d::frame(doc, &doc.models[0])?;
-            let paper = background.unwrap_or(theme.background());
-            let svg = scene::svg_part_on(&models3d::primitives(doc), lo, hi, theme, Some(paper));
-            Some(match background {
-                // The same rectangle a figure export paints its paper with.
-                Some([r, g, b]) => svg.replacen(
-                    '>',
-                    &format!(
-                        "><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"rgb({r},{g},{b})\"/>",
-                        lo.x,
-                        lo.y,
-                        hi.x - lo.x,
-                        hi.y - lo.y
-                    ),
-                    1,
-                ),
-                None => svg,
-            })
+        let meshes = self.drawn().and_then(|sample| {
+            if self.merged.as_ref().is_none_or(|(s, _)| *s != sample) {
+                self.merged = self.merged(sample).map(|meshes| (sample, meshes));
+            }
+            self.merged.as_ref().map(|(_, meshes)| meshes.clone())
+        });
+        // The saddle's orbitals widen every frame's scale, as a placed
+        // animation's still orbital does.
+        let growth = match &self.source {
+            Source::Path(path) if path.growth.is_none() => {
+                let grown = |meshes| {
+                    let animation = path.animation(1., surface.clone());
+                    draw::with_scene_meshes(meshes, colors.clone(), || {
+                        path_animation::style_growth(&animation)
+                    })
+                };
+                self.merged(path.sample).map(grown)
+            }
+            _ => None,
         };
-        match &self.merged {
-            Some(meshes) => draw::with_scene_meshes(meshes.clone(), colors, draw),
+        let moving = view.quality == Quality::Turning;
+        let Self { doc, source, .. } = self;
+        let draw = || match source {
+            Source::Result(_) => {
+                let model = &mut doc.models[0];
+                model.rotation = rotation;
+                model.turning = moving;
+                model.surface = surface;
+                let (lo, hi) = models3d::frame(doc, &doc.models[0])?;
+                Some((models3d::primitives(doc), lo, hi))
+            }
+            Source::Path(path) => {
+                if growth.is_some() {
+                    path.growth = growth;
+                }
+                let animation = path.animation(path.reach * path.growth.unwrap_or(1.), None);
+                let g = Graphic::path_animation(0, Point::default(), SIDE, SIDE, animation.clone());
+                let (lo, hi) = g.frame_box();
+                let (ink, _) = path_animation::frame_view(
+                    &mut path.kept,
+                    &g,
+                    &animation,
+                    &path.frames[path.current],
+                    rotation,
+                    surface.as_ref(),
+                    moving,
+                    doc,
+                )?;
+                Some((ink, lo, hi))
+            }
+        };
+        let (ink, lo, hi) = match meshes {
+            Some(meshes) => draw::with_scene_meshes(meshes, colors, draw),
             None => draw(),
         }
-        .map(|svg| scene::inline_ids(&svg, view.id_prefix.as_deref()))
-        .ok_or_else(|| failed("The molecule cannot be drawn"))
+        .ok_or_else(|| failed("The molecule cannot be drawn"))?;
+        let paper = background.unwrap_or(theme.background());
+        let svg = scene::svg_part_on(&ink, lo, hi, theme, Some(paper));
+        let svg = match background {
+            // The same rectangle a figure export paints its paper with.
+            Some([r, g, b]) => svg.replacen(
+                '>',
+                &format!(
+                    "><rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"rgb({r},{g},{b})\"/>",
+                    lo.x,
+                    lo.y,
+                    hi.x - lo.x,
+                    hi.y - lo.y
+                ),
+                1,
+            ),
+            None => svg,
+        };
+        Ok(scene::inline_ids(&svg, view.id_prefix.as_deref()))
     }
 
     fn columns(&self) -> Vec<Column> {
         match &self.source {
             Source::Result(orbitals) => orbital_levels::columns(orbitals),
-            Source::Path { diagram, sample } => {
-                let channels = &diagram.frames[*sample].channels;
+            Source::Path(path) => {
+                let channels = &path.diagram.frames[path.sample].channels;
                 let set = |s: &reshiki_qcdata::walsh::Spectrum| OrbitalSet {
                     energies_hartree: s.energies_hartree.clone(),
                     occupations: s.occupations.clone(),
@@ -542,15 +848,15 @@ impl Scene {
             Pick::Index(index) => Some(*index),
             Pick::Name(name) => named(spectrum, name),
             Pick::Localized { ibo } => {
-                let Source::Path { diagram, .. } = &self.source else {
+                let Source::Path(path) = &self.source else {
                     return Err(invalid("Localized orbitals come from reaction paths only"));
                 };
-                return if *ibo < diagram.ibos.len() {
+                let ibos = path.diagram.ibos.len();
+                return if *ibo < ibos {
                     Ok(Level::Localized(*ibo))
                 } else {
                     Err(invalid(format!(
-                        "There are {} localized orbitals; ibo {ibo} is not one",
-                        diagram.ibos.len()
+                        "There are {ibos} localized orbitals; ibo {ibo} is not one"
                     )))
                 };
             }
@@ -569,8 +875,10 @@ impl Scene {
         Ok(Level::Canonical(spectrum.spin, index))
     }
 
-    /// The level's basis and coefficient row, when the file keeps them.
-    fn row(&self, level: Level) -> Option<(&BasisSet, Vec<f64>)> {
+    /// The level's basis and coefficient row at a path's `sample`, when the
+    /// file keeps them. A path's canonical level follows its character
+    /// track, phase-aligned along the path as the desktop draws it.
+    fn row(&self, level: Level, sample: usize) -> Option<(&BasisSet, Vec<f64>)> {
         match (&self.source, level) {
             (Source::Result(orbitals), Level::Canonical(spin, index)) => {
                 let basis = orbitals.basis.as_ref()?;
@@ -582,22 +890,20 @@ impl Scene {
                 let n = basis.shells.iter().map(Shell::n_functions).sum::<usize>();
                 Some((basis, set.coefficients.get(at * n..(at + 1) * n)?.to_vec()))
             }
-            (Source::Path { diagram, sample }, Level::Canonical(spin, index)) => {
-                let frame = diagram.frames.get(*sample)?;
+            (Source::Path(path), Level::Canonical(spin, index)) => {
+                let diagram = &path.diagram;
                 // Beta has its own channel only when unrestricted.
-                let spectrum = frame
-                    .channels
-                    .get(usize::from(spin == Spin::Beta))
-                    .or_else(|| frame.channels.first())?;
-                let n = spectrum.energies_hartree.len();
-                let row = spectrum.coefficients.get(index * n..(index + 1) * n)?;
-                Some((
-                    frame.basis.as_ref()?,
-                    row.iter().map(|&c| f64::from(c)).collect(),
-                ))
+                let unrestricted = diagram.frames[path.sample].channels.len() > 1;
+                let channel = usize::from(spin == Spin::Beta && unrestricted);
+                let level = u32::try_from(index).ok()?;
+                let track = (diagram.tracks.iter())
+                    .find(|t| t.channel == channel && t.levels.get(path.sample) == Some(&level))?;
+                let point = diagram.point(track, sample)?;
+                let row = point.coefficients?.iter().map(|&c| f64::from(c)).collect();
+                Some((point.basis?, row))
             }
-            (Source::Path { diagram, sample }, Level::Localized(rank)) => {
-                let point = diagram.ibo_point(rank, *sample)?;
+            (Source::Path(path), Level::Localized(rank)) => {
+                let point = path.diagram.ibo_point(rank, sample)?;
                 let row = point.coefficients?.iter().map(|&c| f64::from(c)).collect();
                 Some((point.basis?, row))
             }
@@ -605,10 +911,23 @@ impl Scene {
         }
     }
 
-    /// Drawing and turning meshes, as the desktop builds a placed orbital's.
-    fn build(&self, level: Level, iso: f32) -> Result<[Mesh; 2], Problem> {
-        let (basis, row) = self.row(level).ok_or_else(|| failed(&self.missing))?;
-        let points = self.doc.models[0].frame_positions();
+    /// Drawing and turning meshes, as the desktop builds a placed orbital's,
+    /// at a path's `sample` on that sample's own geometry.
+    fn build(&self, level: Level, iso: f32, sample: usize) -> Result<[Mesh; 2], Problem> {
+        let (basis, row) = self
+            .row(level, sample)
+            .ok_or_else(|| failed(&self.missing))?;
+        let points: Vec<[f32; 3]> = match &self.source {
+            Source::Result(_) => self.doc.models[0].frame_positions(),
+            Source::Path(path) => {
+                let index = path.diagram.frames[sample].path_index;
+                let at = (path.indices.binary_search(&index))
+                    .map_err(|_| failed("This path does not keep the sample's geometry"))?;
+                (path.frames[at].frame.positions_angstrom.iter())
+                    .map(|p| p.map(|v| v as f32))
+                    .collect()
+            }
+        };
         let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
         let field = orbital::OrbitalField::new(basis, &row, &centres).map_err(failed)?;
         orbital::orbital_meshes(&field, &points, iso)
@@ -632,7 +951,8 @@ fn single_rows(result: &CalcResult, need_rows: bool) -> Option<Source> {
     Some(Source::Result(Box::new(orbitals.clone())))
 }
 
-/// A reaction path's orbital sample at its transition state, or the nearest one.
+/// A reaction path's frames and orbital samples, and its transition state's
+/// frame; bonds and reach are left for [`Scene::from_parts`].
 fn path(result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
     let irc = result
         .run
@@ -647,8 +967,59 @@ fn path(result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
     }
     let sample = (0..diagram.frames.len())
         .min_by_key(|&i| diagram.frames[i].path_index.abs_diff(irc.ts_index))?;
-    let frame = irc.orbital_frame(diagram.frames[sample].path_index)?;
-    Some((Source::Path { diagram, sample }, frame))
+    let (indices, frames): (Vec<_>, Vec<_>) = (0..irc.steps())
+        .filter_map(|i| {
+            let frame = irc.orbital_frame(i)?;
+            Some((
+                i,
+                EnergyProfileGeometry {
+                    frame,
+                    bonds: vec![],
+                    forming: vec![],
+                    breaking: vec![],
+                },
+            ))
+        })
+        .unzip();
+    let coordinates = (indices.iter())
+        .map(|&i| irc.orbital_coordinates().get(i).copied())
+        .collect::<Option<Vec<_>>>()?;
+    let ts = (0..indices.len()).min_by_key(|&k| indices[k].abs_diff(irc.ts_index))?;
+    let end = |kind| {
+        let side = irc.reached.iter().position(|&reached| reached == kind)?;
+        Some(if side == 0 { 0 } else { indices.len() - 1 })
+    };
+    let frame = frames[ts].frame.clone();
+    let path = Path {
+        diagram,
+        reactant: end(IrcEndpoint::Reactant),
+        product: end(IrcEndpoint::Product),
+        ends: irc.reached,
+        indices,
+        frames,
+        coordinates,
+        ts,
+        sample,
+        current: ts,
+        reach: 0.,
+        growth: None,
+        kept: Scratch::default(),
+    };
+    Some((Source::Path(Box::new(path)), frame))
+}
+
+/// The surface figure a scene draws with its own meshes.
+fn scene_figure(iso: f32) -> Figure {
+    Figure {
+        orbital: OrbitalRef {
+            result: draw::EXPORT_ORBITAL.into(),
+            spin: Spin::Alpha,
+            index: 0,
+        },
+        iso,
+        look: Look::default(),
+        snapshot: None,
+    }
 }
 
 /// The frame's bonds as the desktop draws them: the reaction viewer's rule

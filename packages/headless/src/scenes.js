@@ -1,7 +1,13 @@
 // Open scenes live where their meshes are built: in the rendering worker, or
 // on the calling thread when no worker can start. The caller numbers them and
 // sends each handle's calls only to the backend that opened it.
-export const sceneOperations = ["openScene", "showOrbitals", "renderScene", "closeScene"];
+export const sceneOperations = [
+  "openScene",
+  "showOrbitals",
+  "renderScene",
+  "buildScene",
+  "closeScene",
+];
 
 export function createScenes(wasm) {
   const scenes = new Map();
@@ -19,6 +25,8 @@ export function createScenes(wasm) {
     },
     showOrbitals: (id, shown) => scene(id).show(shown),
     renderScene: (id, view) => scene(id).render(view),
+    // One reaction-path sample of the shown orbitals: { remaining, nearer }.
+    buildScene: (id) => JSON.parse(scene(id).build()),
     closeScene(id) {
       scenes.get(id)?.free();
       scenes.delete(id);

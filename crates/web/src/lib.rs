@@ -305,4 +305,9 @@ impl Scene {
             serde_json::from_str(view).map_err(|e| invalid(e.to_string()))?;
         self.0.render(&view).map_err(problem)
     }
+
+    /// Build a path's next orbital sample; [`orbital_scene::Progress`] as JSON.
+    pub fn build(&mut self) -> Result<String, Error> {
+        serde_json::to_string(&self.0.build_next()).map_err(|e| failed(e.to_string()))
+    }
 }

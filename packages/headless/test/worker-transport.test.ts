@@ -19,6 +19,9 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
   const initialized: unknown[] = [];
   const freed: string[] = [];
   const views: string[] = [];
+  // Each path scene call in order, and the progress its builds report.
+  const calls: string[] = [];
+  const progress: { remaining: number; nearer: boolean }[] = [];
   const module = { customCompiledModule: true };
   let operation: ((name: string, args: unknown[], fonts: number[]) => unknown) | undefined;
   const wasmFor = (main = false) => {
@@ -43,12 +46,18 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
       // A scene draws the text it was opened from.
       openScene(data: Uint8Array) {
         const text = decoder.decode(data);
+        const kind = text.startsWith("path") ? "path" : "single";
         return {
-          info: () => JSON.stringify({ text }),
-          show: () => {},
+          info: () => JSON.stringify({ text, kind }),
+          show: () => calls.push(`show ${text}`),
           render: (view: string) => {
             views.push(view);
+            calls.push(`render ${text}`);
             return text;
+          },
+          build: () => {
+            calls.push(`build ${text}`);
+            return JSON.stringify(progress.shift() ?? { remaining: 0, nearer: false });
           },
           free: () => freed.push(text),
         };
@@ -105,6 +114,8 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
     initialized,
     freed,
     views,
+    calls,
+    progress,
     setOperation: (value: typeof operation) => {
       operation = value;
     },
@@ -471,4 +482,75 @@ test("a scene's render refuses unknown view keys and names the allowed ones", as
     message: expect.stringContaining("rotation, theme, background, quality, idPrefix"),
   });
   expect(run.views).toEqual([]);
+});
+
+/** Wait until the path scene's background builds stop. */
+async function settled(calls: string[]) {
+  for (let seen = -1; seen !== calls.length;) {
+    seen = calls.length;
+    await pause(5);
+  }
+}
+
+test("a path builds its samples one job at a time, only while no other job waits", async () => {
+  const run = setup({ maxPending: 2, idleDelay: 0 });
+  run.progress.push(
+    { remaining: 2, nearer: true },
+    { remaining: 1, nearer: false },
+    { remaining: 0, nearer: true },
+  );
+  const scene = await run.api.openScene("path");
+  let built = 0;
+  scene.addEventListener("built", () => (built += 1));
+  await scene.showOrbital("HOMO");
+  // Calls made meanwhile go first, and a running build leaves them room.
+  await Promise.all([scene.render({ frame: "R" }), scene.render({ frame: 3 })]);
+  await settled(run.calls);
+  expect(run.calls).toEqual([
+    "show path",
+    "build path",
+    "render path",
+    "render path",
+    "build path",
+    "build path",
+  ]);
+  expect(built).toBe(2);
+  expect(run.views.map((view) => JSON.parse(view).frame)).toEqual(["R", 3]);
+  // Each later call checks for samples left to build.
+  await scene.render();
+  await settled(run.calls);
+  expect(run.calls.slice(-2)).toEqual(["render path", "build path"]);
+  await scene.close();
+});
+
+test("a path's builds wait until the worker has been quiet for a while", async () => {
+  const run = setup({ idleDelay: 40 });
+  run.progress.push({ remaining: 1, nearer: true }, { remaining: 0, nearer: false });
+  const scene = await run.api.openScene("path");
+  await scene.showOrbital("HOMO");
+  // A drag: each frame comes soon after the last.
+  for (let i = 0; i < 4; i++) {
+    await scene.render({ frame: i });
+    await pause(10);
+  }
+  expect(run.calls).not.toContain("build path");
+  await settled(run.calls);
+  await pause(60);
+  expect(run.calls.filter((call) => call === "build path")).toHaveLength(2);
+  await scene.close();
+});
+
+test("a single geometry builds nothing in the background, and a closed path stops", async () => {
+  const run = setup({ idleDelay: 0 });
+  const single = await run.api.openScene("single");
+  await single.showOrbital("HOMO");
+  await single.render();
+  await settled(run.calls);
+  expect(run.calls).toEqual(["show single", "render single"]);
+  run.progress.push({ remaining: 5, nearer: false });
+  const path = await run.api.openScene("path");
+  await path.showOrbital("HOMO");
+  await path.close();
+  await settled(run.calls);
+  expect(run.calls.filter((call) => call === "build path")).toHaveLength(1);
 });
