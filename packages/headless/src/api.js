@@ -80,11 +80,11 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         idPrefix(options.idPrefix),
       ]);
     },
-    async openScene(data, options = {}) {
+    async openScene(data, format = "rsk", options = {}) {
       await api.init();
       const id = ++scenes;
       // The scene lives where it opened: that worker, or this thread.
-      const [info, pin] = await figure("openScene", [id, bytes(data), options.result], {
+      const [info, pin] = await figure("openScene", [id, bytes(data), format, options.result], {
         report: true,
       });
       let closing;

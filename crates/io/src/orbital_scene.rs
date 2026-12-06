@@ -3,6 +3,7 @@
 //! desktop's mesher, and every render draws the model as the desktop does.
 // The scene's one model, path samples found in its diagram, and mesh pairs.
 #![allow(clippy::indexing_slicing)]
+use crate::qcread;
 use reshiki_model::canvas_theme::CanvasTheme;
 use reshiki_model::document::Document;
 use reshiki_model::graphics::{EnergyProfileGeometry, path_animation};
@@ -56,6 +57,10 @@ pub struct Scene {
     doc: Document,
     result: usize,
     source: Source,
+    /// What the reader left out or assumed, in words for the user.
+    warnings: Vec<String>,
+    /// Why an orbital has no coefficients in this file.
+    missing: String,
     built: Vec<(Key, Arc<[Mesh; 2]>)>,
     shown: Vec<(Key, Option<[[u8; 3]; 2]>)>,
     merged: Option<Arc<[Mesh; 2]>>,
@@ -185,6 +190,9 @@ pub struct Info {
     pub kind: &'static str,
     pub atoms: usize,
     pub orbitals: Vec<Listed>,
+    /// What the reader left out or assumed, such as orbital shapes it
+    /// cannot read; empty for ReShiki's own files.
+    pub warnings: Vec<String>,
 }
 
 impl Scene {
@@ -220,6 +228,57 @@ impl Scene {
                     )
                 })?,
         };
+        let missing = "This file does not keep this orbital's coefficients. Save it from \
+                       ReShiki with Keep full results";
+        Self::from_parts(result, source, frame, vec![], missing.into())
+    }
+
+    /// A Molden file's molecule and orbitals, read as the desktop reads the
+    /// file, so its lobes keep the desktop's signs. `result` is as in
+    /// [`Scene::open`]; a Molden file has one.
+    pub fn open_molden(bytes: &[u8], result: Option<usize>) -> Result<Self, Problem> {
+        let file = qcread::read_molden("scene.molden", bytes).map_err(|e| failed(e.to_string()))?;
+        let mut results: Vec<(CalcResult, Frame)> = file
+            .jobs
+            .into_iter()
+            .filter_map(|job| {
+                let frame = job.result_step()?.frame.clone();
+                Some((job.result?, frame))
+            })
+            .collect();
+        let has_rows = |r: &CalcResult| single_rows(r, true).is_some();
+        let i = match result {
+            Some(i) if i >= results.len() => {
+                return Err(invalid(format!("This file has no calculation result {i}")));
+            }
+            Some(i) => i,
+            None => (0..results.len())
+                .find(|&i| has_rows(&results[i].0))
+                .or_else(|| (0..results.len()).find(|&i| results[i].0.orbitals.is_some()))
+                .ok_or_else(|| failed("This Molden file has no orbitals"))?,
+        };
+        let (stored, frame) = results.swap_remove(i);
+        let source = single_rows(&stored, false)
+            .ok_or_else(|| failed(format!("Calculation result {i} has no orbitals")))?;
+        // The reader says why shapes were left out; that is the reason a row is missing.
+        let missing = file
+            .warnings
+            .iter()
+            .find(|w| {
+                w.starts_with("Orbital shapes left out") || w.starts_with("Orbitals left out")
+            })
+            .cloned()
+            .unwrap_or_else(|| "This Molden file has no coefficients for this orbital".into());
+        Self::from_parts(i, source, frame, file.warnings, missing)
+    }
+
+    fn from_parts(
+        result: usize,
+        source: Source,
+        frame: Frame,
+        warnings: Vec<String>,
+        missing: String,
+    ) -> Result<Self, Problem> {
         let geometry = EnergyProfileGeometry {
             bonds: bonds(&frame)?,
             frame,
@@ -234,6 +293,8 @@ impl Scene {
             doc,
             result,
             source,
+            warnings,
+            missing,
             built: vec![],
             shown: vec![],
             merged: None,
@@ -281,6 +342,7 @@ impl Scene {
             },
             atoms: self.doc.models[0].atoms.len(),
             orbitals,
+            warnings: self.warnings.clone(),
         }
     }
 
@@ -532,12 +594,7 @@ impl Scene {
 
     /// Drawing and turning meshes, as the desktop builds a placed orbital's.
     fn build(&self, level: Level, iso: f32) -> Result<[Mesh; 2], Problem> {
-        let (basis, row) = self.row(level).ok_or_else(|| {
-            failed(
-                "This file does not keep this orbital's coefficients. Save it from \
-                 ReShiki with Keep full results",
-            )
-        })?;
+        let (basis, row) = self.row(level).ok_or_else(|| failed(&self.missing))?;
         let points = self.doc.models[0].frame_positions();
         let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
         let field = orbital::OrbitalField::new(basis, &row, &centres).map_err(failed)?;
@@ -548,16 +605,18 @@ impl Scene {
 
 /// A result with stored rows and their basis, at its own geometry.
 fn single(doc: &Document, result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
+    let source = single_rows(result, need_rows)?;
+    Some((source, Frame::clone(doc.science.frame(&result.frame)?)))
+}
+
+/// A result's orbitals; with `need_rows`, only when some coefficients are stored.
+fn single_rows(result: &CalcResult, need_rows: bool) -> Option<Source> {
     let orbitals = result.orbitals.as_ref()?;
     let beta_rows = matches!(&orbitals.beta, Beta::Unrestricted(beta) if !beta.rows.is_empty());
     if need_rows && (orbitals.basis.is_none() || orbitals.alpha.rows.is_empty() && !beta_rows) {
         return None;
     }
-    let frame = doc.science.frame(&result.frame)?;
-    Some((
-        Source::Result(Box::new(orbitals.clone())),
-        Frame::clone(frame),
-    ))
+    Some(Source::Result(Box::new(orbitals.clone())))
 }
 
 /// A reaction path's orbital sample at its transition state, or the nearest one.

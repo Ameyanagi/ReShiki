@@ -64,7 +64,7 @@ await init(new URL("/assets/reshiki_web_bg.wasm", location.href));
 | `read(data, format)`                               | `{ drawing, warnings }`: the native drawing (`rsk`) and the import warnings.  |
 | `convert(data, from, to, { svgText })`             | The structure or drawing in another format.                                   |
 | `renderSvg(data, format, { svgText, theme })`      | The editor's SVG preview, with a transparent surround.                        |
-| `openScene(data, { result })`                      | A calculation's molecule and orbitals, drawn at any rotation (below).         |
+| `openScene(data, format, { result })`              | A calculation's molecule and orbitals, drawn at any rotation (below).         |
 | `renderPng(data, format, { maxWidth, maxHeight })` | The editor's PNG preview on white, scaled to fit (1600 × 1000 by default).    |
 | `smiles(data, format)`                             | The canonical SMILES.                                                         |
 | `inchi(data, format)`                              | The standard InChI.                                                           |
@@ -130,10 +130,11 @@ const mol = await convert(drawing, "rsk", "mol");
 
 ## Orbitals
 
-`openScene` opens a ReShiki drawing (`.rsk`) with xTB results and draws its
-orbitals as the desktop does: the same mesher, lobe colours, banded shading,
-outline and stick model. Each orbital is meshed once per isovalue in the
-rendering worker; `render` then redraws at any rotation.
+`openScene` opens a ReShiki drawing (`.rsk`) with xTB results, or a Molden
+file (`format: "molden"`), and draws its orbitals as the desktop does: the
+same mesher, lobe colours, banded shading, outline and stick model. Each
+orbital is meshed once per isovalue in the rendering worker; `render` then
+redraws at any rotation.
 
 ```js
 import { openScene } from "@ameyanagi/reshiki-headless";
@@ -148,6 +149,14 @@ await scene.showOrbital({ orbital: "HOMO", iso: 0.05 });
 figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" });
 ```
 
+- `format` is `"rsk"` (the default) or `"molden"`. A Molden file is read as
+  the desktop reads it, so its lobes keep the desktop's signs and colours.
+  Shapes are drawn from PySCF 2 or later, ORCA's `orca_2mkl`, and xTB files
+  with only s and p functions (GFN1 and GFN2 for elements up to neon). For d
+  and f functions from other writers, including the d shells of g-xTB and of
+  GFN2's heavier elements, the reader has no verified convention: the scene still opens and lists the
+  levels with their energies, `scene.warnings` says why, and showing one
+  rejects with `failed`.
 - The scene draws one calculation result: `{ result }` picks it by index, or
   the first with orbital coefficients is used, a single geometry before a
   reaction path. A path is drawn at its transition-state orbital sample, with
