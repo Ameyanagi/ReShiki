@@ -272,21 +272,35 @@ async fn save_path_in(
     extension: &str,
     directory: Option<&std::path::Path>,
 ) -> Option<PathBuf> {
-    let dialog = rfd::AsyncFileDialog::new()
-        .set_title(title)
-        .set_file_name(name);
-    let dialog = match directory {
-        Some(directory) => dialog.set_directory(directory),
-        None => dialog,
+    #[cfg(target_os = "macos")]
+    let original = {
+        let extensions = if extension == reshiki::compatibility::NATIVE_EXTENSION {
+            reshiki::compatibility::NATIVE_EXTENSIONS
+        } else {
+            &[extension]
+        };
+        reshiki_macos::save_panel::save_fixed(title, name, directory, extensions).await?
     };
-    let dialog = if extension == reshiki::compatibility::NATIVE_EXTENSION {
-        dialog.add_filter("ReShiki drawing", reshiki::compatibility::NATIVE_EXTENSIONS)
-    } else {
-        dialog.add_filter(extension, &[extension])
+    #[cfg(not(target_os = "macos"))]
+    let original = {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .set_file_name(name);
+        let dialog = match directory {
+            Some(directory) => dialog.set_directory(directory),
+            None => dialog,
+        };
+        let dialog = if extension == reshiki::compatibility::NATIVE_EXTENSION {
+            dialog.add_filter("ReShiki drawing", reshiki::compatibility::NATIVE_EXTENSIONS)
+        } else {
+            dialog.add_filter(extension, &[extension])
+        };
+        dialog.save_file().await?.path().to_owned()
     };
-    let file = dialog.save_file().await?;
-    let path = reshiki::storage::with_default_extension(file.path(), extension);
-    confirm_completed_path(file.path(), path).await
+    let path = reshiki::storage::with_default_extension(&original, extension);
+    #[cfg(target_os = "macos")]
+    let path = reshiki_macos::save_panel::correct_visible_extension(path);
+    confirm_completed_path(&original, path).await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -359,7 +373,7 @@ fn pick_save_as(
                     .map_err(|_| "The Save panel closed".to_owned())
             })
         })
-        .map(|result| result.map(|path| path.map(|path| (path, None))))
+        .map(|result| result.map(|path| path.map(|path| (path.confirmed, None, path.corrected))))
     });
 
     #[cfg(not(target_os = "macos"))]
@@ -414,12 +428,19 @@ fn pick_save_as(
         })
     };
 
+    #[cfg(not(target_os = "macos"))]
+    let picked = picked.map(|result| {
+        result.map(|choice| choice.map(|(path, format)| (path, format, None::<PathBuf>)))
+    });
+
     picked.then(|result| {
         Task::future(async move {
-            let Some((path, format)) = result? else {
+            let Some((path, format, corrected)) = result? else {
                 return Ok(None);
             };
-            let completed = save_as_target(&path, format)?;
+            let completed = save_as_target(corrected.as_deref().unwrap_or(&path), format)?;
+            #[cfg(target_os = "macos")]
+            let completed = reshiki_macos::save_panel::correct_visible_extension(completed);
             Ok(confirm_completed_path(&path, completed).await)
         })
     })
