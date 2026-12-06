@@ -784,9 +784,7 @@ impl App {
             ]
             .spacing(24)
             .height(Length::Fill),
-            text("Saved as you change them. They apply to every drawing.")
-                .size(12)
-                .style(muted_text),
+            text("Saved automatically.").size(12).style(muted_text),
         ]
         .spacing(16);
         modal(base, page.into(), 880., 640., Placement::Center, close)
@@ -958,7 +956,7 @@ impl App {
                     vec![
                         Item::check(
                             "settings-editable-drawing",
-                            "Put the editable drawing in pictures",
+                            "Include editable drawing",
                             "ReShiki can reopen the picture as this drawing. Anyone with it can too.",
                             a.export_editable_drawing,
                             Message::View(View::ExportEditableDrawing(!a.export_editable_drawing)),
@@ -984,14 +982,25 @@ impl App {
                         Message::View(View::NameTypography(!a.name_typography)),
                     ),
                     Item::choice(
-                        "Molecular weight",
-                        "Properties shows exact mass with 5 decimal places; captions with 4 unless set.",
-                        choices(
-                            "settings-weight",
-                            &[(false, "3 decimals".into()), (true, "2 decimals".into())],
-                            a.two_decimal_weight,
-                            |two| Message::View(View::TwoDecimalWeight(two)),
-                        ),
+                        "Molecular weight decimals",
+                        "In Properties and new captions. Exact mass uses 5 in Properties and defaults to 4 in captions.",
+                        row![
+                            choices(
+                                "settings-weight",
+                                &[(false, "3 decimals".into()), (true, "2 decimals".into())],
+                                a.two_decimal_weight,
+                                |two| Message::View(View::TwoDecimalWeight(two)),
+                            ),
+                            text(if a.two_decimal_weight {
+                                "MW 60.05"
+                            } else {
+                                "MW 60.052"
+                            })
+                            .size(12)
+                            .style(muted_text),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
                     ),
                     Item::check(
                         "settings-iupac-notes",
@@ -1318,12 +1327,10 @@ impl App {
                 ),
             ),
             Item::choice("Reasoning", "For the model in use.", effort),
-            Item::check(
-                "settings-auto-apply",
-                "Accept all edits",
-                "Apply valid changes to the canvas automatically. Every change can be undone.",
-                choices_now.auto_apply,
-                Message::Assistant(Action::AutoApply(!choices_now.auto_apply)),
+            Item::choice(
+                "Edit mode",
+                "Checked drafts apply. Drafts that change unselected objects wait.",
+                super::assistant::edit_mode("settings-auto-apply", choices_now.auto_apply, false),
             ),
         ]
     }
@@ -1539,11 +1546,11 @@ fn segmented<'a>(options: iced::widget::Row<'a, Message>) -> Element<'a, Message
 }
 
 /// A segmented choice between labeled values.
-fn choices<'a, T: Clone + PartialEq + 'a>(
+pub(super) fn choices<'a, T: Clone + PartialEq + 'a, M: Into<Option<Message>>>(
     id: &str,
     options: &[(T, String)],
     selected: T,
-    message: impl Fn(T) -> Message,
+    message: impl Fn(T) -> M,
 ) -> Element<'a, Message> {
     let mut strip = row![].spacing(2);
     for (value, label) in options {
@@ -1557,7 +1564,7 @@ fn choices<'a, T: Clone + PartialEq + 'a>(
             .checked(current)
             .padding([5, 11])
             .style(control(current))
-            .on_press(message(value.clone())),
+            .on_press_maybe(message(value.clone()).into()),
         );
     }
     segmented(strip)

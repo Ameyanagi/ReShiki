@@ -771,7 +771,9 @@ impl App {
         let reply = key.clone();
         let tab = self.tab.id;
         let (task, handle) = Task::perform(
-            off_thread(move || compute::orbitals(&result, &frame, rows, &worker).map(Arc::new)),
+            off_thread(move || {
+                reshiki_xtb_jobs::orbitals::recompute(&result, &frame, rows, &worker).map(Arc::new)
+            }),
             move |orbitals| routed(tab, Action::Computed(reply.clone(), orbitals)),
         )
         .abortable();

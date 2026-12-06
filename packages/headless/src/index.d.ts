@@ -182,23 +182,55 @@ export interface SceneView {
   /** Prefix of the SVG's IDs; a fresh one per render by default. See
    * `SvgOptions.idPrefix`. */
   idPrefix?: string;
+  /** A reaction path's frame: an integer index below
+   * {@link ScenePath.frames}, or `"R"`, `"TS"` or `"P"`; the transition
+   * state by default. Single geometries take none. */
+  frame?: number | "R" | "TS" | "P";
+}
+
+/** A reaction path's frames, as a placed path animation plays them. */
+export interface ScenePath {
+  /** Frames a view takes: every IRC frame of a full save, only the orbital
+   * samples' frames of a light save. */
+  frames: number;
+  /** The transition state's frame. */
+  ts: number;
+  /** The end frames that reached a reactant or a product. */
+  reactant?: number;
+  product?: number;
+  /** Orbital samples along the path; each frame shows the nearest one built. */
+  samples: number;
 }
 
 /** One calculation's molecule and orbitals, kept with their meshes in the
- * rendering worker until closed. */
-export interface Scene {
+ * rendering worker until closed. A path scene builds the shown orbitals at
+ * up to 30 samples past the frame rendered last's in the background, nearest
+ * first, once the worker has been idle for 300 ms; without a worker, only
+ * that frame's own sample. `built` follows the frame rendered last: it fires
+ * when that frame has a nearer sample to show, so render it again then. It
+ * never fires for a selection replaced meanwhile, or after `close`.
+ *
+ * ```js
+ * const stop = new AbortController();
+ * scene.addEventListener("built", () => redraw(), { signal: stop.signal });
+ * // Later: stop.abort();
+ * ```
+ */
+export interface Scene extends EventTarget {
   /** The index of the drawn result among the file's calculation results. */
   result: number;
-  /** `single` for one geometry; `path` for a reaction path, drawn at its
-   * transition-state orbital sample. */
+  /** `single` for one geometry; `path` for a reaction path. */
   kind: "single" | "path";
   atoms: number;
-  /** Canonical orbitals, then a path's localized orbitals. */
+  /** Canonical orbitals (a path's as at its transition state), then a
+   * path's localized orbitals. */
   orbitals: SceneOrbital[];
+  path?: ScenePath;
   /** What the reader left out or assumed, such as orbital shapes it cannot
    * read from a Molden file; empty for `.rsk`. */
   warnings: string[];
-  /** Show one orbital, or none (`null`); builds its mesh once per isovalue. */
+  /** Show one orbital, or none (`null`); builds its mesh once per isovalue
+   * (on a path: at the transition state and the frame rendered last). */
   showOrbital(orbital: OrbitalPick | ShownOrbital | null): Promise<void>;
   /** Show several orbitals together, depth-sorted in one picture. */
   showOrbitals(orbitals: (OrbitalPick | ShownOrbital)[]): Promise<void>;
