@@ -56,7 +56,7 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             Message::Host(_) | Message::SaveDownload(_) | Message::Opening => {}
             #[cfg(not(target_arch = "wasm32"))]
-            Message::Orca(_) => {}
+            Message::Orca(_) | Message::SaveAsPicked(..) => {}
             Message::Cube(action) => return Some(self.cube_action(action)),
             Message::KeyboardDrawing(action) => return Some(self.keyboard_drawing_action(action)),
             Message::Optimization(action) => return Some(self.optimization_action(action)),
@@ -310,6 +310,8 @@ impl App {
                 return Some(self.save_drawing(None));
             }
             Message::SaveAs => return Some(self.save_as()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::SaveAsPath(path) => return Some(self.save_as_path(path)),
             Message::SaveFormat(format) => return Some(self.save_drawing(Some(format))),
             Message::KeepFormat => return Some(self.keep_format()),
             Message::Export(format) => return Some(self.export_drawing(format)),

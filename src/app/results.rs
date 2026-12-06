@@ -780,6 +780,8 @@ fn completion(message: &Message) -> Option<Completion> {
             | super::agent::Action::Disconnect(..) => None,
         },
         Message::Saved(..) => Some(Completion::Save),
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::SaveAsPicked(..) | Message::SaveAsPath(..) => None,
         Message::Exported(..) | Message::QcExport(super::qc_export::Action::Saved(..)) => {
             Some(Completion::Export)
         }
