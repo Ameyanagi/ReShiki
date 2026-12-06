@@ -87,7 +87,9 @@ const drag = async (page) => {
     window.paints = [];
     window.moves = [];
     window.changes = [];
-    viewer.addEventListener("pointermove", () => window.moves.push(performance.now()));
+    viewer.addEventListener("pointermove", (event) => {
+      if (event.buttons) window.moves.push(performance.now());
+    });
     new MutationObserver(() => window.paints.push(performance.now())).observe(
       viewer.shadowRoot.querySelector(".picture"),
       { childList: true },
@@ -106,25 +108,27 @@ const drag = async (page) => {
   await page.waitForFunction(() => window.changes.length > 0);
   // 240 px at 0.01 rad a pixel: 2.4 rad about the vertical axis.
   near((await state(page, "claisen")).rotation, [Math.cos(1.2), 0, Math.sin(1.2), 0], "drag");
-  await page.waitForFunction(
-    async () => {
-      const viewer = document.getElementById("claisen");
-      const plain = (html) => {
-        const holder = document.createElement("div");
-        holder.innerHTML = html;
-        holder.querySelector("svg").removeAttribute("viewBox");
-        return holder.innerHTML;
-      };
-      const full = await viewer.scene.render({
-        rotation: viewer.rotation,
-        frame: viewer.frame,
-        theme: "light",
-      });
-      return plain(viewer.shadowRoot.querySelector(".picture").innerHTML) === plain(full);
-    },
-    undefined,
-    { timeout: 10000 },
-  );
+  // The full picture at the last move's rotation lands once it rests.
+  const settled = await page.evaluate(async () => {
+    const viewer = document.getElementById("claisen");
+    const plain = (html) => {
+      const holder = document.createElement("div");
+      holder.innerHTML = html;
+      holder.querySelector("svg").removeAttribute("viewBox");
+      // Each picture has its own ID prefix.
+      return holder.innerHTML.replace(/r[0-9a-z]+-reshiki/g, "reshiki");
+    };
+    const full = plain(
+      await viewer.scene.render({ rotation: viewer.rotation, frame: viewer.frame, theme: "light" }),
+    );
+    const start = performance.now();
+    while (performance.now() - start < 10000) {
+      if (plain(viewer.shadowRoot.querySelector(".picture").innerHTML) === full) return true;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return false;
+  });
+  assert.ok(settled, "the full picture at the last move's rotation lands");
   const { paints, moves, changes } = await page.evaluate(() => ({
     paints: window.paints,
     moves: window.moves,
@@ -259,6 +263,207 @@ const zoom = async (page, name) => {
   );
 };
 
+// `change` fires once per gesture: a drag held still midway, a run of
+// Ctrl-wheel turns, a key press, a button. Losing pointer capture ends the
+// drag, so the next hover does not turn the model.
+const gestures = async (page) => {
+  const stage = page.locator("#claisen").locator(".stage");
+  const box = await stage.boundingBox();
+  await page.evaluate(() => {
+    const viewer = document.getElementById("claisen");
+    window.count = 0;
+    window.pointer = undefined;
+    viewer.addEventListener("change", () => (window.count += 1));
+    viewer.addEventListener("pointerdown", (event) => (window.pointer = event.pointerId));
+  });
+  const count = () => page.evaluate(() => window.count);
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let i = 1; i <= 10; i += 1) await page.mouse.move(x + 3 * i, y);
+  await page.waitForTimeout(400);
+  assert.equal(await count(), 0, "holding still mid-drag is not the end of it");
+  for (let i = 11; i <= 20; i += 1) await page.mouse.move(x + 3 * i, y);
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  assert.equal(await count(), 1, "one change for one drag, however it paused");
+
+  await page.keyboard.down("Control");
+  for (let i = 0; i < 3; i += 1) await page.mouse.wheel(0, -40);
+  await page.keyboard.up("Control");
+  await page.waitForTimeout(400);
+  assert.equal(await count(), 2, "one change for a run of Ctrl-wheel turns");
+
+  await stage.focus();
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await count(), 3, "one change for a key press");
+  await page.locator("#claisen").locator("[part~=fit]").click();
+  assert.equal(await count(), 4, "one change for a button");
+
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 20, y);
+  await page.evaluate(() =>
+    document
+      .getElementById("claisen")
+      .shadowRoot.querySelector(".stage")
+      .releasePointerCapture(window.pointer),
+  );
+  // WebKit reports the lost capture at the pointer's next event.
+  await page.mouse.move(x + 24, y);
+  await page.waitForFunction(() => window.count === 5);
+  const held = (await state(page, "claisen")).rotation;
+  await page.mouse.move(x + 60, y + 30);
+  await page.mouse.up();
+  await page.mouse.move(x - 40, y - 40);
+  await page.waitForTimeout(200);
+  near((await state(page, "claisen")).rotation, held, "lost capture ends the drag");
+  assert.equal(await count(), 5, "and the drag counts once");
+};
+
+// A picture rendered for a view since replaced never lands: frame 1 renders
+// slowly, frame 3 is asked for meanwhile, and only frame 3 is shown.
+const stale = async (page) => {
+  const shown = await page.evaluate(async () => {
+    const viewer = document.getElementById("claisen");
+    const scene = viewer.scene;
+    const render = scene.render;
+    const seen = [];
+    const picture = viewer.shadowRoot.querySelector(".picture");
+    const observer = new MutationObserver(() =>
+      seen.push(picture.querySelector("svg")?.dataset.frame),
+    );
+    observer.observe(picture, { childList: true });
+    scene.render = async (view) => {
+      const svg = await render(view);
+      if (view.frame === 1) await new Promise((resolve) => setTimeout(resolve, 300));
+      return svg.replace("<svg", `<svg data-frame="${view.frame}"`);
+    };
+    viewer.frame = 1;
+    viewer.frame = 3;
+    const start = performance.now();
+    while (seen.at(-1) !== "3" && performance.now() - start < 10000) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    // Long enough for frame 1's slow picture to land, were it not dropped.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    observer.disconnect();
+    scene.render = render;
+    return seen;
+  });
+  assert.deepEqual(shown, ["3"], "only the latest frame's picture lands");
+};
+
+// A viewer taken out, given another file and put back in one task shows the
+// new file and frees the old scene.
+const reattach = async (page) => {
+  const result = await page.evaluate(async () => {
+    const viewer = document.getElementById("butadiene");
+    const before = viewer.scene;
+    const parent = viewer.parentElement;
+    viewer.remove();
+    viewer.setAttribute("src", "../../../crates/io/tests/fixtures/orbital-scene/claisen-path.rsk");
+    parent.prepend(viewer);
+    const start = performance.now();
+    while (!viewer.scene?.path && performance.now() - start < 20000) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const closed = await before.render().then(
+      () => false,
+      (error) => /closed/.test(error.message),
+    );
+    return { path: !!viewer.scene?.path, closed };
+  });
+  assert.deepEqual(result, { path: true, closed: true }, "reattached with the new file");
+};
+
+// Viewers made here: `src` with a query, a bad `result`, orbitals the file
+// cannot draw, and the picker's `orbitals` by index.
+const sources = async (page) => {
+  const outcome = await page.evaluate(async () => {
+    const fixtures = "../../../crates/io/tests/fixtures/orbital-scene/";
+    const make = (attributes) => {
+      const viewer = document.createElement("reshiki-viewer");
+      for (const [name, value] of Object.entries(attributes)) viewer.setAttribute(name, value);
+      viewer.errors = 0;
+      viewer.addEventListener("error", () => (viewer.errors += 1));
+      document.body.append(viewer);
+      return viewer;
+    };
+    const settle = (viewer) =>
+      viewer.ready.then(
+        (scene) => ({ ok: scene.orbitals.length }),
+        (error) => ({
+          error: error.code ?? error.message,
+          status: viewer.shadowRoot.querySelector(".status").textContent,
+          events: viewer.errors,
+        }),
+      );
+    const viewers = {
+      query: make({ src: `${fixtures}butadiene-gfn2.molden?v=1` }),
+      result: make({ src: `${fixtures}butadiene.rsk`, result: "typo" }),
+      unknown: make({ src: `${fixtures}butadiene.rsk`, orbital: "nonsense" }),
+      light: make({ src: `${fixtures}butadiene.rsk`, orbital: "HOMO-5" }),
+      index: make({ src: `${fixtures}butadiene.rsk`, orbitals: "10 lumo" }),
+    };
+    const out = {};
+    for (const [key, viewer] of Object.entries(viewers)) out[key] = await settle(viewer);
+    const index = viewers.index;
+    out.options = [...index.shadowRoot.querySelector("select").options]
+      .filter((option) => !option.disabled)
+      .map((option) => option.textContent);
+    index.setAttribute("orbitals", "homo−0 LUMO");
+    out.renamed = [...index.shadowRoot.querySelector("select").options]
+      .filter((option) => !option.disabled)
+      .map((option) => option.textContent);
+    for (const viewer of Object.values(viewers)) viewer.remove();
+    return out;
+  });
+  assert.deepEqual(outcome.query, { ok: 22 }, "a .molden URL with a query reads as Molden");
+  assert.equal(outcome.result.error, "invalid_arguments", "result must be an index");
+  assert.equal(outcome.unknown.events, 1, "an unknown orbital fires one error");
+  assert.ok(outcome.unknown.error, "and rejects ready");
+  assert.equal(outcome.light.status, "Orbital needs full results", "a light save says so");
+  assert.equal(outcome.light.events, 1);
+  assert.deepEqual(outcome.index, { ok: 22 });
+  assert.deepEqual(outcome.options, ["HOMO", "LUMO"], "orbitals by index in its column");
+  assert.deepEqual(outcome.renamed, ["LUMO"], "the picker follows orbitals");
+};
+
+// A page's accent wins over the dark theme's.
+const theme = async (page) => {
+  const accent = await page.evaluate(() => {
+    const viewer = document.getElementById("molden");
+    viewer.style.setProperty("--reshiki-viewer-accent", "rgb(255, 0, 0)");
+    return getComputedStyle(viewer.shadowRoot.querySelector("input[part=iso]")).accentColor;
+  });
+  assert.equal(accent, "rgb(255, 0, 0)", "the page's accent shows in dark");
+};
+
+// Playback runs from reactant to product even when the reactant has the
+// higher index, and starts over after the product.
+const reversed = async (page) => {
+  const frames = await page.evaluate(async () => {
+    const viewer = document.getElementById("claisen");
+    const path = viewer.scene.path;
+    viewer.scene.path = { ...path, reactant: 4, product: 0 };
+    viewer.frame = 4;
+    const play = viewer.shadowRoot.querySelector("[part~=play]");
+    const seen = [];
+    play.click();
+    const start = performance.now();
+    while (performance.now() - start < 700) {
+      if (seen.at(-1) !== viewer.frame) seen.push(viewer.frame);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    play.click();
+    viewer.scene.path = path;
+    return seen;
+  });
+  const run = frames.join(" ");
+  assert.ok(run.includes("4 3 2 1 0 4"), `reactant 4 to product 0, then over: ${run}`);
+};
+
 const play = async (page) => {
   const viewer = page.locator("#claisen");
   await viewer.locator("[part~=play]").click();
@@ -295,7 +500,13 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await keys(page);
     await focus(page);
     await zoom(page, name);
+    await gestures(page);
+    await stale(page);
+    await sources(page);
+    await theme(page);
+    await reversed(page);
     await play(page);
+    await reattach(page);
     assert.deepEqual(errors, [], "no page errors");
     console.log(JSON.stringify({ browser: name, ...timing }));
   } finally {

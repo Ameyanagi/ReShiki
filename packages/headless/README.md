@@ -253,28 +253,34 @@ reader can turn, zoom and, on a reaction path, scrub or play.
 - On a path, ▶ plays the frames from reactant to product at about 15 a
   second, and the slider scrubs them. Playback is not offered when the
   reader asks for reduced motion.
-- Attributes: `src` (a `.rsk`, or a `.molden` file), `format` and `result`
-  as `openScene` takes them; `orbital`, one or more orbitals to show (`HOMO`,
-  `LUMO+1`, an index, `ibo:0`, each after `beta:` for the beta column);
+- Attributes: `src` (a `.rsk`, or a URL whose path ends in `.molden`),
+  `format` and `result` (an index) as `openScene` takes them; `orbital`, one
+  or more orbitals to show (`HOMO`, `LUMO+1`, an index in its spin column,
+  `ibo:0`, each after `beta:` for the beta column);
   `orbitals`, the picker's list (by default HOMO−3 to LUMO+3, where the file
   keeps their coefficients, and a path's localized orbitals); `iso`; `frame`
   (an index, `R`, `TS` or `P`); `rotation` (`w x y z`); `theme` (`light`,
   `dark` or `auto`); and `controls`, the controls to show out of `frame`,
   `play`, `picker`, `iso`, `zoom` and `reset` (all by default).
 - `rotation`, `frame`, `zoom`, `iso`, `reset()` and `fit()` set the view from
-  script; `scene` is the open scene and `ready` settles once the first
-  orbital is drawn. `change` fires when a turn, pick or frame settles, with
-  the view in `event.detail`; `error` fires when a file cannot be drawn. A
-  light save shows "Orbital needs full results".
+  script, without a `change` event; `scene` is the open scene. `ready`
+  resolves once the orbital's picture is on the page, and rejects if the file
+  cannot be opened or the orbital asked for cannot be drawn. `change` fires
+  once per finished drag, pinch, wheel zoom, key press or control, with the
+  view in `event.detail`; `error` fires with each such failure. A file
+  without orbital coefficients shows its molecule and "Orbital needs full
+  results".
 - It renders in a shadow root. Style it through `::part()` (`stage`,
   `picture`, `status`, `bar`, `button`, `frame`, `picker`, `iso`, …) and the
   `--reshiki-viewer-ink`, `-muted`, `-bar`, `-border`, `-accent`, `-button` and
-  `-min-height` custom properties. Every viewer on a page shares the
+  `-min-height` custom properties, which win over both themes. Every viewer on a page shares the
   package's one rendering worker.
 
-`examples/viewer.html` shows three viewers; serve it with
-`bun packages/headless/examples/serve.ts` after building. The optional
-`browser-tests/viewer.mjs` checks dragging, keys, focus, zoom and playback in
+`examples/viewer.html` shows three viewers; serve it on this machine with
+`bun packages/headless/examples/serve.ts` after building (it serves only the
+demo, the package and the scene fixtures). The optional
+`browser-tests/viewer.mjs` checks dragging, keys, focus, zoom, playback,
+`change` and `ready`, and reattaching in
 Chromium, Firefox and WebKit through Playwright, without a server; run it
 with Node (`node packages/headless/browser-tests/viewer.mjs`).
 

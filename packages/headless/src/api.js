@@ -189,12 +189,12 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
             }),
           );
         },
-        // One close at a time; a close the queue turned away can be retried.
-        // A scene whose worker stopped is already gone.
+        // One close at a time, with a place in the queue however full it
+        // is. A scene whose worker stopped is already gone.
         close: () => {
           closed = true;
           builds.abort();
-          return (closing ??= figure("closeScene", [id], { pin }).catch((error) => {
+          return (closing ??= figure("closeScene", [id], { pin, reserved: true }).catch((error) => {
             if (error.lost) return;
             closing = undefined;
             throw error;

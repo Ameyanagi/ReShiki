@@ -11,12 +11,27 @@
 import { openScene } from "./index.js";
 
 const CONTROLS = ["frame", "play", "picker", "iso", "zoom", "reset"];
-const ATTRIBUTES = ["src", "format", "result", "orbital", "orbitals", "iso", "frame"];
-const VIEW = ["rotation", "theme", "controls"];
+const SOURCE = ["src", "format", "result"];
+const ATTRIBUTES = [
+  ...SOURCE,
+  "orbital",
+  "orbitals",
+  "iso",
+  "frame",
+  "rotation",
+  "theme",
+  "controls",
+];
 const ISO = [0.005, 0.2];
 const ZOOM = [0.5, 8];
-// Milliseconds after the last move before the full picture is drawn.
+// Milliseconds after the last move before the full picture is drawn, and
+// after the last wheel turn before a wheel zoom counts as done.
 const REST = 150;
+// While the reader turns, a picture the next move has already superseded
+// still lands, one move behind. While they scrub, a picture of a frame
+// already left lands only once none has for this long, so a slow machine
+// keeps moving instead of waiting for the reader to stop.
+const STALE = 100;
 // Path playback: about 15 frames a second.
 const PLAY = 1000 / 15;
 // Radians a pixel of drag turns the model, as on the desktop canvas.
@@ -24,6 +39,7 @@ const TURN = 0.01;
 // Degrees an arrow key turns it.
 const STEP = 10;
 
+const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
 // Quaternions are [w, x, y, z], as the scene takes them.
 const compose = ([aw, ax, ay, az], [bw, bx, by, bz]) => [
   aw * bw - ax * bx - ay * by - az * bz,
@@ -47,7 +63,7 @@ const clamp = (value, [low, high]) => Math.min(high, Math.max(low, value));
 // The isovalue slider runs 0–1000 on a log scale.
 const isoAt = (position) => ISO[0] * (ISO[1] / ISO[0]) ** (position / 1000);
 const isoPosition = (iso) => (1000 * Math.log(iso / ISO[0])) / Math.log(ISO[1] / ISO[0]);
-// "HOMO−1" and "α HOMO" as an attribute would write them: "HOMO-1".
+// "HOMO−1", "α HOMO" and "homo-1" all as "HOMO-1".
 const plain = (label) =>
   label
     .replace(/^[αβ] /, "")
@@ -67,14 +83,15 @@ const pick = (token) => {
 const token = (entry) =>
   (entry.spin === "beta" ? "beta:" : "") +
   (typeof entry.orbital === "object" ? `ibo:${entry.orbital.ibo}` : String(entry.orbital));
-// Whether a listed orbital is the one an attribute names.
+// Whether a listed orbital (with its `index` in its spin column) is the one
+// an attribute names.
 const names = (entry, { orbital, spin }) =>
   (spin === undefined || (entry.spin ?? "alpha") === spin) &&
   (typeof orbital === "string"
-    ? plain(entry.label) === orbital.toUpperCase()
+    ? plain(entry.label) === plain(orbital)
     : typeof orbital === "object"
       ? entry.orbital?.ibo === orbital.ibo
-      : entry.orbital === orbital);
+      : entry.index === orbital);
 // Frontier offset of a canonical label: HOMO−1 is -1, LUMO is 1.
 const frontier = (label) => {
   const match = plain(label).match(/^(HOMO|LUMO)([-+]\d+)?$/);
@@ -87,34 +104,37 @@ const list = (value) =>
     .split(/[\s,]+/)
     .filter(Boolean);
 
+// The theme's colours live in private properties; a page's
+// --reshiki-viewer-* values win over both themes.
 const STYLE = `
-:host{display:flex;flex-direction:column;position:relative;
-  --reshiki-viewer-ink:#15171c;--reshiki-viewer-muted:#5b6270;--reshiki-viewer-bar:#f4f6f9;
-  --reshiki-viewer-border:#d9dde3;--reshiki-viewer-accent:#3a78bd;--reshiki-viewer-button:#fff;
-  color:var(--reshiki-viewer-ink);font:14px/1.4 system-ui,sans-serif}
+:host{display:flex;flex-direction:column;position:relative;font:14px/1.4 system-ui,sans-serif}
 :host([hidden]){display:none}
-.dark{--reshiki-viewer-ink:#e9ecf1;--reshiki-viewer-muted:#9aa3b2;--reshiki-viewer-bar:#171b22;
-  --reshiki-viewer-border:#2c323c;--reshiki-viewer-accent:#70a9e6;--reshiki-viewer-button:#0f1217}
-.frame{display:flex;flex-direction:column;flex:1;min-height:0;color:var(--reshiki-viewer-ink)}
+.frame{--v-ink:var(--reshiki-viewer-ink,#15171c);--v-muted:var(--reshiki-viewer-muted,#5b6270);
+  --v-bar:var(--reshiki-viewer-bar,#f4f6f9);--v-border:var(--reshiki-viewer-border,#d9dde3);
+  --v-accent:var(--reshiki-viewer-accent,#3a78bd);--v-button:var(--reshiki-viewer-button,#fff)}
+.frame.dark{--v-ink:var(--reshiki-viewer-ink,#e9ecf1);--v-muted:var(--reshiki-viewer-muted,#9aa3b2);
+  --v-bar:var(--reshiki-viewer-bar,#171b22);--v-border:var(--reshiki-viewer-border,#2c323c);
+  --v-accent:var(--reshiki-viewer-accent,#70a9e6);--v-button:var(--reshiki-viewer-button,#0f1217)}
+.frame{display:flex;flex-direction:column;flex:1;min-height:0;color:var(--v-ink)}
 .stage{position:relative;flex:1;min-height:var(--reshiki-viewer-min-height,280px);
   touch-action:none;cursor:grab;outline:none;overflow:hidden}
 .stage.moving{cursor:grabbing}
-.stage:focus-visible{box-shadow:inset 0 0 0 3px var(--reshiki-viewer-accent)}
+.stage:focus-visible{box-shadow:inset 0 0 0 3px var(--v-accent)}
 .picture,.picture>svg{position:absolute;inset:0;width:100%;height:100%;display:block}
-.status{position:absolute;left:8px;bottom:6px;margin:0;font-size:12.5px;color:var(--reshiki-viewer-muted);
+.status{position:absolute;left:8px;bottom:6px;margin:0;font-size:12.5px;color:var(--v-muted);
   pointer-events:none}
 .bar{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:6px 8px;
-  background:var(--reshiki-viewer-bar);border-top:1px solid var(--reshiki-viewer-border)}
+  background:var(--v-bar);border-top:1px solid var(--v-border)}
 .bar[hidden],[hidden]{display:none!important}
-button,select{font:inherit;color:inherit;background:var(--reshiki-viewer-button);
-  border:1px solid var(--reshiki-viewer-border);border-radius:6px;min-height:32px;min-width:32px;padding:2px 8px}
+button,select{font:inherit;color:inherit;background:var(--v-button);
+  border:1px solid var(--v-border);border-radius:6px;min-height:32px;min-width:32px;padding:2px 8px}
 button{cursor:pointer}
 select{max-width:16em;text-overflow:ellipsis}
-button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--reshiki-viewer-accent);outline-offset:1px}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--v-accent);outline-offset:1px}
 .group{display:flex;align-items:center;gap:6px;min-width:0}
 .scrub{flex:1 1 12em}
-input[type=range]{accent-color:var(--reshiki-viewer-accent);min-width:6em;flex:1}
-output{font-variant-numeric:tabular-nums;color:var(--reshiki-viewer-muted);white-space:nowrap;font-size:12.5px}
+input[type=range]{accent-color:var(--v-accent);min-width:6em;flex:1}
+output{font-variant-numeric:tabular-nums;color:var(--v-muted);white-space:nowrap;font-size:12.5px}
 .hint{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 `;
 
@@ -147,7 +167,7 @@ const TEMPLATE = `
 </div>`;
 
 export class ReshikiViewer extends HTMLElement {
-  static observedAttributes = [...ATTRIBUTES, ...VIEW];
+  static observedAttributes = ATTRIBUTES;
 
   #root;
   #scene;
@@ -157,6 +177,9 @@ export class ReshikiViewer extends HTMLElement {
   #opened = false;
   // Counts loads, so a slow fetch or open never replaces a later one.
   #loads = 0;
+  #fetching;
+  // Attributes changed while out of the page, applied when it is back.
+  #pending = new Set();
   // Stops the scene's listeners and the page-wide ones.
   #listening;
   #rotation = [1, 0, 0, 0];
@@ -168,11 +191,18 @@ export class ReshikiViewer extends HTMLElement {
   #entries = [];
   #moving = false;
   #rest;
-  #painting = false;
-  #again = false;
+  #wheeling;
   #playing;
   #pointers = new Map();
+  // Whether the pointer gesture under way has changed the view.
+  #gesture = false;
   #base;
+  // Each view change is a revision; a picture lands only for the latest.
+  #revision = 0;
+  #committed = 0;
+  #landed = 0;
+  #painting = false;
+  #waiters = [];
 
   constructor() {
     super();
@@ -234,7 +264,6 @@ export class ReshikiViewer extends HTMLElement {
     this.#rotation = this.#unit(list(this.getAttribute("rotation")).map(Number)) ?? [1, 0, 0, 0];
     this.fit();
     this.#paint();
-    this.#changed();
   }
 
   /** Zoom and pan back to the whole model. */
@@ -246,7 +275,10 @@ export class ReshikiViewer extends HTMLElement {
 
   connectedCallback() {
     this.#listen();
-    if (!this.#opened) this.#load();
+    const pending = [...this.#pending];
+    this.#pending.clear();
+    if (!this.#opened || pending.some((name) => SOURCE.includes(name))) this.#load();
+    else for (const name of pending) this.#apply(name, this.getAttribute(name));
   }
 
   // A move disconnects and reconnects the element at once; only close the
@@ -257,19 +289,30 @@ export class ReshikiViewer extends HTMLElement {
       this.#stop();
       this.#listening?.abort();
       this.#listening = undefined;
+      this.#pointers.clear();
+      clearTimeout(this.#rest);
+      clearTimeout(this.#wheeling);
+      this.#moving = false;
       this.#opened = false;
       this.#loads += 1;
-      this.#scene?.close().catch(() => {});
-      this.#scene = undefined;
+      this.#fetching?.abort();
+      this.#dispose();
     });
   }
 
   attributeChangedCallback(name, before, now) {
-    if (before === now || !this.isConnected) return;
-    if (["src", "format", "result"].includes(name)) this.#load();
-    else if (["orbital", "iso"].includes(name)) this.#show();
-    else if (name === "orbitals") this.#fillPicker();
-    else if (name === "frame") {
+    if (before === now) return;
+    if (this.isConnected) this.#apply(name, now);
+    else this.#pending.add(name);
+  }
+
+  #apply(name, now) {
+    if (SOURCE.includes(name)) this.#load();
+    else if (name === "orbital" || name === "iso") this.#show().catch(() => {});
+    else if (name === "orbitals") {
+      this.#fillPicker();
+      this.#bar();
+    } else if (name === "frame") {
       this.#setFrame(now);
       this.#paint();
     } else if (name === "rotation") {
@@ -295,8 +338,11 @@ export class ReshikiViewer extends HTMLElement {
     return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
 
-  #error(error) {
-    this.#status(error.message);
+  // Reports an error once, however many waits it reaches.
+  #error(error, status = error.message) {
+    if (error.reported) return;
+    error.reported = true;
+    this.#status(status);
     this.dispatchEvent(new ErrorEvent("error", { error, message: error.message }));
   }
 
@@ -335,27 +381,46 @@ export class ReshikiViewer extends HTMLElement {
     });
   }
 
+  // Closes the scene; pictures still awaited for it never come.
+  #dispose() {
+    this.#scene?.close().catch(() => {});
+    this.#scene = undefined;
+    const gone = Object.assign(new Error("The viewer opened another scene"), { reported: true });
+    for (const waiter of this.#waiters.splice(0)) waiter.reject(gone);
+  }
+
   async #load() {
     this.#opened = true;
     const load = ++this.#loads;
     const current = () => load === this.#loads && this.isConnected;
+    this.#fetching?.abort();
+    const fetching = (this.#fetching = new AbortController());
     this.#stop();
-    const previous = this.#scene;
-    this.#scene = undefined;
-    previous?.close().catch(() => {});
+    this.#dispose();
     this.#$(".picture").textContent = "";
+    this.#entries = [];
+    this.#shown = [];
     this.#bar();
     const src = this.getAttribute("src");
-    if (!src) return;
+    if (!src) return this.#status();
     this.#status("Loading…");
     try {
-      const response = await fetch(src);
+      const result = this.getAttribute("result")?.trim();
+      if (result !== undefined && !/^\d+$/.test(result)) {
+        throw invalid(`result must be a calculation result's index, not "${result}"`);
+      }
+      const response = await fetch(src, { signal: fetching.signal });
       if (!response.ok) throw new Error(`Could not load ${src}: HTTP ${response.status}`);
       const data = new Uint8Array(await response.arrayBuffer());
+      if (!current()) return;
+      const path = new URL(src, document.baseURI).pathname;
       const format =
-        this.getAttribute("format") ?? (/\.(molden|mold)$/i.test(src) ? "molden" : "rsk");
-      const result = this.getAttribute("result");
-      const scene = await openScene(data, format, result == null ? {} : { result: Number(result) });
+        this.getAttribute("format") ?? (/\.(molden|mold)$/i.test(path) ? "molden" : "rsk");
+      const scene = await openScene(
+        data,
+        format,
+        result === undefined ? {} : { result: Number(result) },
+      );
       if (!current()) {
         scene.close().catch(() => {});
         return;
@@ -379,34 +444,36 @@ export class ReshikiViewer extends HTMLElement {
   }
 
   // The orbitals the `orbital` attribute names, at the `iso` attribute's
-  // isovalue; HOMO by default, or the first the file can draw.
+  // isovalue; HOMO by default, or the first the file can draw. Settles once
+  // their picture is on the page, or rejects, reported, if it cannot be.
   async #show() {
     const scene = this.#scene;
     if (!scene) return;
     this.#iso = clamp(Number(this.getAttribute("iso")) || 0.05, ISO);
     const drawable = scene.orbitals.filter((entry) => entry.available);
     const named = list(this.getAttribute("orbital")).map(pick);
+    if (!named.length && !drawable.length) {
+      this.#shown = [];
+      this.#syncControls();
+      return this.#status("Orbital needs full results");
+    }
     const picks = named.length
       ? named
       : drawable.some((entry) => plain(entry.label) === "HOMO")
         ? [{ orbital: "HOMO" }]
-        : drawable.slice(0, 1).map((entry) => pick(token(entry)));
+        : [pick(token(drawable[0]))];
     this.#shown = picks.map((picked) => ({ ...picked, iso: this.#iso }));
     this.#syncControls();
-    if (!drawable.length) {
-      this.#status(scene.orbitals.length ? "Orbital needs full results" : "");
-      return;
-    }
     this.#status("Building orbital…");
     try {
       await scene.showOrbitals(this.#shown);
       if (scene !== this.#scene) return;
-      this.#status();
       await this.#paint();
+      if (scene === this.#scene) this.#status();
     } catch (error) {
       if (scene !== this.#scene) return;
-      this.#status(error.code === "failed" ? "Orbital needs full results" : error.message);
-      if (error.code !== "failed") this.#error(error);
+      this.#error(error, error.code === "failed" ? "Orbital needs full results" : error.message);
+      throw error;
     }
   }
 
@@ -421,13 +488,21 @@ export class ReshikiViewer extends HTMLElement {
   }
 
   // The picker's orbitals: those `orbitals` names, else HOMO−3…LUMO+3 that
-  // the file can draw and a path's localized orbitals.
+  // the file can draw and a path's localized orbitals. Each canonical
+  // orbital keeps its index in its spin column, as an attribute writes it.
   #fillPicker() {
     const scene = this.#scene;
     const select = this.#$("select");
     select.textContent = "";
     if (!scene) return;
-    const drawable = scene.orbitals.filter((entry) => entry.available);
+    const counts = {};
+    const indexed = scene.orbitals.map((entry) => {
+      if (typeof entry.orbital === "object") return entry;
+      const spin = entry.spin ?? "alpha";
+      counts[spin] = (counts[spin] ?? -1) + 1;
+      return { ...entry, index: counts[spin] };
+    });
+    const drawable = indexed.filter((entry) => entry.available);
     const named = list(this.getAttribute("orbitals")).map(pick);
     this.#entries = named.length
       ? drawable.filter((entry) => named.some((picked) => names(entry, picked)))
@@ -436,10 +511,8 @@ export class ReshikiViewer extends HTMLElement {
           const offset = frontier(entry.label);
           return offset !== undefined && offset >= -3 && offset <= 4;
         });
-    for (const [i, entry] of this.#entries.entries()) {
-      const option = new Option(entry.label, String(i));
-      select.append(option);
-    }
+    for (const [i, entry] of this.#entries.entries())
+      select.append(new Option(entry.label, String(i)));
     select.append(
       Object.assign(new Option("Several", "several"), { disabled: true, hidden: true }),
     );
@@ -471,11 +544,13 @@ export class ReshikiViewer extends HTMLElement {
     select.value = chosen >= 0 ? String(chosen) : "several";
     this.#$("input[part=iso]").value = String(isoPosition(this.#iso));
     this.#$("output[part=iso-label]").value = `iso ${this.#iso.toPrecision(2)}`;
-    const stage = this.#$(".stage");
     const label = this.#shown.length
       ? (this.#entries[chosen]?.label ?? this.#shown.map((spec) => String(spec.orbital)).join(", "))
       : "Molecule";
-    stage.setAttribute("aria-label", path ? `${label}, frame ${this.#frame + 1}` : label);
+    this.#$(".stage").setAttribute(
+      "aria-label",
+      path ? `${label}, frame ${this.#frame + 1}` : label,
+    );
   }
 
   // Which controls show: all, or those `controls` lists; frames and playback
@@ -494,10 +569,7 @@ export class ReshikiViewer extends HTMLElement {
       zoom: wanted("zoom"),
       reset: wanted("reset"),
     };
-    for (const control of CONTROLS) {
-      const element = this.#$(`[data-control=${control}]`);
-      element.hidden = !show[control];
-    }
+    for (const control of CONTROLS) this.#$(`[data-control=${control}]`).hidden = !show[control];
     // The play button sits in the frame group: show the group for either.
     this.#$("[data-control=frame]").hidden = !show.frame && !show.play;
     this.#$("input[part=frame]").hidden = !show.frame;
@@ -505,34 +577,61 @@ export class ReshikiViewer extends HTMLElement {
     this.#$(".bar").hidden = !Object.values(show).some(Boolean);
   }
 
-  // One render at a time: a change made meanwhile draws once it is done, at
-  // the latest view, so the picture drops frames instead of trailing.
-  async #paint() {
-    const scene = this.#scene;
-    if (!scene) return;
-    if (this.#painting) {
-      this.#again = true;
-      return;
-    }
+  // Asks for a picture of the current view. Settles once it, or a later
+  // view's, is on the page; rejects if its render fails.
+  #paint() {
+    const wanted = ++this.#revision;
+    const done = new Promise((resolve, reject) => this.#waiters.push({ wanted, resolve, reject }));
+    done.catch(() => {});
+    this.#draw();
+    return done;
+  }
+
+  // One render at a time. A picture whose view changed while it rendered
+  // is dropped, but for a turn's, and the latest view renders next.
+  async #draw() {
+    if (this.#painting) return;
     this.#painting = true;
     try {
-      do {
-        this.#again = false;
-        const svg = await scene.render({
-          rotation: this.#rotation,
-          theme: this.#theme(),
-          quality: this.#moving || this.#playing ? "turning" : "full",
-          ...(scene.path ? { frame: this.#frame } : {}),
-        });
-        if (scene !== this.#scene) return;
+      while (this.#scene && this.#committed < this.#revision) {
+        const scene = this.#scene;
+        const revision = this.#revision;
+        const frame = this.#frame;
+        const settle = (outcome, value) => {
+          this.#waiters = this.#waiters.filter((waiter) => {
+            if (waiter.wanted > revision) return true;
+            waiter[outcome](value);
+            return false;
+          });
+        };
+        let svg;
+        try {
+          svg = await scene.render({
+            rotation: this.#rotation,
+            theme: this.#theme(),
+            quality: this.#moving || this.#playing ? "turning" : "full",
+            ...(scene.path ? { frame: this.#frame } : {}),
+          });
+        } catch (error) {
+          if (scene !== this.#scene) continue;
+          this.#committed = revision;
+          this.#error(error);
+          settle("reject", error);
+          continue;
+        }
+        if (scene !== this.#scene) continue;
+        const now = performance.now();
+        const superseded = revision < this.#revision;
+        const timely = this.#moving && (frame === this.#frame || now - this.#landed > STALE);
+        if (superseded && !timely) continue;
         this.#$(".frame").classList.toggle("dark", this.#theme() === "dark");
-        const picture = this.#$(".picture");
-        picture.innerHTML = svg;
+        this.#$(".picture").innerHTML = svg;
         this.#base = undefined;
         this.#place();
-      } while (this.#again);
-    } catch (error) {
-      if (scene === this.#scene) this.#error(error);
+        this.#committed = revision;
+        this.#landed = now;
+        settle("resolve");
+      }
     } finally {
       this.#painting = false;
     }
@@ -591,19 +690,21 @@ export class ReshikiViewer extends HTMLElement {
       this.#moving = false;
       this.#$(".stage").classList.remove("moving");
       this.#paint();
-      this.#changed();
     }, REST);
     this.#paint();
   }
 
+  // Plays from reactant to product, whichever way the indices run, and
+  // starts over after the product.
   #play() {
     const path = this.#scene?.path;
     if (!path || this.#playing) return;
     const start = path.reactant ?? 0;
     const end = path.product ?? path.frames - 1;
-    if (this.#frame >= end) this.#frame = start;
+    const step = Math.sign(end - start) || 1;
+    if ((end - this.#frame) * step <= 0 || (this.#frame - start) * step < 0) this.#frame = start;
     this.#playing = setInterval(() => {
-      this.#frame = this.#frame >= end ? start : this.#frame + 1;
+      this.#frame = this.#frame === end ? start : this.#frame + step;
       this.#syncControls();
       this.#paint();
     }, PLAY);
@@ -622,14 +723,15 @@ export class ReshikiViewer extends HTMLElement {
     button.setAttribute("aria-label", "Play");
     button.setAttribute("aria-pressed", "false");
     this.#paint();
-    this.#changed();
   }
 
+  // `change` fires once per finished gesture, key press or control.
   #wire() {
     const stage = this.#$(".stage");
     stage.addEventListener("pointerdown", (event) => {
       if (event.pointerType === "mouse" && event.button !== 0 && event.button !== 1) return;
       stage.setPointerCapture(event.pointerId);
+      if (!this.#pointers.size) this.#gesture = false;
       this.#pointers.set(event.pointerId, [event.clientX, event.clientY]);
     });
     stage.addEventListener("pointermove", (event) => {
@@ -640,11 +742,13 @@ export class ReshikiViewer extends HTMLElement {
         const [dx, dy] = [now[0] - last[0], now[1] - last[1]];
         this.#pointers.set(event.pointerId, now);
         if (event.shiftKey || event.buttons === 4) {
-          if (this.#zoomable()) this.#panBy(dx, dy);
-          return;
+          if (!this.#zoomable()) return;
+          this.#panBy(dx, dy);
+        } else {
+          this.#rotation = turn(this.#rotation, dx, dy);
+          this.#move();
         }
-        this.#rotation = turn(this.#rotation, dx, dy);
-        this.#move();
+        this.#gesture = true;
         return;
       }
       // Two fingers: their spread zooms, their midpoint pans.
@@ -657,22 +761,32 @@ export class ReshikiViewer extends HTMLElement {
       const mid = [(c[0] + d[0]) / 2, (c[1] + d[1]) / 2];
       this.#panBy(mid[0] - (a[0] + b[0]) / 2, mid[1] - (a[1] + b[1]) / 2);
       this.#zoomBy(spread, ...mid);
+      this.#gesture = true;
     });
+    // A release, a cancel, or capture lost to the page ends a pointer.
     const release = (event) => {
-      if (this.#pointers.delete(event.pointerId) && !this.#pointers.size && !this.#moving)
+      if (this.#pointers.delete(event.pointerId) && !this.#pointers.size && this.#gesture) {
+        this.#gesture = false;
         this.#changed();
+      }
     };
-    stage.addEventListener("pointerup", release);
-    stage.addEventListener("pointercancel", release);
-    stage.addEventListener("dblclick", () => this.reset());
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      stage.addEventListener(type, release);
+    }
+    stage.addEventListener("dblclick", () => {
+      this.reset();
+      this.#changed();
+    });
     // Only Ctrl/⌘ with the wheel zooms (a trackpad pinch sends Ctrl); a plain
-    // wheel scrolls the page.
+    // wheel scrolls the page. A run of wheel turns is one gesture.
     stage.addEventListener(
       "wheel",
       (event) => {
         if (!(event.ctrlKey || event.metaKey) || !this.#zoomable()) return;
         event.preventDefault();
         this.#zoomBy(Math.exp(-event.deltaY / 300), event.clientX, event.clientY);
+        clearTimeout(this.#wheeling);
+        this.#wheeling = setTimeout(() => this.#changed(), REST);
       },
       { passive: false },
     );
@@ -699,10 +813,14 @@ export class ReshikiViewer extends HTMLElement {
         this.#setFrame(this.#frame + (event.key === "PageUp" ? -1 : 1));
         this.#move();
       } else {
-        if (event.key === "Escape") this.#stop();
+        if (event.key === "Escape" && this.#playing) {
+          this.#stop();
+          this.#changed();
+        }
         return;
       }
       event.preventDefault();
+      this.#changed();
     });
 
     const slider = this.#$("input[part=frame]");
@@ -711,9 +829,12 @@ export class ReshikiViewer extends HTMLElement {
       this.#setFrame(slider.value);
       this.#move();
     });
-    this.#$("[data-control=play]").addEventListener("click", () =>
-      this.#playing ? this.#stop() : this.#play(),
-    );
+    slider.addEventListener("change", () => this.#changed());
+    this.#$("[data-control=play]").addEventListener("click", () => {
+      if (this.#playing) this.#stop();
+      else this.#play();
+      this.#changed();
+    });
     const select = this.#$("select");
     select.addEventListener("change", () => {
       const entry = this.#entries[Number(select.value)];
@@ -730,10 +851,15 @@ export class ReshikiViewer extends HTMLElement {
       this.setAttribute("iso", isoAt(Number(iso.value)).toPrecision(2));
       this.#changed();
     });
-    this.#$("[part~=zoom-in]").addEventListener("click", () => this.#zoomBy(1.25));
-    this.#$("[part~=zoom-out]").addEventListener("click", () => this.#zoomBy(0.8));
-    this.#$("[part~=fit]").addEventListener("click", () => this.fit());
-    this.#$("[data-control=reset]").addEventListener("click", () => this.reset());
+    const press = (selector, action) =>
+      this.#$(selector).addEventListener("click", () => {
+        action();
+        this.#changed();
+      });
+    press("[part~=zoom-in]", () => this.#zoomBy(1.25));
+    press("[part~=zoom-out]", () => this.#zoomBy(0.8));
+    press("[part~=fit]", () => this.fit());
+    press("[data-control=reset]", () => this.reset());
   }
 
   #zoomable() {
