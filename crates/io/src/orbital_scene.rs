@@ -30,7 +30,9 @@ const SIZE: f32 = 240.;
 /// Side of a path frame's square, the single model's frame.
 const SIDE: f32 = 0.88 * SIZE;
 /// The desktop's default isovalue.
-const ISO: f32 = 0.05;
+pub const DEFAULT_ISO: f32 = 0.05;
+/// The isovalues a scene draws, in bohr⁻³⁄².
+pub const ISO_RANGE: std::ops::RangeInclusive<f32> = 0.005..=0.2;
 /// Orbitals one render may show.
 const MAX_SHOWN: usize = 8;
 /// Meshes kept for orbitals no longer shown, so showing them again is instant.
@@ -203,7 +205,7 @@ pub enum Pick {
 }
 
 /// One orbital to show.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shown {
     pub orbital: Pick,
@@ -220,11 +222,11 @@ pub struct Shown {
 }
 
 fn default_iso() -> f32 {
-    ISO
+    DEFAULT_ISO
 }
 
 /// How to draw the scene.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct View {
     /// Unit quaternion `[w, x, y, z]`; normalized, identity when not given.
@@ -264,7 +266,7 @@ pub struct Progress {
     pub nearer: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
@@ -522,7 +524,7 @@ impl Scene {
         }
         let mut next = Vec::with_capacity(shown.len());
         for spec in shown {
-            if !(0.005..=0.2).contains(&spec.iso) {
+            if !ISO_RANGE.contains(&spec.iso) {
                 return Err(invalid("Orbital isovalue must be between 0.005 and 0.2"));
             }
             let key = Key {
@@ -942,6 +944,12 @@ impl Scene {
         orbital::orbital_meshes(&field, &points, iso)
             .ok_or_else(|| failed("The surface reaches past the grid at this isovalue; raise it"))
     }
+}
+
+/// Whether `result` keeps the coefficient rows [`Scene::open`] looks for
+/// when no result is named.
+pub fn keeps_rows(doc: &Document, result: &CalcResult) -> bool {
+    single(doc, result, true).is_some() || path(result, true).is_some()
 }
 
 /// A result with stored rows and their basis, at its own geometry.

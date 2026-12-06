@@ -18,7 +18,7 @@ fn shown(orbital: Pick) -> Shown {
     Shown {
         orbital,
         spin: None,
-        iso: ISO,
+        iso: DEFAULT_ISO,
         colors: None,
     }
 }
@@ -636,7 +636,7 @@ fn desktop_and_scene_homo(
             spin: Spin::Alpha,
             index: homo as u32,
         },
-        iso: ISO,
+        iso: DEFAULT_ISO,
         look: Look::default(),
         snapshot: None,
     });
@@ -649,7 +649,7 @@ fn desktop_and_scene_homo(
     let points = model.frame_positions();
     let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
     let field = orbital::OrbitalField::new(basis, &row, &centres).unwrap();
-    let meshes = orbital::orbital_meshes(&field, &points, ISO).unwrap();
+    let meshes = orbital::orbital_meshes(&field, &points, DEFAULT_ISO).unwrap();
     draw::register(draw::key(&doc, model).unwrap(), Arc::new(meshes));
     let desktop = scene::svg(&doc);
 
@@ -902,7 +902,7 @@ fn parity_references() {
         let points = doc.models[0].frame_positions();
         let centres: Vec<[f64; 3]> = points.iter().map(|p| p.map(f64::from)).collect();
         let field = orbital::OrbitalField::new(basis, &row, &centres).unwrap();
-        let meshes = orbital::orbital_meshes(&field, &points, ISO).unwrap();
+        let meshes = orbital::orbital_meshes(&field, &points, DEFAULT_ISO).unwrap();
         let key = format!("{}parity-{tag}", draw::PATH_ORBITAL);
         draw::register_path(key.clone(), Arc::new(meshes));
         doc.models[0].surface = Some(Figure {
@@ -911,7 +911,7 @@ fn parity_references() {
                 spin: Spin::Alpha,
                 index: 0,
             },
-            iso: ISO,
+            iso: DEFAULT_ISO,
             look: Look::default(),
             snapshot: None,
         });

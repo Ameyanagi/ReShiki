@@ -600,6 +600,22 @@ async fn alternative_names_render_with_accessible_copy_actions_without_font_snap
     );
     let snapshot = collect.snapshot();
     assert!(snapshot.duplicate_ids.is_empty());
+    let copy_name = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.id == "naming.copy-name")
+        .ok_or("Missing Copy name")?;
+    let provenance = app
+        .tab
+        .naming
+        .structure
+        .as_ref()
+        .unwrap()
+        .1
+        .provenance
+        .label();
+    assert_eq!(copy_name.value.as_deref(), Some(provenance.as_str()));
+
     for (index, name) in names.iter().enumerate() {
         let id = format!("naming-alternative-copy-{index}");
         let node = snapshot.nodes.iter().find(|node| node.id == id).ok_or(id)?;
