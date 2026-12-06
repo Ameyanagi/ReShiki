@@ -1,5 +1,7 @@
 //! Review both reaction sides while keeping uncommon calculation settings folded.
-use super::{Action, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, send, species};
+use super::{
+    Action, ENDPOINT_WARNING, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, send, species,
+};
 
 /// Beside an enabled scan button.
 const SCAN_HINT: &str = "Orbital symmetry along a rigid approach · no barrier";
@@ -24,6 +26,30 @@ impl App {
         &'a self,
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
+        if let Some(warning) = &self.tab.xtb.ts_endpoint_warning {
+            let content = column![
+                text(warning.title).size(21),
+                line(ENDPOINT_WARNING, Tone::Warning),
+                row![
+                    accessible_command("ts.review.cancel", "Cancel", "Cancel")
+                        .on_press(send(Action::Cancel)),
+                    Space::new().width(Length::Fill),
+                    accessible_command("ts.review.accept", "Continue", "Continue")
+                        .style(crate::appearance::primary)
+                        .on_press(send(Action::Accept)),
+                ]
+                .spacing(8),
+            ]
+            .spacing(12);
+            return modal(
+                base,
+                content.into(),
+                510.,
+                260.,
+                Placement::Fit,
+                send(Action::Cancel),
+            );
+        }
         let Some(dialog) = &self.tab.xtb.ts_review else {
             return base;
         };
@@ -39,6 +65,9 @@ impl App {
             .size(21),
         ]
         .spacing(12);
+        if dialog.endpoint_warning {
+            content = content.push(line(ENDPOINT_WARNING, Tone::Warning));
+        }
         if let Some(subtitle) = dialog.subtitle() {
             content = content.push(line(subtitle, Tone::Muted));
         }
@@ -337,9 +366,13 @@ impl App {
                 },
             ));
         }
-        let run = match level {
-            Some(level) => level.button(&dialog.run_label()),
-            None => dialog.run_label(),
+        let run = if dialog.endpoint_warning {
+            "Continue".into()
+        } else {
+            match level {
+                Some(level) => level.button(&dialog.run_label()),
+                None => dialog.run_label(),
+            }
         };
         let edit = if dialog.detached_map {
             accessible_command(
