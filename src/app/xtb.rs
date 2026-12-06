@@ -1009,11 +1009,17 @@ impl App {
                 }
             };
         }
+        // A 2→2 search starts from both reactants in one model: their
+        // encounter complex.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let encounter = run.ts.as_ref().is_some_and(|live| live.request.encounter());
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+        let encounter = false;
         // A run the user starts takes the whole model, which may hold a
         // complex; a reaction's species and a conformer search take one
         // molecule.
         let launch = |doc: &Document| {
-            let launch = if run.reaction.is_none() && run.search.is_none() {
+            let launch = if encounter || (run.reaction.is_none() && run.search.is_none()) {
                 science::launch_model
             } else {
                 science::launch
@@ -1035,6 +1041,17 @@ impl App {
         } else {
             launch(&self.tab.doc)
         };
+        // A complex already in the drawing is reused; otherwise one is built.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if encounter
+            && run.generated.is_none()
+            && !launch.as_ref().is_ok_and(|launch| {
+                launch.atoms.iter().flatten().count() == run.atoms.len()
+                    && run.atoms.iter().all(|id| launch.atoms.contains(&Some(*id)))
+            })
+        {
+            return self.xtb_ts_encounter();
+        }
         match launch {
             Ok(launch) => self.xtb_start(launch),
             Err(science::ScienceError::NoModel | science::ScienceError::StaleModel)

@@ -1043,6 +1043,21 @@ fn unsupported_barrier_falls_back_to_energy_and_no_effective_output_blocks_calcu
         atom.element = if atom.map_num == 1 { "O" } else { "C" }.into();
         atom.charge = 0;
     }
+    // A third molecule on each side: 3→3 has no barrier search.
+    for (product, x) in [(false, 44.), (true, 229.)] {
+        let ne = doc.add_atom("Ne", Point::new(x, 0.));
+        doc.atom_mut(ne).unwrap().map_num = 3;
+        let reaction = &mut doc.reactions[0];
+        let side = if product {
+            &mut reaction.products
+        } else {
+            &mut reaction.reactants
+        };
+        side.push(Participant {
+            atoms: vec![ne],
+            coefficient: 1,
+        });
+    }
     for (energy, free) in [(false, false), (true, false), (false, true)] {
         let mut app = app(doc.clone(), arrow);
         app.tab.xtb.ts_card.reaction_energy = energy;
@@ -2186,7 +2201,7 @@ fn imbalance_names_the_element_and_charge_difference() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
-fn imbalance_blocks_accept_and_two_to_two_allows_reaction_energy() {
+fn imbalance_blocks_accept_and_three_to_three_allows_reaction_energy() {
     let (doc, arrow) = ions(true);
     let mut blocked = app(doc, arrow);
     open(&mut blocked, Mode::Energy);
@@ -2205,6 +2220,20 @@ fn imbalance_blocks_accept_and_two_to_two_allows_reaction_energy() {
     for atom in &mut doc.atoms {
         atom.element = if atom.map_num == 1 { "O" } else { "C" }.into();
         atom.charge = 0;
+    }
+    for (x, product) in [(44., false), (229., true)] {
+        let n = doc.add_atom("N", Point::new(x, 0.));
+        doc.atom_mut(n).unwrap().map_num = 3;
+        let side = &mut doc.reactions[0];
+        let side = if product {
+            &mut side.products
+        } else {
+            &mut side.reactants
+        };
+        side.push(Participant {
+            atoms: vec![n],
+            coefficient: 1,
+        });
     }
     let mut app = app(doc, arrow);
     open(&mut app, Mode::TransitionState);

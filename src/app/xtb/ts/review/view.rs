@@ -311,6 +311,9 @@ impl App {
                 );
             }
         }
+        if let Some(encounter) = dialog.encounter_line() {
+            content = content.push(line(encounter, Tone::Muted));
+        }
         if let Some(free_energy) = dialog.free_energy_line() {
             content = content.push(line(free_energy, Tone::Muted));
         }

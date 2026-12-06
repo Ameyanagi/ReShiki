@@ -685,22 +685,58 @@ fn unmapped_counts_cover_both_sides() {
     );
 }
 
+/// Cl⁻ + CH₃Br → CH₃Cl + Br⁻ starts from both reactants: C–Cl forms and
+/// C–Br breaks. Grouping two molecules in one participant counts them apart.
 #[test]
-fn two_to_two_is_unsupported_even_when_components_share_one_participant() {
+fn two_to_two_starts_from_both_reactants() {
+    let mut doc = Document::default();
+    let chloride = molecule(&mut doc, &[("Cl", 1)], &[]);
+    let methyl_bromide = molecule(&mut doc, &[("C", 2), ("Br", 3)], &[(2, 3, 1)]);
+    let methyl_chloride = molecule(&mut doc, &[("Cl", 1), ("C", 2)], &[(1, 2, 1)]);
+    let bromide = molecule(&mut doc, &[("Br", 3)], &[]);
+    doc.atom_mut(chloride[&1]).unwrap().charge = -1;
+    doc.atom_mut(bromide[&3]).unwrap().charge = -1;
+    let arrow = assign(
+        &mut doc,
+        &[&chloride, &methyl_bromide],
+        &[&methyl_chloride, &bromide],
+    );
+    let planned = plan(&doc, arrow).unwrap();
+    assert_eq!(planned.start, Side::Reactant);
+    assert_eq!(planned.shape, (2, 2));
+    let mut start = planned.start_atoms.clone();
+    start.sort_unstable();
+    assert_eq!(
+        start,
+        [chloride[&1], methyl_bromide[&2], methyl_bromide[&3]]
+    );
+    assert_eq!(planned.form, [(chloride[&1], methyl_bromide[&2])]);
+    assert_eq!(planned.break_, [(methyl_bromide[&2], methyl_bromide[&3])]);
+    let grouped = doc.reactions[0].products.pop().unwrap();
+    doc.reactions[0].products[0].atoms.extend(grouped.atoms);
+    assert_eq!(plan(&doc, arrow).map(|p| p.shape), Ok((2, 2)));
+}
+
+/// Three molecules on a side stay out of reach.
+#[test]
+fn three_molecules_on_a_side_are_unsupported() {
     let mut doc = Document::default();
     let a = molecule(&mut doc, &[("C", 1)], &[]);
     let b = molecule(&mut doc, &[("O", 2)], &[]);
-    let c = molecule(&mut doc, &[("C", 1)], &[]);
-    let d = molecule(&mut doc, &[("O", 2)], &[]);
-    let arrow = assign(&mut doc, &[&a, &b], &[&c, &d]);
-    let expected = Err(TsPlanError::Shape {
-        reactants: 2,
-        products: 2,
-    });
-    assert_eq!(plan(&doc, arrow), expected);
-    let grouped = doc.reactions[0].products.pop().unwrap();
-    doc.reactions[0].products[0].atoms.extend(grouped.atoms);
-    assert_eq!(plan(&doc, arrow), expected);
+    let c = molecule(&mut doc, &[("N", 3)], &[]);
+    let d = molecule(
+        &mut doc,
+        &[("C", 1), ("O", 2), ("N", 3)],
+        &[(1, 2, 1), (2, 3, 1)],
+    );
+    let arrow = assign(&mut doc, &[&a, &b, &c], &[&d]);
+    assert_eq!(
+        plan(&doc, arrow),
+        Err(TsPlanError::Shape {
+            reactants: 3,
+            products: 1,
+        })
+    );
 }
 
 #[test]

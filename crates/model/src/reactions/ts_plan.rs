@@ -23,7 +23,8 @@ pub enum Side {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TsPlan {
-    /// The single-molecule side. For a 1→1 reaction, start with the reactant.
+    /// The side the search starts from: the single-molecule side, else the
+    /// reactants (1→1 and 2→2).
     pub start: Side,
     /// All drawing atom IDs of the molecule used to generate the 3D model.
     pub start_atoms: Vec<u64>,
@@ -50,7 +51,7 @@ pub struct TsPlan {
 pub enum TsPlanError {
     #[error("Assign reactants and products first")]
     NotReaction,
-    #[error("Transition-state search handles 1→1, 1→2 and 2→1 reactions")]
+    #[error("Transition-state search handles 1→1, 1→2, 2→1 and 2→2 reactions")]
     Shape { reactants: usize, products: usize },
     #[error("Atom map: {mapped} of {heavy} heavy atoms. Map every heavy atom first.")]
     Unmapped { mapped: usize, heavy: usize },
@@ -130,7 +131,7 @@ fn plan_inner(doc: &Document, arrow: u64, check_drawn_charge: bool) -> Result<Ts
     let product_molecules = side_molecules(doc, products)?;
     let shape = (reactant_molecules.len(), product_molecules.len());
     let start = match shape {
-        (1, 1 | 2) => Side::Reactant,
+        (1, 1 | 2) | (2, 2) => Side::Reactant,
         (2, 1) => Side::Product,
         (reactants, products) => {
             return Err(TsPlanError::Shape {

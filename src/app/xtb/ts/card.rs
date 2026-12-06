@@ -692,7 +692,7 @@ impl App {
         shape: (usize, usize),
     ) -> Option<&'static str> {
         let (target, note) = match shape {
-            (1, 1 | 2) => (
+            (1, 1 | 2) | (2, 2) => (
                 &reaction.products,
                 "Stereochemistry of the drawn product is not checked; compare it with the result.",
             ),
@@ -1068,6 +1068,9 @@ impl App {
         );
         let barrier_gibbs =
             barrier.and_then(|_| result.and_then(|result| view::barrier_gibbs_kcal(result)));
+        // 2→2 measures the barrier from the encounter complex, whose
+        // reactant energies ran with this search.
+        let encounter = plan.as_ref().is_ok_and(|plan| plan.shape == (2, 2));
         let unreliable =
             failed.is_some() || presentation.as_ref().is_some_and(|view| !view.reliable());
         let reference = if batch.is_some() {
@@ -1115,13 +1118,13 @@ impl App {
                         energy_number(
                             unit,
                             method,
-                            if barrier.is_some() && batch.is_some() {
+                            if barrier.is_some() && batch.is_some() && !encounter {
                                 "Previous barrier ΔE‡"
                             } else {
                                 "Barrier ΔE‡"
                             },
                             barrier,
-                            None,
+                            encounter.then_some("from the encounter complex"),
                             "ΔG‡",
                             barrier_gibbs,
                         )

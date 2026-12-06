@@ -22,6 +22,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 pub(super) mod card;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+mod encounter;
 pub(super) mod energy;
 pub(in crate::app) mod export;
 pub(in crate::app) mod irc;
@@ -125,6 +127,12 @@ impl Request {
             method: self.method,
             solvent: self.solvent,
         }
+    }
+
+    /// A 2→2 search, which starts from the reactants' encounter complex.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn encounter(&self) -> bool {
+        self.plan.shape == (2, 2)
     }
 
     pub(super) fn refined_from(&self) -> Option<TransitionStateId> {
@@ -475,12 +483,21 @@ pub(super) fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> 
     let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
     let mut linked = atoms.iter().flatten().peekable();
     linked.peek()?;
-    reaction
-        .reactants
-        .iter()
-        .chain(&reaction.products)
-        .any(|participant| linked.clone().all(|id| participant.atoms.contains(id)))
-        .then_some(arrow)
+    // One molecule, or a 2→2 search's complex of both reactants.
+    let side = |side: &[reshiki::reactions::Participant]| {
+        linked.clone().all(|id| {
+            side.iter()
+                .any(|participant| participant.atoms.contains(id))
+        })
+    };
+    let complex = reaction.reactants.len() == 2 && side(&reaction.reactants);
+    (complex
+        || reaction
+            .reactants
+            .iter()
+            .chain(&reaction.products)
+            .any(|participant| linked.clone().all(|id| participant.atoms.contains(id))))
+    .then_some(arrow)
 }
 
 pub(super) fn not_verified(result: &CalcResult) -> bool {
@@ -1066,6 +1083,45 @@ impl App {
         })
     }
 
+    /// Build a 2→2 search's encounter complex from the reactants' optimized
+    /// geometries at its level and start from it. The complex joins the
+    /// drawing with the result, in the same Undo step.
+    pub(super) fn xtb_ts_encounter(&mut self) -> Task<Message> {
+        let built = self
+            .xtb_live_ts()
+            .ok_or_else(|| "the search stopped".to_owned())
+            .and_then(|live| {
+                let request = &live.request;
+                let reactants = self
+                    .tab
+                    .xtb
+                    .energy_state
+                    .reactant_frames(&self.tab.doc, request.arrow, request.level())
+                    .ok_or("the reactants have no optimized geometry at this level")?;
+                encounter::model(
+                    &self.tab.doc,
+                    &reactants,
+                    &request.plan.form,
+                    &request.plan.break_,
+                )
+            });
+        match built {
+            Ok(model) => {
+                let model = crate::app::models3d::CalculationModel::new(&self.tab.doc, model, None);
+                if let Some(run) = &mut self.tab.xtb.run {
+                    run.generated = Some(model);
+                }
+                self.xtb_launch()
+            }
+            Err(error) => {
+                self.xtb_fail(state::Failure::Other(format!(
+                    "Can't build the encounter complex: {error}"
+                )));
+                Task::none()
+            }
+        }
+    }
+
     pub(super) fn xtb_ts_start(&mut self, launch: reshiki::science::Launch) -> Task<Message> {
         let Some(live) = self.xtb_live_ts() else {
             return Task::none();
@@ -1155,6 +1211,7 @@ impl App {
                 let request = live.request.clone();
                 let level = request.level();
                 let endpoint_task = request.endpoint_task();
+                let encounter = request.encounter();
                 let attempt = run.attempt();
                 let Some(launch) = run.launch.take() else {
                     return Task::none();
@@ -1235,6 +1292,18 @@ impl App {
                 let has_discovered_path = session.extras.discovered_path.is_some();
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));
+                // The separated-species energies were calculated for this search.
+                if encounter
+                    && let Some(stored) = self.tab.doc.science.results.last()
+                    && saved_search(&stored.result).and_then(|search| search.arrow)
+                        == Some(request.arrow)
+                {
+                    let result = Arc::clone(&stored.result);
+                    self.tab
+                        .xtb
+                        .energy_state
+                        .link_search(request.arrow, level, &result);
+                }
                 let orbitals = self.xtb_queue_orbitals(paths, Some(request.arrow));
                 // The path may start from a reactive conformer. When the search
                 // could not verify a barrier, calculate the requested endpoint
@@ -1263,7 +1332,7 @@ impl App {
                             endpoint_task,
                             Some(reason),
                             level,
-                            search,
+                            (search, None),
                         ),
                     ]);
                 }
@@ -1298,7 +1367,7 @@ impl App {
                         task,
                         Some(reason),
                         level,
-                        None,
+                        (None, None),
                     );
                 }
                 return Task::none();

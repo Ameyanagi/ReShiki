@@ -48,7 +48,15 @@ struct Batch {
     inputs: Vec<Input>,
     active: Option<u64>,
     review: bool,
+    /// What starts once every species has its energy: a 2→2 search.
+    then: Option<Then>,
 }
+
+pub(in crate::app::xtb) type Then = Box<dyn FnOnce(&mut App) -> Task<Message>>;
+
+/// A reactant's optimized frame, with the drawing atom of each frame atom.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub(in crate::app::xtb) type ReactantFrame = (Arc<Frame>, Vec<Option<u64>>);
 
 impl Batch {
     fn is_current(&self, doc: &Document) -> bool {
@@ -635,6 +643,50 @@ impl State {
         }
     }
 
+    /// Each reactant's optimized geometry at `level` from a current
+    /// summary, with the drawing atom of each frame atom.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(in crate::app::xtb) fn reactant_frames(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        level: Level,
+    ) -> Option<Vec<ReactantFrame>> {
+        let summary = self.summaries.iter().rev().find(|summary| {
+            summary.arrow == arrow
+                && summary.level == level.effective()
+                && snapshot(doc, arrow, &summary.species).as_ref() == Some(&summary.snapshot)
+        })?;
+        summary
+            .species
+            .iter()
+            .zip(&summary.inputs)
+            .filter(|(species, _)| !species.product)
+            .map(|(_, input)| {
+                let atoms = doc.science.attachment(input.attachment?)?.atoms.clone();
+                Some((Arc::clone(input.frame(doc)?), atoms))
+            })
+            .collect()
+    }
+
+    /// The search a summary's energies were calculated for.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(in crate::app::xtb) fn link_search(
+        &mut self,
+        arrow: u64,
+        level: Level,
+        search: &Arc<CalcResult>,
+    ) {
+        if let Some(summary) = self
+            .summaries
+            .iter_mut()
+            .rev()
+            .find(|summary| summary.arrow == arrow && summary.level == level.effective())
+        {
+            summary.preceding_ts.push(Arc::downgrade(search));
+        }
+    }
+
     pub(in crate::app::xtb) fn in_progress(&self) -> bool {
         self.batch.is_some()
     }
@@ -681,7 +733,14 @@ impl App {
         barrier_refusal: Option<String>,
     ) -> Task<Message> {
         let level = self.xtb_level();
-        self.xtb_reaction_energy_begin_at_level(arrow, species, task, barrier_refusal, level, None)
+        self.xtb_reaction_energy_begin_at_level(
+            arrow,
+            species,
+            task,
+            barrier_refusal,
+            level,
+            (None, None),
+        )
     }
 
     pub(super) fn xtb_reaction_energy_begin_at_level(
@@ -691,7 +750,7 @@ impl App {
         task: CalcTask,
         barrier_refusal: Option<String>,
         level: Level,
-        unverified_search: Option<Arc<CalcResult>>,
+        (unverified_search, then): (Option<Arc<CalcResult>>, Option<Then>),
     ) -> Task<Message> {
         // GFN-FF in any solvent is the gas phase, one level.
         let level = level.effective();
@@ -722,6 +781,7 @@ impl App {
             inputs: Vec::new(),
             active: None,
             review: false,
+            then,
         });
         self.xtb_reaction_energy_next()
     }
@@ -738,6 +798,7 @@ impl App {
                 return Task::none();
             }
             let Some(species) = batch.species.get(batch.next).cloned() else {
+                let then = batch.then.take();
                 let Some(totals) = input_totals(
                     &self.tab.doc,
                     &batch.species,
@@ -781,7 +842,7 @@ impl App {
                 });
                 self.xtb_follow_energy_batch_profile(batch.arrow, &batch.unverified_searches);
                 self.xtb_show_reaction_energy(batch.arrow, batch.level);
-                return Task::none();
+                return then.map_or_else(Task::none, |then| then(self));
             };
             if let Some(input) = reusable(&self.tab.doc, &species, batch.task, batch.level) {
                 batch.inputs.push(input);

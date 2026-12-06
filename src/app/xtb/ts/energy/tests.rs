@@ -1106,7 +1106,7 @@ mod execution {
             CalcTask::Optimize,
             None,
             gas,
-            None,
+            (None, None),
         );
         assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
 

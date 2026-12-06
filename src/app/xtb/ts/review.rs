@@ -38,7 +38,9 @@ pub(in crate::app::xtb) struct EndpointWarning {
     cycle: Option<u64>,
 }
 
-pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
+pub(super) const ENCOUNTER_LINE: &str =
+    "Optimizes each reactant, then adds their encounter complex to the drawing as a 3D model";
+pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2, 2→1 and 2→2 reactions. Reaction energy works for any stoichiometry.";
 /// A map that keeps every bond, as an identity map of a degenerate
 /// rearrangement does. Pinning one pair usually finds the reaction.
 pub(super) const NO_CHANGE_NOTE: &str = "No bond changes. Pick one pair. ReShiki matches the rest.";
@@ -803,6 +805,15 @@ impl Dialog {
     /// because the results attach to the saved reaction.
     fn energy_alone(&self) -> bool {
         self.energy_only() || (self.mode == Mode::Energy && self.energy_accepted)
+    }
+
+    /// A 2→2 search adds the complex it starts from to the drawing.
+    pub(super) fn encounter_line(&self) -> Option<&'static str> {
+        (self.mode == Mode::TransitionState
+            && !self.energy_only()
+            && self.scheme.is_none()
+            && self.plan.as_ref().is_ok_and(|plan| plan.shape == (2, 2)))
+        .then_some(ENCOUNTER_LINE)
     }
 
     fn free_energy_line(&self) -> Option<&'static str> {
@@ -1752,8 +1763,7 @@ impl App {
                 .iter()
                 .chain(&reaction.products)
                 .all(|participant| participant.coefficient == 1)
-            && species::shape(&source, reaction)
-                .is_ok_and(|shape| matches!(shape, (1, 1 | 2) | (2, 1)))
+            && species::shape(&source, reaction).is_ok_and(|shape| matches!(shape, (1 | 2, 1 | 2)))
     }
 
     pub(in crate::app) fn xtb_can_calculate_reaction(&self, arrow: u64) -> bool {
@@ -2041,7 +2051,7 @@ impl App {
             !fallback && matches!(changes, Err(TsPlanError::UnmappedIsotopeHydrogen));
         let mapping = if fallback {
             Mapping::Drawing
-        } else if mode == Mode::TransitionState && !matches!(shape, (1, 1 | 2) | (2, 1)) {
+        } else if mode == Mode::TransitionState && !matches!(shape, (1 | 2, 1 | 2)) {
             Mapping::Failed(SHAPE_NOTE.into())
         } else if reaction
             .reactants
@@ -2406,8 +2416,8 @@ impl App {
                     document,
                     plan: plan.clone(),
                     images,
-                    charge: start.charge,
-                    multiplicity: start.multiplicity,
+                    charge: start.0,
+                    multiplicity: start.1,
                     automatic: proposal.is_some(),
                 })
             })();
@@ -2499,16 +2509,45 @@ impl App {
                 let Ok(plan) = dialog.plan else {
                     return Task::none();
                 };
-                let start = match species::ts_state(&species, plan.start) {
+                let (charge, multiplicity) = match species::ts_state(&species, plan.start) {
                     Ok(start) => start,
                     Err(error) => return self.review_error(error),
                 };
-                let unpaired = start.multiplicity - 1;
+                let unpaired = multiplicity - 1;
+                // 2→2 starts from the two reactants' optimized geometries,
+                // which also give the separated-species energies.
+                if plan.shape == (2, 2) && !matches!(dialog.retry, Some(Retry::Gxtb(_))) {
+                    let (free_energy, retry) = (dialog.free_energy, dialog.retry);
+                    let task = if free_energy {
+                        CalcTask::OptFreq
+                    } else {
+                        CalcTask::Optimize
+                    };
+                    let search = move |app: &mut App| {
+                        app.xtb_ts_begin(
+                            arrow,
+                            plan,
+                            images,
+                            (charge, unpaired),
+                            (free_energy, None),
+                            retry,
+                        )
+                    };
+                    let level = self.xtb_level();
+                    return self.xtb_reaction_energy_begin_at_level(
+                        arrow,
+                        species,
+                        task,
+                        None,
+                        level,
+                        (None, Some(Box::new(search))),
+                    );
+                }
                 self.xtb_ts_begin(
                     arrow,
                     plan,
                     images,
-                    (start.charge, unpaired),
+                    (charge, unpaired),
                     (
                         dialog.free_energy,
                         dialog.energy_fallback.then_some(species),

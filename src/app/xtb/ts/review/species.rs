@@ -524,25 +524,32 @@ fn difference<'a>(inputs: impl Iterator<Item = (&'a Input, i32)>) -> (Counts, i6
 
 /// The TS calculation follows one spin surface. Two fragments can couple
 /// to any spin from their difference to their sum in integer steps.
-pub(super) fn ts_state(species: &[Species], start: Side) -> Result<&Species, String> {
+/// The search's charge and multiplicity: the start side's species together,
+/// in the lowest spin state both sides can share.
+pub(super) fn ts_state(species: &[Species], start: Side) -> Result<(i32, u32), String> {
     let product = start == Side::Product;
-    let start = species
+    let spins = |product: bool| {
+        let mut fragments = species
+            .iter()
+            .filter(|item| item.product == product)
+            .map(|item| u64::from(item.multiplicity - 1));
+        let first = fragments.next()?;
+        let second = fragments.next().unwrap_or(0);
+        Some(first.abs_diff(second)..=first + second)
+    };
+    let (Some(start_spins), Some(other)) = (spins(product), spins(!product)) else {
+        return Err("The reaction drawing changed".into());
+    };
+    let spin = start_spins
+        .step_by(2)
+        .find(|spin| other.contains(spin) && (other.end() - spin).is_multiple_of(2))
+        .ok_or(
+            "The reviewed unpaired electron counts cannot share one spin state along the reaction path",
+        )?;
+    let charge = species
         .iter()
-        .find(|item| item.product == product)
-        .ok_or("The reaction drawing changed")?;
-    let mut fragments = species
-        .iter()
-        .filter(|item| item.product != product)
-        .map(|item| u64::from(item.multiplicity - 1));
-    let first = fragments.next().ok_or("The reaction drawing changed")?;
-    let second = fragments.next().unwrap_or(0);
-    let spin = u64::from(start.multiplicity - 1);
-    let maximum = first + second;
-    if !(first.abs_diff(second)..=maximum).contains(&spin) || !(maximum - spin).is_multiple_of(2) {
-        return Err(
-            "The reviewed unpaired electron counts cannot share one spin state along the reaction path"
-                .into(),
-        );
-    }
-    Ok(start)
+        .filter(|item| item.product == product)
+        .map(|item| item.charge)
+        .sum();
+    Ok((charge, spin as u32 + 1))
 }
