@@ -302,6 +302,12 @@ impl App {
         let mut report = optimization(start, end);
         report.computed.settings.charge = config.charge;
         report.computed.settings.uhf = config.unpaired;
+        report.computed.settings.solvent = config.solvent.map(|name| reshiki::qcdata::Solvent {
+            model: reshiki::qcdata::SolventModel::Alpb,
+            name: name.into(),
+            state: Default::default(),
+            correction: None,
+        });
         event(self, Event::Done(Ok(Arc::new(report))));
     }
 }

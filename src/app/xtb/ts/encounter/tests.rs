@@ -1,6 +1,7 @@
 use super::*;
 use reshiki::document::Point;
 use reshiki::qcdata::Frame;
+use reshiki::reactions::ts_plan::Side;
 use std::sync::Arc;
 
 fn frame(numbers: Vec<u8>, positions: Vec<[f64; 3]>, charge: i32) -> Arc<Frame> {
@@ -13,6 +14,22 @@ fn frame(numbers: Vec<u8>, positions: Vec<[f64; 3]>, charge: i32) -> Arc<Frame> 
         multiplicity: 1,
         drawing_atoms: vec![],
     })
+}
+
+fn plan(form: Vec<(u64, u64)>, break_: Vec<(u64, u64)>, hydrogen_moves: Vec<(u64, u64)>) -> TsPlan {
+    TsPlan {
+        start: Side::Reactant,
+        start_atoms: vec![],
+        mapped: vec![],
+        mapped_hydrogens: vec![],
+        dihydrogen: None,
+        form,
+        break_,
+        hydrogen_moves,
+        shape: (2, 2),
+        drawn_charges: (0, 0),
+        atoms: 0,
+    }
 }
 
 fn angle(a: [f32; 3], vertex: [f32; 3], b: [f32; 3]) -> f32 {
@@ -47,9 +64,17 @@ fn chloride_meets_methyl_bromide_from_the_back() {
         ),
         vec![Some(c), Some(br), None, None, None],
     );
-    let model = model(&doc, &[chloride, methyl_bromide], &[(cl, c)], &[(c, br)]).unwrap();
+    let plan = plan(vec![(cl, c)], vec![(c, br)], vec![]);
+    let model = model(&doc, &[chloride, methyl_bromide], &plan).unwrap();
     assert_eq!(model.display, Display::Both);
-    assert_eq!(model.notes, [NOTE]);
+    // Unmapped atoms are named by their drawing IDs.
+    assert_eq!(
+        model.notes,
+        [
+            NOTE,
+            &format!("Forms Cl #{cl}···C #{c}; breaks C #{c}–Br #{br}")
+        ]
+    );
     assert!([cl, c, br].iter().all(|&id| model.contains(id)));
     let sources = model.frame_sources();
     let positions = model.frame_positions();
@@ -69,7 +94,49 @@ fn a_change_outside_the_reactants_is_refused() {
         (frame(vec![35], vec![[0., 0., 0.]], -1), vec![Some(b)]),
     ];
     assert_eq!(
-        model(&doc, &reactants, &[(a, 99)], &[]).unwrap_err(),
+        model(&doc, &reactants, &plan(vec![(a, 99)], vec![], vec![])).unwrap_err(),
         "a changed bond is not in the reactants"
+    );
+}
+
+/// H₂O + NH₃ with every hydrogen implicit: the plan moves one from oxygen
+/// to nitrogen, so nitrogen meets a water hydrogen on the O–H line.
+#[test]
+fn an_implicit_proton_transfer_places_the_base_beyond_the_hydrogen() {
+    let mut doc = Document::default();
+    let o = doc.add_atom("O", Point::new(0., 0.));
+    let n = doc.add_atom("N", Point::new(60., 0.));
+    let water = (
+        frame(
+            vec![8, 1, 1],
+            vec![[0., 0., 0.], [0.96, 0., 0.], [-0.24, 0.93, 0.]],
+            0,
+        ),
+        vec![Some(o), None, None],
+    );
+    let ammonia = (
+        frame(
+            vec![7, 1, 1, 1],
+            vec![
+                [0., 0., 0.],
+                [0., -0.38, 0.95],
+                [0.82, -0.38, -0.48],
+                [-0.82, -0.38, -0.48],
+            ],
+            0,
+        ),
+        vec![Some(n), None, None, None],
+    );
+    let model = model(&doc, &[water, ammonia], &plan(vec![], vec![], vec![(o, n)])).unwrap();
+    assert_eq!(model.notes[1], format!("moves H O #{o}→N #{n}"));
+    let positions = model.frame_positions();
+    let sources = model.frame_sources();
+    let at = |id| positions[sources.iter().position(|s| *s == Some(id)).unwrap()];
+    assert!(
+        model
+            .hydrogens
+            .iter()
+            .any(|h| angle(at(o), h.xyz, at(n)) > 170.),
+        "no hydrogen lies between O and N"
     );
 }
