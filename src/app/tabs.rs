@@ -4,7 +4,7 @@ use super::document_tab::{DocumentTab, TabId};
 use super::workspace::{caret, control, hover_hint, text_width};
 use super::{App, Job, Message, Pending};
 use crate::session::same_file;
-use iced::widget::{Space, button, column, container, hover, row, text, tooltip};
+use iced::widget::{Space, button, column, container, hover, row, scrollable, text, tooltip};
 use iced::{Alignment, Border, Element, Length, Task, Theme};
 use std::path::{Path, PathBuf};
 
@@ -17,7 +17,7 @@ pub enum Action {
     Number(usize),
     /// Close this tab, or the one in front.
     Close(Option<TabId>),
-    /// Open or close the ▾ list of the tabs that do not fit.
+    /// Open or close the ▾ list of all tabs.
     Menu(bool),
     /// Open (right-click on a GitHub tab) or close a tab's Color menu.
     ColorMenu(Option<TabId>),
@@ -39,6 +39,8 @@ pub(super) struct State {
     /// front, then `background[active..]`.
     pub(super) background: Vec<DocumentTab>,
     pub(super) active: usize,
+    /// Changes whenever a different drawing comes to the front.
+    pub(super) front_generation: u64,
     next: u64,
     epochs: u64,
     pub(super) menu: bool,
@@ -78,9 +80,8 @@ pub(super) const BACKGROUND_STEPS: usize = 5;
 
 const TAB_HEIGHT: f32 = 30.;
 const TAB_PADDING: f32 = 8.;
-/// Three tabs of this width still fit the header of the smallest window
-/// beside the GitHub button.
-const TAB_MIN: f32 = 84.;
+/// Keep enough room for the name, unsaved mark and close button.
+const TAB_MIN: f32 = 130.;
 /// The narrowest the tab in front gets when it alone shows.
 const TAB_FLOOR: f32 = 64.;
 const TAB_MAX: f32 = 200.;
@@ -90,24 +91,25 @@ const DOT: f32 = 7.;
 /// A GitHub tab's repository badge.
 const BADGE: f32 = 16.;
 const SPACING: f32 = 6.;
-/// The width of the + and ▾ buttons, which share a place.
+/// The width of the ▾ button.
 const BUTTON: f32 = 24.;
 
 /// Which tabs show when the strip is `room` wide, and the width limit for
 /// tabs of natural widths `widths`. Wide tabs shrink first. Below the minimum
-/// width, the tabs around the active one show and the ▾ list, in place of +,
-/// holds the rest; New stays in the header. When busy commands crowd the
-/// header, the active tab alone shrinks further, and then the list holds all.
+/// width, keep the active tab in view and reserve room for the all-tabs list.
 fn fit(widths: &[f32], active: usize, room: f32) -> (std::ops::Range<usize>, f32) {
     let gaps = |n: usize| n.saturating_sub(1) as f32 * TAB_GAP;
     let n = widths.len();
-    let room = room - BUTTON - SPACING;
     if widths.iter().sum::<f32>() + gaps(n) <= room {
         return (0..n, f32::INFINITY);
     }
     if n as f32 * TAB_MIN + gaps(n) <= room {
         return (0..n, cap(widths, room - gaps(n)));
     }
+    if n == 1 && room >= TAB_FLOOR {
+        return (0..1, room);
+    }
+    let room = room - BUTTON - SPACING;
     if room < TAB_MIN {
         let shown = if room < TAB_FLOOR { 0 } else { 1 };
         return (active..active + shown, room);
@@ -358,6 +360,7 @@ impl App {
     }
 
     fn leave_tab(&mut self) {
+        self.clear_recovery_receipt();
         self.profile_animation = None;
         self.end_path_animation();
         // The export dialog names atoms of this tab's drawing.
@@ -387,10 +390,7 @@ impl App {
         self.assistant.menu = None;
         // A question about the save format is about the tab it was asked on:
         // a file opened from Finder meanwhile cancels it, and its close.
-        if matches!(
-            self.prompt,
-            Some(super::prompt::Prompt::KeepFormat(_) | super::prompt::Prompt::SaveAs)
-        ) {
+        if matches!(self.prompt, Some(super::prompt::Prompt::KeepFormat(_))) {
             self.prompt = None;
             self.pending = None;
         }
@@ -442,6 +442,7 @@ impl App {
 
     fn replace_front(&mut self, next: DocumentTab) -> DocumentTab {
         if self.tabs.temporary_depth == 0 {
+            self.tabs.front_generation = self.tabs.front_generation.wrapping_add(1);
             self.view_open = false;
             self.status_style_open = false;
         }
@@ -747,8 +748,7 @@ impl App {
         }
     }
 
-    /// The tabs in the header's file-name area, with + for a new tab and a ▾
-    /// list of the tabs that do not fit `width`.
+    /// The visible tabs and, when crowded, a ▾ list of all open tabs.
     pub(super) fn tab_strip(&self, width: f32) -> Element<'_, Message> {
         let tabs: Vec<_> = self.strip().collect();
         let widths: Vec<f32> = tabs
@@ -779,35 +779,14 @@ impl App {
                 strip = strip.push(self.tab_button(tab, natural.min(limit)));
             }
         }
-        let new = hover_hint(
-            reshiki::accessibility::button(
-                "document-tab-new",
-                "New tab",
-                text("+").size(17).center(),
-            )
-            .width(BUTTON)
-            .height(28)
-            .padding(0)
-            .style(control(false))
-            .on_press(Message::New),
-            super::workspace::keyed("New tab", &Message::New),
-            tooltip::Position::Bottom,
-        );
-        let hidden: Vec<_> = tabs
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !visible.contains(index))
-            .map(|(_, tab)| *tab)
-            .collect();
-        let more = if hidden.is_empty() {
-            new.into()
+        if visible.len() == tabs.len() {
+            strip.into()
         } else {
-            self.hidden_tabs(&hidden)
-        };
-        row![strip, more]
-            .spacing(SPACING)
-            .align_y(Alignment::Center)
-            .into()
+            row![strip, self.tab_list(&tabs)]
+                .spacing(SPACING)
+                .align_y(Alignment::Center)
+                .into()
+        }
     }
 
     fn tab_button<'a>(&'a self, tab: &'a DocumentTab, width: f32) -> Element<'a, Message> {
@@ -965,15 +944,10 @@ impl App {
         )
     }
 
-    /// The ▾ button and list of the tabs that do not fit.
-    fn hidden_tabs<'a>(&'a self, hidden: &[&'a DocumentTab]) -> Element<'a, Message> {
-        let more = match hidden.len() {
-            _ if hidden.iter().any(|tab| tab.id == self.tab.id) => "Tabs".to_owned(),
-            1 => "1 more tab".to_owned(),
-            n => format!("{n} more tabs"),
-        };
+    /// All tabs in strip order, with the front tab checked.
+    fn tab_list<'a>(&'a self, tabs: &[&'a DocumentTab]) -> Element<'a, Message> {
         let anchor =
-            reshiki::accessibility::button("document-tabs-more", more.clone(), caret(12.).center())
+            reshiki::accessibility::button("document-tabs-more", "All tabs", caret(12.).center())
                 .width(BUTTON)
                 .height(28)
                 .padding(0)
@@ -982,12 +956,16 @@ impl App {
                 .on_press(Message::Tabs(Action::Menu(!self.tabs.menu)));
         let popup = self.tabs.menu.then(|| {
             let mut items = column![].spacing(1);
-            for tab in hidden {
-                let mut label = row![text(elide(&tab.label(), 170.)).size(12)]
+            for tab in tabs {
+                let active = tab.id == self.tab.id;
+                let mut label = row![text(tab.label()).size(12).width(Length::Fill)]
                     .spacing(SPACING)
                     .align_y(Alignment::Center);
                 if self.shown_edited(tab) {
                     label = label.push(dot());
+                }
+                if active {
+                    label = label.push(text("✓").size(12));
                 }
                 items = items.push(
                     reshiki::accessibility::button(
@@ -997,12 +975,14 @@ impl App {
                     )
                     .width(Length::Fill)
                     .padding([6, 10])
-                    .style(control(tab.id == self.tab.id))
+                    .style(control(active))
+                    .checked(active)
                     .on_press(Message::Tabs(Action::Select(tab.id))),
                 );
             }
-            container(items)
-                .width(220)
+            container(scrollable(items))
+                .width(260)
+                .max_height(360)
                 .padding(5)
                 .style(super::color_popover::surface)
                 .into()
@@ -1010,7 +990,7 @@ impl App {
         let anchor = if self.tabs.menu {
             Element::from(anchor)
         } else {
-            hover_hint(anchor, more, tooltip::Position::Bottom).into()
+            hover_hint(anchor, "All tabs", tooltip::Position::Bottom).into()
         };
         Element::new(super::popover::popover(
             anchor,

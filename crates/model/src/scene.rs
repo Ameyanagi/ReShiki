@@ -21,7 +21,9 @@ pub(crate) mod graph;
 mod group_labels;
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
-pub use model_preview::{FigureTarget, ModelScene, PlotLayouts, drag_component};
+pub use model_preview::{
+    FigureTarget, ModelScene, PlotLayouts, drag_component, irc_profile_descriptions,
+};
 mod occlusion;
 pub(crate) mod projected_bonds;
 mod svg;
@@ -4795,6 +4797,71 @@ pub fn svg_with_background(doc: &Document) -> String {
 /// The drawing on `paper`, or with a transparent surround for `None`.
 pub fn svg_on(doc: &Document, paper: Option<[u8; 3]>) -> String {
     svg_of(doc, primitives(doc), paper)
+}
+/// `svg` with its IDs, and the references to them in its markup, prefixed so
+/// pictures inlined in one HTML page never take each other's gradients, clips
+/// or masks. Callers inlining copies pass a `prefix` per picture
+/// ([`valid_id_prefix`]); without one it is a hash of the content. Text stays
+/// as written.
+///
+/// Only for SVG produced by ReShiki: it rewrites ` id="…"`, `url(#…)` and
+/// `href="#…"` in tags, and does not read `<style>` rules, quoted `url('#…')`
+/// or CDATA, which ReShiki never writes.
+pub fn inline_ids(svg: &str, prefix: Option<&str>) -> String {
+    if !svg.contains(" id=\"") {
+        return svg.to_owned();
+    }
+    let prefix = match prefix {
+        Some(prefix) => format!("{prefix}-"),
+        None => {
+            let hash = svg.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+            });
+            format!("r{:012x}-", hash >> 16)
+        }
+    };
+    let mut out = String::with_capacity(svg.len() + svg.len() / 16);
+    let mut rest = svg;
+    // Text runs between tags pass through; only tags carry IDs and references.
+    while let Some(open) = rest.find('<') {
+        let (text, tag) = rest.split_at(open);
+        out.push_str(text);
+        // The tag ends at the first `>` outside a quoted attribute value.
+        let mut quote = None;
+        let end = tag
+            .char_indices()
+            .find(|&(_, c)| match quote {
+                Some(q) if c == q => {
+                    quote = None;
+                    false
+                }
+                Some(_) => false,
+                None if c == '"' || c == '\'' => {
+                    quote = Some(c);
+                    false
+                }
+                None => c == '>',
+            })
+            .map_or(tag.len(), |(i, _)| i + 1);
+        let (tag, after) = tag.split_at(end);
+        out.push_str(
+            &tag.replace(" id=\"", &format!(" id=\"{prefix}"))
+                .replace("url(#", &format!("url(#{prefix}"))
+                .replace("href=\"#", &format!("href=\"#{prefix}")),
+        );
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// An [`inline_ids`] prefix: a letter, then letters, digits, `-` or `_`.
+pub fn valid_id_prefix(prefix: &str) -> bool {
+    prefix.len() <= 64
+        && prefix.starts_with(|c: char| c.is_ascii_alphabetic())
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 #[cfg(test)]

@@ -25,6 +25,10 @@ pub struct Mesh {
     pub normals: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
     pub positive: Vec<bool>,
+    /// The shown orbital each face belongs to, when a scene merges several
+    /// orbitals into one mesh; empty means every face is the first's.
+    #[cfg_attr(target_arch = "wasm32", serde(default))]
+    pub orbital: Vec<u8>,
     /// Interpolated electrostatic potential per vertex, when mapped.
     pub esp: Option<EspSamples>,
     pub truncated: bool,

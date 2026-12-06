@@ -108,7 +108,7 @@ impl NativeTree {
                 Role::TextInput => accesskit::Role::TextInput,
                 Role::TextArea => accesskit::Role::MultilineTextInput,
                 Role::ComboBox => accesskit::Role::ComboBox,
-                Role::Image => accesskit::Role::Image,
+                Role::Image | Role::FocusImage => accesskit::Role::Image,
             });
             native.set_label(node.name.clone());
             native.set_author_id(node.id.clone());
@@ -130,11 +130,11 @@ impl NativeTree {
             }
             if node.enabled && node.role != Role::Image {
                 self.live.insert(id, (node.id.clone(), node.role));
-                native.add_action(if node.role.takes_value() {
-                    Action::SetValue
-                } else {
-                    Action::Click
-                });
+                if node.role.takes_value() {
+                    native.add_action(Action::SetValue);
+                } else if node.role != Role::FocusImage {
+                    native.add_action(Action::Click);
+                }
                 native.add_action(Action::Focus);
                 native.add_action(Action::ScrollIntoView);
             }
@@ -183,7 +183,9 @@ impl NativeTree {
             return None;
         }
         match request.action {
-            Action::Click if !role.takes_value() => Some(Request::Activate(id.clone())),
+            Action::Click if !role.takes_value() && *role != Role::FocusImage => {
+                Some(Request::Activate(id.clone()))
+            }
             Action::Focus => Some(Request::Focus(id.clone())),
             Action::ScrollIntoView => Some(Request::Reveal(id.clone())),
             _ => None,

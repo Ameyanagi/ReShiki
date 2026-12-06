@@ -811,12 +811,14 @@ impl App {
         let endpoint_energy = result
             .zip(presentation.as_ref())
             .and_then(|(result, view)| view::path_endpoint_energy(result, view));
-        let (batch, batch_refusal, other_levels) = self.xtb_endpoint_result(
-            doc,
-            arrow,
-            result.filter(|_| endpoint_energy.is_some()),
-            finishing_serial,
-        );
+        let (batch, batch_refusal, other_levels) =
+            self.xtb_endpoint_result(doc, arrow, result, finishing_serial);
+        let batch = batch.or_else(|| {
+            if stale || finishing_serial.is_some() {
+                return None;
+            }
+            super::energy::EndpointResult::from_search(doc, result?)
+        });
         ReactionAnswer {
             result,
             stale,
@@ -1058,7 +1060,10 @@ impl App {
             .map(|totals| totals.energy)
             .or(endpoint_energy);
         let reaction_gibbs = batch.as_ref().map_or_else(
-            || result.and_then(|result| view::reaction_gibbs_kcal(result)),
+            || {
+                endpoint_energy
+                    .and_then(|_| result.and_then(|result| view::reaction_gibbs_kcal(result)))
+            },
             |totals| totals.gibbs,
         );
         let barrier_gibbs =
@@ -1152,7 +1157,8 @@ impl App {
                     "Place energy profile",
                     "Place energy profile",
                 )
-                .style(crate::appearance::secondary)
+                .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                .style(crate::appearance::outline)
                 .on_press_maybe(
                     (idle && (referenced_path || batch.is_some() || !stale)).then_some(
                         Message::Xtb(XtbAction::Ts(TsAction::PlaceEnergyProfile(Some(arrow)))),
@@ -1187,6 +1193,16 @@ impl App {
             if let Some(result) = result {
                 content = content.push(line(xtb::results::previous_result(result), Tone::Muted));
             }
+            if let Some(search) = &failed.ts_search {
+                if let Some(warning) = &search.scf_warning {
+                    content = content.push(line(warning.clone(), Tone::Warning));
+                }
+                if !search.band.is_empty() {
+                    content = content
+                        .push(line("Last evaluated NEB band", Tone::Muted))
+                        .push(view::failed_band(&search.band, unit));
+                }
+            }
         } else if let Some(summary) = presentation.as_ref().and_then(|p| p.path_summary.as_ref()) {
             content = content.push(line(summary.clone(), Tone::Muted));
         } else if let Some(view) = &presentation
@@ -1194,7 +1210,10 @@ impl App {
         {
             content = content
                 .push(line("No reliable transition state found.", Tone::Warning))
-                .push(line(reason.clone(), Tone::Muted))
+                .push(
+                    (barrier_refusal.as_ref() != Some(reason))
+                        .then(|| line(reason.clone(), Tone::Muted)),
+                )
                 .push(xtb::available().then(|| {
                     failure_actions(
                         view.recovery,
@@ -1214,6 +1233,16 @@ impl App {
                 ));
             }
             // An early-stopped IRC descent still connects; the Path tab notes it.
+        }
+        if failed.is_none()
+            && let Some((_, warning)) = search.and_then(|search| {
+                search
+                    .diagnostics
+                    .iter()
+                    .find(|(name, _)| name == super::SCF_RETRY_WARNING)
+            })
+        {
+            content = content.push(line(warning.clone(), Tone::Warning));
         }
         if barrier.is_some() || reaction.is_some() {
             // The two methods can optimize different endpoint geometries.

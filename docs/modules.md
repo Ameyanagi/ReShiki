@@ -251,7 +251,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/history.rs`: Name the calculation or attached geometry restored by drawing history.
 - `src/app/xtb/level.rs`: The drawing's calculation level
 - `src/app/xtb/orbitals.rs`: The results palette's Orbitals tab
-- `src/app/xtb/orbitals/compute.rs`: Work off the UI thread
+- `src/app/xtb/orbitals/compute.rs`: Build isosurface meshes from orbital coefficient rows.
 - `src/app/xtb/orbitals/diagram.rs`: Placed MO diagram edits and the orbital rows a picture is waiting for.
 - `src/app/xtb/orbitals/levels.rs`: The Orbitals tab's visible range and level diagram.
 - `src/app/xtb/orbitals/view.rs`: The Orbitals tab's widgets
@@ -274,14 +274,13 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/irc.rs`: Select the saved reaction path, preview its geometries, and export its XYZ trajectory.
 - `src/app/xtb/ts/irc/controls.rs`: Reusable transport controls for reaction-path animations.
 - `src/app/xtb/ts/irc/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
-- `src/app/xtb/ts/irc/viewer.rs`: The Path tab's own 3D box
+- `src/app/xtb/ts/irc/viewer.rs`: The dock's own 3D box
 - `src/app/xtb/ts/job.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
 - `src/app/xtb/ts/job/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
-- `src/app/xtb/ts/job/discovery/evidence.rs`: Opt-in numerical evidence using the production worker and discovery backend.
+- `src/app/xtb/ts/job/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
 - `src/app/xtb/ts/orbital_diagram.rs`: Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
 - `src/app/xtb/ts/orbital_diagram/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
 - `src/app/xtb/ts/orbital_diagram/evidence.rs`: Opt-in rendering of a real GFN2-xTB orbital correlation diagram for the Claisen IRC.
-- `src/app/xtb/ts/orbital_diagram/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
 - `src/app/xtb/ts/orbital_diagram/localized.rs`: Localized (IBO-style) xTB orbitals in the Path tab and candidate curly arrows.
 - `src/app/xtb/ts/orbital_diagram/surfaces.rs`: The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
 - `src/app/xtb/ts/orbital_diagram/symmetry.rs`: Mirror labels, line colors, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
@@ -405,11 +404,13 @@ explains how the crates and modules fit together.
 - `src/cli/io.rs`: The CLI's file and standard-input access
 - `src/cli/mcp_usage.rs`: Shared MCP help and heap limits for headless entry points.
 - `src/cli/name.rs`: `reshiki --cli name`
+- `src/cli/path_orbitals.rs`: `path-orbitals`
 - `src/cli/pieces.rs`: `reshiki --cli pieces`
 - `src/cli/predict_nmr.rs`: `reshiki --cli predict-nmr`
 - `src/cli/read_output.rs`: `reshiki --cli read-output`
 - `src/cli/reference.rs`: Deterministic agent documentation from the live CLI and operation contracts.
 - `src/cli/render.rs`: `reshiki --cli render`
+- `src/cli/render_orbital.rs`: Render one stored or freshly calculated orbital to SVG or PNG.
 - `src/cli/skill.rs`: The Agent Skill folder `reshiki --cli skill` writes
 - `src/cli/skill/references.rs`: Skill references rendered from live command help, operation contracts and MCP setup options.
 - `src/cli/skill/template.rs`: SKILL.md, the only hand-written part of a generated skill
@@ -481,6 +482,14 @@ explains how the crates and modules fit together.
 - `src/naming/worker.rs`: One bounded native naming request, before GUI/runtime startup.
 - `src/native_process.rs`: Mechanical pipe operations; native worker policies remain in their callers.
 - `src/office_addin.rs`: The optional Microsoft 365 task pane acknowledges the exact native save only after Office reads back the intended embedded object.
+- `src/path_orbitals.rs`: What the Path tab shows for a transition-state path's orbitals, without the window
+- `src/path_orbitals/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
+- `src/path_orbitals/figure.rs`: The orbital correlation diagram as editable pen paths and text, linked to its path result.
+- `src/path_orbitals/irc.rs`: A transition-state report's IRC as the path the Path tab and `ts --out-dir` keep.
+- `src/path_orbitals/localized.rs`: IBO track names in the calculation's format, with the path's atom names.
+- `src/path_orbitals/report.rs`: What `reshiki --cli path-orbitals` reports for a path whose orbitals are computed
+- `src/path_orbitals/scale.rs`: Round axis intervals shared by the Path plot and GIF export.
+- `src/path_orbitals/symmetry.rs`: Mirror labels, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/platform.rs`: The keyboard conventions of the system the editor runs on.
 - `src/printing.rs`: Snapshot-based printing.
 - `src/rendering.rs`: Prefer Windows' native DX12 backend before considering software rendering.
@@ -810,6 +819,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/nmr/dataset.rs`: Reproducible measured-only nmrshiftdb2 SDF transformation.
 - `crates/io/src/nmr/labels.rs`: Predicted shifts written onto a drawing as atom numbers, for scripts.
 - `crates/io/src/nmr/shifts.rs`: The NMR prediction that Python, the command line and MCP return.
+- `crates/io/src/orbital_scene.rs`: A calculation's molecule and orbitals, drawn at any rotation
 - `crates/io/src/payload.rs`: Editable drawing snapshots carried by ordinary PNG, SVG, and PDF figures.
 - `crates/io/src/piece_library.rs`: Libraries of equipment pieces
 - `crates/io/src/preview.rs`: The editor's PNG preview of a drawing, shared by the assistant's canvas tools, the MCP `render` and `convert` tools, the CLI and the browser library, so every surface draws the same pixels.
@@ -1086,7 +1096,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/scene/bond_rails.rs`: Screen-space offsets and per-end setbacks shared by every rail consumer.
 - `crates/model/src/scene/cage_bonds.rs`: Projected closed-cage bonds use the visibility of their incident faces.
 - `crates/model/src/scene/cage_crossings.rs`: Cage strokes share ordinary crossings and layers with other molecules.
-- `crates/model/src/scene/charge_placement.rs`: Placement of automatic charges around label ink and incident bonds.
+- `crates/model/src/scene/charge_placement.rs`: Placement of automatic charges around label ink, marks and incident bonds.
 - `crates/model/src/scene/depth_field.rs`: Depth interpolation for scene ink and view-occlusion geometry.
 - `crates/model/src/scene/graph.rs`: Atom and bond lookups by atom ID, built once per scene stage instead of scanning the whole drawing for every atom or bond.
 - `crates/model/src/scene/group_labels.rs`: Decisions made when a chemical label is placed, using its actual glyph ink.
@@ -1160,6 +1170,7 @@ explains how the crates and modules fit together.
 - `crates/optimize/src/optimizer/trust.rs`: Trust-region acceptance and radius adjustment shared by both RFO coordinate models.
 - `crates/optimize/src/ts.rs`: Transition-state searches on mapped Cartesian geometries in atomic units.
 - `crates/optimize/src/ts/discovery.rs`: Bounded discovery of elementary steps from an actual mapped NEB profile.
+- `crates/optimize/src/ts/encounter.rs`: Two molecules placed as an encounter complex for a bimolecular step.
 - `crates/optimize/src/ts/endpoint.rs`: Distance-restrained endpoint construction and covalent connectivity.
 - `crates/optimize/src/ts/idpp.rs`: Image-dependent pair-potential interpolation
 - `crates/optimize/src/ts/irc.rs`: Mass-weighted steepest descent on a local quadratic surface (Page & McIver, J.
@@ -1237,8 +1248,9 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/failure.rs`
 - `crates/xtb-jobs/src/lib.rs`: Shared xTB calculations and conformer searches for desktop and Python clients.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
+- `crates/xtb-jobs/src/orbitals.rs`: Recompute the coefficient rows of a stored xTB result.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
-- `crates/xtb-jobs/src/scf.rs`: Bounds for the Calculate card's SCF overrides.
+- `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
 - `crates/xtb-jobs/src/wh.rs`: Rigid Woodward–Hoffmann teaching scans from a mapped drawing.
 - `crates/xtb-jobs/src/wh/endpoints.rs`: Retain the drawing-to-geometry correspondence while generating and optimizing each species.
@@ -1283,6 +1295,7 @@ explains how the crates and modules fit together.
 - `native/macos/src/lib.rs`: macOS document-open events, isolated from the safe editor and chemistry code.
 - `native/macos/src/mp4.rs`: H.264 export through the system AVFoundation encoder.
 - `native/macos/src/printing.rs`: Snapshot printing through AppKit/PDFKit, on the worker's main thread.
+- `native/macos/src/save_panel.rs`: The AppKit Save panel for drawings and fixed-format exports.
 - `native/macos/src/workers.rs`: Standard-I/O entry points used by the application's isolated worker modes.
 
 ## reshiki-process

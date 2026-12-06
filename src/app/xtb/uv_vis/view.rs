@@ -3,7 +3,7 @@
 //! orbital pairs; and the Properties card of a placed figure.
 use super::plot::tick_text;
 use super::{Action, Chart, FigureEdit, Link, send};
-use crate::app::workspace::{accessible_command, control, muted_text, section};
+use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, section};
 use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
@@ -17,7 +17,7 @@ const CHART_HEIGHT: f32 = 190.;
 const DOCK_CHART_HEIGHT: f32 = 140.;
 const CHART_WIDTH: f32 = 520.;
 const CONTROLS_WIDTH: f32 = 280.;
-/// From this window width the dock keeps the chart, the chosen state, the
+/// From this width the dock keeps the chart, the chosen state, the
 /// list and the controls in one row. Narrower, the chosen state stays beside
 /// the chart and the list and controls go below, so nothing is squeezed.
 const DOCK_ROW_MIN_WIDTH: f32 = 1400.;
@@ -31,6 +31,10 @@ const FONT_SIZE: f32 = 10.;
 const PICK_PX: f32 = 8.;
 
 impl App {
+    pub(in crate::app::xtb) fn xtb_uv_vis_stacks_in_dock(&self) -> bool {
+        self.canvas_column_width() < DOCK_ROW_MIN_WIDTH
+    }
+
     pub(in crate::app::xtb) fn xtb_uv_vis<'a>(
         &'a self,
         shown: &Shown<'a>,
@@ -42,22 +46,34 @@ impl App {
         let selected = settings
             .selected
             .filter(|&i| i < result.excited_states.len());
-        let plot = canvas(ChartView {
-            chart: Arc::clone(&chart),
-            selected,
-        })
-        .width(Length::Fill);
+        let plot = |height| {
+            let description = "Sticks show oscillator strength (right axis). The curve shows molar absorptivity (left axis).";
+            hover_hint(
+                reshiki::accessibility::image(
+                    "xtb-uv-plot",
+                    description,
+                    canvas(ChartView {
+                        chart: Arc::clone(&chart),
+                        selected,
+                    })
+                    .width(Length::Fill)
+                    .height(height),
+                ),
+                description,
+                iced::widget::tooltip::Position::Top,
+            )
+        };
         let controls = self.xtb_uv_controls(&chart);
-        let window = self.window_size.width;
-        let one_row = !inspector && window >= DOCK_ROW_MIN_WIDTH;
+        let dock = self.canvas_column_width();
+        let one_row = !inspector && !self.xtb_uv_vis_stacks_in_dock();
         // The width the chosen state's panel gets, as the layout below gives it.
         let panel = if inspector {
             self.inspector_width() - INSPECTOR_MARGIN
         } else if one_row {
-            let free = window - DOCK_MARGIN - CONTROLS_WIDTH - 3. * GAP;
+            let free = dock - DOCK_MARGIN - CONTROLS_WIDTH - 3. * GAP;
             (free - (free * 5. / 11.).min(CHART_WIDTH)) / 2.
         } else {
-            (window - DOCK_MARGIN - GAP) / 2.
+            (dock - DOCK_MARGIN - GAP) / 2.
         };
         let (chosen, list) = self.xtb_uv_panel(
             result,
@@ -67,12 +83,12 @@ impl App {
             panel,
         );
         if inspector {
-            column![plot.height(CHART_HEIGHT), controls, chosen, list]
+            column![plot(CHART_HEIGHT), controls, chosen, list]
                 .spacing(8)
                 .into()
         } else if one_row {
             row![
-                container(plot.height(DOCK_CHART_HEIGHT))
+                container(plot(DOCK_CHART_HEIGHT))
                     .width(Length::FillPortion(5))
                     .max_width(CHART_WIDTH),
                 container(chosen).width(Length::FillPortion(3)),
@@ -85,7 +101,7 @@ impl App {
         } else {
             column![
                 row![
-                    container(plot.height(DOCK_CHART_HEIGHT)).width(Length::FillPortion(1)),
+                    container(plot(DOCK_CHART_HEIGHT)).width(Length::FillPortion(1)),
                     container(chosen).width(Length::FillPortion(1)),
                 ]
                 .spacing(GAP)
@@ -219,10 +235,12 @@ impl App {
                     ),
                     command(
                         "xtb-uv-place",
-                        "Place in drawing",
-                        "Place in drawing",
+                        "Place UV–vis spectrum",
+                        "Place UV–vis spectrum",
                         Action::Place
-                    ),
+                    )
+                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                    .style(crate::appearance::outline),
                 ]
                 .spacing(4),
             )

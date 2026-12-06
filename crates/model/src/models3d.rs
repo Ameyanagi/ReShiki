@@ -3770,7 +3770,7 @@ impl View<'_> {
             model,
             self,
             surface::draw::SurfacePaint {
-                colors: surface::draw::phase_colors(model, paint.dark),
+                colors: surface::draw::orbital_colors(model, paint.dark),
                 backdrop: float(paint.backdrop),
                 fade: paint.fade(self.reach, 0.),
                 painted,

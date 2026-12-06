@@ -3,7 +3,7 @@ use crate::{
     arrows::{ArrowStyle, Preset},
     document::{Arrow, CALCULATIONS, ENERGY_PROFILES, VERSION},
     export::{self, Background},
-    graphics::{EnergyProfile, Graphic},
+    graphics::{EnergyProfile, Graphic, LinePattern, PathCommand},
 };
 use serde_json::json;
 
@@ -36,7 +36,7 @@ fn profile() -> Document {
         {
             "from": 0, "transition": 1, "to": 2,
             "irc": [
-                { "x": 0.08, "energy_kcal": 1.25 },
+                { "x": 0.08, "energy_kcal": 0.25 },
                 { "x": 0.51, "energy_kcal": 18.4 },
                 { "x": 0.94, "energy_kcal": -3.9 }
             ]
@@ -111,6 +111,116 @@ fn energy_profile_exports_grouped_vectors_and_labels_through_cdxml_and_cdx() {
         assert!(reopened.graphics.iter().all(|g| g.energy_profile.is_none()));
         assert_eq!(reopened.annotations.len(), expected.len());
     }
+}
+
+#[test]
+fn cdxml_exports_the_endpoint_only_connector_as_dashed() {
+    let mut doc = profile();
+    doc.arrows.clear();
+    let profile = doc.graphics[0].energy_profile.as_mut().unwrap();
+    profile.unlink();
+    profile.states.remove(1);
+    let step = &mut profile.steps[0];
+    step.to = 1;
+    step.transition = None;
+    step.irc.clear();
+    doc.validate().unwrap();
+
+    let xml = write(&doc, Options::default()).unwrap();
+    let tree = roxmltree::Document::parse(&xml).unwrap();
+    let connector = tree
+        .descendants()
+        .filter(|node| node.has_tag_name("curve"))
+        .find(|curve| {
+            let coordinates: Vec<f64> = curve
+                .attribute("CurvePoints")
+                .unwrap()
+                .split_whitespace()
+                .map(|value| value.parse().unwrap())
+                .collect();
+            matches!(coordinates.as_slice(), [x0, y0, .., x1, y1] if x0 < x1 && y0 < y1)
+        })
+        .expect("connector between unequal endpoints");
+    assert_eq!(connector.attribute("LineType"), Some("Dashed"));
+    assert_eq!(connector.attribute("CurveType"), Some("2"));
+}
+
+#[test]
+fn placed_irc_end_is_dotted_in_svg_and_png_and_dashed_in_chemdraw() {
+    let mut doc = profile();
+    doc.graphics[0].energy_profile.as_mut().unwrap().states[2].energy_kcal = -10.;
+    let (parts, _) = doc.graphics[0].energy_profile_parts(&doc.drawing_style);
+    let join = parts
+        .iter()
+        .find(|part| part.style.pattern == LinePattern::Dotted)
+        .unwrap();
+    let [PathCommand::Move(a), PathCommand::Line(b)] = *join.commands.as_slice() else {
+        panic!("IRC join should be one segment");
+    };
+
+    let svg = export::drawing(&doc, "svg").unwrap();
+    let svg = roxmltree::Document::parse(std::str::from_utf8(&svg).unwrap()).unwrap();
+    let dashes = join
+        .style
+        .dashes()
+        .iter()
+        .map(f32::to_string)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(
+        svg.descendants()
+            .filter(|n| n.attribute("stroke-dasharray") == Some(dashes.as_str()))
+            .count(),
+        1
+    );
+    assert!(
+        svg.descendants()
+            .any(|n| n.has_tag_name("text") && n.text() == Some("IRC end"))
+    );
+
+    // Sample the same segment through the PNG export rasterizer, looking for
+    // ink separated by paper. Use a high DPI so small dots resolve reliably.
+    let points_per_world = crate::style::DEFAULT.points_per_world();
+    let size = a.distance(b) * points_per_world + 12.;
+    let focus = a.lerp(b, 0.5);
+    let png = export::png_close_ups(&doc, Background::Canvas, focus, size, &[1200]).unwrap();
+    let (side, rgba) = &png.pixels[0];
+    let side = *side as usize;
+    let scale = 1200. / 72. * points_per_world;
+    let ink: Vec<_> = (15..=85)
+        .map(|i| {
+            let point = a.lerp(b, i as f32 / 100.);
+            let x = (side as f32 / 2. + scale * (point.x - focus.x)).round() as usize;
+            let y = (side as f32 / 2. + scale * (point.y - focus.y)).round() as usize;
+            rgba[(y * side + x) * 4] < 128
+        })
+        .collect();
+    assert!(
+        ink.windows(2).filter(|p| p[0] != p[1]).count() >= 3,
+        "{ink:?}"
+    );
+
+    let xml = write(&doc, Options::default()).unwrap();
+    let cdx = crate::exchange::from_cdx(&crate::exchange::to_cdx(&xml).unwrap()).unwrap();
+    for xml in [&xml, &cdx] {
+        let tree = roxmltree::Document::parse(xml).unwrap();
+        assert_eq!(
+            tree.descendants()
+                .filter(|n| n.has_tag_name("curve") && n.attribute("LineType") == Some("Dashed"))
+                .count(),
+            1
+        );
+        assert!(
+            tree.descendants()
+                .any(|n| n.has_tag_name("s") && n.text() == Some("IRC end"))
+        );
+    }
+    let (_, warnings) = write_clipboard(&doc).unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|notice| notice.contains(ENERGY_PROFILE_DOTS_NOTICE))
+    );
 }
 
 #[test]

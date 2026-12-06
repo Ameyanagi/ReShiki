@@ -10,6 +10,7 @@ use crate::document::Document;
 use crate::models3d::Adp;
 
 mod build;
+pub(crate) use build::molecule_bonds;
 mod cif;
 mod elements;
 mod haptic;

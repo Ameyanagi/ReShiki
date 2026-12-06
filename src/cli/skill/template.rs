@@ -307,9 +307,9 @@ fn errors(text: &mut String, exe: &Executable) {
         .map(|output| string(output, "stdout"))
         .unwrap_or_default();
     let json_exceptions = if cfg!(feature = "xtb") {
-        "the raw schema and the `calc` worker result"
+        "the raw schema, the `calc` worker result and the `render-orbital` result"
     } else {
-        "the raw schema"
+        "the raw schema and the `render-orbital` result"
     };
     text.push_str(&format!(
         "\n- {stdout} Every JSON line except {json_exceptions} carries `\"experimental\": true`.\n\

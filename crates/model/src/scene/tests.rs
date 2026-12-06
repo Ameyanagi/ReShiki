@@ -1585,3 +1585,21 @@ fn closed_c60_draws_seen_bonds_with_the_document_crossing_clearance() {
     assert_eq!(wide_front, front);
     assert!(narrow_length > length && length > wide_length);
 }
+
+#[test]
+fn inlined_ids_rewrite_markup_and_leave_text_alone() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="g"/></defs><rect fill="url(#g)" style="clip-path: url(#g)"/><use href="#g"/><text x="1">see url(#sample) and href="#g" here</text></svg>"##;
+    let inlined = inline_ids(svg, None);
+    assert!(inline_ids(svg, Some("fig")).contains("fill=\"url(#fig-g)\""));
+    let prefix = inlined
+        .split(" id=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .and_then(|id| id.strip_suffix('g'))
+        .unwrap_or_default();
+    assert!(!prefix.is_empty());
+    assert!(inlined.contains(&format!("fill=\"url(#{prefix}g)\"")));
+    assert!(inlined.contains(&format!("style=\"clip-path: url(#{prefix}g)\"")));
+    assert!(inlined.contains(&format!("<use href=\"#{prefix}g\"/>")));
+    assert!(inlined.contains(">see url(#sample) and href=\"#g\" here</text>"));
+}

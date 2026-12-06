@@ -72,6 +72,7 @@ fn append_reaction(doc: &mut Document, name: &str) -> u64 {
 fn start() -> (App, u64) {
     let (doc, arrow) = card::tests::claisen();
     let mut app = reaction_app(doc, arrow);
+    app.tab.xtb.ts_card.reaction_energy = false;
     calculate(&mut app, arrow);
     let plan = ts_plan::plan(&app.tab.doc, arrow).unwrap();
     assert_eq!(app.tab.xtb.run.as_ref().unwrap().atoms, plan.start_atoms);
@@ -126,11 +127,196 @@ fn finish_model(app: &mut App) {
 
 #[test]
 fn default_calculate_keeps_the_failure_visible_and_delivers_endpoint_energy() {
-    let (mut app, arrow) = start();
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
     assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
+    calculate(&mut app, arrow);
     finish_model(&mut app);
     complete(&mut app);
     rerun_with_failed_barrier(&mut app, arrow);
+}
+
+#[tokio::test]
+async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_search() {
+    use iced::futures::StreamExt;
+    use std::path::PathBuf;
+
+    let bytes = include_bytes!("../../../../tests/fixtures/octatriene-energy-profile.rsk");
+    let opened = crate::app::files::prepare_contents(
+        PathBuf::from("octatriene-energy-profile.rsk"),
+        Ok(bytes.to_vec()),
+    )
+    .await;
+    let (mut app, _) = App::new();
+    let _ = app.update(Message::FilePrepared(opened));
+    assert!(!app.error, "{}", app.status);
+    let arrow = app.tab.doc.arrows[0].id;
+    select(&mut app, arrow);
+    let task = app.update(Message::Xtb(XtbAction::Ts(Action::Calculate(arrow))));
+    let mut mapping = iced_runtime::task::into_stream(task).unwrap();
+    while !app.ts_review_visible() {
+        let action = mapping.next().await.expect("atom mapping opens review");
+        if let iced_runtime::Action::Output(message) = action {
+            let _ = app.update(message);
+        }
+    }
+    send(
+        &mut app,
+        XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
+    );
+    finish_octatriene_model(&mut app);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let serial = run.serial;
+    let mut report = example_report(run.launch.as_ref().unwrap());
+    let unverified = Arc::make_mut(&mut report);
+    unverified.extras.connects = false;
+    unverified.result.status = Status::NotConverged {
+        reason: "saddle refinement did not converge".into(),
+    };
+    send(
+        &mut app,
+        XtbAction::TsEvent(serial, Event::Done(Ok(report))),
+    );
+
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert!(!answer.presentation.as_ref().unwrap().reliable());
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    let pending_search_energy = answer.endpoint_energy;
+    let search_energy = view::reaction_energy_kcal(answer.result.unwrap()).unwrap();
+    let refusal = Some("The transition-state refinement did not converge.");
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+
+    // Making results lighter replaces the saved search while the batch runs.
+    let mut lighter = app.tab.doc.clone();
+    let stored = lighter
+        .science
+        .results
+        .iter_mut()
+        .find(|stored| Arc::ptr_eq(&stored.result, answer.result.unwrap()))
+        .unwrap();
+    stored.keep_full = true;
+    assert_eq!(reshiki::science::make_lighter(&mut lighter), 1);
+    app.xtb_follow_results(&lighter);
+    let before = std::mem::replace(&mut app.tab.doc, lighter);
+    app.changed(before);
+
+    for _ in 0..2 {
+        if app.tab.model_job.is_some() {
+            finish_octatriene_model(&mut app);
+        }
+        let positions = app
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .unwrap()
+            .launch
+            .as_ref()
+            .unwrap()
+            .frame
+            .positions_angstrom
+            .clone();
+        app.xtb_test_finish_optimization(&positions, &positions);
+        // The synthetic geometry cannot establish the wedge stereochemistry.
+        if matches!(
+            app.tab.xtb.outcome,
+            Some(crate::app::xtb::Outcome::Review(_))
+        ) {
+            send(&mut app, XtbAction::ApplyAnyway);
+        }
+    }
+    assert!(!app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    let independent_energy = answer.batch.unwrap().totals.energy;
+    assert_eq!(independent_energy, 0.);
+    assert_ne!(independent_energy, search_energy);
+    app.xtb_place_energy_profile(Some(arrow));
+    assert_octatriene_profile(&app, independent_energy);
+
+    let bytes = app.tab.doc.file_json().unwrap();
+    let opened =
+        crate::app::files::prepare_contents(PathBuf::from("octatriene-saved.rsk"), Ok(bytes)).await;
+    let (mut reopened, _) = App::new();
+    let _ = reopened.update(Message::FilePrepared(opened));
+    assert!(!reopened.error, "{}", reopened.status);
+    select(&mut reopened, arrow);
+    let answer = reopened.xtb_resolve_reaction(&reopened.tab.doc, arrow, None);
+    assert_eq!(answer.presentation.unwrap().reason.as_deref(), refusal);
+    let reopened_energy = answer
+        .batch
+        .map(|batch| batch.totals.energy)
+        .or(answer.endpoint_energy);
+    assert_eq!(reopened_energy, Some(independent_energy));
+
+    // Remove the existing figure so placement must read the saved result.
+    reopened
+        .tab
+        .doc
+        .graphics
+        .retain(|graphic| graphic.energy_profile.is_none());
+    reopened.xtb_place_energy_profile(Some(arrow));
+    assert_octatriene_profile(&reopened, independent_energy);
+    assert_eq!(pending_search_energy, None);
+}
+
+fn finish_octatriene_model(app: &mut App) {
+    let atoms = app.model_atoms();
+    let mut positions: Vec<_> = atoms
+        .iter()
+        .map(|id| {
+            let atom = app.tab.doc.atom(*id).unwrap();
+            Point3 {
+                x: f64::from(atom.position.x) / 15.,
+                y: f64::from(atom.position.y) / 15.,
+                z: 0.,
+            }
+        })
+        .collect();
+    let mut parents = Vec::new();
+    for (index, id) in atoms.into_iter().enumerate() {
+        for h in 0..app.tab.doc.atom(id).unwrap().explicit_h {
+            let point = positions[index];
+            positions.push(Point3 {
+                z: f64::from(h) + 1.,
+                ..point
+            });
+            parents.push(index);
+        }
+    }
+    let _ = app.finish_model(positions, parents);
+}
+
+fn assert_octatriene_profile(app: &App, energy: f64) {
+    let profile = app
+        .selected_energy_profile()
+        .unwrap()
+        .energy_profile
+        .as_deref()
+        .unwrap();
+    assert_eq!(profile.steps.len(), 1);
+    assert!(profile.steps[0].transition.is_none());
+    assert_eq!(profile.states.last().unwrap().energy_kcal, energy);
+}
+
+#[test]
+fn verified_combined_search_keeps_its_path_energy_without_an_endpoint_batch() {
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
+    assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    complete(&mut app);
+
+    assert!(!app.tab.xtb.energy_state.in_progress());
+    assert!(!app.xtb_running());
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert!(answer.presentation.unwrap().reliable());
+    assert!(answer.batch.is_none());
+    assert_eq!(
+        answer.endpoint_energy,
+        view::reaction_energy_kcal(answer.result.unwrap())
+    );
+    assert!(answer.endpoint_energy.is_some());
 }
 
 #[test]
@@ -1254,6 +1440,21 @@ async fn running_path_shows_one_cancel_in_the_whole_window() {
         check_cancel(&app, "hidden", "xtb-ts-cancel");
         let _ = app.update(Message::ToggleInspector);
         check_cancel(&app, "inspector closed", "xtb.status.cancel");
+
+        let _ = app.update(Message::ToggleInspector);
+        send(
+            &mut app,
+            XtbAction::Ts(Action::Card(card::Action::ShowPath)),
+        );
+        send(&mut app, XtbAction::Palette(palette::Action::Dock));
+        assert!(app.xtb.dock.inspector);
+        check_cancel(&app, "docked in inspector", "xtb-path-cancel");
+        let _ = app.update(Message::ToggleInspector);
+        check_cancel(&app, "inspector dock closed", "xtb.status.cancel");
+        let _ = app.update(Message::ToggleInspector);
+        check_cancel(&app, "inspector dock restored", "xtb-path-cancel");
+        send(&mut app, XtbAction::Palette(palette::Action::Close));
+        check_cancel(&app, "inspector dock hidden", "xtb-ts-cancel");
     }
 }
 
@@ -2146,14 +2347,16 @@ fn animate_dispatch_opens_the_imaginary_mode_and_previews_the_saddle_without_app
         }
         assert!(app.xtb_vibration_preview().is_some(), "{}", app.status);
         let equilibrium: Vec<_> = saddle.iter().map(|p| p.map(|x| x as f32)).collect();
-        assert_eq!(model(app.display_document()), equilibrium);
+        // The saddle plays in the dock's box; the canvas keeps the drawing.
+        assert!(std::ptr::eq(app.display_document(), &app.tab.doc));
+        assert_eq!(model(app.xtb_vibration_preview().unwrap()), equilibrium);
         for _ in 0..2 {
             send(
                 &mut app,
                 XtbAction::Vibrations(super::super::vibrations::Action::Tick),
             );
         }
-        assert_ne!(model(app.display_document()), equilibrium);
+        assert_ne!(model(app.xtb_vibration_preview().unwrap()), equilibrium);
         assert_eq!(app.tab.doc, before, "Animate keeps the accepted drawing");
 
         send(
@@ -2239,14 +2442,21 @@ fn saved_ts_without_modes_uses_the_vibrations_recompute_at_its_saved_input_geome
         .iter()
         .map(|p| p.map(|x| x as f32))
         .collect::<Vec<_>>();
-    assert_eq!(model(reopened.display_document()), equilibrium);
+    assert!(std::ptr::eq(reopened.display_document(), &reopened.tab.doc));
+    assert_eq!(
+        model(reopened.xtb_vibration_preview().unwrap()),
+        equilibrium
+    );
     for _ in 0..2 {
         send(
             &mut reopened,
             XtbAction::Vibrations(super::super::vibrations::Action::Tick),
         );
     }
-    assert_ne!(model(reopened.display_document()), equilibrium);
+    assert_ne!(
+        model(reopened.xtb_vibration_preview().unwrap()),
+        equilibrium
+    );
     assert_eq!(
         reopened.tab.doc, before,
         "recomputed animation keeps the drawing"

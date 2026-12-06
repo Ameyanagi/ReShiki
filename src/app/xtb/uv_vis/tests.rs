@@ -109,6 +109,54 @@ pub(super) fn chart_of(app: &App) -> Arc<Chart> {
     app.xtb_uv_chart(&shown.stored.result)
 }
 
+#[tokio::test]
+#[ignore = "Opt-in renderer check for the UV–vis axes tooltip and accessible name"]
+async fn axes_are_described_on_hover_and_to_screen_readers() {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::appearance::Mode;
+
+    let mut missing = Vec::new();
+    for size in [Size::new(1280., 820.), Size::new(1024., 700.)] {
+        for (theme, mode) in [("light", Mode::Light), ("dark", Mode::Dark)] {
+            let mut app = opened();
+            app.recovered.clear();
+            app.appearance.mode = mode;
+            app.xtb.dock.inspector = false;
+            let _ = app.update(Message::WindowSize(size));
+            if app.tab.xtb.palette.collapsed {
+                send(&mut app, XtbAction::Palette(palette::Action::Collapse));
+            }
+            let mut ui = Ui::new(size, false).await;
+            let plot = ui
+                .semantics(&app)
+                .nodes
+                .into_iter()
+                .find(|node| node.id == "xtb-uv-plot")
+                .expect("UV–vis chart in the results dock");
+            assert_eq!(plot.role, reshiki::accessibility::Role::Image);
+            assert!(plot.name.contains("oscillator strength (right axis)"));
+            assert!(plot.name.contains("molar absorptivity (left axis)"));
+            assert!(!ui.capture(&app, None));
+
+            ui.move_pointer(
+                &mut app,
+                plot.visible_bounds.expect("visible chart").center(),
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+            let path = std::env::var_os("RESHIKI_DRAWING_QA_DIR").map(|dir| {
+                std::path::PathBuf::from(dir).join(format!("uv-axes-{theme}-{}.png", size.width))
+            });
+            if !ui.capture(&app, path.as_deref()) {
+                missing.push((size, theme));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "UV–vis axes tooltip missing at {missing:?}"
+    );
+}
+
 #[test]
 fn the_tab_plots_epsilon_on_the_left_and_strengths_on_the_right() {
     let mut app = opened();
@@ -149,6 +197,114 @@ fn the_tab_plots_epsilon_on_the_left_and_strengths_on_the_right() {
     assert!(
         Arc::ptr_eq(&narrow, &chart_of(&app)),
         "an unchanged chart is cached"
+    );
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check for the Place spectrum outline"]
+async fn place_spectrum_has_a_border_without_a_filled_background() {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::appearance::Mode;
+    use iced::advanced::widget::operation::scrollable::{AbsoluteOffset, scroll_to};
+    use reshiki::canvas_theme::CanvasTheme;
+
+    let scratch = tempfile::tempdir().unwrap();
+    let directory = std::env::var_os("RESHIKI_PLACE_BUTTON_REVIEW_QA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| scratch.path().to_owned());
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut failures = Vec::new();
+    for size in [Size::new(1280., 820.), Size::new(1024., 700.)] {
+        for (theme, mode, canvas) in [
+            ("light", Mode::Light, CanvasTheme::Light),
+            ("dark", Mode::Dark, CanvasTheme::Dark),
+        ] {
+            let mut app = opened();
+            app.recovered.clear();
+            app.appearance.mode = mode;
+            app.tab.doc.canvas_theme = canvas;
+            reshiki::atom_labels::refresh::refresh_hydrogens(&Default::default(), &mut app.tab.doc);
+            app.xtb.dock.inspector = false;
+            let _ = app.update(Message::WindowSize(size));
+            let mut ui = Ui::new(size, false).await;
+            // Dock after resizing, which closes an open inspector at compact widths.
+            ui.activate(&mut app, "xtb-results-dock");
+            assert!(app.xtb.dock.inspector && app.inspector_open);
+            assert_eq!(app.inspector_tab, crate::app::InspectorTab::Predict);
+            let scroll_to_control = |ui: &mut Ui, id| {
+                let snapshot = ui.semantics(&app);
+                let node = snapshot
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .unwrap_or_else(|| panic!("Missing {id} at {size:?} in {theme} mode"));
+                assert!(node.enabled, "{id} at {size:?} in {theme} mode");
+                ui.operate(
+                    &app,
+                    &mut scroll_to::<()>(
+                        "inspector-content".into(),
+                        AbsoluteOffset {
+                            x: None,
+                            y: Some((node.bounds.center_y() - size.height / 2.).max(0.)),
+                        },
+                    ),
+                );
+                let visible = ui
+                    .semantics(&app)
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == id)
+                    .unwrap()
+                    .visible_bounds
+                    .expect("the scrolled control should be visible");
+                assert!(
+                    (visible.width - node.bounds.width).abs() < 0.01
+                        && (visible.height - node.bounds.height).abs() < 0.01,
+                    "{id} is clipped at {size:?} in {theme} mode: {visible:?} of {:?}",
+                    node.bounds,
+                );
+                visible
+            };
+            let bounds = scroll_to_control(&mut ui, "xtb-uv-place");
+            let path = directory.join(format!("place-spectrum-{theme}-{}.png", size.width));
+            ui.capture(&app, Some(&path));
+            let png = image::open(path).unwrap().to_rgba8();
+            let y = bounds.center_y() as u32;
+            let end = (bounds.x + bounds.width).round() as u32;
+            let background = png.get_pixel(end + 2, y);
+            if png.get_pixel(end - 4, y) != background
+                || (end - 2..=end + 1).all(|x| png.get_pixel(x, y) == background)
+            {
+                failures.push((size, theme));
+            }
+
+            let details = "xtb-storage-details";
+            ui.operate(
+                &app,
+                &mut scroll_to::<()>(
+                    "inspector-content".into(),
+                    AbsoluteOffset {
+                        x: None,
+                        y: Some(0.),
+                    },
+                ),
+            );
+            scroll_to_control(&mut ui, details);
+            ui.activate(&mut app, details);
+            let snapshot = ui.semantics(&app);
+            let button = snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == details)
+                .unwrap();
+            assert_eq!(button.expanded, Some(true));
+            let path = directory.join(format!("storage-details-{theme}-{}.png", size.width));
+            assert!(ui.capture(&app, Some(&path)), "storage panel should open");
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "Wrong Place spectrum outline at {failures:?}"
     );
 }
 
@@ -849,11 +1005,11 @@ fn a_new_molecule_on_a_reused_attachment_id_is_not_offered() {
     // The new calculation is of its own geometry.
     source.frame = ammonia;
     source.input_frame = None;
-    app.tab.doc.science.results.push(reshiki::science::Stored {
-        attachment: own,
-        keep_full: false,
-        result: Arc::new(source),
-    });
+    app.tab
+        .doc
+        .science
+        .results
+        .push(reshiki::science::Stored::new(own, false, Arc::new(source)));
     let Link::Outdated(_, newer) = link(&app.tab.doc, &figure, &Keys::default()) else {
         panic!("its calculation is gone");
     };

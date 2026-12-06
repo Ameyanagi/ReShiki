@@ -546,10 +546,10 @@ pub(in crate::app::xtb) fn path_endpoint_energy(
     result: &CalcResult,
     presentation: &Presentation,
 ) -> Option<f64> {
-    (presentation.reliable()
-        || super::saved_search(result).is_none_or(|search| search.refined_from.is_none()))
-    .then(|| reaction_energy_kcal(result))
-    .flatten()
+    presentation
+        .reliable()
+        .then(|| reaction_energy_kcal(result))
+        .flatten()
 }
 
 pub(in crate::app::xtb) fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {
@@ -983,7 +983,7 @@ impl App {
         // Below about 780 px window width the dock's 3:2 columns also need it.
         let narrow_models = has_models
             && chart.refined_delta.is_some()
-            && (inspector || self.window_size.width < 780.);
+            && (inspector || self.canvas_column_width() < 780.);
         let height = if inspector && has_models {
             320.
         } else if inspector {
@@ -1023,34 +1023,22 @@ impl App {
         // The path plays in its own 3D box: beside the plots in a wide dock,
         // under them in the inspector or a narrow window. The drawing stays.
         if is_irc && let Some(viewer) = self.xtb_irc_viewer() {
-            let wide = !inspector && self.window_size.width >= 780.;
+            let wide = !inspector && self.canvas_column_width() >= 780.;
             let size = if wide {
                 (240., height.min(260.))
             } else {
                 (0., 200.)
             };
-            let name = viewer.name();
-            let model = container(
-                canvas(viewer)
-                    .width(if wide {
-                        Length::Fixed(size.0)
-                    } else {
-                        Length::Fill
-                    })
-                    .height(Length::Fixed(size.1)),
-            )
-            .style(irc::viewer::frame);
-            // Focused, the box takes its own keys; screen readers hear its frame.
-            let model = irc::focus::keys(
-                "xtb-irc-viewer",
-                irc::viewer::key,
-                reshiki::accessibility::image("xtb-irc-viewer-frame", name, model),
+            let model = irc::viewer::element(
+                viewer,
+                if wide {
+                    Length::Fixed(size.0)
+                } else {
+                    Length::Fill
+                },
+                size.1,
+                self.xtb_box_owner(0),
             );
-            let model = column![
-                model,
-                text("Drag to turn · scroll to zoom · double-click resets").size(11)
-            ]
-            .spacing(4);
             chart = if wide {
                 row![chart, model].spacing(8).into()
             } else {
@@ -1384,6 +1372,14 @@ struct PathChart {
     /// IRC reaches may differ from the optimized, intended R and P structures.
     endpoint_labels: [&'static str; 2],
     relaxed_deltas: Option<[f64; 2]>,
+}
+
+pub(super) fn failed_band(
+    band: &[reshiki_optimize::ts::Minimum],
+    unit: EnergyUnit,
+) -> Element<'static, Message> {
+    let energies: Vec<_> = band.iter().map(|image| image.energy).collect();
+    PathChart::live(&energies, unit).widget_height(125.)
 }
 
 impl PathChart {

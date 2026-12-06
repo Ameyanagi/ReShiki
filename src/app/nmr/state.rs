@@ -9,6 +9,7 @@ pub(in crate::app) struct State {
     pub(in crate::app) open: bool,
     pub(super) collapsed: bool,
     pub(super) details: bool,
+    pub(super) sources: bool,
     pub(super) plot: bool,
     pub(super) palette: Palette,
     pub(super) dock: Dock,
@@ -79,6 +80,7 @@ impl Default for State {
             open: false,
             collapsed: false,
             details: false,
+            sources: false,
             plot: true,
             palette: Palette {
                 position: None,
@@ -136,6 +138,7 @@ impl State {
 
     pub(super) fn toggle_details(&mut self) {
         self.details = !self.details;
+        self.sources = false;
     }
 
     pub(super) fn toggle_plot(&mut self) {

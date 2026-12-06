@@ -862,6 +862,52 @@ fn whole_molecules_open_properties_and_partial_selections_keep_their_section() {
     assert_eq!(app.opened_section(), Some(Section::Bonds));
 }
 
+#[tokio::test]
+#[ignore = "Opt-in Properties disclosure layout check"]
+async fn properties_keeps_partial_bond_selections_expanded() {
+    use crate::app::drawing_polish_qa::Ui;
+    use reshiki::document::{Arrow, Point};
+
+    let (mut app, _) = App::new();
+    let ring = reshiki::editing::ring(&mut app.tab.doc, Point::default(), 6, false, 42.);
+    let arrow = app.tab.doc.next_id();
+    app.tab.doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(100., 0.),
+        Point::new(160., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut ui = Ui::new(iced::Size::new(1280., 820.), false).await;
+    for (selection, folded) in [
+        (ring[..3].to_vec(), false),
+        (ring.clone(), true),
+        (ring[..3].iter().copied().chain([arrow]).collect(), true),
+    ] {
+        app.set_selection(selection);
+        let snapshot = ui.semantics(&app);
+        let disclosure = |id| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .map(|node| node.expanded.unwrap())
+        };
+        assert_eq!(
+            disclosure("inspector-section-AtomsAndBonds"),
+            folded.then_some(false),
+            "{:?}",
+            app.tab.selected,
+        );
+        assert_eq!(
+            disclosure("inspector-section-Bonds"),
+            (!folded).then_some(true),
+            "{:?}",
+            app.tab.selected,
+        );
+    }
+}
+
 #[test]
 fn a_view_finds_the_opened_section_once() {
     let (mut app, _) = App::new();

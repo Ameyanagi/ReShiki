@@ -942,6 +942,18 @@ fn save_and_reopen_keeps_results() {
     let stored = &reopened.science.results[0];
     assert!(stored.keep_full);
     assert_eq!(stored.result.as_ref(), &large_import);
+
+    // The earlier kept import uses the molecule's whole budget. This
+    // smaller result keeps its gradient only with Keep full enabled.
+    let mut smaller = imported(result(&start.frame, Task::Energy, false));
+    smaller.gradient_hartree_per_bohr = vec![0.125; start.frame.numbers.len() * 3];
+    assert!(smaller.heavy_bytes() < MAX_IMPORTED_HEAVY_BYTES);
+    add_result(&mut large, &start, smaller);
+    let pins = large.orbital_pins();
+    let (bytes, extra) = large.science.saved_result_size(1, &pins).unwrap();
+    assert_eq!(bytes, large.science.saved_sizes_with_pins(&pins)[1]);
+    assert_eq!(extra, large.science.results[1].pretty_json_bytes() - bytes);
+    assert!(extra > 0);
 }
 
 #[test]
@@ -1408,6 +1420,7 @@ fn transition_state_drawing() -> (Document, u64) {
         finished: None,
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
+            independent_endpoints: None,
             method: Default::default(),
             refined_from: None,
             irc: None,
@@ -1451,6 +1464,28 @@ fn saved_ts(doc: &Document) -> &reshiki_qcdata::TransitionStateRun {
         .transition_state
         .as_ref()
         .unwrap()
+}
+
+#[test]
+fn independent_endpoints_over_budget_leave_the_saved_search_unchanged() {
+    let (mut doc, _) = transition_state_drawing();
+    let science = &mut doc.science;
+    let source = Arc::clone(&science.results[1].result);
+    let available = MAX_SCIENCE_RECORDS - science.frames.len() - science.attachments.len();
+    science
+        .results
+        .resize(available, science.results[0].clone());
+    science.check_budget().unwrap();
+    let mut endpoint = (*science.frames[0]).clone();
+    endpoint.positions_angstrom[0][0] += 0.5;
+    let before = science.clone();
+
+    let error = science
+        .record_independent_endpoints(&source, -5., None, [vec![Arc::new(endpoint)], vec![]])
+        .unwrap_err();
+
+    assert_eq!(error, ScienceError::TooLarge.to_string());
+    assert_eq!(*science, before);
 }
 
 #[test]
@@ -2316,8 +2351,11 @@ fn tetrahedral_stereo_keeps_defined_and_undefined_centres_separate() {
     assert_eq!(drawn.undefined[0].cip, None);
 }
 
+/// An opened XYZ of a complex (an ion pair, a saddle with a non-bonded
+/// leaving group) is one 3D model of several whole molecules: a
+/// calculation runs on all its atoms, and its result belongs to them all.
 #[test]
-fn launch_refuses_a_model_of_several_molecules() {
+fn launch_runs_a_model_of_several_whole_molecules() {
     let mut doc = Document::default();
     let first = doc.add_atom("O", Point::new(0., 0.));
     let second = doc.add_atom("O", Point::new(80., 0.));
@@ -2335,10 +2373,36 @@ fn launch_refuses_a_model_of_several_molecules() {
         Model3d::new(&doc, atoms, vec![], ForceField::Mmff94s).with_cell(&doc, None, vec![]);
     doc.models.push(model);
     crate::models3d::require_version(&mut doc);
+    // A run for one molecule, a reaction's species, never takes the other.
     assert!(matches!(
         launch(&doc, first, 0, 1),
         Err(ScienceError::Fragments)
     ));
+    let start = launch_model(&doc, first, 0, 1).unwrap();
+    assert_eq!(start.frame.numbers, [8, 8]);
+    assert_eq!(start.atoms, [Some(first), Some(second)]);
+    // An ion pair's drawn charges and radicals: each molecule's own, and
+    // the whole model's for its run.
+    doc.atom_mut(second).unwrap().charge = -1;
+    doc.atom_mut(second).unwrap().radical_electrons = 1;
+    assert_eq!(drawn_state(&doc, first), (0, 1));
+    assert_eq!(drawn_state(&doc, second), (-1, 2));
+    assert_eq!(model_state(&doc, first), (-1, 2));
+    doc.atom_mut(second).unwrap().charge = 0;
+    doc.atom_mut(second).unwrap().radical_electrons = 0;
+    assert_eq!(
+        launch_model(&doc, second, 0, 1).unwrap().atoms,
+        start.atoms,
+        "either molecule launches the whole model"
+    );
+    let attached = add_result(&mut doc, &start, result(&start.frame, Task::Hessian, false));
+    let attachment = doc
+        .science
+        .attachments
+        .iter()
+        .find(|a| a.id == attached.attachment)
+        .unwrap();
+    assert_eq!(attachment.freshness(&doc), Freshness::Current);
 }
 
 #[test]

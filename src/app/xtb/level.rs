@@ -3,7 +3,7 @@
 use super::Action;
 use super::state::{METHODS, SOLVENTS};
 use super::tone::{Tone, line};
-use crate::app::workspace::{accessible_command, control, hover_hint};
+use crate::app::workspace::{control, hover_hint};
 use crate::app::{App, Message};
 use iced::widget::{column, row, text, tooltip};
 use iced::{Alignment, Element, Length};
@@ -178,8 +178,8 @@ impl std::fmt::Display for Solvent {
 }
 
 /// Method buttons and the solvent menu, for a sheet above its Calculate
-/// button. Reaction runs use each method's default SCF settings, so the
-/// sheets have no More settings. `idle` is false while a calculation runs.
+/// button. Reaction runs use each method's default SCF settings.
+/// `idle` is false while a calculation runs.
 pub(crate) fn block<'a>(level: Level, task: Use, idle: bool) -> Element<'a, Message> {
     let set = |level: Level| idle.then_some(Message::Xtb(Action::Level(level)));
     let methods = row(METHODS.map(|method| {
@@ -280,14 +280,11 @@ impl std::fmt::Display for Method {
     }
 }
 
-/// The single-molecule Level line under Run: method and solvent menus, and
-/// More settings… while the card's advanced settings are folded. `locked`
-/// is why the method is fixed, as by a conformer search's xTB minimizer.
+/// The level and solvent controls below Run. `locked` explains a fixed method.
 pub(crate) fn molecule_line<'a>(
     level: Level,
     locked: Option<String>,
     idle: bool,
-    advanced: bool,
 ) -> Element<'a, Message> {
     let method: Element<'a, Message> = if idle && locked.is_none() {
         let choose = |m: Method| Message::Xtb(Action::Method(m.0));
@@ -315,18 +312,6 @@ pub(crate) fn molecule_line<'a>(
     let mut column = column![menus].spacing(2);
     if let Some(reason) = locked {
         column = column.push(line(reason, Tone::Muted));
-    }
-    if !advanced {
-        column = column.push(
-            accessible_command(
-                "xtb-level-more",
-                "More xTB settings: accuracy, temperature, threads",
-                "More settings…",
-            )
-            .style(iced::widget::button::text)
-            .padding([2, 0])
-            .on_press(Message::Xtb(Action::Advanced)),
-        );
     }
     column.into()
 }

@@ -151,7 +151,7 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error {
-            self.set_selection(vec![id]);
+            self.select_placed_figure(vec![id]);
             self.status = format!("Placed the MO diagram · {} removes it", undo_key());
         }
     }
@@ -203,7 +203,7 @@ impl App {
         self.tab.xtb.palette.view = View::Orbitals;
         self.tab.xtb.palette.collapsed = false;
         if self.xtb.dock.inspector {
-            let old_width = self.inspector_width();
+            let old_width = self.inspector_docked_width();
             self.inspector_open = true;
             self.inspector_tab = crate::app::InspectorTab::Predict;
             self.xtb.page = super::super::Page::Xtb;

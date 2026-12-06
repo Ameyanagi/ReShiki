@@ -23,7 +23,7 @@ impl App {
 
     /// Reveal a newly placed figure in the paper left by the inspector.
     pub(super) fn select_placed_figure(&mut self, ids: Vec<u64>) {
-        let width = self.inspector_width();
+        let width = self.inspector_docked_width();
         let viewport = self.viewport;
         self.set_selection(ids);
         self.preserve_inspector_page_position(width, viewport);

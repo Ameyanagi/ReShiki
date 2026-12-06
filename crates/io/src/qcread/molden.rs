@@ -421,6 +421,8 @@ pub(super) fn read(
     })
 }
 
+const MAX_SECTIONS: usize = 1_000;
+
 fn sections(text: &str) -> Result<Vec<Section<'_>>, Error> {
     let mut sections: Vec<Section<'_>> = Vec::new();
     let mut offset = 0;
@@ -432,6 +434,13 @@ fn sections(text: &str) -> Result<Vec<Section<'_>>, Error> {
             text: content,
         };
         if let Some(header) = content.trim().strip_prefix('[') {
+            // Real files have a dozen sections; a header per line would be one record each.
+            if sections.len() == MAX_SECTIONS {
+                return Err(Error::at(
+                    line.number,
+                    format!("A Molden file has at most {MAX_SECTIONS} sections"),
+                ));
+            }
             if let Some(section) = sections.last_mut() {
                 // Both offsets are sums of complete source lines and UTF-8 boundaries.
                 section.body = text.split_at(offset).0.split_at(body_start).1;
@@ -955,6 +964,13 @@ fn finish_mo(
     } else {
         &mut molecular.alpha
     };
+    // A spin has at most one orbital per basis function.
+    let most = basis.map_or(MAX_BASIS_FUNCTIONS, |b| b.n_ao);
+    if channel.occupations.len() == most {
+        return Err(Error::Invalid(format!(
+            "[MO] has more than {most} orbitals of one spin"
+        )));
+    }
     channel.occupations.push(mo.occupation);
     let Some(energy) = mo.energy else {
         molecular.missing_energies += 1;
@@ -1475,14 +1491,21 @@ fn writer(sections: &[Section<'_>]) -> Writer {
     }
 }
 
+/// Comment and title lines searched for a producer; writers name it at the top.
+const PRODUCER_LINES: usize = 64;
+
 fn producer(text: &str, sections: &[Section<'_>]) -> Option<String> {
     let metadata = sections
         .iter()
         .filter(|s| matches!(s.name.as_str(), "TITLE" | "MOLDEN FORMAT"))
-        .flat_map(|s| s.lines().map(|l| l.text));
-    let comments = text.lines().filter(|line| {
-        line.trim_start().starts_with(['#', '!', ';']) || line.trim_start().starts_with("//")
-    });
+        .flat_map(|s| s.lines().map(|l| l.text))
+        .take(PRODUCER_LINES);
+    let comments = text
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with(['#', '!', ';']) || line.trim_start().starts_with("//")
+        })
+        .take(PRODUCER_LINES);
     let lines: Vec<_> = comments.chain(metadata).collect();
     let mut generic_molden = false;
     // Explicit generators win over titles such as "Molden output".

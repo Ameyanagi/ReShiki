@@ -199,6 +199,8 @@ as a plain object, to keep the tool list small. Call `schema` with
 `{"name": "sketch"}` once, before the first sketch, for its fields and drawing
 rules; `compose` checks a sketch against that schema as before.
 
+For a partial bond, use `order: 7`. The `plain` display draws one solid rail and one dashed rail. The `dashed` display draws two dashed rails.
+
 `convert` is for one picture or file of a structure; use `import` when you
 will inspect, edit or reuse the drawing.
 
@@ -539,7 +541,7 @@ changes independently.
 | `app`             | 0.17.1 | The ReShiki build                                |
 | `operation_api`   | 2      | The operation tools and their results            |
 | `engine_protocol` | 1      | The internal chemistry engine's request protocol |
-| `document`        | 49     | The `.rsk` drawing format                        |
+| `document`        | 50     | The `.rsk` drawing format                        |
 
 Run the `info` tool or `reshiki --cli info` for the live values. CLI JSON lines
 carry `api.operation_api` and `api.stability`.

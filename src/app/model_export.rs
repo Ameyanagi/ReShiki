@@ -133,11 +133,12 @@ impl App {
                 tooltip::Position::Bottom,
             )
         };
+        let stl_options = self.tab.inspector_ui.stl_options && enabled;
         let note = if index.is_none() {
             Some("Select one 3D model to export.")
         } else if stale {
             Some("Update the 3D model before exporting it.")
-        } else if millimeters.is_none() {
+        } else if stl_options && millimeters.is_none() {
             Some("Enter a positive size in millimeters.")
         } else {
             None
@@ -148,8 +149,8 @@ impl App {
                     text(label).size(12).width(Length::Fill),
                     button(
                         "export-model-glb",
-                        "GLB…",
-                        "Export color 3D model as GLB",
+                        model_export::GLB_LABEL,
+                        model_export::GLB_LABEL,
                         "Color 3D model for PowerPoint and other viewers",
                         enabled.then(|| export(Format::Glb))
                     ),
@@ -158,30 +159,39 @@ impl App {
                         "STL…",
                         "Export 3D-printing mesh as STL",
                         "STL mesh for 3D printing",
-                        millimeters
-                            .filter(|_| enabled)
-                            .map(|longest_mm| export(Format::Stl { longest_mm }))
+                        enabled
+                            .then_some(Message::InspectorAction(Action::StlOptions(!stl_options)))
                     ),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-                row![
-                    text("STL longest dimension").size(12),
-                    reshiki::accessibility::text_input(
-                        "export-model-stl-size",
-                        "STL longest dimension (mm)",
-                        DEFAULT_STL_SIZE,
-                        size
-                    )
-                    .style(crate::appearance::input_style)
-                    .on_input(|value| Message::InspectorAction(Action::StlSize(value)))
-                    .size(12)
-                    .padding(5)
-                    .width(62),
-                    text("mm").size(12),
+                stl_options.then(|| column![
+                    row![
+                        text("Longest dimension").size(12),
+                        reshiki::accessibility::text_input(
+                            "export-model-stl-size",
+                            "STL longest dimension (mm)",
+                            DEFAULT_STL_SIZE,
+                            size
+                        )
+                        .style(crate::appearance::input_style)
+                        .on_input(|value| Message::InspectorAction(Action::StlSize(value)))
+                        .size(12)
+                        .padding(5)
+                        .width(62),
+                        text("mm").size(12),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    row![button(
+                        "export-model-stl-save",
+                        "Save STL…",
+                        "Save STL",
+                        "Save the 3D-printing mesh",
+                        millimeters.map(|longest_mm| export(Format::Stl { longest_mm })),
+                    )]
                 ]
-                .spacing(6)
-                .align_y(Alignment::Center),
+                .spacing(4)),
                 note.map(|note| text(note).size(11).style(muted_text)),
             ]
             .spacing(4)
@@ -238,5 +248,21 @@ mod tests {
         assert_eq!(app.model_export_index(), Some(1));
         app.tab.selected.push(first);
         assert_eq!(app.model_export_index(), None);
+    }
+
+    #[tokio::test]
+    async fn wave_one_stl_size_only_appears_after_choosing_stl() {
+        use crate::app::{InspectorTab, drawing_polish_qa::Ui};
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        add_model(&mut app, "O", 0.);
+        let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+        let _ = app.update(Message::Inspector(InspectorTab::Export));
+        let nodes = ui.semantics(&app).nodes;
+        assert!(nodes.iter().all(|node| node.id != "export-model-stl-size"));
+        ui.activate(&mut app, "export-model-stl");
+        let nodes = ui.semantics(&app).nodes;
+        assert!(nodes.iter().any(|node| node.id == "export-model-stl-size"));
+        assert!(nodes.iter().any(|node| node.id == "export-model-stl-save"));
     }
 }

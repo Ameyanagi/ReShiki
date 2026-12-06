@@ -853,3 +853,72 @@ async fn balanced_salt_keeps_the_existing_standalone_name_caption_path() {
         Some("sodium chloride")
     );
 }
+
+#[tokio::test]
+async fn copied_identifiers_wrap_in_a_narrow_inspector() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation, operation},
+    };
+    #[derive(Default)]
+    struct Value(Option<(String, iced::Rectangle)>);
+    impl Operation for Value {
+        fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+            visit(self);
+        }
+
+        fn text(&mut self, _: Option<&Id>, bounds: iced::Rectangle, text: &str) {
+            if text.starts_with("InChI=1S/") {
+                self.0 = Some((text.to_owned(), bounds));
+            }
+        }
+    }
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut app = ethanol().await;
+    // This identifier needs more than three lines at the inspector's minimum width.
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/projected-double-bonds/properties-comparison.json"
+    ))
+    .unwrap();
+    let inchi = fixture["c60-front"]["before"]["value"]["analysis"]["inchi"]
+        .as_str()
+        .unwrap();
+    app.tab.analysis.as_mut().unwrap().inchi = inchi.to_owned();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.show_molecular_properties();
+    app.resize_inspector(260.);
+    assert_eq!(app.inspector_width(), 260.);
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    let mut controls = reshiki::accessibility::Collect::new(iced::Rectangle::with_size(size));
+    ui.operate(&renderer, &mut operation::black_box(&mut controls));
+    let row = controls
+        .snapshot()
+        .nodes
+        .iter()
+        .find(|node| node.id == "identity-copy-inchi")
+        .and_then(|node| node.visible_bounds)
+        .expect("The copyable InChI is visible in the Properties inspector");
+    assert!(row.x >= size.width - app.inspector_width() && row.x + row.width <= size.width);
+    let mut value = Value::default();
+    ui.operate(&renderer, &mut operation::black_box(&mut value));
+    let (text, bounds) = value.0.expect("The inspector lays out the InChI text");
+    assert_eq!(text, inchi);
+    assert!(bounds.height > 14., "The InChI must wrap: {bounds:?}");
+    assert!(bounds.height <= 42., "At most three lines: {bounds:?}");
+    assert!(
+        bounds.x >= row.x
+            && bounds.y >= row.y
+            && bounds.x + bounds.width <= row.x + row.width
+            && bounds.y + bounds.height <= row.y + row.height,
+        "The InChI {bounds:?} must fit inside its visible row {row:?}"
+    );
+}

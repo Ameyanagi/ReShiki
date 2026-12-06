@@ -5,6 +5,37 @@ use crate::app::xtb::ts::card::tests::hydrogen_transfer;
 use reshiki::document::Point;
 
 #[test]
+fn continuing_a_scheme_warning_starts_the_energy_jobs() {
+    let mut doc = reshiki::document::Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    ))
+    .unwrap();
+    let arrows = vec![doc.arrows[0].id, doc.arrows[1].id];
+    let second = plan::preview(&doc, arrows[1]).unwrap();
+    doc.reactions[0].products = second.reactants.clone();
+    doc.reactions.push(second);
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc;
+    app.tab.selected = arrows;
+
+    let _ = app.update(send(Action::Open));
+    assert!(app.scheme_sheet_visible(), "{}", app.status);
+    assert!(app.tab.xtb.scheme.as_ref().unwrap().plan.endpoint_warning);
+    assert!(!app.xtb_scheme_running());
+    for step in 0..2 {
+        let _ = app.update(send(Action::Toggle(step, Quantity::Barrier)));
+    }
+    let _ = app.update(send(Action::Run));
+    assert!(!app.scheme_sheet_visible());
+    assert!(
+        app.tab.xtb.scheme.as_ref().unwrap().work.running(),
+        "{}",
+        app.status
+    );
+}
+
+#[test]
 fn the_selected_scheme_reviews_only_the_step_requesting_a_barrier() {
     let (mut doc, first) = hydrogen_transfer();
     // Return from the shared intermediate to the starting material.
@@ -576,6 +607,55 @@ fn calculate_cycle_names_the_text_intermediate_that_needs_a_structure() {
     caption.text.push('!');
     app.changed(before);
     assert!(app.xtb_cycle_setup_error().is_none());
+}
+
+#[test]
+fn continuing_a_cycle_warning_opens_its_setup_error_card() {
+    use reshiki::graphics::{BracketSides, Graphic, GraphicKind};
+
+    let (mut app, cycle, structure) = cycle_with_text_intermediate();
+    let doc = &mut app.tab.doc;
+    let atom = doc.atom_mut(structure).unwrap();
+    atom.element = "N".into();
+    let position = atom.position;
+    let zinc = doc.add_atom("Zn", position.offset(22., 0.));
+    doc.add_bond(structure, zinc, 5, "dashed");
+    let part = doc
+        .graphics
+        .iter_mut()
+        .find(|g| g.id == cycle)
+        .unwrap()
+        .cycle
+        .as_mut()
+        .unwrap()
+        .intermediates
+        .iter_mut()
+        .find(|part| part.contains(&structure))
+        .unwrap();
+    part.push(zinc);
+    let mut bracket = Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Brackets,
+        position.offset(-12., -16.),
+        position.offset(34., 16.),
+        Default::default(),
+        BracketSides::Both,
+        false,
+    );
+    bracket.superscript = Some("‡".into());
+    doc.graphics.push(bracket);
+
+    app.inspector_open = false;
+    let command = app.main_context_menu_action("Calculate (xTB)").unwrap();
+    let _ = app.update(command);
+    assert!(app.ts_review_visible(), "{}", app.status);
+    assert!(app.xtb_cycle_setup_error().is_none());
+    let _ = app.update(Message::Xtb(xtb::Action::Ts(TsAction::ReviewSheet(
+        review::Action::Accept,
+    ))));
+    assert!(!app.ts_review_visible());
+    assert!(app.nmr_xtb_page_shown());
+    assert_eq!(app.xtb_cycle_setup_error(), Some(CYCLE_TEXT_NOTICE));
 }
 
 #[tokio::test]

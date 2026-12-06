@@ -4,7 +4,7 @@ use iced::advanced::Renderer as _;
 use iced::advanced::graphics::geometry::Renderer as _;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse, renderer,
-    widget::{Tree, tree},
+    widget::{Operation, Tree, tree},
 };
 use iced::widget::canvas::{self, Program};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
@@ -54,10 +54,13 @@ impl<M, P: Program<M>> Program<M> for Shared<P> {
         self.0.mouse_interaction(state, bounds, cursor)
     }
 }
+type Describe<P> = fn(&P, Rectangle, &mut dyn Operation);
+
 pub struct LayeredCanvas<P: Program<M>, M> {
     program: Rc<P>,
     inner: canvas::Canvas<Shared<P>, M>,
     shifts: Option<fn(&P::State) -> Shifts>,
+    describe: Option<Describe<P>>,
 }
 pub fn canvas<P: Program<M>, M>(program: P) -> LayeredCanvas<P, M> {
     let program = Rc::new(program);
@@ -65,12 +68,17 @@ pub fn canvas<P: Program<M>, M>(program: P) -> LayeredCanvas<P, M> {
         inner: canvas::Canvas::new(Shared(program.clone())),
         program,
         shifts: None,
+        describe: None,
     }
 }
 impl<P: Program<M>, M> LayeredCanvas<P, M> {
     /// Read the [`Shifts`] of the layers the program just drew from its state.
     pub fn shifted(mut self, shifts: fn(&P::State) -> Shifts) -> Self {
         self.shifts = Some(shifts);
+        self
+    }
+    pub fn describe(mut self, describe: Describe<P>) -> Self {
+        self.describe = Some(describe);
         self
     }
     pub fn width(mut self, width: impl Into<Length>) -> Self {
@@ -99,6 +107,18 @@ impl<P: Program<M>, M> Widget<M, Theme, Renderer> for LayeredCanvas<P, M> {
         limits: &layout::Limits,
     ) -> layout::Node {
         self.inner.layout(tree, renderer, limits)
+    }
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.inner.operate(tree, layout, renderer, operation);
+        if let Some(describe) = self.describe {
+            describe(&self.program, layout.bounds(), operation);
+        }
     }
     fn update(
         &mut self,

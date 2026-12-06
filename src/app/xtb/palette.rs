@@ -53,6 +53,7 @@ pub(crate) enum Action {
     Recalculate,
     RecalculateMolecule,
     KeepFull(bool),
+    StorageDetails(bool),
     /// Save as `name` after the large-results question.
     SaveNamed(String),
 }
@@ -118,6 +119,7 @@ pub(crate) struct Palette {
     status: Option<(StatusKind, String)>,
     /// Save already checked whether this document's large results can shrink.
     size_checked: bool,
+    storage_details: bool,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     /// The path headline this palette last wrote to the status line: the tag that
@@ -162,10 +164,8 @@ struct Sizes {
     attachments: Vec<science::Attachment>,
     pins: HashMap<String, Vec<(Spin, u32)>>,
     index: usize,
-    /// Saved bytes per result, in `Science::results` order.
-    saved: Vec<usize>,
-    /// Extra bytes of the shown result's full data.
-    full: usize,
+    /// Saved bytes and extra full-result data for the shown result.
+    bytes: (usize, usize),
 }
 
 impl Palette {
@@ -442,9 +442,13 @@ impl App {
         if shown.arrow != Some(arrow) || !ts::is_ts(result) {
             return None;
         }
-        let presentation = ts::view::presentation(result, self.xtb_ts_refinement_session(result));
-        let energy = ts::view::path_endpoint_energy(result, &presentation)?;
+        let energy = self.xtb_path_endpoint_energy(result)?;
         Some((shown, energy))
+    }
+
+    fn xtb_path_endpoint_energy(&self, result: &Arc<CalcResult>) -> Option<f64> {
+        let presentation = ts::view::presentation(result, self.xtb_ts_refinement_session(result));
+        ts::view::path_endpoint_energy(result, &presentation)
     }
 
     /// The identity of the result an open dock shows, for noticing that it changed:
@@ -554,7 +558,7 @@ impl App {
 
     pub(in crate::app) fn xtb_reveal_results_dock(&mut self) {
         if self.xtb.dock.inspector && self.tabs.temporary_depth == 0 {
-            let old_width = self.inspector_width();
+            let old_width = self.inspector_docked_width();
             self.xtb.page = super::Page::Xtb;
             self.inspector_open = true;
             self.inspector_tab = crate::app::InspectorTab::Predict;
@@ -592,11 +596,10 @@ impl App {
                 .and_then(|stored| self.xtb_result(stored))
                 .and_then(|shown| shown.arrow)
         {
-            let level = previous_energy
+            let preferred = previous_energy
                 .filter(|&(previous, _)| previous == arrow)
-                .and_then(|(_, level)| level)
-                .filter(|&level| self.xtb_reaction_energy_for_dock(arrow, level).is_some())
-                .or_else(|| self.xtb_available_reaction_energy_level(arrow));
+                .and_then(|(_, level)| level);
+            let level = self.xtb_available_reaction_energy_level(arrow, preferred, None);
             self.tab.xtb.palette.reaction_energy = (level.is_some()
                 || self.xtb_palette_path_energy(arrow).is_some())
             .then_some((arrow, level));
@@ -718,12 +721,18 @@ impl App {
         {
             return None;
         }
-        if let Some((_, Some(level))) = known
-            && self.xtb_reaction_energy_for_dock(arrow, level).is_some()
-        {
-            return Some(level);
-        }
-        self.xtb_available_reaction_energy_level(arrow)
+        // A search can finish without taking over the dock. Use the card's
+        // path before restoring standalone totals from the closed dock.
+        let newer_ts = match self.xtb_ts_card_display_result(arrow) {
+            ts::card::ArrowResult::Found(result)
+                if self.xtb_path_endpoint_energy(result).is_some() =>
+            {
+                Some(result)
+            }
+            _ => None,
+        };
+        let preferred = known.and_then(|(_, level)| level);
+        self.xtb_available_reaction_energy_level(arrow, preferred, newer_ts)
     }
 
     /// Whether Show results would show something new: the card's molecule
@@ -1016,7 +1025,7 @@ impl App {
             .map(|(step, _)| step)
     }
 
-    /// "Saved in file" for each result, and the shown result's full extra,
+    /// "Saved in file" and the data Keep full adds for the shown result,
     /// measured again when the calculation data, shown result or pins change.
     fn xtb_sizes(&self, shown: &Shown<'_>) -> (usize, usize) {
         let doc = &self.tab.doc;
@@ -1044,15 +1053,13 @@ impl App {
                     .collect(),
                 attachments: science.attachments.clone(),
                 index: shown.index,
-                saved: science.saved_sizes_with_pins(&pins),
+                bytes: science
+                    .saved_result_size(shown.index, &pins)
+                    .unwrap_or_default(),
                 pins,
-                full: shown.stored.result.heavy_bytes(),
             }),
         };
-        (
-            sizes.saved.get(shown.index).copied().unwrap_or_default(),
-            sizes.full,
-        )
+        sizes.bytes
     }
 
     /// The on-screen charges and energy for the current result.
@@ -1124,6 +1131,9 @@ impl App {
     pub(super) fn xtb_palette(&mut self, action: Action) -> Task<Message> {
         if !matches!(action, Action::HoverBond(..)) {
             self.tab.xtb.palette.hovered_bond = None;
+        }
+        if !matches!(action, Action::StorageDetails(_) | Action::HoverBond(..)) {
+            self.tab.xtb.palette.storage_details = false;
         }
         match action {
             Action::HoverBond(bond, entered) => self.xtb_hover_result_bond(bond, entered),
@@ -1201,6 +1211,8 @@ impl App {
             }
             Action::Close => {
                 self.tab.xtb.palette.open = false;
+                // Its boxes' frames and pixels go; reopening builds them.
+                self.tab.xtb.palette.irc_viewer.leave();
                 self.xtb_clear_palette_status(None);
                 self.xtb_end_preview();
                 return super::super::focus_drawing();
@@ -1215,6 +1227,11 @@ impl App {
                 if self.xtb.dock.inspector {
                     self.xtb_reveal_results_dock();
                 } else {
+                    if self.compact_inspector()
+                        && self.inspector_tab == crate::app::InspectorTab::Predict
+                    {
+                        self.inspector_open = false;
+                    }
                     self.xtb_palette_opened();
                 }
             }
@@ -1349,6 +1366,7 @@ impl App {
                     return self.xtb_recalculate();
                 }
             }
+            Action::StorageDetails(open) => self.tab.xtb.palette.storage_details = open,
             Action::KeepFull(keep) => {
                 let Some(index) = self.xtb_shown().map(|shown| shown.index) else {
                     return Task::none();

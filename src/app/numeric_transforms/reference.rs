@@ -427,19 +427,11 @@ impl App {
     pub(super) fn reference_transform_panel(&self) -> Element<'_, Message> {
         let state = &self.tab.numeric_transforms.reference;
         let body = column![
-            reshiki::accessibility::button(
+            crate::app::workspace::disclosure(
                 "reference-controls",
-                "Reference bond and edge controls",
-                text(if state.open {
-                    "▾ Reference: align / stretch"
-                } else {
-                    "▸ Reference: align / stretch"
-                })
-                .size(12)
+                "Reference bond and edge",
+                state.open
             )
-            .padding([7, 9])
-            .style(control(false))
-            .expanded(state.open)
             .on_press(message(Action::Open(!state.open)))
         ]
         .spacing(8);
