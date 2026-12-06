@@ -3,7 +3,7 @@ use crate::app::{
     help::{Placement, modal},
     workspace::{control, muted_text},
 };
-use crate::appearance::{destructive, outline, primary};
+use crate::appearance::{outline, primary};
 use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 
@@ -307,7 +307,7 @@ impl App {
                             label,
                             "recovery-discard-confirm",
                             Action::ConfirmDiscard,
-                            destructive,
+                            crate::appearance::destructive,
                             !busy
                         )
                     ]
