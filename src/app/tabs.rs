@@ -360,6 +360,7 @@ impl App {
     }
 
     fn leave_tab(&mut self) {
+        self.clear_recovery_receipt();
         self.profile_animation = None;
         self.end_path_animation();
         // The export dialog names atoms of this tab's drawing.

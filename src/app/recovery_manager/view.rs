@@ -1,10 +1,10 @@
 use super::*;
 use crate::app::{
     help::{Placement, modal},
-    workspace::{control, hover_hint, muted_text},
+    workspace::{control, muted_text},
 };
-use crate::appearance::{primary, secondary};
-use iced::widget::{Space, button, column, container, row, scrollable, text, tooltip};
+use crate::appearance::{outline, primary};
+use iced::widget::{Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 
 fn action(
@@ -23,191 +23,124 @@ fn action(
 }
 
 impl App {
-    #[cfg(any(target_arch = "wasm32", test))]
     pub(in crate::app) fn recovery_notice(&self) -> Option<Element<'_, Message>> {
-        if self.recovered.is_empty() || !self.tab.reusable() {
+        if !self.recovery_banner_shown() {
+            return None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.agent.prompt().is_some() {
             return None;
         }
         let count = self.recovered.len();
-        Some(
-            container(
-                container(
-                    row![
-                        text(format!(
-                            "{count} unsaved {} from before the reload ·",
-                            plural(count, "drawing", "drawings")
-                        ))
-                        .size(12)
-                        .style(muted_text),
-                        action(
-                            "Review…",
-                            "recovery-canvas-review",
-                            Action::Show,
-                            primary,
-                            self.recovery_manager.pending.is_none()
-                        ),
-                    ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                )
-                .padding([8, 12])
-                .style(crate::app::workspace::panel),
-            )
-            .center_x(Length::Fill)
-            .center_y(Length::Fill)
-            .into(),
-        )
-    }
-
-    pub(in crate::app) fn recovery_banner(&self) -> Element<'_, Message> {
-        let mut banner = row![].spacing(6).align_y(Alignment::Center);
-        if !self.recovered.is_empty() {
-            banner = banner.push(self.offered_drafts());
-        }
         let newer = self.recovery_manager.newer;
-        if newer > 0 {
-            banner = banner.push(hover_hint(
-                text(format!(
-                    "{newer} {} from a newer ReShiki",
-                    plural(newer, "draft", "drafts")
-                ))
-                .size(10)
-                .wrapping(iced::widget::text::Wrapping::None),
-                plural(
-                    newer,
-                    "Update ReShiki to restore it. The file stays in the recovery folder.",
-                    "Update ReShiki to restore them. The files stay in the recovery folder.",
-                ),
-                tooltip::Position::Top,
-            ));
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                banner = banner.push(
-                    reshiki::accessibility::button(
-                        "recovery-open-folder",
-                        "Open the recovery folder",
-                        text("Open folder").size(11),
-                    )
-                    .on_press(Message::Recovery(Action::OpenFolder))
-                    .padding([3, 5])
-                    .style(secondary),
-                );
-            }
-            if self.recovered.is_empty() {
-                banner = banner.push(
+        let mut messages = column![].spacing(4);
+        if let Some(failure) = &self.recovery_manager.failure {
+            messages = messages.push(text(failure).size(13).style(|theme: &iced::Theme| {
+                iced::widget::text::Style {
+                    color: Some(theme.palette().danger),
+                }
+            }));
+        }
+        if let Some(receipt) = &self.recovery_manager.restored {
+            messages = messages.push(
+                row![
+                    text(receipt).size(13).width(Length::Fill),
                     reshiki::accessibility::button(
                         "recovery-dismiss",
-                        "Dismiss the recovery notice until the next launch",
-                        text("Dismiss").size(11),
+                        "Dismiss recovery confirmation",
+                        text("×").size(14),
                     )
-                    .on_press(Message::DismissRecovery)
-                    .padding([3, 5])
-                    .style(secondary),
+                    .padding([5, 10])
+                    .style(control(false))
+                    .on_press(Message::DismissRecovery),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        if count > 0 {
+            let busy = self.recovery_manager.pending.is_some();
+            let status = if busy {
+                "Restoring drawings…".to_owned()
+            } else if count == 1 {
+                "1 unsaved drawing from your last session".to_owned()
+            } else {
+                format!("{count} unsaved drawings from your last session")
+            };
+            messages = messages.push(
+                row![
+                    text(status).size(13).width(Length::Fill),
+                    reshiki::accessibility::button(
+                        "recovery-restore",
+                        "Restore",
+                        text("Restore").size(12),
+                    )
+                    .padding([5, 10])
+                    .style(primary)
+                    .on_press_maybe((!busy).then_some(Message::Restore)),
+                    action("Review…", "recovery-review", Action::Show, outline, !busy),
+                ]
+                .push((self.recovery_manager.restored.is_none()).then(|| {
+                    reshiki::accessibility::button(
+                        "recovery-dismiss",
+                        "Dismiss recovery offer",
+                        text("Dismiss").size(12),
+                    )
+                    .padding([5, 10])
+                    .style(control(false))
+                    .on_press_maybe((!busy).then_some(Message::DismissRecovery))
+                }))
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        if newer > 0 {
+            let mut update = row![
+                text(if newer == 1 {
+                    "1 draft from a newer version. Update ReShiki to restore it.".into()
+                } else {
+                    format!("{newer} drafts from a newer version. Update ReShiki to restore them.")
+                })
+                .size(13)
+                .width(Length::Fill),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                update = update.push(action(
+                    "Open folder",
+                    "recovery-open-folder",
+                    Action::OpenFolder,
+                    outline,
+                    true,
+                ));
+            }
+            if count == 0 && self.recovery_manager.restored.is_none() {
+                update = update.push(
+                    reshiki::accessibility::button(
+                        "recovery-dismiss",
+                        "Dismiss until the next launch",
+                        text("Dismiss").size(12),
+                    )
+                    .padding([5, 10])
+                    .style(control(false))
+                    .on_press(Message::DismissRecovery),
                 );
             }
+            messages = messages.push(update);
         }
-        banner.into()
-    }
-
-    fn offered_drafts(&self) -> Element<'_, Message> {
-        let count = self.recovered.len();
-        let newest = self.recovered.first();
-        let name = newest.map(title).unwrap_or_else(|| "Untitled".into());
-        let more = if count > 1 {
-            format!(" +{}", count - 1)
-        } else {
-            String::new()
-        };
-        let summary = format!(
-            "{count} {} · {}",
-            plural(count, "draft", "drafts"),
-            newest
-                .map(|candidate| age(candidate.saved_at, now()))
-                .unwrap_or_default()
-        );
-        let mut short: String = name.chars().take(32).collect();
-        if short != name || crate::app::workspace::text_width(&format!("{short}{more}"), 10.) > 112.
-        {
-            while !short.is_empty()
-                && crate::app::workspace::text_width(&format!("{short}…{more}"), 10.) > 112.
-            {
-                short.pop();
-            }
-            short.push('…');
-        }
-        let details = self
-            .recovered
-            .iter()
-            .map(|candidate| {
-                format!(
-                    "{} · {} · {} atoms",
-                    title(candidate),
-                    date(candidate.saved_at),
-                    candidate.atoms
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        row![
-            hover_hint(
-                container(
-                    column![
-                        text(summary)
-                            .size(10)
-                            .wrapping(iced::widget::text::Wrapping::None),
-                        text(format!("{short}{more}"))
-                            .size(10)
-                            .wrapping(iced::widget::text::Wrapping::None),
-                    ]
-                    .spacing(1)
-                )
-                .width(112)
-                .clip(true),
-                details,
-                tooltip::Position::Top
-            ),
-            reshiki::accessibility::button(
-                "recovery-review",
-                "Review recovery drafts",
-                text("Restore…").size(11)
-            )
-            .on_press_maybe(
-                self.recovery_manager
-                    .pending
-                    .is_none()
-                    .then_some(Message::Recovery(Action::Show))
-            )
-            .padding([3, 5])
-            .style(primary),
-            reshiki::accessibility::button(
-                "recovery-discard",
-                "Discard offered recovery drafts",
-                text("Discard…").size(11)
-            )
-            .on_press_maybe(
-                self.recovery_manager
-                    .pending
-                    .is_none()
-                    .then_some(Message::Recovery(Action::Discard))
-            )
-            .padding([3, 5])
-            .style(secondary),
-            hover_hint(
-                reshiki::accessibility::button(
-                    "recovery-dismiss",
-                    "Dismiss recovery drafts until the next launch",
-                    text("Dismiss").size(11)
-                )
-                .on_press(Message::DismissRecovery)
-                .padding([3, 5])
-                .style(secondary),
-                "Hide until the next launch; keep all draft files",
-                tooltip::Position::Top
-            ),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .into()
+        Some(
+            container(iced::widget::opaque(
+                container(messages)
+                    .padding([8, 12])
+                    .width(Length::Fill)
+                    .style(crate::app::workspace::panel),
+            ))
+            .padding([10, 12])
+            .width(Length::Fill)
+            .into(),
+        )
     }
 
     pub(in crate::app) fn with_recovery_manager<'a>(
@@ -219,6 +152,23 @@ impl App {
         };
         let busy = self.recovery_manager.pending.is_some();
         let count = self.recovered.len();
+        let header = |label: String| {
+            row![
+                text(label).size(18).width(Length::Fill),
+                reshiki::accessibility::button(
+                    "recovery-close",
+                    "Close recovery",
+                    text("×").size(20)
+                )
+                .width(32)
+                .height(32)
+                .padding(0)
+                .style(control(false))
+                .on_press_maybe((!busy).then_some(Message::Recovery(Action::Close))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+        };
         let content: Element<'a, Message> = match dialog {
             Dialog::Picker => {
                 let mut drafts = column![].spacing(6);
@@ -267,12 +217,11 @@ impl App {
                         );
                 }
                 let mut buttons = row![
-                    action("Cancel", "recovery-cancel", Action::Close, secondary, !busy),
                     action(
                         "Discard all…",
                         "recovery-discard-all",
                         Action::Discard,
-                        secondary,
+                        outline,
                         count > 0 && !busy
                     ),
                     Space::new().width(Length::Fill),
@@ -280,7 +229,7 @@ impl App {
                         "Restore all",
                         "recovery-restore-all",
                         Action::RestoreAll,
-                        secondary,
+                        outline,
                         count > 0 && !busy
                     )
                 ]
@@ -293,11 +242,10 @@ impl App {
                     !self.recovery_manager.selected.is_empty() && !busy,
                 ));
                 column![
-                    text(format!(
+                    header(format!(
                         "Review {count} recovery {}",
                         plural(count, "draft", "drafts")
-                    ))
-                    .size(18),
+                    )),
                     text("Choose drawings to open as tabs. Save them to keep new copies.")
                         .size(12)
                         .style(muted_text),
@@ -318,12 +266,13 @@ impl App {
                 .into()
             }
             Dialog::Discard => {
-                let (question, label) = if cfg!(target_arch = "wasm32") {
+                let (question, consequence, label) = if cfg!(target_arch = "wasm32") {
                     (
                         format!(
                             "Permanently delete {count} recovery {}?",
                             plural(count, "draft", "drafts")
                         ),
+                        "The browser has no Trash. These recovery copies cannot be restored after deletion. Saved drawing files are not changed.",
                         "Delete permanently".into(),
                     )
                 } else {
@@ -332,14 +281,13 @@ impl App {
                             "Move {count} recovery {} to the {BIN_NAME}?",
                             plural(count, "draft", "drafts")
                         ),
+                        "These are the recovery copies offered at startup. Saved drawing files and drafts owned by running instances are not changed.",
                         format!("Move to {BIN_NAME}"),
                     )
                 };
                 column![
-                    text(question).size(18),
-                    text("Saved drawing files are not changed.")
-                        .size(13)
-                        .style(muted_text),
+                    header(question),
+                    text(consequence).size(13).style(muted_text),
                     if busy {
                         text("Discarding recovery drafts…").size(13).into()
                     } else {
@@ -351,7 +299,7 @@ impl App {
                             "Cancel",
                             "recovery-discard-cancel",
                             Action::Close,
-                            secondary,
+                            button::text,
                             !busy
                         ),
                         Space::new().width(Length::Fill),

@@ -242,20 +242,20 @@ fn a_sign_in_shows_the_code_and_cancel_drops_late_answers() {
     github(&mut app, Action::Polled(generation, Ok(auth::Poll::Denied)));
     assert!(matches!(app.github.account, Account::SignedOut(None)));
 
-    for (poll, note) in [
-        (auth::Poll::Expired, "Code expired."),
-        (auth::Poll::Denied, "Sign-in canceled."),
-    ] {
+    for poll in [auth::Poll::Expired, auth::Poll::Denied] {
         github(&mut app, Action::SignIn);
         let generation = app.github.generation;
         let code = auth::parse_code(reply, &app.github.ends).unwrap();
         github(&mut app, Action::CodeReady(generation, Ok(code)));
+        let expired = matches!(poll, auth::Poll::Expired);
         github(&mut app, Action::Polled(generation, Ok(poll)));
-        assert!(
-            matches!(&app.github.account, Account::SignedOut(Some(shown)) if shown == note),
-            "{:?}",
-            app.github.account
-        );
+        if expired {
+            assert!(matches!(app.github.account, Account::CodeExpired));
+        } else {
+            assert!(
+                matches!(&app.github.account, Account::SignedOut(Some(shown)) if shown == "Sign-in canceled.")
+            );
+        }
     }
 }
 
@@ -2468,6 +2468,79 @@ async fn picker_open_focuses_visible_search_and_send_to_keeps_save_name_focus() 
     assert!(the_picker(&app).link.is_some());
 }
 
+#[tokio::test]
+async fn picker_search_keeps_focus_when_a_link_or_saved_sign_in_expands_it() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation, operation},
+    };
+    use iced_runtime::{UserInterface, user_interface::Cache};
+
+    #[derive(Default)]
+    struct Focused(bool);
+    impl Operation for Focused {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn focusable(
+            &mut self,
+            id: Option<&Id>,
+            _: iced::Rectangle,
+            state: &mut dyn operation::Focusable,
+        ) {
+            if id == Some(&Id::from("github-search")) {
+                self.0 = state.is_focused();
+            }
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let size = iced::Size::new(1024., 700.);
+    for link in [true, false] {
+        let mut app = signed_out(directory.path());
+        app.github.prefs = Default::default();
+        let _ = app.update(Message::WindowSize(size));
+        github(&mut app, Action::Picker(picker::Action::Show(Mode::Open)));
+        assert!(the_picker(&app).compact_sign_in());
+        let mut ui = UserInterface::build(app.view(), size, Cache::new(), &mut renderer);
+        ui.operate(
+            &renderer,
+            &mut operation::focusable::focus::<()>(Id::from("github-search")),
+        );
+        let mut initial = Focused::default();
+        ui.operate(&renderer, &mut initial);
+        assert!(initial.0);
+        let cache = ui.into_cache();
+        if link {
+            let _ = app.picker_action(picker::Action::Search(LIGANDS.into()));
+        } else {
+            let generation = app.github.generation;
+            github(
+                &mut app,
+                Action::Loaded(
+                    generation,
+                    Ok(Some(Tokens {
+                        login: "octo".into(),
+                        access: "unused".into(),
+                        access_expires_at: None,
+                        refresh: None,
+                        refresh_expires_at: None,
+                    })),
+                ),
+            );
+        }
+        assert!(!the_picker(&app).compact_sign_in());
+        let mut ui = UserInterface::build(app.view(), size, cache, &mut renderer);
+        let mut focused = Focused::default();
+        ui.operate(&renderer, &mut focused);
+        assert!(focused.0, "search focus after expansion with link={link}");
+    }
+}
+
 /// A link followed in the picker, and GitHub's answer for its repository.
 fn resolved(app: &mut App, link: &str, answer: Result<Repo, gh::Error>) {
     github(app, Action::Picker(picker::Action::Link(link.into())));
@@ -2693,6 +2766,69 @@ fn signed_out(dir: &Path) -> App {
     app.github.account = Account::SignedOut(None);
     app.github.prefs.share(&alice());
     app
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check for the signed-out picker and its sign-in retry"]
+async fn feedback_dialog_github_offers_a_link_or_sign_in_with_no_repository_list() {
+    use crate::app::drawing_polish_qa::Ui;
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = signed_out(directory.path());
+    app.github.prefs = Default::default();
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    github(&mut app, Action::Picker(picker::Action::Show(Mode::Open)));
+    let mut ui = Ui::new(size, false).await;
+    let snapshot = ui.semantics(&app);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-picker-sign-in")
+    );
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-search" && node.name == "Public repository link")
+    );
+    for id in [
+        "github-picker-open",
+        "github-picker-insert",
+        "github-picker-cancel",
+    ] {
+        assert!(!snapshot.nodes.iter().any(|node| node.id == id), "{id}");
+    }
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-picker-close")
+    );
+}
+
+#[tokio::test]
+#[ignore = "Opt-in renderer check for an expired device code"]
+async fn feedback_dialog_github_expired_code_has_a_specific_retry() {
+    use crate::app::drawing_polish_qa::Ui;
+    let directory = tempfile::tempdir().unwrap();
+    let mut app = signed_out(directory.path());
+    app.github.dialog = Some(Dialog::SignIn);
+    app.github.account = Account::CodeExpired;
+    let mut ui = Ui::new(iced::Size::new(1024., 700.), false).await;
+    let snapshot = ui.semantics(&app);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-sign-in" && node.name == "Get a new code")
+    );
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "github-close-sign-in")
+    );
 }
 
 #[test]

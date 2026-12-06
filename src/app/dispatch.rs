@@ -221,7 +221,9 @@ impl App {
             Message::Tick => self.request_drafts(),
             Message::FileFeedback(action) => return Some(self.file_feedback_action(action)),
             Message::Restore if self.pending.is_some() => {}
-            Message::Restore => return Some(self.restore_recovered()),
+            Message::Restore => {
+                return Some(self.recovery_action(super::recovery_manager::Action::RestoreAll));
+            }
             Message::DismissRecovery => self.dismiss_recovery(),
             Message::Recovery(action) => return Some(self.recovery_action(action)),
             Message::Canvas(Edit::BeginTransform(field)) => {

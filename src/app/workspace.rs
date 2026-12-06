@@ -348,11 +348,8 @@ impl App {
             .on_resize(Message::Viewport)
             .into(),
         );
-        // The stack stays when the notice goes, so the canvas keeps its state.
         let paper = iced::widget::Stack::with_children([paper])
             .extend(self.file_feedback_view().map(background));
-        #[cfg(target_arch = "wasm32")]
-        let paper = paper.extend(self.recovery_notice());
         let overlay = self.inspector_overlay_width() > 0.;
         // Cover only the paper, leaving the context bar and bottom dock interactive.
         let paper = iced::widget::Stack::with_children([paper.into()]).extend(overlay.then(|| {
@@ -363,7 +360,9 @@ impl App {
                 .height(Length::Fill)
                 .into()
         }));
-        let mut workspace = column![background(self.context_bar()), paper]
+        // Keep the paper in the same slot when the recovery banner changes.
+        let recovery = column![].extend(self.recovery_notice().map(background));
+        let mut workspace = column![background(self.context_bar()), recovery, paper]
             .height(Length::Fill)
             .width(Length::Fill);
         if let Some(results) = self.xtb_bottom_palette() {
@@ -3466,9 +3465,6 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             status = status.push(self.github_chip());
-        }
-        if self.recovery_banner_shown() {
-            status = status.push(self.recovery_banner());
         }
         status = if let Some((key, progress, owns_status)) = self.engine_progress() {
             let id = if owns_status {
