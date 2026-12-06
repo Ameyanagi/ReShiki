@@ -40,6 +40,8 @@ pub(crate) mod uv_vis;
 pub(crate) mod vibrations;
 mod view;
 
+pub(super) const PLACE_BUTTON_PADDING: [u16; 2] = [4, 8];
+
 #[cfg(test)]
 pub(super) use results::{Evaluation, headline, method_line};
 pub(super) use results::{View, size as result_size};
@@ -307,6 +309,7 @@ pub(crate) struct Failed {
     /// The frame's atomic numbers, once the 3D model existed.
     pub numbers: Vec<u8>,
     pub seconds: f64,
+    ts_search: Option<ts::FailedSearch>,
     /// The document state when the run failed; Retry and Run again need
     /// it unchanged, so they calculate what failed.
     pub revision: (u64, u64),
@@ -1351,6 +1354,7 @@ impl App {
             request: None,
             numbers,
             seconds: 0.,
+            ts_search: None,
             revision: (self.tab.file_epoch, self.tab.revision),
         };
         if let Some(attempt) = attempt {

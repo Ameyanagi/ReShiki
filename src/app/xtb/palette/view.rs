@@ -8,6 +8,7 @@ use super::super::{Action as XtbAction, Failed, ScfRetry, state};
 use super::{Action, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::inspector::card;
+use crate::app::popover::popover;
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, panel};
 use crate::app::{App, Message};
 use iced::widget::{
@@ -89,10 +90,11 @@ fn header_command(
     (icon, label, hint): (Icon, &'static str, &'static str),
     action: Action,
     expanded: Option<bool>,
+    compact: bool,
 ) -> Element<'static, Message> {
     let content = row![
         canvas(Glyph(icon, true)).width(24).height(24),
-        text(label).size(12),
+        (!compact).then(|| text(label).size(12)),
     ]
     .spacing(2)
     .align_y(Alignment::Center);
@@ -113,7 +115,7 @@ fn toggle<'a>(
     checked: bool,
     action: Action,
     inspector: bool,
-) -> Element<'a, Message> {
+) -> reshiki::accessibility::Button<'a, Message> {
     let message = send(action);
     reshiki::accessibility::button(
         id,
@@ -135,7 +137,6 @@ fn toggle<'a>(
         text_color: theme.palette().text,
         ..Default::default()
     })
-    .into()
 }
 
 fn wrapping(inspector: bool) -> text::Wrapping {
@@ -171,10 +172,11 @@ impl App {
             return None;
         }
         let (content, _) = self.xtb_palette_content(false)?;
+        let collapsed = self.tab.xtb.palette.collapsed;
         let view = self.tab.xtb.palette.view;
         // The Path figure needs a taller budget for molecular thumbnails;
         // the middle still scrolls between the pinned header and footer.
-        let height = if self.tab.xtb.palette.collapsed {
+        let height = if collapsed {
             Length::Shrink
         } else {
             Length::Fixed(if view == View::Path || self.xtb_scheme_palette_visible() {
@@ -184,15 +186,17 @@ impl App {
             })
         };
         Some(
-            container(card(container(content).padding(10).height(
-                if self.tab.xtb.palette.collapsed {
-                    Length::Shrink
-                } else {
-                    Length::Fill
-                },
-            )))
+            container(card(
+                container(content)
+                    .padding(if collapsed { 0 } else { 10 })
+                    .height(if collapsed {
+                        Length::Shrink
+                    } else {
+                        Length::Fill
+                    }),
+            ))
             .id("xtb-results-bottom")
-            .padding([4, 6])
+            .padding([if collapsed { 2 } else { 4 }, 6])
             .width(Length::Fill)
             .height(height)
             .style(panel)
@@ -523,6 +527,7 @@ impl App {
         view: View,
         inspector: bool,
     ) -> Element<'_, Message> {
+        let compact = !inspector && self.tab.xtb.palette.collapsed;
         let has_tabs = !views.is_empty();
         let tabs = row(views.into_iter().map(|choice| {
             let active = choice == view;
@@ -555,19 +560,20 @@ impl App {
             },
             Action::Dock,
             None,
+            compact,
         );
         let mut actions = row([dock]).spacing(4);
         if !inspector {
-            let collapsed = self.tab.xtb.palette.collapsed;
             actions = actions.push(header_command(
                 "xtb-results-collapse",
-                if collapsed {
+                if compact {
                     (Icon::ChevronUp, "Expand", "Expand the xTB results")
                 } else {
                     (Icon::ChevronDown, "Collapse", "Collapse the xTB results")
                 },
                 Action::Collapse,
-                Some(!collapsed),
+                Some(!compact),
+                compact,
             ));
         }
         actions = actions.push(header_command(
@@ -575,7 +581,17 @@ impl App {
             (Icon::Close, "Close", "Close the xTB results"),
             Action::Close,
             None,
+            compact,
         ));
+        if compact {
+            let title = container(text(title).size(13).wrapping(text::Wrapping::None))
+                .width(Length::Fill)
+                .clip(true);
+            return row![title, has_tabs.then_some(tabs), actions]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into();
+        }
         // The narrow inspector gives a long title, such as two IUPAC names, its own
         // full-width line below the commands, where it can wrap without overlap.
         let title = text(title)
@@ -1081,37 +1097,19 @@ impl App {
                         command(
                             "xtb-place-charges",
                             "Place the partial charges in the drawing as atom labels",
-                            "Place charges in drawing",
+                            "Place partial charges",
                         )
+                        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                        .style(crate::appearance::outline)
                         .on_press_maybe(
                             (!shown.stale && !shown.stored.result.charges.is_empty())
                                 .then(|| send(Action::PlaceCharges)),
                         ),
                     );
             }
-            View::UvVis => {
-                actions = actions.push(footer_note(
-                    "Sticks show oscillator strengths (right axis); the curve is ε (left axis).",
-                ));
-            }
-            View::Vibrations => {
-                actions = actions.push(footer_note(
-                    "Normal modes are recomputed when shown; the file keeps frequencies, intensities and thermochemistry.",
-                ));
-            }
-            View::Steps => {
-                actions = actions.push(footer_note(
-                    "The file keeps the first and last steps; keep full results to save every step.",
-                ));
-            }
-            View::Orbitals => {
-                actions = actions.push(self.xtb_orbitals_note(shown, text::Wrapping::default()))
-            }
+            View::UvVis | View::Vibrations | View::Steps | View::Orbitals => {}
             View::Conformers => {
-                actions = actions.push(super::super::conformers::footer(
-                    &shown.stored.result,
-                    text::Wrapping::default(),
-                ));
+                actions = actions.push(super::super::conformers::footer(&shown.stored.result));
             }
             View::Path if !inspector && !super::ts::wh::is_scan(&shown.stored.result) => {
                 actions = actions.push(self.xtb_profile_controls(shown))
@@ -1123,29 +1121,65 @@ impl App {
                 );
             }
         }
-        let (saved, full) = self.xtb_sizes(shown);
+        let (saved, extra) = self.xtb_sizes(shown);
         let keep = shown.stored.keep_full;
-        let sizes = row![
+        let storage = match view {
+            View::Vibrations => {
+                "Normal modes are recomputed when shown. Frequencies, intensities and thermochemistry stay in the file."
+            }
+            View::Steps => {
+                "Keep full results to save every step. Otherwise, the file keeps the first and last steps."
+            }
+            View::Orbitals => match shown.stored.result.settings {
+                reshiki::qcdata::Settings::Xtb(_) => {
+                    "Orbitals are recomputed when shown. Placed orbitals stay in the drawing."
+                }
+                reshiki::qcdata::Settings::Imported { .. } => {
+                    "Placed orbitals stay in the drawing. Keep full results to retain the orbital data from the imported file."
+                }
+            },
+            View::Conformers => "Up to 32 ranked conformers stay in the file as compact frames.",
+            _ => "Keep the complete calculation data in the drawing file.",
+        };
+        let mut storage_details = format!("{storage}\nSaved in file: {}", results::size(saved));
+        if extra > 0 {
+            storage_details.push_str(" · Keep full adds +");
+            storage_details.push_str(&results::size(extra));
+        }
+        let toggle = hover_hint(
             toggle(
                 "xtb-keep-full",
-                format!("Keep full results in this file (+{})", results::size(full)),
+                "Keep full results in this file".into(),
                 keep,
                 Action::KeepFull(!keep),
                 inspector,
-            ),
-            text(format!("Saved in file: {}", results::size(saved)))
-                .size(12)
-                .wrapping(wrapping(inspector)),
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center);
+            )
+            .value(storage_details.clone()),
+            storage_details.clone(),
+            tooltip::Position::Top,
+        );
+        let expanded = self.tab.xtb.palette.storage_details;
+        let details = accessible_command("xtb-storage-details", "Storage details", "Details")
+            .padding([2, 6])
+            .expanded(expanded)
+            .on_press(send(Action::StorageDetails(!expanded)));
+        let popup = expanded.then(|| {
+            container(text(storage_details).size(12))
+                .width(260)
+                .padding(10)
+                .style(crate::app::color_popover::surface)
+                .into()
+        });
+        let details =
+            Element::new(popover(details, popup, send(Action::StorageDetails(false))).align_end());
+        let sizes = row![toggle, details].spacing(8).align_y(Alignment::Center);
         let note = shown.stored.result.omitted_bytes.map(|bytes| {
             // Imported results whose heavy data did not fit; the import lane
             // adds the source file and the reopen action here.
             footer_note(format!("Not saved in the file ({}).", results::size(bytes)))
         });
         let Some(width) = bottom_width else {
-            return column![actions.wrap(), sizes.wrap()]
+            return column![actions.wrap(), sizes]
                 .spacing(6)
                 .extend(note)
                 .into();

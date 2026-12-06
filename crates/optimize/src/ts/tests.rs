@@ -1350,9 +1350,22 @@ fn neb_assigns_physical_image_indices_and_propagates_worker_errors() {
         EvalError::Cancelled,
     ] {
         probes[2].error = Some(error.clone());
-        assert!(
-            matches!(neb::run(&mut probes, band.clone(), [0.;2], &[], &options, &mut proceed), Err(e) if e==TsError::from(error))
+        let expected = match TsError::from(error) {
+            TsError::Cancelled => TsError::Cancelled,
+            source => TsError::Image {
+                index: 3,
+                source: Box::new(source),
+            },
+        };
+        let result = neb::run(
+            &mut probes,
+            band.clone(),
+            [0.; 2],
+            &[],
+            &options,
+            &mut proceed,
         );
+        assert!(matches!(result, Err(error) if error == expected));
     }
 }
 

@@ -179,6 +179,11 @@ impl Preview {
         format!("{:.1} × {:.1} cm", cm(self.size.0), cm(self.size.1))
     }
 
+    pub(super) fn limited_dpi(&self, dpi: Dpi) -> Option<u32> {
+        let (_, _, written) = reshiki::export::png_file_size(self.size, dpi.get()).ok()?;
+        (written < dpi.get()).then_some(written)
+    }
+
     /// "<W> × <H> px" of the file exported at `dpi`, and the resolution it
     /// is written at when it is too large for `dpi`.
     pub(super) fn pixels(&self, dpi: Dpi) -> String {
@@ -779,22 +784,7 @@ impl App {
             ]
             .spacing(24)
             .height(Length::Fill),
-            row![
-                text("Saved automatically.")
-                    .size(12)
-                    .style(muted_text)
-                    .width(Length::Fill),
-                reshiki::accessibility::button(
-                    "settings-done",
-                    "Done; close Settings",
-                    text("Done").size(13)
-                )
-                .padding([7, 18])
-                .on_press(close.clone())
-                .style(crate::appearance::primary),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
+            text("Saved automatically.").size(12).style(muted_text),
         ]
         .spacing(16);
         modal(base, page.into(), 880., 640., Placement::Center, close)

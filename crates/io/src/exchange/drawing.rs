@@ -286,12 +286,7 @@ pub(crate) fn write_preserving(document: &Document, options: Options<'_>) -> Res
     write_impl(document, options, true, false)
 }
 
-fn write_impl(
-    document: &Document,
-    options: Options<'_>,
-    preserve_drawing: bool,
-    variable_labels: bool,
-) -> Result<String> {
+pub(crate) fn check_editable_appearance(document: &Document) -> Result<()> {
     if !crate::fischer::marked_centers(document).is_empty() {
         return Err(invalid(FISCHER_EXPORT_ADVICE));
     }
@@ -300,6 +295,16 @@ fn write_impl(
             "CDXML/CDX cannot preserve rear opacity. Use native ReShiki for editable appearance or SVG, PDF or PNG for the figure. Set rear opacity to 100% for editable CDXML/CDX.",
         ));
     }
+    Ok(())
+}
+
+fn write_impl(
+    document: &Document,
+    options: Options<'_>,
+    preserve_drawing: bool,
+    variable_labels: bool,
+) -> Result<String> {
+    check_editable_appearance(document)?;
     let original = document;
     let depth_painted = crate::depth_appearance::materialize(document);
     let document = depth_painted.as_ref();
