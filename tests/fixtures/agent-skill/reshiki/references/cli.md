@@ -7,20 +7,21 @@ Experimental: ReShiki's agent tools, schemas and results may change between rele
 Usage: reshiki --cli <command> [options]
 
 Commands:
-  convert       Convert a structure or drawing to another file format
-  render        Render a preview image of a structure or drawing
-  compose       Lay out an assistant Proposal (JSON) and write it as a file
-  analyze       Print molecular properties as one JSON line
-  predict-nmr   Print predicted NMR shifts as one JSON line
-  read-output   Print quantum chemistry job summaries and calculated values as one JSON line
-  export-input  Write a quantum-chemistry input from an XYZ structure
-  name          Print the systematic name of a structure
-  pieces        Check or render equipment piece files
-  info          Print versions, limits and formats as one JSON line
-  tools         Print the agent tool catalog as one JSON line
-  schema        Print a JSON Schema: reshiki --cli schema proposal
-  skill         Write an Agent Skill folder that teaches AI agents to use ReShiki
-  help          Show this help, or a command's help: reshiki --cli help <command>
+  convert         Convert a structure or drawing to another file format
+  render          Render a preview image of a structure or drawing
+  render-orbital  Render a molecular orbital surface to SVG or PNG
+  compose         Lay out an assistant Proposal (JSON) and write it as a file
+  analyze         Print molecular properties as one JSON line
+  predict-nmr     Print predicted NMR shifts as one JSON line
+  read-output     Print quantum chemistry job summaries and calculated values as one JSON line
+  export-input    Write a quantum-chemistry input from an XYZ structure
+  name            Print the systematic name of a structure
+  pieces          Check or render equipment piece files
+  info            Print versions, limits and formats as one JSON line
+  tools           Print the agent tool catalog as one JSON line
+  schema          Print a JSON Schema: reshiki --cli schema proposal
+  skill           Write an Agent Skill folder that teaches AI agents to use ReShiki
+  help            Show this help, or a command's help: reshiki --cli help <command>
 
 -- ends the options.
 
@@ -35,7 +36,8 @@ Examples:
 
 Output:
   stdout carries only the result: a file, a text report, one JSON line, or one receipt
-  line with --receipt. With -o FILE and no --receipt it stays empty.
+  line with --receipt. With -o FILE and no --receipt it stays empty, except
+  render-orbital, which prints one JSON line after writing the image.
   Warnings and errors go to stderr.
 
 Exit status:
@@ -137,6 +139,40 @@ Options:
   --height N   The tallest a png may be, in pixels (default 1000).
                Each is 1 to 8192, and a png has at most 16000000 pixels.
   --force      Replace OUTPUT if it exists; otherwise that is an error.
+```
+
+## reshiki --cli render-orbital
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
+    [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]
+
+Draw one orbital from a single-geometry .rsk result or calculate the first
+frame of an XYZ file with xTB. The calculation options --method, --charge,
+--uhf and --alpb apply only to XYZ input. When a saved xTB result has no
+coefficient rows, xTB recomputes them. Stored rows render in any build.
+
+After writing the image, print one JSON line with file, orbital, spin,
+energy_ev, iso and recomputed.
+
+Options:
+  -o OUT               Write to a .svg or .png file (required).
+  --force              Replace the output file if it exists.
+  --orbital NAME       HOMO (default), LUMO, HOMO-n, LUMO+n or a 1-based MO number.
+  --spin SPIN          For an open shell, select alpha (default) or beta.
+  --iso X              Surface isovalue from 0.005 to 0.2 (default 0.05).
+  --result N           Zero-based result index in a .rsk (default first result with orbitals).
+  --rotation W,X,Y,Z   View quaternion, normalized before drawing (default identity).
+  --theme THEME        Use light (default) or dark drawing colors.
+  --background #rrggbb Paint a background color (default transparent).
+  --size PX            PNG edge length, 1 to 4096 pixels (default 1200).
+  --method METHOD      For XYZ input, use gfn2 (default) or gxtb.
+  --charge N           Set the molecular charge (default 0).
+  --uhf N              Set unpaired electrons (default from valence count).
+  --alpb NAME          Use the ALPB solvent model.
 ```
 
 ## reshiki --cli compose

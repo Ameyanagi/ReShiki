@@ -1,0 +1,207 @@
+//! Render one stored or freshly calculated orbital to SVG or PNG.
+use super::{
+    args::{Calc, OrbitalInput, RenderOrbital},
+    host::CliError,
+    io,
+};
+use crate::qcdata::Spin;
+use reshiki_io::{
+    export,
+    orbital_scene::{Listed, Pick, Problem, Scene, Shown},
+};
+use reshiki_model::document::Document;
+use std::{io::Write, path::Path};
+
+#[derive(serde::Serialize)]
+struct Receipt {
+    file: String,
+    orbital: String,
+    spin: Option<Spin>,
+    energy_ev: Option<f64>,
+    iso: f32,
+    recomputed: bool,
+}
+
+pub(super) fn run(
+    command: RenderOrbital,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), CliError> {
+    // Refused before any work, as the other commands do.
+    if !command.force && std::fs::symlink_metadata(&command.output).is_ok() {
+        return Err(CliError::Failed(format!(
+            "{} exists; pass --force to replace",
+            command.output.display()
+        )));
+    }
+    let (mut doc, result) = match command.input {
+        OrbitalInput::Native { file, result } => native(&file, result)?,
+        OrbitalInput::Xyz(calc) => (calculate(calc)?, 0),
+    };
+    let mut scene = Scene::open(&doc, Some(result)).map_err(problem)?;
+    let mut listed = find(&scene, &command.shown)?;
+    // A light save keeps only the rows of placed orbitals: the app recomputes the rest.
+    let recomputed = !listed.available;
+    if recomputed {
+        recompute(&mut doc, result, err)?;
+        scene = Scene::open(&doc, Some(result)).map_err(problem)?;
+        listed = find(&scene, &command.shown)?;
+    }
+    scene
+        .show(std::slice::from_ref(&command.shown))
+        .map_err(problem)?;
+    let svg = scene.render(&command.view).map_err(problem)?;
+    let bytes = match command.png_size {
+        Some(size) => png(svg, size).map_err(CliError::Failed)?,
+        None => svg.into_bytes(),
+    };
+    io::write_output(&command.output, &bytes, command.force).map_err(CliError::Failed)?;
+    let record = serde_json::to_string(&Receipt {
+        file: command.output.display().to_string(),
+        orbital: listed.label,
+        spin: listed.spin,
+        energy_ev: listed.energy_ev,
+        iso: command.shown.iso,
+        recomputed,
+    })
+    .map_err(|error| CliError::Failed(error.to_string()))?;
+    writeln!(out, "{record}").map_err(CliError::Stdout)
+}
+
+/// The scene's entry for the orbital `shown` picks.
+fn find(scene: &Scene, shown: &Shown) -> Result<Listed, CliError> {
+    let spin = shown.spin.unwrap_or(Spin::Alpha);
+    let mut column = scene
+        .info()
+        .orbitals
+        .into_iter()
+        .filter(|item| item.spin.unwrap_or(Spin::Alpha) == spin);
+    match &shown.orbital {
+        Pick::Index(index) => column.nth(*index),
+        pick => column.find(|item| &item.orbital == pick),
+    }
+    .ok_or_else(|| CliError::Failed("this result has no such orbital".into()))
+}
+
+fn native(file: &Path, result: Option<usize>) -> Result<(Document, usize), CliError> {
+    let bytes = io::read_input(Some(file), usize::MAX).map_err(CliError::Failed)?;
+    let doc = Document::from_native_file(&bytes)
+        .map_err(|error| CliError::Failed(format!("cannot open {}: {error}", file.display())))?;
+    let index = match result {
+        Some(index) => index,
+        None => doc
+            .science
+            .results
+            .iter()
+            .position(|stored| stored.result.orbitals.is_some())
+            .ok_or_else(|| {
+                CliError::Failed("this file has no single-geometry results with orbitals".into())
+            })?,
+    };
+    Ok((doc, index))
+}
+
+/// Recomputes every row of result `index` with the app's own recompute.
+#[cfg(feature = "xtb")]
+fn recompute(doc: &mut Document, index: usize, err: &mut dyn Write) -> Result<(), CliError> {
+    let missing = || CliError::Failed(format!("calculation result {index} has no orbitals"));
+    let stored = doc.science.results.get(index).ok_or_else(missing)?;
+    let levels = stored
+        .result
+        .orbitals
+        .as_ref()
+        .ok_or_else(missing)?
+        .alpha
+        .energies_hartree
+        .len() as u32;
+    let frame = doc
+        .science
+        .frame(&stored.result.frame)
+        .ok_or_else(|| CliError::Failed("the result's geometry is missing".into()))?;
+    let _ = writeln!(
+        err,
+        "reshiki: this file keeps no coefficients for that orbital; recomputing them with xTB"
+    );
+    let orbitals = reshiki_xtb_jobs::orbitals::recompute(
+        &stored.result,
+        frame,
+        (0..levels).collect(),
+        &reshiki_xtb_worker::client::Cancel::default(),
+    )
+    .map_err(CliError::Failed)?;
+    let stored = doc.science.results.get_mut(index).ok_or_else(missing)?;
+    std::sync::Arc::make_mut(&mut stored.result).orbitals = Some(orbitals);
+    Ok(())
+}
+
+#[cfg(not(feature = "xtb"))]
+fn recompute(_: &mut Document, _: usize, _: &mut dyn Write) -> Result<(), CliError> {
+    Err(CliError::Failed(
+        "this file keeps no coefficients for that orbital and xTB is not included in this build; save it with Keep full results".into(),
+    ))
+}
+
+#[cfg(feature = "xtb")]
+fn calculate(mut command: Calc) -> Result<Document, CliError> {
+    use crate::qcdata::{Frame, Task};
+    use reshiki_model::science::Stored;
+    use std::sync::Arc;
+
+    if let Some(solvent) = &mut command.solvent {
+        solvent.correction =
+            reshiki_xtb_jobs::method::solvent_correction(command.method.xtb_method());
+    }
+    let (computed, hello, geometry) = super::calc::compute(&command)?;
+    let engine = hello
+        .engine
+        .as_ref()
+        .ok_or_else(|| CliError::Failed("the xTB worker returned no engine information".into()))?;
+    let frame = Frame {
+        numbers: geometry.numbers,
+        positions_angstrom: geometry.positions,
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: computed.settings.charge,
+        multiplicity: computed.settings.uhf + 1,
+        drawing_atoms: vec![],
+    };
+    let result = computed
+        .to_calc_result(&frame, Task::Energy, engine, None)
+        .map_err(|error| CliError::Failed(error.to_string()))?;
+    let mut doc = Document::default();
+    doc.science.frames.push(Arc::new(frame));
+    doc.science.results.push(Stored {
+        attachment: 0,
+        keep_full: true,
+        result: Arc::new(result),
+    });
+    Ok(doc)
+}
+
+#[cfg(not(feature = "xtb"))]
+fn calculate(_: Calc) -> Result<Document, CliError> {
+    Err(CliError::Failed(
+        "xTB is not included in this build; rendering from an XYZ file requires xTB".into(),
+    ))
+}
+
+fn png(svg: String, size: u32) -> Result<Vec<u8>, String> {
+    use resvg::tiny_skia::{Pixmap, Transform};
+
+    let tree = export::parse_svg(svg)?;
+    let scale = size as f32 / tree.size().width();
+    let mut pixels = Pixmap::new(size, size).ok_or("could not create orbital image")?;
+    resvg::render(
+        &tree,
+        Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+    pixels.encode_png().map_err(|error| error.to_string())
+}
+
+fn problem(error: Problem) -> CliError {
+    match error {
+        Problem::Invalid(message) => CliError::Usage(message),
+        Problem::Failed(message) => CliError::Failed(message),
+    }
+}

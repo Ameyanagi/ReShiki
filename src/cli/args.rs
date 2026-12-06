@@ -8,7 +8,11 @@ use super::{
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
-use reshiki_io::qc_input::{Job, Program, Refinement, builtin_templates, recommended_templates};
+use crate::qcdata::Spin;
+use reshiki_io::{
+    orbital_scene::{DEFAULT_ISO, Pick, Shown, Theme, View},
+    qc_input::{Job, Program, Refinement, builtin_templates, recommended_templates},
+};
 use reshiki_xtb_worker::protocol::{
     Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
     SolventModel,
@@ -36,6 +40,7 @@ pub(crate) enum Command {
     Skill(Skill),
     Convert(Convert),
     Render(Render),
+    RenderOrbital(RenderOrbital),
     Compose(Compose),
     Analyze(Input),
     PredictNmr(PredictNmr),
@@ -259,6 +264,30 @@ pub(crate) struct Render {
     pub(crate) preview: Preview,
 }
 
+/// `render-orbital`: one orbital, drawn to an SVG or PNG file.
+#[derive(Debug, PartialEq)]
+pub(crate) struct RenderOrbital {
+    pub(crate) input: OrbitalInput,
+    pub(crate) output: PathBuf,
+    pub(crate) png_size: Option<u32>,
+    pub(crate) force: bool,
+    pub(crate) shown: Shown,
+    pub(crate) view: View,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum OrbitalInput {
+    Native {
+        file: PathBuf,
+        result: Option<usize>,
+    },
+    Xyz(Calc),
+}
+
+pub(super) const DEFAULT_ORBITAL_PNG_SIZE: u32 = 1200;
+/// The largest PNG edge: 64 MB of pixels.
+pub(super) const MAX_ORBITAL_PNG_SIZE: u32 = 4096;
+
 /// `pieces render`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PieceRender {
@@ -324,6 +353,7 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "read-output" => read_output(&options(spec, rest)?),
         "convert" => convert(&options(spec, rest)?),
         "render" => render(&options(spec, rest)?),
+        "render-orbital" => render_orbital(&options(spec, rest)?),
         "compose" => compose(&options(spec, rest)?),
         "analyze" => input(spec.name, &options(spec, rest)?).map(Command::Analyze),
         "predict-nmr" => {
@@ -370,6 +400,10 @@ fn calc(options: &Options) -> Result<Command, String> {
     {
         return Err("calc needs an XYZ file: FILE.xyz".into());
     }
+    calc_options(file, options, true).map(Command::Calc)
+}
+
+fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<Calc, String> {
     let charge = charge(options.charge.as_deref())?;
     let uhf = uhf(options.uhf.as_deref())?;
     let conventions = match options.conventions.as_deref().map(OsStr::to_str) {
@@ -389,9 +423,10 @@ fn calc(options: &Options) -> Result<Command, String> {
     }
     let method = match options.method.as_deref().map(OsStr::to_str) {
         None | Some(Some("gfn2")) => Method::Gfn2,
-        Some(Some("gfnff")) => Method::Gfnff,
+        Some(Some("gfnff")) if allow_gfnff => Method::Gfnff,
         Some(Some("gxtb")) => Method::Gxtb,
-        _ => return Err("--method must be gfn2, gfnff or gxtb".into()),
+        _ if allow_gfnff => return Err("--method must be gfn2, gfnff or gxtb".into()),
+        _ => return Err("--method must be gfn2 or gxtb".into()),
     };
     let correction = match options.solvent_correction.as_deref().map(OsStr::to_str) {
         None => None,
@@ -459,7 +494,7 @@ fn calc(options: &Options) -> Result<Command, String> {
         })
         .transpose()?
         .unwrap_or(1);
-    Ok(Command::Calc(Calc {
+    Ok(Calc {
         file,
         task,
         method,
@@ -472,7 +507,135 @@ fn calc(options: &Options) -> Result<Command, String> {
         scf,
         thermo_temperature_k,
         threads,
+    })
+}
+
+fn render_orbital(options: &Options) -> Result<Command, String> {
+    let file = options
+        .input
+        .as_ref()
+        .map(PathBuf::from)
+        .ok_or("render-orbital needs a .rsk or .xyz file")?;
+    let input = match extension(&file).to_ascii_lowercase().as_str() {
+        "rsk" => {
+            for (flag, value) in [
+                ("--method", &options.method),
+                ("--charge", &options.charge),
+                ("--uhf", &options.uhf),
+                ("--alpb", &options.alpb),
+            ] {
+                if value.is_some() {
+                    return Err(format!("{flag} is only for .xyz input"));
+                }
+            }
+            OrbitalInput::Native {
+                file,
+                result: optional_integer("--result", options.result.as_deref())?,
+            }
+        }
+        "xyz" => {
+            if options.result.is_some() {
+                return Err("--result is only for .rsk input".into());
+            }
+            let mut calc = calc_options(file, options, false)?;
+            calc.task = CalcTask::Orbitals;
+            OrbitalInput::Xyz(calc)
+        }
+        _ => return Err("render-orbital needs a .rsk or .xyz file".into()),
+    };
+    let output = options
+        .output
+        .as_ref()
+        .map(PathBuf::from)
+        .ok_or("render-orbital needs -o OUT.svg or -o OUT.png")?;
+    let size = integer("--size", options.size.as_deref(), DEFAULT_ORBITAL_PNG_SIZE)?;
+    if !(1..=MAX_ORBITAL_PNG_SIZE).contains(&size) {
+        return Err(format!(
+            "--size must be from 1 to {MAX_ORBITAL_PNG_SIZE} pixels"
+        ));
+    }
+    let png_size = match extension(&output).to_ascii_lowercase().as_str() {
+        "svg" => None,
+        "png" => Some(size),
+        _ => return Err("render-orbital output must have a .svg or .png extension".into()),
+    };
+    let orbital = orbital_pick(option_text("--orbital", options.orbital.as_deref())?)?;
+    let spin = match option_text("--spin", options.spin.as_deref())? {
+        None => None,
+        Some("alpha") => Some(Spin::Alpha),
+        Some("beta") => Some(Spin::Beta),
+        _ => return Err("--spin must be alpha or beta".into()),
+    };
+    let iso = option_text("--iso", options.iso.as_deref())?
+        .map(|value| value.parse().map_err(|_| "--iso must be a number"))
+        .transpose()?
+        .unwrap_or(DEFAULT_ISO);
+    let rotation = option_text("--rotation", options.rotation.as_deref())?
+        .map(|value| {
+            let invalid = "--rotation must be a quaternion W,X,Y,Z";
+            let components = value
+                .split(',')
+                .map(|part| part.trim().parse::<f32>().map_err(|_| invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            <[f32; 4]>::try_from(components).map_err(|_| invalid)
+        })
+        .transpose()?;
+    let theme = match option_text("--theme", options.theme.as_deref())? {
+        None | Some("light") => Theme::Light,
+        Some("dark") => Theme::Dark,
+        _ => return Err("--theme must be light or dark".into()),
+    };
+    let background = option_text("--background", options.background.as_deref())?;
+    if background.is_some_and(|value| {
+        !value
+            .strip_prefix('#')
+            .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }) {
+        return Err("--background must be a #rrggbb color".into());
+    }
+    Ok(Command::RenderOrbital(RenderOrbital {
+        input,
+        output,
+        png_size,
+        force: options.force,
+        shown: Shown {
+            orbital,
+            spin,
+            iso,
+            colors: None,
+        },
+        view: View {
+            rotation,
+            theme,
+            background: background.map(str::to_owned),
+            ..View::default()
+        },
     }))
+}
+
+fn orbital_pick(value: Option<&str>) -> Result<Pick, String> {
+    let value = value.unwrap_or("HOMO").trim();
+    if let Some(index) = value.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) {
+        return Ok(Pick::Index(index));
+    }
+    let name = value.to_ascii_uppercase().replace('−', "-");
+    if matches!(name.as_str(), "HOMO" | "LUMO") {
+        return Ok(Pick::Name(name));
+    }
+    for (prefix, frontier) in [("HOMO-", "HOMO"), ("LUMO+", "LUMO")] {
+        if let Some(offset) = name.strip_prefix(prefix)
+            && !offset.is_empty()
+            && offset.bytes().all(|byte| byte.is_ascii_digit())
+            && let Ok(offset) = offset.parse::<u32>()
+        {
+            return Ok(Pick::Name(if offset == 0 {
+                frontier.into()
+            } else {
+                format!("{prefix}{offset}")
+            }));
+        }
+    }
+    Err("--orbital must be HOMO, LUMO, HOMO-n, LUMO+n or a 1-based MO number".into())
 }
 
 fn scf_settings(options: &Options, accuracy: Option<f64>) -> Result<Option<ScfSettings>, String> {
@@ -971,6 +1134,14 @@ struct Options {
     output: Option<OsString>,
     width: Option<OsString>,
     height: Option<OsString>,
+    orbital: Option<OsString>,
+    spin: Option<OsString>,
+    iso: Option<OsString>,
+    result: Option<OsString>,
+    rotation: Option<OsString>,
+    theme: Option<OsString>,
+    background: Option<OsString>,
+    size: Option<OsString>,
     name: Option<OsString>,
     executable: Option<OsString>,
     isotope_style: Option<OsString>,
@@ -1078,6 +1249,14 @@ fn parse_options(
                 "--to" => options.to = Some(value),
                 "--width" => options.width = Some(value),
                 "--height" => options.height = Some(value),
+                "--orbital" => options.orbital = Some(value),
+                "--spin" => options.spin = Some(value),
+                "--iso" => options.iso = Some(value),
+                "--result" => options.result = Some(value),
+                "--rotation" => options.rotation = Some(value),
+                "--theme" => options.theme = Some(value),
+                "--background" => options.background = Some(value),
+                "--size" => options.size = Some(value),
                 "--name" => options.name = Some(value),
                 "--executable" => options.executable = Some(value),
                 "--isotope-style" => options.isotope_style = Some(value),

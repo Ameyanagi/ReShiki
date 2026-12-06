@@ -78,6 +78,7 @@ async fn help_describes_one_command() {
     for (topic, usage) in [
         ("convert", "Usage: reshiki --cli convert "),
         ("render", "Usage: reshiki --cli render "),
+        ("render-orbital", "Usage: reshiki --cli render-orbital "),
         ("compose", "Usage: reshiki --cli compose "),
         ("analyze", "Usage: reshiki --cli analyze "),
         ("predict-nmr", "Usage: reshiki --cli predict-nmr "),
@@ -568,6 +569,242 @@ async fn version_prints_the_app_version_and_exits() {
     assert_eq!(code, USAGE);
     assert!(out.is_empty());
     assert_eq!(err, "reshiki: --version takes no arguments\n");
+}
+
+#[test]
+fn render_orbital_parses_defaults_and_frontier_names() {
+    use args::OrbitalInput;
+    use reshiki_io::orbital_scene::{Pick, Theme};
+
+    let Command::RenderOrbital(default) =
+        parsed(&["render-orbital", "sample.RSK", "-o", "orbital.PNG"]).unwrap()
+    else {
+        panic!("render-orbital command");
+    };
+    assert_eq!(
+        default.input,
+        OrbitalInput::Native {
+            file: "sample.RSK".into(),
+            result: None,
+        }
+    );
+    assert_eq!(default.output, PathBuf::from("orbital.PNG"));
+    assert_eq!(default.png_size, Some(1200));
+    assert!(!default.force);
+    assert_eq!(default.shown.orbital, Pick::Name("HOMO".into()));
+    assert_eq!(default.shown.spin, None);
+    assert_eq!(default.shown.iso, 0.05);
+    assert!(matches!(default.view.theme, Theme::Light));
+    assert_eq!(default.view.background, None);
+    assert_eq!(default.view.rotation, None);
+    for (name, pick) in [
+        ("homo", Pick::Name("HOMO".into())),
+        ("Lumo", Pick::Name("LUMO".into())),
+        ("HOMO-1", Pick::Name("HOMO-1".into())),
+        ("homo−2", Pick::Name("HOMO-2".into())),
+        ("lumo+01", Pick::Name("LUMO+1".into())),
+        ("HOMO−0", Pick::Name("HOMO".into())),
+        ("1", Pick::Index(0)),
+        ("11", Pick::Index(10)),
+    ] {
+        let Command::RenderOrbital(command) = parsed(&[
+            "render-orbital",
+            "sample.rsk",
+            "--orbital",
+            name,
+            "-o",
+            "orbital.svg",
+        ])
+        .unwrap() else {
+            panic!("render-orbital command");
+        };
+        assert_eq!(command.shown.orbital, pick);
+    }
+}
+
+#[test]
+fn render_orbital_reuses_calc_options_for_xyz() {
+    let settings = [
+        "--method", "gxtb", "--charge", "-1", "--uhf", "1", "--alpb", "water",
+    ];
+    let Command::RenderOrbital(orbital) = parsed(
+        &[
+            &["render-orbital", "water.xyz", "-o", "homo.svg"][..],
+            &settings,
+        ]
+        .concat(),
+    )
+    .unwrap() else {
+        panic!("render-orbital command");
+    };
+    let Command::Calc(calc) =
+        parsed(&[&["calc", "water.xyz", "--task", "orbitals"][..], &settings].concat()).unwrap()
+    else {
+        panic!("calc command");
+    };
+    assert_eq!(orbital.input, args::OrbitalInput::Xyz(calc));
+}
+
+#[test]
+fn render_orbital_refuses_bad_options_at_parse_time() {
+    for flags in [
+        &["--orbital", "0"][..],
+        &["--orbital", "HOMO+1"],
+        &["--orbital", "LUMO-1"],
+        &["--orbital", "HOMO--1"],
+        &["--orbital", "HOMO-"],
+        &["--orbital", "-3"],
+        &["--spin", "gamma"],
+        &["--iso", "bad"],
+        &["--result", "-1"],
+        &["--rotation", "1,0,0"],
+        &["--rotation", "1,0,0,0,0"],
+        &["--theme", "blue"],
+        &["--background", "#123"],
+        &["--background", "#abcdef0"],
+        &["--size", "0"],
+        &["--size", "-1"],
+        &["--size", "4097"],
+        &["--orbital"],
+    ] {
+        let tokens = [
+            &["render-orbital", "sample.rsk", "-o", "orbital.svg"][..],
+            flags,
+        ]
+        .concat();
+        assert!(parsed(&tokens).is_err(), "{tokens:?}");
+    }
+    for (flag, value) in [
+        ("--method", "gfn2"),
+        ("--charge", "0"),
+        ("--uhf", "0"),
+        ("--alpb", "water"),
+    ] {
+        assert_eq!(
+            parsed(&[
+                "render-orbital",
+                "sample.rsk",
+                "-o",
+                "orbital.svg",
+                flag,
+                value
+            ]),
+            Err(format!("{flag} is only for .xyz input"))
+        );
+    }
+    for tokens in [
+        &["render-orbital", "sample.rsk"][..],
+        &["render-orbital", "sample.rsk", "-o", "-"],
+        &["render-orbital", "sample.rsk", "-o", "orbital.pdf"],
+        &["render-orbital", "sample.cube", "-o", "orbital.svg"],
+        &[
+            "render-orbital",
+            "water.xyz",
+            "-o",
+            "orbital.svg",
+            "--result",
+            "0",
+        ],
+        &[
+            "render-orbital",
+            "water.xyz",
+            "-o",
+            "orbital.svg",
+            "--method",
+            "gfnff",
+        ],
+    ] {
+        assert!(parsed(tokens).is_err(), "{tokens:?}");
+    }
+}
+
+const BUTADIENE_RSK: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/io/tests/fixtures/orbital-scene/butadiene.rsk"
+);
+
+#[tokio::test]
+async fn render_orbital_renders_stored_rows_to_svg_and_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let svg = dir.path().join("homo.svg");
+    let svg_path = svg.to_str().unwrap();
+    let tokens = ["render-orbital", BUTADIENE_RSK, "-o", svg_path];
+    let (code, out, err) = call(&tokens).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(out.lines().count(), 1);
+    let info: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(info["file"], svg_path);
+    assert_eq!(info["orbital"], "HOMO");
+    assert!(info["spin"].is_null());
+    assert!(info["energy_ev"].is_number());
+    assert_eq!(info["iso"], 0.05);
+    assert_eq!(info["recomputed"], false);
+    let svg = std::fs::read_to_string(&svg).unwrap();
+    assert!(svg.starts_with("<svg"));
+    assert!(svg.matches("<path ").count() > 100);
+    assert!(!svg.contains("<rect"));
+
+    let (code, out, err) = call(&tokens).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert!(err.contains("pass --force to replace"), "{err}");
+    let (code, _, err) = call(&[tokens.as_slice(), &["--force", "--iso", "0.004"]].concat()).await;
+    assert_eq!(code, USAGE);
+    assert!(err.contains("isovalue must be between"), "{err}");
+
+    let png = dir.path().join("homo.png");
+    let (code, out, err) = call(&[
+        "render-orbital",
+        BUTADIENE_RSK,
+        "-o",
+        png.to_str().unwrap(),
+        "--orbital",
+        "11",
+        "--size",
+        "192",
+        "--theme",
+        "dark",
+        "--rotation",
+        "1,1,0,0",
+        "--background",
+        "#112233",
+        "--result",
+        "0",
+    ])
+    .await;
+    assert_eq!(code, SUCCESS, "{err}");
+    let numeric: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(numeric["orbital"], "HOMO");
+    assert_eq!(numeric["energy_ev"], info["energy_ev"]);
+    let png = image::open(png).unwrap().to_rgba8();
+    assert_eq!(png.dimensions(), (192, 192));
+    assert_eq!(png.get_pixel(0, 0).0, [0x11, 0x22, 0x33, 0xff]);
+}
+
+#[cfg(not(feature = "xtb"))]
+#[tokio::test]
+async fn render_orbital_reports_when_xtb_is_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let light = dir.path().join("light.rsk");
+    let mut doc =
+        crate::document::Document::from_native_file(&std::fs::read(BUTADIENE_RSK).unwrap())
+            .unwrap();
+    assert_eq!(doc.science.make_lighter_with_pins(&Default::default()), 1);
+    std::fs::write(&light, doc.file_json().unwrap()).unwrap();
+    let output = dir.path().join("orbital.svg");
+    for (file, expected) in [
+        (light.to_str().unwrap(), "save it with Keep full results"),
+        ("unread.xyz", "requires xTB"),
+    ] {
+        let (code, out, err) =
+            call(&["render-orbital", file, "-o", output.to_str().unwrap()]).await;
+        assert_eq!(code, FAILURE);
+        assert!(out.is_empty());
+        assert!(err.contains(expected), "{err}");
+        assert!(err.contains("xTB is not included"), "{err}");
+        assert!(!output.exists());
+    }
 }
 
 #[test]
@@ -3321,6 +3558,10 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
     (
         "render",
         include_str!("../../tests/fixtures/cli-help/render.txt"),
+    ),
+    (
+        "render-orbital",
+        include_str!("../../tests/fixtures/cli-help/render-orbital.txt"),
     ),
     (
         "compose",

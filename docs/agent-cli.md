@@ -22,25 +22,26 @@ has every help text as the program prints it.
 
 ## Commands
 
-| Command                       | What it does                                                      |
-| ----------------------------- | ----------------------------------------------------------------- |
-| [convert](#convert)           | Convert a structure or drawing to another file format             |
-| [render](#render)             | Render a preview image of a structure or drawing                  |
-| [compose](#compose)           | Lay out a Proposal (JSON) and write it as a file                  |
-| [analyze](#analyze)           | Print molecular properties as one JSON line                       |
-| [predict-nmr](#predict-nmr)   | Print predicted NMR shifts as one JSON line                       |
-| [calculate](#calculate)       | Print a compact xTB calculation summary as one JSON line          |
-| [read-output](#read-output)   | Print quantum-chemistry job summaries as one JSON line            |
-| [export-input](#export-input) | Write a quantum-chemistry input from an XYZ structure             |
-| [name](#name)                 | Print the systematic name of a structure                          |
-| [calc](#calc)                 | Print an xTB calculation as one JSON line                         |
-| [ts](#ts)                     | Search for a transition state with GFN2-xTB                       |
-| [pieces](#pieces)             | Check or render equipment piece files                             |
-| [info](#info)                 | Print versions, limits and formats as one JSON line               |
-| [tools](#tools)               | Print the agent tool catalog as one JSON line                     |
-| [schema](#schema)             | Print the Proposal JSON Schema                                    |
-| [skill](#skill)               | Write an Agent Skill folder that teaches AI agents to use ReShiki |
-| [help](#help)                 | Show the help, or one command's help, as text or JSON             |
+| Command                           | What it does                                                      |
+| --------------------------------- | ----------------------------------------------------------------- |
+| [convert](#convert)               | Convert a structure or drawing to another file format             |
+| [render](#render)                 | Render a preview image of a structure or drawing                  |
+| [render-orbital](#render-orbital) | Render a molecular orbital surface to SVG or PNG                  |
+| [compose](#compose)               | Lay out a Proposal (JSON) and write it as a file                  |
+| [analyze](#analyze)               | Print molecular properties as one JSON line                       |
+| [predict-nmr](#predict-nmr)       | Print predicted NMR shifts as one JSON line                       |
+| [calculate](#calculate)           | Print a compact xTB calculation summary as one JSON line          |
+| [read-output](#read-output)       | Print quantum-chemistry job summaries as one JSON line            |
+| [export-input](#export-input)     | Write a quantum-chemistry input from an XYZ structure             |
+| [name](#name)                     | Print the systematic name of a structure                          |
+| [calc](#calc)                     | Print an xTB calculation as one JSON line                         |
+| [ts](#ts)                         | Search for a transition state with GFN2-xTB                       |
+| [pieces](#pieces)                 | Check or render equipment piece files                             |
+| [info](#info)                     | Print versions, limits and formats as one JSON line               |
+| [tools](#tools)                   | Print the agent tool catalog as one JSON line                     |
+| [schema](#schema)                 | Print the Proposal JSON Schema                                    |
+| [skill](#skill)                   | Write an Agent Skill folder that teaches AI agents to use ReShiki |
+| [help](#help)                     | Show the help, or one command's help, as text or JSON             |
 
 ## Rules for every command
 
@@ -292,6 +293,53 @@ figures to publish.
 ```sh
 reshiki --cli render scheme.rsk -o preview.png
 reshiki --cli render --smiles 'c1ccccc1O' -o phenol.png --width 800 --height 600
+```
+
+## render-orbital
+
+```text
+reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
+    [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]
+```
+
+Draws one orbital from a single-geometry result in a ReShiki `.rsk` file.
+The first result with orbitals is used by default. Any build can draw stored
+coefficient rows. A light save keeps only the rows of placed orbitals; for any
+other orbital of an xTB result, builds with xTB recompute the coefficients from
+the calculation's stored settings, as the app does. Choose **Keep
+full results** when saving a file for use with a build without xTB.
+
+With an XYZ file, an xTB build calculates the orbitals of the first frame.
+The calculation options follow [calc](xtb-worker.md#command-line). For g-xTB
+with ALPB, the command applies the app's GFN2-xTB solvent correction.
+
+| Option                 | Commands       | Meaning                                                                                                      |
+| ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
+| `-o OUT`               | render-orbital | Required output file ending in `.svg` or `.png`.                                                             |
+| `--force`              | render-orbital | Replace an existing output file.                                                                             |
+| `--orbital NAME`       | render-orbital | HOMO (default), LUMO, HOMO-n, LUMO+n or a 1-based MO number. Names ignore case and accept the Unicode minus. |
+| `--spin SPIN`          | render-orbital | Select `alpha` (default) or `beta` for an open shell.                                                        |
+| `--iso X`              | render-orbital | Surface isovalue in bohr⁻³⁄², from 0.005 to 0.2. Defaults to 0.05.                                           |
+| `--result N`           | render-orbital | Zero-based index of a calculation result in the `.rsk` file.                                                 |
+| `--rotation W,X,Y,Z`   | render-orbital | Quaternion normalized before drawing. Defaults to the identity.                                              |
+| `--theme THEME`        | render-orbital | Light (default) or dark drawing colors.                                                                      |
+| `--background #rrggbb` | render-orbital | Background color. Defaults to transparent.                                                                   |
+| `--size PX`            | render-orbital | Edge length of the square PNG, from 1 to 4096 pixels. Defaults to 1200.                                      |
+| `--method METHOD`      | render-orbital | Use `gfn2` (default) or `gxtb` for XYZ input.                                                                |
+| `--charge N`           | render-orbital | Molecular charge for XYZ input. Defaults to 0.                                                               |
+| `--uhf N`              | render-orbital | Unpaired electrons for XYZ input. The worker infers the count when omitted.                                  |
+| `--alpb NAME`          | render-orbital | ALPB solvent for XYZ input. Defaults to the gas phase.                                                       |
+
+Standard output is one JSON line with `file` (the output path), `orbital`
+(the displayed label), `spin` (`alpha`, `beta` or `null` for a closed shell),
+`energy_ev`, `iso` and `recomputed`. The last field is true when xTB
+recomputed the coefficients because the file did not keep that orbital's row.
+
+```sh
+reshiki --cli render-orbital butadiene.rsk --orbital LUMO -o lumo.svg
+reshiki --cli render-orbital water.xyz --method gfn2 --size 800 -o homo.png
 ```
 
 ## compose
@@ -1183,10 +1231,12 @@ Prints the overview, or one command's help. `--help` and `-h` work in place of
 ## Output and messages
 
 Standard output carries only the result: a file, a text report, one JSON line,
-or one receipt line with `--receipt`. With `-o OUTPUT` and no `--receipt` it stays
-empty. Every JSON line has `"experimental": true` and an `api` object with
-`operation_api` and `stability`, except the raw schema from `schema proposal`
-and the worker calculation result from `calc`.
+or one receipt line with `--receipt`. With `-o OUTPUT` and no `--receipt` it
+stays empty, except for `render-orbital`, which prints the orbital details.
+Every JSON line has `"experimental": true` and an `api` object with
+`operation_api` and `stability`, except the raw schema from `schema proposal`,
+the worker calculation result from `calc` and the orbital details from
+`render-orbital`.
 
 Messages go to standard error, one per line:
 

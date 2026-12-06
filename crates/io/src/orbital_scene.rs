@@ -22,7 +22,7 @@ use std::sync::Arc;
 /// The model's size in drawing units; its frame is 0.88 of this.
 const SIZE: f32 = 240.;
 /// The desktop's default isovalue.
-const ISO: f32 = 0.05;
+pub const DEFAULT_ISO: f32 = 0.05;
 /// Orbitals one render may show.
 const MAX_SHOWN: usize = 8;
 /// Meshes kept for orbitals no longer shown, so showing them again is instant.
@@ -98,7 +98,7 @@ pub enum Pick {
 }
 
 /// One orbital to show.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shown {
     pub orbital: Pick,
@@ -114,11 +114,11 @@ pub struct Shown {
 }
 
 fn default_iso() -> f32 {
-    ISO
+    DEFAULT_ISO
 }
 
 /// How to draw the scene.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct View {
     /// Unit quaternion `[w, x, y, z]`; normalized, identity when not given.
@@ -137,7 +137,7 @@ pub struct View {
     pub id_prefix: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]

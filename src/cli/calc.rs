@@ -94,11 +94,55 @@ pub(super) fn run(
     err: &mut dyn std::io::Write,
 ) -> Result<(), super::host::CliError> {
     use super::host::CliError;
+    use serde_json::json;
+
+    let (computed, hello, _) = compute(&command)?;
+    let serde_json::Value::Object(mut result) = serde_json::to_value(&computed).map_err(failed)?
+    else {
+        return Err(CliError::Failed(
+            "the xTB worker returned no result object".into(),
+        ));
+    };
+    result.insert("engine".into(), json!(hello.engine));
+    for array in &computed.arrays {
+        let name = serde_json::to_value(array.name).map_err(failed)?;
+        let name = name
+            .as_str()
+            .ok_or_else(|| CliError::Failed("invalid xTB array name".into()))?;
+        result.insert(
+            name.into(),
+            json!({
+                "shape": array.shape,
+                "values": computed.array_values(array.name),
+            }),
+        );
+    }
+    writeln!(out, "{}", serde_json::Value::Object(result)).map_err(CliError::Stdout)?;
+    if computed.near_degenerate {
+        let _ = writeln!(
+            err,
+            "reshiki: Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons."
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "xtb")]
+pub(super) fn compute(
+    command: &super::args::Calc,
+) -> Result<
+    (
+        reshiki_xtb_worker::protocol::Computed,
+        reshiki_xtb_worker::protocol::Hello,
+        Geometry,
+    ),
+    super::host::CliError,
+> {
+    use super::host::CliError;
     use reshiki_xtb_worker::{
         client::{Cancel, Limits, Session},
         protocol::{Compute, HessianRequest, Open, OrbitalOutput, ThermoRequest, Units},
     };
-    use serde_json::json;
 
     let geometry = read_xyz(&command.file).map_err(CliError::Failed)?;
     let executable = std::env::current_exe().map_err(|error| {
@@ -113,15 +157,12 @@ pub(super) fn run(
         uhf: command.uhf,
         method: command.method,
         conventions: command.conventions,
-        solvent: command.solvent,
-        scf: command.scf.unwrap_or_default(),
+        solvent: command.solvent.clone(),
+        scf: command.scf.clone().unwrap_or_default(),
         gfnff: None,
         threads: command.threads,
         heap_bytes: limits.heap_bytes,
     };
-    fn failed(error: impl std::fmt::Display) -> CliError {
-        CliError::Failed(error.to_string())
-    }
     fn calculation_error(error: reshiki_xtb_worker::client::Error) -> CliError {
         match error {
             reshiki_xtb_worker::client::Error::Unsupported(message) => CliError::Failed(message),
@@ -156,34 +197,16 @@ pub(super) fn run(
         )
         .map_err(calculation_error)?;
     session.close(&cancel).map_err(calculation_error)?;
-    let serde_json::Value::Object(mut result) = serde_json::to_value(&computed).map_err(failed)?
-    else {
-        return Err(CliError::Failed(
-            "the xTB worker returned no result object".into(),
-        ));
+    let geometry = Geometry {
+        numbers: open.numbers,
+        positions: open.positions,
     };
-    result.insert("engine".into(), json!(hello.engine));
-    for array in &computed.arrays {
-        let name = serde_json::to_value(array.name).map_err(failed)?;
-        let name = name
-            .as_str()
-            .ok_or_else(|| CliError::Failed("invalid xTB array name".into()))?;
-        result.insert(
-            name.into(),
-            json!({
-                "shape": array.shape,
-                "values": computed.array_values(array.name),
-            }),
-        );
-    }
-    writeln!(out, "{}", serde_json::Value::Object(result)).map_err(CliError::Stdout)?;
-    if computed.near_degenerate {
-        let _ = writeln!(
-            err,
-            "reshiki: Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons."
-        );
-    }
-    Ok(())
+    Ok((computed, hello, geometry))
+}
+
+#[cfg(feature = "xtb")]
+fn failed(error: impl std::fmt::Display) -> super::host::CliError {
+    super::host::CliError::Failed(error.to_string())
 }
 
 #[cfg(test)]
