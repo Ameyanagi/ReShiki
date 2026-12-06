@@ -60,12 +60,12 @@ async fn composer_shows_scope_and_effective_edit_mode() {
 
     let (mut app, _) = App::new();
     app.tab.busy = false;
-    app.inspector_open = true;
-    app.inspector_tab = InspectorTab::Assistant;
     app.assistant.connection = Connection::Ready;
     app.assistant.preferences.auto_apply = true;
     let size = Size::new(1024., 700.);
+    // Entering the compact layout closes the inspector, so resize before opening it.
     let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::Inspector(InspectorTab::Assistant));
     let mut ui = Ui::new(size, false).await;
     for (guided_example, requires_apply) in [(false, false), (true, false), (false, true)] {
         app.assistant.guided_example = guided_example;
@@ -73,13 +73,20 @@ async fn composer_shows_scope_and_effective_edit_mode() {
         app.assistant.replace = !app.assistant.replace;
         let review_required = guided_example || requires_apply;
         let snapshot = ui.semantics(&app);
-        let node = |id| snapshot.nodes.iter().find(|node| node.id == id).unwrap();
-        let scope = node("assistant-replace-selection");
+        let node = |id| snapshot.nodes.iter().find(|node| node.id == id);
+        let scope = node("assistant-replace-selection").expect("assistant-replace-selection");
         assert!(scope.enabled && scope.visible_bounds.is_some());
         assert_eq!(scope.name, "Replace selection");
         assert_eq!(scope.checked, Some(app.assistant.replace));
-        let review = node("assistant-edit-mode-review-first");
-        let automatic = node("assistant-edit-mode-apply-automatically");
+        let review =
+            node("assistant-edit-mode-review-first").expect("assistant-edit-mode-review-first");
+        let automatic = node("assistant-edit-mode-apply-automatically")
+            .expect("assistant-edit-mode-apply-automatically");
+        assert!(review.visible_bounds.is_some(), "Review first is visible");
+        assert!(
+            automatic.visible_bounds.is_some(),
+            "Apply automatically is visible"
+        );
         assert_eq!(review.checked, Some(review_required));
         assert_eq!(automatic.checked, Some(!review_required));
         assert_eq!(automatic.enabled, !review_required);
