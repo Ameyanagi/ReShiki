@@ -528,6 +528,87 @@ pub fn scratch(geometry: &EnergyProfileGeometry, source: &Document) -> Option<(D
     Some((doc, model))
 }
 
+/// What [`frame_view`] keeps between draws of one path or vibration: the
+/// scratch drawing and model of the last frame drawn, whose atoms a frame
+/// with the same atoms, bonds and look only moves, and the still frame's
+/// [`style_growth`] in one style.
+#[derive(Default)]
+pub struct Scratch {
+    made: Option<Made>,
+    growth: Option<(Style, f32)>,
+}
+
+/// A scratch drawing, the atoms and bonds it was made for, and its model's
+/// size and offset as made, which each draw measures from.
+struct Made {
+    numbers: Vec<u8>,
+    bonds: Vec<[usize; 2]>,
+    doc: Document,
+    size: f32,
+    offset: Point,
+}
+
+impl Scratch {
+    /// The scratch drawing for `geometry`, its model last: made again only
+    /// for other atoms, bonds or look.
+    fn frame(
+        &mut self,
+        geometry: &EnergyProfileGeometry,
+        source: &Document,
+    ) -> Option<&mut Document> {
+        let same = self.made.as_ref().is_some_and(
+            |Made {
+                 numbers,
+                 bonds,
+                 doc,
+                 ..
+             }| {
+                *numbers == geometry.frame.numbers
+                    && *bonds == geometry.bonds
+                    && doc.canvas_theme == source.canvas_theme
+                    && doc.color_theme == source.color_theme
+                    && doc.custom_theme == source.custom_theme
+                    && doc.drawing_style == source.drawing_style
+            },
+        );
+        if !same {
+            let (mut doc, model) = scratch(geometry, source)?;
+            let (size, offset) = (model.size, model.offset);
+            doc.models.push(model);
+            self.made = Some(Made {
+                numbers: geometry.frame.numbers.clone(),
+                bonds: geometry.bonds.clone(),
+                doc,
+                size,
+                offset,
+            });
+        }
+        let Made {
+            doc, size, offset, ..
+        } = self.made.as_mut()?;
+        let model = doc.models.last_mut()?;
+        (model.size, model.offset) = (*size, *offset);
+        model
+            .set_frame_positions(&geometry.frame.positions_angstrom)
+            .then_some(doc)
+    }
+
+    /// [`style_growth`], measured once per style while no orbital sets it.
+    fn growth(&mut self, animation: &PathAnimation) -> f32 {
+        if animation.surface.is_some() {
+            return style_growth(animation);
+        }
+        match self.growth {
+            Some((style, growth)) if style == animation.style => growth,
+            _ => {
+                let growth = style_growth(animation);
+                self.growth = Some((animation.style, growth));
+                growth
+            }
+        }
+    }
+}
+
 /// The same frame's atoms and bonds as solids for an animated 3D file.
 pub fn frame_solids(
     geometry: &EnergyProfileGeometry,
@@ -578,12 +659,40 @@ pub fn frame_primitives(
     moving: bool,
     source: &Document,
 ) -> Vec<Primitive> {
+    frame_view(
+        &mut Scratch::default(),
+        g,
+        animation,
+        geometry,
+        rotation,
+        surface,
+        moving,
+        source,
+    )
+    .map_or_else(Vec::new, |(ink, _)| ink)
+}
+
+/// [`frame_primitives`] drawn in `kept`, with the scratch drawing whose only
+/// model (at index 0) is the frame as drawn, to place more ink on it, such as
+/// the arrows of a vibration.
+#[allow(clippy::too_many_arguments)]
+pub fn frame_view<'a>(
+    kept: &'a mut Scratch,
+    g: &Graphic,
+    animation: &PathAnimation,
+    geometry: &EnergyProfileGeometry,
+    rotation: [f32; 4],
+    surface: Option<&Figure>,
+    moving: bool,
+    source: &Document,
+) -> Option<(Vec<Primitive>, &'a Document)> {
     let (lo, hi) = g.frame_box();
     let (width, height) = (hi.x - lo.x, hi.y - lo.y);
     let center = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
-    let Some((mut doc, mut model)) = scratch(geometry, source) else {
-        return vec![];
-    };
+    let growth = kept.growth(animation);
+    let doc = kept.frame(geometry, source)?;
+    // Measured and placed on its own, as a model not yet in the drawing.
+    let mut model = doc.models.pop()?;
     model.rotation = rotation;
     model.style = animation.style;
     model.surface = surface.cloned();
@@ -596,17 +705,17 @@ pub fn frame_primitives(
     // One scale for every frame: the widest frame fills 92% of the short
     // side. The view's square side is 0.88 × size at its reach.
     let fit = 0.92 * width.min(height) / 0.88;
-    let Some(reach) = models3d::view_reach(&doc, &model) else {
-        return vec![];
-    };
-    model.size = fit * reach / (animation.reach * style_growth(animation));
-    let Some(origin) = models3d::frame_origin(&doc, &model) else {
-        return vec![];
-    };
-    model.offset = Point::new(center.x - origin.x, center.y - origin.y);
+    let placed = models3d::view_reach(doc, &model).and_then(|reach| {
+        model.size = fit * reach / (animation.reach * growth);
+        models3d::frame_origin(doc, &model)
+    });
+    if let Some(origin) = placed {
+        model.offset = Point::new(center.x - origin.x, center.y - origin.y);
+    }
     doc.models.push(model);
+    placed?;
     let corner = (width.min(height) * 0.04).min(10.);
-    models3d::primitives(&doc)
+    let ink = models3d::primitives(doc)
         .into_iter()
         .map(|mut primitive| {
             // The card fills the object's frame, not the model's square.
@@ -625,7 +734,8 @@ pub fn frame_primitives(
             }
             primitive
         })
-        .collect()
+        .collect();
+    Some((ink, doc))
 }
 
 #[cfg(test)]

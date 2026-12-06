@@ -574,3 +574,45 @@ fn only_the_stored_orbital_grows_the_scale() {
         assert!((carbon(&a, k, Some(surface)) - still).abs() < 1e-4);
     }
 }
+
+/// A kept scratch draws every frame, turned or not and in another style,
+/// exactly as a fresh one does. While the atoms and bonds stay the same it
+/// only moves the atoms of the drawing it made; a frame with other bonds
+/// makes a new one.
+#[test]
+fn a_kept_scratch_draws_as_a_fresh_one_and_keeps_its_topology() {
+    // The first two share their bonds; the third has lost the C–C bond.
+    let frames = [geometry(1.54), geometry(1.7), geometry(2.2)];
+    let base = animation(&frames);
+    let doc = Document::default();
+    let mut kept = Scratch::default();
+    let made = |kept: &Scratch| kept.made.as_ref().map(|made| made.doc.atoms.as_ptr());
+    let mut first = None;
+    for (k, frame) in frames.iter().enumerate() {
+        for style in [Style::BallStick, Style::SpaceFilling] {
+            for turn in [0., 40.] {
+                let a = PathAnimation {
+                    style,
+                    ..base.clone()
+                };
+                let g = Graphic::path_animation(7, Point::new(100., 50.), 270., 210., a.clone());
+                let rotation = models3d::turn(a.rotation, turn, 10., false);
+                let fresh = frame_primitives(&g, &a, frame, rotation, None, false, &doc);
+                let (ink, _) =
+                    frame_view(&mut kept, &g, &a, frame, rotation, None, false, &doc).unwrap();
+                assert_eq!(
+                    format!("{ink:?}"),
+                    format!("{fresh:?}"),
+                    "frame {k}, {style:?}, turned {turn}"
+                );
+                let now = made(&kept);
+                match k {
+                    0 | 1 => {
+                        assert_eq!(*first.get_or_insert(now), now, "frame {k} moves the atoms")
+                    }
+                    _ => assert_ne!(first, Some(now), "other bonds make a new drawing"),
+                }
+            }
+        }
+    }
+}

@@ -22,6 +22,8 @@ mod review_close;
 mod selection_properties;
 mod style_status;
 mod view_footer;
+#[cfg(feature = "xtb")]
+mod xtb_dock;
 
 struct Ui {
     renderer: iced::Renderer,

@@ -1211,6 +1211,8 @@ impl App {
             }
             Action::Close => {
                 self.tab.xtb.palette.open = false;
+                // Its boxes' frames and pixels go; reopening builds them.
+                self.tab.xtb.palette.irc_viewer.leave();
                 self.xtb_clear_palette_status(None);
                 self.xtb_end_preview();
                 return super::super::focus_drawing();
