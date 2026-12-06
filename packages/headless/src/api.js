@@ -4,6 +4,7 @@ import { createScenes, sceneOperations } from "./scenes.js";
 const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
 // The rule the renderer checks, so a bad prefix fails here, before it is sent.
 const PREFIX = /^[A-Za-z][\w-]{0,63}$/;
+const VIEW = ["rotation", "theme", "background", "quality", "idPrefix"];
 
 // Dependency injection keeps loader and transport checks independent of Wasm.
 export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
@@ -18,13 +19,17 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
   let scenes = 0;
   // A fresh ID prefix per picture, so copies inlined in one page never share
   // definitions; 64 random bits keep it apart from other copies of the package
-  // (other frames or workers) without any coordination.
-  const session = Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) =>
-    byte.toString(36).padStart(2, "0"),
-  ).join("");
+  // (other frames or workers) without any coordination. Drawn on first use, so
+  // loading the package needs no `crypto`.
+  let session;
   let pictures = 0;
   const idPrefix = (prefix) => {
-    if (prefix == null) return `r${session}${(++pictures).toString(36)}`;
+    if (prefix == null) {
+      session ??= Array.from(crypto.getRandomValues(new Uint8Array(8)), (byte) =>
+        byte.toString(36).padStart(2, "0"),
+      ).join("");
+      return `r${session}${(++pictures).toString(36)}`;
+    }
     if (typeof prefix === "string" && PREFIX.test(prefix)) return prefix;
     throw invalid("idPrefix must be a letter followed by up to 63 letters, digits, - or _");
   };
@@ -94,8 +99,11 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         showOrbital: (shown) =>
           call("showOrbitals", JSON.stringify(shown == null ? [] : [spec(shown)])),
         showOrbitals: (list) => call("showOrbitals", JSON.stringify(list.map(spec))),
-        render: async (view = {}) =>
-          call(
+        render: async (view = {}) => {
+          const unknown = Object.keys(view).filter((key) => !VIEW.includes(key));
+          if (unknown.length)
+            throw invalid(`Unknown view option ${unknown.join(", ")}; use ${VIEW.join(", ")}`);
+          return call(
             "renderScene",
             JSON.stringify({
               rotation: view.rotation,
@@ -104,7 +112,8 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
               quality: view.quality,
               idPrefix: idPrefix(view.idPrefix),
             }),
-          ),
+          );
+        },
         // One close at a time; a close the queue turned away can be retried.
         // A scene whose worker stopped is already gone.
         close: () =>

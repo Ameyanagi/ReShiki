@@ -2,7 +2,8 @@
 
 ReShiki without the editor, compiled to WebAssembly: a library that converts
 structures between formats and draws them. It runs the same Rust code as the
-desktop app, without a server, in a browser, Bun, Node or Deno.
+desktop app, without a server, in a browser, Bun, Node or Deno. Node needs
+version 20 or later.
 
 For the drawing editor in a page, use
 [`@ameyanagi/reshiki`](../editor/README.md).
@@ -90,12 +91,14 @@ with the same default. `renderSvg` takes `{ theme: "dark" }` for a dark page:
 it draws with the editor's dark-canvas ink and colours. Without `theme`, a
 drawing keeps the theme it was saved with (light for other formats).
 
-Each call's SVG gets a fresh prefix on its gradient, clip and mask IDs (and on
-the references to them), so pictures inlined in one page, identical copies
-included, never borrow each other's definitions. Pass `{ idPrefix: "fig1" }` (a
-letter, then up to 63 letters, digits, `-` or `_`) for byte-identical output,
-and give each inlined copy its own. Selectors written for unprefixed IDs such
-as `#reshiki-3d-1` can match the end instead: `[id$="-reshiki-3d-1"]`.
+Each `renderSvg` call's SVG gets a fresh prefix on its gradient, clip and mask
+IDs (and on the references to them), and so does each `scene.render`. Pictures
+from these inlined in one page, identical copies included, never borrow each
+other's definitions. Pass `{ idPrefix: "fig1" }` (a letter, then up to 63
+letters, digits, `-` or `_`) for byte-identical output, and give each inlined
+copy its own. Selectors written for unprefixed IDs such as `#reshiki-3d-1` can
+match the end instead: `[id$="-reshiki-3d-1"]`. `convert(..., "svg")` writes
+the ordinary export, whose IDs are the same in every picture.
 
 Failures reject with an `Error` that carries the app's message and a `code`,
 the [error code](https://reshiki.com/developer/agent-api/#error-codes) the MCP

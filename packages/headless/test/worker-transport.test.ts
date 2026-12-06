@@ -424,8 +424,14 @@ test("a bad idPrefix rejects only its own call; the worker and its scenes stay",
 test("a scene's render sends its own idPrefix whatever the view serializes to", async () => {
   const run = setup();
   const scene = await run.api.openScene("A");
-  const view = { rotation: [1, 0, 0, 0], idPrefix: "fig", toJSON: () => ({}) };
-  await scene.render(view as SceneView);
+  class View {
+    rotation = [1, 0, 0, 0];
+    idPrefix = "fig";
+    toJSON() {
+      return {};
+    }
+  }
+  await scene.render(new View() as SceneView);
   expect(JSON.parse(run.views[0])).toEqual({ rotation: [1, 0, 0, 0], idPrefix: "fig" });
 });
 
@@ -438,4 +444,31 @@ test("default ID prefixes carry at least 10 random characters", async () => {
   expect(a).toMatch(/^r[0-9a-z]{11,}$/);
   expect(a.slice(0, -1)).toBe(b.slice(0, -1));
   expect(a).not.toBe(b);
+});
+
+test("the API loads and draws with a given prefix where there is no global crypto", async () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "crypto")!;
+  Object.defineProperty(globalThis, "crypto", {
+    configurable: true,
+    get() {
+      throw new ReferenceError("crypto is not defined");
+    },
+  });
+  try {
+    const run = setup();
+    const svg = await run.api.renderSvg("CC", "smiles", { idPrefix: "fig" });
+    expect(JSON.parse(svg).name).toBe("renderSvg");
+  } finally {
+    Object.defineProperty(globalThis, "crypto", saved);
+  }
+});
+
+test("a scene's render refuses unknown view keys and names the allowed ones", async () => {
+  const run = setup();
+  const scene = await run.api.openScene("A");
+  await expect(scene.render({ quailty: "turning" } as unknown as SceneView)).rejects.toMatchObject({
+    code: "invalid_arguments",
+    message: expect.stringContaining("rotation, theme, background, quality, idPrefix"),
+  });
+  expect(run.views).toEqual([]);
 });
