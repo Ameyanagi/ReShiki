@@ -1733,7 +1733,6 @@ impl App {
                     enabled,
                     swatch,
                 } => {
-                    let destructive = matches!(&action, Action::Run(message) if matches!(message.as_ref(), Message::Delete));
                     let label = shown(label, swatch);
                     // Copy image on's check row: on, and whether that is the default.
                     let check = matches!(action, Action::Editable).then(|| {
@@ -1755,11 +1754,6 @@ impl App {
                     ))
                     .then_some(super::graphics::SYMMETRISE_HINT);
                     let label = text(label).size(12).width(Length::Fill);
-                    let label = if destructive {
-                        label.style(crate::appearance::text_color(Color::from_rgb8(167, 59, 51)))
-                    } else {
-                        label
-                    };
                     let mut content = row![]
                         .spacing(SHORTCUT_GAP)
                         .align_y(iced::Alignment::Center);

@@ -3,7 +3,7 @@
 use super::super::workspace::{accessible_checkbox, accessible_command, hover_hint, muted_text};
 use super::*;
 use crate::app::engine_jobs::InsertPlacement;
-use iced::widget::{Space, column, stack, tooltip};
+use iced::widget::{column, stack, tooltip};
 
 const DETAILS: &str = "Names are parsed locally by default. Online lookup sends a name to PubChem only after you confirm. Ambiguous results and unsupported chemistry are rejected.";
 
@@ -263,24 +263,15 @@ impl App {
             ),
             self.name_locant_checkbox("import-name-number-by-locants", idle),
             row![
-                button(
+                crate::app::workspace::disclosure(
                     "import-name-preview",
-                    "Optional editable preview",
-                    text(if state.preview_open {
-                        "Hide preview"
-                    } else {
-                        "Preview"
-                    })
-                    .size(12)
+                    "Preview",
+                    state.preview_open
                 )
-                .expanded(state.preview_open)
-                .padding([6, 10])
-                .style(crate::appearance::secondary)
                 .on_press_maybe(
                     (idle && has_name)
                         .then_some(Message::Naming(Action::PreviewOpen(!state.preview_open)))
                 ),
-                Space::new().width(Length::Fill),
                 // Right-aligned, as Insert is in Structure mode.
                 button(
                     "import-name-insert",
@@ -339,17 +330,8 @@ impl App {
             content = content.push(self.compact_name_preview(preview));
         }
         content = content.push(
-            accessible_command(
-                "import-name-details",
-                "Name import details",
-                if state.details_open {
-                    "▾ Details"
-                } else {
-                    "▸ Details"
-                },
-            )
-            .expanded(state.details_open)
-            .on_press(Message::Naming(Action::DetailsOpen(!state.details_open))),
+            crate::app::workspace::disclosure("import-name-details", "Details", state.details_open)
+                .on_press(Message::Naming(Action::DetailsOpen(!state.details_open))),
         );
         if state.details_open {
             content = content.push(self.name_import_details(idle && has_name));

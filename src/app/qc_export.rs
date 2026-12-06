@@ -1431,8 +1431,8 @@ impl App {
                     "Save as template",
                     text("Save as template…").size(11)
                 )
-                .padding([3, 0])
-                .style(iced::widget::button::text)
+                .padding([4, 8])
+                .style(crate::appearance::secondary)
                 .on_press_maybe((!xyz).then(|| send(Action::NameTemplate))),
                 Space::new().width(12),
                 reshiki::accessibility::button(
@@ -1440,8 +1440,8 @@ impl App {
                     "Delete template",
                     text("Delete template").size(11)
                 )
-                .padding([3, 0])
-                .style(iced::widget::button::text)
+                .padding([4, 8])
+                .style(crate::appearance::destructive)
                 .on_press_maybe(user_template.then(|| send(Action::DeleteTemplate))),
             ]
             .into(),

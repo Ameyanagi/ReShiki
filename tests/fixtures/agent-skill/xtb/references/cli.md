@@ -380,10 +380,13 @@ See docs/xtb-worker.md (Command line)
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
-    [--charge N] [--uhf N] [--images N] [--workers N] [--remap-hydrogens] [--keep-endpoints]
-    [--out-dir DIR] [--json FILE]
+    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--keep-endpoints] [--out-dir DIR] [--json FILE]
 
-Search using gas-phase GFN2-xTB (default) or g-xTB with axtb conventions.
+Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas
+phase or, with --alpb, in implicit solvent. The app's solvents are
+water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
+g-xTB adds the GFN2-xTB solvation energy, as in the app.
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.
 Each structure must have 2 to 120 atoms. With two files, atom order
@@ -404,6 +407,7 @@ Options:
   --break I-J                  Break a bond from reactant to product (1-based atom numbers, repeatable).
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
+  --alpb NAME                  Run every step in this ALPB solvent, as the app's Level block does.
   --images N                   Use 5 to 24 NEB images including endpoints (default 15).
   --workers N                  Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).
   --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.
@@ -419,6 +423,7 @@ Examples:
   reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
   reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
   reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
+  reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
   reshiki --cli ts --refine gxtb --from results --out-dir refined
 ```
 

@@ -90,6 +90,34 @@ pub(super) fn species_formula(doc: &Document, atoms: &[u64]) -> Option<String> {
     counts(doc, atoms).ok().map(|counts| formula(&counts))
 }
 
+pub(in crate::app::xtb::ts) fn has_drawn_transition_state(
+    doc: &Document,
+    reaction: &Reaction,
+) -> bool {
+    let endpoints: HashSet<_> = reaction
+        .reactants
+        .iter()
+        .chain(&reaction.products)
+        .flat_map(|participant| participant.atoms.iter().copied())
+        .collect();
+    doc.bonds.iter().any(|bond| {
+        // Partial and dashed coordination bonds also occur in stable species.
+        // Both ends must be enclosed by a transition-state bracket.
+        let partial = bond.order == 7 || (bond.is_dative() && bond.base_display() == "dashed");
+        partial
+            && endpoints.contains(&bond.a)
+            && endpoints.contains(&bond.b)
+            && doc.graphics.iter().any(|graphic| {
+                graphic.kind.brackets()
+                    && graphic.superscript.as_deref() == Some("‡")
+                    && [bond.a, bond.b].into_iter().all(|id| {
+                        doc.atom(id)
+                            .is_some_and(|atom| graphic.frame_contains(atom.position))
+                    })
+            })
+    })
+}
+
 fn side(doc: &Document, participants: &[Participant], product: bool) -> Result<Vec<Input>, String> {
     let mut inputs = Vec::new();
     let mut seen = HashSet::new();
@@ -282,7 +310,7 @@ pub(super) fn hydrogen_conditions<'a>(
     doc: &'a Document,
     reaction: &'a Reaction,
 ) -> impl Iterator<Item = Option<u32>> + 'a {
-    reactions::condition_text(doc, reaction)
+    reactions::calculation_condition_text(doc, reaction)
         .flat_map(condition_parts)
         .flat_map(|part| part.split('/'))
         .filter_map(hydrogen_token)
@@ -371,7 +399,7 @@ pub(super) fn ignored(
         .enumerate()
         .map(|(index, reagent)| {
             counts(doc, &reagent.atoms)
-                .map(|counts| formula(&counts))
+                .map(|counts| crate::app::xtb::results::display_formula(&formula(&counts)))
                 .unwrap_or_else(|_| format!("Reagent {}", index + 1))
         })
         .collect();
@@ -396,8 +424,7 @@ pub(super) fn ignored(
         (!text.is_empty() && text != "+").then_some(text)
     }));
     let note = hydrogen.map(|coefficient| addition_note(HYDROGEN, coefficient));
-    let ignored = (!labels.is_empty())
-        .then(|| format!("Ignored: reagents and conditions · {}", labels.join(" · ")));
+    let ignored = (!labels.is_empty()).then(|| format!("Not calculated: {}", labels.join(", ")));
     let combined = note.into_iter().chain(ignored).collect::<Vec<_>>();
     (!combined.is_empty()).then(|| combined.join("\n"))
 }

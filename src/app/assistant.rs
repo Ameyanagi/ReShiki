@@ -412,7 +412,7 @@ fn action<'a>(
     button(text(label.into()).size(12))
         .padding([7, 10])
         .on_press(Message::Assistant(value))
-        .style(super::workspace::control(false))
+        .style(crate::appearance::secondary)
 }
 /// The tail of assistant_action: follow the chat to its end when `scroll` is set.
 fn chat_scroll(scroll: bool) -> Task<Message> {

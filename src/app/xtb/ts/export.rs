@@ -268,7 +268,7 @@ impl App {
             Source::from_result(
                 result,
                 &doc.science,
-                label.title(),
+                label.stored_title(),
                 &reactant,
                 label.first_reactant_formula(),
                 reference,

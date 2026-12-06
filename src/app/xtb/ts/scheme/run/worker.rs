@@ -876,6 +876,7 @@ impl Backend for Native {
             arrow,
             free_energy: free,
             bonds,
+            display_title: None,
             context,
             plan: input.plan.clone(),
             images: input.images,
@@ -988,6 +989,7 @@ fn transition_result(
     let extras = &report.extras;
     if let Some(run) = &mut result.run {
         run.transition_state = Some(Box::new(qcdata::TransitionStateRun {
+            independent_endpoints: None,
             method: request.method,
             refined_from: None,
             arrow: (!local).then_some(request.arrow),
