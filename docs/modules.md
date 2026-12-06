@@ -1294,7 +1294,7 @@ explains how the crates and modules fit together.
 - `native/macos/src/lib.rs`: macOS document-open events, isolated from the safe editor and chemistry code.
 - `native/macos/src/mp4.rs`: H.264 export through the system AVFoundation encoder.
 - `native/macos/src/printing.rs`: Snapshot printing through AppKit/PDFKit, on the worker's main thread.
-- `native/macos/src/save_panel.rs`: One AppKit Save panel with a format picker and a short explanation.
+- `native/macos/src/save_panel.rs`: The AppKit Save panel for drawings and fixed-format exports.
 - `native/macos/src/workers.rs`: Standard-I/O entry points used by the application's isolated worker modes.
 
 ## reshiki-process
