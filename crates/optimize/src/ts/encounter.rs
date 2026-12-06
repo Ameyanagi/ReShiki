@@ -31,10 +31,10 @@ type Vector = [f64; 3];
 /// - else away from the fixed atom's neighbours.
 ///
 /// The moved molecule then takes the best of 12 turns about that line: the
-/// one whose closest other contact is farthest, measured in covalent-radius
-/// sums, less a quarter of the sums between the atoms of any other forming
-/// pair, so a second new bond starts near (Diels–Alder). Every other
-/// contact keeps at least one sum. If no turn does, a centre that loses no
+/// one whose closest contact other than a forming pair is farthest, measured
+/// in covalent-radius sums, less a quarter of the sums between the atoms of
+/// any other forming pair, so a second new bond starts near (Diels–Alder).
+/// Every contact but a forming pair keeps at least one sum. If no turn does, a centre that loses no
 /// bond is approached from its other face; if that fails too, it is an
 /// error. Neither molecule's own geometry changes.
 pub fn encounter_complex(
@@ -133,10 +133,12 @@ pub fn encounter_complex(
                 let (mut closest, mut pairs) = (f64::INFINITY, 0.);
                 for (i, &p) in moved_side.clone().zip(&turned) {
                     for o in fixed_side.clone().filter(|&o| (i, o) != (moved, fixed)) {
+                        // Another forming pair is drawn in, not kept clear.
                         let r = ratio(i, o, p, at(o));
-                        closest = closest.min(r);
                         if forming(i, o) {
                             pairs += r;
+                        } else {
+                            closest = closest.min(r);
                         }
                     }
                 }
@@ -157,7 +159,12 @@ pub fn encounter_complex(
     let best = place(approach)
         .or_else(|| (!leaves).then(|| place(scale(approach, -1.))).flatten())
         .ok_or_else(|| {
-            TsError::Invalid("the other molecule crowds the reacting atom on both sides".into())
+            TsError::Invalid(if leaves {
+                "the other molecule crowds the only side the reacting atom can be reached from"
+                    .into()
+            } else {
+                "the other molecule crowds the reacting atom on both sides".into()
+            })
         })?;
     let mut result = positions.to_vec();
     for (i, p) in moved_side.zip(best) {

@@ -97,54 +97,99 @@ fn a_base_takes_a_proton_on_the_donor_hydrogen_line_with_its_lone_pair_first() {
     assert_eq!(&complex[..6], &start[..6], "HCl stays");
 }
 
-#[test]
-fn the_moved_molecule_turns_its_arms_away_from_the_fixed_one() {
-    // Water's O adds to a bent fragment whose arm leans toward the approach:
-    // the best turn keeps every other contact well apart.
-    let numbers = [6, 1, 1, 8, 1, 1];
-    let start = bohr(&[
-        [0., 0., 0.],
-        [1.09, 0., 0.],
-        [-0.36, 1.03, 0.],
-        [4., 4., 4.],
-        [4.96, 4., 4.],
-        [3.76, 4.93, 4.],
-    ]);
-    let complex = encounter_complex(&numbers, &start, 3, &[(0, 3)], &[]).unwrap();
-    for i in 0..3 {
-        for j in 3..6 {
-            if (i, j) != (0, 3) {
-                let sum = covalent_radius(numbers[i]) + covalent_radius(numbers[j]);
-                assert!(distance(&complex, i, j) > 1.5 * sum, "{i}–{j} too close");
-            }
+/// The closest contact, in covalent-radius sums, between `fixed` and the
+/// moved atoms turned by `angle` about the `fixed`–`moved` line through
+/// `moved`, leaving out the pairs `skip`.
+fn turned_clearance(
+    numbers: &[u8],
+    x: &[f64],
+    split: usize,
+    (fixed, moved): (usize, usize),
+    skip: &[(usize, usize)],
+    angle: f64,
+) -> f64 {
+    let pivot = point(x, moved);
+    let axis = unit(sub(pivot, point(x, fixed)));
+    let mut closest = f64::INFINITY;
+    for j in split..numbers.len() {
+        let turned = add(pivot, rotate(sub(point(x, j), pivot), axis, angle));
+        for i in (0..split).filter(|&i| !skip.contains(&(i, j))) {
+            let sum = covalent_radius(numbers[i]) + covalent_radius(numbers[j]);
+            closest = closest.min(norm(sub(turned, point(x, i))) / sum);
         }
     }
-    // And it is the best of the twelve turns.
-    let approach = unit(sub(point(&complex, 3), point(&complex, 0)));
-    let best = (0..SPINS)
+    closest
+}
+
+/// Ammonia's N adds to formaldehyde's carbon from above its plane, below a
+/// neon atom: the twelve turns of the NH₃ hydrogens against the neon differ,
+/// and the one taken keeps the closest other contact farthest. The best
+/// turns are odd steps of 30° from the first, so six turns would miss them.
+#[test]
+fn the_moved_molecule_takes_the_clearest_of_twelve_turns() {
+    let numbers = [6, 8, 1, 1, 10, 7, 1, 1, 1];
+    let start = bohr(&[
+        [0., 0., 0.],
+        [1.21, 0., 0.],
+        [-0.55, 0.94, 0.],
+        [-0.55, -0.94, 0.],
+        [1.732, 1.0, 4.6],
+        [5., 5., 5.],
+        [5.94, 5., 5.33],
+        [4.53, 5.81, 5.33],
+        [4.53, 4.19, 5.33],
+    ]);
+    let complex = encounter_complex(&numbers, &start, 5, &[(0, 5)], &[]).unwrap();
+    let scores: Vec<f64> = (0..12)
         .map(|k| {
-            let angle = std::f64::consts::TAU * k as f64 / SPINS as f64;
-            let o = point(&complex, 3);
-            (4..6)
-                .flat_map(|h| {
-                    let turned = add(o, rotate(sub(point(&complex, h), o), approach, angle));
-                    (0..3).map(move |i| (i, turned))
-                })
-                .map(|(i, p)| {
-                    norm(sub(p, point(&complex, i)))
-                        / (covalent_radius(numbers[i]) + covalent_radius(1))
-                })
-                .fold(f64::INFINITY, f64::min)
+            let angle = std::f64::consts::TAU * f64::from(k) / 12.;
+            turned_clearance(&numbers, &complex, 5, (0, 5), &[(0, 5)], angle)
         })
-        .fold(0., f64::max);
-    let chosen = (0..3)
-        .flat_map(|i| (4..6).map(move |h| (i, h)))
-        .map(|(i, h)| distance(&complex, i, h) / (covalent_radius(numbers[i]) + covalent_radius(1)))
-        .fold(f64::INFINITY, f64::min);
+        .collect();
+    let best = scores.iter().copied().fold(0., f64::max);
+    let worst = scores.iter().copied().fold(f64::INFINITY, f64::min);
+    assert!(best - worst > 0.05, "the turns differ: {scores:?}");
     assert!(
-        chosen >= best - 1e-9,
-        "a better turn exists: {chosen} < {best}"
+        scores[0] >= best - 1e-9,
+        "a clearer turn exists: {scores:?}"
     );
+}
+
+/// A second forming pair is not a contact to keep clear of. C0 has no
+/// neighbours (a far neon keeps its molecule the fixed one); a carbon X sits
+/// two C–C sums beside where C5 lands above C0; C5 carries C6, which forms a
+/// bond to X, and Y opposite it. The turn brings C6 nearest X, though
+/// X–C5 sets the clearance.
+#[test]
+fn a_second_forming_pair_is_not_held_off_as_a_contact() {
+    let sum = 2. * covalent_radius(6);
+    let reach = PLACED_RADIUS_FACTOR * sum;
+    let numbers = [6, 6, 10, 6, 6, 6];
+    let arm = 1.34 / ANGSTROM_PER_BOHR;
+    let rows = [
+        [0., 0., 0.],
+        [2. * sum, 0., reach],
+        [-40., 0., 0.],
+        [9., 9., 9.],
+        [9. + arm, 9., 9.],
+        [9. - arm, 9., 9.],
+    ];
+    let start: Vec<f64> = rows.iter().flatten().copied().collect();
+    let complex = encounter_complex(&numbers, &start, 3, &[(0, 3), (1, 4)], &[]).unwrap();
+    assert!((point(&complex, 3)[2] - reach).abs() < 1e-9, "C5 above C0");
+    let chosen = distance(&complex, 1, 4);
+    let pivot = point(&complex, 3);
+    let shortest = (0..12)
+        .map(|k| {
+            let angle = std::f64::consts::TAU * f64::from(k) / 12.;
+            let c6 = add(
+                pivot,
+                rotate(sub(point(&complex, 4), pivot), [0., 0., 1.], angle),
+            );
+            norm(sub(c6, point(&complex, 1)))
+        })
+        .fold(f64::INFINITY, f64::min);
+    assert!(chosen <= shortest + 1e-9, "X–C6 {chosen} > {shortest}");
 }
 
 /// A trigonal CH₃⁺ in the xy plane, its open face +z, with a neon atom
@@ -180,6 +225,20 @@ fn a_crowded_face_is_left_for_the_other_one() {
             }
         }
     }
+}
+
+/// Backside attack has one face: with a neon atom where chloride would go,
+/// the error names that face.
+#[test]
+fn a_crowded_backside_is_an_error_naming_the_only_face() {
+    let numbers = [6, 35, 1, 1, 1, 10, 17];
+    let mut rows = METHYL_BROMIDE.to_vec();
+    rows.extend([[0., 0., -4.4], [3., 3., 3.]]);
+    let error = encounter_complex(&numbers, &bohr(&rows), 6, &[(0, 6)], &[(0, 1)]);
+    let Err(TsError::Invalid(text)) = error else {
+        panic!("{error:?}");
+    };
+    assert!(text.contains("only"), "{text}");
 }
 
 #[test]
@@ -246,9 +305,9 @@ fn a_second_forming_pair_starts_near() {
     // Of the twelve turns about the C1–C5 line, the chosen one has C4–C6
     // the shortest.
     let axis = unit(sub(point(&complex, c5), point(&complex, 0)));
-    let shortest = (0..SPINS)
+    let shortest = (0..12)
         .map(|k| {
-            let angle = std::f64::consts::TAU * k as f64 / SPINS as f64;
+            let angle = std::f64::consts::TAU * f64::from(k) / 12.;
             let c6 = add(
                 point(&complex, c5),
                 rotate(sub(point(&complex, c6), point(&complex, c5)), axis, angle),
