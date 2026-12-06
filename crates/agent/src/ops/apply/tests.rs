@@ -154,6 +154,44 @@ fn set(document: &DocHandle, revision: u64, edit: Value) -> Value {
     json!({"document": document, "edit": "set", "base_revision": revision.to_string(), "set": edit})
 }
 
+#[test]
+fn apply_schema_explains_styles_for_orders_one_to_three_and_compose() {
+    let schema = schema();
+    let style = schema
+        .pointer("/$defs/set_target/anyOf/0/properties/style/description")
+        .and_then(Value::as_str)
+        .expect("the public bond style schema explains the order requirements");
+    assert_eq!(
+        style,
+        "Order 1 allows plain, wedge, hash, wavy, bold, hashed, hollow_wedge. \
+         Order 2 allows plain, wavy, bold, dashed. Order 3 allows plain. \
+         Partial bonds (order 7) are created with compose."
+    );
+}
+
+#[tokio::test]
+async fn a_dashed_single_bond_lists_its_styles_and_points_to_compose() {
+    let host = host();
+    let doc = chain(&["C", "C"], 0.);
+    let id = create(&host, doc.clone());
+    let mut target = json!({"kind": "bond", "a": "1", "b": "2", "order": null, "style": "dashed", "stereo": null});
+    let result = host.call(call(set(&id, 0, target.clone()))).await.unwrap();
+    assert_eq!(result.value["error"]["code"], "invalid_arguments");
+    assert_eq!(result.value["error"]["param"], "set.style");
+    assert_eq!(
+        result.value["error"]["message"],
+        "Unsupported bond appearance for this order. Bond order 1 supports plain, wedge, hash, wavy, bold, hashed, hollow_wedge. \
+         To create a partial bond, use order 7 with compose."
+    );
+    assert_eq!(*stored(&host, &id), doc);
+
+    target["order"] = json!(2);
+    apply_ok(&host, set(&id, 0, target)).await;
+    let edited = stored(&host, &id);
+    let bond = &edited.bonds[0];
+    assert_eq!((bond.order, bond.display.as_str()), (2, "dashed"));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_ligand_preserves_only_valid_neighbor_configurations() {
     use crate::{

@@ -1059,7 +1059,7 @@ fn energy_only_warnings_and_missing_ts_thermochemistry_do_not_invent_connection_
 
 #[test]
 fn unverified_fallback_connections_stay_visibly_separate_after_native_reopen() {
-    use reshiki::graphics::PathCommand;
+    use reshiki::graphics::{LinePattern, PathCommand};
     let mut app = app();
     for value in app
         .tab
@@ -1098,25 +1098,25 @@ fn unverified_fallback_connections_stay_visibly_separate_after_native_reopen() {
             .all(|step| step.unresolved && step.transition.is_none() && step.irc.is_empty())
     );
     assert!(profile::source_current(&restored, figure));
-    let (parts, _) = graphic.energy_profile_parts(&restored.drawing_style);
-    assert!(
-        !parts
-            .iter()
-            .flat_map(|part| &part.commands)
-            .any(|command| matches!(command, PathCommand::Cubic(..)))
-    );
+    let (unresolved, _) = graphic.energy_profile_parts(&restored.drawing_style);
 
     let mut energy_only = graphic.clone();
-    for step in &mut energy_only.energy_profile.as_deref_mut().unwrap().steps {
+    let steps = &mut energy_only.energy_profile.as_deref_mut().unwrap().steps;
+    let step_count = steps.len();
+    for step in steps {
         step.unresolved = false;
     }
     let (parts, _) = energy_only.energy_profile_parts(&restored.drawing_style);
-    assert!(
-        parts
-            .iter()
-            .flat_map(|part| &part.commands)
-            .any(|command| matches!(command, PathCommand::Cubic(..)))
-    );
+    assert_eq!(parts.len(), unresolved.len() + step_count);
+    let connectors: Vec<_> = parts
+        .iter()
+        .filter(|part| part.style.pattern == LinePattern::Dashed)
+        .collect();
+    assert_eq!(connectors.len(), step_count);
+    assert!(connectors.iter().all(|part| matches!(
+        part.commands.as_slice(),
+        [PathCommand::Move(_), PathCommand::Line(_)]
+    )));
 }
 
 #[test]

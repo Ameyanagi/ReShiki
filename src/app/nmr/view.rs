@@ -493,14 +493,8 @@ fn details_section<'a>(
 ) -> Column<'a, Message> {
     if state.details {
         let mut options = row![
-            named_command(
-                "nmr.plot",
-                "Show or hide the predicted chemical-shift plot",
-                if state.plot { "Hide plot" } else { "Show plot" },
-                Action::TogglePlot,
-                true,
-            )
-            .expanded(state.plot)
+            crate::app::workspace::disclosure("nmr.plot", "Plot", state.plot)
+                .on_press(Message::Nmr(Action::TogglePlot))
         ]
         .spacing(4);
         if placement == Placement::Floating {
@@ -554,24 +548,14 @@ fn footer(state: &State, placement: Placement) -> Column<'_, Message> {
     let mut commands = row![].spacing(3).align_y(Alignment::Center);
     if reported {
         commands = commands.push(
-            named_command(
-                "nmr.method",
-                "NMR prediction method, source, conditions and limitations",
-                if state.details {
-                    "▾ Details"
-                } else {
-                    "▸ Details"
-                },
-                Action::ToggleDetails,
-                true,
-            )
-            .expanded(state.details)
-            .value(panel_description(state))
-            .padding([5, 0]),
+            crate::app::workspace::disclosure("nmr.method", "Details", state.details)
+                .value(panel_description(state))
+                .on_press(Message::Nmr(Action::ToggleDetails)),
         );
+    } else {
+        commands = commands.push(Space::new().width(Length::Fill));
     }
     commands = commands
-        .push(Space::new().width(Length::Fill))
         .push(named_command(
             "nmr.copy",
             "Copy predicted NMR shifts with attribution",
@@ -618,7 +602,7 @@ fn named_command<'a>(
     reshiki::accessibility::button(id, name, text(label).size(12))
         .padding([5, 7])
         .on_press_maybe(enabled.then_some(message))
-        .style(quiet)
+        .style(crate::appearance::secondary)
 }
 
 /// The accessible name of a result row or plot marker, built from the same

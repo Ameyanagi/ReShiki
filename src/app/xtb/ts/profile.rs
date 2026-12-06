@@ -18,7 +18,7 @@ use reshiki::reactions::{self, Reaction, Role};
 use reshiki::scene;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Edit {
@@ -778,24 +778,55 @@ impl App {
         false
     }
 
-    pub(super) fn xtb_follow_energy_batch_profile(&mut self, arrow: u64) {
+    pub(super) fn xtb_follow_energy_batch_profile(
+        &mut self,
+        arrow: u64,
+        unverified_searches: &[Weak<CalcResult>],
+    ) {
         let doc = &self.tab.doc;
-        if let Some(reaction) = linked_reaction(doc, arrow)
-            && let Some(batch) = self.xtb_resolve_reaction(doc, arrow, None).batch
-        {
-            let fresh = self.xtb_endpoint_energy_profile(doc, &reaction, batch);
-            let before = doc.clone();
-            let reset = refresh(&mut self.tab.doc, fresh);
-            if self.tab.doc != before {
-                let status = self.status.clone();
-                self.changed(before);
-                if !self.error {
-                    self.status = status;
-                    if reset {
-                        self.note_profile_zero_reset();
-                    }
+        let Some(batch) = self.xtb_resolve_reaction(doc, arrow, None).batch else {
+            return;
+        };
+        let mut next = doc.clone();
+        let save_error = unverified_searches
+            .iter()
+            .find_map(|search| {
+                doc.science
+                    .results
+                    .iter()
+                    .find(|stored| super::super::is(search, &stored.result))
+            })
+            .and_then(|stored| {
+                next.science
+                    .record_independent_endpoints(
+                        &stored.result,
+                        batch.totals.energy,
+                        batch.totals.gibbs,
+                        batch.frames.clone(),
+                    )
+                    .err()
+            });
+        let reset = linked_reaction(doc, arrow).is_some_and(|reaction| {
+            refresh(
+                &mut next,
+                self.xtb_endpoint_energy_profile(doc, &reaction, batch),
+            )
+        });
+        if next != *doc {
+            let status = self.status.clone();
+            self.xtb_follow_results(&next);
+            let before = std::mem::replace(&mut self.tab.doc, next);
+            self.changed(before);
+            if !self.error {
+                self.status = status;
+                if reset {
+                    self.note_profile_zero_reset();
                 }
             }
+        }
+        if let Some(reason) = save_error {
+            self.status = format!("Could not save the reaction energy with the drawing. {reason}");
+            self.error = true;
         }
     }
 }

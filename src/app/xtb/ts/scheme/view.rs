@@ -233,6 +233,9 @@ impl App {
             line(format!("{} unique species · shared species are calculated once", state.plan.species.len()), Tone::Muted),
             line("Free energies use frequencies at 298.15 K. For a barrier, review the atom map when prompted.", Tone::Muted),
         ].spacing(10);
+        if state.plan.endpoint_warning {
+            content = content.push(line(super::super::review::ENDPOINT_WARNING, Tone::Warning));
+        }
         if state.plan.cycle.is_some() && state.work.steps.is_empty() {
             content = content.push(line(CYCLE_SESSION_NOTE, Tone::Muted));
         }
@@ -289,7 +292,11 @@ impl App {
         }
         let level = self.xtb_level();
         content = content.push(level::block(level, level::Use::Scheme, idle));
-        let run = level.button(title);
+        let run = if state.plan.endpoint_warning {
+            "Continue".into()
+        } else {
+            level.button(title)
+        };
         content = content.push(
             row![
                 accessible_command("xtb-scheme-cancel-setup", "Cancel scheme setup", "Cancel")

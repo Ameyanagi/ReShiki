@@ -364,19 +364,8 @@ impl App {
         // Appearance, folded away until asked for.
         let open = self.tab.xtb.orbitals.appearance;
         controls = controls.push(
-            reshiki::accessibility::button(
-                "xtb-orbital-appearance",
-                "Show or hide the orbital appearance",
-                text(if open {
-                    "Appearance ▾"
-                } else {
-                    "Appearance ▸"
-                })
-                .size(12),
-            )
-            .padding([4, 0])
-            .style(control(false))
-            .on_press(send(Action::Appearance(!open))),
+            crate::app::workspace::disclosure("xtb-orbital-appearance", "Appearance", open)
+                .on_press(send(Action::Appearance(!open))),
         );
         if open {
             controls = controls.push(

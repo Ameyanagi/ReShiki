@@ -187,6 +187,7 @@ pub(crate) struct State {
     path_labels: ts::orbital_diagram::symmetry::LabelCache,
     path_surfaces: ts::orbital_diagram::surfaces::Surfaces,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
+    ts_endpoint_warning: Option<ts::review::EndpointWarning>,
     energy_state: ts::energy::State,
     pub(super) orbitals: orbitals::Orbitals,
     pub(super) vibrations: vibrations::State,
@@ -627,7 +628,12 @@ impl App {
                     Action::HoldFixed(hold) => settings.hold_fixed = hold,
                     Action::Tight(tight) => settings.tight = tight,
                     Action::Threads(threads) => settings.threads = threads,
-                    Action::Advanced => settings.advanced = !settings.advanced,
+                    Action::Advanced => {
+                        settings.advanced = !settings.advanced;
+                        if settings.advanced {
+                            return iced::widget::operation::snap_to_end("inspector-content");
+                        }
+                    }
                     Action::Accuracy(value) => settings.accuracy = value,
                     Action::Temperature(value) => settings.temperature = value,
                     Action::Iterations(value) => settings.iterations = value,

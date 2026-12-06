@@ -811,12 +811,14 @@ impl App {
         let endpoint_energy = result
             .zip(presentation.as_ref())
             .and_then(|(result, view)| view::path_endpoint_energy(result, view));
-        let (batch, batch_refusal, other_levels) = self.xtb_endpoint_result(
-            doc,
-            arrow,
-            result.filter(|_| endpoint_energy.is_some()),
-            finishing_serial,
-        );
+        let (batch, batch_refusal, other_levels) =
+            self.xtb_endpoint_result(doc, arrow, result, finishing_serial);
+        let batch = batch.or_else(|| {
+            if stale || finishing_serial.is_some() {
+                return None;
+            }
+            super::energy::EndpointResult::from_search(doc, result?)
+        });
         ReactionAnswer {
             result,
             stale,
@@ -1058,7 +1060,10 @@ impl App {
             .map(|totals| totals.energy)
             .or(endpoint_energy);
         let reaction_gibbs = batch.as_ref().map_or_else(
-            || result.and_then(|result| view::reaction_gibbs_kcal(result)),
+            || {
+                endpoint_energy
+                    .and_then(|_| result.and_then(|result| view::reaction_gibbs_kcal(result)))
+            },
             |totals| totals.gibbs,
         );
         let barrier_gibbs =
@@ -1195,7 +1200,10 @@ impl App {
         {
             content = content
                 .push(line("No reliable transition state found.", Tone::Warning))
-                .push(line(reason.clone(), Tone::Muted))
+                .push(
+                    (barrier_refusal.as_ref() != Some(reason))
+                        .then(|| line(reason.clone(), Tone::Muted)),
+                )
                 .push(xtb::available().then(|| {
                     failure_actions(
                         view.recovery,
