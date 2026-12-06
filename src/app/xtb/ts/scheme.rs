@@ -809,7 +809,7 @@ impl App {
             revision: self.tab.revision,
             reason: self.status.clone(),
         });
-        let width = self.inspector_width();
+        let width = self.inspector_docked_width();
         let viewport = self.viewport;
         self.xtb.page = Page::Xtb;
         let _ = self.show_inspector_tab(InspectorTab::Predict);

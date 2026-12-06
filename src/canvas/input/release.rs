@@ -6,8 +6,8 @@ use crate::canvas::hit::{
 use crate::canvas::pick::{CLICK_SLOP_PX, DRAG_SLOP_PX, HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::snapping::arrow_endpoint;
 use crate::canvas::{
-    DOUBLE_CLICK_INTERVAL, Edit, Gesture, HandleClick, MoleculeCanvas, ShiftClick, State, Tool,
-    TransformDrag, World, delocalized_ring_size, tilt,
+    DOUBLE_CLICK_INTERVAL, Edit, Gesture, HandleClick, MoleculeCanvas, SelectionReveal, ShiftClick,
+    State, Tool, TransformDrag, World, delocalized_ring_size, tilt,
 };
 use iced::widget::canvas::Action;
 use iced::{Point, Rectangle};
@@ -584,10 +584,17 @@ impl MoleculeCanvas<'_> {
             && let Some((target, position)) = press
         {
             state.last_click = None;
-            return self.release_shift_click(state, target, position, &clicked);
+            let edit = self.release_shift_click(state, target, position, &clicked)?;
+            let double = state
+                .shift_click
+                .as_ref()
+                .is_some_and(|click| click.before.is_none());
+            return ControlFlow::Continue(
+                self.finish_selection_click(state, edit, p, bounds, double),
+            );
         }
         state.shift_click = None;
-        ControlFlow::Continue(if click {
+        let edit = if click {
             if !state.modifiers.shift()
                 && let [id] = selected
                 && clicked.as_slice() == [*id]
@@ -638,9 +645,14 @@ impl MoleculeCanvas<'_> {
                 {
                     state.last_click = None;
                     let connected = self.connected_group(atom).unwrap_or(ids);
-                    return ControlFlow::Break(
-                        Action::publish(self.pointer_selection(connected, p)).and_capture(),
+                    let edit = self.finish_selection_click(
+                        state,
+                        self.pointer_selection(connected, p),
+                        p,
+                        bounds,
+                        true,
                     );
+                    return ControlFlow::Break(Action::publish(edit).and_capture());
                 }
                 state.last_click = Some((now, atom));
             }
@@ -670,7 +682,44 @@ impl MoleculeCanvas<'_> {
             } else {
                 Edit::Move(ids, delta.x, delta.y)
             }
+        };
+        ControlFlow::Continue(if click {
+            self.finish_selection_click(state, edit, p, bounds, false)
+        } else {
+            edit
         })
+    }
+
+    fn finish_selection_click(
+        &self,
+        state: &mut State,
+        edit: Edit,
+        point: World,
+        paper: Rectangle,
+        double: bool,
+    ) -> Edit {
+        if self.selection_inspector_inset == 0. || !self.tool.selects() {
+            return edit;
+        }
+        let (ids, bond) = match edit {
+            Edit::Select(ids) | Edit::SelectAt(ids, _) if !ids.is_empty() => (ids, None),
+            Edit::SelectBond(a, b, _) => (vec![a, b], Some((a, b))),
+            edit => return edit,
+        };
+        let right = (paper.width - self.selection_inspector_inset).max(0.);
+        if self.camera.screen(point, paper).x <= right {
+            return match bond {
+                Some((a, b)) => Edit::SelectBond(a, b, point),
+                None => Edit::SelectAt(ids, point),
+            };
+        }
+        state.selection_reveal = (!double).then(|| SelectionReveal {
+            at: iced::time::Instant::now() + DOUBLE_CLICK_INTERVAL,
+            ids: ids.clone(),
+            point,
+            scope: self.selection_scope,
+        });
+        Edit::SelectBeforeInspector { ids, bond, point }
     }
 
     fn release_shift_click(

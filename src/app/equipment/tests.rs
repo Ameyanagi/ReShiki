@@ -1096,6 +1096,41 @@ fn reopening_properties_after_placement_preserves_visible_anchor_zoom_and_fit() 
     }
 }
 
+#[test]
+fn opening_compact_properties_keeps_placed_equipment_in_the_visible_paper() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(iced::Size::new(1024., 700.)));
+    let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/rbf-100-15"))));
+    assert!(!app.inspector_open);
+    let viewport = iced::Size::new(app.canvas_column_width(), 600.);
+    let _ = app.update(Message::Viewport(viewport));
+    app.tab.camera.zoom = 1.5;
+    app.tab.fit_to_view = false;
+    app.guides.rulers = true;
+    let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+    let at = app
+        .tab
+        .camera
+        .center
+        .offset((paper.width / 2. - 20.) / app.tab.camera.zoom, 30.);
+    let previous_y = app.tab.camera.screen(at, paper).y;
+    let _ = app.update(Message::Canvas(Edit::Piece(at)));
+    assert!(!app.error, "{}", app.status);
+    assert!(app.inspector_open);
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert_eq!(app.viewport, viewport);
+    assert_eq!(app.tab.camera.zoom, 1.5);
+    assert!(!app.tab.fit_to_view);
+    let anchor = placed::middle(&app.tab.doc.graphics[0]);
+    let expected = iced::Point::new(paper.width - app.inspector_width() - 16., previous_y);
+    let actual = app.tab.camera.screen(anchor, paper);
+    assert!(
+        actual.distance(expected) < 0.01,
+        "{actual:?} vs {expected:?}"
+    );
+}
+
 /// A flask placed at `at`, and where a piece's joint seats on its neck.
 fn flask_neck(app: &mut App, at: Point) -> Point {
     let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/rbf-100-15"))));

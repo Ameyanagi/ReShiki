@@ -39,6 +39,18 @@ pub(super) fn guard<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a,
     })
 }
 
+/// A nonmodal overlay that owns pointer events inside its content.
+pub(in crate::app) fn blocking_surface<'a>(
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(Palette {
+        content: content.into(),
+        floating: None,
+        dismiss: None,
+        nested: false,
+    })
+}
+
 pub(super) fn menu<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     Element::new(Palette {
         content: content.into(),
