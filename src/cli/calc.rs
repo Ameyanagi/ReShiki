@@ -213,6 +213,7 @@ pub(super) fn run(
             &request.orbitals,
             request.spacing,
             method,
+            err,
         )
         .map_err(CliError::Failed)?;
         let listed: Vec<_> = cubes

@@ -4,7 +4,10 @@ use crate::models3d::surface::{mesh::MAX_FIXED_SAMPLES, orbital, volume::MAX_VAL
 use crate::orbital_levels::columns;
 use crate::qcdata::{ANGSTROM_PER_BOHR, Orbitals};
 use crate::qcread::cube;
-use std::path::Path;
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 /// Grid spacing in bohr without `--spacing`.
 pub(super) const SPACING: f64 = 0.25;
@@ -74,8 +77,7 @@ pub(super) fn preflight(
 /// Writes one cube per named orbital and spin into `dir`, sampled `spacing` bohr
 /// apart. Without `spacing`, [`SPACING`] coarsens until the app's reader opens the
 /// cube at full resolution and no axis passes [`MAX_AXIS`]. Each cube goes to a
-/// staging folder in `dir` as it is made; all are linked in at the end, none
-/// replacing a file, and a run that cannot link them all leaves none.
+/// staging folder in `dir` as it is made; all are published at the end by [`publish`].
 pub(super) fn write(
     dir: &Path,
     atoms: (&[u8], &[[f64; 3]]),
@@ -83,6 +85,7 @@ pub(super) fn write(
     names: &[String],
     spacing: Option<f64>,
     method: &str,
+    err: &mut dyn Write,
 ) -> Result<Vec<Cube>, String> {
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
@@ -172,20 +175,54 @@ pub(super) fn write(
             });
         }
     }
-    for (linked, cube) in cubes.iter().enumerate() {
-        let path = dir.join(&cube.file);
-        // A hard link fails where a file exists, so another run's cube stays.
-        if let Err(error) = std::fs::hard_link(staging.path().join(&cube.file), &path) {
-            for cube in cubes.iter().take(linked) {
-                std::fs::remove_file(dir.join(&cube.file)).ok();
+    let files: Vec<&str> = cubes.iter().map(|cube| cube.file.as_str()).collect();
+    if publish(staging.path(), dir, &files, |from, to| {
+        std::fs::hard_link(from, to)
+    })? {
+        let _ = writeln!(
+            err,
+            "reshiki: warning: {} has no hard links, so the cubes were moved in after a check \
+             and a run writing the same names at the same moment could replace them",
+            dir.display()
+        );
+    }
+    Ok(cubes)
+}
+
+/// Puts the staged `files` into `dir` without replacing a file. `link` fails where a
+/// file exists, so another run's cube stays; where the file system has no hard
+/// links (FAT, exFAT, some network shares), each is moved in after a check instead,
+/// and the result is true. If one cannot go in, those already in are removed.
+fn publish(
+    staging: &Path,
+    dir: &Path,
+    files: &[&str],
+    link: fn(&Path, &Path) -> io::Result<()>,
+) -> Result<bool, String> {
+    let mut moved = false;
+    for (done, file) in files.iter().enumerate() {
+        let (from, to) = (staging.join(file), dir.join(file));
+        let result = match link(&from, &to) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+                moved = true;
+                match std::fs::symlink_metadata(&to) {
+                    Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                    Err(_) => std::fs::rename(&from, &to),
+                }
+            }
+            result => result,
+        };
+        if let Err(error) = result {
+            for file in files.iter().take(done) {
+                std::fs::remove_file(dir.join(file)).ok();
             }
             return Err(match error.kind() {
-                std::io::ErrorKind::AlreadyExists => format!("{} already exists", path.display()),
-                _ => format!("cannot link {} into {}: {error}", cube.file, dir.display()),
+                io::ErrorKind::AlreadyExists => format!("{} already exists", to.display()),
+                _ => format!("cannot write {file} into {}: {error}", dir.display()),
             });
         }
     }
-    Ok(cubes)
+    Ok(moved)
 }
 
 #[cfg(test)]

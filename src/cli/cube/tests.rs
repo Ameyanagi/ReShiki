@@ -47,6 +47,7 @@ fn a_cube_reads_back_as_the_app_samples_the_orbital() {
         &names(&["homo"]),
         Some(0.3),
         "test",
+        &mut std::io::sink(),
     )
     .unwrap();
     assert_eq!(listing(dir.path()), ["homo.cube"]);
@@ -124,6 +125,7 @@ fn an_open_shell_writes_alpha_and_beta_cubes() {
         &names(&["HOMO"]),
         Some(0.6),
         "test",
+        &mut std::io::sink(),
     )
     .unwrap();
     let files: Vec<_> = cubes.iter().map(|cube| cube.file.as_str()).collect();
@@ -153,6 +155,7 @@ fn names_numbers_and_duplicates() {
         &names(&["HOMO", "5", "LUMO+1", "homo−1", "1"]),
         Some(0.5),
         "test",
+        &mut std::io::sink(),
     )
     .unwrap();
     let files: Vec<_> = written.iter().map(|cube| cube.file.as_str()).collect();
@@ -168,7 +171,8 @@ fn names_numbers_and_duplicates() {
             &orbitals,
             &names(&["LUMO+9"]),
             None,
-            "test"
+            "test",
+            &mut std::io::sink()
         )
         .err(),
         Some("--orbitals: LUMO+9 is not one of the 7 orbitals".into())
@@ -212,7 +216,8 @@ fn existing_files_are_refused_before_the_run_or_before_any_file_moves() {
             &orbitals,
             &names(&["HOMO", "4"]),
             Some(0.5),
-            "test"
+            "test",
+            &mut std::io::sink()
         )
         .err(),
         Some(format!(
@@ -224,6 +229,44 @@ fn existing_files_are_refused_before_the_run_or_before_any_file_moves() {
     // The file in the way keeps its contents.
     assert_eq!(
         std::fs::read_to_string(dir.path().join("homo-1.cube")).unwrap(),
+        ""
+    );
+}
+
+/// Without hard links (FAT, exFAT, some network shares) the cubes are moved in after
+/// a check, still never over a file, and a failure removes the ones moved before it.
+#[test]
+fn without_hard_links_cubes_move_in_after_a_check() {
+    let unsupported =
+        |_: &Path, _: &Path| -> std::io::Result<()> { Err(std::io::ErrorKind::Unsupported.into()) };
+    let (staging, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for file in ["a.cube", "b.cube", "c.cube"] {
+        std::fs::write(staging.path().join(file), file).unwrap();
+    }
+    assert_eq!(
+        publish(staging.path(), dir.path(), &["a.cube"], unsupported),
+        Ok(true)
+    );
+    std::fs::write(dir.path().join("c.cube"), "").unwrap();
+    assert_eq!(
+        publish(
+            staging.path(),
+            dir.path(),
+            &["b.cube", "c.cube"],
+            unsupported
+        ),
+        Err(format!(
+            "{} already exists",
+            dir.path().join("c.cube").display()
+        ))
+    );
+    assert_eq!(listing(dir.path()), ["a.cube", "c.cube"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.cube")).unwrap(),
+        "a.cube"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("c.cube")).unwrap(),
         ""
     );
 }
@@ -248,7 +291,16 @@ fn the_estimate_is_near_the_written_size() {
         preflight(dir.path(), &list, None, atoms.1, true).unwrap(),
         2 * estimate
     );
-    write(dir.path(), atoms, &orbitals, &list, None, "test").unwrap();
+    write(
+        dir.path(),
+        atoms,
+        &orbitals,
+        &list,
+        None,
+        "test",
+        &mut std::io::sink(),
+    )
+    .unwrap();
     let written: u64 = ["homo.cube", "lumo.cube"]
         .iter()
         .map(|file| std::fs::metadata(dir.path().join(file)).unwrap().len())
@@ -279,6 +331,7 @@ fn the_default_spacing_fits_the_app_reader() {
             &names(&["HOMO-1"]),
             None,
             "test",
+            &mut std::io::sink(),
         )
         .unwrap(),
     )

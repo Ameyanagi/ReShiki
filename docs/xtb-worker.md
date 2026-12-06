@@ -432,7 +432,10 @@ stderr gives an estimate of the total size; a file named by MO number is
 checked after it. Each cube is written to a staging folder in DIR as it is
 made, and all of them are linked in at the end. A link never replaces a file, so
 two runs into one DIR cannot overwrite each other's cubes, and a run that cannot
-link every cube removes the ones it linked, so a failed run adds no files.
+link every cube removes the ones it linked, so a failed run adds no files. On a
+file system without hard links (FAT, exFAT, some network shares) each cube is
+moved in after checking that its name is free, and stderr warns that two runs
+writing the same names at the same moment could then replace each other's cubes.
 Interrupting a run (Ctrl-C) can leave its `.reshiki-cubes-*` staging folder in DIR.
 A closed-shell run also refuses to start while `alpha-homo.cube` or another
 open-shell name for the same level exists in DIR.
