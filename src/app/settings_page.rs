@@ -718,13 +718,15 @@ impl App {
                         Section::Names => !self.naming_idle(),
                         _ => false,
                     };
-                    pane = pane.push(text_button(
-                        format!("settings-restore-{section:?}").to_lowercase(),
-                        format!("Restore {} defaults", section.label()),
-                        "Restore defaults",
-                        (!busy && !self.at_defaults(section))
-                            .then_some(Message::Settings(Action::Restore(section))),
-                    ));
+                    let restore = (!self.at_defaults(section)).then(|| {
+                        text_button(
+                            format!("settings-restore-{section:?}").to_lowercase(),
+                            format!("Restore {} defaults", section.label()),
+                            "Restore defaults",
+                            (!busy).then_some(Message::Settings(Action::Restore(section))),
+                        )
+                    });
+                    pane = pane.push(row![restore].height(26).align_y(Alignment::Center));
                     pane = pane.push(self.section_error(section).map(error));
                 }
             } else if matches > 0 {
@@ -789,7 +791,7 @@ impl App {
                 )
                 .padding([7, 18])
                 .on_press(close.clone())
-                .style(control(true)),
+                .style(crate::appearance::primary),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -1523,24 +1525,15 @@ fn group<'a>(title: Option<&'static str>, items: Vec<Item<'a>>) -> Element<'a, M
         .into()
 }
 
-/// A button that is just its words, muted while it has no `message`.
 pub(super) fn text_button<'a>(
     id: impl Into<String>,
     name: impl Into<String>,
     label: &'a str,
     message: Option<Message>,
 ) -> Element<'a, Message> {
-    use iced::widget::button::{Status, Style};
     reshiki::accessibility::button(id, name, text(label).size(12))
-        .padding([4, 0])
-        .style(|theme: &iced::Theme, status| Style {
-            text_color: match status {
-                Status::Disabled => crate::appearance::panel_colors(theme).disabled,
-                Status::Hovered => theme.palette().text,
-                _ => theme.palette().primary,
-            },
-            ..Default::default()
-        })
+        .padding([4, 8])
+        .style(crate::appearance::secondary)
         .on_press_maybe(message)
         .into()
 }

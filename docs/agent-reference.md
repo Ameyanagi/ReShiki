@@ -386,10 +386,13 @@ See docs/xtb-worker.md (Command line)
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
-    [--charge N] [--uhf N] [--images N] [--workers N] [--remap-hydrogens] [--keep-endpoints]
-    [--out-dir DIR] [--json FILE]
+    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--keep-endpoints] [--out-dir DIR] [--json FILE]
 
-Search using gas-phase GFN2-xTB (default) or g-xTB with axtb conventions.
+Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas
+phase or, with --alpb, in implicit solvent. The app's solvents are
+water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane.
+g-xTB adds the GFN2-xTB solvation energy, as in the app.
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.
 Each structure must have 2 to 120 atoms. With two files, atom order
@@ -410,6 +413,7 @@ Options:
   --break I-J                  Break a bond from reactant to product (1-based atom numbers, repeatable).
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
+  --alpb NAME                  Run every step in this ALPB solvent, as the app's Level block does.
   --images N                   Use 5 to 24 NEB images including endpoints (default 15).
   --workers N                  Use 1 to 8 single-threaded workers (default: at most 4, available CPUs and interior images).
   --remap-hydrogens            Reassign product hydrogens by least motion and list changed heavy-atom neighbors.
@@ -425,6 +429,7 @@ Examples:
   reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
   reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
   reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
+  reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
   reshiki --cli ts --refine gxtb --from results --out-dir refined
 ```
 
@@ -848,7 +853,7 @@ Edit a session document as one Undo step. Returns the revision, recorded, insert
 | `edit` | `string` | true | false | enum: `["insert","delete","set","undo","redo"]` | insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history, which keeps history_depth undo steps. |
 | `idempotency_key` | `null or string` | true | true | maxLength: `128` | At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key. |
 | `ids` | `null or array<string>` | true | true | maxItems: `5000`; items.pattern: `"^[1-9][0-9]{0,19}$"` | Objects to replace or delete, where an abbreviation member pulls in the whole abbreviation. Null for other edits. |
-| `set` | `null or object or array<object>` | true | true | minItems: `1`; maxItems: `200` | One target or 1–200 distinct targets in one Undo step. Null for other edits. Use IDs from inspect. Null fields keep their values, except an element change resets charge outside crystals and isotope unless supplied. Wedge, hash and hollow_wedge use a as the narrow end. For E/Z use stereo {value, atoms: [neighbor of a, neighbor of b]}. Use any for unknown or none to clear; atoms may be null for any and must be null for none. Labels need element *; empty clears a label. Zero clears isotope or map_num. Blank text deletes its annotation. |
+| `set` | `null or object or array<object>` | true | true | minItems: `1`; maxItems: `200` | Use inspect IDs. Null keeps values. Element changes reset unset isotope and noncrystal charge. Wedges narrow at a. E/Z atoms are neighbors of a then b. any means unknown and allows null atoms. none clears with null atoms. Labels need element *. Empty clears. Zero clears isotope or map_num. Blank text deletes annotations. |
 | `source` | `null or string` | true | true | pattern: `"^[A-Za-z0-9_-]{1,64}$"` | The document to copy for insert. Null for other edits. |
 
 Result `value`: `{effect, document, revision, recorded, inserted, id_remap, deleted}`. effect is "applied"; document and revision are the edited document's handle and revision. recorded is false when nothing changed. inserted and deleted list object IDs, which may overlap because deleted IDs can be reused. set inserts nothing and reports blank annotations it deleted and objects removed during reconciliation. undo and redo report empty inserted and deleted lists. id_remap is [{source, inserted}], mapping source IDs to inserted IDs. Warnings report unknown nuclides, retained crystal-site charge, stored E/Z that disagrees with the drawing, and label refresh notices.

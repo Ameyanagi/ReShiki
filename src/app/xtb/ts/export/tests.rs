@@ -216,6 +216,7 @@ fn gamess_title_fits_eighty_columns_with_all_energies_and_the_complex_reference(
         finished: None,
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
+            independent_endpoints: None,
             method: Default::default(),
             refined_from: None,
             irc: None,
@@ -407,7 +408,7 @@ fn arrow_export_uses_its_reaction_title_when_another_result_is_shown() {
     other.result = Arc::new(result);
     app.tab.doc.science.results.push(other.clone());
     app.tab.xtb.palette.show(&other.result);
-    let title = app.xtb_reaction_label(arrow).title();
+    let title = app.xtb_reaction_label(arrow).stored_title();
     assert_eq!(title, "Allyl vinyl ether → pent-4-enal");
 
     let _ = app.xtb_ts_export_arrow(arrow);
@@ -440,7 +441,7 @@ fn reopened_palette_export_uses_the_reactant_formula_without_a_linked_name() {
         output
             .main
             .text
-            .contains(&app.xtb_reaction_label(arrow).title())
+            .contains(&app.xtb_reaction_label(arrow).stored_title())
     );
 }
 
@@ -457,7 +458,7 @@ fn late_cached_name_updates_a_fresh_export_stem_and_keeps_the_saved_title() {
         .unwrap()
         .smiles;
     let plan = reshiki::reactions::ts_plan::plan(doc, arrow).unwrap();
-    let title = app.xtb_reaction_label(arrow).title();
+    let title = app.xtb_reaction_label(arrow).stored_title();
     let context = TransitionStateContext {
         reactant_chemistry: super::super::endpoint_chemistry(doc, reaction, Role::Reactant),
         product_chemistry: super::super::endpoint_chemistry(doc, reaction, Role::Product),
@@ -472,6 +473,7 @@ fn late_cached_name_updates_a_fresh_export_stem_and_keeps_the_saved_title() {
         finished: None,
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
+            independent_endpoints: None,
             method: Default::default(),
             refined_from: None,
             irc: None,

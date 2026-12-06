@@ -2799,17 +2799,8 @@ impl App {
         let mut body = column![].spacing(10);
         if draft.files.len() > 1 {
             body = body.push(
-                reshiki::accessibility::button(
-                    "github-send-files",
-                    format!("{what}, list them"),
-                    row![line, super::workspace::caret(10.)]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                )
-                .expanded(draft.listed)
-                .padding([2, 0])
-                .style(button::text)
-                .on_press(Message::GitHub(Action::SendList)),
+                super::workspace::disclosure("github-send-files", what.clone(), draft.listed)
+                    .on_press(Message::GitHub(Action::SendList)),
             );
             if draft.listed {
                 body = body.push(

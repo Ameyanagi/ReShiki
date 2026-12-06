@@ -120,13 +120,13 @@ fn carbon_labels_stay_individual_and_stagger_close_real_shifts() {
 #[test]
 fn broad_match_notes_keep_plot_markers_and_accessible_predictions() {
     let mut report = carbon();
-    let note = "Broad match · Shell 2 · SD 5.100 ppm";
+    let note = "Broad match · SD 5.1 ppm";
     report.rows[0].limitation = Some(note.into());
     let labels = groups(&report, Axis::new(&report), 384.);
     assert_coverage_and_clear_labels(&report, &labels, 384.);
     assert_eq!(labels.len(), 4);
     let description = marker_name(&report, &[0]);
-    assert!(description.contains("Predicted 14.200 ppm"));
+    assert!(description.contains("Predicted 14.2 ppm"));
     assert!(description.contains(note));
     let app = app_with_report(&report);
     assert_eq!(app.status, "¹³C NMR · 4 of 4 atoms predicted");
@@ -433,7 +433,10 @@ async fn actual_plot_has_four_teal_sticks_separate_labels_and_preserves_history(
             let id = format!("nmr.marker.13C.{}", row.atom_id);
             let node = snapshot.nodes.iter().find(|n| n.id == id).unwrap();
             let shift = row.statistics.as_ref().unwrap().median;
-            assert!(node.name.contains(&format!("{shift:.3} ppm")));
+            assert!(
+                node.name
+                    .contains(&format!("{} ppm", report.nucleus.format_ppm(shift)))
+            );
             assert_eq!(node.checked, Some(row.atom_id == 2));
             assert!((node.bounds.center_x() - Axis::new(&report).x(shift, width)).abs() < 0.1);
             let Message::Nmr(Action::SelectMarker(indices)) = ui.activate(&mut plot, &id) else {

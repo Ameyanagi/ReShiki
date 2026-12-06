@@ -797,7 +797,7 @@ async fn restore_buttons_and_the_not_default_hint_show_only_when_they_differ() {
     let mut app = app();
     open(&mut app, Section::CopyExport);
     let restore = "settings-restore-copyexport";
-    assert!(!node(&app, &mut renderer, restore).unwrap().enabled);
+    assert!(node(&app, &mut renderer, restore).is_none());
     let _ = app.update(Message::Settings(Action::CopyDpi(Dpi::ALL[0])));
     assert!(node(&app, &mut renderer, restore).unwrap().enabled);
     let _ = app.update(Message::Settings(Action::Close));

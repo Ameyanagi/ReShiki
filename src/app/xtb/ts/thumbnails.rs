@@ -334,6 +334,7 @@ mod tests {
             finished: None,
             search: None,
             transition_state: Some(Box::new(TransitionStateRun {
+                independent_endpoints: None,
                 method: Default::default(),
                 refined_from: None,
                 irc: None,

@@ -1314,7 +1314,7 @@ fn program_inputs_and_charge_notices_open_without_a_chooser() {
     };
     assert_eq!(batch.drawings[0].atoms.len(), 1);
     assert_eq!(batch.drawings[0].models[0].hydrogens.len(), 2);
-    assert!(batch.warnings[0].contains("results in the palette"));
+    assert!(batch.warnings[0].contains("results available"));
 
     // The anion radical's "-1 2" line: the drawing cannot say which atom carries them.
     let Ok(Prepared::Records(batch)) = open(
@@ -1405,7 +1405,7 @@ async fn molden_atoms_only_reports_no_calculated_results() {
         app.status
     );
     assert!(
-        !app.status.contains("results in the palette"),
+        !(app.status.contains("results below") || app.status.contains("results at the right")),
         "{}",
         app.status
     );
@@ -1433,7 +1433,7 @@ async fn orca_molden_and_fchk_open_directly_with_their_results() {
         };
         assert!(app.frames_import.is_none(), "{name}");
         assert!(
-            app.status.contains("results in the palette"),
+            app.status.contains("results below") || app.status.contains("results at the right"),
             "{name}: {}",
             app.status
         );

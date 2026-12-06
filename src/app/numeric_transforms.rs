@@ -2,7 +2,7 @@
 use super::icons::{Glyph, Icon};
 use super::workspace::{accessible_unit_field, control, hover_hint, text_width};
 use super::{App, Message};
-use iced::widget::{Space, canvas, column, container, row, text, tooltip};
+use iced::widget::{canvas, column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length, Task};
 use reshiki::{
     document::{Document, Point},
@@ -810,21 +810,16 @@ impl App {
                 .any(|f| matches!(f, Field::TiltX | Field::TiltY));
         body = body.push(
             row![
-                reshiki::accessibility::button(
+                crate::app::workspace::disclosure(
                     "transform-more",
-                    "More transform controls: tilt X and Y",
-                    text(match (state.more, hidden_tilt) {
-                        (true, _) => "▾ More: tilt X / Y",
-                        (false, false) => "▸ More: tilt X / Y",
-                        (false, true) => "▸ More: tilt X / Y · edited",
-                    })
-                    .size(12)
+                    if hidden_tilt {
+                        "More · edited"
+                    } else {
+                        "More"
+                    },
+                    state.more,
                 )
-                .padding([7, 9])
-                .style(control(false))
-                .expanded(state.more)
                 .on_press(Message::NumericTransform(Action::More(!state.more))),
-                Space::new().width(Length::Fill),
                 hover_hint(
                     reshiki::accessibility::button(
                         "transform-apply",
