@@ -22,6 +22,7 @@ pub enum Action {
     Predict(Nucleus),
     ToggleCollapsed,
     ToggleDetails,
+    ToggleSources,
     TogglePlot,
     ToggleLabels,
     LabelMode(LabelMode),
@@ -120,6 +121,7 @@ impl App {
             Action::Exported(result) => return self.nmr_exported(result),
             Action::ToggleCollapsed => self.tab.nmr.toggle_collapsed(),
             Action::ToggleDetails => self.tab.nmr.toggle_details(),
+            Action::ToggleSources => self.tab.nmr.sources = !self.tab.nmr.sources,
             Action::TogglePlot => self.tab.nmr.toggle_plot(),
             Action::ToggleLabels => self.tab.nmr.toggle_labels(),
             Action::LabelMode(mode) => self.tab.nmr.set_label_mode(mode),
@@ -322,7 +324,10 @@ impl App {
                 status.push_str(&format!(" · {}H", row.hydrogen_count));
             }
             match &row.statistics {
-                Some(statistics) => status.push_str(&format!(" · {:.3} ppm", statistics.median)),
+                Some(statistics) => status.push_str(&format!(
+                    " · {} ppm",
+                    self.tab.nmr.job.nucleus.format_ppm(statistics.median)
+                )),
                 None => status.push_str(" · not predicted"),
             }
             self.set_selection(selected);

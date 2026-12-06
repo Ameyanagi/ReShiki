@@ -758,8 +758,9 @@ const TS: CommandSpec = CommandSpec {
     summary: "Search for or refine a transition state with xTB",
     usage: "reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
-    [--charge N] [--uhf N] [--images N] [--workers N] [--remap-hydrogens] [--keep-endpoints]
-    [--out-dir DIR] [--json FILE]",
+    [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
+    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--keep-endpoints] [--out-dir DIR] [--json FILE]",
     options: &[
         OptionSpec {
             default: Some(|| json!("gfn2")),
@@ -806,6 +807,26 @@ const TS: CommandSpec = CommandSpec {
         ),
         CHARGE_OPTION,
         UHF_OPTION,
+        ts_option(
+            "--alpb",
+            Some("NAME"),
+            "Run every step in this ALPB solvent, as the app's Level block does.",
+        ),
+        ts_option(
+            "--etemp",
+            Some("K"),
+            "Set the initial electronic temperature in kelvin.",
+        ),
+        ts_option(
+            "--max-iter",
+            Some("N"),
+            "Set the initial SCF iteration limit. Uses the method default when omitted.",
+        ),
+        ts_option(
+            "--scf-retry",
+            Some("K[:N]"),
+            "Set a retry at K kelvin with optional N iterations (repeatable). K must be at least an explicit --etemp. Replaces the automatic retries.",
+        ),
         OptionSpec {
             default: Some(|| json!(reshiki_optimize::ts::TsOptions::default().images)),
             ..ts_option(
@@ -832,7 +853,7 @@ const TS: CommandSpec = CommandSpec {
         ts_option(
             "--out-dir",
             Some("DIR"),
-            "Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json.",
+            "Write endpoint, TS, path and IRC XYZ files, an ORCA Hessian and report.json. Save available geometries on failure.",
         ),
         ts_option("--json", Some("FILE"), "Write a JSON report."),
     ],
@@ -1019,8 +1040,7 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
 ];
 
 const OVERVIEW_USAGE: &str = "reshiki --cli <command> [options]";
-const XTB_OPTIONS_RULE: &str =
-    "Repeatable options are calc's --scf-retry and ts's --form and --break. -- ends the options.";
+const XTB_OPTIONS_RULE: &str = "Repeatable options are --scf-retry (calc and ts) and --form and --break (ts). -- ends the options.";
 #[cfg(feature = "xtb")]
 const OPTIONS_RULE: &str = XTB_OPTIONS_RULE;
 #[cfg(not(feature = "xtb"))]
@@ -1335,7 +1355,10 @@ fn calc_help() -> String {
 fn ts_help() -> String {
     format!(
         "Usage: {}\n\n\
-Search using gas-phase GFN2-xTB (default) or g-xTB with axtb conventions.\n\
+Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas\n\
+phase or, with --alpb, in implicit solvent. The app's solvents are\n\
+{}.\n\
+g-xTB adds the GFN2-xTB solvation energy, as in the app.\n\
 g-xTB is closer to DFT energies; slower for large molecules. Requires the xtb feature.\n\
 Supply two atom-mapped XYZ files or one XYZ file with the bond changes.\n\
 Each structure must have 2 to {} atoms. With two files, atom order\n\
@@ -1343,6 +1366,8 @@ defines the map. --remap-hydrogens requires two files and keeps heavy atoms\n\
 mapped by order.\n\
 For --refine gxtb, supply --ts with endpoint inputs, or --from a verified\n\
 GFN2-xTB output directory. All refinement checks and endpoints use g-xTB.\n\
+After an SCF failure the worker retries at 1000 K and then at 3000 K,\n\
+with at least 1000 iterations. --scf-retry replaces these settings.\n\
 Unverified g-xTB candidates never report a barrier. Output files must be new.\n\n\
 {}\n\
 Exit 0 requires a converged saddle, one frequency below -50 cm-1 in both\n\
@@ -1352,8 +1377,10 @@ Examples:\n  \
 reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results\n  \
 reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json\n  \
 reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz\n  \
+reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1\n  \
 reshiki --cli ts --refine gxtb --from results --out-dir refined\n",
         TS.usage,
+        crate::science::SOLVENTS.join(", "),
         reshiki_optimize::ts::MAX_ATOMS,
         option_help(&TS, 28),
     )

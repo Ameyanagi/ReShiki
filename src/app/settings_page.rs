@@ -179,6 +179,11 @@ impl Preview {
         format!("{:.1} × {:.1} cm", cm(self.size.0), cm(self.size.1))
     }
 
+    pub(super) fn limited_dpi(&self, dpi: Dpi) -> Option<u32> {
+        let (_, _, written) = reshiki::export::png_file_size(self.size, dpi.get()).ok()?;
+        (written < dpi.get()).then_some(written)
+    }
+
     /// "<W> × <H> px" of the file exported at `dpi`, and the resolution it
     /// is written at when it is too large for `dpi`.
     pub(super) fn pixels(&self, dpi: Dpi) -> String {
@@ -718,13 +723,15 @@ impl App {
                         Section::Names => !self.naming_idle(),
                         _ => false,
                     };
-                    pane = pane.push(text_button(
-                        format!("settings-restore-{section:?}").to_lowercase(),
-                        format!("Restore {} defaults", section.label()),
-                        "Restore defaults",
-                        (!busy && !self.at_defaults(section))
-                            .then_some(Message::Settings(Action::Restore(section))),
-                    ));
+                    let restore = (!self.at_defaults(section)).then(|| {
+                        text_button(
+                            format!("settings-restore-{section:?}").to_lowercase(),
+                            format!("Restore {} defaults", section.label()),
+                            "Restore defaults",
+                            (!busy).then_some(Message::Settings(Action::Restore(section))),
+                        )
+                    });
+                    pane = pane.push(row![restore].height(26).align_y(Alignment::Center));
                     pane = pane.push(self.section_error(section).map(error));
                 }
             } else if matches > 0 {
@@ -777,22 +784,9 @@ impl App {
             ]
             .spacing(24)
             .height(Length::Fill),
-            row![
-                text("Saved as you change them. They apply to every drawing. Esc closes.")
-                    .size(12)
-                    .style(muted_text)
-                    .width(Length::Fill),
-                reshiki::accessibility::button(
-                    "settings-done",
-                    "Done; close Settings",
-                    text("Done").size(13)
-                )
-                .padding([7, 18])
-                .on_press(close.clone())
-                .style(control(true)),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
+            text("Saved as you change them. They apply to every drawing.")
+                .size(12)
+                .style(muted_text),
         ]
         .spacing(16);
         modal(base, page.into(), 880., 640., Placement::Center, close)
@@ -1061,7 +1055,7 @@ impl App {
                     Some(Message::Settings(Action::PickColor(rgb))),
                 )
             };
-            let mut body = column![
+            let body = column![
                 text("New background color").size(13),
                 super::color_popover::palette_swatches(
                     &palette,
@@ -1073,19 +1067,13 @@ impl App {
                 super::color_popover::color_box(
                     (COLOR, "New background color: hexadecimal, RGB or OKLCH"),
                     input,
+                    *invalid,
                     |input| Message::Settings(Action::ColorInput(input)),
                     Message::Settings(Action::SaveColor),
                     ("settings-save-color", "Add this color", "Add"),
                 ),
             ]
             .spacing(10);
-            if *invalid {
-                body = body.push(
-                    text(super::color_popover::HINT)
-                        .size(11)
-                        .style(text::danger),
-                );
-            }
             super::color_popover::card(body)
         });
         let open = picker.is_some();
@@ -1529,24 +1517,15 @@ fn group<'a>(title: Option<&'static str>, items: Vec<Item<'a>>) -> Element<'a, M
         .into()
 }
 
-/// A button that is just its words, muted while it has no `message`.
 pub(super) fn text_button<'a>(
     id: impl Into<String>,
     name: impl Into<String>,
     label: &'a str,
     message: Option<Message>,
 ) -> Element<'a, Message> {
-    use iced::widget::button::{Status, Style};
     reshiki::accessibility::button(id, name, text(label).size(12))
-        .padding([4, 0])
-        .style(|theme: &iced::Theme, status| Style {
-            text_color: match status {
-                Status::Disabled => crate::appearance::panel_colors(theme).disabled,
-                Status::Hovered => theme.palette().text,
-                _ => theme.palette().primary,
-            },
-            ..Default::default()
-        })
+        .padding([4, 8])
+        .style(crate::appearance::secondary)
         .on_press_maybe(message)
         .into()
 }

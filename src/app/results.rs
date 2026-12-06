@@ -360,6 +360,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ExportEditable(..)
                 | Action::ExportBackground(..)
                 | Action::ExportModel(..)
+                | Action::StlOptions(..)
                 | Action::StlSize(..)
                 | Action::Chemical(..)
                 | Action::ChemicalMenu(..)
@@ -384,6 +385,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Predict(..)
                 | Action::ToggleCollapsed
                 | Action::ToggleDetails
+                | Action::ToggleSources
                 | Action::TogglePlot
                 | Action::ToggleLabels
                 | Action::LabelMode(..)
@@ -779,6 +781,8 @@ fn completion(message: &Message) -> Option<Completion> {
             | super::agent::Action::Disconnect(..) => None,
         },
         Message::Saved(..) => Some(Completion::Save),
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::SaveAsPicked(..) | Message::SaveAsPath(..) => None,
         Message::Exported(..) | Message::QcExport(super::qc_export::Action::Saved(..)) => {
             Some(Completion::Export)
         }
@@ -861,6 +865,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Retry
                 | Action::RunAgain
                 | Action::ResetRetry
+                | Action::RetryScf(..)
                 | Action::CopyDetails
                 | Action::Cancel
                 | Action::ApplyAnyway
@@ -903,6 +908,15 @@ fn completion(message: &Message) -> Option<Completion> {
             }
         }
         Message::FigureExported(..) => Some(Completion::FigureExport),
+        Message::FileFeedback(super::files::feedback::Action::ExportWriteFailed(_, export)) => {
+            Some(
+                if matches!(export.kind, super::figure_export::Kind::Figure) {
+                    Completion::FigureExport
+                } else {
+                    Completion::Export
+                },
+            )
+        }
         Message::ExportReady(export) | Message::SaveExport(_, export) => Some(match export.kind {
             super::figure_export::Kind::Figure => Completion::FigureExport,
             super::figure_export::Kind::Structure => Completion::Export,
@@ -1071,6 +1085,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::Tick
         | Message::Restore
         | Message::DismissRecovery
+        | Message::FileFeedback(..)
         | Message::Charge(..)
         | Message::Isotope(..)
         | Message::ApplyIsotope

@@ -74,6 +74,11 @@ pub trait Potential {
         accuracy: Accuracy,
     ) -> Result<f64, EvalError>;
 
+    /// Electronic temperature for a successful energy and gradient evaluation, if tracked.
+    fn electronic_temperature_k(&self, _positions: &[f64], _energy: f64) -> Option<f64> {
+        None
+    }
+
     /// Write the Cartesian Hessian in hartree/bohr² at `positions` into the sized,
     /// row-major 3N × 3N buffer, in the same atom order. Return `None` if unavailable.
     fn hessian(

@@ -5,12 +5,10 @@
 use super::levels::{Diagram, window};
 use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS, send};
 use crate::app::workspace::{accessible_checkbox, accessible_command, control, muted_text};
-use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
 use iced::widget::{Column, Space, canvas, column, container, row, slider, text};
 use iced::{Alignment, Color, Element, Length, Theme};
-use reshiki::qcdata::Settings;
 
 /// The height of the diagram and level list in the bottom dock.
 const LEVELS_HEIGHT: f32 = 142.;
@@ -236,12 +234,6 @@ impl App {
 
         // What a chemist needs first: the frontier figure, then this orbital.
         let column = &target.columns[choice.column];
-        let primary = |id: &'static str, name: &'static str, label: &'static str, action| {
-            reshiki::accessibility::button(id, name, text(label).size(12))
-                .padding([6, 14])
-                .style(crate::appearance::primary)
-                .on_press_maybe(action)
-        };
         let frontier: Element<'_, Message> = if target.frontier {
             accessible_command(
                 "xtb-orbital-remove-frontier",
@@ -251,10 +243,14 @@ impl App {
             .on_press(send(Action::RemoveFrontier))
             .into()
         } else {
-            primary(
+            accessible_command(
                 "xtb-orbital-place-frontier",
                 "Place the HOMO and LUMO side by side under the molecule",
                 "Place HOMO + LUMO figure",
+            )
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+            .style(crate::appearance::outline)
+            .on_press_maybe(
                 (live && self.xtb_orbital_frontier_ready(target))
                     .then(|| send(Action::PlaceFrontier)),
             )
@@ -277,8 +273,10 @@ impl App {
             accessible_command(
                 "xtb-orbital-place",
                 "Place this orbital on the model",
-                "Place this orbital",
+                "Place orbital",
             )
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+            .style(crate::appearance::outline)
             .on_press_maybe(
                 (live && self.xtb_orbital_ready(target, choice)).then(|| send(Action::Place)),
             )
@@ -297,13 +295,13 @@ impl App {
                 "Place MO diagram",
                 "Place MO diagram",
             )
-            .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(
-                || {
-                    send(Action::PlaceDiagram {
-                        for_selection: false,
-                    })
-                },
-            ))
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+            .style(crate::appearance::outline)
+            .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(|| {
+                send(Action::PlaceDiagram {
+                    for_selection: false,
+                })
+            }))
         };
         let mut chosen = row![this].spacing(10).align_y(Alignment::Center);
         if let Some(id) = target.diagram
@@ -366,19 +364,8 @@ impl App {
         // Appearance, folded away until asked for.
         let open = self.tab.xtb.orbitals.appearance;
         controls = controls.push(
-            reshiki::accessibility::button(
-                "xtb-orbital-appearance",
-                "Show or hide the orbital appearance",
-                text(if open {
-                    "Appearance ▾"
-                } else {
-                    "Appearance ▸ (isovalue, look, opacity, colors)"
-                })
-                .size(12),
-            )
-            .padding([4, 0])
-            .style(control(false))
-            .on_press(send(Action::Appearance(!open))),
+            crate::app::workspace::disclosure("xtb-orbital-appearance", "Appearance", open)
+                .on_press(send(Action::Appearance(!open))),
         );
         if open {
             controls = controls.push(
@@ -400,26 +387,5 @@ impl App {
             controls = controls.push(line(busy, Tone::Muted));
         }
         controls.into()
-    }
-
-    /// The footer line under the Orbitals tab.
-    pub(in crate::app::xtb) fn xtb_orbitals_note(
-        &self,
-        shown: &Shown<'_>,
-        wrapping: text::Wrapping,
-    ) -> Element<'_, Message> {
-        let note = match &shown.stored.result.settings {
-            Settings::Xtb(_) => {
-                "Orbitals are recomputed when shown (≈0.1 s); a placed orbital is saved with the file."
-            }
-            Settings::Imported { .. } => {
-                "Orbitals from the opened file; a placed orbital is saved with the file."
-            }
-        };
-        text(note)
-            .size(11)
-            .style(muted_text)
-            .wrapping(wrapping)
-            .into()
     }
 }

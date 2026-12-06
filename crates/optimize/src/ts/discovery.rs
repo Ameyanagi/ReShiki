@@ -930,7 +930,7 @@ pub fn discover<T>(
                 planner.result.cancelled = true;
                 tried.insert((reactant, product), (None, "Search cancelled".into()));
             }
-            Err(error @ TsError::Scf(_)) => {
+            Err(error) if error.is_scf() => {
                 tried.insert((reactant, product), (None, error.to_string()));
             }
             Err(error) => {

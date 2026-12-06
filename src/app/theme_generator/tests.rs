@@ -386,11 +386,12 @@ async fn manual_theme_generator_headless_snapshot() {
         app.theme_generator_action(Action::Select(Selection::Builtin(ColorTheme::Presentation)));
     let directory = std::env::temp_dir().join("reshiki-theme-generator-qa");
     std::fs::create_dir_all(&directory).unwrap();
+    let (min_width, min_height) = crate::MIN_DESKTOP_PIXELS;
     for (name, width, height, dark, preview) in [
         ("light", 1280, 820, false, Preview::Labels),
         ("regular", 1280, 820, false, Preview::Labels),
         ("dark", 1280, 820, true, Preview::Tiles),
-        ("compact", 1040, 680, false, Preview::Rings),
+        ("compact", min_width, min_height, false, Preview::Rings),
         ("color-tiles-light", 1280, 820, false, Preview::Colors),
         ("color-tiles-dark", 1280, 820, true, Preview::Colors),
         ("high-intensity", 1280, 820, true, Preview::Colors),

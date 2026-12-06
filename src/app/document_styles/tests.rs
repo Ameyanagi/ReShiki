@@ -115,7 +115,7 @@ fn hydrogen_isotope_modes_preview_cancel_apply_and_undo_without_changing_atoms()
         send(&mut app, Action::HydrogenIsotopes(mode));
         let draft = app.tab.styles.editor.as_ref().unwrap().candidate().unwrap();
         assert_eq!(draft.hydrogen_isotopes, mode);
-        assert_eq!(draft.name, "Custom");
+        assert_eq!(draft.name, before.drawing_style.name);
         assert_eq!(app.tab.doc, before);
         assert!(!app.dirty());
         send(&mut app, Action::Cancel);
@@ -204,7 +204,7 @@ fn radical_order_is_a_previewed_document_style_with_undo() {
     assert_eq!(app.tab.doc, before);
     let draft = app.tab.styles.editor.as_ref().unwrap().candidate().unwrap();
     assert!(draft.charge_before_radical);
-    assert_eq!(draft.name, "Custom");
+    assert_eq!(draft.name, before.drawing_style.name);
     send(&mut app, Action::Cancel);
     assert_eq!(app.tab.doc, before);
     send(&mut app, Action::Open);
@@ -463,7 +463,7 @@ fn stereochemistry_style_choices_apply_cancel_and_undo_with_the_document() {
     send(&mut app, Action::RingFusionHydrogens(false));
     send(&mut app, Action::WavyUnknownAlkenes(true));
     let draft = app.tab.styles.editor.as_ref().unwrap().candidate().unwrap();
-    assert_eq!(draft.name, "Custom");
+    assert_eq!(draft.name, original.drawing_style.name);
     assert!(draft.two_wedge_stereocentres);
     assert!(!draft.ring_fusion_hydrogens);
     assert!(draft.wavy_unknown_alkenes);
@@ -1456,7 +1456,7 @@ fn chain_double_bond_centering_stays_in_the_draft_until_apply_and_has_one_undo_s
     let editor = app.tab.styles.editor.as_ref().unwrap();
     let draft = editor.candidate().unwrap();
     assert!(draft.center_chain_double_bonds);
-    assert_eq!(draft.name, "Custom");
+    assert_eq!(draft.name, before.drawing_style.name);
     assert_eq!(app.tab.doc, before);
     assert!(!app.dirty());
     assert!(!app.tab.history.can_undo());

@@ -8,6 +8,7 @@ export const {
   convert,
   renderSvg,
   renderPng,
+  openScene,
   smiles,
   inchi,
   predictNmr,

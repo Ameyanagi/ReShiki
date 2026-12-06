@@ -1200,6 +1200,7 @@ impl App {
         figure.add_to(&mut self.tab.doc);
         self.changed(before);
         if !self.error {
+            self.tab.history.set_last_operation("Place IR spectrum");
             self.select_placed_figure(members);
             self.tool = crate::canvas::Tool::Select;
             self.xtb_set_palette_status(

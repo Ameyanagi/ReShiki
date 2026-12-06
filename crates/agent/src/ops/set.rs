@@ -39,7 +39,7 @@ pub(super) fn schema() -> Value {
             target,
             {"type": "array", "minItems": 1, "maxItems": MAX_TARGETS, "items": target}
         ]}),
-        "One target or 1–200 distinct targets in one Undo step. Null for other edits. Use IDs from inspect. Null fields keep their values, except an element change resets charge outside crystals and isotope unless supplied. Wedge, hash and hollow_wedge use a as the narrow end. For E/Z use stereo {value, atoms: [neighbor of a, neighbor of b]}. Use any for unknown or none to clear; atoms may be null for any and must be null for none. Labels need element *; empty clears a label. Zero clears isotope or map_num. Blank text deletes its annotation.",
+        "Use inspect IDs. Null keeps values. Element changes reset unset isotope and noncrystal charge. Wedges narrow at a. E/Z atoms are neighbors of a then b. any means unknown and allows null atoms. none clears with null atoms. Labels need element *. Empty clears. Zero clears isotope or map_num. Blank text deletes annotations.",
     )
 }
 
@@ -54,7 +54,12 @@ pub(super) fn target_schema() -> Value {
                     "kind": {"const": "bond"},
                     "a": id, "b": id,
                     "order": {"type": ["integer", "null"], "minimum": 1, "maximum": 3},
-                    "style": nullable(json!({"enum": STYLES})),
+                    "style": described(
+                        nullable(json!({"enum": STYLES})),
+                        "Order 1 allows plain, wedge, hash, wavy, bold, hashed, hollow_wedge. \
+                         Order 2 allows plain, wavy, bold, dashed. Order 3 allows plain. \
+                         Partial bonds (order 7) are created with compose.",
+                    ),
                     "stereo": nullable(json!({
                         "type": "object", "additionalProperties": false,
                         "required": ["value", "atoms"],
@@ -412,8 +417,31 @@ impl Set {
                     if let Some(style) = style {
                         apply_style(bond, a, style);
                     }
-                    bond.validate_appearance()
-                        .map_err(|error| OpError::invalid(error).param("set.style"))?;
+                    bond.validate_appearance().map_err(|error| {
+                        let allowed = STYLES
+                            .iter()
+                            .copied()
+                            .filter(|&style| {
+                                let mut candidate = bond.clone();
+                                apply_style(&mut candidate, a, style.to_owned());
+                                candidate.validate_appearance().is_ok()
+                            })
+                            .collect::<Vec<_>>();
+                        let mut message = if allowed.is_empty() {
+                            error
+                        } else {
+                            format!(
+                                "{error}. Bond order {} supports {}.",
+                                bond.order,
+                                allowed.join(", ")
+                            )
+                        };
+                        if bond.order == 1 && bond.display == "dashed" {
+                            message
+                                .push_str(" To create a partial bond, use order 7 with compose.");
+                        }
+                        OpError::invalid(message).param("set.style")
+                    })?;
                     if let Some(stereo) = stereo {
                         stereos.push((a, b, stereo));
                     }

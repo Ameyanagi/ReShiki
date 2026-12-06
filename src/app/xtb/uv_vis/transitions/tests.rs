@@ -282,7 +282,7 @@ fn notes_say_how_to_get_ntos_and_their_pictures() {
     };
     assert_eq!(
         notes(&app, &state, Pictures::None),
-        ["No NTOs · turn on NTOs in Export input, or add DoNTO true to %tddft."]
+        ["Transition orbitals not in this file"]
     );
     // NTO blocks without a printed pair: the threshold, not a missing option.
     state.has_nto = true;

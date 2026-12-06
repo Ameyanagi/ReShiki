@@ -172,7 +172,7 @@ impl App {
             self.inspector_section(
                 Section::DrawingStyle,
                 "Drawing style",
-                &self.tab.doc.drawing_style.name,
+                "",
                 false,
                 column![
                     text(format!(
@@ -186,8 +186,8 @@ impl App {
                     .size(12)
                     .style(muted_text),
                     panel_action(
-                        "Edit drawing style…",
-                        Message::DrawingStyle(super::super::document_styles::Action::Open),
+                        "Choose drawing style…",
+                        Message::StatusStyle(super::super::status_style::Action::Toggle),
                     ),
                 ]
                 .spacing(8),

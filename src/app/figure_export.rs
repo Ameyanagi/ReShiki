@@ -191,6 +191,15 @@ impl Prepared {
     }
 
     pub(super) fn completed(self, result: Result<Option<PathBuf>, String>) -> Message {
+        let result = match result {
+            Err(error) if matches!(self.kind, Kind::Figure | Kind::Structure) => {
+                return Message::FileFeedback(super::files::feedback::Action::ExportWriteFailed(
+                    error,
+                    std::sync::Arc::new(self),
+                ));
+            }
+            result => result,
+        };
         let result = result.map(|path| {
             path.map(|path| Saved {
                 recent: self.recipe.map(|recipe| Recent {
@@ -471,6 +480,7 @@ impl App {
         self.figure_exporting = false;
         match result {
             Ok(Some(saved)) => {
+                self.file_export_succeeded(&saved.path);
                 self.status = super::files::export_status(
                     &saved.path,
                     &saved.details,
@@ -489,6 +499,7 @@ impl App {
                 self.error = false;
             }
             Err(error) => {
+                self.file_export_failed(&error, None);
                 self.status = error;
                 self.error = true;
             }

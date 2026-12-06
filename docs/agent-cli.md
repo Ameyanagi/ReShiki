@@ -46,7 +46,7 @@ has every help text as the program prints it.
 
 - Each run takes one command. A command accepts only its own options; any
   other option is a usage error, such as `render does not take --pages`.
-- `calc --scf-retry`, `ts --form` and `ts --break` can repeat. Other options are allowed once each.
+- `--scf-retry` can repeat on `calc` and `ts`. `--form` and `--break` can repeat on `ts`. Other options are allowed once each.
 - An option that takes a value uses the next argument as the value, even one
   that starts with `-`.
 - `--` ends the options. Every argument after it is the input, so a file
@@ -979,12 +979,13 @@ to stderr and exits 1.
 ```text
 reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
-    [--charge N] [--uhf N] [--images N] [--workers N] [--remap-hydrogens] [--keep-endpoints]
-    [--out-dir DIR] [--json FILE]
+    [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
+    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--keep-endpoints] [--out-dir DIR] [--json FILE]
 ```
 
-Searches for a gas-phase transition state with GFN2-xTB (default) or g-xTB,
-using axtb conventions. The selected method computes the entire path, endpoint
+Searches for a transition state with GFN2-xTB (default) or g-xTB, using axtb
+conventions, in the gas phase or, with `--alpb`, in implicit solvent. The selected method computes the entire path, endpoint
 relaxation, saddle, Hessian, frequencies and IRC. g-xTB is closer to DFT energies;
 slower for large molecules. The command requires the `xtb` feature.
 The `calc`, `calculate` and `ts` commands are absent from discovery help and
@@ -1017,12 +1018,24 @@ physical energy change `energy_change_kcal` in kcal/mol. Otherwise the field is 
 | `--break I-J`       | ts      | Break a bond using 1-based atom numbers. Repeatable.                                                                 |
 | `--charge N`        | ts      | Molecular charge. Defaults to 0.                                                                                     |
 | `--uhf N`           | ts      | Unpaired electron count. The worker infers it from the valence electron count when omitted.                          |
+| `--alpb NAME`       | ts      | Run every step in ALPB solvent, as the app's Level block does. See [Solvent](#ts-solvent).                           |
+| `--etemp K`         | ts      | Initial electronic temperature in kelvin, finite and at least zero. Defaults to the selected method's temperature.   |
+| `--max-iter N`      | ts      | Initial SCF iteration limit, a positive 32-bit unsigned integer. Defaults to the selected method's limit.            |
+| `--scf-retry K[:N]` | ts      | Replace automatic retries. Repeat in the desired order. The optional limit inherits the initial limit when omitted.  |
 | `--images N`        | ts      | Use 5 to 24 NEB images, including the endpoints. Defaults to 15.                                                     |
 | `--workers N`       | ts      | Use 1 to 8 single-threaded xTB sessions. Defaults to the smallest of 4, available CPUs and interior images.          |
 | `--remap-hydrogens` | ts      | Map heavy atoms by order and assign hydrogens by least motion. Print changed nearest heavy atoms on stderr.          |
 | `--keep-endpoints`  | ts      | Skip GFN2 endpoint relaxation. A missing endpoint is still constructed. Incompatible with g-xTB and refinement.      |
 | `--out-dir DIR`     | ts      | Write `reactant.xyz`, `product.xyz`, `ts.xyz`, `path.xyz`, `irc.xyz`, `ts.hess` and `report.json` to new files.      |
 | `--json FILE`       | ts      | Write the machine-readable report to a new file.                                                                     |
+
+When an SCF calculation fails, the worker retries it at 1000 K and then 3000 K
+with a limit of 1000 iterations. Automatic retries respect higher explicit
+initial temperatures and iteration limits. Explicit `--scf-retry` values
+replace those retries and must be at least the explicit `--etemp`, if given.
+Each evaluation starts with the initial settings. A successful retry supplies
+that evaluation's energy and gradient at its retry temperature and the selected
+xTB method.
 
 For refinement, choose exactly one of `--ts` and `--from`, and omit `--method`,
 `--keep-endpoints` and `--remap-hydrogens`. With `--from`, omit endpoint and bond
@@ -1031,6 +1044,19 @@ explicit `--charge` or `--uhf` must agree with it. Source atom order and the
 exported coordinates must match the report. A present report with missing,
 failed or mixed-method verification is rejected; use explicit `--ts` and
 endpoint inputs to treat its geometry as a new seed.
+
+<a id="ts-solvent"></a>
+`--alpb NAME` takes the solvents of the app's Level block: water, methanol,
+DMSO, chloroform, toluene, acetone, acetonitrile, THF and hexane, in any letter
+case. The workers open the same ALPB model as the app. With g-xTB, which has no
+solvation model of its own, the GFN2-xTB solvation energy is added, as in the
+app. Every step uses the solvent: endpoint relaxation, the path, the saddle, both
+frequency checks and the IRC. The table names the solvent after the method,
+for example `Transition state · g-xTB · water · …`, and `settings.solvent` in the
+JSON report records it (`null` in the gas phase). Refinement `--from` a solvated
+GFN2-xTB directory keeps its solvent. An `--alpb` that disagrees with the
+source report is an error. `--gbsa` is refused because the app's searches have
+no GBSA option.
 
 Older output directories have no `report.json`. For those directories only,
 `--from` accepts their three XYZ files as geometry seeds, says so on stderr,
@@ -1058,6 +1084,29 @@ image's energy (`pending` before climbing starts). Each P-RFO trial logs the
 measured-to-predicted energy and squared-force ratios alongside the decision.
 The trace also gives projected gradients, followed curvatures, mode overlaps,
 trust radii and stopping reasons.
+
+The JSON report has `status: "ok"` and `null` for `stage` and `image_index`
+when verification succeeds. A failed run exits 1 and records `status: "failed"`,
+`failure_reason`, and the stage (`input`, `worker`, `endpoint_build`,
+`endpoints`, `interpolation`, `neb`, `saddle`, `frequencies`, or `irc`).
+`image_index` is 1-based in band order including endpoints, or `null` if no
+NEB image was identified. `endpoints_relaxed` contains two booleans in reactant,
+product order. Each flag indicates whether the saved endpoint was relaxed.
+
+With `--out-dir`, an interrupted search writes the available endpoints and
+the last NEB band to `path.xyz` when available. Its `neb.iteration` is the
+zero-based index of the saved band iteration, or `null` if NEB had no band.
+`path_electronic_temperatures_k` follows the same image order as
+`path_energies_eh`. Unavailable values are `null`. Images without a converged
+energy have no energy in their XYZ comment. The `path.xyz` comment includes
+`etemp=<value>K` when the image's electronic temperature is known.
+
+`scf_retried_evaluations` maps stages to counts of completed evaluations that
+used a retry rung. When retries are exhausted, the failure reason lists the
+attempts. If endpoint, saddle, frequency or IRC evaluations used retry settings,
+the report marks the barrier unverified, gives the reason in `barriers.reason`,
+and withholds both numeric barriers. The candidate and its diagnostics remain
+available.
 
 An unverified g-xTB candidate prints `Barrier unavailable`; both numeric
 `barriers` fields are `null` in JSON. Its structures and absolute energies remain

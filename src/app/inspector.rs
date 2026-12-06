@@ -125,6 +125,7 @@ fn property_rows(
 pub enum Section {
     Structure,
     Model3d,
+    AtomsAndBonds,
     Bonds,
     BondDirection,
     Atoms,
@@ -189,9 +190,7 @@ impl FigureFormat {
                 "Vector artwork for layout and illustration. Text becomes outlines unless you keep it editable."
             }
             Self::SvgOffice => "Physical-size picture for Microsoft Office. Text becomes outlines.",
-            Self::Png => {
-                "Pixels at the resolution below. Large drawings use a lower one. The size in centimeters stays the same."
-            }
+            Self::Png => "",
             #[cfg(windows)]
             Self::Emf => {
                 "Vector picture for Microsoft Office at its physical size. Text becomes outlines."
@@ -298,6 +297,7 @@ pub enum Action {
     /// A panel-only choice shared by Office and picture file output.
     ExportBackground(Option<crate::appearance::Background>),
     ExportModel(reshiki::model_export::Format),
+    StlOptions(bool),
     StlSize(String),
     Chemical(ChemicalFormat),
     ChemicalMenu(bool),
@@ -398,6 +398,7 @@ pub(super) struct State {
     resolution_menu: bool,
     pub(super) chemical: ChemicalFormat,
     pub(super) stl_size: Option<String>,
+    pub(super) stl_options: bool,
     chemical_menu: bool,
     pending: Option<PropertyKey>,
     pending_revision: u64,
@@ -495,6 +496,7 @@ impl State {
                 self.close_menu();
                 self.chemical_menu = open;
             }
+            Action::StlOptions(open) => self.stl_options = open,
             Action::StlSize(value) => self.stl_size = Some(value),
             Action::BackPage
             | Action::DismissMolecule
@@ -963,7 +965,10 @@ impl App {
                 self.export_tab_editable = editable;
                 Task::none()
             }
-            Action::ExportModel(format) => self.export_3d_model(format),
+            Action::ExportModel(format) => {
+                self.tab.inspector_ui.stl_options = false;
+                self.export_3d_model(format)
+            }
             other => {
                 if let Action::Section(Section::Molecule, expanded) = &other {
                     self.tabs.molecular_expanded = Some(*expanded);
@@ -1040,32 +1045,21 @@ impl App {
         } else {
             summary
         };
-        let mut heading = column![
-            row![
-                text(title).size(13).width(Length::Fill),
-                text(if expanded { "−" } else { "+" })
-                    .size(16)
-                    .style(muted_text)
-            ]
-            .align_y(Alignment::Center)
-        ]
-        .spacing(3);
+        let mut heading = column![super::workspace::disclosure_heading(title, expanded)].spacing(3);
         if !summary.is_empty() {
             heading = heading.push(text(summary).size(11).style(muted_text));
         }
         let mut body = column![
-            reshiki::accessibility::button(
+            super::workspace::disclosure_control(
                 format!("inspector-section-{section:?}"),
                 format!(
                     "{title}: {}",
                     if expanded { "expanded" } else { "collapsed" }
                 ),
-                heading
+                heading,
+                expanded,
             )
-            .expanded(expanded)
             .padding(10)
-            .width(Length::Fill)
-            .style(button::text)
             .on_press(Message::InspectorAction(Action::Section(
                 section, !expanded
             )))
@@ -1147,6 +1141,26 @@ impl App {
                 Message::EquipmentAuthoring(super::equipment_authoring::Action::Begin),
             ));
         }
+        let cycle = self.cycle_card();
+        let show_cycle = cycle.is_some();
+        let selected_atoms = self
+            .tab
+            .doc
+            .atoms
+            .iter()
+            .filter(|atom| selected.contains(&atom.id))
+            .count();
+        let mixed_selection = !show_cycle && selected_atoms > 0 && selected_atoms < selected.len();
+        let selection_cards =
+            || {
+                column![
+                    (molecular && !show_cycle).then(
+                        || self.molecular_section(if mixed_selection { None } else { opened })
+                    ),
+                    self.selection_panel(&selected, opened),
+                ]
+                .spacing(10)
+            };
         let styled_graphics = self.selected_styled_graphics().next().is_some();
         if let Some(table) = self.table_card() {
             body = body.push(card(container(table).padding(12)));
@@ -1175,8 +1189,6 @@ impl App {
         if let Some(path) = self.path_animation_card() {
             body = body.push(card(container(path).padding(12)));
         }
-        let cycle = self.cycle_card();
-        let show_cycle = cycle.is_some();
         // A selected panel's title and appearance precede what it holds.
         let panel_card = self.figure_panel_card().filter(|_| styled_graphics);
         let panel_first = panel_card.is_some();
@@ -1186,7 +1198,15 @@ impl App {
                 body = body.push(card(container(self.graphic_panel()).padding(12)));
             }
         }
-        if !show_cycle && let Some(row) = self.purpose_row(&selected) {
+        if mixed_selection {
+            body = body
+                .push(self.purpose_row(&selected))
+                .push(selection_cards());
+        }
+        if !show_cycle
+            && !mixed_selection
+            && let Some(row) = self.purpose_row(&selected)
+        {
             body = body.push(row);
         }
         if let Some(review) = self.cycle_proposal_card() {
@@ -1271,10 +1291,9 @@ impl App {
         {
             body = body.push(card(container(self.text_panel()).padding(12)));
         }
-        if molecular && !show_cycle {
-            body = body.push(self.molecular_section(opened));
+        if !mixed_selection {
+            body = body.push(selection_cards());
         }
-        body = body.push(self.selection_panel(&selected, opened));
         if self.properties_generic_selection()
             && let Some(section) = self.generic_structure_section()
         {
@@ -1311,10 +1330,7 @@ impl App {
             )
             .padding([6, 8])
             .width(Length::Fill)
-            .style(|theme, status| iced::widget::button::Style {
-                text_color: crate::appearance::themed(theme, Color::from_rgb8(174, 57, 52)),
-                ..crate::appearance::secondary(theme, status)
-            })
+            .style(crate::appearance::secondary)
             .on_press(Message::Delete),
         )
         .into()
@@ -1974,50 +1990,73 @@ impl App {
                 .on_press(message),
             );
         }
-        if let Some(first) = bonds.first() {
-            body = body.push(self.inspector_section_lazy(
-                Section::Bonds,
-                "Bond appearance",
-                "",
-                opened == Some(Section::Bonds),
-                || self.bond_appearance_controls(first, &atoms, &bonds),
-            ));
-            body = body.push(
-                self.inspector_section(
-                    Section::BondDirection,
-                    "Crossings & direction",
+        let atom_and_bond_details = || {
+            let mut details = column![].spacing(8);
+            if let Some(first) = bonds.first() {
+                details = details.push(self.inspector_section_lazy(
+                    Section::Bonds,
+                    "Bond appearance",
                     "",
-                    false,
-                    column![
-                        row![
-                            panel_action("In front", Message::BondDepth(true)).width(Length::Fill),
-                            panel_action("Behind", Message::BondDepth(false)).width(Length::Fill)
+                    opened == Some(Section::Bonds),
+                    || self.bond_appearance_controls(first, &atoms, &bonds),
+                ));
+                details = details.push(
+                    self.inspector_section(
+                        Section::BondDirection,
+                        "Crossings & direction",
+                        "",
+                        false,
+                        column![
+                            row![
+                                panel_action("In front", Message::BondDepth(true))
+                                    .width(Length::Fill),
+                                panel_action("Behind", Message::BondDepth(false))
+                                    .width(Length::Fill)
+                            ]
+                            .spacing(6),
+                            panel_action(
+                                if bonds.iter().all(|b| b.is_projected_dative()) {
+                                    "Reverse projection tip"
+                                } else {
+                                    "Reverse bonds"
+                                },
+                                Message::ReverseBonds
+                            )
                         ]
                         .spacing(6),
-                        panel_action(
-                            if bonds.iter().all(|b| b.is_projected_dative()) {
-                                "Reverse projection tip"
-                            } else {
-                                "Reverse bonds"
-                            },
-                            Message::ReverseBonds
-                        )
-                    ]
-                    .spacing(6),
-                ),
-            );
-        }
-        if let Some(first) = atoms.first() {
-            body = body.push(self.inspector_section_lazy(
-                Section::Atoms,
-                "Atom details",
-                "Charge, isotope & electron marks",
-                opened == Some(Section::Atoms),
-                || self.atom_detail_controls(first, &atoms),
-            ));
-        }
+                    ),
+                );
+            }
+            if let Some(first) = atoms.first() {
+                details = details.push(self.inspector_section_lazy(
+                    Section::Atoms,
+                    "Atom details",
+                    "Charge, isotope & electron marks",
+                    opened == Some(Section::Atoms),
+                    || self.atom_detail_controls(first, &atoms),
+                ));
+            }
+            if !atoms.is_empty() {
+                details = details.push(card(container(self.attachment_points()).padding(12)));
+            }
+            details
+        };
         if !atoms.is_empty() {
-            body = body.push(card(container(self.attachment_points()).padding(12)));
+            let fold_details = selected.len() > 1
+                && self.selected_bond().is_none()
+                && (selected.len() > atoms.len()
+                    || reshiki::reactions::whole_molecules(&self.tab.doc, selected));
+            body = if fold_details {
+                body.push(self.inspector_section_lazy(
+                    Section::AtomsAndBonds,
+                    "Atoms & bonds",
+                    "",
+                    false,
+                    atom_and_bond_details,
+                ))
+            } else {
+                body.push(atom_and_bond_details())
+            };
         }
         if let Some(section) = self.stereo_group_section(&atoms) {
             body = body.push(section);
@@ -2479,6 +2518,11 @@ impl App {
                             .size(11)
                             .style(muted_text)
                     }),
+                    preview.and_then(|p| p.limited_dpi(chosen)).map(|dpi| {
+                        text(format!("Large drawing: {dpi} dpi used"))
+                            .size(11)
+                            .style(muted_text)
+                    }),
                 ]
                 .spacing(2)
                 .width(Length::Fill),
@@ -2672,7 +2716,7 @@ impl App {
                         text("Review").size(11)
                     )
                     .padding([3, 5])
-                    .style(button::text)
+                    .style(crate::appearance::secondary)
                     .on_press(Message::Stereo(super::stereo::Action::Results(true))),
                 ]
                 .spacing(4)
@@ -2702,7 +2746,7 @@ impl App {
                         text("Show").size(11),
                     )
                     .padding([3, 5])
-                    .style(button::text)
+                    .style(crate::appearance::secondary)
                     .on_press(Message::Canvas(crate::canvas::Edit::Select(
                         model.linked_ids(&self.tab.doc),
                     ))),
@@ -2711,17 +2755,30 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
-        if let Some(recent) = self.repeat_export() {
-            let label = recent.label();
-            body = body.push(
-                reshiki::accessibility::button("export-again", label.clone(), text(label).size(12))
-                    .width(Length::Fill)
-                    .padding([8, 10])
+        // Keep the format and Export controls in place when Again appears.
+        const AGAIN_WIDTH: f32 = 66.;
+        let again: Element<'_, Message> = self.repeat_export().map_or_else(
+            || Space::new().width(AGAIN_WIDTH).into(),
+            |recent| {
+                let label = recent.label();
+                hover_hint(
+                    reshiki::accessibility::button(
+                        "export-again",
+                        label.clone(),
+                        text("↻ Again").size(12).wrapping(text::Wrapping::None),
+                    )
+                    .width(AGAIN_WIDTH)
+                    .padding([7, 8])
+                    .style(crate::appearance::secondary)
                     .on_press_maybe(
                         (!self.tab.busy && !self.figure_exporting).then_some(Message::ExportAgain),
                     ),
-            );
-        }
+                    label,
+                    tooltip::Position::Bottom,
+                )
+                .into()
+            },
+        );
         let destinations = column![
             row![
                 text("Copy for Word & PowerPoint")
@@ -2742,7 +2799,7 @@ impl App {
             .spacing(6)
             .align_y(Alignment::Center),
             row![
-                text("Picture file").size(12),
+                text("Picture").size(12),
                 self.figure_menu(figure),
                 reshiki::accessibility::button(
                     "export-figure",
@@ -2760,6 +2817,7 @@ impl App {
                     (!self.tab.busy && !self.figure_exporting)
                         .then_some(Message::ExportFigure(figure.code(), editable))
                 ),
+                again,
             ]
             .spacing(6)
             .align_y(Alignment::Center),
@@ -2776,7 +2834,7 @@ impl App {
                     text("Copy").size(12)
                 )
                 .padding([7, 8])
-                .style(super::workspace::control(false))
+                .style(crate::appearance::secondary)
                 .on_press_maybe(
                     (!self.clipboard_working() && chemical.copy_format().available())
                         .then_some(Message::CopyAs(chemical.copy_format()))
@@ -2787,7 +2845,7 @@ impl App {
                     text("Export…").size(12)
                 )
                 .padding([7, 9])
-                .style(super::workspace::control(false))
+                .style(crate::appearance::secondary)
                 .on_press_maybe((!self.tab.busy).then_some(Message::Export(chemical.code()))),
             ]
             .spacing(6)
@@ -2806,9 +2864,9 @@ impl App {
                 ]
                 .align_y(Alignment::Center)
             )
-            .padding([7, 0])
+            .padding([7, 8])
             .width(Length::Fill)
-            .style(button::text)
+            .style(crate::appearance::secondary)
             .on_press(Message::Pages(super::pages::Action::Show)),
         ]
         .spacing(9);
@@ -2830,16 +2888,14 @@ impl App {
                         "Input for Gaussian / ORCA / GAMESS…",
                         Message::QcExport(super::qc_export::Action::Open),
                     )
-                    .padding([3, 0])
-                    .style(button::text),
-                    Space::new().width(Length::Fill),
+                    .padding([5, 6]),
                     panel_action(
                         "Reaction roles & export…",
                         Message::Reaction(super::reactions::Action::Open),
                     )
-                    .padding([3, 0])
-                    .style(button::text),
+                    .padding([5, 6]),
                 ]
+                .spacing(6)
                 .align_y(Alignment::Center),
             );
         let background = self.export_tab_background;
@@ -2920,7 +2976,10 @@ impl App {
             );
         }
         body.push(options)
-            .push(text(figure.description()).size(11).style(muted_text))
+            .extend(
+                (figure != FigureFormat::Png)
+                    .then(|| text(figure.description()).size(11).style(muted_text).into()),
+            )
             .push(self.export_picture(figure))
             .push(
                 reshiki::accessibility::button(
@@ -2928,8 +2987,8 @@ impl App {
                     "Open Settings at Copy & export",
                     text("Settings → Copy & export").size(11),
                 )
-                .padding(0)
-                .style(button::text)
+                .padding([4, 8])
+                .style(crate::appearance::secondary)
                 .on_press(Message::Settings(super::settings_page::Action::Open(Some(
                     super::settings_page::Section::CopyExport,
                 )))),
@@ -2939,6 +2998,7 @@ impl App {
     pub(super) fn reset_export_panel_options(&mut self) {
         self.export_tab_editable = None;
         self.export_tab_background = None;
+        self.tab.inspector_ui.stl_options = false;
     }
 
     pub(super) fn toggle_inspector(&mut self) -> Task<Message> {

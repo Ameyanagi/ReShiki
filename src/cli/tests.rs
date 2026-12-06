@@ -920,6 +920,8 @@ fn ts_parses_mapped_endpoints_and_defaults() {
         charge: 0,
         charge_explicit: false,
         uhf: None,
+        solvent: None,
+        scf: None,
         images: 15,
         workers: 4.min(cpus),
         remap_hydrogens: false,
@@ -944,6 +946,41 @@ fn ts_parses_mapped_endpoints_and_defaults() {
         panic!("ts command");
     };
     assert_eq!(command.workers, 3.min(cpus));
+}
+
+#[test]
+fn ts_shares_calc_scf_option_parsing() {
+    let flags = [
+        "--etemp",
+        "500",
+        "--max-iter",
+        "200",
+        "--scf-retry",
+        "1000:750",
+        "--scf-retry",
+        "3000",
+    ];
+    let paths = ["ts", "--reactant", "r.xyz", "--product", "p.xyz"];
+    let Command::Ts(ts) = parsed(&[paths.as_slice(), flags.as_slice()].concat()).unwrap() else {
+        panic!("expected ts command");
+    };
+    let Command::Calc(calc) =
+        parsed(&[["calc"].as_slice(), &flags, &["water.xyz"]].concat()).unwrap()
+    else {
+        panic!("expected calc command");
+    };
+    assert_eq!(ts.scf, calc.scf);
+    for invalid in [
+        &["--etemp", "NaN"][..],
+        &["--max-iter", "0"],
+        &["--scf-retry", "3000:"],
+        &["--etemp", "1000", "--scf-retry", "500"],
+    ] {
+        assert_eq!(
+            parsed(&[paths.as_slice(), invalid].concat()).unwrap_err(),
+            parsed(&[["calc"].as_slice(), invalid, &["water.xyz"]].concat()).unwrap_err(),
+        );
+    }
 }
 
 #[test]
@@ -1073,6 +1110,8 @@ fn ts_parses_repeatable_bond_edits_and_output_paths() {
             charge: -1,
             charge_explicit: true,
             uhf: Some(2),
+            solvent: None,
+            scf: None,
             images: 24,
             workers: 8,
             remap_hydrogens: false,
@@ -1174,7 +1213,10 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
         &["--out-dir", ""],
         &["--method", "gfnff"],
         &["--method", "gxtb", "--keep-endpoints"],
-        &["--alpb", "water"],
+        &["--alpb", "seawater"],
+        &["--alpb", ""],
+        &["--alpb", "water", "--alpb", "water"],
+        &["--gbsa", "water"],
         &["--conventions", "xtb-6.8"],
     ] {
         let tokens = [
@@ -1183,6 +1225,97 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
         ]
         .concat();
         assert!(parsed(&tokens).is_err(), "{options:?}");
+    }
+}
+
+#[test]
+fn ts_takes_the_app_level_solvents_and_refuses_gbsa() {
+    let solvent = |name: &str| {
+        parsed(&[
+            "ts",
+            "--reactant",
+            "r.xyz",
+            "--product",
+            "p.xyz",
+            "--alpb",
+            name,
+        ])
+        .map(|command| match command {
+            Command::Ts(ts) => ts.solvent,
+            _ => panic!("ts command"),
+        })
+    };
+    // The Level block's spelling, whatever case the caller used.
+    assert_eq!(solvent("WATER"), Ok(Some("water")));
+    assert_eq!(solvent("dmso"), Ok(Some("DMSO")));
+    for name in crate::science::SOLVENTS {
+        assert_eq!(solvent(name), Ok(Some(name)));
+    }
+    assert_eq!(
+        solvent("octanol"),
+        Err(
+            "--alpb must be one of water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane"
+                .into()
+        )
+    );
+    let gbsa = parsed(&[
+        "ts",
+        "--reactant",
+        "r.xyz",
+        "--product",
+        "p.xyz",
+        "--gbsa",
+        "water",
+    ])
+    .unwrap_err();
+    assert!(gbsa.contains("use --alpb NAME"), "{gbsa}");
+}
+
+#[cfg(feature = "xtb")]
+#[test]
+fn ts_opens_its_workers_with_the_app_level_solvent() {
+    use crate::qcdata::SolventCorrection;
+    for (method, correction) in [
+        (&["--method", "gfn2"][..], None),
+        (&["--method", "gxtb"], Some(SolventCorrection::Gfn2)),
+    ] {
+        let tokens = [
+            &[
+                "ts",
+                "--reactant",
+                "r.xyz",
+                "--product",
+                "p.xyz",
+                "--alpb",
+                "dmso",
+                "--etemp",
+                "400",
+                "--max-iter",
+                "500",
+                "--scf-retry",
+                "1200:900",
+            ][..],
+            method,
+        ]
+        .concat();
+        let Ok(Command::Ts(command)) = parsed(&tokens) else {
+            panic!("ts command");
+        };
+        let solvent = command.solvent().unwrap();
+        // The worker sees exactly what the app's Level block opens.
+        assert_eq!(
+            solvent,
+            reshiki_xtb_jobs::method::alpb(command.target_method().xtb_method(), "DMSO")
+        );
+        assert_eq!(solvent.name, "dmso");
+        assert_eq!(solvent.model, crate::qcdata::SolventModel::Alpb);
+        assert_eq!(solvent.correction, correction);
+        let scf = command.scf.unwrap();
+        assert_eq!(scf.electronic_temperature_k, Some(400.));
+        assert_eq!(scf.max_iterations, Some(500));
+        assert_eq!(scf.retries.len(), 1);
+        assert_eq!(scf.retries[0].electronic_temperature_k, Some(1200.));
+        assert_eq!(scf.retries[0].max_iterations, Some(900));
     }
 }
 

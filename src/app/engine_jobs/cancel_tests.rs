@@ -111,7 +111,7 @@ fn cancelled_receipts_cannot_apply_or_clear_a_newer_job() {
         assert!(app.tab.doc.atoms.is_empty());
         assert!(app.tab.busy);
         assert_eq!(app.tab.engine_job.as_ref().unwrap().key, new);
-        assert_eq!(app.status, "Working…");
+        assert_eq!(app.status, "Inserting structure…");
         assert!(!app.error);
     }
     let _ = app.update(finished(new, imported()));
@@ -151,7 +151,10 @@ fn progress_appears_after_one_second_and_escape_respects_modal_priority() {
     let _ = pending(&mut app);
     assert!(app.engine_progress().is_none());
     app.tab.engine_job.as_mut().unwrap().started -= PROGRESS_DELAY;
-    assert_eq!(app.engine_progress().unwrap().1, "Working · 1 s");
+    assert_eq!(
+        app.engine_progress().unwrap().1,
+        "Inserting structure · 1 s"
+    );
     app.help_open = true;
     let _ = app.update(Message::Escape);
     assert!(!app.help_open);
@@ -321,7 +324,7 @@ async fn delayed_cancel_control_is_accessible_and_activates_cancellation() -> Re
     .ok_or("No renderer")?;
     let mut app = ready();
     let _ = pending(&mut app);
-    let size = iced::Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     for shown in [false, true] {
         if shown {
             app.tab.engine_job.as_mut().unwrap().started -= PROGRESS_DELAY;
@@ -358,4 +361,48 @@ async fn delayed_cancel_control_is_accessible_and_activates_cancellation() -> Re
         }
     }
     Ok(())
+}
+
+#[tokio::test]
+async fn an_unrelated_error_remains_visible_during_chemistry_progress() {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Id, Operation},
+    };
+    use iced::{Rectangle, Size};
+
+    #[derive(Default)]
+    struct FooterText(Vec<String>);
+    impl Operation for FooterText {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, _: Rectangle, content: &str) {
+            self.0.push(content.into());
+        }
+    }
+
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let mut app = ready();
+    let _ = app.start_engine_job(Job::Analyze, future::pending());
+    app.tab.engine_job.as_mut().unwrap().started -= PROGRESS_DELAY;
+    app.status = "Clipboard is busy".into();
+    app.error = true;
+    let mut ui = iced_runtime::UserInterface::build(
+        app.view(),
+        Size::new(1024., 700.),
+        Default::default(),
+        &mut renderer,
+    );
+    let mut text = FooterText::default();
+    ui.operate(&renderer, &mut text);
+    assert!(text.0.iter().any(|line| line == "Clipboard is busy"));
+    assert!(
+        text.0
+            .iter()
+            .any(|line| line.starts_with("Checking drawing · "))
+    );
 }

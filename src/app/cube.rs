@@ -195,6 +195,7 @@ impl App {
             .inspector_ui
             .update(super::inspector::Action::ModelControls(true));
         self.error = false;
+        self.file_opened(path);
         self.status = format!("Opened {name} · Cube surfaces in 3D model controls");
         for warning in cube.warnings {
             self.status.push_str(" · ");
@@ -451,6 +452,11 @@ impl App {
             super::workspace::accessible_command(id, label, label)
                 .on_press_maybe(enabled.then(|| edit(action)))
         };
+        let place = |id, label, action| {
+            button(id, label, action)
+                .padding(super::xtb::PLACE_BUTTON_PADDING)
+                .style(crate::appearance::outline)
+        };
         if let Some((placed, field)) = active {
             controls = controls.push(value_slider(
                 "Isovalue",
@@ -516,7 +522,7 @@ impl App {
                     Edit::RemovePanel(placed.field),
                 ))
             } else if volume.panels.len() < volume::MAX_PANELS {
-                Some(button("cube.panel.add", "Place as panel", Edit::Panel))
+                Some(place("cube.panel.add", "Place as panel", Edit::Panel))
             } else {
                 None
             };
@@ -549,7 +555,7 @@ impl App {
                 }
             }
         } else if !choices.is_empty() {
-            controls = controls.push(button("cube.place", "Place on canvas", Edit::Field(0)));
+            controls = controls.push(place("cube.place", "Place surface", Edit::Field(0)));
         }
         Some(controls.into())
     }

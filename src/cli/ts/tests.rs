@@ -61,6 +61,127 @@ fn trace_distinguishes_climbing_image_from_a_higher_endpoint() {
 }
 
 #[test]
+fn failed_neb_writes_the_interrupted_band_and_report() {
+    use crate::cli::host::CliError;
+    use reshiki_optimize::{Accuracy, EvalError, Potential, ts};
+    use std::ops::ControlFlow;
+
+    struct Surface {
+        fail: bool,
+        evaluations: usize,
+    }
+
+    impl Potential for Surface {
+        fn evaluate(
+            &mut self,
+            _: &[f64],
+            gradient: &mut [f64],
+            _: Accuracy,
+        ) -> Result<f64, EvalError> {
+            if self.fail {
+                return Err(EvalError::Scf("SCF retries exhausted".into()));
+            }
+            gradient.fill(0.);
+            self.evaluations += 1;
+            Ok(-1.)
+        }
+
+        fn electronic_temperature_k(&self, _: &[f64], _: f64) -> Option<f64> {
+            Some(if self.evaluations > 2 { 1000. } else { 300. })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = command(directory.path());
+    command.solvent = Some("water");
+    let mut partial = super::output::PartialRun::default();
+    partial.numbers = vec![1, 1];
+    let search = ts::Search {
+        numbers: &[1, 1],
+        masses_amu: &[1., 1.],
+        reactant: &[0., 0., 0., 0., 0., 1.4],
+        product: &[0., 0., 0., 0., 0., 1.8],
+        options: &ts::TsOptions {
+            images: 5,
+            optimize_endpoints: false,
+            ..Default::default()
+        },
+    };
+    let error = ts::search(
+        &mut [
+            Surface {
+                fail: false,
+                evaluations: 0,
+            },
+            Surface {
+                fail: true,
+                evaluations: 0,
+            },
+        ],
+        &search,
+        |event| {
+            partial.observe(event, true);
+            ControlFlow::Continue(())
+        },
+    )
+    .unwrap_err();
+    let CliError::Failed(reason) = partial.search_error(error) else {
+        panic!("expected a nonzero CLI result");
+    };
+    partial.write_failure(&command, &reason).unwrap();
+
+    let out = command.out_dir.as_ref().unwrap();
+    let report = std::fs::read_to_string(out.join("report.json")).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(command.json.as_ref().unwrap()).unwrap(),
+        report
+    );
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["status"], "failed");
+    assert_eq!(
+        report["settings"]["solvent"],
+        serde_json::to_value(command.solvent().unwrap()).unwrap()
+    );
+    assert_eq!(report["stage"], "neb");
+    assert_eq!(report["image_index"], 2);
+    assert_eq!(report["neb"]["iteration"], 0);
+    assert_eq!(
+        report["endpoints_relaxed"],
+        serde_json::json!([false, false])
+    );
+    assert_eq!(
+        report["failure_reason"],
+        "NEB image 2: SCF failure: SCF retries exhausted"
+    );
+    assert_eq!(
+        report["path_energies_eh"],
+        serde_json::json!([-1., null, -1., null, -1.])
+    );
+    assert_eq!(
+        report["path_electronic_temperatures_k"],
+        serde_json::json!([300., null, 1000., null, 300.])
+    );
+    for name in ["reactant.xyz", "product.xyz"] {
+        assert_eq!(
+            std::fs::read_to_string(out.join(name))
+                .unwrap()
+                .lines()
+                .count(),
+            4
+        );
+    }
+    let band = std::fs::read_to_string(out.join("path.xyz")).unwrap();
+    assert_eq!(band.lines().count(), 20);
+    assert!(band.lines().nth(1).unwrap().contains("etemp=300K"));
+    assert!(band.lines().nth(9).unwrap().contains("etemp=1000K"));
+    assert_eq!(
+        band.lines().nth(5),
+        Some("image 2 method=gfn2 verification=failed")
+    );
+    assert!(!out.join("ts.xyz").exists());
+}
+
+#[test]
 fn force_exception_trace_preserves_both_ratios() {
     use reshiki_optimize::ts::Event;
 
@@ -154,6 +275,8 @@ fn command(directory: &std::path::Path) -> Ts {
         charge: 0,
         charge_explicit: false,
         uhf: None,
+        solvent: None,
+        scf: None,
         images: 5,
         workers: 1,
         remap_hydrogens: false,
@@ -188,6 +311,54 @@ fn summary<'a>(command: &'a Ts) -> Summary<'a> {
         moving_hydrogens: Vec::new(),
         reactive_start: None,
         source_report: None,
+        scf: Default::default(),
+        endpoints_relaxed: [true; 2],
+        path_temperatures_k: vec![Some(300.); 3],
+    }
+}
+
+#[test]
+fn scf_retries_in_verification_stages_withhold_the_barrier() {
+    for stage in [
+        None,
+        Some("endpoints"),
+        Some("saddle"),
+        Some("frequencies"),
+        Some("irc"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let command = command(directory.path());
+        let mut summary = summary(&command);
+        summary.scf.by_stage.insert("neb", 3);
+        summary.path_temperatures_k[1] = Some(1000.);
+        if let Some(stage) = stage {
+            summary.scf.by_stage.insert(stage, 1);
+        }
+        let (success, table, stderr, json) = finish_report(&summary);
+        assert_eq!(success, stage.is_none());
+        assert_eq!(json["verified"], stage.is_none());
+        assert_eq!(json["stage"], serde_json::json!(stage));
+        assert!(json["image_index"].is_null());
+        assert_eq!(json["scf_retried_evaluations"]["neb"], 3);
+        assert_eq!(json["energies"]["ts"], -1.);
+        if let Some(stage) = stage {
+            let reason = format!("Barrier unverified because {stage} used SCF retry settings");
+            assert!(table.contains("Barrier       unavailable"));
+            assert!(stderr.contains(&reason));
+            assert_eq!(json["barriers"]["reason"], reason);
+            assert_eq!(json["scf_retried_evaluations"][stage], 1);
+            assert!(json["barriers"]["forward"].is_null());
+            assert!(json["barriers"]["reverse"].is_null());
+        } else {
+            assert!(json["barriers"]["forward"].is_number());
+            assert_eq!(
+                json["path_electronic_temperatures_k"],
+                serde_json::json!([300., 1000., 300.])
+            );
+            let xyz = std::fs::read_to_string(command.out_dir.as_ref().unwrap().join("path.xyz"))
+                .unwrap();
+            assert!(xyz.lines().nth(5).unwrap().contains("etemp=1000K"));
+        }
     }
 }
 
@@ -529,6 +700,51 @@ fn from_requires_verified_gfn2_provenance_and_preserves_the_source() {
 }
 
 #[test]
+fn solvent_is_reported_inherited_by_refinement_and_must_agree() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut original = command(directory.path());
+    original.solvent = Some("water");
+    let (_, table, _, json) = finish_report(&summary(&original));
+    assert!(
+        table.starts_with("Transition state · GFN2-xTB · water · "),
+        "{table}"
+    );
+    assert_eq!(
+        json["settings"]["solvent"],
+        serde_json::json!({"model": "alpb", "name": "water", "state": "gsolv"})
+    );
+    let mut retained = Vec::new();
+    super::output::write_retained(&json, &mut retained).unwrap();
+    let retained = String::from_utf8(retained).unwrap();
+    assert!(
+        retained.starts_with("Retained GFN2-xTB · water · forward"),
+        "{retained}"
+    );
+    let mut refine = from_command(directory.path());
+    super::source::load(&mut refine).unwrap();
+    assert_eq!(refine.solvent, Some("water"));
+    // The g-xTB refinement adds the GFN2-xTB solvation energy, as the app does.
+    assert_eq!(
+        refine.solvent().unwrap().correction,
+        Some(crate::qcdata::SolventCorrection::Gfn2)
+    );
+    let mut other = from_command(directory.path());
+    other.solvent = Some("methanol");
+    let error = super::source::load(&mut other).err().unwrap();
+    assert_eq!(
+        error,
+        "--alpb disagrees with the verified source report, which ran in water"
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    finish_report(&summary(&command(directory.path())));
+    let mut solvated = from_command(directory.path());
+    solvated.solvent = Some("water");
+    let error = super::source::load(&mut solvated).err().unwrap();
+    assert!(error.ends_with("ran in the gas phase"), "{error}");
+}
+
+#[test]
 fn from_rejects_legacy_unverified_mixed_method_and_modified_geometry_sources() {
     for failure in [
         "legacy",
@@ -542,6 +758,9 @@ fn from_rejects_legacy_unverified_mixed_method_and_modified_geometry_sources() {
         "branch-method",
         "barrier-energy",
         "missing-null-proof",
+        "gbsa-solvent",
+        "unlisted-solvent",
+        "missing-solvent",
         "scalar-report",
         "geometry",
     ] {
@@ -564,6 +783,17 @@ fn from_rejects_legacy_unverified_mixed_method_and_modified_geometry_sources() {
             "barrier-energy" => json["barriers"]["forward"] = 1234.into(),
             "missing-null-proof" => {
                 json.as_object_mut().unwrap().remove("failure_reason");
+            }
+            "gbsa-solvent" => {
+                json["settings"]["solvent"] =
+                    serde_json::json!({"model": "gbsa", "name": "water", "state": "gsolv"})
+            }
+            "unlisted-solvent" => {
+                json["settings"]["solvent"] =
+                    serde_json::json!({"model": "alpb", "name": "octanol", "state": "gsolv"})
+            }
+            "missing-solvent" => {
+                json["settings"].as_object_mut().unwrap().remove("solvent");
             }
             "scalar-report" => json = "not a report".into(),
             "geometry" => {

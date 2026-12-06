@@ -160,7 +160,7 @@ pub(in crate::app::xtb) struct ReactionLabel {
 
 struct SpeciesLabel {
     coefficient: u16,
-    name: String,
+    name: Option<String>,
     formula: String,
 }
 
@@ -172,30 +172,52 @@ impl ReactionLabel {
     }
 
     pub(in crate::app::xtb) fn title(&self) -> String {
-        self.line(false)
+        self.line(false, crate::app::xtb::results::display_formula)
+    }
+
+    pub(super) fn stored_title(&self) -> String {
+        self.line(false, str::to_owned)
     }
 
     pub(super) fn endpoint_names(&self) -> [String; 2] {
         [
-            species_line(&self.reactants, false, "Reactants"),
-            species_line(&self.products, false, "Products"),
+            species_line(
+                &self.reactants,
+                false,
+                "Reactants",
+                crate::app::xtb::results::display_formula,
+            ),
+            species_line(
+                &self.products,
+                false,
+                "Products",
+                crate::app::xtb::results::display_formula,
+            ),
         ]
     }
 
     fn formula(&self) -> String {
-        self.line(true)
+        self.line(true, crate::app::xtb::results::display_formula)
     }
 
-    fn line(&self, formula: bool) -> String {
+    pub(in crate::app::xtb) fn distinct_title(&self) -> Option<String> {
+        let [reactants, products] = self.endpoint_names();
+        (reactants != products && !self.reactants.is_empty() && !self.products.is_empty())
+            .then(|| format!("{reactants} → {products}"))
+    }
+
+    fn line(&self, formula: bool, counts: fn(&str) -> String) -> String {
         format!(
             "{} → {}",
-            species_line(&self.reactants, formula, "Reactants"),
-            species_line(&self.products, formula, "Products")
+            species_line(&self.reactants, formula, "Reactants", counts),
+            species_line(&self.products, formula, "Products", counts)
         )
     }
 
     pub(super) fn first_reactant(&self) -> Option<&str> {
-        self.reactants.first().map(|species| species.name.as_str())
+        self.reactants
+            .first()
+            .map(|species| species.name.as_deref().unwrap_or(&species.formula))
     }
 
     pub(super) fn first_reactant_formula(&self) -> Option<&str> {
@@ -205,20 +227,26 @@ impl ReactionLabel {
     }
 }
 
-fn species_line(species: &[SpeciesLabel], formula: bool, empty: &str) -> String {
+fn species_line(
+    species: &[SpeciesLabel],
+    formula: bool,
+    empty: &str,
+    counts: fn(&str) -> String,
+) -> String {
     if species.is_empty() {
         return empty.to_owned();
     }
     species
         .iter()
         .map(|species| {
-            let name = if formula {
-                &species.formula
-            } else {
-                &species.name
-            };
+            let name = species
+                .name
+                .as_ref()
+                .filter(|_| !formula)
+                .cloned()
+                .unwrap_or_else(|| counts(&species.formula));
             if species.coefficient == 1 {
-                name.clone()
+                name
             } else {
                 format!("{} {name}", species.coefficient)
             }
@@ -245,7 +273,7 @@ pub(super) fn authored_molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Op
         })
 }
 
-pub(super) fn molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
+pub(in crate::app::xtb) fn molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
     authored_molecule_name(doc, atoms).or_else(|| {
         reshiki::linked_properties::caption(doc, atoms)
             .filter(|link| !link.needs_name())
@@ -601,12 +629,16 @@ impl App {
             .flat_map(|participant| {
                 reshiki::reactions::molecules(&self.tab.doc, &participant.atoms)
             })
+            .filter(|atoms| {
+                reshiki::reactions::legacy_species_caption(&self.tab.doc, &reaction, atoms)
+                    .is_none()
+            })
             .find_map(|atoms| self.xtb_species_name_request(&atoms))
     }
 
     pub(in crate::app::xtb) fn xtb_reaction_label(&self, arrow: u64) -> ReactionLabel {
         let doc = &self.tab.doc;
-        let names = |participants: &[reshiki::reactions::Participant]| {
+        let names = |reaction: &Reaction, participants: &[reshiki::reactions::Participant]| {
             participants
                 .iter()
                 .flat_map(|participant| {
@@ -615,9 +647,16 @@ impl App {
                         .map(|atoms| {
                             let formula = review::species_formula(doc, &atoms)
                                 .unwrap_or_else(|| "Unnamed molecule".into());
-                            let name = self
-                                .xtb_reaction_species_name(&atoms)
-                                .map_or_else(|| formula.clone(), str::to_owned);
+                            let name = drawn_name(doc, &atoms)
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    reshiki::reactions::legacy_species_caption(
+                                        doc, reaction, &atoms,
+                                    )
+                                })
+                                .or_else(|| {
+                                    self.xtb_existing_molecule_name(&atoms).map(str::to_owned)
+                                });
                             SpeciesLabel {
                                 coefficient: participant.coefficient,
                                 name,
@@ -634,8 +673,8 @@ impl App {
                 target_stereo_note: None,
             },
             |reaction| {
-                let reactants: Vec<_> = names(&reaction.reactants);
-                let products: Vec<_> = names(&reaction.products);
+                let reactants: Vec<_> = names(&reaction, &reaction.reactants);
+                let products: Vec<_> = names(&reaction, &reaction.products);
                 let target_stereo_note =
                     self.xtb_target_stereo_note(&reaction, (reactants.len(), products.len()));
                 ReactionLabel {
@@ -771,17 +810,15 @@ impl App {
             result.map(|result| view::presentation(result, self.xtb_ts_refinement_session(result)));
         let endpoint_energy = result
             .zip(presentation.as_ref())
-            .filter(|(result, view)| {
-                view.reliable()
-                    || super::saved_search(result).is_none_or(|s| s.refined_from.is_none())
-            })
-            .and_then(|(result, _)| view::reaction_energy_kcal(result));
-        let (batch, batch_refusal, other_levels) = self.xtb_endpoint_result(
-            doc,
-            arrow,
-            result.filter(|_| endpoint_energy.is_some()),
-            finishing_serial,
-        );
+            .and_then(|(result, view)| view::path_endpoint_energy(result, view));
+        let (batch, batch_refusal, other_levels) =
+            self.xtb_endpoint_result(doc, arrow, result, finishing_serial);
+        let batch = batch.or_else(|| {
+            if stale || finishing_serial.is_some() {
+                return None;
+            }
+            super::energy::EndpointResult::from_search(doc, result?)
+        });
         ReactionAnswer {
             result,
             stale,
@@ -987,6 +1024,33 @@ impl App {
             tooltip::Position::Top,
         );
         let mut content = column![column![title, subtitle].spacing(3)].spacing(8);
+        let dock_controls = self.xtb_live_path_controls_visible();
+        if let Some(live) = live.filter(|_| !dock_controls) {
+            content = content
+                .push(
+                    row![
+                        container(line(live.line(), Tone::Muted)).width(Length::Fill),
+                        accessible_command(
+                            "xtb-ts-cancel",
+                            "Cancel transition-state search",
+                            "Cancel"
+                        )
+                        .on_press(Message::Xtb(XtbAction::Cancel)),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                )
+                .push(
+                    accessible_command(
+                        "xtb-ts-show-live-path",
+                        "Show the running reaction's live path",
+                        "Show live path",
+                    )
+                    .padding([1, 4])
+                    .style(iced::widget::button::text)
+                    .on_press(send(Action::ShowPath)),
+                );
+        }
         let barrier = presentation
             .as_ref()
             .and_then(|view| view.refined_kcal)
@@ -996,7 +1060,10 @@ impl App {
             .map(|totals| totals.energy)
             .or(endpoint_energy);
         let reaction_gibbs = batch.as_ref().map_or_else(
-            || result.and_then(|result| view::reaction_gibbs_kcal(result)),
+            || {
+                endpoint_energy
+                    .and_then(|_| result.and_then(|result| view::reaction_gibbs_kcal(result)))
+            },
             |totals| totals.gibbs,
         );
         let barrier_gibbs =
@@ -1011,6 +1078,14 @@ impl App {
         let method = result.map(|result| view::method_name(result));
         let batch_level = batch.as_ref().map(|totals| totals.level.label());
         let reaction_method = batch_level.as_deref().or(method);
+        let previous = live.is_some() && (barrier.is_some() || reaction.is_some());
+        if previous {
+            content = content.push(line("Previous run", Tone::Muted));
+        }
+        let faint = move |theme: &iced::Theme| iced::widget::container::Style {
+            text_color: previous.then(|| crate::appearance::muted(theme)),
+            ..Default::default()
+        };
         let reaction_number = energy_number(
             unit,
             reaction_method,
@@ -1022,10 +1097,10 @@ impl App {
         );
         content = if let Some(pair) = linked.filter(|_| barrier_refusal.is_none()) {
             content
-                .push(linked_barriers(pair, unit))
-                .push(reaction_number)
+                .push(container(linked_barriers(pair, unit)).style(faint))
+                .push(container(reaction_number).style(faint))
         } else if unreliable && barrier_refusal.is_none() {
-            content.push(reaction_number)
+            content.push(container(reaction_number).style(faint))
         } else {
             content.push(
                 row![
@@ -1051,8 +1126,11 @@ impl App {
                             barrier_gibbs,
                         )
                     })
+                    .style(faint)
                     .width(Length::FillPortion(1)),
-                    container(reaction_number).width(Length::FillPortion(1)),
+                    container(reaction_number)
+                        .style(faint)
+                        .width(Length::FillPortion(1)),
                 ]
                 .spacing(12),
             )
@@ -1079,7 +1157,8 @@ impl App {
                     "Place energy profile",
                     "Place energy profile",
                 )
-                .style(crate::appearance::secondary)
+                .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                .style(crate::appearance::outline)
                 .on_press_maybe(
                     (idle && (referenced_path || batch.is_some() || !stale)).then_some(
                         Message::Xtb(XtbAction::Ts(TsAction::PlaceEnergyProfile(Some(arrow)))),
@@ -1114,6 +1193,16 @@ impl App {
             if let Some(result) = result {
                 content = content.push(line(xtb::results::previous_result(result), Tone::Muted));
             }
+            if let Some(search) = &failed.ts_search {
+                if let Some(warning) = &search.scf_warning {
+                    content = content.push(line(warning.clone(), Tone::Warning));
+                }
+                if !search.band.is_empty() {
+                    content = content
+                        .push(line("Last evaluated NEB band", Tone::Muted))
+                        .push(view::failed_band(&search.band, unit));
+                }
+            }
         } else if let Some(summary) = presentation.as_ref().and_then(|p| p.path_summary.as_ref()) {
             content = content.push(line(summary.clone(), Tone::Muted));
         } else if let Some(view) = &presentation
@@ -1121,7 +1210,10 @@ impl App {
         {
             content = content
                 .push(line("No reliable transition state found.", Tone::Warning))
-                .push(line(reason.clone(), Tone::Muted))
+                .push(
+                    (barrier_refusal.as_ref() != Some(reason))
+                        .then(|| line(reason.clone(), Tone::Muted)),
+                )
                 .push(xtb::available().then(|| {
                     failure_actions(
                         view.recovery,
@@ -1142,6 +1234,16 @@ impl App {
             }
             // An early-stopped IRC descent still connects; the Path tab notes it.
         }
+        if failed.is_none()
+            && let Some((_, warning)) = search.and_then(|search| {
+                search
+                    .diagnostics
+                    .iter()
+                    .find(|(name, _)| name == super::SCF_RETRY_WARNING)
+            })
+        {
+            content = content.push(line(warning.clone(), Tone::Warning));
+        }
         if barrier.is_some() || reaction.is_some() {
             // The two methods can optimize different endpoint geometries.
             content = content.push(
@@ -1149,6 +1251,7 @@ impl App {
                     unit,
                     barrier: barrier.filter(|_| batch.is_none()),
                     product: reaction,
+                    previous,
                 })
                 .width(Length::Fill)
                 .height(82),
@@ -1272,36 +1375,10 @@ impl App {
 
         if let Some(live) = live {
             let small = live.small_reaction() && live.request.method == XtbMethod::Gfn2Xtb;
-            let mut steps = column![stepper(live)].spacing(4);
-            if self.xtb_palette_live_ts().is_none() || !self.xtb_palette_body_visible() {
-                steps = steps.push(
-                    accessible_command(
-                        "xtb-ts-show-live-path",
-                        "Show the running reaction's live path",
-                        "Show live path",
-                    )
-                    .padding([1, 4])
-                    .style(iced::widget::button::text)
-                    .on_press(send(Action::ShowPath)),
-                );
-            }
             content = content
-                .push(steps)
+                .push(stepper(live))
                 .push(progress_bar(0.0..=1.0, live.fraction().unwrap_or(0.)).girth(3))
-                .push(
-                    row![
-                        column![]
-                            .push(small.then(|| line("usually 4–10 s", Tone::Muted)))
-                            .width(Length::Fill),
-                        accessible_command(
-                            "xtb-ts-cancel",
-                            "Cancel transition-state search",
-                            "Cancel"
-                        )
-                        .on_press(Message::Xtb(XtbAction::Cancel)),
-                    ]
-                    .align_y(iced::Alignment::Center),
-                );
+                .push((small && !dock_controls).then(|| line("usually 4–10 s", Tone::Muted)));
         } else if self.xtb_automatic_mapping_pending(arrow) {
             content = content.push(line("Matching atoms…", Tone::Muted)).push(
                 accessible_command("xtb-ts-mapping-cancel", "Cancel atom matching", "Cancel")
@@ -1528,6 +1605,7 @@ struct EnergyDiagram {
     unit: EnergyUnit,
     barrier: Option<f64>,
     product: Option<f64>,
+    previous: bool,
 }
 
 impl canvas::Program<Message> for EnergyDiagram {
@@ -1584,7 +1662,9 @@ impl canvas::Program<Message> for EnergyDiagram {
                     },
                 );
             }
-            let color = if label == "TS‡" {
+            let color = if self.previous {
+                crate::appearance::muted(theme)
+            } else if label == "TS‡" {
                 theme.palette().primary
             } else {
                 theme.palette().text

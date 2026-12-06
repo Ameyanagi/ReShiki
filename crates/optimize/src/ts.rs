@@ -21,7 +21,7 @@ mod saddle;
 #[cfg(test)]
 mod tests;
 
-pub use endpoint::{bonds, build_endpoint};
+pub use endpoint::{bonds, bonds_at_most, build_endpoint};
 pub use mapping::least_motion_map;
 pub use modes::harmonic_modes;
 pub use reactive_start::{ReactiveStart, prepare_reactive_start};
@@ -128,6 +128,19 @@ pub enum Stage {
     Irc,
 }
 
+impl Stage {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Endpoints => "endpoints",
+            Self::Interpolation => "interpolation",
+            Self::Neb => "neb",
+            Self::Saddle => "saddle",
+            Self::Frequencies => "frequencies",
+            Self::Irc => "irc",
+        }
+    }
+}
+
 /// Progress on the calling thread. Energies are hartree, forces and gradients hartree/bohr.
 #[derive(Debug, Clone, Copy)]
 pub enum Event<'a> {
@@ -135,6 +148,19 @@ pub enum Event<'a> {
         product: bool,
         step: usize,
         energy: f64,
+    },
+    PreparedEndpoint {
+        product: bool,
+        minimum: &'a Minimum,
+        relaxed: bool,
+        electronic_temperature_k: Option<f64>,
+    },
+    /// The evaluated or interrupted NEB band. NaN marks an unevaluated image.
+    Band {
+        iteration: usize,
+        positions: &'a [Vec<f64>],
+        energies: &'a [f64],
+        electronic_temperatures_k: &'a [Option<f64>],
     },
     Neb {
         iteration: usize,
@@ -339,10 +365,26 @@ pub enum TsError {
     Invalid(String),
     #[error("SCF failure: {0}")]
     Scf(String),
+    #[error("NEB image {index}: {source}")]
+    Image {
+        /// One-based index in reactant-to-product order, including endpoints.
+        index: usize,
+        source: Box<TsError>,
+    },
     #[error("{0}")]
     Failed(String),
     #[error("transition-state search cancelled")]
     Cancelled,
+}
+
+impl TsError {
+    pub fn is_scf(&self) -> bool {
+        match self {
+            Self::Scf(_) => true,
+            Self::Image { source, .. } => source.is_scf(),
+            _ => false,
+        }
+    }
 }
 
 impl From<EvalError> for TsError {
@@ -415,6 +457,10 @@ impl<P: Potential> Potential for Counted<'_, P> {
     fn evaluate(&mut self, x: &[f64], g: &mut [f64], a: Accuracy) -> Result<f64, EvalError> {
         self.evaluations += 1;
         self.potential.evaluate(x, g, a)
+    }
+
+    fn electronic_temperature_k(&self, positions: &[f64], energy: f64) -> Option<f64> {
+        self.potential.electronic_temperature_k(positions, energy)
     }
 
     fn hessian(&mut self, x: &[f64], h: &mut [f64]) -> Option<Result<(), EvalError>> {
@@ -538,7 +584,7 @@ pub fn search_with_verification<P: Potential + Send, T>(
             step,
             energy,
         };
-        if options.optimize_endpoints {
+        let minimum = if options.optimize_endpoints {
             minimize(&mut pool[0], search.numbers, x, |i, e| {
                 on_event(progress(i, e))
             })
@@ -549,7 +595,18 @@ pub fn search_with_verification<P: Potential + Send, T>(
                 positions: x.to_vec(),
                 energy,
             })
-        }
+        }?;
+        emit(
+            &mut on_event,
+            Event::PreparedEndpoint {
+                product,
+                minimum: &minimum,
+                relaxed: options.optimize_endpoints,
+                electronic_temperature_k: pool[0]
+                    .electronic_temperature_k(&minimum.positions, minimum.energy),
+            },
+        )?;
+        Ok::<_, TsError>(minimum)
     };
     let reactant = endpoint(false, search.reactant)?;
     let mut product = endpoint(true, search.product)?;

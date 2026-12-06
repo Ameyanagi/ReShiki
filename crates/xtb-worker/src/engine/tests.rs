@@ -936,6 +936,25 @@ fn water_scf_retries_with_the_requested_iteration_limit() {
         ErrorKind::Scf
     );
 
+    let mut exhausted = open.clone();
+    exhausted.scf.retries = [1000., 3000.]
+        .map(|temperature| protocol::ScfRetry {
+            electronic_temperature_k: Some(temperature),
+            max_iterations: Some(1),
+        })
+        .to_vec();
+    let (mut session, _) =
+        Session::open(exhausted.clone(), exhausted.heap_budget().unwrap()).unwrap();
+    let error = session.compute(Compute::default()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Scf);
+    assert!(
+        error.message.contains(
+            "SCF retries exhausted (retry 1: 1000 K, 1 max iterations; retry 2: 3000 K, 1 max iterations)"
+        ),
+        "{}",
+        error.message
+    );
+
     open.scf.retries.push(protocol::ScfRetry {
         max_iterations: Some(250),
         electronic_temperature_k: None,
