@@ -612,7 +612,6 @@ impl Science {
         self.frames.retain(|f| kept.contains(&f.hash()));
     }
 
-    /// Save independently optimized endpoints alongside the search they answer.
     /// Save a 2→2 search's separated reactant energies (hartree) with it.
     pub fn record_separated_reactants(
         &mut self,
@@ -637,6 +636,7 @@ impl Science {
         }
     }
 
+    /// Save independently optimized endpoints alongside the search they answer.
     pub fn record_independent_endpoints(
         &mut self,
         source: &Arc<CalcResult>,

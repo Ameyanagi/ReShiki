@@ -774,19 +774,15 @@ impl App {
                     .and_then(|view| view.refined_kcal),
             )
             .filter(|_| super::review::two_to_two(doc, reaction.arrow));
-        // A 2→2 saddle is measured from its separated species: a batch that
-        // is not that reference (another level, electronic state or a
-        // missing Gibbs energy) leaves the profile to the saddle's own
-        // energies, so the saddle and the product share one zero.
-        if let Some(batch) = answer.batch.filter(|batch| {
-            saddle.is_none_or(|(result, _)| {
-                matches!(&result.settings, qcdata::Settings::Xtb(settings)
-                    if batch.totals.level.matches(settings))
-                    && batch.totals.reactants.is_some()
-                    && self.xtb_separated_reactants(doc, reaction.arrow, result)
-                        == batch.totals.reactants
-            })
-        }) {
+        // A 2→2 saddle is measured from its separated species, and its
+        // product comes from those same species: the newest batch that is
+        // that reference, else the saddle's own energies, so the saddle and
+        // the product share one zero.
+        let batch = match saddle {
+            Some((result, _)) => self.xtb_separated_batch(doc, reaction.arrow, result),
+            None => answer.batch,
+        };
+        if let Some(batch) = batch {
             let barrier = saddle.and_then(|(result, complex)| {
                 Some((
                     self.xtb_separated_barrier(doc, reaction.arrow, result)?.0,
@@ -830,10 +826,14 @@ impl App {
         false
     }
 
+    /// After a species batch on `arrow`: its energies saved with the searches
+    /// it answers and the placed profile refreshed, joining the last
+    /// species' Undo step when `continuing`.
     pub(super) fn xtb_follow_energy_batch_profile(
         &mut self,
         arrow: u64,
         unverified_searches: &[Weak<CalcResult>],
+        continuing: bool,
     ) {
         let doc = &self.tab.doc;
         let answer = self.xtb_resolve_reaction(doc, arrow, None);
@@ -859,6 +859,27 @@ impl App {
                     )
                     .err()
             });
+        // A 2→2 search whose reference these species now are saves them, so
+        // a reopened drawing gives the card the same barrier as the profile.
+        for (search, reactants) in doc
+            .science
+            .results
+            .iter()
+            .filter(|stored| {
+                super::saved_search(&stored.result).and_then(|search| search.arrow) == Some(arrow)
+                    && super::review::two_to_two(doc, arrow)
+            })
+            .filter_map(|stored| {
+                let saved = super::saved_search(&stored.result)?.separated_reactants_hartree;
+                let reactants = self
+                    .xtb_separated_batch(doc, arrow, &stored.result)?
+                    .totals
+                    .reactants?;
+                (saved != Some(reactants)).then_some((&stored.result, reactants))
+            })
+        {
+            next.science.record_separated_reactants(search, reactants);
+        }
         // Through the resolver, so a placed 2→2 profile keeps its saddle
         // when these species are not its reference.
         let reset = linked_reaction(doc, arrow).is_some_and(|reaction| {
@@ -869,7 +890,7 @@ impl App {
             let status = self.status.clone();
             self.xtb_follow_results(&next);
             let before = std::mem::replace(&mut self.tab.doc, next);
-            self.changed(before);
+            self.changed_continuing(before, continuing);
             if !self.error {
                 self.status = status;
                 if reset {

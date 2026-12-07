@@ -3846,7 +3846,8 @@ fn a_reopened_two_to_two_profile_reads_from_the_separated_species() {
 
 /// A reaction energy run alone in water after a gas 2→2 search does not
 /// lend its label and product energy to the gas saddle: the placed profile
-/// keeps the saddle's own level and reference throughout.
+/// keeps the saddle's own level, and its saddle and product both come from
+/// the gas species.
 #[test]
 fn a_profile_keeps_the_saddles_level_after_species_at_another() {
     let (mut app, arrow, ..) = two_to_two_search();
@@ -3855,6 +3856,8 @@ fn a_profile_keeps_the_saddles_level_after_species_at_another() {
         .xtb_separated_barrier(&app.tab.doc, arrow, &search)
         .unwrap()
         .0;
+    let gas = app.xtb_resolve_reaction(&app.tab.doc, arrow, None).batch;
+    let gas = gas.expect("the gas species").totals.energy;
     app.xtb_set_level(crate::app::xtb::level::Level {
         method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
         solvent: Some("water"),
@@ -3868,6 +3871,7 @@ fn a_profile_keeps_the_saddles_level_after_species_at_another() {
     let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
     assert!(answer.batch.is_some(), "the water species are shown");
     let endpoint = answer.endpoint_energy.unwrap();
+    assert!((endpoint - gas).abs() > 1e-3, "the path's product differs");
     send(
         &mut app,
         XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
@@ -3876,10 +3880,9 @@ fn a_profile_keeps_the_saddles_level_after_species_at_another() {
     let profile = profile.energy_profile.as_ref().unwrap();
     assert!(!profile.method.contains("water"), "{}", profile.method);
     assert!(profile.method.ends_with("from the separated species"));
-    let complex = profile.encounter_barrier_kcal.unwrap();
+    assert!(profile.encounter_barrier_kcal.is_some());
     assert!((profile.states[1].energy_kcal - separated).abs() < 1e-6);
-    let product = endpoint + separated - complex;
-    assert!((profile.states[2].energy_kcal - product).abs() < 1e-6);
+    assert!((profile.states[2].energy_kcal - gas).abs() < 1e-6);
 }
 
 /// Applied after review, a 2→2 search links its separated species and
@@ -3923,7 +3926,7 @@ fn an_applied_two_to_two_search_links_its_separated_species() {
 /// A reopened SN2 search saved with no separated reference, as an older
 /// build saves it: a species-only batch with neutral doublet halogens is in
 /// another electronic state than the anionic saddle and is not its
-/// reference; the halide anions are.
+/// reference; the halide anions are, and stay so after neutral ones again.
 #[test]
 fn species_in_another_electronic_state_are_not_the_saddles_reference() {
     let (app, arrow, ..) = two_to_two_search();
@@ -3957,7 +3960,7 @@ fn species_in_another_electronic_state_are_not_the_saddles_reference() {
             })
             .collect()
     };
-    for ions in [false, true] {
+    for (ions, reference) in [(false, false), (true, true), (false, true)] {
         let batch = species(&app, ions);
         let _ = app.xtb_reaction_energy_begin(arrow, batch, state::Task::Optimize, None);
         while app.tab.xtb.energy_state.in_progress() {
@@ -3966,11 +3969,64 @@ fn species_in_another_electronic_state_are_not_the_saddles_reference() {
         assert_eq!(
             app.xtb_separated_barrier(&app.tab.doc, arrow, &search)
                 .is_some(),
-            ions,
-            "{}",
+            reference,
+            "ions {ions}: {}",
             app.status
         );
     }
+}
+
+/// After an electronic 2→2 search, a same-level Opt+Freq species batch whose
+/// tighter optimization lowers every species is the placed profile's one
+/// zero: the saddle and the product are both measured from it. The search
+/// saves that reference, so a reopened card gives the same barrier; and
+/// the profile's update is part of the last species' Undo step.
+#[test]
+fn a_later_reference_is_saved_and_undone_with_its_last_species() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    send(
+        &mut app,
+        XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
+    );
+    let placed = |app: &App| {
+        let profile = app.tab.doc.graphics.last().unwrap();
+        let profile = profile.energy_profile.as_ref().unwrap();
+        profile
+            .states
+            .iter()
+            .map(|s| s.energy_kcal)
+            .collect::<Vec<_>>()
+    };
+    let before = placed(&app);
+    app.tab.xtb.ts_card.barrier = false;
+    app.tab.xtb.ts_card.free_energy = true;
+    calculate(&mut app, arrow);
+    while app.tab.xtb.energy_state.in_progress() {
+        optfreq_species(&mut app, 0.005);
+    }
+    let after = placed(&app);
+    assert!((after[1] - before[1]).abs() > 1., "{before:?} → {after:?}");
+    let file = app.tab.doc.file_json().unwrap();
+    let reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+    let results = &reopened.tab.doc.science.results;
+    let search = results
+        .iter()
+        .rev()
+        .map(|stored| &stored.result)
+        .find(|result| saved_search(result).is_some())
+        .unwrap();
+    let card = reopened
+        .xtb_separated_barrier(&reopened.tab.doc, arrow, search)
+        .unwrap()
+        .0;
+    assert!(
+        (card - after[1]).abs() < 1e-6,
+        "card {card}, profile {after:?}"
+    );
+    let results = app.tab.doc.science.results.len();
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc.science.results.len(), results - 1);
+    assert_eq!(placed(&app), before, "{}", app.status);
 }
 
 /// After an electronic 2→2 search, a same-level Opt+Freq species batch whose

@@ -875,11 +875,21 @@ impl App {
                     _ => Vec::new(),
                 };
                 self.error = false;
-                self.tab
-                    .xtb
-                    .energy_state
-                    .summaries
-                    .retain(|s| s.arrow != batch.arrow || s.level != batch.level);
+                // Species in another electronic state are another reference,
+                // which a 2→2 saddle may still need.
+                let states = |species: &[Species]| {
+                    species
+                        .iter()
+                        .map(|species| (species.charge, species.multiplicity))
+                        .collect::<Vec<_>>()
+                };
+                let replaced = states(&batch.species);
+                self.tab.xtb.energy_state.summaries.retain(|s| {
+                    s.arrow != batch.arrow
+                        || s.level != batch.level
+                        || states(&s.species) != replaced
+                });
+                let continuing = batch.reused < batch.species.len();
                 self.tab.xtb.energy_state.summaries.push(Summary {
                     arrow: batch.arrow,
                     species: batch.species,
@@ -891,7 +901,11 @@ impl App {
                     inputs: batch.inputs,
                     preceding_ts,
                 });
-                self.xtb_follow_energy_batch_profile(batch.arrow, &batch.unverified_searches);
+                self.xtb_follow_energy_batch_profile(
+                    batch.arrow,
+                    &batch.unverified_searches,
+                    continuing,
+                );
                 self.xtb_show_reaction_energy(batch.arrow, batch.level);
                 return then.map_or_else(Task::none, |then| then(self));
             };
@@ -1048,26 +1062,8 @@ impl App {
         newer_ts: Option<&Arc<CalcResult>>,
     ) -> Vec<(&'a Summary, EndpointResult)> {
         let mut valid: Vec<(&Summary, EndpointResult)> = Vec::new();
-        for summary in self.tab.xtb.energy_state.summaries.iter().rev() {
-            if summary.arrow != arrow
-                || valid.iter().any(|(kept, _)| kept.level == summary.level)
-                || newer_ts.is_some_and(|result| {
-                    !summary
-                        .preceding_ts
-                        .iter()
-                        .any(|previous| xtb::is(previous, result))
-                })
-                || snapshot(doc, arrow, &summary.species).as_ref() != Some(&summary.snapshot)
-            {
-                continue;
-            }
-            if let Some(result) = profile_data(
-                doc,
-                &summary.species,
-                summary.inputs.iter(),
-                summary.task,
-                summary.level,
-            ) {
+        for (summary, result) in self.xtb_energy_summaries(doc, arrow, newer_ts) {
+            if valid.iter().all(|(kept, _)| kept.level != summary.level) {
                 valid.push((summary, result));
             }
         }
@@ -1077,6 +1073,73 @@ impl App {
             valid.insert(0, shown);
         }
         valid
+    }
+
+    /// Every summary for `arrow` that still holds, newest first: unchanged
+    /// chemistry, inputs that still validate and, after a newer search
+    /// `newer_ts`, only energies calculated with it.
+    fn xtb_energy_summaries<'a>(
+        &'a self,
+        doc: &Document,
+        arrow: u64,
+        newer_ts: Option<&Arc<CalcResult>>,
+    ) -> Vec<(&'a Summary, EndpointResult)> {
+        self.tab
+            .xtb
+            .energy_state
+            .summaries
+            .iter()
+            .rev()
+            .filter(|summary| {
+                summary.arrow == arrow
+                    && newer_ts.is_none_or(|result| {
+                        summary
+                            .preceding_ts
+                            .iter()
+                            .any(|previous| xtb::is(previous, result))
+                    })
+                    && snapshot(doc, arrow, &summary.species).as_ref() == Some(&summary.snapshot)
+            })
+            .filter_map(|summary| {
+                let result = profile_data(
+                    doc,
+                    &summary.species,
+                    summary.inputs.iter(),
+                    summary.task,
+                    summary.level,
+                )?;
+                Some((summary, result))
+            })
+            .collect()
+    }
+
+    /// The newest species energies this session that are a 2→2 search's
+    /// separated reference: at its level, in the saddle's electronic state
+    /// by the reviewed charges and spins, and with a Gibbs energy when the
+    /// search has one.
+    pub(in crate::app::xtb) fn xtb_separated_batch(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        search: &CalcResult,
+    ) -> Option<EndpointResult> {
+        let free_energy = super::saved_search(search)?.free_energy;
+        let state = doc
+            .science
+            .frame(&search.frame)
+            .map(|frame| (frame.charge, frame.multiplicity));
+        self.xtb_energy_summaries(doc, arrow, None)
+            .into_iter()
+            .find(|(summary, result)| {
+                result.totals.separated_barrier(search).is_some()
+                    && result
+                        .totals
+                        .reactants
+                        .is_some_and(|(_, gibbs)| !free_energy || gibbs.is_some())
+                    && super::review::species::ts_state(&summary.species, Side::Reactant).ok()
+                        == state
+            })
+            .map(|(_, result)| result)
     }
 
     /// The separated reactants of a 2→2 search on `arrow`, at the search's
@@ -1093,18 +1156,8 @@ impl App {
     ) -> Option<(f64, Option<f64>)> {
         let saved = super::saved_search(search)?;
         let complete = |&(_, gibbs): &(f64, Option<f64>)| !saved.free_energy || gibbs.is_some();
-        let state = doc
-            .science
-            .frame(&search.frame)
-            .map(|frame| (frame.charge, frame.multiplicity));
-        self.xtb_energy_candidates(doc, arrow, None)
-            .into_iter()
-            .filter(|(summary, result)| {
-                result.totals.separated_barrier(search).is_some()
-                    && super::review::species::ts_state(&summary.species, Side::Reactant).ok()
-                        == state
-            })
-            .find_map(|(_, result)| result.totals.reactants.filter(complete))
+        self.xtb_separated_batch(doc, arrow, search)
+            .and_then(|batch| batch.totals.reactants)
             .or(saved.separated_reactants_hartree.filter(complete))
     }
 

@@ -1282,11 +1282,22 @@ impl App {
         }
         if barrier.is_some() || reaction.is_some() {
             // The two methods can optimize different endpoint geometries.
+            // Without species energies, a 2→2 saddle is plotted from its
+            // separated species, as in the headline, and the path's product
+            // moves with it.
+            let (plotted, product) = match (batch.is_none(), separated, barrier) {
+                (true, Some((separated, _)), Some(complex)) => (
+                    Some(separated),
+                    reaction.map(|energy| energy + separated - complex),
+                ),
+                (true, ..) => (barrier, reaction),
+                (false, ..) => (None, reaction),
+            };
             content = content.push(
                 canvas(EnergyDiagram {
                     unit,
-                    barrier: barrier.filter(|_| batch.is_none()),
-                    product: reaction,
+                    barrier: plotted,
+                    product,
                     previous,
                 })
                 .width(Length::Fill)
