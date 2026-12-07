@@ -1077,15 +1077,20 @@ impl App {
         }
         if barrier.is_some() || reaction.is_some() {
             // The two methods can optimize different endpoint geometries.
-            // Without species energies, a 2→2 saddle is plotted from its
-            // separated species, as in the headline, and the path's product
-            // moves with it.
+            // A 2→2 saddle is plotted from its separated species, as in the
+            // headline: beside species energies at its own level, or, without
+            // them, with the path's product moved by the same gap.
+            let same_level = batch.as_ref().zip(result).is_some_and(|(totals, result)| {
+                matches!(&result.settings, reshiki::qcdata::Settings::Xtb(settings)
+                    if totals.level.matches(settings))
+            });
             let (plotted, product) = match (batch.is_none(), separated, barrier) {
                 (true, Some((separated, _)), Some(complex)) => (
                     Some(separated),
                     reaction.map(|energy| energy + separated - complex),
                 ),
                 (true, ..) => (barrier, reaction),
+                (false, Some((separated, _)), _) if same_level => (Some(separated), reaction),
                 (false, ..) => (None, reaction),
             };
             content = content.push(

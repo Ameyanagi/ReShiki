@@ -612,28 +612,22 @@ impl Science {
         self.frames.retain(|f| kept.contains(&f.hash()));
     }
 
-    /// Save a 2→2 search's separated reactant energies (hartree) with it.
+    /// Save a 2→2 search's separated reactant energies (hartree) with it,
+    /// returning the search as now stored.
     pub fn record_separated_reactants(
         &mut self,
         source: &Arc<CalcResult>,
         reactants: (f64, Option<f64>),
-    ) {
-        let Some(stored) = self
+    ) -> Option<Arc<CalcResult>> {
+        let stored = self
             .results
             .iter_mut()
-            .find(|stored| Arc::ptr_eq(&stored.result, source))
-        else {
-            return;
-        };
+            .find(|stored| Arc::ptr_eq(&stored.result, source))?;
         let mut result = (**source).clone();
-        if let Some(search) = result
-            .run
-            .as_mut()
-            .and_then(|run| run.transition_state.as_mut())
-        {
-            search.separated_reactants_hartree = Some(reactants);
-            stored.result = Arc::new(result);
-        }
+        let search = result.run.as_mut()?.transition_state.as_mut()?;
+        search.separated_reactants_hartree = Some(reactants);
+        stored.result = Arc::new(result);
+        Some(Arc::clone(&stored.result))
     }
 
     /// Save independently optimized endpoints alongside the search they answer.

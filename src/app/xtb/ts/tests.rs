@@ -3755,6 +3755,23 @@ fn a_two_to_two_search_saves_its_separated_reference() {
     assert_eq!(barrier(&reopened), barrier(&app));
 }
 
+/// A reopened 2→2 card keeps its reaction energy from the separated
+/// species, the same reference as its barrier and the placed profile,
+/// instead of falling back to the encounter complexes' path ends.
+#[test]
+fn a_reopened_two_to_two_card_keeps_its_separated_reaction_energy() {
+    let (app, arrow, ..) = two_to_two_search();
+    let reaction = |app: &App| {
+        app.xtb_resolve_reaction(&app.tab.doc, arrow, None)
+            .batch
+            .map(|batch| (batch.totals.energy, batch.totals.gibbs))
+    };
+    let file = app.tab.doc.file_json().unwrap();
+    let reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+    assert!(reaction(&app).is_some());
+    assert_eq!(reaction(&reopened), reaction(&app));
+}
+
 /// A saddle at another level than the card shows, as after Refine with
 /// g-xTB, is measured from the separated species at its own level.
 #[test]

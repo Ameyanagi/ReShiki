@@ -184,6 +184,31 @@ fn saved_reactants(search: &CalcResult) -> Option<(f64, Option<f64>)> {
         .filter(|&(_, gibbs)| !saved.free_energy || gibbs.is_some())
 }
 
+/// Saves a 2→2 search's separated species with it: the reactants its
+/// barrier is measured from and the reaction energy, so a reopened card
+/// reads both as before.
+pub(super) fn save_separated(
+    science: &mut reshiki::science::Science,
+    search: &Arc<CalcResult>,
+    batch: EndpointResult,
+) -> Result<(), String> {
+    let Some(saved) = batch
+        .totals
+        .reactants
+        .and_then(|reactants| science.record_separated_reactants(search, reactants))
+    else {
+        return Ok(());
+    };
+    // An electronic search saves no ΔG, even beside Opt+Freq species.
+    let free_energy = super::saved_search(&saved).is_some_and(|search| search.free_energy);
+    science.record_independent_endpoints(
+        &saved,
+        batch.totals.energy,
+        batch.totals.gibbs.filter(|_| free_energy),
+        batch.frames,
+    )
+}
+
 /// A 2→2 search's barrier from the reactants saved with it, ΔE‡ and ΔG‡
 /// in kcal/mol.
 pub(super) fn saved_separated_barrier(search: &CalcResult) -> Option<(f64, Option<f64>)> {

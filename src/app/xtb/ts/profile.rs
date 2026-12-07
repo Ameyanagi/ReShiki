@@ -841,7 +841,7 @@ impl App {
             return;
         };
         let mut next = doc.clone();
-        let save_error = unverified_searches
+        let mut save_error = unverified_searches
             .iter()
             .find_map(|search| {
                 doc.science
@@ -862,7 +862,7 @@ impl App {
         // A current 2→2 search whose reference these species now are saves
         // them, so a reopened drawing gives the card the same barrier as the
         // profile.
-        for (search, reactants) in doc
+        for (search, batch) in doc
             .science
             .results
             .iter()
@@ -873,14 +873,13 @@ impl App {
             })
             .filter_map(|stored| {
                 let saved = super::saved_search(&stored.result)?.separated_reactants_hartree;
-                let reactants = self
-                    .xtb_separated_batch(doc, arrow, &stored.result)?
-                    .totals
-                    .reactants?;
-                (saved != Some(reactants)).then_some((&stored.result, reactants))
+                let batch = self.xtb_separated_batch(doc, arrow, &stored.result)?;
+                (saved != batch.totals.reactants).then_some((&stored.result, batch))
             })
         {
-            next.science.record_separated_reactants(search, reactants);
+            if let Err(reason) = super::energy::save_separated(&mut next.science, search, batch) {
+                save_error.get_or_insert(reason);
+            }
         }
         // Through the resolver, so a placed 2→2 profile keeps its saddle
         // when these species are not its reference.

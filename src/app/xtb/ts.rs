@@ -1163,8 +1163,12 @@ impl App {
         // reference; a placed profile now reads from it. Both join the
         // search's Undo step.
         let mut next = self.tab.doc.clone();
-        if let Some(reactants) = self.xtb_separated_reactants(&next, arrow, &result) {
-            next.science.record_separated_reactants(&result, reactants);
+        if let Some(batch) = self.xtb_separated_batch(&next, arrow, &result) {
+            if let Err(reason) = energy::save_separated(&mut next.science, &result, batch) {
+                self.status =
+                    format!("Could not save the reaction energy with the drawing. {reason}");
+                self.error = true;
+            }
             self.xtb_follow_results(&next);
         }
         if self.xtb_refresh_reaction_profile(&mut next, arrow, None) {
