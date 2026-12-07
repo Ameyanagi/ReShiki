@@ -330,6 +330,7 @@ explains how the crates and modules fit together.
 - `src/browser_render/cube.rs`: Transports cube meshes between the browser editor and its Web Worker.
 - `src/browser_render/snapshot.rs`: File JSON omits transient display state.
 - `src/browser_worker.rs`: One bounded module worker per job kind.
+- `src/calculation_model.rs`: Stage, align and apply a model produced for a calculation.
 - `src/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/canvas.rs`: The molecule canvas
 - `src/canvas/cache.rs`: Canvas-local derived data, invalidated by document contents rather than edit hooks.

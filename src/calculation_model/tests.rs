@@ -1,0 +1,229 @@
+use super::*;
+use crate::document::Point;
+
+#[test]
+fn alignment_finds_the_full_rank_least_squares_fit_without_scaling_the_conformer() {
+    let mut doc = Document::default();
+    let points = [
+        [0., 0., 0.],
+        [2., 0.3, 0.1],
+        [-0.4, 1.5, 0.2],
+        [0.2, -0.4, 1.3],
+    ];
+    let atoms: Vec<_> = points
+        .iter()
+        .enumerate()
+        .map(|(i, _)| doc.add_atom("C", Point::new(i as f32 * 36., 0.)))
+        .collect();
+    for pair in atoms.windows(2) {
+        doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    let old = models3d::Model3d::new(
+        &doc,
+        atoms
+            .iter()
+            .zip(points)
+            .map(|(&id, xyz)| models3d::Placed { id, xyz })
+            .collect(),
+        vec![models3d::Hydrogen {
+            parent: atoms[0],
+            xyz: [0.1, -0.7, 0.3],
+        }],
+        models3d::ForceField::Mmff94s,
+    );
+    let centre: [f32; 3] = std::array::from_fn(|i| points.iter().map(|p| p[i]).sum::<f32>() / 4.);
+    // Uniform scale noise has a known least-squares rigid fit: recover the
+    // original frame and centre, while preserving the worker's changed size.
+    let expected = |xyz: [f32; 3]| std::array::from_fn(|i| centre[i] + 1.07 * (xyz[i] - centre[i]));
+    let place = |xyz: [f32; 3]| {
+        let [x, y, z] = expected(xyz);
+        let (s, c) = 0.73_f32.sin_cos();
+        let (x, y) = (c * x - s * y, s * x + c * y);
+        let (s, c) = (-0.51_f32).sin_cos();
+        [x + 5., c * y - s * z - 3., s * y + c * z + 7.]
+    };
+    let mut model = old.clone();
+    for atom in &mut model.atoms {
+        atom.xyz = place(atom.xyz);
+    }
+    for hydrogen in &mut model.hydrogens {
+        hydrogen.xyz = place(hydrogen.xyz);
+    }
+    align_conformer(&mut model, &old, &atoms);
+    for (now, old) in model
+        .atoms
+        .iter()
+        .map(|atom| atom.xyz)
+        .chain(model.hydrogens.iter().map(|hydrogen| hydrogen.xyz))
+        .zip(
+            old.atoms
+                .iter()
+                .map(|atom| atom.xyz)
+                .chain(old.hydrogens.iter().map(|hydrogen| hydrogen.xyz)),
+        )
+    {
+        let expected = expected(old);
+        assert!(
+            now.into_iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-5),
+            "{now:?} != {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn alignment_handles_one_point_and_parallel_or_opposite_two_point_sources() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::default());
+    let b = doc.add_atom("C", Point::new(36., -21.));
+    let c = doc.add_atom("O", Point::new(72., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    doc.add_bond(b, c, 1, "plain");
+    let atoms = [a, b, c];
+    let saved = models3d::Model3d::new(
+        &doc,
+        atoms
+            .into_iter()
+            .zip([[0., 0., 0.], [1.4, 0.8, 0.1], [2.8, 0., 0.2]])
+            .map(|(id, xyz)| models3d::Placed { id, xyz })
+            .collect(),
+        vec![models3d::Hydrogen {
+            parent: a,
+            xyz: [4.2, 0.8, 0.3],
+        }],
+        models3d::ForceField::Mmff94s,
+    );
+    for kind in ["one", "quarter", "half"] {
+        let mut old = saved.clone();
+        for (i, atom) in old.atoms.iter_mut().enumerate() {
+            atom.xyz = [i as f32 * 2., 0., 0.];
+        }
+        old.hydrogens[0].xyz = [0., 1., 0.];
+        let mut model = old.clone();
+        let place = |[x, y, z]: [f32; 3]| match kind {
+            "one" => [x + 5., y - 3., z + 7.],
+            "quarter" => [-y + 5., x - 3., z + 7.],
+            _ => [-x + 5., y - 3., -z + 7.],
+        };
+        for atom in &mut model.atoms {
+            atom.xyz = place(atom.xyz);
+        }
+        for hydrogen in &mut model.hydrogens {
+            hydrogen.xyz = place(hydrogen.xyz);
+        }
+        let n = if kind == "one" { 1 } else { 2 };
+        align_conformer(&mut model, &old, &atoms[..n]);
+        for (now, before) in model.atoms.iter().zip(&old.atoms).take(n) {
+            assert!(
+                now.xyz
+                    .into_iter()
+                    .zip(before.xyz)
+                    .all(|(a, b)| (a - b).abs() < 1e-5)
+            );
+        }
+        let hydrogen = model.hydrogens[0].xyz;
+        assert!(hydrogen.into_iter().all(f32::is_finite));
+        let bond: f32 = hydrogen
+            .into_iter()
+            .zip(model.atoms[0].xyz)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum();
+        assert!(
+            (bond - 1.).abs() < 1e-5,
+            "A rigid fit preserves the hydrogen bond"
+        );
+        if kind != "half" {
+            assert!(
+                hydrogen
+                    .into_iter()
+                    .zip(old.hydrogens[0].xyz)
+                    .all(|(a, b)| (a - b).abs() < 1e-5)
+            );
+        }
+    }
+}
+
+#[test]
+fn staged_replacement_matches_the_desktop() {
+    let mut doc = Document::default();
+    let atoms: Vec<_> = (0..6)
+        .map(|i| doc.add_atom("C", Point::new(i as f32 * 36., 0.)))
+        .collect();
+    doc.add_bond(atoms[0], atoms[1], 1, "plain");
+    doc.add_bond(atoms[1], atoms[2], 1, "plain");
+    let points = [[1., 2., 3.], [3., 2., 3.], [1., 4., 3.], [2., 3., 5.]];
+    let make_model = |doc: &Document, ids: &[u64], points: &[[f32; 3]], hydrogens| {
+        models3d::Model3d::new(
+            doc,
+            ids.iter()
+                .zip(points)
+                .map(|(&id, &xyz)| models3d::Placed { id, xyz })
+                .collect(),
+            hydrogens,
+            models3d::ForceField::Mmff94s,
+        )
+    };
+    let mut target = make_model(&doc, &atoms[..3], &points[..3], vec![]);
+    target.display = Display::Both;
+    target.rotation = [0., 0., 0., 1.];
+    target.offset = Point::new(90., -40.);
+    target.size = 1.5;
+    target.style = models3d::Style::Wireframe;
+    let other_overlap = make_model(&doc, &atoms[3..4], &points[3..], vec![]);
+    let first = make_model(&doc, &atoms[4..5], &[[0.; 3]], vec![]);
+    let last = make_model(&doc, &atoms[5..], &[[0.; 3]], vec![]);
+    doc.models = vec![
+        other_overlap.clone(),
+        first.clone(),
+        target.clone(),
+        last.clone(),
+    ];
+    doc.add_bond(atoms[2], atoms[3], 1, "plain");
+    let place = |[x, y, z]: [f32; 3]| [-y + 5., x - 3., z + 7.];
+    let mut replacement = make_model(
+        &doc,
+        &atoms[..4],
+        &points.map(place),
+        vec![models3d::Hydrogen {
+            parent: atoms[0],
+            xyz: place([1., 2., 4.]),
+        }],
+    );
+    replacement.notes.push("replacement".into());
+
+    let before = doc.clone();
+    let staged = CalculationModel::new(&doc, replacement, Some(2));
+
+    // Captured by running the desktop's staging and apply code at abc026e45.
+    let aligned: Vec<_> = staged.model.atoms.iter().map(|atom| atom.xyz).collect();
+    assert_eq!(aligned, points);
+    assert_eq!(staged.model.hydrogens.len(), 1);
+    assert_eq!(staged.model.hydrogens[0].xyz, [1., 2., 4.]);
+    assert_eq!(staged.model.display, Display::Both);
+    assert_eq!(staged.model.rotation, [0., 0., 0., 1.]);
+    assert_eq!(staged.model.offset, Point::new(72., -40.));
+    assert_eq!(staged.model.size, 1.5);
+    assert_eq!(staged.model.style, models3d::Style::Wireframe);
+    assert_eq!(staged.model.notes, ["replacement"]);
+    assert_eq!(staged.previous, [other_overlap, target]);
+    assert_eq!(staged.target, Some(1));
+
+    let mut applied = doc.clone();
+    assert!(staged.apply(&mut applied));
+    assert_eq!(doc, before);
+    assert_eq!(
+        applied,
+        Document {
+            models: vec![first, staged.model.clone(), last],
+            version: crate::document::MODEL_POLISH,
+            ..before.clone()
+        }
+    );
+
+    let mut stale = before;
+    stale.models[0].notes.push("edited overlap".into());
+    let edited = stale.clone();
+    assert!(!staged.apply(&mut stale));
+    assert_eq!(stale, edited);
+}
