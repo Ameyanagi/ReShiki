@@ -255,35 +255,9 @@ fn species_line(
         .join(" + ")
 }
 
-pub(super) fn compound_label<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    reshiki::compound_numbers::label(doc, atoms)
-        .and_then(|label| {
-            doc.annotations
-                .iter()
-                .find(|annotation| annotation.id == label.annotation)
-        })
-        .and_then(|label| nonempty(&label.text))
-}
-
-pub(super) fn authored_molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    reshiki::linked_properties::caption(doc, atoms)
-        .and_then(|link| nonempty(&link.custom_name))
-        .or_else(|| {
-            reshiki::molecule_names::label(doc, atoms).and_then(|name| nonempty(&name.text))
-        })
-}
-
-pub(in crate::app::xtb) fn molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    authored_molecule_name(doc, atoms).or_else(|| {
-        reshiki::linked_properties::caption(doc, atoms)
-            .filter(|link| !link.needs_name())
-            .and_then(|link| nonempty(&link.name))
-    })
-}
-
-fn drawn_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    compound_label(doc, atoms).or_else(|| molecule_name(doc, atoms))
-}
+use reshiki::xtb_data::species::drawn_name;
+pub(in crate::app::xtb) use reshiki::xtb_data::species::molecule_name;
+pub(super) use reshiki::xtb_data::species::{authored_molecule_name, compound_label};
 
 #[derive(Clone)]
 pub(super) struct BondChanges(pub(super) TransitionStateMapping);
@@ -1689,10 +1663,6 @@ impl canvas::Program<Message> for EnergyDiagram {
         }
         vec![frame.into_geometry()]
     }
-}
-
-fn nonempty(value: &str) -> Option<&str> {
-    (!value.trim().is_empty()).then_some(value)
 }
 
 fn failure_actions(

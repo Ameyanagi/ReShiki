@@ -229,7 +229,7 @@ impl App {
                     || review
                         .ts
                         .iter()
-                        .flat_map(|s| &s.extras.discovered_path)
+                        .flat_map(|s| &s.discovered_path)
                         .flat_map(|p| &p.segments)
                         .any(|s| owns(&s.ts, &owner.cache)))
             {

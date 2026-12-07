@@ -10,12 +10,12 @@ use iced::widget::{canvas, column, container, row, text, tooltip};
 use iced::{Element, Length, Rectangle, Renderer, Theme, mouse};
 use reshiki::qcdata::{CalcResult, Frame, KCAL_PER_HARTREE, Status, XtbMethod};
 
+use reshiki::xtb_data::ts::extra_thermo_imaginary;
+pub(super) use reshiki::xtb_data::ts::{DISCOVERED_PATH, IRC_RETURNS_TO_REACTANT};
+
 const IMAGINARY_CM1: f64 = 50.;
-pub(super) const THERMO_IMAGINARY_CM1: f64 = 20.;
-pub(super) const DISCOVERED_PATH: &str = "Discovered path";
 pub(super) const OPTIMIZED_COMPLEX: &str = "optimized complex";
 const RELOAD_NOTE: &str = "Run the search again to inspect structures along the saved path.";
-pub(super) const IRC_RETURNS_TO_REACTANT: &str = "IRC reaches the reactant on both sides";
 
 /// Use the saved calculation's electronic method throughout its presentation.
 pub(in crate::app::xtb) fn method_name(result: &CalcResult) -> &str {
@@ -575,15 +575,6 @@ pub(super) fn reaction_gibbs_unavailable(result: &CalcResult) -> Option<String> 
         "Reaction ΔG not reported: {}",
         reason.as_deref().unwrap_or("see the calculation log")
     ))
-}
-
-/// The sorted frequency list starts with the reaction mode for a verified TS.
-pub(super) fn extra_thermo_imaginary(frequencies: &[f64]) -> Option<f64> {
-    frequencies
-        .iter()
-        .copied()
-        .filter(|&f| f <= -THERMO_IMAGINARY_CM1)
-        .nth(1)
 }
 
 pub(super) fn barrier_gibbs_unavailable(result: &CalcResult) -> Option<String> {
