@@ -9,18 +9,7 @@ pub(crate) fn row(
     spin: qcdata::Spin,
     index: usize,
 ) -> Option<(&BasisSet, &[f64])> {
-    let basis = orbitals.basis.as_ref()?;
-    let set = match (&orbitals.beta, spin) {
-        (qcdata::Beta::Unrestricted(beta), qcdata::Spin::Beta) => beta,
-        _ => &orbitals.alpha,
-    };
-    let at = set.rows.binary_search(&u32::try_from(index).ok()?).ok()?;
-    let n = basis
-        .shells
-        .iter()
-        .map(qcdata::Shell::n_functions)
-        .sum::<usize>();
-    Some((basis, set.coefficients.get(at * n..(at + 1) * n)?))
+    orbitals.row(spin, index)
 }
 
 /// The isosurface meshes of one orbital around the model's `points` (Å),

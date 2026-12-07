@@ -314,3 +314,48 @@ async fn closing_a_tab_during_meshing_does_not_block_the_next_cube() {
     assert!(draw::registered(next_key).is_some());
     assert!(app.cubes.building.is_none());
 }
+
+/// An orbital cube as `calc --cube` writes it opens as an orbital surface.
+#[tokio::test]
+async fn a_written_orbital_cube_opens_as_an_orbital_surface() {
+    use reshiki::models3d::surface::{
+        orbital,
+        volume::{Kind, MAX_VALUES},
+    };
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/qc/cclib/molden5.7_water_mp2.molden"
+    );
+    let file = reshiki::qcread::read("water.molden", &std::fs::read(path).unwrap()).unwrap();
+    let job = &file.jobs[0];
+    let frame = &job.result_step().unwrap().frame;
+    let orbitals = job.result.as_ref().unwrap().orbitals.as_ref().unwrap();
+    let (basis, row) = orbitals.row(reshiki::qcdata::Spin::Alpha, 4).unwrap();
+    let field = orbital::OrbitalField::new(basis, row, &frame.positions_angstrom).unwrap();
+    let points: Vec<[f32; 3]> = frame
+        .positions_angstrom
+        .iter()
+        .map(|p| p.map(|x| x as f32))
+        .collect();
+    let (lattice, values) = orbital::volume(&field, &points, 0.01, 0.2, MAX_VALUES).unwrap();
+    let text = reshiki::qcread::cube::write_orbital(
+        ["ReShiki GFN2-xTB orbital HOMO (MO 5)", "psi in bohr^-3/2"],
+        (&frame.numbers, &frame.positions_angstrom),
+        &lattice,
+        5,
+        &values,
+    );
+    let (mut app, _) = App::new();
+    let prepared =
+        super::super::files::prepare_contents("homo.cube".into(), Ok(text.into_bytes())).await;
+    let task = app.update(Message::FilePrepared(prepared));
+    assert!(!app.error, "{}", app.status);
+    let volume = app.tab.doc.models[0].volume.as_ref().unwrap();
+    assert_eq!(volume.fields[0].data().kind, Kind::Orbital);
+    build_pending(&mut app, task).await;
+    assert!(
+        reshiki::scene::primitives(&app.tab.doc)
+            .iter()
+            .any(|p| matches!(p, Primitive::Surface { .. }))
+    );
+}

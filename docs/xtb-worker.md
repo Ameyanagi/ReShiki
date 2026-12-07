@@ -394,7 +394,8 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--charge N] [--uhf N] [--conventions axtb|xtb-6.8]
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
-    [--thermo-temperature K] [--gradient] [--wbo] FILE.xyz
+    [--thermo-temperature K] [--gradient] [--wbo]
+    [--cube DIR [--orbitals LIST] [--spacing BOHR]] FILE.xyz
 ```
 
 reads the first structure of an XYZ file (1 to 500 atoms, finite Ångström
@@ -416,6 +417,44 @@ Each `--scf-retry K[:N]` adds a rung with electronic temperature `K` in kelvin
 and an optional iteration limit `N`. No rung may go below an explicitly given `--etemp`.
 With `--task hessian`, `--thermo-temperature K` sets the thermochemistry
 temperature (default 298.15 K). It must be greater than 0 K and at most 10000 K.
+
+With `--task orbitals`, `--cube DIR` also writes each chosen orbital as a
+Gaussian cube file in DIR, which is created if missing. The cube files must be new.
+`--orbitals LIST` picks them by the app's names, `HOMO`, `LUMO`, `HOMO-1` or
+`LUMO+2`, or by 1-based MO number, comma-separated; the default is `HOMO,LUMO`.
+A closed shell writes `homo.cube`, `lumo+1.cube` or `mo-7.cube`; an open
+shell writes `alpha-…` and `beta-…` files, each spin with its own HOMO. The
+shell is the one the worker resolves: without `--uhf` it counts valence
+electrons, so neutral CeF₃ (85 electrons in all) is a closed shell.
+
+Names may use the app's minus (`HOMO−1`) as copied from it, and numbers may have
+leading zeros (`007` is MO 7). Files named by
+level (`HOMO`, `LUMO+1`, in either spin) are checked before the calculation, and
+stderr gives an estimate of the total size; a file named by MO number is
+checked after it. Each cube is written to a staging folder in DIR as it is
+made, and all of them are linked in at the end. A link never replaces a file, so
+two runs into one DIR cannot overwrite each other's cubes, and a run that cannot
+link every cube removes the ones it linked, so a failed run adds no files. On a
+file system without hard links (FAT, exFAT, some network shares) each cube is
+moved in after checking that its name is free, and stderr warns that two runs
+writing the same names at the same moment could then replace each other's cubes.
+A failed run also removes DIR if it created it. Interrupting a run (Ctrl-C) can
+leave its `.reshiki-cubes-*` staging folder in DIR, and, while it publishes, some
+of its cubes.
+
+ψ is sampled in bohr^-3/2 with the code that draws the app's orbital surfaces.
+The grid covers the atoms and every lobe down to |ψ| = 0.01, a fifth of the
+app's default isovalue. `--spacing BOHR` sets the grid step, from 0.05 to 1 bohr.
+The default is 0.25 bohr, made coarser until the app opens the cube at full
+resolution: at most 1024 points on an axis, which some viewers such as Avogadro
+also require, and (nx+2)(ny+2)(nz+2) of at most 4,000,000. An explicit
+`--spacing` may go up to the app's 8,000,000-point cube limit, and exceeding that
+is an error. The app then opens a cube over the first two limits at half
+resolution, and some viewers refuse it.
+The files use the cube orbital form (a negative atom count and the MO number),
+so the app opens each one as an orbital. The JSON line gains `cubes`, one entry per file: `file`,
+`orbital`, `spin` (`alpha`, `beta` or null), the 1-based `number`, `energy_ev`,
+`spacing_bohr` and `points` per axis.
 
 When `near_degenerate` is `true`, stderr carries the warning below.
 

@@ -78,6 +78,17 @@ pub(crate) struct Calc {
     pub(crate) scf: Option<ScfSettings>,
     pub(crate) thermo_temperature_k: Option<f64>,
     pub(crate) threads: u32,
+    pub(crate) cube: Option<CubeRequest>,
+}
+
+/// `calc --task orbitals --cube DIR`: which orbitals, how finely sampled.
+#[derive(Debug, PartialEq)]
+pub(crate) struct CubeRequest {
+    pub(crate) dir: PathBuf,
+    /// HOMO, LUMO, HOMO-n, LUMO+n or 1-based MO numbers.
+    pub(crate) orbitals: Vec<String>,
+    /// Grid spacing in bohr; the default coarsens to fit the app's cube reader.
+    pub(crate) spacing: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -508,6 +519,63 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
         })
         .transpose()?
         .unwrap_or(1);
+    let dir = options
+        .cube
+        .as_deref()
+        .map(|dir| {
+            (!dir.is_empty() && dir != "-")
+                .then(|| PathBuf::from(dir))
+                .ok_or("--cube needs a directory path")
+        })
+        .transpose()?;
+    let cube = match dir {
+        None if options.orbitals.is_some() || options.spacing.is_some() => {
+            return Err("--orbitals and --spacing need --cube DIR".into());
+        }
+        None => None,
+        Some(_) if task != CalcTask::Orbitals => {
+            return Err("--cube needs --task orbitals".into());
+        }
+        Some(dir) => Some(CubeRequest {
+            dir,
+            orbitals: match options.orbitals.as_deref() {
+                None => vec!["HOMO".into(), "LUMO".into()],
+                // HOMO, HOMO-n, LUMO, LUMO+n or an MO number, with the app's U+2212
+                // minus accepted as copied, so each file name is known before the run.
+                // Numbers parse as u32, so 007 is MO 7 and an overflow is refused.
+                Some(list) => list
+                    .to_str()
+                    .and_then(|list| {
+                        list.split(',')
+                            .map(|name| {
+                                let name = name.trim().replace('−', "-");
+                                let digits = name.find(|c: char| c.is_ascii_digit());
+                                let (kind, digits) = name.split_at(digits.unwrap_or(name.len()));
+                                match (kind.to_ascii_lowercase().as_str(), digits.parse::<u32>()) {
+                                    ("homo" | "lumo", _) if digits.is_empty() => Some(name.clone()),
+                                    ("" | "homo-" | "lumo+", Ok(n @ 1..)) => {
+                                        Some(format!("{kind}{n}"))
+                                    }
+                                    _ => None,
+                                }
+                            })
+                            .collect()
+                    })
+                    .ok_or("--orbitals must be a comma-separated list such as HOMO,LUMO+1,7")?,
+            },
+            spacing: options
+                .spacing
+                .as_deref()
+                .map(|value| {
+                    value
+                        .to_str()
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .filter(|value| (0.05..=1.).contains(value))
+                        .ok_or("--spacing must be from 0.05 to 1 bohr")
+                })
+                .transpose()?,
+        }),
+    };
     Ok(Calc {
         file,
         task,
@@ -521,6 +589,7 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
         scf,
         thermo_temperature_k,
         threads,
+        cube,
     })
 }
 
@@ -1238,6 +1307,9 @@ struct Options {
     remap_hydrogens: bool,
     keep_endpoints: bool,
     out_dir: Option<OsString>,
+    cube: Option<OsString>,
+    orbitals: Option<OsString>,
+    spacing: Option<OsString>,
     json_file: Option<OsString>,
     solvent: Option<OsString>,
     convergence: Option<OsString>,
@@ -1355,6 +1427,9 @@ fn parse_options(
                 "--images" => options.images = Some(value),
                 "--workers" => options.workers = Some(value),
                 "--out-dir" => options.out_dir = Some(value),
+                "--cube" => options.cube = Some(value),
+                "--orbitals" => options.orbitals = Some(value),
+                "--spacing" => options.spacing = Some(value),
                 "--json" => options.json_file = Some(value),
                 "--solvent" => options.solvent = Some(value),
                 "--convergence" => options.convergence = Some(value),
