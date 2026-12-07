@@ -105,79 +105,27 @@ pub(in crate::app) struct SpeciesValue {
     pub launch: Option<reshiki::science::Launch>,
 }
 
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 pub(in crate::app) use reshiki::xtb_data::ts::DrawnSpecies;
+#[cfg(test)]
+pub(in crate::app) use reshiki::xtb_data::ts::{DiscoveredGap, DiscoveredSegment};
+pub(in crate::app) use reshiki::xtb_data::ts::{DiscoveredMinimum, DiscoveredPath};
 
-/// All frames and energies use this arrow's atom map, charge, spin and level.
-#[derive(Clone, Debug)]
-pub(in crate::app) struct DiscoveredMinimum {
-    pub drawn: Option<DrawnSpecies>,
-    pub frame: Arc<Frame>,
-    pub energy_hartree: f64,
-    pub gibbs_correction_hartree: Option<f64>,
-}
-
-impl DiscoveredMinimum {
-    pub(super) fn label(&self, doc: &Document, step: usize, position: usize) -> String {
-        if let Some(source) = &self.drawn
-            && reshiki::science::baseline(doc, &source.atoms) == source.baseline
-        {
-            return crate::app::xtb::ts::card::compound_label(doc, &source.atoms)
-                .or_else(|| crate::app::xtb::ts::card::molecule_name(doc, &source.atoms))
-                .unwrap_or(&source.label)
-                .to_owned();
-        }
-        format!("I{}.{position}", step + 1)
+pub(super) fn minimum_label(
+    minimum: &DiscoveredMinimum,
+    doc: &Document,
+    step: usize,
+    position: usize,
+) -> String {
+    if let Some(source) = &minimum.drawn
+        && reshiki::science::baseline(doc, &source.atoms) == source.baseline
+    {
+        return crate::app::xtb::ts::card::compound_label(doc, &source.atoms)
+            .or_else(|| crate::app::xtb::ts::card::molecule_name(doc, &source.atoms))
+            .unwrap_or(&source.label)
+            .to_owned();
     }
-    pub(super) fn energy(&self, gibbs: bool) -> Option<f64> {
-        Some(
-            self.energy_hartree
-                + if gibbs {
-                    self.gibbs_correction_hartree?
-                } else {
-                    0.
-                },
-        )
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(in crate::app) struct DiscoveredSegment {
-    pub reactant: usize,
-    pub product: usize,
-    pub ts: Arc<CalcResult>,
-    pub frames: Vec<Arc<Frame>>,
-}
-
-#[derive(Clone, Debug)]
-pub(in crate::app) struct DiscoveredGap {
-    pub reactant: usize,
-    pub product: usize,
-    pub reason: String,
-}
-
-#[derive(Clone, Debug)]
-pub(in crate::app) struct DiscoveredPath {
-    pub minima: Vec<DiscoveredMinimum>,
-    pub order: Vec<usize>,
-    pub segments: Vec<DiscoveredSegment>,
-    pub gaps: Vec<DiscoveredGap>,
-    pub diagnostics: Vec<String>,
-}
-
-impl DiscoveredPath {
-    pub(super) fn has_gibbs(&self) -> bool {
-        self.order
-            .iter()
-            .skip(1)
-            .take(self.order.len().saturating_sub(2))
-            .all(|id| {
-                self.minima
-                    .get(*id)
-                    .and_then(|m| m.gibbs_correction_hartree)
-                    .is_some()
-            })
-            && self.segments.iter().all(|s| s.ts.thermo.is_some())
-    }
+    format!("I{}.{position}", step + 1)
 }
 
 #[derive(Clone, Debug)]

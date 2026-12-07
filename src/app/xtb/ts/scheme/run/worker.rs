@@ -7,7 +7,7 @@ use reshiki::{
     geometry::{Client, ForceField, Mode, Prepared},
     qcdata,
     science::{self, Launch},
-    ts_search::launch::drawn_bonds,
+    ts_search::{finish_scheme_report, launch::drawn_bonds},
     xtb_data::arrow as arrow_data,
 };
 use reshiki_xtb_jobs::run as driver;
@@ -891,13 +891,15 @@ impl Backend for Native {
                 match event {
                     job::Event::Done(result) => {
                         let report = result.map_err(|failure| failure.to_string())?;
-                        let result = transition_result(&report, &request, false);
-                        let discovered = DiscoveredPath::from_search(&report, &request);
+                        let finished = finish_scheme_report(
+                            Arc::unwrap_or_clone(report),
+                            request.report_metadata(),
+                        );
                         return Ok(TransitionComputed {
-                            result: Arc::new(result),
-                            frames: report.frames.iter().cloned().map(Arc::new).collect(),
+                            result: Arc::new(finished.result),
+                            frames: finished.frames.into_iter().map(Arc::new).collect(),
                             launch,
-                            discovered,
+                            discovered: finished.discovered,
                         });
                     }
                     job::Event::Progress(event) => progress(event),
@@ -906,117 +908,6 @@ impl Backend for Native {
             Err("The transition-state worker ended before returning a result".into())
         })
     }
-}
-
-impl DiscoveredPath {
-    pub(in crate::app::xtb::ts) fn from_search(
-        report: &job::Report,
-        request: &transition::Request,
-    ) -> Option<Self> {
-        let template = report.frames.first()?;
-        report.discovered.as_ref().map(|path| DiscoveredPath {
-            minima: path
-                .minima
-                .iter()
-                .zip(&path.minimum_gibbs_corrections_hartree)
-                .enumerate()
-                .map(
-                    |(id, (minimum, &gibbs_correction_hartree))| DiscoveredMinimum {
-                        drawn: path.drawn.get(&id).cloned(),
-                        frame: Arc::new(Frame {
-                            positions_angstrom: minimum
-                                .positions
-                                .as_chunks::<3>()
-                                .0
-                                .iter()
-                                .map(|xyz| xyz.map(|x| x * reshiki_optimize::ANGSTROM_PER_BOHR))
-                                .collect(),
-                            ..template.clone()
-                        }),
-                        energy_hartree: minimum.energy,
-                        gibbs_correction_hartree,
-                    },
-                )
-                .collect(),
-            order: path.order.clone(),
-            segments: path
-                .edges
-                .iter()
-                .map(|edge| DiscoveredSegment {
-                    reactant: edge.reactant,
-                    product: edge.product,
-                    ts: Arc::new(transition_result(&edge.report, request, true)),
-                    frames: edge.report.frames.iter().cloned().map(Arc::new).collect(),
-                })
-                .collect(),
-            gaps: path
-                .gaps
-                .iter()
-                .map(|gap| DiscoveredGap {
-                    reactant: gap.reactant,
-                    product: gap.product,
-                    reason: gap.reason.clone(),
-                })
-                .collect(),
-            diagnostics: path.diagnostics.clone(),
-        })
-    }
-}
-
-/// A local saddle retains its actual endpoint frames and IRC, without claiming
-/// that it connects the original drawing arrow's complete reaction.
-fn transition_result(
-    report: &job::Report,
-    request: &transition::Request,
-    local: bool,
-) -> CalcResult {
-    let mut result = report.result.clone();
-    let extras = &report.extras;
-    if let Some(run) = &mut result.run {
-        run.transition_state = Some(Box::new(qcdata::TransitionStateRun {
-            independent_endpoints: None,
-            method: request.method,
-            refined_from: None,
-            arrow: (!local).then_some(request.arrow),
-            free_energy: request.free_energy,
-            endpoint_energies_hartree: Some(extras.endpoint_energies_hartree),
-            endpoint_thermo: extras.endpoint_thermo.clone(),
-            reached_positions_angstrom: extras.reached_positions_angstrom.clone(),
-            saddle_converged: extras.saddle_converged,
-            imaginary: extras.num_imaginary,
-            imaginary_cm1: extras.engine_imaginary,
-            climbing_image: extras.climbing,
-            irc: extras.irc.clone(),
-            forming_bonds: extras.forming.clone(),
-            breaking_bonds: extras.breaking.clone(),
-            mapping: if local {
-                qcdata::TransitionStateMapping {
-                    formed: Vec::new(),
-                    broken: Vec::new(),
-                    hydrogen_moves: Vec::new(),
-                    automatic: true,
-                }
-            } else {
-                request.bonds.0.clone()
-            },
-            diagnostics: {
-                let mut rows = extras.diagnostics.clone();
-                if request.free_energy {
-                    rows.push((
-                        "Free-energy convention".into(),
-                        if local {
-                            "Thermal corrections use the independently checked saddle and the exact certified minimum geometries."
-                        } else {
-                            "Barrier uses separately optimized reactant species; endpoint-complex frequencies were not calculated."
-                        }.into(),
-                    ));
-                }
-                rows
-            },
-            context: (!local).then(|| request.context.clone()),
-        }));
-    }
-    result
 }
 
 #[cfg(test)]

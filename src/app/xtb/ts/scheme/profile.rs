@@ -4,7 +4,7 @@ use super::plan::preview;
 use super::{
     PathSource,
     plan::{Level, Plan, RestingState, Term, sum_energy},
-    run::{Report, StepValue},
+    run::{Report, StepValue, minimum_label},
 };
 use crate::app::{
     App,
@@ -95,7 +95,7 @@ fn build_from_drawing(
                 } else {
                     let mut intermediate = profile::state(
                         Kind::Intermediate,
-                        minimum.label(doc, index, leg + 1),
+                        minimum_label(minimum, doc, index, leg + 1),
                         (minimum.energy_hartree
                             + if gibbs {
                                 minimum.gibbs_correction_hartree?

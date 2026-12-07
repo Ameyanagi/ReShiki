@@ -1,5 +1,6 @@
 //! Search data used by both the saved-result views and native TS calculations.
-use crate::qcdata::TransitionStateId;
+use crate::qcdata::{CalcResult, Frame, TransitionStateId};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
@@ -78,6 +79,68 @@ pub struct DrawnSpecies {
     pub atoms: Vec<u64>,
     pub label: String,
     pub baseline: String,
+}
+
+/// All frames and energies use this arrow's atom map, charge, spin and level.
+#[derive(Clone, Debug)]
+pub struct DiscoveredMinimum {
+    pub drawn: Option<DrawnSpecies>,
+    pub frame: Arc<Frame>,
+    pub energy_hartree: f64,
+    pub gibbs_correction_hartree: Option<f64>,
+}
+
+impl DiscoveredMinimum {
+    pub fn energy(&self, gibbs: bool) -> Option<f64> {
+        Some(
+            self.energy_hartree
+                + if gibbs {
+                    self.gibbs_correction_hartree?
+                } else {
+                    0.
+                },
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DiscoveredSegment {
+    pub reactant: usize,
+    pub product: usize,
+    pub ts: Arc<CalcResult>,
+    pub frames: Vec<Arc<Frame>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiscoveredGap {
+    pub reactant: usize,
+    pub product: usize,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct DiscoveredPath {
+    pub minima: Vec<DiscoveredMinimum>,
+    pub order: Vec<usize>,
+    pub segments: Vec<DiscoveredSegment>,
+    pub gaps: Vec<DiscoveredGap>,
+    pub diagnostics: Vec<String>,
+}
+
+impl DiscoveredPath {
+    pub fn has_gibbs(&self) -> bool {
+        self.order
+            .iter()
+            .skip(1)
+            .take(self.order.len().saturating_sub(2))
+            .all(|id| {
+                self.minima
+                    .get(*id)
+                    .and_then(|m| m.gibbs_correction_hartree)
+                    .is_some()
+            })
+            && self.segments.iter().all(|s| s.ts.thermo.is_some())
+    }
 }
 
 pub const THERMO_IMAGINARY_CM1: f64 = 20.;

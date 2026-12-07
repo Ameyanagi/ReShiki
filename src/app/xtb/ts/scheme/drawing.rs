@@ -1,6 +1,6 @@
 //! Detached, editable copies of the minima and confirmed connections in a search.
 use super::PathSource;
-use super::run::{DiscoveredPath, Report};
+use super::run::{DiscoveredPath, Report, minimum_label};
 use crate::app::shortcuts::undo_key;
 use crate::app::{App, Request, frames_import};
 use reshiki::{
@@ -246,7 +246,7 @@ fn row(
         } else if position + 1 == path.order.len() {
             format!("Step {} · Product", step + 1)
         } else {
-            value.label(host, step, position)
+            minimum_label(value, host, step, position)
         };
         let (atoms, right) = match minimum(host, &value.frame) {
             Ok(part) => {
