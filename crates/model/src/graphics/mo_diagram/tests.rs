@@ -1,5 +1,5 @@
 use super::*;
-use crate::document::{CALCULATIONS, MO_ENERGY_AXES};
+use crate::document::{CALCULATIONS, MO_AXIS_BREAKS, MO_ENERGY_AXES};
 use crate::models3d::surface::{OrbitalRef, Snapshot};
 use reshiki_qcdata::Spin;
 
@@ -34,6 +34,24 @@ fn diels_alder() -> MoDiagram {
         "diels-alder".into(),
         vec![column(Spin::Alpha, "", &DIELS_ALDER_ENERGIES, 3)],
     )
+}
+
+fn wide_water() -> MoDiagram {
+    // Occupied and low virtual levels from the ORCA TZVP water fixture, in eV.
+    let mut mo = MoDiagram::new(
+        1,
+        "water".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[
+                -559.461, -36.722, -19.441, -15.817, -13.824, 3.472, 5.372, 14.248,
+            ],
+            5,
+        )],
+    );
+    mo.below = 4;
+    mo
 }
 
 fn placed(mo: MoDiagram, style: &DrawingStyle) -> Graphic {
@@ -167,6 +185,125 @@ fn default_diagram_places_each_bar_at_its_energy_on_the_ev_axis() {
         bars[3].1.x <= bars[4].0.x || bars[4].1.x <= bars[3].0.x,
         "the two close occupied bars need separate horizontal slots"
     );
+}
+
+#[test]
+fn wide_water_diagram_fits_without_dropping_a_level() {
+    let mo = wide_water();
+    let linear = Layout::build(&mo, &style::DEFAULT, None, None);
+    let graphic = placed(mo.clone(), &style::DEFAULT);
+    let (parts, labels) = graphic.mo_parts(&style::DEFAULT);
+    assert!(graphic.axis_x.x <= 0.8 * linear.width);
+    assert_eq!(parts.iter().filter(|p| p.style.flat_caps).count(), 8);
+    assert!(!labels.iter().any(|label| label.text == "Axis break"));
+
+    let ticks: Vec<_> = labels
+        .iter()
+        .filter_map(|label| {
+            let energy = label.text.replace('−', "-").parse::<f64>().ok()?;
+            Some((energy, label.centre().y))
+        })
+        .collect();
+    let (core, frontier) = ticks.split_at(ticks.partition_point(|&(energy, _)| energy < -100.));
+    let scale = |ticks: &[(f64, f32)]| {
+        let (lo, bottom) = ticks[0];
+        let (hi, top) = ticks[1];
+        (hi - lo) / f64::from(bottom - top)
+    };
+    assert!((scale(core) - scale(frontier)).abs() < 1e-5);
+    for (part, &energy) in parts
+        .iter()
+        .filter(|p| p.style.flat_caps)
+        .zip(mo.columns[0].energies_ev.iter().rev())
+    {
+        let PathCommand::Move(bar) = part.commands[0] else {
+            panic!("orbital bar must start at its energy");
+        };
+        let ticks = if energy < -100. { core } else { frontier };
+        let (lo, bottom) = ticks[0];
+        let plotted = lo + f64::from(bottom - bar.y) * scale(ticks);
+        assert!((plotted - energy).abs() < 0.001, "{energy} eV at {plotted}");
+    }
+}
+
+#[test]
+fn multiple_core_bands_break_without_splitting_the_frontier_gap() {
+    let mut mo = wide_water();
+    // Include two different core energies, as in an all-electron CH2O result.
+    mo.columns[0].energies_ev[0] = -521.;
+    mo.columns[0].energies_ev.insert(1, -280.);
+    mo.columns[0].occupied = Some(6);
+    mo.below = 5;
+    assert_eq!(BrokenAxis::new(&mo).unwrap().breaks.len(), 2);
+    let graphic = placed(mo, &style::DEFAULT);
+    let (_, labels) = graphic.mo_parts(&style::DEFAULT);
+    assert!(labels.iter().any(|a| a.text == "gap 17.30 eV"));
+
+    let mut mo = diels_alder();
+    for unoccupied in &mut mo.columns[0].energies_ev[3..] {
+        *unoccupied += 100.;
+    }
+    assert!(
+        BrokenAxis::new(&mo).is_none(),
+        "keep the frontier gap on one scale"
+    );
+}
+
+#[test]
+fn a_break_just_below_the_homo_keeps_the_frontier_gap_continuous() {
+    let mo = MoDiagram::new(
+        1,
+        "core-gap".into(),
+        vec![column(Spin::Alpha, "", &[-560., -12., -5.], 2)],
+    );
+    let axis = BrokenAxis::new(&mo).unwrap();
+    assert_eq!(axis.breaks.len(), 1);
+    let gap = &axis.breaks[0];
+    assert!(gap.lo >= -560. && gap.hi <= -12.);
+    let delta = axis.display(-5.) - axis.display(-12.);
+    assert!((delta - 7.).abs() < 1e-10);
+}
+
+#[test]
+fn reopening_an_unbroken_version_50_diagram_leaves_its_frame_and_version_unchanged() {
+    let graphic = placed(diels_alder(), &style::DEFAULT);
+    let opened = read_native(graphic.clone()).unwrap();
+    assert_eq!(opened.graphics[0], graphic);
+    let saved = Document::from_json(&opened.file_json().unwrap()).unwrap();
+    assert_eq!(saved.version, MO_ENERGY_AXES);
+    assert_eq!(saved.graphics[0], graphic);
+}
+
+#[test]
+fn reopening_a_linear_wide_diagram_refits_the_frame_once() {
+    let style = &style::DEFAULT;
+    let mo = wide_water();
+    let before = Layout::build(&mo, style, None, None);
+    let after = Layout::new(&mo, style);
+    assert!(before.width > after.width);
+    let mut original = placed(mo, style);
+    let scale = 0.8;
+    original.axis_x = Point::new(0.6 * before.width * scale, 0.8 * before.width * scale);
+    original.axis_y = Point::new(-0.8 * before.height * scale, 0.6 * before.height * scale);
+    let doc = Document {
+        version: MO_ENERGY_AXES,
+        graphics: vec![original.clone()],
+        ..Document::default()
+    };
+    let opened = Document::from_json(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    assert_eq!(opened.version, MO_AXIS_BREAKS);
+    assert_eq!(opened.file_version(), MO_AXIS_BREAKS);
+    let graphic = &opened.graphics[0];
+    assert_eq!(graphic.origin, original.origin);
+    let (sx, sy) = (
+        graphic.axis_x.x.hypot(graphic.axis_x.y) / after.width,
+        graphic.axis_y.x.hypot(graphic.axis_y.y) / after.height,
+    );
+    assert!((sx - scale).abs() < 0.001 && (sy - scale).abs() < 0.001);
+    assert!((graphic.axis_x.x / graphic.axis_x.y - 0.75).abs() < 0.001);
+    assert!((graphic.axis_y.y / graphic.axis_y.x + 0.75).abs() < 0.001);
+    let loaded_again = Document::from_json(&opened.file_json().unwrap()).unwrap();
+    assert_eq!(loaded_again.graphics[0], *graphic);
 }
 
 #[test]

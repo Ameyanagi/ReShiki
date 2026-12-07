@@ -135,17 +135,12 @@ pub fn is_caption(doc: &Document, id: u64) -> bool {
 
 /// A chemical connected component, independent of drawing groups and captions.
 pub fn component(doc: &Document, seed: u64) -> Vec<u64> {
-    components(doc, [seed])
+    components(doc, [seed]).pop().unwrap_or_default()
 }
 
-/// The atoms of every chemical component holding one of `seeds`, in drawing
-/// order, from one walk of the bonds.
-pub fn components(doc: &Document, seeds: impl IntoIterator<Item = u64>) -> Vec<u64> {
-    let atoms: HashSet<u64> = doc.atoms.iter().map(|atom| atom.id).collect();
-    let mut found: HashSet<u64> = seeds.into_iter().filter(|id| atoms.contains(id)).collect();
-    if found.is_empty() {
-        return vec![];
-    }
+/// The distinct components holding `seeds`, from one pass over the bonds.
+/// Seeds not in `doc` hold none.
+pub fn components(doc: &Document, seeds: impl IntoIterator<Item = u64>) -> Vec<Vec<u64>> {
     let mut adjacent = HashMap::<u64, Vec<u64>>::new();
     // Fixed haptic targets belong to one molecule. A variable target list
     // denotes alternatives and does not join its possible target molecules.
@@ -158,19 +153,34 @@ pub fn components(doc: &Document, seeds: impl IntoIterator<Item = u64>) -> Vec<u
         adjacent.entry(a).or_default().push(b);
         adjacent.entry(b).or_default().push(a);
     }
-    let mut pending: Vec<u64> = found.iter().copied().collect();
-    while let Some(id) = pending.pop() {
-        for id in adjacent.get(&id).into_iter().flatten() {
-            if found.insert(*id) {
-                pending.push(*id);
+    // Label each reached atom with its component, then list the components
+    // in one walk of the drawing, so each keeps drawing order.
+    let present: HashSet<u64> = doc.atoms.iter().map(|atom| atom.id).collect();
+    let mut component = HashMap::new();
+    let mut found: Vec<Vec<u64>> = Vec::new();
+    for seed in seeds {
+        if component.contains_key(&seed) || !present.contains(&seed) {
+            continue;
+        }
+        let index = found.len();
+        found.push(Vec::new());
+        component.insert(seed, index);
+        let mut pending = vec![seed];
+        while let Some(id) = pending.pop() {
+            for &id in adjacent.get(&id).into_iter().flatten() {
+                if let std::collections::hash_map::Entry::Vacant(entry) = component.entry(id) {
+                    entry.insert(index);
+                    pending.push(id);
+                }
             }
         }
     }
-    doc.atoms
-        .iter()
-        .filter(|atom| found.contains(&atom.id))
-        .map(|atom| atom.id)
-        .collect()
+    for atom in &doc.atoms {
+        if let Some(members) = component.get(&atom.id).and_then(|&i| found.get_mut(i)) {
+            members.push(atom.id);
+        }
+    }
+    found
 }
 
 fn same_atoms(a: &[u64], b: &[u64]) -> bool {

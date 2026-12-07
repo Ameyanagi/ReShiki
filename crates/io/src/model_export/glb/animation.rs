@@ -569,6 +569,7 @@ mod tests {
                             }]
                         },
                         ellipsoids: vec![],
+                        dashes: vec![],
                         glossy: false,
                     },
                 )
