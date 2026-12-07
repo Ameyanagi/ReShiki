@@ -20,7 +20,8 @@ import type { OrbitalPick, Scene } from "./index.js";
  * - `iso`: the isovalue, 0.005 to 0.2; 0.05 by default.
  * - `colors`: lobe colours as `#rrggbb` pairs, positive then negative,
  *   separated by spaces: the first pair for the first orbital shown, and so
- *   on. Orbitals without a pair keep the theme's colours.
+ *   on. Orbitals without a pair keep the theme's colours, as does one whose
+ *   pair is not two `#rrggbb` colours, with a console warning.
  * - `frame`: a path's frame, an index or `R`, `TS` or `P`; TS by default.
  * - `rotation`: the starting quaternion, `w x y z`.
  * - `theme`: `light`, `dark`, or `auto` (the default), which follows
