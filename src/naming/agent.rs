@@ -63,12 +63,17 @@ pub fn named(record: &Record) -> Result<Named, String> {
         .name_status
         .ok_or("internal error: generated name has no status")?;
     let (label, reason) = assessment(status);
+    let (reason, detail) = if record.is_retained_name() {
+        (Some("retained_name".into()), super::RETAINED_NAME_DETAIL)
+    } else {
+        (reason, status.detail())
+    };
     Ok(Named {
         name: record.title.clone(),
         status: label,
         preferred: matches!(status, NameStatus::Preferred),
         reason,
-        detail: status.detail().to_owned(),
+        detail: detail.to_owned(),
         aliases: record
             .synonyms
             .iter()

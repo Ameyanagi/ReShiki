@@ -749,6 +749,13 @@ This is `name --smiles 'CC(=NN)C' --json`, shown on several lines:
 | `aliases`      | Curated alias names for this exact graph; an empty array when no catalog entry matches                     |
 | `alternatives` | Other generated names independently reconstructed to this exact graph; otherwise an empty array            |
 
+Locally reconstructed retained names use `reason: "retained_name"`. The
+detail confirms the structure match and explains the IUPAC preference status.
+
+If naming fails after parsing the command, `--json` and `--locants` print one
+JSON object with `error.code` and `error.message` instead of a `value`.
+The command still exits with a failure status and writes its diagnostic to stderr.
+
 ## pieces
 
 ```text
