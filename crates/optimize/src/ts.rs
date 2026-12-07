@@ -51,10 +51,11 @@ pub struct Search<'a> {
 pub struct TsOptions {
     /// Number of images, including both endpoints (5 through 24).
     pub images: usize,
-    /// Relax both input geometries at the optimizer's Normal level.
+    /// Relax both input geometries at the optimizer's Normal level. The
+    /// resulting endpoints must remain distinct before interpolation.
     pub optimize_endpoints: bool,
-    /// Reject prepared endpoints whose mapped bond graphs differ from their
-    /// input seeds, or whose geometries collapse together, before NEB.
+    /// Require distinct prepared endpoints with the input seeds' mapped bond
+    /// graphs, including when endpoint optimization is off.
     /// Defaults to false; direct geometry refinement always checks identity.
     pub preserve_endpoint_identity: bool,
     pub neb_max_iterations: usize,
@@ -375,6 +376,8 @@ pub enum TsError {
     },
     #[error("{0}")]
     Failed(String),
+    #[error("Endpoint relaxation collapsed the reactant and product to the same geometry")]
+    CollapsedEndpoints,
     #[error("transition-state search cancelled")]
     Cancelled,
 }
@@ -618,6 +621,8 @@ pub fn search_with_verification<P: Potential + Send, T>(
             [search.reactant, search.product],
             [&reactant, &product],
         )?;
+    } else if options.optimize_endpoints {
+        endpoint::validate_distinct_relaxed_endpoints(search.numbers, [&reactant, &product])?;
     }
     product.positions = mapping::superpose(&reactant.positions, &product.positions, masses);
 

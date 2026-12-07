@@ -135,6 +135,13 @@ pub(super) fn validate_relaxed_identity(
             )));
         }
     }
+    validate_distinct_relaxed_endpoints(numbers, target)
+}
+
+pub(super) fn validate_distinct_relaxed_endpoints(
+    numbers: &[u8],
+    target: [&Minimum; 2],
+) -> Result<(), TsError> {
     // Two minima cannot establish a reaction if their difference is within
     // twice the Normal optimizer's maximum per-atom Cartesian step. An equal-
     // atom proper fit also handles rotations and translations of the same end.
@@ -148,9 +155,7 @@ pub(super) fn validate_relaxed_identity(
         .sqrt()
         / (numbers.len() as f64).sqrt();
     if rmsd <= 2.0 * 3.0_f64.sqrt() * crate::Level::Normal.criteria().max_step {
-        return Err(TsError::Failed(
-            "target-method endpoint relaxations collapsed to the same geometry".into(),
-        ));
+        return Err(TsError::CollapsedEndpoints);
     }
     Ok(())
 }

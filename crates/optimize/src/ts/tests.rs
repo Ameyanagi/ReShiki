@@ -549,7 +549,7 @@ fn geometry_refinement_rejects_target_endpoint_collapse_before_saddle_work() {
 }
 
 #[test]
-fn selected_search_preserves_endpoint_identity_before_interpolation_or_neb() {
+fn endpoint_relaxation_must_leave_a_distinct_pair_before_interpolation() {
     fn prepared(
         potential: &mut (impl Potential + Send),
         distances: [f64; 2],
@@ -586,10 +586,12 @@ fn selected_search_preserves_endpoint_identity_before_interpolation_or_neb() {
     }
 
     // Both input and target graphs are unbonded. The geometry guard must catch
-    // their collapse without depending on a changed graph or an IRC result.
-    let (collapsed, stages) = prepared(&mut TargetSingleWell(5.5), [5.0, 6.0], true);
-    assert_eq!(stages, [Stage::Endpoints]);
-    assert!(matches!(collapsed, Err(TsError::Failed(message)) if message.contains("collapsed")));
+    // their collapse even when the search allows connectivity changes.
+    for preserve in [true, false] {
+        let (collapsed, stages) = prepared(&mut TargetSingleWell(5.5), [5.0, 6.0], preserve);
+        assert_eq!(stages, [Stage::Endpoints]);
+        assert_eq!(collapsed, Err(TsError::CollapsedEndpoints));
+    }
 
     // These unbonded seeds relax into distinct 1- and 3-bohr wells, changing
     // the mapped reactant bond graph while retaining two distinct minima.
@@ -599,9 +601,8 @@ fn selected_search_preserves_endpoint_identity_before_interpolation_or_neb() {
         matches!(changed, Err(TsError::Failed(message)) if message.contains("reactant relaxation"))
     );
 
-    // Existing callers preserve their behavior until they opt into the guard.
-    assert!(!TsOptions::default().preserve_endpoint_identity);
-    let (unguarded, stages) = prepared(&mut TargetSingleWell(5.5), [5.0, 6.0], false);
+    // A change of connectivity alone is still allowed for distinct endpoints.
+    let (unguarded, stages) = prepared(&mut CarbonStretch(0.02), [1.8, 3.1], false);
     assert_eq!(stages, [Stage::Endpoints, Stage::Interpolation]);
     assert_eq!(unguarded, Err(TsError::Cancelled));
 }
@@ -1299,7 +1300,11 @@ fn stationary_minimum_is_reported_without_irc() {
         masses_amu: &[1.; 3],
         reactant: &x,
         product: &x,
-        options: &TsOptions::default(),
+        // Keep the deliberately identical inputs to exercise characterization.
+        options: &TsOptions {
+            optimize_endpoints: false,
+            ..Default::default()
+        },
     };
     let report = search(&mut [Triangle::default()], &input, proceed).unwrap();
     assert_eq!(report.imaginary, 0);
