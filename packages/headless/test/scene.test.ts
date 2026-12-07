@@ -58,6 +58,14 @@ describe("orbital scenes", () => {
       const fixed = await scene.render({ idPrefix: "homo" });
       expect(fixed).toBe(await scene.render({ idPrefix: "homo" }));
       expect(fixed).toContain(' id="homo-');
+      // A surface look reaches the renderer; the default look is today's picture.
+      expect(await scene.render({ idPrefix: "homo", surface: {} })).toBe(fixed);
+      const see = await scene.render({ idPrefix: "homo", surface: { fill: "none", mesh: true } });
+      expect(see).not.toBe(fixed);
+      expect(viewBox(see)).toBe(viewBox(fixed));
+      await expect(scene.render({ surface: { fill: "none" } })).rejects.toMatchObject({
+        code: "invalid_arguments",
+      });
       await scene.close();
       await expect(scene.render()).rejects.toMatchObject({ code: "invalid_arguments" });
     },

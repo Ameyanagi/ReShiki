@@ -247,6 +247,10 @@ pub struct View {
     /// "TS" or "P"; the transition state when not given.
     #[serde(default)]
     pub frame: Option<FrameRef>,
+    /// How every shown orbital's surface is drawn, as a placed figure's
+    /// look: shaded and opaque when not given.
+    #[serde(default)]
+    pub surface: Option<Look>,
 }
 
 /// A path frame by its index, or by name: "R", "TS" or "P".
@@ -727,7 +731,9 @@ impl Scene {
             (Source::Result(_), None) => {}
         }
         self.doc.canvas_theme = theme;
-        let surface = (self.shown.first()).map(|(key, _)| scene_figure(f32::from_bits(key.iso)));
+        let surface = (self.shown.first()).map(|(key, _)| {
+            scene_figure(f32::from_bits(key.iso), view.surface.unwrap_or_default())
+        });
         let colors: Vec<_> = (self.shown.iter())
             .map(|(_, colors)| colors.unwrap_or(draw::figure_colors(theme.is_dark())))
             .collect();
@@ -1032,7 +1038,7 @@ fn path(result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
 }
 
 /// The surface figure a scene draws with its own meshes.
-fn scene_figure(iso: f32) -> Figure {
+fn scene_figure(iso: f32, look: Look) -> Figure {
     Figure {
         orbital: OrbitalRef {
             result: draw::EXPORT_ORBITAL.into(),
@@ -1040,7 +1046,7 @@ fn scene_figure(iso: f32) -> Figure {
             index: 0,
         },
         iso,
-        look: Look::default(),
+        look,
         snapshot: None,
     }
 }

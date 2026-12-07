@@ -213,12 +213,19 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   or `"HOMO-2"`, `{ ibo: rank }`, or `{ orbital, spin, iso, colors }`.
   `showOrbitals([...])` shows several in one depth-sorted picture, each with
   its own `colors: ["#rrggbb", "#rrggbb"]` (positive, negative) if given.
-- `render({ rotation, theme, background, quality, frame })` returns SVG over a
+- `render({ rotation, theme, background, quality, frame, surface })` returns SVG over a
   fixed square frame, so the picture keeps its place while it turns. `frame`
   is a path's frame index, or `"R"`, `"TS"` (the default) or `"P"`. `rotation` is a
   `[w, x, y, z]` quaternion, `background` is `transparent` or `#rrggbb`, and
   `quality: "turning"` draws the coarse mesh the desktop shows while a model
-  turns; draw `full` once the turning stops.
+  turns; draw `full` once the turning stops. `surface: { fill, mesh, opacity }`
+  draws every shown orbital with the desktop's surface look: `fill` is
+  `shaded` (the default), `solid`, `outline` or `none`, `mesh` adds mesh lines
+  (`fill: "none"` needs them), and `opacity` is 20 to 100. As on the desktop,
+  `outline` paints the lobe in the page's colour, so it hides what is behind
+  it unless made translucent. A see-through look such as `{ opacity: 50 }`
+  or `{ fill: "none", mesh: true }` keeps the atoms visible inside a lobe
+  without a node, such as methane's lowest orbital.
 - `close()` frees the scene. A scene lives where it was opened: in the
   rendering worker, or on the calling thread when no module worker can start
   (for example under a restrictive CSP), and its calls always go there. If its

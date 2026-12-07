@@ -1,4 +1,5 @@
 use super::*;
+use reshiki_model::models3d::surface::Fill;
 
 fn fixture(name: &str) -> Document {
     let path = format!(
@@ -948,4 +949,46 @@ fn parity_references() {
             }
         }
     }
+}
+
+#[test]
+fn a_surface_look_applies_to_every_shown_orbital_and_is_validated() {
+    let view = |json: &str| serde_json::from_str::<View>(json);
+    let mut scene = open("butadiene.rsk");
+    scene
+        .show(&[shown(name("HOMO")), shown(name("LUMO"))])
+        .unwrap();
+    let opaque = scene.render(&View::default()).unwrap();
+    let given = view(r#"{"surface":{}}"#).unwrap();
+    assert_eq!(given.surface, Some(Look::default()));
+    assert_eq!(scene.render(&given).unwrap(), opaque);
+    for json in [
+        r#"{"surface":{"opacity":50}}"#,
+        r#"{"surface":{"fill":"outline","mesh":true}}"#,
+        r#"{"surface":{"fill":"none","mesh":true,"opacity":20}}"#,
+    ] {
+        let svg = scene.render(&view(json).unwrap()).unwrap();
+        assert_eq!(root(&svg), root(&opaque), "{json}");
+        assert_ne!(svg, opaque, "{json}");
+    }
+    for (json, message) in [
+        (r#"{"surface":{"fill":"none"}}"#, "requires mesh"),
+        (r#"{"surface":{"opacity":10}}"#, "between 20 and 100"),
+        (r#"{"surface":{"fill":"glass"}}"#, "unknown variant"),
+    ] {
+        let error = view(json).unwrap_err().to_string();
+        assert!(error.contains(message), "{json}: {error}");
+    }
+}
+
+#[test]
+fn a_surface_look_draws_a_path_frame_too() {
+    let mut scene = open("claisen-path.rsk");
+    scene.show(&[shown(name("HOMO"))]).unwrap();
+    let opaque = scene.render(&View::default()).unwrap();
+    let see_through = View {
+        surface: Some(Look::new(Fill::Outline, true, 50).unwrap()),
+        ..View::default()
+    };
+    assert_ne!(scene.render(&see_through).unwrap(), opaque);
 }
