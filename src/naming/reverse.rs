@@ -177,6 +177,7 @@ pub(super) async fn finish_generation(
     record.title = alias.name.clone();
     record.systematic_name = Some(alias.name.clone());
     record.name_status = Some(NameStatus::Unverified(super::NameReason::UnauditedPath));
+    record.synonyms.retain(|other| other.name != alias.name);
     record.warnings = identity.warnings.clone();
     record.provenance = Provenance::OpsinRustRetainedName {
         source: alias.source.name,

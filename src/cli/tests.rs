@@ -2704,10 +2704,12 @@ async fn name_preserves_unspecified_smiles_double_bonds() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn name_accepts_exact_charge_separated_inorganic_graphs() {
-    for (smiles, expected) in [
-        ("[O-][O+]=O", "ozone"),
-        ("O=[O+][O-]", "ozone"),
-        ("[N-]=[N+]=N", "hydrazoic acid"),
+    for (smiles, expected, retained) in [
+        ("[O-][O+]=O", "ozone", true),
+        ("O=[O+][O-]", "ozone", true),
+        ("[N-]=[N+]=N", "hydrazoic acid", true),
+        ("[N-]=[N+]=[N-]", "azide", false),
+        ("C[N+](=O)[O-]", "nitromethane", false),
     ] {
         let (code, out, err) = call(&["name", "--smiles", smiles]).await;
         assert_eq!(code, SUCCESS, "{smiles}: {err}");
@@ -2716,6 +2718,15 @@ async fn name_accepts_exact_charge_separated_inorganic_graphs() {
         assert_eq!(code, SUCCESS, "{smiles}: {err}");
         let result: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(result["value"]["name"], expected);
+        assert_eq!(result["value"]["reason"] == "retained_name", retained);
+        if retained {
+            assert_eq!(result["value"]["aliases"], json!([]));
+            assert_eq!(result["value"]["preferred"], false);
+            assert_eq!(
+                result["value"]["detail"],
+                crate::naming::RETAINED_NAME_DETAIL
+            );
+        }
     }
 }
 

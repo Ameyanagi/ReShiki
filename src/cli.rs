@@ -232,26 +232,7 @@ async fn run_command(
         Command::Analyze(input) => analyze::run(input, out, err).await,
         Command::PredictNmr(command) => predict_nmr::run(command, out, err).await,
         Command::ExportInput(command) => export_input::run(command, out, err),
-        Command::Name(name) => {
-            let json = name.json || name.locants;
-            let result = name::run(name, out, err).await;
-            if json {
-                let detail = match &result {
-                    Err(CliError::Tool { code, message }) => Some((code.as_str(), message)),
-                    Err(CliError::Failed(message)) => Some(("failed", message)),
-                    Err(CliError::Usage(message)) => Some(("usage", message)),
-                    _ => None,
-                };
-                if let Some((code, message)) = detail {
-                    let error = Map::from_iter([(
-                        "error".into(),
-                        json!({ "code": code, "message": message }),
-                    )]);
-                    writeln!(out, "{}", labelled(error))?;
-                }
-            }
-            result
-        }
+        Command::Name(name) => name::run(name, out, err).await,
         Command::PiecesCheck(files) => pieces::check(&files, out),
         Command::PiecesRender(render) => pieces::render(render, out, err, terminal).await,
     };
