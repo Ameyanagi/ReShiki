@@ -878,13 +878,16 @@ impl App {
         (charge, unpaired): (i32, u32),
         (free_energy, endpoint_fallback): (bool, Option<Vec<energy::Species>>),
         retry: Option<Retry>,
+        accepted: Option<Level>,
     ) -> Task<Message> {
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
         }
-        // g-xTB refinement keeps its source search's solvent. Other retries
-        // run at the drawing's level, as the card names it; a saved path is
-        // reused only at its own level (`xtb_ts_retry_path`).
+        // g-xTB refinement keeps its source search's solvent. A 2→2 search
+        // runs at the level its species were accepted at, even if the
+        // drawing's level changed while they ran. Other runs use the
+        // drawing's level, as the card names it; a saved path is reused only
+        // at its own level (`xtb_ts_retry_path`).
         let level = match retry {
             Some(Retry::Gxtb(parent)) => {
                 let solvent = self.xtb_ts_source(arrow, parent).and_then(|stored| {
@@ -898,7 +901,7 @@ impl App {
                     solvent,
                 }
             }
-            _ => self.xtb_level(),
+            _ => accepted.unwrap_or_else(|| self.xtb_level()),
         };
         if level::Use::Barrier.refusal(level.method).is_some() {
             // Direct runs skip the sheet that greys the method.
@@ -989,6 +992,7 @@ impl App {
         _electronic_state: (i32, u32),
         _options: (bool, Option<Vec<energy::Species>>),
         _retry: Option<Retry>,
+        _accepted: Option<Level>,
     ) -> Task<Message> {
         Task::none()
     }

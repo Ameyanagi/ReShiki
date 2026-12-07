@@ -2519,6 +2519,7 @@ impl App {
                     } else {
                         CalcTask::Optimize
                     };
+                    let level = self.xtb_level();
                     let search = move |app: &mut App| {
                         app.xtb_ts_begin(
                             arrow,
@@ -2527,9 +2528,9 @@ impl App {
                             (charge, unpaired),
                             (free_energy, None),
                             retry,
+                            Some(level),
                         )
                     };
-                    let level = self.xtb_level();
                     return self.xtb_reaction_energy_begin_at_level(
                         arrow,
                         species,
@@ -2549,6 +2550,7 @@ impl App {
                         dialog.energy_fallback.then_some(species),
                     ),
                     dialog.retry,
+                    None,
                 )
             }
             Mode::TransitionState | Mode::Energy => {

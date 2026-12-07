@@ -89,6 +89,7 @@ impl App {
             (frame.charge, frame.multiplicity - 1),
             (self.tab.xtb.ts_card.free_energy, None),
             Some(Retry::Gxtb(parent)),
+            None,
         )
     }
 
