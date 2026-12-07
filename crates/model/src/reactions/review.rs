@@ -1,5 +1,5 @@
 //! Chemical composition, balance and electronic state shared by reaction review and inspection.
-use super::ts_plan::{self, Side, TsPlan, TsPlanError};
+use super::ts_plan::{self, Ambiguity, Side, TsPlan, TsPlanError};
 use super::{Participant, Reaction, Role, molecules, whole_molecules};
 use crate::chemistry::{ELEMENTS, document as chemistry};
 use crate::document::{Document, Point};
@@ -8,6 +8,25 @@ use std::collections::{BTreeMap, HashSet};
 pub const HYDROGEN: &str = "H₂";
 pub const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
 pub const NO_CHANGE_NOTE: &str = "No bond changes. Pick one pair. ReShiki matches the rest.";
+pub const DEFAULT_PATH_POINTS: &str = "15";
+pub const HYDROGEN_CHOICE_NOTE: &str =
+    "Two ways fit. Click the amber H, then the atom that gets it.";
+
+pub fn path_images(points: &str) -> Result<usize, String> {
+    points
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|points| (10..=20).contains(points))
+        .ok_or_else(|| "Enter a whole number from 10 to 20 for the path points.".into())
+}
+
+pub fn hydrogen_note(ambiguity: Ambiguity) -> &'static str {
+    match ambiguity {
+        Ambiguity::NearTie => HYDROGEN_CHOICE_NOTE,
+        Ambiguity::TooMany => "Too many ways to check. Pin the H that moves.",
+    }
+}
 
 pub type Counts = BTreeMap<(u8, u16), i64>;
 

@@ -327,11 +327,13 @@ fn summary<'a>(
             members: object_ids(&abbreviation.members),
         },
     );
+    let mut candidate = None;
     let reactions = lister.list(
         reactions::steps(doc, selected.as_ref()),
         &mut counts.reactions,
-        |step| step.inspect(doc),
+        |step| step.inspect(doc, &mut candidate),
     );
+    counts.reactions = doc.reactions.iter().filter(|r| all(&r.ids())).count();
     let groups = lister.list(
         doc.groups.iter().filter(|g| all(&g.members)).collect(),
         &mut counts.groups,

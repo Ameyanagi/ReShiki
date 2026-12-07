@@ -222,6 +222,7 @@ async fn inspect_perceives_the_unassigned_sn2_scheme_as_one_balanced_step() {
     assert_eq!(steps.len(), 1, "{steps:?}");
     let step = &steps[0];
     assert_eq!(step["arrow"], "7");
+    assert_eq!(step["source"], "inferred");
     assert_eq!(step["stoichiometry"], "2→2");
     assert_eq!(step["balance"]["balanced"], true);
     assert_eq!(step["errors"], json!([]));
@@ -241,7 +242,7 @@ async fn inspect_perceives_the_unassigned_sn2_scheme_as_one_balanced_step() {
         assert_eq!(entry["unpaired_electrons"], 0);
         assert_eq!(entry["atoms"], strings(ids));
     }
-    assert_eq!(summary["counts"]["reactions"], 1);
+    assert_eq!(summary["counts"]["reactions"], 0);
     let arrow_only = inspect_ok(&host, handle, strings(&[7])).await;
     assert_eq!(arrow_only["reactions"], json!([]));
     let unchanged = inspect_ok(&host, handle, Value::Null).await;
@@ -260,10 +261,19 @@ async fn inspect_reports_balance_errors_and_ignores_electron_flow_arrows() {
     flow.start.y += 100.;
     flow.end.y += 100.;
     doc.arrows.push(flow);
+    let pointer = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        pointer,
+        Point::new(0., 200.),
+        Point::new(70., 200.),
+        Default::default(),
+        Default::default(),
+    ));
     let (host, handle) = hosting(doc, Budgets::default());
     let summary = inspect_ok(&host, &handle, Value::Null).await;
-    assert_eq!(summary["counts"]["arrows"], 2);
-    assert_eq!(summary["counts"]["reactions"], 1);
+    assert_eq!(summary["counts"]["arrows"], 3);
+    assert_eq!(summary["counts"]["reactions"], 0);
+    assert_eq!(summary["reactions"].as_array().unwrap().len(), 1);
     let step = &summary["reactions"][0];
     assert_eq!(
         step["balance"],
@@ -302,7 +312,7 @@ async fn inspect_reports_a_mapped_radical_recombination_and_its_reagent() {
         Default::default(),
         Default::default(),
     ));
-    let (host, handle) = hosting(doc, Budgets::default());
+    let (host, handle) = hosting(doc.clone(), Budgets::default());
     let summary = inspect_ok(&host, &handle, Value::Null).await;
     let step = &summary["reactions"][0];
     assert_eq!(step["reactants"][0]["atoms"], strings(&[a]));
@@ -315,6 +325,20 @@ async fn inspect_reports_a_mapped_radical_recombination_and_its_reagent() {
     assert_eq!(step["balance"]["balanced"], true);
     assert_eq!(step["ts_eligible"], true);
     assert_eq!(step["ts_reason"], Value::Null);
+
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+    }
+    let (host, handle) = hosting(doc, Budgets::default());
+    let summary = inspect_ok(&host, &handle, Value::Null).await;
+    let step = &summary["reactions"][0];
+    assert_eq!(step["ts_eligible"], false);
+    assert!(
+        step["ts_reason"]
+            .as_str()
+            .unwrap()
+            .contains("The app can propose an atom map for review.")
+    );
 }
 
 #[tokio::test]
@@ -351,6 +375,67 @@ async fn inspect_reports_the_same_missing_catalyst_as_reaction_review() {
     assert_eq!(
         step["ts_reason"],
         "Barrier needs the catalyst in the drawing"
+    );
+}
+
+#[tokio::test]
+async fn inspect_blocks_a_search_until_ambiguous_hydrogen_transfers_are_pinned() {
+    use crate::reactions::{Participant, Reaction};
+    let mut doc = Document::default();
+    let mut side = |offset: f32, bonds: &[(usize, usize, u8)]| {
+        let atoms: Vec<_> = [
+            ("C", 0., 0.),
+            ("C", 60., 0.),
+            ("O", 0., 30.),
+            ("O", 0., -30.),
+            ("C", 28., 6.),
+            ("C", 45., 6.),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (element, x, y))| {
+            let id = doc.add_atom(element, Point::new(offset + x, y));
+            doc.atom_mut(id).unwrap().map_num = i as u32 + 1;
+            id
+        })
+        .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a], atoms[b], order, "plain");
+        }
+        Participant {
+            atoms,
+            coefficient: 1,
+        }
+    };
+    let left = side(
+        -150.,
+        &[(0, 4, 1), (4, 2, 2), (4, 5, 1), (5, 3, 2), (5, 1, 1)],
+    );
+    let right = side(
+        90.,
+        &[(0, 4, 2), (4, 2, 1), (4, 5, 1), (5, 3, 1), (5, 1, 2)],
+    );
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-40., 0.),
+        Point::new(40., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    reaction.reactants.push(left);
+    reaction.products.push(right);
+    doc.reactions.push(reaction);
+    let (host, handle) = hosting(doc, Budgets::default());
+    let summary = inspect_ok(&host, &handle, Value::Null).await;
+    let step = &summary["reactions"][0];
+    assert_eq!(step["source"], "assigned");
+    assert_eq!(step["balance"]["balanced"], true);
+    assert_eq!(step["ts_eligible"], false);
+    assert_eq!(
+        step["ts_reason"],
+        crate::reactions::review::HYDROGEN_CHOICE_NOTE
     );
 }
 
@@ -510,7 +595,8 @@ async fn the_whole_drawing_is_summarized_with_string_ids() {
             "stoichiometry": null,
             "balance": null,
             "errors": [unsupported],
-            "ts_eligible": false,
+            "source": "assigned",
+            "ts_eligible": null,
             "ts_reason": unsupported,
         }])
     );
