@@ -28,7 +28,7 @@ pub use mapping::least_motion_map;
 pub use modes::harmonic_modes;
 pub use reactive_start::{ReactiveStart, prepare_reactive_start};
 pub use recovery::{SaddleCandidate, refine, refine_from_candidate, refine_with_verification};
-use std::ops::ControlFlow;
+use std::{fmt, ops::ControlFlow};
 
 use crate::{Accuracy, EvalError, KCAL_PER_HARTREE, Options, Potential, Status, optimize};
 
@@ -216,6 +216,22 @@ pub struct Minimum {
     pub energy: f64,
 }
 
+/// An endpoint of the reactant-to-product band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endpoint {
+    Reactant,
+    Product,
+}
+
+impl fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Reactant => "reactant",
+            Self::Product => "product",
+        })
+    }
+}
+
 /// Identity of a relaxed IRC end under the supplied atom map. A unique match to
 /// an endpoint's covalent bond graph includes its other conformers and separated
 /// fragments. When both endpoint graphs match, the closer endpoint must have
@@ -365,6 +381,8 @@ impl TsReport {
 pub enum TsError {
     #[error("invalid transition-state input: {0}")]
     Invalid(String),
+    #[error("no barrier along the path: the climbing image is lower than the {endpoint} endpoint")]
+    NoBarrier { endpoint: Endpoint },
     #[error("SCF failure: {0}")]
     Scf(String),
     #[error("NEB image {index}: {source}")]
@@ -663,7 +681,7 @@ pub fn search_with_verification<P: Potential + Send, T>(
 /// `neb_converged` preserves the earlier band's convergence status. All images
 /// must describe the same potential and atomic state as `potential`.
 ///
-/// If a converged band's highest endpoint is above every interior image,
+/// If a converged band's climbing image has a higher adjacent endpoint,
 /// refinement stops before [`Stage::Saddle`]. Returning
 /// `ControlFlow::Break(())` from `on_event` cancels refinement or
 /// characterization just as in [`search`].
@@ -734,15 +752,19 @@ fn refine_and_characterize<P: Potential, T>(
     on_event: &mut impl FnMut(Event) -> ControlFlow<()>,
     verify: &mut impl FnMut(&mut P, &[f64], usize) -> Result<(bool, T), TsError>,
 ) -> Result<(TsReport, T), TsError> {
-    let (endpoint, energy) = if reactant.energy >= product.energy {
-        ("reactant", reactant.energy)
-    } else {
-        ("product", product.energy)
-    };
-    if band.converged && energy > band.path[band.climbing].energy {
-        return Err(TsError::Failed(format!(
-            "No barrier along the path. The highest image is the {endpoint} endpoint."
-        )));
+    if band.converged {
+        let climbing = band.climbing;
+        let energy = band.path[climbing].energy;
+        if climbing == 1 && band.path[0].energy > energy {
+            return Err(TsError::NoBarrier {
+                endpoint: Endpoint::Reactant,
+            });
+        }
+        if climbing + 2 == band.path.len() && band.path[climbing + 1].energy > energy {
+            return Err(TsError::NoBarrier {
+                endpoint: Endpoint::Product,
+            });
+        }
     }
     emit(on_event, Event::Stage(Stage::Saddle))?;
     let refinement =

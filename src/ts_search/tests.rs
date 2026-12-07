@@ -48,6 +48,15 @@ fn plan(start: Side) -> TsPlan {
 }
 
 #[test]
+fn no_barrier_suggests_a_stable_start() {
+    let error = failed(ts::TsError::NoBarrier {
+        endpoint: ts::Endpoint::Reactant,
+    });
+    assert!(matches!(error, Failure::Other(message)
+        if message.contains("reactant endpoint") && message.contains("pre-reaction complex")));
+}
+
+#[test]
 fn find_transition_state_uses_retries_at_the_selected_level() {
     let level = Level {
         method: qcdata::XtbMethod::GXtb,

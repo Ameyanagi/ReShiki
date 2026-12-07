@@ -694,15 +694,21 @@ fn saved_band_refines_directly_and_verifies_both_irc_destinations() {
 }
 
 #[test]
-fn a_converged_band_with_an_endpoint_maximum_stops_before_saddle_work() {
+fn saved_band_checks_its_climbing_image_before_saddle_work() {
     let mut path = saved_triangle_band();
     let options = TsOptions {
         images: path.len(),
         ..Default::default()
     };
-    for (energies, endpoint) in [
-        ([0.04, 0.03, 0.02, 0.01, 0.0], "reactant"),
-        ([0.0, 0.01, 0.02, 0.03, 0.04], "product"),
+    for (energies, converged, endpoint) in [
+        (
+            [0.04, 0.03, 0.02, 0.01, 0.0],
+            true,
+            Some(Endpoint::Reactant),
+        ),
+        ([0.0, 0.01, 0.02, 0.03, 0.04], true, Some(Endpoint::Product)),
+        ([0.04, 0.0, 0.03, 0.0, -0.05], true, None),
+        ([0.04, 0.03, 0.02, 0.01, 0.0], false, None),
     ] {
         for (point, energy) in path.iter_mut().zip(energies) {
             point.energy = energy;
@@ -715,15 +721,14 @@ fn a_converged_band_with_an_endpoint_maximum_stops_before_saddle_work() {
             options: &options,
         };
         let mut potential = Triangle::default();
-        let result = refine_from_band(&mut potential, &search, &path, true, |_| {
+        let result = refine_from_band(&mut potential, &search, &path, converged, |event| {
+            assert!(matches!(event, Event::Stage(Stage::Saddle)));
             ControlFlow::Break(())
         });
-        assert_eq!(
-            result,
-            Err(TsError::Failed(format!(
-                "No barrier along the path. The highest image is the {endpoint} endpoint."
-            )))
-        );
+        let expected = endpoint.map_or(TsError::Cancelled, |endpoint| TsError::NoBarrier {
+            endpoint,
+        });
+        assert_eq!(result, Err(expected));
         assert_eq!(potential.evaluations, 0);
         assert_eq!(potential.hessians, 0);
     }
