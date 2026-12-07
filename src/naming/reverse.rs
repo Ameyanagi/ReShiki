@@ -151,8 +151,37 @@ async fn generate_from(
         "Local naming worker failed",
         move |smiles, cancel| generate_worker(smiles, style, cancel),
     )
-    .await?;
-    reconstruct(identity, expected.to_owned(), candidate, cancel).await
+    .await;
+    finish_generation(identity, expected, candidate, cancel).await
+}
+
+pub(super) async fn finish_generation(
+    identity: &Identity,
+    expected: &str,
+    generated: Result<openclatura::Name, Error>,
+    cancel: &super::Cancel,
+) -> Result<Record, Error> {
+    let rejection = match generated {
+        Ok(candidate) => {
+            return reconstruct(identity, expected.to_owned(), candidate, cancel).await;
+        }
+        Err(error @ Error::Rejected(_)) => error,
+        Err(error) => return Err(error),
+    };
+    let Some(alias) = super::catalog::retained_fallback(expected).map_err(Error::Worker)? else {
+        return Err(rejection);
+    };
+    let mut record = reconstruct_name(&alias.name, cancel).await?;
+    super::verify_identity(expected, &record.smiles)
+        .map_err(|error| Error::Rejected(format!("Name reconstruction failed: {error}")))?;
+    record.title = alias.name.clone();
+    record.systematic_name = Some(alias.name.clone());
+    record.name_status = Some(NameStatus::Unverified(super::NameReason::UnauditedPath));
+    record.warnings = identity.warnings.clone();
+    record.provenance = Provenance::OpsinRustRetainedName {
+        source: alias.source.name,
+    };
+    Ok(record)
 }
 
 /// Check every name independently, then apply the Ξ/ξ preference.
