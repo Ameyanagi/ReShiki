@@ -1473,26 +1473,33 @@ fn failure_actions(
     idle: bool,
     has_endpoint: bool,
 ) -> Element<'static, Message> {
-    row![
-        recovery.button(
-            app,
-            "xtb-ts-rerun",
-            Some(arrow),
-            idle,
-            has_endpoint,
-            TsAction::ShowWhere(arrow)
-        ),
-        accessible_command(
-            "xtb-ts-card-path",
-            "Show what was found",
-            "Show what was found"
-        )
-        .style(crate::appearance::secondary)
-        .on_press(send(Action::ShowPath)),
+    let recovery = recovery.button(
+        app,
+        "xtb-ts-rerun",
+        Some(arrow),
+        idle,
+        has_endpoint,
+        TsAction::ShowWhere(arrow),
+    );
+    column![
+        recovery
+            .is_none()
+            .then(|| line(view::finer_path_limit_note(), Tone::Muted)),
+        row![
+            recovery,
+            accessible_command(
+                "xtb-ts-card-path",
+                "Show what was found",
+                "Show what was found"
+            )
+            .style(crate::appearance::secondary)
+            .on_press(send(Action::ShowPath)),
+        ]
+        .spacing(5)
+        .wrap()
+        .vertical_spacing(5)
     ]
     .spacing(5)
-    .wrap()
-    .vertical_spacing(5)
     .into()
 }
 

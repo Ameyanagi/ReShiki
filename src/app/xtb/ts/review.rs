@@ -2000,7 +2000,7 @@ impl App {
         let path_points = match retry {
             Some(Retry::FinerPath) => self
                 .xtb_finer_path_images(arrow)
-                .ok_or_else(|| "The last search already used the most path points.".to_owned())?
+                .ok_or_else(super::view::finer_path_limit_note)?
                 .to_string(),
             Some(_) => "20".into(),
             None => DEFAULT_PATH_POINTS.into(),

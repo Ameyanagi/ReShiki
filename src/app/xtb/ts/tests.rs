@@ -2268,6 +2268,12 @@ fn finer_retry_increases_the_previous_path_density_until_the_cap() {
             let Some(expected) = expected else {
                 assert!(!app.ts_review_open());
                 assert!(!app.xtb_running());
+                assert!(app.error);
+                assert_eq!(
+                    app.status,
+                    "This search used the maximum of 24 path points. Check the atom map or endpoints, \
+                     or use Recalculate to change the setup."
+                );
                 continue;
             };
             send(

@@ -46,6 +46,14 @@ pub(super) enum Recovery {
     FinerPath,
 }
 
+pub(super) fn finer_path_limit_note() -> String {
+    let limit = reshiki::qcdata::MAX_TS_IMAGES;
+    format!(
+        "This search used the maximum of {limit} path points. Check the atom map or endpoints, \
+         or use Recalculate to change the setup."
+    )
+}
+
 impl Recovery {
     pub(super) fn button(
         self,
@@ -1233,15 +1241,19 @@ impl App {
                 );
         }
         if !presentation.reliable() && crate::app::xtb::available() {
-            details = details.push(presentation.recovery.button(
-                self,
-                "xtb-ts-rerun-20",
-                shown.arrow,
-                self.xtb_ts_can_rerun(shown)
-                    && (presentation.recovery != Recovery::ShowWhere || !shown.stale),
-                has_reached_endpoint(result),
-                Action::ReachedEndpoint,
-            ));
+            let command = presentation
+                .recovery
+                .button(
+                    self,
+                    "xtb-ts-rerun-20",
+                    shown.arrow,
+                    self.xtb_ts_can_rerun(shown)
+                        && (presentation.recovery != Recovery::ShowWhere || !shown.stale),
+                    has_reached_endpoint(result),
+                    Action::ReachedEndpoint,
+                )
+                .unwrap_or_else(|| line(finer_path_limit_note(), Tone::Muted));
+            details = details.push(command);
         }
         details = details.push(line(
             "Semi-empirical barriers are rough estimates. Refine with DFT before quoting them.",
