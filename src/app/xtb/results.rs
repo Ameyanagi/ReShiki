@@ -19,11 +19,7 @@ use reshiki_xtb_jobs::OPTIMIZER_SEPARATOR;
 mod methods;
 pub(crate) use methods::methods_text;
 
-pub(super) fn method_without_optimizer(method: &str) -> &str {
-    method
-        .split_once(OPTIMIZER_SEPARATOR)
-        .map_or(method, |(base, _)| base)
-}
+pub(super) use reshiki::xtb_data::method_without_optimizer;
 
 /// Shown under the xTB headline.
 pub(crate) const LIMITATIONS: &str = "Semi-empirical: geometries good, frequencies approximate, orbitals qualitative (minimal basis).";

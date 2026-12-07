@@ -44,7 +44,8 @@ mod drawn;
 pub mod launch;
 mod report;
 pub use crate::xtb_data::ts::{
-    DiscoveredGap, DiscoveredMinimum, DiscoveredPath, DiscoveredSegment,
+    Assessment, AssessmentIssue, DiscoveredGap, DiscoveredMinimum, DiscoveredPath,
+    DiscoveredSegment, assess_result,
 };
 pub use discovery::{Discovered, DiscoveredEdge};
 pub use drawn::Drawings;

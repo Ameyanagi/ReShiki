@@ -3,7 +3,7 @@ use crate::{
     qcdata::{self, XtbMethod},
     science::{self, SOLVENTS},
 };
-use reshiki_xtb_jobs::{Evaluation, method::supports_solvent};
+use reshiki_xtb_jobs::{Evaluation, OPTIMIZER_SEPARATOR, method::supports_solvent};
 
 #[doc(hidden)]
 pub mod arrow;
@@ -104,6 +104,12 @@ pub struct RunInfo {
     pub near_degenerate: bool,
     pub evaluations: Vec<Evaluation>,
     pub numerics: String,
+}
+
+pub fn method_without_optimizer(method: &str) -> &str {
+    method
+        .split_once(OPTIMIZER_SEPARATOR)
+        .map_or(method, |(base, _)| base)
 }
 
 /// "U" for 92.
