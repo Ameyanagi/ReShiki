@@ -42,7 +42,7 @@ fn browser_exports_ask_only_for_untitled_names_and_keep_the_chosen_name() {
         let task = app.update(Message::Prompt(Answer::Cancel));
         assert!(app.prompt.is_none());
         assert_eq!(task.units(), 0, "Cancel starts no download");
-        assert!(!app.figure_exporting);
+        assert!(app.figure_exporting.is_none());
     }
 
     app.tab.path = Some("caffeine.rsk".into());
@@ -58,7 +58,7 @@ fn switched_and_closed_tabs_keep_export_completions_off_the_front_tab() {
         let (mut app, _) = App::new();
         app.tab.busy = false;
         let id = app.tab.id;
-        app.figure_exporting = true;
+        app.figure_exporting = Some(Origin::Other);
         if closed {
             let _ = app.close_active_tab();
         }
@@ -67,7 +67,7 @@ fn switched_and_closed_tabs_keep_export_completions_off_the_front_tab() {
             id,
             Box::new(Message::FigureExported(Err("Export failed".into()))),
         ));
-        assert!(!app.figure_exporting);
+        assert!(app.figure_exporting.is_none());
         front.assert_unchanged(&app);
         if !closed {
             assert_eq!(app.tabs.background[0].status, "Export failed");
@@ -83,7 +83,7 @@ fn office_svg_uses_figure_snapshot_without_changing_selection_or_document() {
     app.tab.selected = vec![a];
     let snapshot = app.tab.doc.clone();
     let _task = app.update(Message::Export("svg-office"));
-    assert!(app.figure_exporting);
+    assert!(app.figure_exporting.is_some());
     assert!(!app.tab.busy);
     assert_eq!(app.status, "Preparing SVG for Office export…");
     assert_eq!(app.tab.doc, snapshot);
@@ -168,7 +168,7 @@ fn svg_export_keeps_its_name_and_figure_route_with_either_text_preference() {
         app.tab.selected = vec![atom];
         let snapshot = app.tab.doc.clone();
         let _ = app.update(Message::Export("svg"));
-        assert!(app.figure_exporting);
+        assert!(app.figure_exporting.is_some());
         assert!(!app.tab.busy);
         assert_eq!(app.status, "Preparing SVG export…");
         assert_eq!(app.tab.doc, snapshot);
@@ -184,7 +184,7 @@ fn emf_uses_figure_snapshot_without_changing_selection_or_document() {
     app.tab.selected = vec![a];
     let snapshot = app.tab.doc.clone();
     let _task = app.update(Message::Export("emf"));
-    assert!(app.figure_exporting);
+    assert!(app.figure_exporting.is_some());
     assert!(!app.tab.busy);
     assert_eq!(app.status, "Preparing EMF export…");
     assert_eq!(app.tab.doc, snapshot);
@@ -196,16 +196,16 @@ fn exporting_a_snapshot_blocks_duplicate_exports_and_always_resets() {
     let (mut app, _) = App::new();
     let snapshot = app.tab.doc.clone();
     let _task = app.update(Message::Export("png"));
-    assert!(app.figure_exporting);
+    assert!(app.figure_exporting.is_some());
     assert!(!app.error);
     assert!(app.update(Message::Export("pdf")).units() == 0);
     let _ = app.update(Message::FigureExported(Err("Disk is full".into())));
-    assert!(!app.figure_exporting);
+    assert!(app.figure_exporting.is_none());
     assert!(app.error);
     assert_eq!(app.status, "Disk is full");
-    app.figure_exporting = true;
+    app.figure_exporting = Some(Origin::Other);
     let _ = app.update(Message::FigureExported(Ok(None)));
-    assert!(!app.figure_exporting);
+    assert!(app.figure_exporting.is_none());
     assert!(!app.error);
     let _ = app.update(Message::FigureExported(Ok(Some(Saved {
         path: PathBuf::from("gallery.png"),
@@ -310,13 +310,13 @@ async fn export_again_renders_current_drawing_with_saved_options_to_exact_destin
     let selection = app.tab.selected.clone();
     let original = std::fs::read(&destination).unwrap();
     let mut stream = iced_runtime::task::into_stream(app.update(Message::ExportAgain)).unwrap();
-    assert!(app.figure_exporting);
+    assert!(app.figure_exporting.is_some());
     while let Some(action) = stream.next().await {
         if let iced_runtime::Action::Output(message) = action {
             let _ = app.update(message);
         }
     }
-    assert!(!app.figure_exporting);
+    assert!(app.figure_exporting.is_none());
     assert!(!app.error, "{}", app.status);
     let bytes = std::fs::read(&destination).unwrap();
     assert_ne!(
@@ -427,7 +427,7 @@ async fn repeat_svg_keeps_saved_text_and_payload_choices_and_failed_write_is_ret
         }
     }
     assert!(app.error);
-    assert!(!app.figure_exporting);
+    assert!(app.figure_exporting.is_none());
     assert_eq!(app.repeat_export().unwrap().path, recent.path);
 }
 
@@ -707,9 +707,9 @@ fn feedback_write_failure_keeps_the_prepared_figure_for_retry() {
     assert_eq!(retry.bytes, [1, 2, 3]);
     assert_eq!(retry.name, "Esterification.svg");
     let (mut app, _) = App::new();
-    app.figure_exporting = true;
+    app.figure_exporting = Some(Origin::Other);
     let _ = app.update(Message::FileFeedback(ExportWriteFailed(error, retry)));
-    assert!(!app.figure_exporting);
+    assert!(app.figure_exporting.is_none());
     assert!(app.error && app.file_feedback.is_some());
     assert_eq!(app.status, "Folder is read-only");
 }
@@ -762,12 +762,14 @@ async fn the_picture_panel_offers_a_direct_selection_export() {
         app.tab.inspector_ui.figure = crate::app::inspector::FigureFormat::Png;
         let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
         app.tab.selected.clear();
-        assert!(
-            !ui.semantics(&app)
-                .nodes
-                .iter()
-                .any(|node| node.id == "export-selection-figure")
-        );
+        let off = ui
+            .semantics(&app)
+            .nodes
+            .into_iter()
+            .find(|node| node.id == "export-selection-figure")
+            .expect("visible selection export with nothing selected");
+        assert!(!off.enabled);
+        assert!(off.name.contains("Select objects to export a part"));
         app.tab.selected = vec![diagram];
         let snapshot = ui.semantics(&app);
         assert!(
@@ -776,13 +778,13 @@ async fn the_picture_panel_offers_a_direct_selection_export() {
                 .iter()
                 .any(|node| node.id == "export-figure" && node.enabled)
         );
-        assert!(
-            snapshot
-                .nodes
-                .iter()
-                .any(|node| node.id == "export-selection-figure" && node.enabled),
-            "{size:?}"
-        );
+        let on = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == "export-selection-figure")
+            .expect("visible selection export with a selection");
+        assert!(on.enabled, "{size:?}");
+        assert_eq!(off.bounds, on.bounds);
         let mut action =
             reshiki::accessibility::Activate::<Message>::new("export-selection-figure");
         ui.operate(&app, &mut operation::black_box(&mut action));
@@ -790,6 +792,39 @@ async fn the_picture_panel_offers_a_direct_selection_export() {
             action.message(),
             Some(Message::ExportSelectionFigure("png", _))
         ));
+
+        for (message, label) in [
+            (
+                Message::ExportSelectionFigure("png", false),
+                "Exporting selection",
+            ),
+            (
+                Message::ExportFigure("png", false),
+                "Exporting full drawing",
+            ),
+        ] {
+            let _ = app.update(message);
+            let picture_buttons: Vec<_> = ui
+                .semantics(&app)
+                .nodes
+                .into_iter()
+                .filter(|node| {
+                    matches!(
+                        node.id.as_str(),
+                        "export-figure" | "export-selection-figure"
+                    )
+                })
+                .collect();
+            assert_eq!(picture_buttons.len(), 2);
+            assert!(picture_buttons.iter().all(|button| !button.enabled));
+            let exporting: Vec<_> = picture_buttons
+                .iter()
+                .filter(|button| button.name.starts_with("Exporting"))
+                .map(|button| button.name.as_str())
+                .collect();
+            assert_eq!(exporting, [label]);
+            let _ = app.update(Message::FigureExported(Ok(None)));
+        }
     }
 }
 

@@ -2698,6 +2698,8 @@ impl App {
     }
 
     pub(super) fn export_panel(&self) -> Element<'_, Message> {
+        use super::figure_export::Origin;
+
         let figure = self.tab.inspector_ui.figure;
         let chemical = self.tab.inspector_ui.chemical;
         let editable = self.export_editable();
@@ -2771,7 +2773,8 @@ impl App {
                     .padding([7, 8])
                     .style(crate::appearance::secondary)
                     .on_press_maybe(
-                        (!self.tab.busy && !self.figure_exporting).then_some(Message::ExportAgain),
+                        self.picture_export_enabled()
+                            .then_some(Message::ExportAgain),
                     ),
                     label,
                     tooltip::Position::Bottom,
@@ -2779,6 +2782,13 @@ impl App {
                 .into()
             },
         );
+        let no_selection = self.tab.selected.is_empty();
+        let selection_hint = "Select objects to export a part";
+        let selection_label = match (self.figure_exporting, no_selection) {
+            (Some(Origin::Selection), _) => "Exporting selection".into(),
+            (_, true) => format!("Export selection as {figure}. {selection_hint}"),
+            _ => format!("Export selection as {figure}"),
+        };
         let destinations = column![
             row![
                 text("Copy for Word & PowerPoint")
@@ -2803,8 +2813,12 @@ impl App {
                 self.figure_menu(figure),
                 reshiki::accessibility::button(
                     "export-figure",
-                    format!("Export {figure} figure"),
-                    text(if self.figure_exporting {
+                    if self.figure_exporting == Some(Origin::Drawing) {
+                        "Exporting full drawing".into()
+                    } else {
+                        format!("Export {figure} figure")
+                    },
+                    text(if self.figure_exporting == Some(Origin::Drawing) {
                         "Exporting…"
                     } else {
                         "Export…"
@@ -2814,26 +2828,34 @@ impl App {
                 .padding([7, 9])
                 .style(crate::appearance::secondary)
                 .on_press_maybe(
-                    (!self.tab.busy && !self.figure_exporting)
+                    self.picture_export_enabled()
                         .then_some(Message::ExportFigure(figure.code(), editable))
                 ),
                 again,
             ]
             .spacing(6)
             .align_y(Alignment::Center),
-            (!self.tab.selected.is_empty()).then(|| {
+            row![
                 reshiki::accessibility::button(
                     "export-selection-figure",
-                    format!("Export selection as {figure}"),
-                    text("Export selection…").size(12),
+                    selection_label,
+                    text(if self.figure_exporting == Some(Origin::Selection) {
+                        "Exporting…"
+                    } else {
+                        "Export selection…"
+                    })
+                    .size(12),
                 )
                 .padding([7, 9])
                 .style(crate::appearance::secondary)
                 .on_press_maybe(
-                    (!self.tab.busy && !self.figure_exporting)
-                        .then_some(Message::ExportSelectionFigure(figure.code(), editable)),
-                )
-            }),
+                    (!no_selection && self.picture_export_enabled())
+                        .then(|| self.selection_picture_message()),
+                ),
+                no_selection.then(|| text(selection_hint).size(11).style(muted_text)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
             row![
                 text("Structure").size(12),
                 hover_hint(

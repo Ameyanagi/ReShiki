@@ -77,7 +77,7 @@ impl App {
     }
 
     pub(super) fn export_3d_model(&mut self, format: Format) -> Task<Message> {
-        if self.tab.busy || self.figure_exporting {
+        if self.tab.busy || self.figure_exporting.is_some() {
             return Task::none();
         }
         let Some(index) = self.model_export_index() else {
@@ -90,7 +90,7 @@ impl App {
             self.error = true;
             return Task::none();
         }
-        self.figure_exporting = true;
+        self.figure_exporting = Some(crate::app::figure_export::Origin::Other);
         self.error = false;
         let extension = format.extension();
         self.status = format!(
@@ -119,7 +119,8 @@ impl App {
             |model| format!("3D model · {}", super::models3d::name(model.style)),
         );
         let stale = index.is_some_and(|index| self.model_stale(index));
-        let enabled = index.is_some() && !stale && !self.tab.busy && !self.figure_exporting;
+        let enabled =
+            index.is_some() && !stale && !self.tab.busy && self.figure_exporting.is_none();
         let size = self.stl_size();
         let millimeters = self.stl_size_mm();
         let export = |format| Message::InspectorAction(Action::ExportModel(format));

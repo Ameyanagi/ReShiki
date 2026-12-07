@@ -564,7 +564,7 @@ pub struct App {
     cleanup_options: reshiki::cleanup::Options,
     appearance: crate::appearance::Settings,
     engine: LocalEngine,
-    figure_exporting: bool,
+    figure_exporting: Option<figure_export::Origin>,
     recent_export: Option<figure_export::Recent>,
     /// Serializes clipboard preparation/publication across document tabs.
     copy_as_busy: bool,
@@ -750,7 +750,7 @@ impl App {
             },
             appearance,
             engine: LocalEngine::default(),
-            figure_exporting: false,
+            figure_exporting: None,
             recent_export: figure_export::Recent::load(),
             copy_as_busy: false,
             pdf_copy: Default::default(),

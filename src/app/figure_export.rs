@@ -4,6 +4,13 @@ use iced::Task;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    Drawing,
+    Selection,
+    Other,
+}
+
 #[derive(Debug, Clone)]
 pub struct Saved {
     pub path: PathBuf,
@@ -299,8 +306,16 @@ impl App {
             pages,
             editable,
             self.appearance.export_background,
-            false,
+            Origin::Other,
         )
+    }
+
+    pub(super) fn selection_picture_message(&self) -> Message {
+        Message::ExportSelectionFigure(self.tab.inspector_ui.figure.code(), self.export_editable())
+    }
+
+    pub(super) fn picture_export_enabled(&self) -> bool {
+        !self.tab.busy && self.figure_exporting.is_none()
     }
 
     pub(super) fn export_panel_figure(
@@ -309,15 +324,20 @@ impl App {
         editable: bool,
         selection_only: bool,
     ) -> Task<Message> {
-        if selection_only && self.tab.selected.is_empty() {
+        if !self.picture_export_enabled() || (selection_only && self.tab.selected.is_empty()) {
             return Task::none();
         }
+        let origin = if selection_only {
+            Origin::Selection
+        } else {
+            Origin::Drawing
+        };
         self.export_figure_background(
             format,
             false,
             editable,
             self.export_picture_background(),
-            selection_only,
+            origin,
         )
     }
 
@@ -327,12 +347,13 @@ impl App {
         pages: bool,
         editable: bool,
         background: crate::appearance::Background,
-        selection_only: bool,
+        origin: Origin,
     ) -> Task<Message> {
-        if self.figure_exporting {
+        if self.figure_exporting.is_some() {
             return Task::none();
         }
-        self.figure_exporting = true;
+        self.figure_exporting = Some(origin);
+        let selection_only = origin == Origin::Selection;
         self.error = false;
         let label = super::export_format_label(format);
         self.status = format!("Preparing {label} export…");
@@ -398,11 +419,7 @@ impl App {
         } else {
             format
         };
-        let doc = if selection.is_some() {
-            self.tab.xtb.orbitals.save_snapshot(self.tab.doc.clone())
-        } else {
-            self.tab.doc.clone()
-        };
+        let doc = self.tab.xtb.orbitals.save_snapshot(self.tab.doc.clone());
         let engine = self.engine.clone();
         let mut stem = self.export_stem();
         if selection.is_some() {
@@ -458,13 +475,13 @@ impl App {
     }
 
     pub(super) fn export_again(&mut self) -> Task<Message> {
-        if self.tab.busy || self.figure_exporting {
+        if self.tab.busy || self.figure_exporting.is_some() {
             return Task::none();
         }
         let Some(recent) = self.repeat_export().cloned() else {
             return Task::none();
         };
-        self.figure_exporting = true;
+        self.figure_exporting = Some(Origin::Other);
         self.error = false;
         self.status = "Preparing export…".into();
         let mut recipe = recent.recipe;
@@ -517,7 +534,7 @@ impl App {
     }
 
     pub(super) fn figure_exported(&mut self, result: Result<Option<Saved>, String>) {
-        self.figure_exporting = false;
+        self.figure_exporting = None;
         match result {
             Ok(Some(saved)) => {
                 self.file_export_succeeded(&saved.path);
