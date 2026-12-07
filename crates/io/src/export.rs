@@ -229,8 +229,6 @@ pub fn publication_within(
     max_pixels: u64,
     max_bytes: usize,
 ) -> impl std::future::Future<Output = Result<Publication, String>> {
-    // Return the export future directly. An async wrapper keeps another copy
-    // of the drawing arguments alongside that future on each executor poll.
     publication_snapshot(
         engine, doc, None, format, pages, editable, background, dpi, max_pixels, max_bytes,
     )
@@ -265,7 +263,8 @@ async fn publication_snapshot(
             png_fits(scene::bounds(&scene::primitives(&doc)), budget)?;
         }
     }
-    // Keep the chemistry preparation future off the caller's executor stack.
+    // This chemistry preparation future was about 32 KiB in the debug build.
+    // Boxing it kept the convert tests within the Tokio worker's stack budget.
     let (doc, notice) = Box::pin(figure_document(engine, doc)).await?;
     let doc = doc.current();
     let attachment_notice = pages

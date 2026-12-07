@@ -83,7 +83,7 @@ fn office_svg_uses_figure_snapshot_without_changing_selection_or_document() {
     app.tab.selected = vec![a];
     let snapshot = app.tab.doc.clone();
     let _task = app.update(Message::Export("svg-office"));
-    assert!(app.figure_exporting.is_some());
+    assert_eq!(app.figure_exporting, Some(Origin::Drawing));
     assert!(!app.tab.busy);
     assert_eq!(app.status, "Preparing SVG for Office export…");
     assert_eq!(app.tab.doc, snapshot);
@@ -310,7 +310,7 @@ async fn export_again_renders_current_drawing_with_saved_options_to_exact_destin
     let selection = app.tab.selected.clone();
     let original = std::fs::read(&destination).unwrap();
     let mut stream = iced_runtime::task::into_stream(app.update(Message::ExportAgain)).unwrap();
-    assert!(app.figure_exporting.is_some());
+    assert_eq!(app.figure_exporting, Some(Origin::Drawing));
     while let Some(action) = stream.next().await {
         if let iced_runtime::Action::Output(message) = action {
             let _ = app.update(message);
@@ -433,7 +433,8 @@ async fn repeat_svg_keeps_saved_text_and_payload_choices_and_failed_write_is_ret
 
 async fn prepared_recipe(app: &App, recipe: Recipe) -> Prepared {
     use iced::futures::StreamExt;
-    let mut stream = iced_runtime::task::into_stream(app.prepare_recipe(recipe, None)).unwrap();
+    let mut stream =
+        iced_runtime::task::into_stream(app.prepare_recipe(recipe, Origin::Drawing)).unwrap();
     let Some(iced_runtime::Action::Output(result)) = stream.next().await else {
         panic!("Missing figure");
     };
@@ -617,7 +618,7 @@ async fn panel_swatch_is_captured_in_picture_bytes_without_changing_other_export
         false,
         false,
         app.export_picture_background(),
-        false,
+        Origin::Drawing,
     ))
     .unwrap();
     let Some(iced_runtime::Action::Output(panel)) = stream.next().await else {
@@ -643,7 +644,8 @@ async fn panel_swatch_is_captured_in_picture_bytes_without_changing_other_export
     // A remembered recipe is independent of the current panel's choice.
     let recipe = ordinary.recipe.unwrap();
     app.export_tab_background = Some(Background::Custom);
-    let mut stream = iced_runtime::task::into_stream(app.prepare_recipe(recipe, None)).unwrap();
+    let mut stream =
+        iced_runtime::task::into_stream(app.prepare_recipe(recipe, Origin::Drawing)).unwrap();
     let Some(iced_runtime::Action::Output(repeated)) = stream.next().await else {
         panic!("Missing repeated picture")
     };
@@ -689,16 +691,17 @@ async fn repeat_export_keeps_the_picture_row_in_place() {
 }
 
 #[test]
-fn feedback_write_failure_keeps_the_prepared_figure_for_retry() {
-    use crate::app::files::feedback::Action::ExportWriteFailed;
+fn feedback_write_failure_keeps_the_prepared_figure_and_origin_for_retry() {
+    use crate::app::files::feedback::Action::{Activate, ExportWriteFailed};
 
-    let prepared = Prepared::new(
+    let mut prepared = Prepared::new(
         vec![1, 2, 3],
         "svg",
         Some("Esterification".into()),
         vec![],
         Kind::Figure,
     );
+    prepared.origin = Origin::Selection;
     let Message::FileFeedback(ExportWriteFailed(error, retry)) =
         prepared.completed(Err("Folder is read-only".into()))
     else {
@@ -707,11 +710,13 @@ fn feedback_write_failure_keeps_the_prepared_figure_for_retry() {
     assert_eq!(retry.bytes, [1, 2, 3]);
     assert_eq!(retry.name, "Esterification.svg");
     let (mut app, _) = App::new();
-    app.figure_exporting = Some(Origin::Other);
+    app.figure_exporting = Some(Origin::Selection);
     let _ = app.update(Message::FileFeedback(ExportWriteFailed(error, retry)));
     assert!(app.figure_exporting.is_none());
     assert!(app.error && app.file_feedback.is_some());
     assert_eq!(app.status, "Folder is read-only");
+    let _ = app.update(Message::FileFeedback(Activate));
+    assert_eq!(app.figure_exporting, Some(Origin::Selection));
 }
 
 fn selected_mo_app() -> (App, u64) {
@@ -742,7 +747,7 @@ async fn prepare_selected(app: &App, format: &'static str, editable: bool) -> Pr
         false,
         editable,
         app.export_picture_background(),
-        true,
+        Origin::Selection,
     ))
     .unwrap();
     let Some(iced_runtime::Action::Output(result)) = stream.next().await else {
@@ -844,6 +849,7 @@ async fn selection_pictures_keep_linked_orbitals_and_embed_only_the_selection() 
         assert_eq!(embedded.object_ids().collect::<Vec<_>>(), [diagram]);
         assert!(embedded.atoms.is_empty());
         assert!(export.recipe.is_none());
+        assert_eq!(export.origin, Origin::Selection);
         assert!(export.name.ends_with(&format!("-selection.{format}")));
         match format {
             "svg" => {

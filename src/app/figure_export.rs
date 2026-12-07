@@ -4,7 +4,7 @@ use iced::Task;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
     Drawing,
     Selection,
@@ -153,6 +153,7 @@ pub struct Prepared {
     pub name: String,
     pub details: Vec<String>,
     pub kind: Kind,
+    pub(super) origin: Origin,
     recipe: Option<Recipe>,
     directory: Option<PathBuf>,
 }
@@ -183,6 +184,7 @@ impl Prepared {
             name,
             details,
             kind,
+            origin: Origin::Other,
             recipe: None,
             directory: None,
         }
@@ -306,7 +308,11 @@ impl App {
             pages,
             editable,
             self.appearance.export_background,
-            Origin::Other,
+            if pages {
+                Origin::Other
+            } else {
+                Origin::Drawing
+            },
         )
     }
 
@@ -353,11 +359,10 @@ impl App {
             return Task::none();
         }
         self.figure_exporting = Some(origin);
-        let selection_only = origin == Origin::Selection;
         self.error = false;
         let label = super::export_format_label(format);
         self.status = format!("Preparing {label} export…");
-        self.prepare_figure_background(format, pages, editable, background, selection_only)
+        self.prepare_figure_background(format, pages, editable, background, origin)
             .then(|result| match result {
                 Ok(export) => export.start(),
                 Err(error) => Task::done(Message::FigureExported(Err(error))),
@@ -376,7 +381,7 @@ impl App {
             pages,
             editable,
             self.appearance.export_background,
-            false,
+            Origin::Other,
         )
     }
 
@@ -386,7 +391,7 @@ impl App {
         pages: bool,
         editable: bool,
         background: crate::appearance::Background,
-        selection_only: bool,
+        origin: Origin,
     ) -> Task<Result<Prepared, String>> {
         let recipe = Recipe {
             format: format.into(),
@@ -403,14 +408,10 @@ impl App {
             },
             origin: Some((self.tab.id, self.tab.file_epoch)),
         };
-        self.prepare_recipe(recipe, selection_only.then(|| self.tab.selected.clone()))
+        self.prepare_recipe(recipe, origin)
     }
 
-    fn prepare_recipe(
-        &self,
-        recipe: Recipe,
-        selection: Option<Vec<u64>>,
-    ) -> Task<Result<Prepared, String>> {
+    fn prepare_recipe(&self, recipe: Recipe, origin: Origin) -> Task<Result<Prepared, String>> {
         let Some(format) = recipe.format() else {
             return Task::done(Err("This export format is unavailable.".into()));
         };
@@ -419,6 +420,7 @@ impl App {
         } else {
             format
         };
+        let selection = (origin == Origin::Selection).then(|| self.tab.selected.clone());
         let doc = self.tab.xtb.orbitals.save_snapshot(self.tab.doc.clone());
         let engine = self.engine.clone();
         let mut stem = self.export_stem();
@@ -459,6 +461,7 @@ impl App {
                 )
                 .await?;
                 let mut prepared = Prepared::new(p.bytes, format, stem, p.details, Kind::Figure);
+                prepared.origin = origin;
                 // A selection belongs to this click, not to a repeat target.
                 prepared.recipe = selection.is_none().then_some(recipe);
                 prepared.directory = directory;
@@ -481,7 +484,7 @@ impl App {
         let Some(recent) = self.repeat_export().cloned() else {
             return Task::none();
         };
-        self.figure_exporting = Some(Origin::Other);
+        self.figure_exporting = Some(Origin::Drawing);
         self.error = false;
         self.status = "Preparing export…".into();
         let mut recipe = recent.recipe;
@@ -491,13 +494,14 @@ impl App {
         } else {
             self.tab.path.as_deref().and_then(source_identity)
         };
-        self.prepare_recipe(recipe, None).then(move |result| {
-            let path = recent.path.clone();
-            match result {
-                Ok(export) => export.save_again(path),
-                Err(error) => Task::done(Message::FigureExported(Err(error))),
-            }
-        })
+        self.prepare_recipe(recipe, Origin::Drawing)
+            .then(move |result| {
+                let path = recent.path.clone();
+                match result {
+                    Ok(export) => export.save_again(path),
+                    Err(error) => Task::done(Message::FigureExported(Err(error))),
+                }
+            })
     }
 
     /// A successful Save as names the same drawing; retain its repeat target.

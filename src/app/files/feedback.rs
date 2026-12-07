@@ -153,7 +153,7 @@ impl App {
                     Some(FollowUp::ChooseFolder(export)) => {
                         self.figure_exporting =
                             matches!(export.kind, crate::app::figure_export::Kind::Figure)
-                                .then_some(crate::app::figure_export::Origin::Other);
+                                .then_some(export.origin);
                         return Arc::unwrap_or_clone(export).start();
                     }
                     None => {}
