@@ -481,6 +481,27 @@ pub fn ts_state(species: &[Species], start: Side) -> Result<(i32, u32), String> 
     Ok((charge, spin as u32 + 1))
 }
 
+/// A 2→2 search starts from the reactants' encounter complex, placed along
+/// a bond forming between them or a hydrogen moving from one to the other.
+/// An atom in neither reactant, such as an added hydrogen, may join them.
+pub fn check_joined(plan: &TsPlan, species: &[Species]) -> Result<(), String> {
+    let molecule = |id| {
+        species
+            .iter()
+            .position(|item| !item.product && item.atoms.contains(&id))
+    };
+    let joined = plan.shape != (2, 2)
+        || plan.form.iter().chain(&plan.hydrogen_moves).any(|&(a, b)| {
+            match (molecule(a), molecule(b)) {
+                (Some(a), Some(b)) => a != b,
+                _ => true,
+            }
+        });
+    joined
+        .then_some(())
+        .ok_or_else(|| "A 2→2 search needs a bond forming between the two reactants".into())
+}
+
 /// The live check under Charge: "94 electrons · multiplicity 1", or why the
 /// numbers cannot describe a molecule with `protons`.
 pub fn electrons(protons: u32, charge: i32, unpaired: u32) -> Result<String, String> {

@@ -77,10 +77,12 @@ impl CalculationModel {
         &self.model
     }
 
-    /// Whether applying this model would remove a 2→2 search's encounter
-    /// complex.
+    /// Whether applying this model of one part of a 2→2 search's encounter
+    /// complex, such as one reactant, would remove the complex.
     pub fn replaces_encounter(&self) -> bool {
-        self.previous.iter().any(|model| model.encounter.is_some())
+        self.previous.iter().any(|old| {
+            old.encounter.is_some() && old.linked_atoms.iter().any(|&id| !self.model.contains(id))
+        })
     }
 
     pub fn apply(&self, doc: &mut Document) -> bool {

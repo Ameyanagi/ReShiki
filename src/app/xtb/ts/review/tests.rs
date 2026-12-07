@@ -735,6 +735,66 @@ fn balanced_nitro_reduction_calculates_energy_without_a_sheet_on_both_runs() {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+/// A 2→2 step whose bond changes all stay inside one reactant, as an allyl
+/// bromide 1,3-shift beside a spectator chloride, is refused on the review
+/// sheet before any species runs: no encounter complex can join them.
+#[test]
+fn a_two_to_two_review_refuses_reactants_that_never_bond() {
+    let mut doc = Document::default();
+    let mut side = |offset: f32, bonds: &[(usize, usize, u8)]| {
+        let atoms: Vec<_> = [
+            ("C", 0., 0.),
+            ("C", 30., 0.),
+            ("C", 60., 0.),
+            ("Br", 30., 30.),
+        ]
+        .into_iter()
+        .zip([1, 2, 3, 5])
+        .map(|((element, x, y), map)| {
+            let id = doc.add_atom(element, Point::new(offset + x, y));
+            doc.atom_mut(id).unwrap().map_num = map;
+            id
+        })
+        .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a], atoms[b], order, "plain");
+        }
+        let chloride = doc.add_atom("Cl", Point::new(offset + 90., 0.));
+        let atom = doc.atom_mut(chloride).unwrap();
+        atom.map_num = 4;
+        atom.charge = -1;
+        [atoms, vec![chloride]].map(|atoms| Participant {
+            atoms,
+            coefficient: 1,
+        })
+    };
+    let reactants = side(-200., &[(0, 1, 1), (1, 2, 2), (0, 3, 1)]);
+    let products = side(100., &[(0, 1, 2), (1, 2, 1), (2, 3, 1)]);
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-40., 0.),
+        Point::new(40., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    reaction.reactants = reactants.into();
+    reaction.products = products.into();
+    doc.reactions.push(reaction);
+    let mut app = app(doc, arrow);
+    calculate_hydrogenation(&mut app, arrow);
+    let dialog = app.tab.xtb.ts_review.as_ref().unwrap();
+    assert_eq!(
+        dialog.validate().unwrap_err(),
+        "A 2→2 search needs a bond forming between the two reactants"
+    );
+    let _ = app.update(send(Action::Accept));
+    assert!(!app.xtb_running());
+    assert!(!app.tab.xtb.energy_state.in_progress());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
 fn calculate_nitro_reduction_reports_missing_water_oxygen() {
     let (doc, arrow) = nitro_reduction("H2, Pd/C", false);

@@ -995,6 +995,7 @@ impl Dialog {
             })?;
             self.images()?;
             species::ts_state(species, plan.start)?;
+            reshiki::reactions::review::check_joined(plan, species)?;
             // Last, so a scheme step can tell this from reasons to skip it.
             if let Some(note) = self.hydrogen_note() {
                 return Err(note.into());

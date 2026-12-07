@@ -1540,12 +1540,13 @@ impl App {
             qcdata::Task::Optimize | qcdata::Task::Conformers
         );
         let same_file = pending.source_epoch == Some(self.tab.file_epoch);
-        // A reactant of a 2→2 re-run leaves the encounter complex in the
-        // drawing: its geometry stays with its result until the search's
-        // own result replaces the complex.
-        let withheld = pending
+        // Only a reaction energy run's species replace a 2→2 search's
+        // encounter complex. A reactant of a re-run, or one run again on its
+        // own, keeps its geometry with its result, until a search's own
+        // result replaces the complex.
+        let withheld = !pending
             .energy_serial
-            .is_some_and(|serial| self.tab.xtb.energy_state.leads_to_search(serial))
+            .is_some_and(|serial| self.tab.xtb.energy_state.energy_only(serial))
             && pending
                 .generated
                 .as_ref()
@@ -1620,7 +1621,11 @@ impl App {
                 }
             };
         if applied {
-            ts::retag(&mut doc, &pending.launch.atoms, &pending.result.settings);
+            ts::retag(
+                &mut doc,
+                &pending.launch.atoms,
+                Some(&pending.result.settings),
+            );
         }
         if attached.freshness == Freshness::Current
             && !moved

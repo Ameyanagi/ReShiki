@@ -61,22 +61,29 @@ pub(super) use job::Event;
 
 /// After new coordinates from a calculation at `settings` are committed to
 /// `atoms`: each encounter complex they moved holds that level's geometry
-/// now. Every coordinate commit calls this.
+/// now. Every coordinate commit calls this. Coordinates no stored result
+/// made (`None`), such as a complex's placement, have no known level, so
+/// the complex is no longer reused for a search.
 pub(super) fn retag(
     doc: &mut Document,
     atoms: &[Option<u64>],
-    settings: &reshiki::qcdata::Settings,
+    settings: Option<&reshiki::qcdata::Settings>,
 ) {
-    let reshiki::qcdata::Settings::Xtb(settings) = settings else {
-        return;
+    let level = match settings {
+        Some(reshiki::qcdata::Settings::Xtb(settings)) => Some(Level::of(settings)),
+        Some(_) => return,
+        None => None,
     };
-    let level = Level::of(settings);
-    for complex in doc.models.iter_mut().filter_map(|model| {
-        let moved = atoms.iter().flatten().any(|&id| model.contains(id));
-        model.encounter.as_mut().filter(|_| moved)
+    for model in doc.models.iter_mut().filter(|model| {
+        model.encounter.is_some() && atoms.iter().flatten().any(|&id| model.contains(id))
     }) {
-        complex.method = level.method;
-        complex.solvent = level.solvent.map(str::to_owned);
+        match (level, model.encounter.as_mut()) {
+            (Some(level), Some(complex)) => {
+                complex.method = level.method;
+                complex.solvent = level.solvent.map(str::to_owned);
+            }
+            _ => model.encounter = None,
+        }
     }
 }
 
