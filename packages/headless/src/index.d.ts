@@ -242,8 +242,9 @@ export interface Scene extends EventTarget {
 }
 
 export interface SceneOptions {
-  /** The index of a calculation result. By default the first with orbital
-   * coefficients: a single geometry, else a reaction path. */
+  /** The index of a calculation result, an integer from 0. By default the
+   * first with orbital coefficients: a single geometry, else a reaction
+   * path; in a light save with none, the first with orbitals. */
   result?: number;
 }
 

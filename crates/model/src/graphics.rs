@@ -1378,6 +1378,15 @@ mod tests {
         let value = serde_json::to_value(&graphic).unwrap();
         assert_eq!(value["ir"]["bands"], serde_json::json!([[1700., 120.]]));
         assert_eq!(serde_json::from_value::<Graphic>(value).unwrap(), graphic);
+        let doc = crate::document::Document {
+            graphics: vec![graphic.clone()],
+            ..Default::default()
+        };
+        let selection = crate::editing::selection(&doc, &[graphic.id]);
+        let saved =
+            crate::document::Document::from_native_file(&selection.file_json().unwrap()).unwrap();
+        assert_eq!(saved.version, crate::document::CALCULATIONS);
+        assert_eq!(saved.graphics[0].ir, graphic.ir);
         for kind in [
             GraphicKind::Rectangle,
             GraphicKind::Curve,
