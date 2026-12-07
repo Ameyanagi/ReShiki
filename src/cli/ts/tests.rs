@@ -527,8 +527,9 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
             "irc" => summary.report.connects = false,
             _ => unreachable!(),
         }
-        let (success, table, _, json) = finish_report(&summary);
+        let (success, table, stderr, json) = finish_report(&summary);
         assert!(!success, "{failure}");
+        assert!(!stderr.contains("--images"), "{stderr}");
         let barrier = table
             .lines()
             .find(|line| line.starts_with("Barrier"))
@@ -557,6 +558,48 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
                 "{failure}/{file}"
             );
             assert!(!text.contains("Barrier"));
+        }
+    }
+}
+
+#[test]
+fn failed_saddle_hides_the_barrier_and_suggests_a_finer_band() {
+    for (method, label, images, converged, hint) in [
+        (Method::Gfn2, "GFN2-xTB", 15, true, Some(21)),
+        (Method::Gxtb, "g-xTB", 15, true, Some(21)),
+        (Method::Gfn2, "GFN2-xTB", 22, true, Some(24)),
+        (Method::Gfn2, "GFN2-xTB", 24, true, None),
+        (Method::Gfn2, "GFN2-xTB", 15, false, None),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = command(directory.path());
+        command.method = method;
+        command.images = images;
+        let mut summary = summary(&command);
+        summary.report.neb_converged = converged;
+        summary.report.saddle_converged = false;
+        summary.report.saddle_reason = reshiki_optimize::ts::SaddleReason::HessianBudgetExhausted;
+        summary.report.irc = None;
+        summary.report.connects = false;
+
+        let (success, table, stderr, json) = finish_report(&summary);
+        assert!(!success);
+        assert!(
+            table.contains(&format!(
+                "Barrier       unavailable · {label} candidate is unverified"
+            )),
+            "{table}"
+        );
+        assert_eq!(json["barriers"]["verified"], false);
+        assert!(json["barriers"]["forward"].is_null());
+        assert!(json["barriers"]["reverse"].is_null());
+        if let Some(finer) = hint {
+            assert!(
+                stderr.contains(&format!("Try a finer band with --images {finer}.")),
+                "{stderr}"
+            );
+        } else {
+            assert!(!stderr.contains("--images"), "{stderr}");
         }
     }
 }

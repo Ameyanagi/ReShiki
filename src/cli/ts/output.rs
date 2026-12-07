@@ -102,7 +102,7 @@ mod report {
     use reshiki_optimize::ts::{
         Event, IMAGINARY_CM1, ReactiveStart, SaddleReason, TsError, TsReport,
     };
-    use reshiki_xtb_worker::protocol::{Engine, Method};
+    use reshiki_xtb_worker::protocol::Engine;
     use serde_json::json;
     use std::{
         fs,
@@ -578,11 +578,6 @@ mod report {
                 })
         }
 
-        fn barriers_allowed(&self) -> bool {
-            self.scf.verification_stage().is_none()
-                && (self.command.target_method() != Method::Gxtb || self.failure_reason().is_none())
-        }
-
         pub fn write_table(&self, out: &mut dyn Write) -> Result<(), CliError> {
             let report = &self.report;
             let irc = match &report.irc {
@@ -642,7 +637,7 @@ mod report {
             if let Some(source) = self.source_report {
                 write_retained(source, out)?;
             }
-            let barrier = if self.barriers_allowed() {
+            let barrier = if self.failure_reason().is_none() {
                 format!(
                     "forward {:.2} kcal/mol · reverse {:.2} kcal/mol",
                     report.forward_barrier_kcal(),
@@ -651,7 +646,10 @@ mod report {
             } else if let Some(stage) = self.scf.verification_stage() {
                 format!("unavailable · SCF retry settings used during {stage}")
             } else {
-                "unavailable · g-xTB candidate is unverified".into()
+                format!(
+                    "unavailable · {} candidate is unverified",
+                    self.command.method_label()
+                )
             };
             let path = if self.command.refine.is_some() {
                 format!("R / TS / P profile · saddle {saddle} {} steps", self.steps)
@@ -914,10 +912,10 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 "barriers": {
                     "method": method,
                     "units": "kcal/mol",
-                    "verified": self.failure_reason().is_none(),
+                    "verified": failure.is_none(),
                     "reason": self.scf.verification_warning(),
-                    "forward": self.barriers_allowed().then(|| report.forward_barrier_kcal()),
-                    "reverse": self.barriers_allowed().then(|| report.reverse_barrier_kcal()),
+                    "forward": failure.is_none().then(|| report.forward_barrier_kcal()),
+                    "reverse": failure.is_none().then(|| report.reverse_barrier_kcal()),
                 },
                 "methods": {
                     "energies": method,
