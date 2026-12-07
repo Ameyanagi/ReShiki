@@ -366,10 +366,10 @@ async fn prompt_widgets_keep_existing_answers_and_export_ownership() {
     };
     assert_eq!(owner, tab);
     assert!(matches!(*resolved, Message::SaveExport(ref name, _) if name == "scheme.png"));
-    app.figure_exporting = true;
+    app.figure_exporting = Some(crate::app::figure_export::Origin::Other);
     let close = answer(ui.click(&app, "prompt-close"));
     let task = app.update(Message::Prompt(close));
-    assert!(app.prompt.is_none() && !app.figure_exporting);
+    assert!(app.prompt.is_none() && app.figure_exporting.is_none());
     assert_eq!(
         task.units(),
         0,
