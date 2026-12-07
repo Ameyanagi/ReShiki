@@ -153,29 +153,32 @@ pub fn components(doc: &Document, seeds: impl IntoIterator<Item = u64>) -> Vec<V
         adjacent.entry(a).or_default().push(b);
         adjacent.entry(b).or_default().push(a);
     }
-    let mut seen = HashSet::new();
-    let mut found = Vec::new();
+    // Label each reached atom with its component, then list the components
+    // in one walk of the drawing, so each keeps drawing order.
+    let present: HashSet<u64> = doc.atoms.iter().map(|atom| atom.id).collect();
+    let mut component = HashMap::new();
+    let mut found: Vec<Vec<u64>> = Vec::new();
     for seed in seeds {
-        if seen.contains(&seed) || doc.atom(seed).is_none() {
+        if component.contains_key(&seed) || !present.contains(&seed) {
             continue;
         }
-        let mut members = HashSet::from([seed]);
+        let index = found.len();
+        found.push(Vec::new());
+        component.insert(seed, index);
         let mut pending = vec![seed];
         while let Some(id) = pending.pop() {
-            for id in adjacent.get(&id).into_iter().flatten() {
-                if members.insert(*id) {
-                    pending.push(*id);
+            for &id in adjacent.get(&id).into_iter().flatten() {
+                if let std::collections::hash_map::Entry::Vacant(entry) = component.entry(id) {
+                    entry.insert(index);
+                    pending.push(id);
                 }
             }
         }
-        seen.extend(members.iter().copied());
-        found.push(
-            doc.atoms
-                .iter()
-                .filter(|atom| members.contains(&atom.id))
-                .map(|atom| atom.id)
-                .collect(),
-        );
+    }
+    for atom in &doc.atoms {
+        if let Some(members) = component.get(&atom.id).and_then(|&i| found.get_mut(i)) {
+            members.push(atom.id);
+        }
     }
     found
 }
