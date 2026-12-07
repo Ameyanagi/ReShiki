@@ -2508,8 +2508,7 @@ impl App {
                             images,
                             (charge, unpaired),
                             (free_energy, None),
-                            retry,
-                            Some(level),
+                            (retry, Some(level)),
                         )
                     };
                     return self.xtb_reaction_energy_begin_at_level(
@@ -2530,8 +2529,7 @@ impl App {
                         dialog.free_energy,
                         dialog.energy_fallback.then_some(species),
                     ),
-                    dialog.retry,
-                    None,
+                    (dialog.retry, None),
                 )
             }
             Mode::TransitionState | Mode::Energy => {

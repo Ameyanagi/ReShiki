@@ -877,8 +877,7 @@ impl App {
         images: usize,
         (charge, unpaired): (i32, u32),
         (free_energy, endpoint_fallback): (bool, Option<Vec<energy::Species>>),
-        retry: Option<Retry>,
-        accepted: Option<Level>,
+        (retry, accepted): (Option<Retry>, Option<Level>),
     ) -> Task<Message> {
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
@@ -991,8 +990,7 @@ impl App {
         _images: usize,
         _electronic_state: (i32, u32),
         _options: (bool, Option<Vec<energy::Species>>),
-        _retry: Option<Retry>,
-        _accepted: Option<Level>,
+        _run: (Option<Retry>, Option<Level>),
     ) -> Task<Message> {
         Task::none()
     }
