@@ -2080,7 +2080,7 @@ fn a_both_frame_moves_independently_and_keeps_its_links_through_history_and_file
     let mut history = History::default();
     transaction::apply(&mut doc, &mut history, before.clone(), false).unwrap();
     let read = Document::from_json(&doc.file_json().unwrap()).unwrap();
-    assert_eq!(read.version, crate::document::ELEMENTARY_PROFILE_STEPS);
+    assert_eq!(read.version, crate::document::MAP_PINS);
     assert_eq!(read.models, doc.models);
     assert!(history.undo(&mut doc));
     assert_eq!(doc, before);
