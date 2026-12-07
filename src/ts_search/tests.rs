@@ -48,12 +48,24 @@ fn plan(start: Side) -> TsPlan {
 }
 
 #[test]
-fn no_barrier_suggests_a_stable_start() {
-    let error = failed(ts::TsError::NoBarrier {
-        endpoint: ts::Endpoint::Reactant,
-    });
-    assert!(matches!(error, Failure::Other(message)
-        if message.contains("reactant endpoint") && message.contains("pre-reaction complex")));
+fn no_barrier_suggests_checking_the_named_endpoint() {
+    for (endpoint, expected) in [
+        (
+            ts::Endpoint::Reactant,
+            "No barrier along the path. The climbing image is lower than the reactant endpoint. \
+             Check that the reactant is a stable minimum, or try using solvent.",
+        ),
+        (
+            ts::Endpoint::Product,
+            "No barrier along the path. The climbing image is lower than the product endpoint. \
+             Check that the product is a stable minimum, or try using solvent.",
+        ),
+    ] {
+        let Failure::Other(message) = failed(ts::TsError::NoBarrier { endpoint }) else {
+            panic!("expected a no-barrier message");
+        };
+        assert_eq!(message, expected);
+    }
 }
 
 #[test]
