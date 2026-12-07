@@ -440,8 +440,17 @@ export class ReshikiViewer extends HTMLElement {
       // The molecule first; the orbital follows once its mesh is built.
       await this.#paint();
       this.#select();
-      // An orbital asked for meanwhile decides `ready` instead.
-      for (let showing; showing !== this.#showing;) await (showing = this.#showing);
+      // An orbital asked for meanwhile decides `ready` instead, even one an
+      // `error` listener asks for a microtask or a task after a failure.
+      for (let showing; showing !== this.#showing;) {
+        showing = this.#showing;
+        try {
+          await showing;
+        } catch (error) {
+          await new Promise((resolve) => setTimeout(resolve));
+          if (showing === this.#showing) throw error;
+        }
+      }
       if (current()) this.#settle.resolve(scene);
     } catch (error) {
       if (!current()) return;

@@ -419,13 +419,6 @@ const sources = async (page) => {
       }),
     };
     viewers.beta = make({ src: betaOnly, format: "molden", orbital: "0", orbitals: "0" });
-    // An orbital asked for from the first one's `error` listener decides
-    // `ready`.
-    const recovered = make({ src: `${fixtures}butadiene.rsk`, orbital: "nonsense" });
-    recovered.addEventListener("error", () => recovered.setAttribute("orbital", "HOMO"), {
-      once: true,
-    });
-    viewers.recovered = recovered;
     // An orbital asked for while the first one builds decides `ready`.
     const raced = make({ src: `${fixtures}butadiene.rsk` });
     const status = raced.shadowRoot.querySelector(".status");
@@ -438,6 +431,22 @@ const sources = async (page) => {
     viewers.raced = raced;
     const out = {};
     for (const [key, viewer] of Object.entries(viewers)) out[key] = await settle(viewer);
+    // In a second batch: the queue holds 8 requests across all viewers.
+    // An orbital the first one's `error` listener asks for decides `ready`:
+    // there, a microtask later or a task later.
+    const later = {
+      recovered: (switch_) => switch_(),
+      microtask: (switch_) => queueMicrotask(switch_),
+      task: (switch_) => setTimeout(switch_),
+    };
+    for (const [key, when] of Object.entries(later)) {
+      const viewer = make({ src: `${fixtures}butadiene.rsk`, orbital: "nonsense" });
+      const switch_ = () => viewer.setAttribute("orbital", "HOMO");
+      viewer.addEventListener("error", () => when(switch_), { once: true });
+      viewers[key] = viewer;
+      out[key] = settle(viewer);
+    }
+    for (const key of Object.keys(later)) out[key] = await out[key];
     const index = viewers.index;
     out.options = [...index.shadowRoot.querySelector("select").options]
       .filter((option) => !option.disabled)
@@ -472,6 +481,8 @@ const sources = async (page) => {
   assert.deepEqual(outcome.beta, { ok: 22 });
   assert.deepEqual(outcome.betaPicker, [1, "0"], "on a beta-only file, 0 is its beta orbital");
   assert.deepEqual(outcome.recovered, { ok: 22 }, "an orbital set in the error listener wins");
+  assert.deepEqual(outcome.microtask, { ok: 22 }, "and one set a microtask later");
+  assert.deepEqual(outcome.task, { ok: 22 }, "and one set a task later");
 };
 
 // A page's accent wins over the dark theme's.
