@@ -950,6 +950,7 @@ fn closed(doc: &Document, ids: &[u64]) -> bool {
     let set: HashSet<u64> = ids.iter().copied().collect();
     let molecules: HashSet<u64> = crate::molecule_names::components(doc, ids.iter().copied())
         .into_iter()
+        .flatten()
         .collect();
     set.is_subset(&molecules)
         && doc.atoms.iter().all(|a| {
@@ -1010,7 +1011,7 @@ pub fn model_state(doc: &Document, atom: u64) -> (i32, u32) {
         .and_then(|index| doc.models.get(index))
         .map_or(&[][..], |model| &model.linked_atoms);
     let seeds = std::iter::once(atom).chain(model.iter().copied());
-    state_of(doc, crate::molecule_names::components(doc, seeds))
+    state_of(doc, crate::molecule_names::components(doc, seeds).concat())
 }
 
 fn state_of(doc: &Document, ids: Vec<u64>) -> (i32, u32) {
@@ -1801,6 +1802,25 @@ pub fn stereo_changes(
     atoms: &[Option<u64>],
     frame: &Frame,
 ) -> Result<Vec<StereoChange>, ScienceError> {
+    changes(doc, atoms, frame, false)
+}
+
+/// [`stereo_changes`], refusing a double bond whose drawn E/Z the frame
+/// cannot orient: a substituent on the bond axis.
+pub fn stereo_changes_strict(
+    doc: &Document,
+    atoms: &[Option<u64>],
+    frame: &Frame,
+) -> Result<Vec<StereoChange>, ScienceError> {
+    changes(doc, atoms, frame, true)
+}
+
+fn changes(
+    doc: &Document,
+    atoms: &[Option<u64>],
+    frame: &Frame,
+    strict: bool,
+) -> Result<Vec<StereoChange>, ScienceError> {
     use crate::chemistry::{
         kekulize::Direction,
         stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
@@ -1915,6 +1935,7 @@ pub fn stereo_changes(
             .ok_or(ScienceError::ModelMismatch)
     };
     let mut changes = Vec::new();
+    let mut unreadable = false;
     let centres = state.metadata.atoms.iter().zip(&geometry.metadata.atoms);
     for (i, (drawn, spatial)) in centres.enumerate() {
         // Non-tetrahedral tags are outside this comparison.
@@ -1945,12 +1966,24 @@ pub fn stereo_changes(
             position(bond.b)?,
             position(s1)?,
         );
+        unreadable |= angle.is_none();
         if angle.is_some_and(|angle| (angle < std::f64::consts::FRAC_PI_2) != expected_cis) {
             let change = StereoChange::DoubleBond {
                 atoms: [id(bond.a)?, id(bond.b)?],
             };
             changes.push((bond.a.min(bond.b), change));
         }
+    }
+    // A definite E/Z mismatch on any bond outweighs one that can't be read.
+    if strict
+        && unreadable
+        && !changes
+            .iter()
+            .any(|(_, change)| matches!(change, StereoChange::DoubleBond { .. }))
+    {
+        return Err(ScienceError::Chemistry(
+            "a substituent lies on a double bond's axis".into(),
+        ));
     }
     changes.sort_by_key(|(index, _)| *index);
     Ok(changes.into_iter().map(|(_, change)| change).collect())
@@ -2135,11 +2168,15 @@ fn dihedral(
     s1: crate::chemistry::stereo::Point3,
 ) -> Option<f64> {
     let axis = [b.x - a.x, b.y - a.y, b.z - a.z];
+    let norm = |[x, y, z]: [f64; 3]| x.hypot(y).hypot(z);
+    // A substituent within about 0.06° of the axis, as after rounding to f32,
+    // gives no plane.
     let normal = |[x, y, z]: [f64; 3]| {
         let [u, v, w] = axis;
         let cross = [v * z - w * y, w * x - u * z, u * y - v * x];
-        let length = cross[0].hypot(cross[1]).hypot(cross[2]);
-        (length != 0.0).then(|| cross.map(|component| component / length))
+        let length = norm(cross);
+        (length > 1e-3 * norm(axis) * norm([x, y, z]))
+            .then(|| cross.map(|component| component / length))
     };
     let left = normal([s0.x - a.x, s0.y - a.y, s0.z - a.z])?;
     let right = normal([s1.x - b.x, s1.y - b.y, s1.z - b.z])?;

@@ -407,6 +407,8 @@ pub const CALC_LEVEL: u32 = 49;
 pub const MO_ENERGY_AXES: u32 = 50;
 /// Independently optimized endpoint results stored with transition-state searches.
 pub const INDEPENDENT_ENDPOINTS: u32 = 51;
+/// Placed MO diagram frames sized for a marked break in the energy axis.
+pub const MO_AXIS_BREAKS: u32 = 52;
 /// The route and level saved on a 2→2 search's encounter complex.
 pub const ENCOUNTER_COMPLEXES: u32 = 53;
 
@@ -481,6 +483,7 @@ pub const ENCOUNTER_COMPLEXES: u32 = 53;
 /// | 49 | The drawing's calculation level (method and solvent). |
 /// | 50 | Placed MO diagram frames sized for the linear energy layout. |
 /// | 51 | Independently optimized endpoint energies and geometries saved with transition-state searches. |
+/// | 52 | Compact placed MO diagram frames with a marked break in the energy axis. |
 /// | 53 | The route and level of a 2→2 search's encounter complex. |
 pub const VERSION: u32 = ENCOUNTER_COMPLEXES;
 
@@ -737,9 +740,8 @@ impl Document {
             });
             self.version = EXACT_COLORS;
         }
-        if self.version < MO_ENERGY_AXES && self.graphics.iter().any(|g| g.mo.is_some()) {
+        if self.version < MO_AXIS_BREAKS {
             crate::graphics::MoDiagram::refit_legacy_frames(self);
-            self.require_version(MO_ENERGY_AXES);
         }
     }
     /// Open a native drawing file as the editor does: [`Self::from_json`],
@@ -1047,11 +1049,13 @@ impl Document {
         } else {
             0
         };
-        let mo_floor = if self.graphics.iter().any(|g| g.mo.is_some()) {
-            MO_ENERGY_AXES
-        } else {
-            0
-        };
+        let mo_floor = self
+            .graphics
+            .iter()
+            .filter_map(|g| g.mo.as_deref())
+            .map(crate::graphics::MoDiagram::file_version)
+            .max()
+            .unwrap_or(0);
         let encounter_floor = if self.models.iter().any(|m| m.encounter.is_some()) {
             ENCOUNTER_COMPLEXES
         } else {

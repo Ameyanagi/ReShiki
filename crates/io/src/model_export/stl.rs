@@ -431,6 +431,7 @@ mod tests {
         let b = [1.5, 0.3, 0.7];
         let geometry = Geometry {
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             balls: vec![
                 Ball {
@@ -464,6 +465,7 @@ mod tests {
     fn high_symmetry_grid_ties_survive_stl_quantization_at_print_sizes() {
         let geometry = Geometry {
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             balls: vec![Ball {
                 atom: 0,
@@ -485,6 +487,7 @@ mod tests {
     fn overlapping_balls_have_no_internal_shells() {
         let geometry = Geometry {
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             balls: vec![
                 Ball {
@@ -516,6 +519,7 @@ mod tests {
         let geometry = Geometry {
             balls: vec![],
             bonds: vec![],
+            dashes: vec![],
             glossy: false,
             ellipsoids: vec![Ellipsoid {
                 center: [0.; 3],
@@ -566,6 +570,7 @@ mod tests {
         let b = [1.4, 0.2, -0.3];
         let geometry = Geometry {
             balls: vec![],
+            dashes: vec![],
             glossy: false,
             ellipsoids: vec![
                 Ellipsoid {
@@ -654,6 +659,7 @@ mod tests {
     fn disconnected_molecular_fragments_remain_closed() {
         let geometry = Geometry {
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             balls: vec![
                 Ball {
@@ -748,6 +754,7 @@ mod tests {
     fn refuses_sizes_and_resolution_budgets_that_cannot_be_represented() {
         let geometry = Geometry {
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             balls: vec![Ball {
                 atom: 0,
@@ -764,6 +771,7 @@ mod tests {
             encode(
                 &Geometry {
                     ellipsoids: vec![],
+                    dashes: vec![],
                     glossy: false,
                     balls: vec![],
                     bonds: vec![]
@@ -774,6 +782,7 @@ mod tests {
         );
         let geometry = Geometry {
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
             balls: vec![Ball {
                 atom: 0,
