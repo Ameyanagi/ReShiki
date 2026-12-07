@@ -404,6 +404,8 @@ pub const FORMING_DISTANCE_SCAN: u32 = 48;
 pub const CALC_LEVEL: u32 = 49;
 /// Placed MO diagram frames sized for the linear energy layout.
 pub const MO_ENERGY_AXES: u32 = 50;
+/// Placed MO diagram frames sized for a marked break in the energy axis.
+pub const MO_AXIS_BREAKS: u32 = 52;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -472,7 +474,8 @@ pub const MO_ENERGY_AXES: u32 = 50;
 /// | 48 | Forming-distance scans with mirror labels on canonical orbitals. |
 /// | 49 | The drawing's calculation level (method and solvent). |
 /// | 50 | Placed MO diagram frames sized for the linear energy layout. |
-pub const VERSION: u32 = MO_ENERGY_AXES;
+/// | 52 | Compact placed MO diagram frames with a marked break in the energy axis. |
+pub const VERSION: u32 = MO_AXIS_BREAKS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -727,9 +730,8 @@ impl Document {
             });
             self.version = EXACT_COLORS;
         }
-        if self.version < MO_ENERGY_AXES && self.graphics.iter().any(|g| g.mo.is_some()) {
+        if self.version < MO_AXIS_BREAKS {
             crate::graphics::MoDiagram::refit_legacy_frames(self);
-            self.require_version(MO_ENERGY_AXES);
         }
     }
     /// Open a native drawing file as the editor does: [`Self::from_json`],
@@ -1021,11 +1023,13 @@ impl Document {
         } else {
             0
         };
-        let mo_floor = if self.graphics.iter().any(|g| g.mo.is_some()) {
-            MO_ENERGY_AXES
-        } else {
-            0
-        };
+        let mo_floor = self
+            .graphics
+            .iter()
+            .filter_map(|g| g.mo.as_deref())
+            .map(crate::graphics::MoDiagram::file_version)
+            .max()
+            .unwrap_or(0);
         drawing_floor
             .max(pin_floor)
             .max(pair_floor)

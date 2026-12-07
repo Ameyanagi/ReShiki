@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{BracketSides, Graphic, GraphicKind, GraphicStyle, LinePattern, PathCommand};
 use crate::{
-    document::{Annotation, Document, Point, text_angle},
+    document::{Annotation, Document, MO_AXIS_BREAKS, MO_ENERGY_AXES, Point, text_angle},
     models3d::{self, Model3d, surface::Figure},
     orbital_levels::{Column, DEGENERATE_EV},
     scene::Primitive,
@@ -14,6 +14,9 @@ use crate::{
     style::{self, DrawingStyle},
     typography::{TextFormat, TextStyle},
 };
+
+mod axis;
+use axis::BrokenAxis;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,16 +149,48 @@ impl MoDiagram {
         (layout.width, layout.height)
     }
 
-    /// Expand a legacy frame to the linear layout while preserving its scale.
-    pub(crate) fn refit_legacy_frames(doc: &mut Document) {
-        for graphic in &mut doc.graphics {
-            if let Some(mo) = graphic.mo.as_deref() {
-                let mut old_width = 0.;
-                let layout = Layout::build(mo, &doc.drawing_style, Some(&mut old_width));
-                let factor = layout.width / old_width;
-                graphic.axis_x = Point::new(graphic.axis_x.x * factor, graphic.axis_x.y * factor);
-            }
+    pub(crate) fn file_version(&self) -> u32 {
+        if BrokenAxis::new(self).is_some() {
+            MO_AXIS_BREAKS
+        } else {
+            MO_ENERGY_AXES
         }
+    }
+
+    /// Refit saved frames while preserving both scales and the affine basis.
+    pub(crate) fn refit_legacy_frames(doc: &mut Document) {
+        let pre_linear = doc.version < MO_ENERGY_AXES;
+        let mut floor = doc.version;
+        for graphic in &mut doc.graphics {
+            let Some(mo) = graphic.mo.as_deref() else {
+                continue;
+            };
+            let broken = BrokenAxis::new(mo);
+            if !pre_linear && broken.is_none() {
+                continue;
+            }
+            let mut old_width = 0.;
+            let linear = Layout::build(
+                mo,
+                &doc.drawing_style,
+                pre_linear.then_some(&mut old_width),
+                None,
+            );
+            let old_width = if pre_linear { old_width } else { linear.width };
+            let (width, height) = if let Some(broken) = &broken {
+                floor = MO_AXIS_BREAKS;
+                let layout = Layout::build(mo, &doc.drawing_style, None, Some(broken));
+                (layout.width, layout.height)
+            } else {
+                floor = floor.max(MO_ENERGY_AXES);
+                (linear.width, linear.height)
+            };
+            let x = width / old_width;
+            let y = height / linear.height;
+            graphic.axis_x = Point::new(graphic.axis_x.x * x, graphic.axis_x.y * x);
+            graphic.axis_y = Point::new(graphic.axis_y.x * y, graphic.axis_y.y * y);
+        }
+        doc.require_version(floor);
     }
 
     /// The smallest range that also shows this level, within the stepper limits.
@@ -485,10 +520,15 @@ thread_local! {
 
 impl Layout {
     fn new(mo: &MoDiagram, style: &DrawingStyle) -> Self {
-        Self::build(mo, style, None)
+        Self::build(mo, style, None, BrokenAxis::new(mo).as_ref())
     }
 
-    fn build(mo: &MoDiagram, style: &DrawingStyle, legacy_width: Option<&mut f32>) -> Self {
+    fn build(
+        mo: &MoDiagram,
+        style: &DrawingStyle,
+        legacy_width: Option<&mut f32>,
+        broken: Option<&BrokenAxis>,
+    ) -> Self {
         #[cfg(feature = "canvas-metrics")]
         LAYOUTS.update(|n| n + 1);
         let font = style.text_style();
@@ -513,13 +553,19 @@ impl Layout {
         let lumo = frontier(gap_columns, Column::lumo, |a, b| b.total_cmp(a));
         let (column_groups, energies) =
             shared_rows(mo, closed, [homo.map(|(at, _)| at), lumo.map(|(at, _)| at)]);
-        let (ticks, unit) = axis_ticks(mo.columns.iter().zip(&column_groups).flat_map(
-            |(column, groups)| {
-                groups
-                    .iter()
-                    .flat_map(move |g| g.energies(column).iter().copied())
-            },
-        ));
+        let continuous;
+        let (ticks, unit) = if let Some(broken) = broken {
+            (broken.ticks.as_slice(), broken.unit)
+        } else {
+            continuous = axis_ticks(mo.columns.iter().zip(&column_groups).flat_map(
+                |(column, groups)| {
+                    groups
+                        .iter()
+                        .flat_map(move |g| g.energies(column).iter().copied())
+                },
+            ));
+            (continuous.0.as_slice(), continuous.1)
+        };
 
         let mut columns: Vec<_> = mo
             .columns
@@ -563,7 +609,10 @@ impl Layout {
         let gap = homo
             .zip(lumo)
             .map(|((hi, he), (li, le))| (hi, li, format!("gap {} eV", signed(le - he))));
-        let bracket = axis + em + gap.as_ref().map_or(0., |(_, _, text)| width_of(text, em));
+        const BREAK_LABEL: &str = "Axis break";
+        let break_width = broken.map_or(0., |_| width_of(BREAK_LABEL, tick_size));
+        let gap_width = gap.as_ref().map_or(0., |(_, _, text)| width_of(text, em));
+        let bracket = axis + em + gap_width.max(break_width);
         let picture_side = style.bond_length_world * 2.2;
         let picture_counts: Vec<_> = columns
             .iter()
@@ -605,13 +654,15 @@ impl Layout {
         let spacing = em * 1.45;
         let top = em * 2.5;
         let gaps = energies.len().saturating_sub(1);
-        let plot_height = (gaps as f32 * spacing).max(em * 6.);
+        let display = |energy| broken.map_or(energy, |axis| axis.display(energy));
+        let low = display(ticks.first().copied().unwrap_or(-1.));
+        let high = display(ticks.last().copied().unwrap_or(1.));
+        let axis_height = broken.map_or(0., |axis| axis.minimum_height(em, high - low));
+        let plot_height = (gaps as f32 * spacing).max(em * 6.).max(axis_height);
         let pictures_height = picture_count as f32 * (picture_side + em * 0.25);
         let height = (top + plot_height + em * 1.4).max(pictures_height + em * 2.);
         let bottom = height - em * 1.4;
-        let low = ticks.first().copied().unwrap_or(-1.);
-        let high = ticks.last().copied().unwrap_or(1.);
-        let y = |energy| top + (bottom - top) * ((high - energy) / (high - low)) as f32;
+        let y = |energy| top + (bottom - top) * ((high - display(energy)) / (high - low)) as f32;
         let label_positions: Vec<_> = energies
             .into_iter()
             .enumerate()
@@ -683,11 +734,36 @@ impl Layout {
             tick_size,
             None,
         );
-        let mut lines = vec![vec![
-            Point::new(axis, top - em * 0.5),
+        let mut lines = vec![];
+        let mut start = top - em * 0.5;
+        if let Some(broken) = broken {
+            for gap in broken.breaks.iter().rev() {
+                let centre = (y(gap.lo) + y(gap.hi)) / 2.;
+                lines.push(vec![
+                    Point::new(axis, start),
+                    Point::new(axis, centre - em * 0.55),
+                ]);
+                for slash in [centre - em * 0.18, centre + em * 0.18] {
+                    lines.push(vec![
+                        Point::new(axis - em * 0.32, slash + em * 0.18),
+                        Point::new(axis + em * 0.32, slash - em * 0.18),
+                    ]);
+                }
+                label(
+                    BREAK_LABEL.into(),
+                    axis + em * 0.55,
+                    centre,
+                    tick_size,
+                    None,
+                );
+                start = centre + em * 0.55;
+            }
+        }
+        lines.push(vec![
+            Point::new(axis, start),
             Point::new(axis, bottom + em * 0.5),
-        ]];
-        for (tick, text) in ticks.into_iter().zip(tick_labels) {
+        ]);
+        for (&tick, text) in ticks.iter().zip(tick_labels) {
             let y = y(tick);
             lines.push(vec![Point::new(axis - em * 0.25, y), Point::new(axis, y)]);
             let x = axis - em * 0.45 - width_of(&text, tick_size);
@@ -1282,6 +1358,13 @@ fn axis_ticks(energies: impl Iterator<Item = f64>) -> (Vec<f64>, f64) {
     let target = ((hi - lo) / 3.)
         .max(0.2)
         .max(lo.abs().max(hi.abs()) * f64::EPSILON * 4.);
+    let (step, grid) = axis_step(target);
+    let first = (lo / grid).floor() * grid;
+    let count = (((hi - first) / step).ceil() as usize + 1).clamp(3, 5);
+    ((0..count).map(|i| first + i as f64 * step).collect(), unit)
+}
+
+fn axis_step(target: f64) -> (f64, f64) {
     let magnitude = 10f64.powf(target.log10().floor());
     let step = [1., 2., 2.5, 4., 5., 10.]
         .into_iter()
@@ -1293,9 +1376,7 @@ fn axis_ticks(energies: impl Iterator<Item = f64>) -> (Vec<f64>, f64) {
     } else {
         step
     };
-    let first = (lo / grid).floor() * grid;
-    let count = (((hi - first) / step).ceil() as usize + 1).clamp(3, 5);
-    ((0..count).map(|i| first + i as f64 * step).collect(), unit)
+    (step, grid)
 }
 
 fn signed(value: f64) -> String {

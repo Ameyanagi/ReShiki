@@ -998,6 +998,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/graphics/heads.rs`
 - `crates/model/src/graphics/ir_figure.rs`: Stored parameters for a placed, editable infrared spectrum figure.
 - `crates/model/src/graphics/mo_diagram.rs`: A placed molecular orbital diagram and its vector layout.
+- `crates/model/src/graphics/mo_diagram/axis.rs`: A compact energy axis that omits empty intervals while keeping one vertical scale.
 - `crates/model/src/graphics/panel.rs`: Figure panels, rectangles with a tint, rounded corners, titles and dividers.
 - `crates/model/src/graphics/path.rs`: Connected path nodes and their editable Bézier constraints.
 - `crates/model/src/graphics/path/smooth.rs`

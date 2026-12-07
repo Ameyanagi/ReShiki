@@ -104,6 +104,31 @@ fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
 }
 
 #[test]
+fn wide_diagram_exports_the_axis_break_and_both_energy_bands() {
+    let mut doc = diagram();
+    let graphic = &mut doc.graphics[0];
+    let mo = graphic.mo.as_mut().unwrap();
+    mo.pictures.clear();
+    mo.columns[0].energies_ev[0] = -560.;
+    let (w, h) = mo.natural_size(&doc.drawing_style);
+    graphic.axis_x = Point::new(w, 0.);
+    graphic.axis_y = Point::new(0., h);
+    let svg = crate::scene::svg(&doc);
+    assert!(svg.contains("Axis break"));
+    let xml = write(&doc, Options::default()).unwrap();
+    let decoded = crate::exchange::from_cdx(&crate::exchange::to_cdx(&xml).unwrap()).unwrap();
+    for xml in [&xml, &decoded] {
+        let tree = roxmltree::Document::parse(xml).unwrap();
+        for name in ["Axis break", "HOMO−1  −560.00 eV", "LUMO  −6.02 eV"] {
+            assert!(
+                tree.descendants().any(|node| node.text() == Some(name)),
+                "missing {name} from exported diagram"
+            );
+        }
+    }
+}
+
+#[test]
 fn resized_mo_diagram_labels_roundtrip_through_the_strict_cdxml_and_cdx_reader() {
     // A default diagram at 40% and a natural-size 4 pt diagram both have
     // 3.28 pt tick labels. An enlarged, turned diagram also exercises the
