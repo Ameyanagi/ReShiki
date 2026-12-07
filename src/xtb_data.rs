@@ -5,6 +5,8 @@ use crate::{
 };
 use reshiki_xtb_jobs::{Evaluation, method::supports_solvent};
 
+#[doc(hidden)]
+pub mod arrow;
 pub mod species;
 pub mod ts;
 

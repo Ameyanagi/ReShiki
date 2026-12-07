@@ -172,8 +172,10 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   ring's centre; the scene draws a bond to every ring atom.
 - The scene draws one calculation result: `{ result }` picks it by index, or
   the first with orbital coefficients is used, a single geometry before a
-  reaction path. A path lists its canonical orbitals as at its transition
-  state, and its IBO-style localized orbitals (`{ ibo: 0 }`).
+  reaction path; in a light save with none, the first with orbitals, which
+  draws its molecule and lists its levels. A path lists its canonical
+  orbitals as at its transition state, and its IBO-style localized orbitals
+  (`{ ibo: 0 }`).
 - A reaction path draws any of its frames as a placed path animation does:
   one scale for every frame, each frame with its nearest orbital sample, and
   each canonical orbital following its character along the path.
@@ -229,6 +231,61 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   atoms piled on one another in a reaction path, but also dense metal clusters (in a 15-atom
   caesium cluster each atom has 14).
 - `render` takes `idPrefix` too, as `renderSvg` does.
+
+## Viewer element
+
+`@ameyanagi/reshiki-headless/viewer` defines `<reshiki-viewer>`: a scene a
+reader can turn, zoom and, on a reaction path, scrub or play.
+
+```html
+<script type="module">
+  import "@ameyanagi/reshiki-headless/viewer";
+</script>
+<reshiki-viewer src="claisen.rsk" orbital="HOMO" frame="TS"></reshiki-viewer>
+```
+
+- A drag or one finger turns the model as the desktop does. A pinch,
+  Ctrl/⌘ with the wheel, or the − + buttons zoom, and two fingers or Shift
+  with a drag pan. A plain wheel scrolls the page. Lines grow with the
+  zoom, as zooming into a figure does. While it turns, the viewer draws the
+  turning mesh, then the full picture 150 ms after the last move.
+- With the model focused, the arrow keys turn it by 10°, `+` and `-` zoom,
+  `0` fits, Home resets, and Page Up and Page Down step a path's frames. Tab
+  and Escape are left to the page, so focus never stays in the viewer.
+- On a path, ▶ plays the frames from reactant to product at about 15 a
+  second, and the slider scrubs them. Playback is not offered when the
+  reader asks for reduced motion.
+- Attributes: `src` (a `.rsk`, or a URL whose path ends in `.molden`),
+  `format` and `result` (an index) as `openScene` takes them; `orbital`, one
+  or more orbitals to show (`HOMO`, `LUMO+1`, an index in its spin column,
+  `ibo:0`, each after `beta:` for the beta column, else alpha or the only
+  column kept); `orbitals`, the picker's list, named the same way (by
+  default HOMO−3 to LUMO+3, where the file keeps their coefficients, and a
+  path's localized orbitals); `iso`; `frame`
+  (an index, `R`, `TS` or `P`); `rotation` (`w x y z`); `theme` (`light`,
+  `dark` or `auto`); and `controls`, the controls to show out of `frame`,
+  `play`, `picker`, `iso`, `zoom` and `reset` (all by default).
+- `rotation`, `frame`, `zoom`, `iso`, `reset()` and `fit()` set the view from
+  script, without a `change` event; `scene` is the open scene. `ready`
+  resolves once the orbital's picture is on the page, and rejects if the file
+  cannot be opened or the orbital asked for cannot be drawn. `change` fires
+  once per finished drag, pinch, wheel zoom, key press or control, with the
+  view in `event.detail`; `error` fires with each such failure. A file
+  without orbital coefficients shows its molecule and "Orbital needs full
+  results".
+- It renders in a shadow root. Style it through `::part()` (`stage`,
+  `picture`, `status`, `bar`, `button`, `frame`, `picker`, `iso`, …) and the
+  `--reshiki-viewer-ink`, `-muted`, `-bar`, `-border`, `-accent`, `-button` and
+  `-min-height` custom properties, which win over both themes. Every viewer on a page shares the
+  package's one rendering worker.
+
+`examples/viewer.html` shows three viewers; serve it on this machine with
+`bun packages/headless/examples/serve.ts` after building (it serves only the
+demo, the package and the scene fixtures). The optional
+`browser-tests/viewer.mjs` checks dragging, keys, focus, zoom, playback,
+`change` and `ready`, and reattaching in
+Chromium, Firefox and WebKit through Playwright, without a server; run it
+with Node (`node packages/headless/browser-tests/viewer.mjs`).
 
 ## Predict NMR
 

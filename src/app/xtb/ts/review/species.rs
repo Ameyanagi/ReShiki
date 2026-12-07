@@ -6,7 +6,7 @@ use reshiki::reactions::review::HYDROGEN;
 use reshiki::reactions::review::{
     self, condition_parts, counts, difference, hydrogen_token, imbalance,
 };
-pub(super) use reshiki::reactions::review::{hydrogen_conditions, species_formula, ts_state};
+pub(super) use reshiki::reactions::review::{hydrogen_conditions, ts_state};
 use reshiki::reactions::ts_plan::{TsPlan, TsPlanError};
 use reshiki::reactions::{self, Participant, Reaction};
 use std::collections::HashSet;

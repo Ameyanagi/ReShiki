@@ -40,6 +40,8 @@ use std::{
 
 mod discovery;
 mod drawn;
+#[doc(hidden)]
+pub mod launch;
 pub use discovery::{Discovered, DiscoveredEdge, DiscoveredGap};
 pub use drawn::Drawings;
 

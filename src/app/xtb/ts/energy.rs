@@ -11,12 +11,11 @@ use iced::{Element, Task};
 use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
 use reshiki::science::{self, Freshness};
+pub(in crate::app::xtb) use reshiki::xtb_data::species::Species;
 use std::sync::{Arc, Weak};
 
 use reshiki_xtb_jobs::conformers::KCAL_PER_HARTREE;
 const TEMPERATURE_K: f64 = 298.15;
-
-pub(in crate::app::xtb) use reshiki::reactions::review::Species;
 
 #[derive(Default)]
 pub(in crate::app::xtb) struct State {
