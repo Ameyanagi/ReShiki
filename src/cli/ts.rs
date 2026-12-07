@@ -35,17 +35,22 @@ pub(super) fn run(
 ) -> Result<bool, CliError> {
     output::check_destinations(&command).map_err(CliError::Failed)?;
     let mut partial = output::PartialRun::default();
-    let result = run_search(&mut command, &mut partial, out, err);
+    let result = match run_search(&mut command, &mut partial, out, err) {
+        Err(CliError::Failed(reason)) => {
+            let _ = writeln!(err, "{}{reason}", super::ERROR_PREFIX);
+            if !partial.exporting
+                && let Err(error) = partial.write_failure(&command, &reason)
+            {
+                let _ = writeln!(err, "reshiki: could not save the failed search: {error}");
+            }
+            Ok(false)
+        }
+        result => result,
+    };
     if result.is_ok()
         && let Some(warning) = partial.scf.summary().temperature_warning()
     {
         let _ = writeln!(err, "reshiki: {warning}");
-    }
-    if let Err(CliError::Failed(reason)) = &result
-        && !partial.exporting
-        && let Err(error) = partial.write_failure(&command, reason)
-    {
-        let _ = writeln!(err, "reshiki: could not save the failed search: {error}");
     }
     result
 }

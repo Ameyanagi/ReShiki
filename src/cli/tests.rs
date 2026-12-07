@@ -1853,11 +1853,16 @@ async fn ts_preflight_rejects_json_collisions_with_the_output_directory_and_its_
     let out_dir = temp.path().join("out");
     let structure = out_dir.join("ts.xyz");
     let candidate = out_dir.join("candidate.xyz");
+    let candidate_hessian = out_dir.join("candidate.hess");
     let cases = [
         (out_dir.clone(), &out_dir),
         (temp.path().join("absent/../out"), &out_dir),
         (temp.path().join("absent/../out/ts.xyz"), &structure),
         (temp.path().join("absent/../out/candidate.xyz"), &candidate),
+        (
+            temp.path().join("absent/../out/candidate.hess"),
+            &candidate_hessian,
+        ),
     ];
     let mut results = Vec::new();
     for (json, target) in cases {

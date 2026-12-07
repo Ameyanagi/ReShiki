@@ -624,7 +624,7 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
             "product.xyz",
             "candidate.xyz",
             "path.xyz",
-            "irc.xyz",
+            "candidate-irc.xyz",
         ] {
             let text =
                 std::fs::read_to_string(command.out_dir.as_ref().unwrap().join(file)).unwrap();
@@ -693,6 +693,8 @@ fn unverified_refinement_exports_only_a_named_candidate() {
     assert!(!dir.join("irc.xyz").exists());
     let candidate = std::fs::read_to_string(dir.join("candidate.xyz")).unwrap();
     assert!(candidate.contains("Unverified candidate"));
+    let hessian = std::fs::read_to_string(dir.join("candidate.hess")).unwrap();
+    assert!(hessian.contains("5.0000000000E-01"), "{hessian}");
     assert!(
         table.starts_with("Unverified candidate · GFN2-xTB"),
         "{table}"
@@ -740,6 +742,7 @@ fn invalid_saddle_keeps_the_highest_interior_band_image_without_frequencies() {
     assert!(dir.join("path.xyz").exists());
     assert!(!dir.join("ts.xyz").exists());
     assert!(!dir.join("ts.hess").exists());
+    assert!(!dir.join("candidate.hess").exists());
     let json: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("report.json")).unwrap()).unwrap();
     assert_eq!(json["stage"], "saddle");
@@ -748,6 +751,18 @@ fn invalid_saddle_keeps_the_highest_interior_band_image_without_frequencies() {
     assert_eq!(json["candidate"]["image"], 3);
     assert_eq!(json["candidate"]["energy_eh"], 0.03);
     assert!(json["frequencies_cm1"].is_null());
+
+    let mut json_only = self::command(directory.path());
+    json_only.out_dir = None;
+    json_only.json = Some(directory.path().join("only.json"));
+    partial.write_failure(&json_only, &reason).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(json_only.json.unwrap()).unwrap()).unwrap();
+    assert_eq!(json["candidate"]["numbers"], serde_json::json!([6, 1]));
+    assert_eq!(
+        json["candidate"]["positions_bohr"],
+        serde_json::json!(positions[2])
+    );
 }
 
 #[test]
@@ -1294,7 +1309,7 @@ pub(in crate::cli) fn worker_failure_keeps_characterized_candidate_and_files() {
         "product.xyz",
         "candidate.xyz",
         "path.xyz",
-        "irc.xyz",
+        "candidate-irc.xyz",
     ] {
         let path = command.out_dir.as_ref().unwrap().join(name);
         assert!(
@@ -1306,6 +1321,9 @@ pub(in crate::cli) fn worker_failure_keeps_characterized_candidate_and_files() {
     let dir = command.out_dir.as_ref().unwrap();
     assert!(!dir.join("ts.hess").exists());
     assert!(!dir.join("ts.xyz").exists());
+    assert!(!dir.join("irc.xyz").exists());
+    let hessian = std::fs::read_to_string(dir.join("candidate.hess")).unwrap();
+    assert!(hessian.contains("2.5000000000E-01"), "{hessian}");
 }
 
 #[test]

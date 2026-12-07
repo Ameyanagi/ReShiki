@@ -808,33 +808,32 @@ fn characterize<P: Potential, T>(
         diagnostics: saddle_diagnostics,
         hessian,
     } = refinement;
-    // The endpoint guard only excludes near-coincidence. A characterized
-    // molecular saddle needs more separation than that numerical limit.
+    // These are geometry sanity limits, independent of the optimizer's
+    // headroom. Recovery can legitimately find a peak above a coarse band.
+    const MIN_SADDLE_SEPARATION_ANGSTROM: f64 = 0.5;
+    const MAX_SADDLE_EXCESS_KCAL: f64 = 100.;
     for a in 0..search.numbers.len() {
         for b in a + 1..search.numbers.len() {
-            let separation = endpoint::distance(&ts.positions, a, b);
-            if separation < 0.5 {
+            let separation = endpoint::distance(&ts.positions, a, b) * crate::ANGSTROM_PER_BOHR;
+            if separation < MIN_SADDLE_SEPARATION_ANGSTROM {
                 return Err(TsError::InvalidSaddle(format!(
-                    "atoms {} and {} are {:.3} Å apart",
+                    "atoms {} and {} are {separation:.3} Å apart",
                     a + 1,
-                    b + 1,
-                    separation * crate::ANGSTROM_PER_BOHR
+                    b + 1
                 )));
             }
         }
     }
-    if saddle_reason == SaddleReason::EnergyCeiling {
-        let peak = band
-            .path
-            .iter()
-            .map(|image| image.energy)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let excess = (ts.energy - peak) * KCAL_PER_HARTREE;
-        if excess > search.options.saddle_headroom_kcal {
-            return Err(TsError::InvalidSaddle(format!(
-                "energy is {excess:.1} kcal/mol above the path"
-            )));
-        }
+    let peak = band
+        .path
+        .iter()
+        .map(|image| image.energy)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let excess = (ts.energy - peak) * KCAL_PER_HARTREE;
+    if excess > MAX_SADDLE_EXCESS_KCAL {
+        return Err(TsError::InvalidSaddle(format!(
+            "energy is {excess:.1} kcal/mol above the path"
+        )));
     }
     // The exact Hessian that certified the Newton displacement also supplies the
     // spectrum. Rotate it with the fitted geometry so the reported mode and IRC

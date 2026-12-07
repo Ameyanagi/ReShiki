@@ -769,12 +769,12 @@ fn saved_arrow_with_an_unrelated_attachment_stays_unbound() {
 }
 
 #[tokio::test]
-#[ignore = "Opt-in renderer check: needs a graphics adapter"]
-async fn invalid_saddle_is_shown_as_a_geometry_failure_without_a_saved_result() {
+#[ignore = "Opt-in desktop capture with a replayed geometry failure"]
+async fn capture_invalid_saddle_geometry_failure() {
     let (mut app, arrow) = start();
     finish_model(&mut app);
     let serial = app.tab.xtb.run.as_ref().unwrap().serial;
-    let reason = "Saddle refinement produced an unphysical geometry: atoms 5 and 6 are 0.164 Å apart. Check the endpoint geometries.";
+    let reason = "Saddle refinement produced an unphysical geometry: atoms 5 and 6 are 0.164 Å apart. Try a finer path with more images.";
     send(
         &mut app,
         XtbAction::TsEvent(

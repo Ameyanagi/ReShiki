@@ -105,14 +105,16 @@ mod report {
     use crate::cli::ts::{geometry::MovingHydrogen, worker::HessianAnalysis};
     use crate::xtb_pool::{ScfSummary, ScfTrace};
 
-    const OUTPUTS: [&str; 9] = [
+    const OUTPUTS: [&str; 11] = [
         "reactant.xyz",
         "product.xyz",
         "ts.xyz",
         "candidate.xyz",
         "path.xyz",
         "irc.xyz",
+        "candidate-irc.xyz",
         "ts.hess",
+        "candidate.hess",
         "report.json",
         "irc-path.json",
     ];
@@ -405,6 +407,8 @@ mod report {
                         "kind": "highest_neb_image",
                         "image": image + 1,
                         "energy_eh": point.energy,
+                        "numbers": self.numbers,
+                        "positions_bohr": point.positions,
                     })),
                     "endpoints_relaxed": self.endpoints_relaxed(),
                     "settings": {
@@ -786,15 +790,13 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 multiplicity: self.uhf + 1,
                 drawing_atoms: Vec::new(),
             };
-            let hessian = if verified {
-                let analysis = self.worker_check.as_ref().map_err(Clone::clone)?;
-                Some(
-                    write_orca_hess(&frame, &analysis.hessian)
-                        .map_err(|error| error.to_string())?,
-                )
-            } else {
-                None
-            };
+            let hessian = self
+                .worker_check
+                .as_ref()
+                .map_or(report.hessian.as_slice(), |analysis| {
+                    analysis.hessian.as_slice()
+                });
+            let hessian = write_orca_hess(&frame, hessian).map_err(|error| error.to_string())?;
             let annotation = format!(
                 " method={} verification={}",
                 self.command.method_key(),
@@ -864,12 +866,20 @@ Work          {} gradients · {} Hessians · {:.1} s",
             for (name, text) in outputs {
                 io::write_output(&dir.join(name), text.as_bytes(), false)?;
             }
-            if let Some(hessian) = hessian {
-                io::write_output(&dir.join("ts.hess"), hessian.as_bytes(), false)?;
-            }
+            let hessian_file = if verified {
+                "ts.hess"
+            } else {
+                "candidate.hess"
+            };
+            io::write_output(&dir.join(hessian_file), hessian.as_bytes(), false)?;
             if let Some(branches) = &report.irc {
+                let irc_file = if verified {
+                    "irc.xyz"
+                } else {
+                    "candidate-irc.xyz"
+                };
                 let text = irc_xyz(self.numbers, &report.ts, branches, center, &annotation);
-                io::write_output(&dir.join("irc.xyz"), text.as_bytes(), false)?;
+                io::write_output(&dir.join(irc_file), text.as_bytes(), false)?;
             }
             if let Some(text) = self.irc_path(&frame)? {
                 io::write_output(&dir.join("irc-path.json"), text.as_bytes(), false)?;

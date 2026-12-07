@@ -1547,7 +1547,7 @@ fn failed(error: impl Into<ts::TsError>) -> Failure {
              Check that the {endpoint} is a stable minimum, or try using solvent."
         )),
         ts::TsError::InvalidSaddle(detail) => Failure::Other(format!(
-            "Saddle refinement produced an unphysical geometry: {detail}. Check the endpoint geometries."
+            "Saddle refinement produced an unphysical geometry: {detail}. Try a finer path with more images."
         )),
         ts::TsError::Scf(message) => Failure::Scf(message),
         ts::TsError::Image { index, source } if source.is_scf() => Failure::Scf(format!(

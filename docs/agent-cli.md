@@ -1181,9 +1181,12 @@ An unverified candidate prints `Barrier unavailable`. Both numeric
 `barriers` fields are `null` in JSON. Its structure is saved as `candidate.xyz`.
 Its coordinates and energy are available under `structures.candidate` and
 `energies.candidate`, with the corresponding `ts` fields set to `null`.
+Use `candidate.hess` with `candidate.xyz` to retry the refinement in ORCA.
 If refinement produces an unphysical geometry, the program skips frequency
 analysis and saves the highest evaluated interior NEB image as `candidate.xyz`
-when a band is available. The report identifies that image as a path seed.
+when a band is available. The failed report's top-level `candidate` object
+records its `kind` (`highest_neb_image`), 1-based `image`, `energy_eh`, atomic
+`numbers`, and flattened Cartesian `positions_bohr`, including with `--json` alone.
 If saddle refinement fails after NEB convergence, the search suggests
 a larger `--images` value when the band can still be made finer. The suggestion
 is part of the stderr diagnostic, `failure_reason`, and `barriers.reason`. A failed refinement
@@ -1205,9 +1208,9 @@ stopping reason in `saddle.reason` and optional SCF failures in
 from the reactant side through the TS to the product side. The two relaxed
 ends are included when they fit within the 1,000-frame import limit. When refinement
 is unconverged or the engine imaginary count differs from one, IRC is skipped.
-`irc.xyz` is written only when IRC branches are available. A verified saddle's
-`ts.hess` uses the worker's Cartesian Hessian and can be read with ORCA's
-`InHess Read`.
+For an unverified saddle, available branches are saved in `candidate-irc.xyz`.
+The ORCA-format `ts.hess` or `candidate.hess` uses the worker's Cartesian Hessian
+when available and the engine's Hessian otherwise.
 The version 2 JSON report includes spectra, IRC branch labels and energies, convergence,
 work counts and the hydrogen mapping review. `irc_error` and `worker_check_error`
 record verification failures when present. For each of `irc.plus` and `irc.minus`,

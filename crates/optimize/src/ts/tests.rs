@@ -866,9 +866,23 @@ fn unphysical_refinement_is_rejected_before_frequency_analysis() {
     let peak = &band.path[band.climbing];
     let mut collapsed = peak.clone();
     collapsed.positions[0..6].copy_from_slice(&[0., 0., 0., 0., 0., 0.31]);
+    let mut compressed = collapsed.clone();
+    compressed.positions[5] = 0.4 / crate::ANGSTROM_PER_BOHR;
     let mut too_high = peak.clone();
     too_high.energy += 60.;
-    for (point, detail) in [(collapsed, "atoms 1 and 2"), (too_high, "above the path")] {
+    for (point, reason, detail) in [
+        (collapsed, SaddleReason::EnergyCeiling, "atoms 1 and 2"),
+        (
+            compressed,
+            SaddleReason::MinimumRadiusExhausted,
+            "0.400 Å apart",
+        ),
+        (
+            too_high,
+            SaddleReason::HessianBudgetExhausted,
+            "above the path",
+        ),
+    ] {
         let mut potential = Counted {
             potential: &mut Triangle::default(),
             evaluations: 0,
@@ -877,7 +891,7 @@ fn unphysical_refinement_is_rejected_before_frequency_analysis() {
         let refinement = saddle::Refinement {
             point,
             converged: false,
-            reason: SaddleReason::EnergyCeiling,
+            reason,
             diagnostics: vec![],
             hessian: None,
         };
@@ -903,6 +917,49 @@ fn unphysical_refinement_is_rejected_before_frequency_analysis() {
         assert!(stages.is_empty());
         assert_eq!(potential.hessians, 0);
     }
+}
+
+#[test]
+fn higher_midpoint_within_a_plausible_range_remains_an_unverified_candidate() {
+    let path = saved_triangle_band();
+    let search = Search {
+        numbers: &[1; 3],
+        masses_amu: &[1., 2., 4.],
+        reactant: &path[0].positions,
+        product: &path[4].positions,
+        options: &TsOptions::default(),
+    };
+    let band = neb::Band::from_saved(&path, search.masses_amu, true);
+    let mut point = band.path[band.climbing].clone();
+    point.energy += 12. / KCAL_PER_HARTREE;
+    let mut potential = Counted {
+        potential: &mut Triangle {
+            analytic: true,
+            ..Default::default()
+        },
+        evaluations: 0,
+        hessians: 0,
+    };
+    let (report, ()) = characterize(
+        &mut potential,
+        &search,
+        &band,
+        [path[0].clone(), path[4].clone()],
+        saddle::Refinement {
+            point,
+            converged: false,
+            reason: SaddleReason::EnergyCeiling,
+            diagnostics: vec![],
+            hessian: None,
+        },
+        &mut proceed,
+        &mut |_, _, _| Ok((false, ())),
+    )
+    .unwrap();
+    assert_eq!(report.saddle_reason, SaddleReason::EnergyCeiling);
+    assert!(!report.saddle_converged);
+    assert!(!report.frequencies_cm1.is_empty());
+    assert!(report.irc.is_none());
 }
 
 #[test]

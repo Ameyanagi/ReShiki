@@ -55,7 +55,7 @@ fn invalid_saddle_explains_the_geometry_failure_and_next_step() {
     };
     assert_eq!(
         message,
-        "Saddle refinement produced an unphysical geometry: atoms 5 and 6 are 0.164 Å apart. Check the endpoint geometries."
+        "Saddle refinement produced an unphysical geometry: atoms 5 and 6 are 0.164 Å apart. Try a finer path with more images."
     );
 }
 
