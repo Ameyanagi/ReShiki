@@ -43,6 +43,13 @@ pub use result::{
 };
 pub use structure::{HydrideBridgeChanges, hydride_bridge_changes};
 
+/// Periodic-table metals used by relaxed geometry and coordination admission.
+/// Keep this shared with callers so alkali ions such as crown-bound K are
+/// treated consistently with transition-metal coordination centres.
+pub fn is_metal_atomic_number(number: u32) -> bool {
+    matches!(number, 3 | 4 | 11..=13 | 19..=31 | 37..=50 | 55..=84 | 87..=116)
+}
+
 /// Ångströms per bohr, CODATA 2022.
 pub const ANGSTROM_PER_BOHR: f64 = 0.529177210544;
 /// Debye per elementary charge times bohr, CODATA 2022.

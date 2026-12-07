@@ -237,6 +237,9 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
     assert_octatriene_profile(&app, independent_energy);
 
     let bytes = app.tab.doc.file_json().unwrap();
+    let stamp: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    eprintln!("Octatriene: stamped version {}", stamp["version"]);
+    assert_eq!(stamp["version"], reshiki::document::INDEPENDENT_ENDPOINTS);
     let opened =
         crate::app::files::prepare_contents(PathBuf::from("octatriene-saved.rsk"), Ok(bytes)).await;
     let (mut reopened, _) = App::new();
