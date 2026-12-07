@@ -308,5 +308,30 @@ fn align_conformer(model: &mut models3d::Model3d, old: &models3d::Model3d, live:
     }
 }
 
+/// Whether the 3D model of the frame atoms `atoms` is at `positions` (Å).
+pub fn model_shows(doc: &Document, atoms: &[Option<u64>], positions: &[[f64; 3]]) -> bool {
+    let Some(atom) = atoms.iter().flatten().next() else {
+        return false;
+    };
+    doc.models
+        .iter()
+        .find(|m| m.linked_atoms.contains(atom))
+        .is_some_and(|model| model_matches(model, atoms, positions))
+}
+
+/// Whether this model has the given frame atom order and positions.
+pub fn model_matches(
+    model: &models3d::Model3d,
+    atoms: &[Option<u64>],
+    positions: &[[f64; 3]],
+) -> bool {
+    atoms.len() == positions.len()
+        && model.frame_sources() == atoms
+        && model
+            .frame_positions()
+            .into_iter()
+            .eq(positions.iter().map(|p| p.map(|x| x as f32)))
+}
+
 #[cfg(test)]
 mod tests;

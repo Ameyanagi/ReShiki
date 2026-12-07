@@ -1,6 +1,6 @@
 //! Calculation levels and run metadata shared by xTB callers.
 use crate::{
-    qcdata::{self, XtbMethod},
+    qcdata::{self, CalcResult, XtbMethod},
     science::{self, SOLVENTS},
 };
 use reshiki_xtb_jobs::{Evaluation, OPTIMIZER_SEPARATOR, method::supports_solvent};
@@ -118,4 +118,9 @@ pub fn symbol(z: u8) -> &'static str {
         .get(usize::from(z).wrapping_sub(1))
         .copied()
         .unwrap_or("?")
+}
+
+/// g-xTB in its own (xtb68) conventions reports the α frontier gap.
+pub fn xtb68(result: &CalcResult) -> bool {
+    matches!(&result.settings, qcdata::Settings::Xtb(s) if s.conventions == qcdata::XtbConventions::Xtb68)
 }

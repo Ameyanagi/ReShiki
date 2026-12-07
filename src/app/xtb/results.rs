@@ -14,6 +14,7 @@ use reshiki::qcdata::{
     Status, Task, XtbConventions,
 };
 pub(super) use reshiki::xtb_data::species::display_formula;
+pub(crate) use reshiki::xtb_data::xtb68;
 use reshiki_xtb_jobs::OPTIMIZER_SEPARATOR;
 
 mod methods;
@@ -665,11 +666,6 @@ fn alpha_electrons(orbitals: &Orbitals) -> Option<usize> {
 fn filled(set: &OrbitalSet, occupations: &[f64]) -> Option<usize> {
     (occupations.len() == set.energies_hartree.len())
         .then(|| occupations.iter().sum::<f64>().round() as usize)
-}
-
-/// g-xTB in its own (xtb68) conventions reports the α frontier gap.
-pub(crate) fn xtb68(result: &CalcResult) -> bool {
-    matches!(&result.settings, Settings::Xtb(s) if s.conventions == XtbConventions::Xtb68)
 }
 
 /// LUMO − HOMO (Eh) as the engine reports it: the alpha frontier, except

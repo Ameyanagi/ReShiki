@@ -14,12 +14,19 @@ use reshiki::qcdata::Task as CalcTask;
 use reshiki::qcdata::{
     CalcResult, Frame, TransitionStateContext, TransitionStateId, TransitionStateRun, XtbMethod,
 };
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::reactions::Role;
 use reshiki::reactions::ts_plan::TsPlan;
 use reshiki::science::ScienceError;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::ts_search::{self, ReportMetadata, launch as search_launch};
-use reshiki::xtb_data::arrow::{self, endpoint_chemistry};
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::xtb_data::arrow;
+#[cfg(test)]
+use reshiki::xtb_data::arrow::endpoint_chemistry;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::xtb_data::arrow::placement_arrow;
+use reshiki::xtb_data::arrow::saved_search_stale;
 use reshiki::xtb_data::ts::{Extras, SCF_RETRY_WARNING, optimized_reactant_energy};
 pub(crate) use reshiki::xtb_data::ts::{FailedSearch, Retry, Stage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -310,6 +317,12 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn discovered_segments(&self) -> &[reshiki::xtb_data::ts::DiscoveredSegment] {
+        self.discovered_path
+            .as_deref()
+            .map_or(&[], |path| &path.segments)
+    }
+
     fn stale(&self, doc: &Document, search: &TransitionStateRun, revision: (u64, u64)) -> bool {
         if let Some((at, stale)) = self.freshness.get()
             && at == revision
@@ -402,34 +415,6 @@ pub(super) fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> 
 
 pub(super) fn not_verified(result: &CalcResult) -> bool {
     is_ts(result) && saved_search(result).is_none_or(|search| search.context.is_none())
-}
-
-fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
-    let (Some(arrow), Some(context)) = (search.arrow, &search.context) else {
-        return true;
-    };
-    let Ok(reaction) = reshiki::reaction_mapping::reaction(doc, arrow) else {
-        return true;
-    };
-    let Ok(plan) = review::current_plan(doc, arrow) else {
-        return true;
-    };
-    // Fresh means the saved route still fits the drawing: the same bonds
-    // change and each atom gives and gets as many H. Which donor fed which
-    // acceptor was the run's own choice, pinned or by least motion, and is
-    // not solved again here.
-    let drawn = arrow::mapping(doc, &plan);
-    drawn.formed != search.mapping.formed
-        || drawn.broken != search.mapping.broken
-        || !arrow::same_hydrogen_sites(&drawn, &search.mapping)
-        || context.reactant_chemistry != endpoint_chemistry(doc, reaction, Role::Reactant)
-        || context.product_chemistry != endpoint_chemistry(doc, reaction, Role::Product)
-}
-
-pub(super) fn placement_arrow(doc: &Document, result: &CalcResult) -> Option<u64> {
-    let search = saved_search(result)?;
-    let arrow = search.arrow?;
-    (!saved_search_stale(doc, search)).then_some(arrow)
 }
 
 impl App {

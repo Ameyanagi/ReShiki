@@ -691,11 +691,19 @@ impl App {
     /// Reuse Properties' automatic name, or the exact generated identity,
     /// without adding a caption to the drawing.
     pub(super) fn xtb_existing_molecule_name(&self, atoms: &[u64]) -> Option<&str> {
+        self.xtb_existing_molecule_name_in(&self.tab.doc, atoms)
+    }
+
+    pub(super) fn xtb_existing_molecule_name_in(
+        &self,
+        doc: &Document,
+        atoms: &[u64],
+    ) -> Option<&str> {
         let state = &self.tab.naming;
         if state.caption_names.is_empty() && state.structure_atoms != atoms {
             return None;
         }
-        let mut identity = naming::selected_identity(&self.tab.doc, atoms).ok()?;
+        let mut identity = naming::selected_identity(doc, atoms).ok()?;
         identity.write_unknown_stereo = self.appearance.write_unknown_stereo;
         self.named_identity(atoms, &identity)
             .and_then(|record| {

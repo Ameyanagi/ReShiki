@@ -261,7 +261,7 @@ impl App {
             return;
         }
         if let Some(session) = self.tab.xtb.ts_sessions.get(result)
-            && let Some(state) = self.xtb_single_path_state(result, session)
+            && let Some(state) = self.xtb_single_path_state(&self.tab.doc, result, session)
         {
             self.tab.xtb.single_path = Some(state);
         }
@@ -269,19 +269,21 @@ impl App {
 
     pub(in crate::app::xtb) fn xtb_single_path_state(
         &self,
+        doc: &reshiki::document::Document,
         result: &std::sync::Arc<reshiki::qcdata::CalcResult>,
         session: &super::Session,
     ) -> Option<State> {
         let path = session.discovered_path.as_deref()?;
         let arrow = session.arrow;
         let search = super::saved_search(result)?;
-        if super::saved_search_stale(&self.tab.doc, search) {
+        if super::saved_search_stale(doc, search) {
             return None;
         }
         let free = search.free_energy;
-        let mut plan = Plan::single(&self.tab.doc, arrow).ok()?;
-        plan.resolve_names(&self.tab.doc, |atoms| {
-            self.xtb_existing_molecule_name(atoms).map(str::to_owned)
+        let mut plan = Plan::single(doc, arrow).ok()?;
+        plan.resolve_names(doc, |atoms| {
+            self.xtb_existing_molecule_name_in(doc, atoms)
+                .map(str::to_owned)
         });
         let level = match &result.settings {
             reshiki::qcdata::Settings::Xtb(settings) => Level {
