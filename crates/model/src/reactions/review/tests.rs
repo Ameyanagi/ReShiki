@@ -83,10 +83,17 @@ fn validation_reports_the_charge_and_atom_imbalance_after_an_edit() {
     let (doc, _) = ions(true);
     let (mut inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
     inputs.last_mut().unwrap().charge = " −1 ".into();
-
     assert_eq!(
         species::validate(&inputs).unwrap_err(),
         "Products have one more Cl and charge −1 relative to reactants"
+    );
+
+    // A charge that does not parse is reported before the imbalance.
+    inputs.last_mut().unwrap().charge = "x".into();
+    let label = inputs.last().unwrap().label.clone();
+    assert_eq!(
+        species::validate(&inputs).unwrap_err(),
+        format!("{label} needs a whole-number charge")
     );
 }
 
@@ -105,6 +112,13 @@ fn pinning_c1_to_o4_in_two_donors_resolves_the_other_transfer() {
         .find(|&id| doc.atom(id).unwrap().map_num == 4)
         .unwrap();
     let mut plan = ts_plan::plan_for_review(&doc, arrow).unwrap();
+    let mut unpinned = plan.clone();
+    assert!(
+        hydrogen::solve_hydrogens(&doc, arrow, &mut unpinned, &mut vec![])
+            .0
+            .is_some(),
+        "the two transfers are tied before the pin"
+    );
     let mut pins = vec![hydrogen::HydrogenPin::new(&doc, arrow, left[&1], acceptor).unwrap()];
     let (ambiguity, dropped) = hydrogen::solve_hydrogens(&doc, arrow, &mut plan, &mut pins);
 

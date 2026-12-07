@@ -23,6 +23,8 @@ pub fn reaction_arrow(doc: &Document, id: u64) -> bool {
 
 /// Scheme inference treats molecules above or below the shaft as agents even
 /// when they sit in its left or right half. Explicitly assigned roles win.
+/// For routing and scheme paths only: the review sheet infers roles with
+/// [`crate::reactions::preview`] through [`super::with_roles`].
 pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, String> {
     let mut reaction = reactions::calculation_preview(doc, arrow).map_err(str::to_owned)?;
     if doc.reactions.iter().any(|reaction| reaction.arrow == arrow) {
