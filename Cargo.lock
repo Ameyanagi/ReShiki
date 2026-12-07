@@ -4680,6 +4680,7 @@ version = "0.1.0"
 dependencies = [
  "cosmolkit",
  "cosmolkit-core",
+ "reshiki-qcdata",
  "serde",
  "serde_json",
 ]

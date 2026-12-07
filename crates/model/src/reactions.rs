@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 mod copy_tests;
 mod hints;
+pub mod review;
 #[cfg(test)]
 mod tests;
 pub mod ts_plan;
@@ -473,7 +474,8 @@ pub fn calculation_condition_text<'a>(
     condition_annotations(doc, reaction).map(|text| text.text.as_str())
 }
 
-fn condition_annotations<'a>(
+/// Annotations interpreted as calculation conditions, including arrow labels.
+pub fn condition_annotations<'a>(
     doc: &'a Document,
     reaction: &'a Reaction,
 ) -> impl Iterator<Item = &'a crate::document::Annotation> {

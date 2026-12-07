@@ -16,17 +16,7 @@ use std::sync::{Arc, Weak};
 use reshiki_xtb_jobs::conformers::KCAL_PER_HARTREE;
 const TEMPERATURE_K: f64 = 298.15;
 
-/// One connected molecule, with its reviewed electronic state. Coefficients
-/// weight the final sum and never make a multi-molecule calculation input.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app::xtb) struct Species {
-    /// Empty for neutral H₂ supplied by the arrow conditions.
-    pub atoms: Vec<u64>,
-    pub coefficient: u32,
-    pub product: bool,
-    pub charge: i32,
-    pub multiplicity: u32,
-}
+pub(in crate::app::xtb) use reshiki::reactions::review::Species;
 
 #[derive(Default)]
 pub(in crate::app::xtb) struct State {
@@ -248,7 +238,8 @@ fn valid_species(doc: &Document, species: &[Species]) -> bool {
 }
 
 fn added_hydrogen_note(species: &[Species]) -> Option<String> {
-    use super::scheme::plan::{HYDROGEN, addition_note};
+    use super::scheme::plan::addition_note;
+    use reshiki::reactions::review::HYDROGEN;
     let hydrogen = species.iter().find(|species| species.atoms.is_empty())?;
     Some(addition_note(HYDROGEN, hydrogen.coefficient))
 }
