@@ -115,33 +115,54 @@ pub(super) fn validate_nuclei_separation(positions: &[f64]) -> Result<(), TsErro
     Ok(())
 }
 
-/// Guard the requested reaction during endpoint preparation. Only the input
-/// mapped bond graphs supply source identity; IRC later uses target endpoints.
-/// Input seeds have already passed search validation.
-pub(super) fn validate_relaxed_identity(
+/// Check that endpoint preparation retains two distinct structures. Only the
+/// input mapped bond graphs supply source identity. IRC uses target endpoints.
+pub(super) fn validate_prepared_endpoints(
     numbers: &[u8],
     source: [&[f64]; 2],
     target: [&Minimum; 2],
+    preserve_identity: bool,
 ) -> Result<(), TsError> {
-    for (seed, point, name) in [
-        (source[0], target[0], "reactant"),
-        (source[1], target[1], "product"),
-    ] {
+    for point in target {
         validate_geometry(numbers, &point.positions)?;
         validate_nuclei_separation(&point.positions)?;
-        if bonds_prevalidated(numbers, &point.positions) != bonds_prevalidated(numbers, seed) {
+    }
+    let seeds = source.map(|positions| BTreeSet::from_iter(bonded_pairs(numbers, positions)));
+    let prepared = target.map(|point| BTreeSet::from_iter(bonded_pairs(numbers, &point.positions)));
+    if seeds[0] != seeds[1] && prepared[0] == prepared[1] {
+        let changes = ["Reactant", "Product"]
+            .into_iter()
+            .zip(seeds.iter().zip(&prepared))
+            .flat_map(|(name, (seed, relaxed))| {
+                [
+                    ("formed", relaxed.difference(seed)),
+                    ("broke", seed.difference(relaxed)),
+                ]
+                .into_iter()
+                .filter_map(move |(verb, pairs)| {
+                    let pairs = pairs
+                        .map(|&(a, b)| format!("{}–{}", a + 1, b + 1))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (!pairs.is_empty()).then(|| format!("{name} relaxation {verb} bonds {pairs}"))
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(". ");
+        return Err(TsError::CollapsedEndpoints {
+            detail: format!(". {changes}"),
+        });
+    }
+    if preserve_identity {
+        for (index, name) in ["reactant", "product"].into_iter().enumerate() {
+            if seeds[index] == prepared[index] {
+                continue;
+            }
             return Err(TsError::Failed(format!(
                 "target-method {name} relaxation does not preserve the source reaction endpoint"
             )));
         }
     }
-    validate_distinct_relaxed_endpoints(numbers, target)
-}
-
-pub(super) fn validate_distinct_relaxed_endpoints(
-    numbers: &[u8],
-    target: [&Minimum; 2],
-) -> Result<(), TsError> {
     // Two minima cannot establish a reaction if their difference is within
     // twice the Normal optimizer's maximum per-atom Cartesian step. An equal-
     // atom proper fit also handles rotations and translations of the same end.
@@ -155,7 +176,9 @@ pub(super) fn validate_distinct_relaxed_endpoints(
         .sqrt()
         / (numbers.len() as f64).sqrt();
     if rmsd <= 2.0 * 3.0_f64.sqrt() * crate::Level::Normal.criteria().max_step {
-        return Err(TsError::CollapsedEndpoints);
+        return Err(TsError::CollapsedEndpoints {
+            detail: String::new(),
+        });
     }
     Ok(())
 }

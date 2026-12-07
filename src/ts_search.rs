@@ -1547,6 +1547,9 @@ fn failed(error: impl Into<ts::TsError>) -> Failure {
             "NEB image {index} did not converge after SCF retries. Check the endpoint geometries"
         )),
         ts::TsError::Cancelled => Failure::Other("Calculation canceled".into()),
+        ts::TsError::CollapsedEndpoints { detail } => Failure::Other(format!(
+            "The reactant and product are the same structure{detail}. Start from a complex farther from the product."
+        )),
         error => Failure::Other(error.to_string()),
     }
 }

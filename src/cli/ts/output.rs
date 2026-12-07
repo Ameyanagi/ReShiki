@@ -246,11 +246,20 @@ mod report {
             self.scf.enter(stage);
         }
 
-        pub fn search_error(&mut self, error: TsError) -> CliError {
+        pub fn search_error(&mut self, command: &Ts, error: TsError) -> CliError {
             if let TsError::Image { index, .. } = &error {
                 self.image_index = Some(*index);
             }
-            CliError::Failed(error.to_string())
+            let reason = match &error {
+                TsError::CollapsedEndpoints { .. } if command.target_method() != Method::Gxtb => {
+                    format!("{error}. Try --keep-endpoints or a different starting complex.")
+                }
+                TsError::CollapsedEndpoints { .. } if command.refine.is_some() => {
+                    format!("target-method {error}")
+                }
+                _ => error.to_string(),
+            };
+            CliError::Failed(reason)
         }
 
         pub fn save_endpoints(&mut self, positions: [Option<Vec<f64>>; 2], relaxed: [bool; 2]) {

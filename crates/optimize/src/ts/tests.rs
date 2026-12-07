@@ -543,9 +543,10 @@ fn geometry_refinement_rejects_target_endpoint_collapse_before_saddle_work() {
         &[0., 0., 0., 1.7, 0., 0.],
         proceed,
     );
-    assert!(
-        matches!(result, Err(TsError::Failed(message)) if message.contains("source reaction endpoint"))
-    );
+    assert!(matches!(
+        result,
+        Err(TsError::CollapsedEndpoints { detail }) if detail.contains("Product relaxation formed bonds 1–2")
+    ));
 }
 
 #[test]
@@ -590,7 +591,10 @@ fn endpoint_relaxation_must_leave_a_distinct_pair_before_interpolation() {
     for preserve in [true, false] {
         let (collapsed, stages) = prepared(&mut TargetSingleWell(5.5), [5.0, 6.0], preserve);
         assert_eq!(stages, [Stage::Endpoints]);
-        assert_eq!(collapsed, Err(TsError::CollapsedEndpoints));
+        assert!(matches!(
+            collapsed,
+            Err(TsError::CollapsedEndpoints { detail }) if detail.is_empty()
+        ));
     }
 
     // These unbonded seeds relax into distinct 1- and 3-bohr wells, changing
@@ -605,6 +609,58 @@ fn endpoint_relaxation_must_leave_a_distinct_pair_before_interpolation() {
     let (unguarded, stages) = prepared(&mut CarbonStretch(0.02), [1.8, 3.1], false);
     assert_eq!(stages, [Stage::Endpoints, Stage::Interpolation]);
     assert_eq!(unguarded, Err(TsError::Cancelled));
+}
+
+#[test]
+fn matching_relaxed_bond_graphs_stop_a_reaction_with_distinct_geometries() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct TwoWells<'a>(&'a AtomicBool);
+
+    impl Potential for TwoWells<'_> {
+        fn evaluate(
+            &mut self,
+            x: &[f64],
+            gradient: &mut [f64],
+            accuracy: Accuracy,
+        ) -> Result<f64, EvalError> {
+            let bond = if self.0.load(Ordering::Relaxed) {
+                1.4
+            } else {
+                1.2
+            };
+            TargetSingleWell(bond).evaluate(x, gradient, accuracy)
+        }
+    }
+
+    let product = AtomicBool::new(false);
+    let mut prepared_distances = Vec::new();
+    let result = search(
+        &mut [TwoWells(&product)],
+        &Search {
+            numbers: &[1; 2],
+            masses_amu: &[1.; 2],
+            reactant: &[0., 0., 0., 1.9, 0., 0.],
+            product: &[0., 0., 0., 1.4, 0., 0.],
+            options: &TsOptions::default(),
+        },
+        |event| match event {
+            Event::PreparedEndpoint { minimum, .. } => {
+                prepared_distances.push(endpoint::distance(&minimum.positions, 0, 1));
+                product.store(true, Ordering::Relaxed);
+                ControlFlow::Continue(())
+            }
+            Event::Stage(Stage::Interpolation) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        },
+    );
+    assert_eq!(prepared_distances.len(), 2);
+    assert!(prepared_distances[1] - prepared_distances[0] > 0.1);
+    let message = result.unwrap_err().to_string();
+    assert!(
+        message.contains("Reactant relaxation formed bonds 1–2"),
+        "{message}"
+    );
 }
 
 #[test]

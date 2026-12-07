@@ -225,17 +225,8 @@ fn run_search(
                 verify,
             )
         };
-        let (report, worker_check) = result.map_err(|error| {
-            if error == ts::TsError::CollapsedEndpoints
-                && command.refine.is_none()
-                && command.target_method() != reshiki_xtb_worker::protocol::Method::Gxtb
-            {
-                return CliError::Failed(format!(
-                    "{error}. Try --keep-endpoints or a different starting complex."
-                ));
-            }
-            partial.search_error(error)
-        })?;
+        let (report, worker_check) =
+            result.map_err(|error| partial.search_error(command, error))?;
         let path_temperatures_k = partial.path_temperatures(report.path.len());
         Ok::<_, CliError>(output::Summary {
             command,

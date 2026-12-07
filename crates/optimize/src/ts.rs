@@ -376,8 +376,8 @@ pub enum TsError {
     },
     #[error("{0}")]
     Failed(String),
-    #[error("Endpoint relaxation collapsed the reactant and product to the same geometry")]
-    CollapsedEndpoints,
+    #[error("reactant and product are the same structure after endpoint preparation{detail}")]
+    CollapsedEndpoints { detail: String },
     #[error("transition-state search cancelled")]
     Cancelled,
 }
@@ -615,14 +615,13 @@ pub fn search_with_verification<P: Potential + Send, T>(
     };
     let reactant = endpoint(false, search.reactant)?;
     let mut product = endpoint(true, search.product)?;
-    if options.preserve_endpoint_identity {
-        endpoint::validate_relaxed_identity(
+    if options.optimize_endpoints || options.preserve_endpoint_identity {
+        endpoint::validate_prepared_endpoints(
             search.numbers,
             [search.reactant, search.product],
             [&reactant, &product],
+            options.preserve_endpoint_identity,
         )?;
-    } else if options.optimize_endpoints {
-        endpoint::validate_distinct_relaxed_endpoints(search.numbers, [&reactant, &product])?;
     }
     product.positions = mapping::superpose(&reactant.positions, &product.positions, masses);
 
