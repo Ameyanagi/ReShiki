@@ -695,7 +695,7 @@ jobs:
         with:
           arch: ${{ matrix.msvc_arch }}
       - name: Check the application with xTB enabled (and the conformer benchmark)
-        run: cargo clippy --locked --target ${{ matrix.target }} --features xtb,conformer-bench --bin reshiki --all-targets -- -D warnings
+        run: cargo clippy --locked --target ${{ matrix.target }} --features xtb,conformer-bench,test-fixtures --bin reshiki --all-targets -- -D warnings
       - name: Test the xTB worker engine
         run: cargo test --locked --target ${{ matrix.target }} -p reshiki-xtb-worker --features engine
       - name: Test xTB application integration
@@ -705,13 +705,16 @@ jobs:
       # menus and commands that change with it. Keep any new test that depends
       # on the engine inside one of these modules. The step above built
       # the target's debug/reshiki, which serves as the InChI and naming helper.
+      # `test-fixtures` compiles the app tests that present real ts_search
+      # results; without it they are skipped silently.
       - name: Test the application's xTB code paths
         env:
           RESHIKI_INCHI_HELPER: ${{ github.workspace }}/target/${{ matrix.target }}/debug/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
           RESHIKI_NAMING_HELPER: ${{ github.workspace }}/target/${{ matrix.target }}/debug/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
           RESHIKI_REQUIRE_INCHI_HELPER: "1"
+          RESHIKI_DATA_DIR: ${{ runner.temp }}/reshiki-xtb-tests
         run: |
-          cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb --lib --bin reshiki -- app::xtb:: app::nmr:: app::context_menu:: app::workspace:: app::command_palette:: app::models3d:: app::updates:: app::shortcuts:: app::dispatch app::shortcut_focus app::help:: app::inspector_pages:: app::document_styles:: app::theme_generator:: app::github:: app::joining:: app::graphics:: app::compound_numbers:: app::profile_animation:: cli:: xtb_agent:: launch::mcp
+          cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb,test-fixtures --lib --bin reshiki -- app::xtb:: app::nmr:: app::context_menu:: app::workspace:: app::command_palette:: app::models3d:: app::updates:: app::shortcuts:: app::dispatch app::shortcut_focus app::help:: app::inspector_pages:: app::document_styles:: app::theme_generator:: app::github:: app::joining:: app::graphics:: app::compound_numbers:: app::profile_animation:: cli:: ts_search:: xtb_agent:: xtb_pool:: launch::mcp
   xtb-windows-packages:
     name: Unsigned Windows xTB (${{ matrix.arch }})
     needs: scope

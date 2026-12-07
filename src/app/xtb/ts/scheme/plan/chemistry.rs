@@ -3,6 +3,7 @@ use super::{Species, Step, Term, add_term};
 use crate::app::xtb::ts::{card, review::species as composition};
 use reshiki::chemistry::{self, document};
 use reshiki::document::{Document, Point};
+use reshiki::xtb_data::species::calculation;
 use std::collections::BTreeMap;
 
 type Builtin = (
@@ -206,19 +207,6 @@ pub(super) fn labels(doc: &Document, atoms: &[u64], formula: &str) -> (String, S
     let number = card::compound_label(doc, atoms);
     let name = card::molecule_name(doc, atoms).unwrap_or(formula);
     (number.unwrap_or(name).to_owned(), name.to_owned())
-}
-
-pub(in crate::app::xtb::ts::scheme) fn calculation(doc: &Document, atoms: &[u64]) -> Document {
-    let source = reshiki::editing::selection(doc, atoms);
-    Document {
-        atoms: source.atoms,
-        bonds: source.bonds,
-        models: source.models,
-        generic: source.generic,
-        abbreviations: source.abbreviations,
-        version: source.version,
-        ..Document::default()
-    }
 }
 
 pub(super) fn molecule(doc: &Document, atoms: &[u64]) -> Result<Species, String> {

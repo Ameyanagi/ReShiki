@@ -95,7 +95,6 @@ explains how the crates and modules fit together.
 - `src/app/files/orca.rs`: Convert ORCA checkpoints privately, then open the existing Molden reader.
 - `src/app/files/performance.rs`
 - `src/app/frames_import.rs`: Choose the job or geometry to open from a calculation or a multi-frame file.
-- `src/app/frames_import/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/app/gates.rs`: Modal gates that run before message dispatch.
 - `src/app/generic.rs`: Finite expansion creates a new drawing; the source and its history stay intact.
 - `src/app/gif_export.rs`: Desktop export for molecular previews and placed figures.
@@ -275,9 +274,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/irc/controls.rs`: Reusable transport controls for reaction-path animations.
 - `src/app/xtb/ts/irc/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
 - `src/app/xtb/ts/irc/viewer.rs`: The dock's own 3D box
-- `src/app/xtb/ts/job.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
-- `src/app/xtb/ts/job/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
-- `src/app/xtb/ts/job/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
+- `src/app/xtb/ts/job.rs`: Adapt the blocking TS search to the app's iced task stream.
 - `src/app/xtb/ts/orbital_diagram.rs`: Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
 - `src/app/xtb/ts/orbital_diagram/correlation.rs`: The Woodward–Hoffmann correlation diagram of a transition-state path
 - `src/app/xtb/ts/orbital_diagram/evidence.rs`: Opt-in rendering of a real GFN2-xTB orbital correlation diagram for the Claisen IRC.
@@ -300,7 +297,6 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/scheme/profile.rs`: The scheme's common-reference figure uses the same native graphic, model placement, link editing and undo path as a single-arrow energy profile.
 - `src/app/xtb/ts/scheme/run.rs`: A scheme owns a queue, while every calculation keeps the ordinary isolated molecule/TS worker boundary.
 - `src/app/xtb/ts/scheme/run/worker.rs`
-- `src/app/xtb/ts/scheme/run/worker/drawn.rs`: Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
 - `src/app/xtb/ts/scheme/store.rs`: Attach finished calculations to their drawn molecules.
 - `src/app/xtb/ts/scheme/view.rs`: A single setup sheet and the multistep reaction's progress and Path result.
 - `src/app/xtb/ts/thumbnails.rs`: Saved-geometry preparation for the reactant, TS and product profile models.
@@ -334,6 +330,7 @@ explains how the crates and modules fit together.
 - `src/browser_render/cube.rs`: Transports cube meshes between the browser editor and its Web Worker.
 - `src/browser_render/snapshot.rs`: File JSON omits transient display state.
 - `src/browser_worker.rs`: One bounded module worker per job kind.
+- `src/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/canvas.rs`: The molecule canvas
 - `src/canvas/cache.rs`: Canvas-local derived data, invalidated by document contents rather than edit hooks.
 - `src/canvas/dashes.rs`
@@ -495,6 +492,12 @@ explains how the crates and modules fit together.
 - `src/printing.rs`: Snapshot-based printing.
 - `src/rendering.rs`: Prefer Windows' native DX12 backend before considering software rendering.
 - `src/session.rs`: GUI-free startup arguments and host edit-session ownership.
+- `src/ts_search.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
+- `src/ts_search/discovery.rs`: Elementary-step discovery on the geometries evaluated by the native TS search.
+- `src/ts_search/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
+- `src/ts_search/discovery/test_fixtures.rs`: Shared fixtures for ordinary and limited single-arrow searches.
+- `src/ts_search/drawn.rs`: Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
+- `src/ts_search/test_fixtures.rs`: Shared transition-state search fixtures for the library and desktop tests.
 - `src/updates.rs`: Channel-aware release checks and verified, staged stable updates.
 - `src/updates/browser.rs`: Release checks and links in the browser, where the host page ships updates.
 - `src/updates/install.rs`: Download only official stable artifacts; stage before touching the running app.
@@ -505,6 +508,9 @@ explains how the crates and modules fit together.
 - `src/window_fit.rs`: Windows work-area sizing; UI scale stays under Iced's DPI handling.
 - `src/workers.rs`: Worker modes
 - `src/xtb_agent.rs`: The worker-backed calculation hook for the CLI and MCP hosts.
+- `src/xtb_data.rs`: Calculation levels and run metadata shared by xTB callers.
+- `src/xtb_data/species.rs`: Drawn species labels, composition and isolated calculation inputs.
+- `src/xtb_data/ts.rs`: Search data used by both the saved-result views and native TS calculations.
 - `src/xtb_pool.rs`: A sendable potential backed by a thread-affine xTB session.
 
 ## reshiki-agent

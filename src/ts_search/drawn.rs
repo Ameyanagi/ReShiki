@@ -1,16 +1,23 @@
 //! Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
-use super::*;
-use crate::app::xtb::ts::{card, review::species, scheme::plan::calculation};
-use reshiki::chemistry::{
+use crate::chemistry::{
     document,
     graph::{Atom, Bond, Graph},
     ranking, rings,
 };
+use crate::{
+    document::Document,
+    qcdata::Frame,
+    science,
+    xtb_data::{
+        species::{calculation, drawn_name, formula, prepared_counts},
+        ts::DrawnSpecies,
+    },
+};
 use reshiki_optimize::ts::{self, Minimum};
-use std::cell::OnceCell;
+use std::{cell::OnceCell, sync::Arc};
 
 #[derive(Clone, Default)]
-pub(in crate::app::xtb::ts) struct Drawings(Arc<Structures>);
+pub struct Drawings(Arc<Structures>);
 
 #[derive(Default)]
 struct Structures {
@@ -19,17 +26,15 @@ struct Structures {
 }
 
 impl Drawings {
-    pub(in crate::app::xtb::ts) fn new(doc: &Document) -> Self {
+    pub fn new(doc: &Document) -> Self {
         let ids: Vec<_> = doc.atoms.iter().map(|a| a.id).collect();
-        let mut excluded = reshiki::models3d::crystal::analysis_atoms(doc);
-        excluded.extend(reshiki::generic::atom_references(doc));
-        let molecules = reshiki::reactions::molecules(doc, &ids)
+        let mut excluded = crate::models3d::crystal::analysis_atoms(doc);
+        excluded.extend(crate::generic::atom_references(doc));
+        let molecules = crate::reactions::molecules(doc, &ids)
             .into_iter()
             .filter(|atoms| !atoms.iter().any(|id| excluded.contains(id)))
             .map(|atoms| {
-                let label = card::compound_label(doc, &atoms)
-                    .or_else(|| card::molecule_name(doc, &atoms))
-                    .map(str::to_owned);
+                let label = drawn_name(doc, &atoms).map(str::to_owned);
                 (atoms, label)
             })
             .collect();
@@ -47,13 +52,13 @@ impl Drawings {
 }
 
 #[derive(Default)]
-pub(in crate::app::xtb::ts) struct References<'a> {
+pub(super) struct References<'a> {
     structures: Option<&'a Structures>,
     species: OnceCell<Vec<Candidate>>,
 }
 
 impl<'a> References<'a> {
-    pub(in crate::app::xtb::ts) fn new(source: &'a Drawings) -> Self {
+    pub(super) fn new(source: &'a Drawings) -> Self {
         Self {
             structures: Some(&source.0),
             species: OnceCell::new(),
@@ -79,15 +84,11 @@ impl<'a> References<'a> {
         })
     }
 
-    pub(in crate::app::xtb::ts) fn identity(&self, index: usize) -> Option<DrawnSpecies> {
+    pub(super) fn identity(&self, index: usize) -> Option<DrawnSpecies> {
         Some(self.candidates().get(index)?.source.clone())
     }
 
-    pub(in crate::app::xtb::ts) fn identify(
-        &self,
-        frame: &Frame,
-        minimum: &Minimum,
-    ) -> Option<usize> {
+    pub(super) fn identify(&self, frame: &Frame, minimum: &Minimum) -> Option<usize> {
         let mut candidates = self
             .candidates()
             .iter()
@@ -156,7 +157,7 @@ impl Candidate {
         let state = &prepared.state;
         // Relative and unsupported stereo cannot identify a drawn stereoisomer.
         if state.metadata.groups.iter().any(|group| group.kind != 0)
-            || reshiki::molecule_names::unknown_atom_units(state)
+            || crate::molecule_names::unknown_atom_units(state)
                 .into_iter()
                 .any(|unknown| unknown)
             || state.metadata.atoms.iter().any(|a| a.chiral_tag > 2)
@@ -209,7 +210,7 @@ impl Candidate {
         let (charge, spin) = science::drawn_state(&drawing, *ids.first()?);
         let label = match label {
             Some(label) => label.to_owned(),
-            None => species::formula(&species::prepared_counts(&prepared).ok()?),
+            None => formula(&prepared_counts(&prepared).ok()?),
         };
         let source = DrawnSpecies {
             baseline: science::baseline(&drawing, ids),
@@ -277,7 +278,7 @@ fn topology(atoms: Vec<Atom>, pairs: Vec<(usize, usize)>) -> Option<(Graph, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reshiki::document::{AtomStereo, Point};
+    use crate::document::{AtomStereo, Point};
 
     fn frame(numbers: Vec<u8>, positions_angstrom: Vec<[f64; 3]>) -> Frame {
         Frame {
@@ -292,7 +293,7 @@ mod tests {
     }
     fn minimum(frame: &Frame) -> Minimum {
         Minimum {
-            positions: job::bohr(&frame.positions_angstrom),
+            positions: crate::ts_search::bohr(&frame.positions_angstrom),
             energy: -1.,
         }
     }
@@ -324,10 +325,10 @@ mod tests {
         doc.add_bond(a, b, 1, "plain");
         doc.generic
             .alternatives
-            .push(reshiki::generic::AlternativeSite {
+            .push(crate::generic::AlternativeSite {
                 atom: a,
                 choices: ["Cl", "Br"]
-                    .map(|symbol| reshiki::generic::Alternative::Element {
+                    .map(|symbol| crate::generic::Alternative::Element {
                         symbol: symbol.into(),
                         isotope: 0,
                     })

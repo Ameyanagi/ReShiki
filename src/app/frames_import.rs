@@ -17,9 +17,8 @@ use reshiki::qcdata::{
 use reshiki::qcread::{self, Format, QcFile};
 use std::path::PathBuf;
 
-mod calculation_stereo;
-#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-pub(in crate::app) use calculation_stereo::mapped_stereo;
+use reshiki::calculation_stereo;
+pub(super) use reshiki::calculation_stereo::drawing;
 
 /// Geometry used when opening a whole job.
 pub(super) fn job_step(job: &qcread::Job) -> Option<&qcread::Step> {
@@ -1090,33 +1089,6 @@ fn record(text: &str, index: usize) -> Option<String> {
     }
     records.retain(|r| !r.trim().is_empty());
     records.into_iter().nth(index)
-}
-
-/// A drawing whose 3D model is `frame`, as program outputs open.
-pub(super) fn drawing(frame: &Frame) -> Result<(reshiki::document::Document, Vec<String>), String> {
-    let mut xyz = format!("{}\n\n", frame.numbers.len());
-    for (number, [x, y, z]) in frame.numbers.iter().zip(&frame.positions_angstrom) {
-        xyz.push_str(&format!("{number} {x} {y} {z}\n"));
-    }
-    let (mut doc, warnings) = reshiki::crystal::read("xyz", &xyz).map_err(|e| e.to_string())?;
-    if let Some(model) = doc
-        .models
-        .first()
-        .filter(|m| m.atoms.len() == frame.numbers.len())
-    {
-        let isotopes: Vec<_> = model
-            .atoms
-            .iter()
-            .zip(&frame.isotopes)
-            .map(|(atom, isotope)| (atom.id, *isotope))
-            .collect();
-        for (id, isotope) in isotopes {
-            if let Some(atom) = doc.atom_mut(id) {
-                atom.isotope = u32::from(isotope);
-            }
-        }
-    }
-    Ok((doc, warnings))
 }
 
 /// Keep the XYZ reader's perceived bonds, but fold ordinary bonded hydrogens

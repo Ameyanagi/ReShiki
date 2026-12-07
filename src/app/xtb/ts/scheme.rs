@@ -272,7 +272,7 @@ impl App {
         result: &std::sync::Arc<reshiki::qcdata::CalcResult>,
         session: &super::Session,
     ) -> Option<State> {
-        let path = session.extras.discovered_path.as_deref()?;
+        let path = session.discovered_path.as_deref()?;
         let arrow = session.arrow;
         let search = super::saved_search(result)?;
         if super::saved_search_stale(&self.tab.doc, search) {

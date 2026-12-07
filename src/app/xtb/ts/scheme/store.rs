@@ -79,8 +79,7 @@ impl crate::app::xtb::ts::Session {
         launch: &Launch,
     ) -> Vec<String> {
         let atoms: Vec<_> = launch.atoms.iter().flatten().copied().collect();
-        self.extras
-            .discovered_path
+        self.discovered_path
             .iter()
             .flat_map(|path| &path.segments)
             .filter_map(|segment| {
