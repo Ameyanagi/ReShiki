@@ -161,8 +161,16 @@ pub async fn publication(
     dpi: u32,
     max_pixels: u64,
 ) -> Result<Publication, String> {
-    publication_scoped(
-        engine, doc, None, format, pages, editable, background, dpi, max_pixels,
+    publication_within(
+        engine,
+        doc,
+        format,
+        pages,
+        editable,
+        background,
+        dpi,
+        max_pixels,
+        usize::MAX,
     )
     .await
 }
@@ -187,7 +195,7 @@ pub async fn publication_scoped(
             return Err("Select objects to export".into());
         }
         let has_mo = part.graphics.iter().any(|graphic| graphic.mo.is_some());
-        (part, has_mo.then_some(source))
+        (part, has_mo.then(|| Box::new(source)))
     } else {
         (source, None)
     };
@@ -210,7 +218,7 @@ pub async fn publication_scoped(
 /// `svg-office` figure certain to be larger fails early with [`OVER_BYTES`].
 /// The caller still checks the size of the figure it gets.
 #[allow(clippy::too_many_arguments)]
-pub async fn publication_within(
+pub fn publication_within(
     engine: &crate::engine::LocalEngine,
     doc: Document,
     format: &'static str,
@@ -220,18 +228,19 @@ pub async fn publication_within(
     dpi: u32,
     max_pixels: u64,
     max_bytes: usize,
-) -> Result<Publication, String> {
+) -> impl std::future::Future<Output = Result<Publication, String>> {
+    // Return the export future directly. An async wrapper keeps another copy
+    // of the drawing arguments alongside that future on each executor poll.
     publication_snapshot(
         engine, doc, None, format, pages, editable, background, dpi, max_pixels, max_bytes,
     )
-    .await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn publication_snapshot(
     engine: &crate::engine::LocalEngine,
     doc: Document,
-    plot_source: Option<Document>,
+    plot_source: Option<Box<Document>>,
     format: &'static str,
     pages: bool,
     editable: bool,
@@ -256,7 +265,8 @@ async fn publication_snapshot(
             png_fits(scene::bounds(&scene::primitives(&doc)), budget)?;
         }
     }
-    let (doc, notice) = figure_document(engine, doc).await?;
+    // Keep the chemistry preparation future off the caller's executor stack.
+    let (doc, notice) = Box::pin(figure_document(engine, doc)).await?;
     let doc = doc.current();
     let attachment_notice = pages
         .then(|| crate::arrow_anchors::export_notice(&doc))
@@ -297,7 +307,7 @@ async fn publication_snapshot(
                     RasterBudget::file(dpi, max_pixels),
                     max_bytes,
                     drawing.as_deref(),
-                    plot_source.as_ref(),
+                    plot_source.as_deref(),
                 ),
             )
         }?;
