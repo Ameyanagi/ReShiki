@@ -184,6 +184,12 @@ fn saved_reactants(search: &CalcResult) -> Option<(f64, Option<f64>)> {
         .filter(|&(_, gibbs)| !saved.free_energy || gibbs.is_some())
 }
 
+/// A 2→2 search's barrier from the reactants saved with it, ΔE‡ and ΔG‡
+/// in kcal/mol.
+pub(super) fn saved_separated_barrier(search: &CalcResult) -> Option<(f64, Option<f64>)> {
+    separated_barrier(search, saved_reactants(search)?)
+}
+
 /// A 2→2 search's barrier from separated reactants' electronic and Gibbs
 /// energies (hartree), ΔE‡ and ΔG‡ in kcal/mol.
 fn separated_barrier(
@@ -1171,21 +1177,6 @@ impl App {
         search: &CalcResult,
     ) -> Option<(f64, Option<f64>)> {
         separated_barrier(search, self.xtb_separated_reactants(doc, arrow, search)?)
-    }
-
-    /// The separated barrier the card shows for a 2→2 search. A stale
-    /// search reads only the reference saved with it: species run since may
-    /// be another reaction's, such as iodides after bromides were relabelled.
-    pub(super) fn xtb_card_separated_barrier(
-        &self,
-        arrow: u64,
-        search: &Arc<CalcResult>,
-    ) -> Option<(f64, Option<f64>)> {
-        if self.xtb_ts_result_stale(search) {
-            separated_barrier(search, saved_reactants(search)?)
-        } else {
-            self.xtb_separated_barrier(&self.tab.doc, arrow, search)
-        }
     }
 
     /// The energy shown for `arrow` and the other levels the card links.

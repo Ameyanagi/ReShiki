@@ -312,6 +312,11 @@ pub(super) struct ReactionAnswer<'a> {
     pub(super) batch: Option<EndpointResult>,
     batch_refusal: Option<&'a str>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
+    /// A 2→2 search's barrier from the separated species (ΔE‡, ΔG‡ in
+    /// kcal/mol), for the result and for each of the linked pair, as the
+    /// card shows them.
+    pub(super) separated: Option<(f64, Option<f64>)>,
+    pub(super) linked_separated: Option<[Option<(f64, Option<f64>)>; 2]>,
     /// Levels with energies the card can show instead, after the same checks.
     other_levels: Vec<crate::app::xtb::level::Level>,
 }
@@ -591,6 +596,21 @@ impl App {
             }
             super::energy::EndpointResult::from_search(doc, result?)
         });
+        // A stale search reads only the reference saved with it, beside the
+        // stale warning: species run since may be another reaction's, such
+        // as iodides after bromides were relabelled.
+        let encounter = review::two_to_two(doc, arrow);
+        let separated_of = |result: &Arc<CalcResult>| {
+            if !encounter {
+                None
+            } else if self.xtb_ts_result_stale_in(doc, result) {
+                super::energy::saved_separated_barrier(result)
+            } else {
+                self.xtb_separated_barrier(doc, arrow, result)
+            }
+        };
+        let separated = result.and_then(separated_of);
+        let linked_separated = linked.map(|pair| pair.map(separated_of));
         ReactionAnswer {
             result,
             stale,
@@ -599,6 +619,8 @@ impl App {
             batch,
             batch_refusal,
             linked,
+            separated,
+            linked_separated,
             other_levels,
         }
     }
@@ -734,6 +756,8 @@ impl App {
             batch,
             batch_refusal,
             linked,
+            separated,
+            linked_separated,
             other_levels,
         } = self.xtb_resolve_reaction(doc, arrow, None);
         let batch = batch.map(|batch| batch.totals);
@@ -846,9 +870,7 @@ impl App {
         let encounter = review::two_to_two(doc, arrow);
         // With those energies, the barrier from the separated species leads
         // and the one from the complex becomes a note.
-        let separated = result
-            .filter(|_| encounter && barrier.is_some())
-            .and_then(|result| self.xtb_card_separated_barrier(arrow, result));
+        let separated = separated.filter(|_| barrier.is_some());
         let unreliable =
             failed.is_some() || presentation.as_ref().is_some_and(|view| !view.reliable());
         let reference = if batch.is_some() {
@@ -876,12 +898,10 @@ impl App {
             "ΔG",
             reaction_gibbs,
         );
-        content = if let Some(pair) = linked.filter(|_| barrier_refusal.is_none()) {
-            let separated = pair.map(|result| {
-                encounter
-                    .then(|| self.xtb_card_separated_barrier(arrow, result))
-                    .flatten()
-            });
+        content = if let Some((pair, separated)) = linked
+            .zip(linked_separated)
+            .filter(|_| barrier_refusal.is_none())
+        {
             content
                 .push(container(linked_barriers(pair, separated, encounter, unit)).style(faint))
                 .push(container(reaction_number).style(faint))

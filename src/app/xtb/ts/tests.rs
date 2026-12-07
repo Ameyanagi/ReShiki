@@ -4173,44 +4173,63 @@ fn an_incomplete_saved_reference_takes_both_energies_from_later_species() {
 }
 
 /// A 2→2 search whose bromides are relabelled iodides is stale: an iodide
-/// species batch in the same states is not saved as its reference, so a
-/// reopened drawing keeps the bromide one, and the card's barrier stays the
-/// one from the bromide species.
+/// species batch at the same level and in the same states is not saved as
+/// its reference, and the card keeps the barriers from the bromide species,
+/// in its main row and in the linked GFN2-xTB / g-xTB row, also after
+/// reopen.
 #[test]
 fn a_stale_search_keeps_its_saved_reference() {
-    let (mut app, arrow, [.., br], _) = two_to_two_search();
-    let search = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
-    let saved = saved_search(&search).unwrap().separated_reactants_hartree;
-    assert!(saved.is_some());
-    let bromide_barrier = app.xtb_card_separated_barrier(arrow, &search);
-    assert!(bromide_barrier.is_some());
-    let bromide = app.tab.doc.reactions[0].products[1].atoms[0];
-    for atom in [br, bromide] {
-        app.tab.doc.atom_mut(atom).unwrap().element = "I".into();
+    for refine in [false, true] {
+        let (mut app, arrow, [.., br], _) = two_to_two_search();
+        let search = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+        let saved = saved_search(&search).unwrap().separated_reactants_hartree;
+        assert!(saved.is_some());
+        if refine {
+            refine_with_gxtb(&mut app, arrow);
+        }
+        // The barriers the card shows: its main row and the linked pair's.
+        let shown = |app: &App| {
+            let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+            (answer.separated, answer.linked_separated)
+        };
+        let bromide = shown(&app);
+        if refine {
+            assert!(bromide.1.is_some_and(|[gfn2, _]| gfn2.is_some()));
+        } else {
+            assert!(bromide.0.is_some() && bromide.1.is_none());
+        }
+        let product = app.tab.doc.reactions[0].products[1].atoms[0];
+        for atom in [br, product] {
+            app.tab.doc.atom_mut(atom).unwrap().element = "I".into();
+        }
+        assert!(app.xtb_ts_result_stale(&search));
+        app.xtb_set_level(crate::app::xtb::level::Level {
+            method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+            solvent: None,
+        });
+        app.tab.xtb.ts_card.barrier = false;
+        app.tab.xtb.ts_card.free_energy = true;
+        calculate(&mut app, arrow);
+        while app.tab.xtb.energy_state.in_progress() {
+            optfreq_species(&mut app, 0.005);
+        }
+        assert!(app.tab.xtb.run.is_none(), "species only: {}", app.status);
+        assert_eq!(shown(&app), bromide, "refine {refine}: {}", app.status);
+        let file = app.tab.doc.file_json().unwrap();
+        let reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+        assert_eq!(shown(&reopened), bromide, "refine {refine}, reopened");
+        let reference = reopened
+            .tab
+            .doc
+            .science
+            .results
+            .iter()
+            .filter_map(|stored| saved_search(&stored.result))
+            .find(|saved| saved.method == reshiki::qcdata::XtbMethod::Gfn2Xtb)
+            .unwrap()
+            .separated_reactants_hartree;
+        assert_eq!(reference, saved);
     }
-    assert!(app.xtb_ts_result_stale(&search));
-    app.tab.xtb.ts_card.barrier = false;
-    app.tab.xtb.ts_card.free_energy = true;
-    calculate(&mut app, arrow);
-    while app.tab.xtb.energy_state.in_progress() {
-        optfreq_species(&mut app, 0.005);
-    }
-    assert!(app.tab.xtb.run.is_none(), "species only: {}", app.status);
-    assert_eq!(
-        app.xtb_card_separated_barrier(arrow, &search),
-        bromide_barrier,
-        "the iodide species are not the bromide saddle's reference"
-    );
-    let file = app.tab.doc.file_json().unwrap();
-    let reopened = Document::from_native_file(&file).unwrap();
-    let references: Vec<_> = reopened
-        .science
-        .results
-        .iter()
-        .filter_map(|stored| saved_search(&stored.result))
-        .map(|search| search.separated_reactants_hartree)
-        .collect();
-    assert_eq!(references, [saved]);
 }
 
 /// The SN2 product bromide drawn as a neutral atom and set to −1 with no
@@ -4273,16 +4292,13 @@ fn a_reviewed_charge_keeps_the_separated_reference() {
     }
 }
 
-/// Refine with g-xTB after a GFN2-xTB 2→2 search, with no g-xTB species:
-/// the GFN2-xTB barrier is measured from the separated species and the
-/// g-xTB one from the encounter complex, and the card names each.
-#[tokio::test]
-#[ignore = "Opt-in renderer check: needs a graphics adapter"]
-async fn a_two_to_two_refinement_names_each_barriers_reference() {
-    let (mut app, arrow, ..) = two_to_two_search();
+/// Refine `arrow`'s GFN2-xTB 2→2 search with g-xTB: a verified g-xTB
+/// saddle, as in the plain refinement test. Returns the GFN2-xTB search
+/// and its refinement.
+fn refine_with_gxtb(app: &mut App, arrow: u64) -> (Arc<CalcResult>, Arc<CalcResult>) {
     let source = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
     send(
-        &mut app,
+        app,
         XtbAction::Ts(Action::RefineGxtb(arrow, source.clone())),
     );
     let run = app.tab.xtb.run.as_ref().expect("the refinement starts");
@@ -4312,10 +4328,21 @@ async fn a_two_to_two_refinement_names_each_barriers_reference() {
         end.energy_hartree = energy;
     }
     send(
-        &mut app,
+        app,
         XtbAction::TsEvent(serial, Event::Done(Ok(Arc::new(report)))),
     );
     let refined = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    (source, refined)
+}
+
+/// Refine with g-xTB after a GFN2-xTB 2→2 search, with no g-xTB species:
+/// the GFN2-xTB barrier is measured from the separated species and the
+/// g-xTB one from the encounter complex, and the card names each.
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_two_to_two_refinement_names_each_barriers_reference() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let (source, refined) = refine_with_gxtb(&mut app, arrow);
     assert_eq!(
         saved_search(&refined).unwrap().method,
         reshiki::qcdata::XtbMethod::GXtb
