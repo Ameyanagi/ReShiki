@@ -4112,7 +4112,8 @@ fn a_placed_profile_keeps_its_saddle_through_later_species_at_another_level() {
 }
 
 /// A free-energy 2→2 search whose saved reference lacks a Gibbs energy
-/// takes both energies from a later species batch with one.
+/// takes both energies from a later species batch with one, and keeps them
+/// through an electronic rerun of the same species.
 #[test]
 fn an_incomplete_saved_reference_takes_both_energies_from_later_species() {
     let (mut app, arrow, ..) = two_to_two_search();
@@ -4142,6 +4143,49 @@ fn an_incomplete_saved_reference_takes_both_energies_from_later_species() {
     assert!((energy - expected).abs() < 1e-9, "{energy}");
     let gibbs = gibbs.expect("the species' Gibbs energy");
     assert!((gibbs - (expected + 2. * 0.001769)).abs() < 1e-9, "{gibbs}");
+    app.tab.xtb.ts_card.free_energy = false;
+    calculate(&mut app, arrow);
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species(&mut app);
+    }
+    assert!(app.tab.xtb.run.is_none(), "species only: {}", app.status);
+    let (_, kept) = app
+        .xtb_separated_reactants(&app.tab.doc, arrow, &search)
+        .unwrap();
+    assert_eq!(kept, Some(gibbs), "{}", app.status);
+}
+
+/// A 2→2 search whose bromides are relabelled iodides is stale: an iodide
+/// species batch in the same states is not saved as its reference, so a
+/// reopened drawing keeps the bromide one.
+#[test]
+fn a_stale_search_keeps_its_saved_reference() {
+    let (mut app, arrow, [.., br], _) = two_to_two_search();
+    let search = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    let saved = saved_search(&search).unwrap().separated_reactants_hartree;
+    assert!(saved.is_some());
+    let bromide = app.tab.doc.reactions[0].products[1].atoms[0];
+    for atom in [br, bromide] {
+        app.tab.doc.atom_mut(atom).unwrap().element = "I".into();
+    }
+    assert!(app.xtb_ts_result_stale(&search));
+    app.tab.xtb.ts_card.barrier = false;
+    app.tab.xtb.ts_card.free_energy = true;
+    calculate(&mut app, arrow);
+    while app.tab.xtb.energy_state.in_progress() {
+        optfreq_species(&mut app, 0.005);
+    }
+    assert!(app.tab.xtb.run.is_none(), "species only: {}", app.status);
+    let file = app.tab.doc.file_json().unwrap();
+    let reopened = Document::from_native_file(&file).unwrap();
+    let references: Vec<_> = reopened
+        .science
+        .results
+        .iter()
+        .filter_map(|stored| saved_search(&stored.result))
+        .map(|search| search.separated_reactants_hartree)
+        .collect();
+    assert_eq!(references, [saved]);
 }
 
 /// The SN2 product bromide drawn as a neutral atom and set to −1 with no

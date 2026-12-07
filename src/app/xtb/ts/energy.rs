@@ -875,8 +875,9 @@ impl App {
                     _ => Vec::new(),
                 };
                 self.error = false;
-                // Species in another electronic state are another reference,
-                // which a 2→2 saddle may still need.
+                // Species in another electronic state or without free
+                // energies are another reference, which a 2→2 saddle may
+                // still need.
                 let states = |species: &[Species]| {
                     species
                         .iter()
@@ -887,9 +888,13 @@ impl App {
                 self.tab.xtb.energy_state.summaries.retain(|s| {
                     s.arrow != batch.arrow
                         || s.level != batch.level
+                        || s.task != batch.task
                         || states(&s.species) != replaced
                 });
-                let continuing = batch.reused < batch.species.len();
+                // The last species calculated with atoms stored a result;
+                // the added H₂ is never reused and stores none.
+                let hydrogen = batch.species.iter().filter(|s| s.atoms.is_empty()).count();
+                let continuing = batch.reused + hydrogen < batch.species.len();
                 self.tab.xtb.energy_state.summaries.push(Summary {
                     arrow: batch.arrow,
                     species: batch.species,

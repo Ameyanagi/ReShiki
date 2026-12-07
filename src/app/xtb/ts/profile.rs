@@ -859,8 +859,9 @@ impl App {
                     )
                     .err()
             });
-        // A 2→2 search whose reference these species now are saves them, so
-        // a reopened drawing gives the card the same barrier as the profile.
+        // A current 2→2 search whose reference these species now are saves
+        // them, so a reopened drawing gives the card the same barrier as the
+        // profile.
         for (search, reactants) in doc
             .science
             .results
@@ -868,6 +869,7 @@ impl App {
             .filter(|stored| {
                 super::saved_search(&stored.result).and_then(|search| search.arrow) == Some(arrow)
                     && super::review::two_to_two(doc, arrow)
+                    && !self.xtb_ts_result_stale_in(doc, &stored.result)
             })
             .filter_map(|stored| {
                 let saved = super::saved_search(&stored.result)?.separated_reactants_hartree;

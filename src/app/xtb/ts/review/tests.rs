@@ -727,6 +727,54 @@ fn balanced_nitro_reduction_calculates_energy_without_a_sheet_on_both_runs() {
     }
 }
 
+/// A rerun in which only the added H₂ is calculated stores no result: the
+/// profile update it brings is its own Undo step, not part of the edit
+/// before it.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn an_added_hydrogen_alone_does_not_join_the_edit_before_it() {
+    use crate::app::xtb::{run::Event, tests};
+    let (doc, arrow) = nitro_reduction("H2, Pd/C", true);
+    let mut app = app(doc, arrow);
+    calculate_hydrogenation(&mut app, arrow);
+    for _ in 0..5 {
+        if !app.xtb_running() {
+            break;
+        }
+        finish_fake_energy_term(&mut app);
+    }
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::PlaceEnergyProfile(
+        Some(arrow),
+    ))));
+    let placed = |app: &App| {
+        let graphic = app.tab.doc.graphics.last().unwrap();
+        graphic.energy_profile.clone().expect("a placed profile")
+    };
+    let before = placed(&app);
+    let unedited = app.tab.doc.clone();
+    app.tab.doc.add_atom("O", Point::new(0., 300.));
+    app.changed(unedited);
+    let edited = app.tab.doc.clone();
+    calculate_hydrogenation(&mut app, arrow);
+    let run = app.tab.xtb.run.as_ref().expect(&app.status);
+    let positions = run
+        .launch
+        .as_ref()
+        .unwrap()
+        .frame
+        .positions_angstrom
+        .clone();
+    assert_eq!(positions.len(), 2, "only H₂ runs");
+    let mut report = tests::optimization(&positions, &positions);
+    report.energy -= 0.01;
+    report.computed.energy -= 0.01;
+    tests::event(&mut app, Event::Done(Ok(Arc::new(report))));
+    assert!(!app.xtb_running(), "{}", app.status);
+    assert_ne!(placed(&app), before, "the profile follows the new H₂");
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, edited, "{}", app.status);
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
 fn calculate_nitro_reduction_reports_missing_water_oxygen() {
