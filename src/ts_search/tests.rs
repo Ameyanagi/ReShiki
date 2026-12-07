@@ -1,7 +1,12 @@
 //! Focused deterministic checks: these never start a worker process.
 
+use super::test_fixtures::{
+    IRC_ENDPOINT_MISMATCHES, SCF_RETRY_STAGES, completion, endpoint_relaxation_failure,
+    method_refinement, point, refined_energy, scf_retry, target_method, ts_report,
+    wrong_irc_endpoints,
+};
 use super::*;
-use reshiki_optimize::ts::{IrcBranch, Minimum, Reached};
+use reshiki_optimize::ts::Reached;
 
 fn launch() -> Launch {
     Launch {
@@ -62,18 +67,10 @@ fn find_transition_state_uses_retries_at_the_selected_level() {
 
 #[test]
 fn retry_temperatures_in_the_verification_stages_make_desktop_candidates_unverified() {
-    for (stage, reliable) in [
-        ("neb", true),
-        ("endpoints", false),
-        ("saddle", false),
-        ("frequencies", false),
-        ("irc", false),
-    ] {
-        let (launch, mut done) = completion();
-        done.trace.scf.by_stage.insert(stage, 1);
-        let report = complete(&launch, done).unwrap();
+    for (stage, reliable) in SCF_RETRY_STAGES {
+        let report = scf_retry(stage);
         assert_eq!(
-            super::super::view::presentation(&report.result, None).reliable(),
+            (report.result.status == qcdata::Status::Converged),
             reliable
         );
         assert_eq!(report.frames.len(), 3);
@@ -105,7 +102,7 @@ fn drawing_ids_map_to_frame_order_and_hydrogen_uses_least_motion() {
 
 #[test]
 fn dihydrogen_changes_use_the_ordinary_implicit_hydrogens_on_each_product_site() {
-    use reshiki::reactions::ts_plan::{DihydrogenMapping, HydrogenAssignment};
+    use crate::reactions::ts_plan::{DihydrogenMapping, HydrogenAssignment};
 
     let mut plan = plan(Side::Product);
     plan.start_atoms = vec![20, 80, 90];
@@ -189,9 +186,46 @@ fn explicit_mapped_hydrogen_is_not_reassigned_to_an_implicit_move() {
 
 #[test]
 fn keto_enol_inferred_transfer_skips_the_closest_stationary_mapped_hydrogen() {
-    let (doc, arrow) = super::super::card::tests::hydrogen_transfer();
-    let plan = reshiki::reactions::ts_plan::plan(&doc, arrow).unwrap();
-    let id = |map| doc.atoms.iter().find(|a| a.map_num == map).unwrap().id;
+    use crate::{
+        document::{Arrow, Document, Point},
+        reactions::{Participant, Reaction},
+    };
+
+    let mut doc = Document::default();
+    let mut species = |bonds: &[(usize, usize, u8)]| {
+        let atoms = ["C", "C", "O", "C", "H"]
+            .map(|element| doc.add_atom(element, Point::new(doc.atoms.len() as f32 * 28., 0.)));
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a - 1], atoms[b - 1], order, "plain");
+        }
+        for (i, &atom) in atoms.iter().enumerate() {
+            doc.atom_mut(atom).unwrap().map_num = (i + 1) as u32;
+        }
+        atoms
+    };
+    let left = species(&[(1, 4, 1), (2, 4, 1), (3, 4, 2), (2, 5, 1)]);
+    let right = species(&[(1, 4, 1), (2, 4, 2), (3, 4, 1), (2, 5, 1)]);
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::default(),
+        Point::new(100., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    reaction.reactants.push(Participant {
+        atoms: left.to_vec(),
+        coefficient: 1,
+    });
+    reaction.products.push(Participant {
+        atoms: right.to_vec(),
+        coefficient: 1,
+    });
+    doc.reactions.push(reaction);
+    doc.validate().unwrap();
+    let plan = crate::reactions::ts_plan::plan(&doc, arrow).unwrap();
+    let id = |map: usize| left[map - 1];
     assert_eq!(plan.mapped_hydrogens, [id(5)]);
     assert_eq!(plan.hydrogen_moves, [(id(2), id(3))]);
     assert!(plan.form.is_empty() && plan.break_.is_empty());
@@ -351,110 +385,6 @@ fn ordered_irc_keeps_unknown_end_classes_and_handles_missing_branches() {
     assert_eq!(ordered_irc(&report, &frame, true).unwrap(), None);
 }
 
-fn point(energy: f64, distance: f64) -> Minimum {
-    Minimum {
-        energy,
-        positions: vec![0., 0., 0., 0., 0., distance],
-    }
-}
-
-fn ts_report() -> TsReport {
-    let reactant = point(-3., 2.);
-    let product = point(-2., 4.);
-    TsReport {
-        reactant: reactant.clone(),
-        product: product.clone(),
-        path: vec![reactant.clone(), point(-1.1, 3.), product.clone()],
-        neb_converged: true,
-        climbing_image: 1,
-        ts: point(-1., 3.),
-        saddle_converged: true,
-        saddle_reason: ts::SaddleReason::Stationary,
-        saddle_diagnostics: Vec::new(),
-        hessian: vec![0.25; 36],
-        frequencies_cm1: vec![-60.],
-        imaginary: 1,
-        transition_mode: vec![0., 0., -1., 0., 0., 1.],
-        irc: Some([
-            IrcBranch {
-                energies: vec![-1., -3.],
-                path: Vec::new(),
-                reason: ts::IrcReason::Converged,
-                gradient_calls: 0,
-                path_length: 0.,
-                end: reactant,
-                reached: Reached::Reactant,
-            },
-            IrcBranch {
-                energies: vec![-1., -2.],
-                path: Vec::new(),
-                reason: ts::IrcReason::Converged,
-                gradient_calls: 0,
-                path_length: 0.,
-                end: product,
-                reached: Reached::Product,
-            },
-        ]),
-        irc_error: None,
-        connects: true,
-        evaluations: 12,
-        hessians: 2,
-    }
-}
-
-pub(super) fn completion() -> (Launch, Completion) {
-    let launch = Launch {
-        frame: Arc::new(Frame {
-            numbers: vec![3, 17],
-            positions_angstrom: vec![[0., 0., 0.], [0., 0., 2.]],
-            isotopes: Vec::new(),
-            masses_amu: Vec::new(),
-            charge: 0,
-            multiplicity: 1,
-            drawing_atoms: Vec::new(),
-        }),
-        atoms: vec![Some(20), Some(90)],
-        baseline: "test".into(),
-    };
-    let masses = engine_masses(&launch.frame).unwrap();
-    let mut checked = crate::app::xtb::run::example_computed(-1., 1.);
-    checked.hessian = vec![0.5; 36];
-    checked.vibrations = Some(
-        serde_json::from_value(serde_json::json!({
-            "conventions": "test",
-            "frequencies_cm1": [-55.],
-            "ir_intensities_km_mol": [12.],
-            "reduced_masses_amu": [1.],
-            "force_constants_mdyn_per_angstrom": [1.],
-            "masses_amu": masses,
-            "linear": true,
-        }))
-        .unwrap(),
-    );
-    checked.normal_modes = vec![0.5; 6];
-    let done = Completion {
-        report: ts_report(),
-        checked: Ok(checked),
-        endpoint_thermo: None,
-        method: qcdata::XtbMethod::Gfn2Xtb,
-        solvent: None,
-        engine: crate::app::xtb::run::example_engine(),
-        changes: Changes {
-            form: vec![(0, 1)],
-            break_: Vec::new(),
-        },
-        evaluations: vec![Evaluation {
-            energy: -1.,
-            scf_iterations: 7,
-            seconds: 0.1,
-        }],
-        masses,
-        seconds: 0.25,
-        trace: SearchTrace::default(),
-    };
-    (launch, done)
-}
-
 #[test]
 fn result_retains_worker_hessian_endpoint_hashes_and_energy_only_band() {
     let (launch, done) = completion();
@@ -558,13 +488,11 @@ fn search_diagnostics_record_the_algorithm_counts_checks_and_stage_times() {
 }
 
 #[test]
-fn result_energy_is_the_refined_search_energy_for_every_presentation() {
-    let (launch, mut done) = completion();
-    done.report.ts.energy = -1.05;
-    let report = complete(&launch, done).unwrap();
+fn result_retains_the_refined_search_energy_and_reactant_reference() {
+    let report = refined_energy();
     assert_eq!(report.result.energy_hartree, Some(-1.05));
-    let presentation = super::super::view::presentation(&report.result, None);
-    assert!((presentation.refined_kcal.unwrap() - 1.95 * 627.509_474_063).abs() < 1e-8);
+    assert_eq!(report.extras.endpoint_energies_hartree[0], -3.);
+    assert_eq!(report.result.status, qcdata::Status::Converged);
 }
 
 fn endpoint_computed() -> Computed {
@@ -694,26 +622,14 @@ fn endpoint_free_energy_rejects_significant_imaginary_modes_and_propagates_cance
 }
 
 #[test]
-fn wrong_irc_endpoint_classes_never_present_a_headline_barrier() {
-    for reached in [
-        [Reached::Reactant; 2],
-        [Reached::Product; 2],
-        [Reached::Other, Reached::Product],
-        [Reached::Other; 2],
-    ] {
-        let (launch, mut done) = completion();
-        done.report.connects = false;
-        for (branch, reached) in done.report.irc.as_mut().unwrap().iter_mut().zip(reached) {
-            branch.reached = reached;
-        }
-        let report = complete(&launch, done).unwrap();
-        let presentation = super::super::view::presentation(&report.result, None);
-        assert!(!presentation.reliable());
-        assert!(
-            !presentation
-                .status_line(crate::appearance::EnergyUnit::KcalPerMol)
-                .contains("kcal/mol")
-        );
+fn wrong_irc_endpoint_classes_keep_the_result_unverified() {
+    for reached in IRC_ENDPOINT_MISMATCHES {
+        let report = wrong_irc_endpoints(reached);
+        assert!(matches!(
+            report.result.status,
+            qcdata::Status::NotConverged { .. }
+        ));
+        assert!(!report.extras.connects);
     }
 }
 
@@ -738,25 +654,9 @@ fn worker_disagreement_keeps_candidate_with_cli_reason() {
 }
 
 #[test]
-fn failed_endpoint_relaxation_keeps_all_finished_traces_in_the_log() {
+fn failed_endpoint_relaxation_retains_branch_diagnostics() {
     for (index, failed_label) in [(0, "IRC +mode"), (1, "IRC −mode")] {
-        let (launch, mut done) = completion();
-        let mut traces = done.report.irc_diagnostics();
-        let failed = traces[index].as_mut().unwrap();
-        failed.reason = ts::IrcReason::LengthCap;
-        failed.steps = 2;
-        failed.gradient_calls = 9;
-        failed.reached = None;
-        if index == 0 {
-            traces[1] = None;
-        }
-        done.report.connects = false;
-        done.report.irc = None;
-        done.report.irc_error = Some(ts::IrcFailure {
-            cause: ts::TsError::Failed("endpoint minimization reached its step limit".into()),
-            traces,
-        });
-        let report = complete(&launch, done).unwrap();
+        let report = endpoint_relaxation_failure(index);
         assert_eq!(
             report.result.status,
             qcdata::Status::NotConverged {
@@ -764,30 +664,23 @@ fn failed_endpoint_relaxation_keeps_all_finished_traces_in_the_log() {
             }
         );
         assert!(!report.extras.connects);
-        let session = super::super::Session {
-            extras: report.extras,
-            arrow: 1,
-            freshness: Default::default(),
-        };
-        let log = super::super::view::search_log(
-            &report.result,
-            Some(&session),
-            crate::appearance::EnergyUnit::default(),
-        );
-        assert!(log.contains(&format!("{failed_label}: endpoint relaxation failed · length cap · accepted steps: 2 · gradient calls: 9")), "{log}");
+        let diagnostics = report.extras.diagnostics;
+        assert!(diagnostics.iter().any(|(label, detail)| label == failed_label
+            && detail.starts_with("endpoint relaxation failed · length cap · accepted steps: 2 · gradient calls: 9")));
         assert!(
-            log.contains("IRC error: endpoint minimization reached its step limit"),
-            "{log}"
+            diagnostics
+                .iter()
+                .any(|(label, detail)| label == "IRC error"
+                    && detail == "endpoint minimization reached its step limit")
         );
         if index == 0 {
-            assert!(!log.contains("IRC −mode:"));
+            assert!(!diagnostics.iter().any(|(label, _)| label == "IRC −mode"));
         } else {
-            assert!(
-                log.contains(
-                    "IRC +mode: reactant · converged · accepted steps: 0 · gradient calls: 0"
-                ),
-                "{log}"
-            );
+            assert!(diagnostics.iter().any(|(label, detail)| {
+                label == "IRC +mode"
+                    && detail
+                        .starts_with("reactant · converged · accepted steps: 0 · gradient calls: 0")
+            }));
         }
     }
 }
@@ -845,17 +738,9 @@ fn failed_worker_check_keeps_engine_candidate_and_cancellation_discards_it() {
 
 #[test]
 fn target_method_records_checks_and_fallback_without_relabelling_source_data() {
-    use reshiki_xtb_worker::protocol::Method;
-
     for method in [qcdata::XtbMethod::Gfn2Xtb, qcdata::XtbMethod::GXtb] {
-        for failed_check in [false, true] {
-            let (launch, mut done) = completion();
-            done.method = method;
-            done.checked.as_mut().unwrap().method = reshiki_xtb_jobs::run::worker_method(method);
-            if failed_check {
-                done.checked = Err(ts::TsError::Failed("frequency worker timed out".into()));
-            }
-            let report = complete(&launch, done).unwrap();
+        for response_method in [Some(method), None] {
+            let report = target_method(method, response_method);
             let qcdata::Settings::Xtb(settings) = &report.result.settings else {
                 panic!("xTB settings must be retained");
             };
@@ -873,47 +758,27 @@ fn target_method_records_checks_and_fallback_without_relabelling_source_data() {
             );
             assert_eq!(
                 report.result.status == qcdata::Status::Converged,
-                !failed_check
+                response_method.is_some()
             );
-            if failed_check {
-                assert!(!super::super::view::presentation(&report.result, None).reliable());
-            }
         }
     }
 
     // An unexpected response from another method is a failed independent check;
     // neither its Hessian nor its frequencies become the target result.
-    let (launch, mut done) = completion();
-    done.method = qcdata::XtbMethod::GXtb;
-    assert_eq!(done.checked.as_ref().unwrap().method, Method::Gfn2);
-    let report = complete(&launch, done).unwrap();
+    let report = target_method(qcdata::XtbMethod::GXtb, Some(qcdata::XtbMethod::Gfn2Xtb));
     assert!(
         matches!(&report.result.status, qcdata::Status::NotConverged { reason }
         if reason.contains("GFN2-xTB for a g-xTB calculation"))
     );
     assert_eq!(report.result.hessian_hartree_per_bohr2, [0.25; 36]);
     assert!(report.extras.worker_frequencies.is_empty());
-    assert!(!super::super::view::presentation(&report.result, None).reliable());
+    assert_ne!(report.result.status, qcdata::Status::Converged);
 }
 
 #[test]
 fn method_refinement_keeps_target_endpoints_and_irc_without_inventing_a_neb_band() {
     for failed_check in [false, true] {
-        let (launch, mut done) = completion();
-        done.method = qcdata::XtbMethod::GXtb;
-        done.checked.as_mut().unwrap().method = reshiki_xtb_worker::protocol::Method::Gxtb;
-        done.trace.retry = Some(Retry::Gxtb(
-            complete(&launch, completion().1)
-                .unwrap()
-                .result
-                .transition_state_id()
-                .unwrap(),
-        ));
-        done.report.neb_converged = false;
-        if failed_check {
-            done.checked = Err(ts::TsError::Failed("target check failed".into()));
-        }
-        let report = complete(&launch, done).unwrap();
+        let report = method_refinement(failed_check);
         assert!(report.result.trajectory.is_none());
         assert!(report.extras.image_positions.is_empty());
         assert!(!report.extras.neb_converged);
@@ -939,9 +804,6 @@ fn method_refinement_keeps_target_endpoints_and_irc_without_inventing_a_neb_band
             report.result.status == qcdata::Status::Converged,
             !failed_check
         );
-        if failed_check {
-            assert!(!super::super::view::presentation(&report.result, None).reliable());
-        }
         report.result.validate(&report.frames[0]).unwrap();
     }
 }
@@ -1030,97 +892,10 @@ fn live_band_events_throttle_intermediate_samples_and_always_publish_the_final_b
 #[test]
 fn cancellation_and_dropped_receiver_stop_progress() {
     let cancel = Cancel::default();
-    let (tx, rx) = mpsc::unbounded();
-    drop(rx);
+    let tx: Arc<Progress> = Arc::new(|_| ControlFlow::Break(()));
     assert!(matches!(control(&cancel, &tx), ControlFlow::Break(())));
     assert!(cancel.is_cancelled());
     assert!(send(&tx, &cancel, Event::Stage(Stage::Endpoints)).is_err());
-}
-
-/// CH₃NH₂ + F⁻ with both N–H implicit, so either may move: placement aims
-/// fluoride at one, and the worker moves that one on the placed complex.
-#[test]
-fn placement_and_the_worker_move_the_same_hydrogen() {
-    use reshiki::document::{Document, Point};
-    let mut doc = Document::default();
-    let n = doc.add_atom("N", Point::new(0., 0.));
-    let c = doc.add_atom("C", Point::new(30., 0.));
-    let f = doc.add_atom("F", Point::new(100., 0.));
-    doc.add_bond(n, c, 1, "plain");
-    let frame = |numbers: Vec<u8>, positions_angstrom: Vec<[f64; 3]>, charge| {
-        Arc::new(Frame {
-            numbers,
-            positions_angstrom,
-            isotopes: vec![],
-            masses_amu: vec![],
-            charge,
-            multiplicity: 1,
-            drawing_atoms: vec![],
-        })
-    };
-    let amine = (
-        frame(
-            vec![7, 1, 6, 1, 1, 1, 1],
-            vec![
-                [0., 0., 0.],
-                [-0.33, 0.94, 0.],
-                [1.47, 0., 0.],
-                [1.83, 1.03, 0.],
-                [1.83, -0.51, 0.89],
-                [1.83, -0.51, -0.89],
-                [-0.34, -0.48, 0.83],
-            ],
-            0,
-        ),
-        vec![Some(n), None, Some(c), None, None, None, None],
-    );
-    let fluoride = (frame(vec![9], vec![[0.; 3]], -1), vec![Some(f)]);
-    let plan = TsPlan {
-        start: Side::Reactant,
-        start_atoms: vec![n, c, f],
-        mapped: vec![],
-        mapped_hydrogens: vec![],
-        dihydrogen: None,
-        form: vec![],
-        break_: vec![],
-        hydrogen_moves: vec![(n, f)],
-        shape: (2, 2),
-        drawn_charges: (-1, -1),
-        atoms: 8,
-    };
-    let level = crate::app::xtb::level::Level {
-        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
-        solvent: None,
-    };
-    let complex =
-        super::super::encounter::model(&doc, &[amine, fluoride], &plan, level, false).unwrap();
-    let placed = complex.encounter.as_ref().unwrap().hydrogen_moves.clone();
-    let [donor, hydrogen, acceptor] = placed[0];
-    let atoms = complex.frame_sources();
-    let numbers = atoms
-        .iter()
-        .map(
-            |id| match id.and_then(|id| doc.atom(id)).map(|a| a.element.as_str()) {
-                Some("N") => 7,
-                Some("C") => 6,
-                Some("F") => 9,
-                _ => 1,
-            },
-        )
-        .collect();
-    let positions = complex
-        .frame_positions()
-        .iter()
-        .map(|p| p.map(f64::from))
-        .collect();
-    let launch = Launch {
-        frame: frame(numbers, positions, -1),
-        atoms,
-        baseline: String::new(),
-    };
-    let changes = changes(&launch, &plan, &placed).unwrap();
-    assert_eq!(changes.break_, [pair(donor, hydrogen)]);
-    assert_eq!(changes.form, [pair(acceptor, hydrogen)]);
 }
 
 /// NH₃ + Cl⁻ with chloride nearest the second N–H: the worker moves the H

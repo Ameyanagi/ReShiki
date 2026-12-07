@@ -18,7 +18,9 @@ use reshiki::qcdata::{
     CalcResult, MappedAtom, TransitionStateMapping, TransitionStateRun, XtbMethod,
 };
 use reshiki::reactions::Reaction;
-use reshiki::reactions::ts_plan::{DihydrogenMapping, Side, TsPlan, TsPlanError};
+use reshiki::reactions::ts_plan::{Side, TsPlan, TsPlanError};
+pub(super) use reshiki::xtb_data::arrow::mapped_atom;
+use reshiki::xtb_data::arrow::{self, ReactionLabel, same_hydrogen_sites};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -69,6 +71,7 @@ impl State {
         self.automatic_maps.push((scope, plan.clone()));
     }
 
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub(super) fn automatic_map(&self, scope: Scope, plan: &TsPlan) -> bool {
         self.automatic_maps
             .iter()
@@ -152,182 +155,12 @@ fn send(action: Action) -> Message {
     Message::Xtb(XtbAction::Ts(TsAction::Card(action)))
 }
 
-pub(in crate::app::xtb) struct ReactionLabel {
-    reactants: Vec<SpeciesLabel>,
-    products: Vec<SpeciesLabel>,
-    target_stereo_note: Option<&'static str>,
-}
-
-struct SpeciesLabel {
-    coefficient: u16,
-    name: Option<String>,
-    formula: String,
-}
-
-impl ReactionLabel {
-    pub(super) fn has_multiple_species(&self) -> bool {
-        [&self.reactants, &self.products]
-            .into_iter()
-            .any(|side| side.len() > 1 || side.iter().any(|species| species.coefficient > 1))
-    }
-
-    pub(in crate::app::xtb) fn title(&self) -> String {
-        self.line(false, crate::app::xtb::results::display_formula)
-    }
-
-    pub(super) fn stored_title(&self) -> String {
-        self.line(false, str::to_owned)
-    }
-
-    pub(super) fn endpoint_names(&self) -> [String; 2] {
-        [
-            species_line(
-                &self.reactants,
-                false,
-                "Reactants",
-                crate::app::xtb::results::display_formula,
-            ),
-            species_line(
-                &self.products,
-                false,
-                "Products",
-                crate::app::xtb::results::display_formula,
-            ),
-        ]
-    }
-
-    fn formula(&self) -> String {
-        self.line(true, crate::app::xtb::results::display_formula)
-    }
-
-    pub(in crate::app::xtb) fn distinct_title(&self) -> Option<String> {
-        let [reactants, products] = self.endpoint_names();
-        (reactants != products && !self.reactants.is_empty() && !self.products.is_empty())
-            .then(|| format!("{reactants} → {products}"))
-    }
-
-    fn line(&self, formula: bool, counts: fn(&str) -> String) -> String {
-        format!(
-            "{} → {}",
-            species_line(&self.reactants, formula, "Reactants", counts),
-            species_line(&self.products, formula, "Products", counts)
-        )
-    }
-
-    pub(super) fn first_reactant(&self) -> Option<&str> {
-        self.reactants
-            .first()
-            .map(|species| species.name.as_deref().unwrap_or(&species.formula))
-    }
-
-    pub(super) fn first_reactant_formula(&self) -> Option<&str> {
-        self.reactants
-            .first()
-            .map(|species| species.formula.as_str())
-    }
-}
-
-fn species_line(
-    species: &[SpeciesLabel],
-    formula: bool,
-    empty: &str,
-    counts: fn(&str) -> String,
-) -> String {
-    if species.is_empty() {
-        return empty.to_owned();
-    }
-    species
-        .iter()
-        .map(|species| {
-            let name = species
-                .name
-                .as_ref()
-                .filter(|_| !formula)
-                .cloned()
-                .unwrap_or_else(|| counts(&species.formula));
-            if species.coefficient == 1 {
-                name
-            } else {
-                format!("{} {name}", species.coefficient)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" + ")
-}
-
-pub(super) fn compound_label<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    reshiki::compound_numbers::label(doc, atoms)
-        .and_then(|label| {
-            doc.annotations
-                .iter()
-                .find(|annotation| annotation.id == label.annotation)
-        })
-        .and_then(|label| nonempty(&label.text))
-}
-
-pub(super) fn authored_molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    reshiki::linked_properties::caption(doc, atoms)
-        .and_then(|link| nonempty(&link.custom_name))
-        .or_else(|| {
-            reshiki::molecule_names::label(doc, atoms).and_then(|name| nonempty(&name.text))
-        })
-}
-
-pub(in crate::app::xtb) fn molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    authored_molecule_name(doc, atoms).or_else(|| {
-        reshiki::linked_properties::caption(doc, atoms)
-            .filter(|link| !link.needs_name())
-            .and_then(|link| nonempty(&link.name))
-    })
-}
-
-fn drawn_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    compound_label(doc, atoms).or_else(|| molecule_name(doc, atoms))
-}
+use reshiki::xtb_data::species::drawn_name;
+pub(in crate::app::xtb) use reshiki::xtb_data::species::molecule_name;
+pub(super) use reshiki::xtb_data::species::{authored_molecule_name, compound_label};
 
 #[derive(Clone)]
 pub(super) struct BondChanges(pub(super) TransitionStateMapping);
-
-/// Each atom gives and gets as many hydrogens in both. Which donor feeds
-/// which acceptor is a run's own choice, pinned or by least motion, so a
-/// saved route stays current while the drawing still allows it.
-pub(super) fn same_hydrogen_sites(a: &TransitionStateMapping, b: &TransitionStateMapping) -> bool {
-    let ends = |mapping: &TransitionStateMapping| {
-        let [mut donors, mut acceptors] = [Vec::new(), Vec::new()];
-        for [donor, acceptor] in &mapping.hydrogen_moves {
-            donors.push((donor.element.clone(), donor.number));
-            acceptors.push((acceptor.element.clone(), acceptor.number));
-        }
-        donors.sort_unstable();
-        acceptors.sort_unstable();
-        (donors, acceptors)
-    };
-    ends(a) == ends(b)
-}
-
-pub(super) fn mapped_atom(
-    doc: &Document,
-    id: u64,
-    mapping: Option<&DihydrogenMapping>,
-    side: Side,
-) -> Option<MappedAtom> {
-    if let Some(assignment) = mapping.and_then(|mapping| {
-        mapping.assignments.iter().find(|assignment| match side {
-            Side::Reactant => assignment.reactant_atom == id,
-            Side::Product => assignment.product_atom == id,
-        })
-    }) {
-        return Some(MappedAtom {
-            element: "H".into(),
-            number: assignment.map,
-        });
-    }
-    let atom = doc.atom(id)?;
-    Some(MappedAtom {
-        element: atom.element.clone(),
-        number: atom.map_num,
-    })
-}
 
 fn mapped_label_color(doc: &Document, reaction: &Reaction, atom: &MappedAtom, side: Side) -> Color {
     let (preferred, fallback) = match side {
@@ -345,29 +178,7 @@ fn mapped_label_color(doc: &Document, reaction: &Reaction, atom: &MappedAtom, si
 
 impl BondChanges {
     pub(super) fn from_plan(doc: &Document, plan: &TsPlan) -> Self {
-        let (formed, broken) = match plan.start {
-            Side::Reactant => (&plan.form, &plan.break_),
-            Side::Product => (&plan.break_, &plan.form),
-        };
-        let atom = |id| mapped_atom(doc, id, plan.dihydrogen.as_ref(), plan.start);
-        let labels = |bonds: &[(u64, u64)], reverse| {
-            bonds
-                .iter()
-                .filter_map(|&(a, b)| {
-                    if reverse {
-                        Some([atom(b)?, atom(a)?])
-                    } else {
-                        Some([atom(a)?, atom(b)?])
-                    }
-                })
-                .collect()
-        };
-        Self(TransitionStateMapping {
-            formed: labels(formed, false),
-            broken: labels(broken, false),
-            hydrogen_moves: labels(&plan.hydrogen_moves, plan.start == Side::Product),
-            automatic: false,
-        })
+        Self(arrow::mapping(doc, plan))
     }
 
     fn marks(
@@ -637,53 +448,14 @@ impl App {
     }
 
     pub(in crate::app::xtb) fn xtb_reaction_label(&self, arrow: u64) -> ReactionLabel {
-        let doc = &self.tab.doc;
-        let names = |reaction: &Reaction, participants: &[reshiki::reactions::Participant]| {
-            participants
-                .iter()
-                .flat_map(|participant| {
-                    reshiki::reactions::molecules(doc, &participant.atoms)
-                        .into_iter()
-                        .map(|atoms| {
-                            let formula = review::species_formula(doc, &atoms)
-                                .unwrap_or_else(|| "Unnamed molecule".into());
-                            let name = drawn_name(doc, &atoms)
-                                .map(str::to_owned)
-                                .or_else(|| {
-                                    reshiki::reactions::legacy_species_caption(
-                                        doc, reaction, &atoms,
-                                    )
-                                })
-                                .or_else(|| {
-                                    self.xtb_existing_molecule_name(&atoms).map(str::to_owned)
-                                });
-                            SpeciesLabel {
-                                coefficient: participant.coefficient,
-                                name,
-                                formula,
-                            }
-                        })
-                })
-                .collect()
-        };
-        reshiki::reactions::preview(doc, arrow).map_or(
-            ReactionLabel {
-                reactants: vec![],
-                products: vec![],
-                target_stereo_note: None,
-            },
-            |reaction| {
-                let reactants: Vec<_> = names(&reaction, &reaction.reactants);
-                let products: Vec<_> = names(&reaction, &reaction.products);
-                let target_stereo_note =
-                    self.xtb_target_stereo_note(&reaction, (reactants.len(), products.len()));
-                ReactionLabel {
-                    reactants,
-                    products,
-                    target_stereo_note,
-                }
-            },
-        )
+        let reaction = reshiki::reactions::preview(&self.tab.doc, arrow).ok();
+        self.xtb_label_for_reaction(reaction.as_ref())
+    }
+
+    fn xtb_label_for_reaction(&self, reaction: Option<&Reaction>) -> ReactionLabel {
+        arrow::reaction_label(&self.tab.doc, reaction, |atoms| {
+            self.xtb_existing_molecule_name(atoms).map(str::to_owned)
+        })
     }
 
     pub(super) fn xtb_target_stereo_note(
@@ -951,7 +723,8 @@ impl App {
         let doc = &self.tab.doc;
         let unit = self.appearance.energy_unit;
         let state = &self.tab.xtb.ts_card;
-        let label = self.xtb_reaction_label(arrow);
+        let preview = reshiki::reactions::preview(doc, arrow).ok();
+        let label = self.xtb_label_for_reaction(preview.as_ref());
         let plan = review::scheme_plan(doc, arrow);
         let ReactionAnswer {
             result,
@@ -1399,8 +1172,9 @@ impl App {
         }
         let supports_barrier = self.xtb_reaction_supports_barrier(arrow);
         let level = self.xtb_level();
-        if supports_barrier {
-            content = content.push(label.target_stereo_note.map(|note| line(note, Tone::Muted)));
+        if supports_barrier && let Some(reaction) = &preview {
+            let note = self.xtb_target_stereo_note(reaction, label.shape());
+            content = content.push(note.map(|note| line(note, Tone::Muted)));
         }
         content = content
             .push(self.xtb_scheme_ignored(arrow))
@@ -1692,10 +1466,6 @@ impl canvas::Program<Message> for EnergyDiagram {
         }
         vec![frame.into_geometry()]
     }
-}
-
-fn nonempty(value: &str) -> Option<&str> {
-    (!value.trim().is_empty()).then_some(value)
 }
 
 fn failure_actions(

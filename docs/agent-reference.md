@@ -392,7 +392,8 @@ Usage: reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gf
     [--charge N] [--uhf N] [--conventions axtb|xtb-6.8]
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
-    [--thermo-temperature K] [--gradient] [--wbo] FILE.xyz
+    [--thermo-temperature K] [--gradient] [--wbo]
+    [--cube DIR [--orbitals LIST] [--spacing BOHR]] FILE.xyz
 
 Options:
   --task TASK                  Calculate energy (default), gradient, hessian or orbitals.
@@ -400,6 +401,9 @@ Options:
   --energy                     Accepted for compatibility. Energy is always included.
   --gradient                   Include the Cartesian energy gradient.
   --wbo                        Include Mayer–Wiberg bond orders.
+  --cube DIR                   With --task orbitals, write each chosen orbital as a Gaussian cube in DIR.
+  --orbitals LIST              Orbitals for --cube: HOMO, LUMO, HOMO-1, LUMO+2 or MO numbers, comma-separated.
+  --spacing BOHR               Cube grid spacing, 0.05 to 1 bohr. Defaults to 0.25, coarser for large boxes.
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
   --conventions MODE           Use axtb (default) or xtb-6.8 conventions.
@@ -1193,7 +1197,7 @@ Extensions accepted by `file_open` and `file_save`; a dash means unsupported.
 | --- | --- |
 | `operation_api` | 2 |
 | `engine_protocol` | 1 |
-| `document` | 51 |
+| `document` | 53 |
 
 ## Proposal
 

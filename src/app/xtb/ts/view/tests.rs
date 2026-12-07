@@ -1234,6 +1234,35 @@ mod presentation_tests {
     }
 
     #[test]
+    fn discovery_summary_replaces_the_barrier_in_the_status_line() {
+        for summary in [
+            "Found an intermediate · path has 2 steps",
+            "1 verified step · No further step found within the search limit",
+        ] {
+            let mut result = result_with_gibbs();
+            result.status = Status::NotConverged {
+                reason: "Found an intermediate. See the steps in the Path tab.".into(),
+            };
+            result
+                .run
+                .as_mut()
+                .unwrap()
+                .transition_state
+                .as_mut()
+                .unwrap()
+                .diagnostics
+                .push((DISCOVERED_PATH.into(), summary.into()));
+            let presented = presentation(&result, None);
+            assert!(!presented.reliable());
+            assert!(
+                presented
+                    .status_line(EnergyUnit::KcalPerMol)
+                    .contains(summary)
+            );
+        }
+    }
+
+    #[test]
     fn saved_search_log_has_a_technical_block_without_inventing_missing_counters() {
         let result = result();
         let log = search_log(&result, None, EnergyUnit::default());

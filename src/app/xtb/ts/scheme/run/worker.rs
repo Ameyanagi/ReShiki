@@ -7,6 +7,8 @@ use reshiki::{
     geometry::{Client, ForceField, Mode, Prepared},
     qcdata,
     science::{self, Launch},
+    ts_search::launch::drawn_bonds,
+    xtb_data::arrow as arrow_data,
 };
 use reshiki_xtb_jobs::run as driver;
 use std::{
@@ -14,8 +16,6 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-
-pub(in crate::app::xtb::ts) mod drawn;
 
 pub(super) struct Request {
     pub(super) drawings: Drawings,
@@ -131,7 +131,7 @@ trait Backend {
         &mut self,
         job: TransitionJob<'_>,
         cancel: &Cancel,
-        progress: &mut dyn FnMut(job::Event),
+        progress: &mut dyn FnMut(job::Progress),
     ) -> Result<TransitionComputed, String>;
 }
 
@@ -500,7 +500,7 @@ fn calculate(
                     cancel,
                     &mut |event| {
                         match event {
-                            job::Event::Stage(stage) => {
+                            job::Progress::Stage(stage) => {
                                 progress.stage = Some(stage);
                                 progress.label = match stage {
                                     Stage::Endpoints => "Building both ends",
@@ -511,14 +511,14 @@ fn calculate(
                                 }
                                 .into();
                             }
-                            job::Event::Neb { iteration, .. } => {
+                            job::Progress::Neb { iteration, .. } => {
                                 progress.label = format!("Finding a path · iteration {iteration}")
                             }
-                            job::Event::Discovery(label) => progress.label = label,
-                            job::Event::ScfRetry(temperature) => {
+                            job::Progress::Discovery(label) => progress.label = label,
+                            job::Progress::ScfRetry(temperature) => {
                                 progress.label = format!("SCF retried at {temperature} K")
                             }
-                            job::Event::Saddle { step } => {
+                            job::Progress::Saddle { step } => {
                                 progress.label =
                                     format!("Refining the transition state · step {step}")
                             }
@@ -832,7 +832,7 @@ impl Backend for Native {
         &mut self,
         job: TransitionJob<'_>,
         cancel: &Cancel,
-        progress: &mut dyn FnMut(job::Event),
+        progress: &mut dyn FnMut(job::Progress),
     ) -> Result<TransitionComputed, String> {
         let TransitionJob {
             drawings,
@@ -856,21 +856,13 @@ impl Backend for Native {
         bonds.0.automatic = input.automatic;
         let reaction = reshiki::reaction_mapping::reaction(&input.document, arrow)
             .map_err(|error| error.to_string())?;
-        let context = qcdata::TransitionStateContext {
-            reactant_chemistry: transition::endpoint_chemistry(
-                &input.document,
-                reaction,
-                reshiki::reactions::Role::Reactant,
-            ),
-            product_chemistry: transition::endpoint_chemistry(
-                &input.document,
-                reaction,
-                reshiki::reactions::Role::Product,
-            ),
-            title: "Reaction scheme step".into(),
-            reactant: "Reactant".into(),
-            endpoint_complex: Some(input.plan.shape != (1, 1)),
-        };
+        let context = arrow_data::context(
+            &input.document,
+            reaction,
+            &input.plan,
+            "Reaction scheme step".into(),
+            Some("Reactant"),
+        );
         let request = transition::Request {
             drawings,
             endpoint_fallback: None,
@@ -886,17 +878,7 @@ impl Backend for Native {
             placed_hydrogens: Vec::new(),
             retry: None,
         };
-        let drawn = input
-            .document
-            .bonds
-            .iter()
-            .filter(|bond| {
-                bond.order > 0
-                    && input.plan.start_atoms.contains(&bond.a)
-                    && input.plan.start_atoms.contains(&bond.b)
-            })
-            .map(|bond| (bond.a, bond.b))
-            .collect();
+        let drawn = drawn_bonds(&input.document, &input.plan);
         let stream = job::start_scheme(
             launch.clone(),
             request.clone(),
@@ -919,7 +901,7 @@ impl Backend for Native {
                             discovered,
                         });
                     }
-                    event => progress(event),
+                    job::Event::Progress(event) => progress(event),
                 }
             }
             Err("The transition-state worker ended before returning a result".into())

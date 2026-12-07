@@ -535,7 +535,7 @@ fn native_files_round_trip_models_and_omit_the_key_without_one() {
 /// field.
 #[test]
 fn an_encounter_complex_saves_above_every_older_version() {
-    use crate::document::{ENCOUNTER_COMPLEXES, MO_ENERGY_AXES};
+    use crate::document::{ENCOUNTER_COMPLEXES, INDEPENDENT_ENDPOINTS};
     let (mut doc, ..) = shown(Display::Both);
     assert!(doc.file_version() < ENCOUNTER_COMPLEXES);
     doc.models[0].encounter = Some(EncounterComplex {
@@ -549,7 +549,7 @@ fn an_encounter_complex_saves_above_every_older_version() {
     let bytes = doc.file_json().unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(json["version"], ENCOUNTER_COMPLEXES);
-    assert!(json["version"].as_u64() > Some(MO_ENERGY_AXES.into()));
+    assert!(json["version"].as_u64() > Some(INDEPENDENT_ENDPOINTS.into()));
     let read = Document::from_json(&bytes).unwrap();
     assert_eq!(read.models[0].encounter, doc.models[0].encounter);
 }
@@ -2136,6 +2136,7 @@ fn a_both_frame_moves_independently_and_keeps_its_links_through_history_and_file
     let mut history = History::default();
     transaction::apply(&mut doc, &mut history, before.clone(), false).unwrap();
     let read = Document::from_json(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(read.version, crate::document::MAP_PINS);
     assert_eq!(read.models, doc.models);
     assert!(history.undo(&mut doc));
     assert_eq!(doc, before);

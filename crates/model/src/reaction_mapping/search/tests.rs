@@ -591,23 +591,20 @@ fn pair_reports_the_clear_first_error_for_imported_maps() {
 }
 
 #[test]
-fn only_user_pins_raise_the_native_floor() {
+fn imported_and_user_pins_raise_the_native_floor() {
     use crate::document::{MAP_PINS, MapOrigin};
     let (mut doc, _, _, _) = legacy_claisen();
     let old_floor = doc.file_version();
-    for origin in [MapOrigin::Automatic, MapOrigin::Imported, MapOrigin::User] {
+    for (origin, version) in [
+        (MapOrigin::Automatic, old_floor),
+        (MapOrigin::Imported, MAP_PINS),
+        (MapOrigin::User, MAP_PINS),
+    ] {
         for a in &mut doc.atoms {
             a.map_origin = origin;
         }
         let reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
-        assert_eq!(
-            reopened.version,
-            if origin == MapOrigin::User {
-                MAP_PINS
-            } else {
-                old_floor
-            }
-        );
+        assert_eq!(reopened.version, version, "{origin:?}");
         assert!(reopened.atoms.iter().all(|a| a.map_origin == origin));
     }
 }

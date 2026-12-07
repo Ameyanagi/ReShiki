@@ -12,25 +12,6 @@ use std::collections::BTreeSet;
 /// Shown on the complex in Properties; [`Model3d::encounter`] identifies it.
 pub(super) const NOTE: &str = "Encounter complex of the reactants for the transition-state search";
 
-/// Hydrogens a donor may give: bonded to it (`bonds` holds sorted pairs),
-/// neither mapped nor taken by another change (`used`), in frame order.
-/// Placement takes the first; the search's worker, on the placed complex,
-/// the one nearest the acceptor, which placement put beyond that same one.
-pub(super) fn free_hydrogens<'a>(
-    numbers: &'a [u8],
-    bonds: &'a [(usize, usize)],
-    used: &'a BTreeSet<usize>,
-    donor: usize,
-) -> impl Iterator<Item = usize> + 'a {
-    numbers
-        .iter()
-        .enumerate()
-        .filter(move |&(h, &number)| {
-            number == 1 && !used.contains(&h) && bonds.contains(&(donor.min(h), donor.max(h)))
-        })
-        .map(|(h, _)| h)
-}
-
 /// Whether `model`, launched as `frame`, is an encounter complex placed for
 /// this route and level and not yet reacted: no forming bond made, no
 /// breaking bond broken, each placed hydrogen still nearer its donor.
@@ -166,7 +147,7 @@ pub(super) fn model(
         let (Some(donor), Some(acceptor)) = (index(donor), index(acceptor)) else {
             return Err("a moved hydrogen's atoms are not in the reactants".into());
         };
-        let hydrogen = free_hydrogens(&numbers, &bonds, &used, donor)
+        let hydrogen = reshiki::ts_search::free_hydrogens(&numbers, &bonds, &used, donor)
             .next()
             .ok_or("the hydrogen donor has no free hydrogen")?;
         used.insert(hydrogen);

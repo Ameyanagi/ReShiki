@@ -11,6 +11,7 @@ use super::{
     draw::{DETAIL, turning_detail},
     mesh,
     mesh::Grid,
+    volume::Lattice,
 };
 
 /// One molecular orbital with its contractions and angular coefficients prepared for evaluation.
@@ -365,6 +366,37 @@ fn orbital_grid(field: &OrbitalField, points: &[[f32; 3]], iso: f32) -> Option<G
     }
     let margin = (margin2.sqrt() * ANGSTROM_PER_BOHR) as f32;
     Some(Grid::around(lo.map(|x| x - margin), hi.map(|x| x + margin)))
+}
+
+/// ψ on a cubic lattice `step` Å apart around `points` (Å), over the box the app's
+/// surfaces use at isovalue `cutoff`. Samples run with the first axis fastest.
+/// `None` when the box needs more than `max` samples.
+pub fn volume(
+    field: &OrbitalField,
+    points: &[[f32; 3]],
+    cutoff: f32,
+    step: f32,
+    max: usize,
+) -> Option<(Lattice, Vec<f32>)> {
+    let around = orbital_grid(field, points, cutoff)?;
+    let size = around
+        .size
+        .map(|n| 1 + (around.step * (n - 1) as f32 / step).ceil() as usize);
+    if !(step.is_finite() && step > 0.) || size.iter().product::<usize>() > max {
+        return None;
+    }
+    let grid = Grid {
+        origin: around.origin,
+        step,
+        size,
+    };
+    let step = f64::from(step);
+    let lattice = Lattice {
+        origin: grid.origin.map(f64::from),
+        axes: [[step, 0., 0.], [0., step, 0.], [0., 0., step]],
+        size,
+    };
+    Some((lattice, field.sample(grid).collect()))
 }
 
 /// Drawing and turning meshes at ±iso around the supplied points in Å.

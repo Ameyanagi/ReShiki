@@ -32,6 +32,10 @@ mod walsh;
 #[path = "xtb/render_orbital.rs"]
 mod render_orbital;
 
+#[cfg(feature = "xtb")]
+#[path = "xtb/cube.rs"]
+mod cube;
+
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_reshiki"))
 }

@@ -52,6 +52,8 @@ pub mod browser_render;
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub mod browser_worker;
+#[doc(hidden)]
+pub mod calculation_stereo;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod cli;
@@ -73,11 +75,16 @@ pub(crate) mod native_process;
 pub mod office_addin;
 pub mod path_orbitals;
 pub mod printing;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[doc(hidden)]
+pub mod ts_search;
 pub mod updates;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod workers;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub mod xtb_agent;
+#[doc(hidden)]
+pub mod xtb_data;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[doc(hidden)]
 pub mod xtb_pool;
