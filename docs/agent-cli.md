@@ -1172,9 +1172,10 @@ available.
 
 An unverified candidate prints `Barrier unavailable`; both numeric
 `barriers` fields are `null` in JSON. Its structures and absolute energies remain
-available with `verification=unverified-candidate` in XYZ comments. If NEB
-converged and saddle refinement failed, the search suggests a larger `--images`
-value when the band can still be made finer. A failed refinement
+available with `verification=unverified-candidate` in XYZ comments. If the
+reported failure is saddle refinement after NEB convergence, the search suggests
+a larger `--images` value when the band can still be made finer. The suggestion
+is part of the stderr diagnostic, `failure_reason`, and `barriers.reason`. A failed refinement
 keeps the verified GFN2 result, its checks and barrier in `source_result` and
 shows the retained result on stdout. Each result keeps its own method labels.
 

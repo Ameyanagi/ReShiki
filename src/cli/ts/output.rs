@@ -553,11 +553,22 @@ mod report {
                         .map(|reason| format!("IRC failed: {reason}"))
                 })
                 .or_else(|| {
-                    skipped_irc_reason(
+                    let reason = skipped_irc_reason(
                         self.report.saddle_converged,
                         self.report.saddle_reason,
                         self.report.imaginary,
-                    )
+                    )?;
+                    let images = self.command.images;
+                    let finer = (images + 6).min(Ts::MAX_IMAGES);
+                    if (!self.report.saddle_converged
+                        || self.report.saddle_reason != SaddleReason::Stationary)
+                        && self.command.refine.is_none()
+                        && self.report.neb_converged
+                        && finer > images
+                    {
+                        return Some(format!("{reason} · try a finer band with --images {finer}"));
+                    }
+                    Some(reason)
                 })
                 .or_else(|| self.scf.verification_warning())
                 .or_else(|| {
@@ -913,7 +924,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "method": method,
                     "units": "kcal/mol",
                     "verified": failure.is_none(),
-                    "reason": self.scf.verification_warning(),
+                    "reason": failure.as_deref(),
                     "forward": failure.is_none().then(|| report.forward_barrier_kcal()),
                     "reverse": failure.is_none().then(|| report.reverse_barrier_kcal()),
                 },

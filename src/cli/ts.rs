@@ -284,15 +284,6 @@ fn finish(
         }
         out.flush().map_err(CliError::Stdout)?;
         let _ = writeln!(err, "reshiki: {reason}");
-        let images = summary.command.images;
-        if summary.command.refine.is_none()
-            && summary.report.neb_converged
-            && !summary.report.saddle_converged
-            && images < 24
-        {
-            let finer = (images + 6).min(24);
-            let _ = writeln!(err, "reshiki: Try a finer band with --images {finer}.");
-        }
         return Ok(false);
     }
     Ok(true)

@@ -564,12 +564,13 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
 
 #[test]
 fn failed_saddle_hides_the_barrier_and_suggests_a_finer_band() {
-    for (method, label, images, converged, hint) in [
-        (Method::Gfn2, "GFN2-xTB", 15, true, Some(21)),
-        (Method::Gxtb, "g-xTB", 15, true, Some(21)),
-        (Method::Gfn2, "GFN2-xTB", 22, true, Some(24)),
-        (Method::Gfn2, "GFN2-xTB", 24, true, None),
-        (Method::Gfn2, "GFN2-xTB", 15, false, None),
+    for (method, label, images, converged, worker_failed, hint) in [
+        (Method::Gfn2, "GFN2-xTB", 15, true, false, Some(21)),
+        (Method::Gxtb, "g-xTB", 15, true, false, Some(21)),
+        (Method::Gfn2, "GFN2-xTB", 22, true, false, Some(24)),
+        (Method::Gfn2, "GFN2-xTB", 24, true, false, None),
+        (Method::Gfn2, "GFN2-xTB", 15, false, false, None),
+        (Method::Gfn2, "GFN2-xTB", 15, true, true, None),
     ] {
         let directory = tempfile::tempdir().unwrap();
         let mut command = command(directory.path());
@@ -581,6 +582,9 @@ fn failed_saddle_hides_the_barrier_and_suggests_a_finer_band() {
         summary.report.saddle_reason = reshiki_optimize::ts::SaddleReason::HessianBudgetExhausted;
         summary.report.irc = None;
         summary.report.connects = false;
+        if worker_failed {
+            summary.worker_check = Err("SCF failed".into());
+        }
 
         let (success, table, stderr, json) = finish_report(&summary);
         assert!(!success);
@@ -593,14 +597,18 @@ fn failed_saddle_hides_the_barrier_and_suggests_a_finer_band() {
         assert_eq!(json["barriers"]["verified"], false);
         assert!(json["barriers"]["forward"].is_null());
         assert!(json["barriers"]["reverse"].is_null());
-        if let Some(finer) = hint {
-            assert!(
-                stderr.contains(&format!("Try a finer band with --images {finer}.")),
-                "{stderr}"
-            );
+        let mut reason = if worker_failed {
+            "worker check failed: SCF failed".to_owned()
         } else {
-            assert!(!stderr.contains("--images"), "{stderr}");
+            "saddle refinement did not converge (recovery Hessian budget exhausted)".to_owned()
+        };
+        if let Some(finer) = hint {
+            use std::fmt::Write as _;
+            write!(reason, " · try a finer band with --images {finer}").unwrap();
         }
+        assert_eq!(json["failure_reason"], reason);
+        assert_eq!(json["barriers"]["reason"], reason);
+        assert_eq!(stderr, format!("reshiki: {reason}\n"));
     }
 }
 
@@ -1135,7 +1143,7 @@ fn ceiling_reason_and_optional_probe_failure_reach_cli_report() {
     );
     assert_eq!(
         json["failure_reason"],
-        "saddle refinement did not converge (energy ceiling exhausted)"
+        "saddle refinement did not converge (energy ceiling exhausted) · try a finer band with --images 11"
     );
 }
 
