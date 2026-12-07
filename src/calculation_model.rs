@@ -7,6 +7,14 @@ use crate::models3d::{self, Display};
 #[doc(hidden)]
 pub mod refine;
 
+#[doc(hidden)]
+pub mod stages;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[doc(hidden)]
+mod start;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub use start::{Progress, Start, StartError, start};
+
 /// Lowercase element name used in model build notes and failures.
 pub fn element_name(symbol: &str) -> String {
     crate::naming::element_name(symbol)

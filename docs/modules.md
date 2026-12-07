@@ -332,6 +332,8 @@ explains how the crates and modules fit together.
 - `src/browser_worker.rs`: One bounded module worker per job kind.
 - `src/calculation_model.rs`: Stage, align and apply a model produced for a calculation.
 - `src/calculation_model/refine.rs`: Prepare a gas-phase refinement and check its coordinates against the drawing.
+- `src/calculation_model/stages.rs`: Select the starting model and prepare, generate and stage its replacement.
+- `src/calculation_model/start.rs`: Blocking start geometry for a transition-state calculation on one molecule.
 - `src/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/canvas.rs`: The molecule canvas
 - `src/canvas/cache.rs`: Canvas-local derived data, invalidated by document contents rather than edit hooks.
