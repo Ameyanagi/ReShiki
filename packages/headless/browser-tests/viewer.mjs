@@ -495,6 +495,48 @@ const theme = async (page) => {
   assert.equal(accent, "rgb(255, 0, 0)", "the page's accent shows in dark");
 };
 
+// `colors` paints each shown orbital's lobes with its own pair, in order;
+// an orbital past the last pair, and every one once it is removed, keeps the
+// theme's. The picture shades each lobe, so the check reads hues: pure red,
+// green, blue and yellow, none of which the theme uses.
+const colors = async (page) => {
+  const painted = (attributes) =>
+    page.evaluate(async (attributes) => {
+      const viewer = document.getElementById("butadiene");
+      for (const [name, value] of Object.entries(attributes))
+        if (value === null) viewer.removeAttribute(name);
+        else viewer.setAttribute(name, value);
+      const hues = () => {
+        const seen = new Set();
+        const svg = viewer.shadowRoot.querySelector(".picture").innerHTML;
+        for (const match of svg.matchAll(/rgb\((\d+),(\d+),(\d+)\)/g)) {
+          const [r, g, b] = match.slice(1).map(Number);
+          if (r - g > 40 && Math.abs(g - b) <= 2) seen.add("red");
+          if (g - r > 40 && Math.abs(r - b) <= 2) seen.add("green");
+          if (b - r > 40 && Math.abs(r - g) <= 2) seen.add("blue");
+          if (r - b > 40 && Math.abs(r - g) <= 2) seen.add("yellow");
+        }
+        return [...seen].sort().join(" ");
+      };
+      const before = hues();
+      const start = performance.now();
+      while (hues() === before && performance.now() - start < 5000)
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      return hues();
+    }, attributes);
+  assert.equal(
+    await painted({ orbital: "HOMO LUMO", colors: "#FF0000 #00ff00 #0000ff #ffff00" }),
+    "blue green red yellow",
+    "each orbital takes its pair",
+  );
+  assert.equal(
+    await painted({ colors: "#ff0000 #00ff00" }),
+    "green red",
+    "an orbital past the last pair keeps the theme's",
+  );
+  assert.equal(await painted({ colors: null, orbital: null }), "", "removed, the theme's again");
+};
+
 // Playback runs from reactant to product even when the reactant has the
 // higher index, and starts over after the product. A reactant at the last
 // frame with no product plays to the first.
@@ -653,6 +695,7 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await stale(page);
     await sources(page);
     await theme(page);
+    await colors(page);
     await reversed(page);
     await slowPlay(page);
     await selection(page);

@@ -261,8 +261,9 @@ reader can turn, zoom and, on a reaction path, scrub or play.
   `ibo:0`, each after `beta:` for the beta column, else alpha or the only
   column kept); `orbitals`, the picker's list, named the same way (by
   default HOMO−3 to LUMO+3, where the file keeps their coefficients, and a
-  path's localized orbitals); `iso`; `frame`
-  (an index, `R`, `TS` or `P`); `rotation` (`w x y z`); `theme` (`light`,
+  path's localized orbitals); `iso`; `colors`, `#rrggbb` pairs (positive,
+  then negative lobe), the first pair for the first orbital shown and so on,
+  the theme's colours for the rest; `frame` (an index, `R`, `TS` or `P`); `rotation` (`w x y z`); `theme` (`light`,
   `dark` or `auto`); and `controls`, the controls to show out of `frame`,
   `play`, `picker`, `iso`, `zoom` and `reset` (all by default).
 - `rotation`, `frame`, `zoom`, `iso`, `reset()` and `fit()` set the view from

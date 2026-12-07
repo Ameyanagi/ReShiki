@@ -17,6 +17,7 @@ const ATTRIBUTES = [
   "orbital",
   "orbitals",
   "iso",
+  "colors",
   "frame",
   "rotation",
   "theme",
@@ -313,7 +314,7 @@ export class ReshikiViewer extends HTMLElement {
 
   #apply(name, now) {
     if (SOURCE.includes(name)) this.#load();
-    else if (name === "orbital" || name === "iso") this.#select();
+    else if (name === "orbital" || name === "iso" || name === "colors") this.#select();
     else if (name === "orbitals") {
       this.#fillPicker();
       this.#bar();
@@ -486,7 +487,11 @@ export class ReshikiViewer extends HTMLElement {
       : drawable.some((entry) => plain(entry.label) === "HOMO")
         ? [{ orbital: "HOMO" }]
         : [pick(token(drawable[0]))];
-    this.#shown = picks.map((picked) => ({ ...picked, iso: this.#iso }));
+    const colors = list(this.getAttribute("colors"));
+    this.#shown = picks.map((picked, index) => {
+      const pair = colors.slice(2 * index, 2 * index + 2);
+      return { ...picked, iso: this.#iso, ...(pair.length === 2 && { colors: pair }) };
+    });
     this.#syncControls();
     this.#status("Building orbital…");
     try {
