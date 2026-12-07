@@ -6,6 +6,7 @@ use crate::document::{Document, Point};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
+mod arrow;
 #[doc(hidden)]
 pub mod hydrogen;
 #[doc(hidden)]
@@ -14,11 +15,16 @@ pub mod scheme;
 pub mod sheet;
 #[doc(hidden)]
 pub mod species;
+#[doc(hidden)]
+pub use arrow::{
+    Candidate, Card, Choices, Review, ReviewedArrow, Search, accept, barrier_available, review,
+};
 
 #[cfg(test)]
 mod tests;
 
 pub const HYDROGEN: &str = "H₂";
+const COEFFICIENT_NOTE: &str = "Expand coefficients to review a one-to-one atom map";
 pub const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
 pub const NO_CHANGE_NOTE: &str = "No bond changes. Pick one pair. ReShiki matches the rest.";
 pub const DEFAULT_PATH_POINTS: &str = "15";

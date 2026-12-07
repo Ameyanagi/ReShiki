@@ -1087,6 +1087,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/reactions.rs`: Explicit reaction membership, independent of where a scheme is drawn.
 - `crates/model/src/reactions/hints.rs`: Informational checks of arrow meaning; neither chemistry nor drawing is edited.
 - `crates/model/src/reactions/review.rs`: Chemical composition, balance and electronic state shared by reaction review and inspection.
+- `crates/model/src/reactions/review/arrow.rs`: Review and accept a single reaction arrow using the Calculate card and Run choices.
 - `crates/model/src/reactions/review/hydrogen.rs`: Resolve hydrogen transfers with the current atom map and pins.
 - `crates/model/src/reactions/review/scheme.rs`: Scheme preview and routing for arrows with resting states.
 - `crates/model/src/reactions/review/sheet.rs`: Prepare a reaction review sheet and validate its atom map, plan and species.

@@ -2,7 +2,7 @@
 use super::fixture_crate::document::{Arrow, Document, Point};
 use super::fixture_crate::reactions::{Participant, Reaction};
 
-pub(super) fn ions(extra_chloride: bool) -> (Document, u64) {
+pub(crate) fn ions(extra_chloride: bool) -> (Document, u64) {
     let mut doc = Document::default();
     let arrow = doc.next_id();
     doc.arrows.push(Arrow::new(
