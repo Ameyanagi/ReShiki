@@ -7,6 +7,28 @@ use std::collections::BTreeMap;
 
 pub type Counts = BTreeMap<(u8, u16), i64>;
 
+/// One connected molecule, with its reviewed electronic state. Coefficients
+/// weight the final sum and never make a multi-molecule calculation input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Species {
+    /// Empty for neutral H₂ supplied by the arrow conditions.
+    pub atoms: Vec<u64>,
+    pub coefficient: u32,
+    pub product: bool,
+    pub charge: i32,
+    pub multiplicity: u32,
+}
+
+pub fn counts(doc: &Document, ids: &[u64]) -> Result<Counts, String> {
+    let drawing = crate::editing::selection(doc, ids);
+    let prepared = chemistry::prepare(&drawing).map_err(|error| error.to_string())?;
+    prepared_counts(&prepared)
+}
+
+pub fn species_formula(doc: &Document, atoms: &[u64]) -> Option<String> {
+    counts(doc, atoms).ok().map(|counts| formula(&counts))
+}
+
 /// Atom/isotope counts include both bracket and implicit hydrogens. Shared
 /// with scheme balancing so both calculation paths use identical chemistry.
 pub fn prepared_counts(prepared: &chemistry::Molecule) -> Result<Counts, String> {
@@ -63,6 +85,26 @@ pub fn formula(counts: &Counts) -> String {
             } else {
                 format!("{symbol}{count}")
             }
+        })
+        .collect()
+}
+
+/// Set atom counts as subscripts while retaining isotope numbers in brackets.
+pub fn display_formula(formula: &str) -> String {
+    let mut isotope = false;
+    formula
+        .chars()
+        .map(|character| {
+            match character {
+                '[' => isotope = true,
+                ']' => isotope = false,
+                '0'..='9' if !isotope => {
+                    return char::from_u32(character as u32 - '0' as u32 + '₀' as u32)
+                        .unwrap_or(character);
+                }
+                _ => {}
+            }
+            character
         })
         .collect()
 }

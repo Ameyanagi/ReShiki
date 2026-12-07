@@ -1,0 +1,257 @@
+//! Transition-state mapping and endpoint identity in the direction of a drawn arrow.
+use super::species::{display_formula, drawn_name, species_formula};
+use crate::{
+    document::Document,
+    qcdata::{MappedAtom, TransitionStateContext, TransitionStateMapping},
+    reactions::{
+        self, Participant, Reaction, Role,
+        ts_plan::{DihydrogenMapping, Side, TsPlan},
+    },
+};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+pub fn mapping(doc: &Document, plan: &TsPlan) -> TransitionStateMapping {
+    let (formed, broken) = match plan.start {
+        Side::Reactant => (&plan.form, &plan.break_),
+        Side::Product => (&plan.break_, &plan.form),
+    };
+    let atom = |id| mapped_atom(doc, id, plan.dihydrogen.as_ref(), plan.start);
+    let labels = |bonds: &[(u64, u64)], reverse| {
+        bonds
+            .iter()
+            .filter_map(|&(a, b)| {
+                if reverse {
+                    Some([atom(b)?, atom(a)?])
+                } else {
+                    Some([atom(a)?, atom(b)?])
+                }
+            })
+            .collect()
+    };
+    TransitionStateMapping {
+        formed: labels(formed, false),
+        broken: labels(broken, false),
+        hydrogen_moves: labels(&plan.hydrogen_moves, plan.start == Side::Product),
+        automatic: false,
+    }
+}
+
+/// Each atom gives and gets as many hydrogens in both. Which donor feeds
+/// which acceptor is a run's own choice, pinned or by least motion, so a
+/// saved route stays current while the drawing still allows it.
+pub fn same_hydrogen_sites(a: &TransitionStateMapping, b: &TransitionStateMapping) -> bool {
+    let ends = |mapping: &TransitionStateMapping| {
+        let [mut donors, mut acceptors] = [Vec::new(), Vec::new()];
+        for [donor, acceptor] in &mapping.hydrogen_moves {
+            donors.push((donor.element.clone(), donor.number));
+            acceptors.push((acceptor.element.clone(), acceptor.number));
+        }
+        donors.sort_unstable();
+        acceptors.sort_unstable();
+        (donors, acceptors)
+    };
+    ends(a) == ends(b)
+}
+
+pub fn mapped_atom(
+    doc: &Document,
+    id: u64,
+    mapping: Option<&DihydrogenMapping>,
+    side: Side,
+) -> Option<MappedAtom> {
+    if let Some(assignment) = mapping.and_then(|mapping| {
+        mapping.assignments.iter().find(|assignment| match side {
+            Side::Reactant => assignment.reactant_atom == id,
+            Side::Product => assignment.product_atom == id,
+        })
+    }) {
+        return Some(MappedAtom {
+            element: "H".into(),
+            number: assignment.map,
+        });
+    }
+    let atom = doc.atom(id)?;
+    Some(MappedAtom {
+        element: atom.element.clone(),
+        number: atom.map_num,
+    })
+}
+
+pub fn endpoint_chemistry(doc: &Document, reaction: &Reaction, role: Role) -> String {
+    let members: HashSet<_> = reaction
+        .participants(role)
+        .iter()
+        .flat_map(|participant| participant.atoms.iter().copied())
+        .collect();
+    let mut atoms: Vec<_> = doc
+        .atoms
+        .iter()
+        .filter(|atom| members.contains(&atom.id))
+        .collect();
+    // Insertion reassigns drawing IDs, so break map-number ties in drawing order.
+    atoms.sort_by_key(|atom| atom.map_num);
+    let ids: Vec<_> = atoms.iter().map(|atom| atom.id).collect();
+    format!("{:x}", Sha256::digest(crate::science::baseline(doc, &ids)))
+}
+
+pub fn context(
+    doc: &Document,
+    reaction: &Reaction,
+    plan: &TsPlan,
+    title: String,
+    reactant: Option<&str>,
+) -> TransitionStateContext {
+    TransitionStateContext {
+        reactant_chemistry: endpoint_chemistry(doc, reaction, Role::Reactant),
+        product_chemistry: endpoint_chemistry(doc, reaction, Role::Product),
+        title,
+        reactant: reactant.unwrap_or("Reaction").to_owned(),
+        endpoint_complex: Some(plan.shape != (1, 1)),
+    }
+}
+
+pub fn reaction_label(
+    doc: &Document,
+    reaction: Option<&Reaction>,
+    cached_name: impl Fn(&[u64]) -> Option<String>,
+) -> ReactionLabel {
+    let Some(reaction) = reaction else {
+        return ReactionLabel {
+            reactants: vec![],
+            products: vec![],
+        };
+    };
+    let names = |participants: &[Participant]| {
+        participants
+            .iter()
+            .flat_map(|participant| {
+                reactions::molecules(doc, &participant.atoms)
+                    .into_iter()
+                    .map(|atoms| {
+                        let formula = species_formula(doc, &atoms)
+                            .unwrap_or_else(|| "Unnamed molecule".into());
+                        let name = drawn_name(doc, &atoms)
+                            .map(str::to_owned)
+                            .or_else(|| reactions::legacy_species_caption(doc, reaction, &atoms))
+                            .or_else(|| cached_name(&atoms));
+                        SpeciesLabel {
+                            coefficient: participant.coefficient,
+                            name,
+                            formula,
+                        }
+                    })
+            })
+            .collect()
+    };
+    ReactionLabel {
+        reactants: names(&reaction.reactants),
+        products: names(&reaction.products),
+    }
+}
+
+pub struct ReactionLabel {
+    reactants: Vec<SpeciesLabel>,
+    products: Vec<SpeciesLabel>,
+}
+
+struct SpeciesLabel {
+    coefficient: u16,
+    name: Option<String>,
+    formula: String,
+}
+
+impl ReactionLabel {
+    pub fn shape(&self) -> (usize, usize) {
+        (self.reactants.len(), self.products.len())
+    }
+
+    pub fn has_multiple_species(&self) -> bool {
+        [&self.reactants, &self.products]
+            .into_iter()
+            .any(|side| side.len() > 1 || side.iter().any(|species| species.coefficient > 1))
+    }
+
+    pub fn title(&self) -> String {
+        self.line(false, display_formula)
+    }
+
+    pub fn stored_title(&self) -> String {
+        self.line(false, str::to_owned)
+    }
+
+    pub fn endpoint_names(&self) -> [String; 2] {
+        [
+            species_line(&self.reactants, false, "Reactants", display_formula),
+            species_line(&self.products, false, "Products", display_formula),
+        ]
+    }
+
+    pub fn formula(&self) -> String {
+        self.line(true, display_formula)
+    }
+
+    pub fn distinct_title(&self) -> Option<String> {
+        let [reactants, products] = self.endpoint_names();
+        (reactants != products && !self.reactants.is_empty() && !self.products.is_empty())
+            .then(|| format!("{reactants} → {products}"))
+    }
+
+    fn line(&self, formula: bool, counts: fn(&str) -> String) -> String {
+        format!(
+            "{} → {}",
+            species_line(&self.reactants, formula, "Reactants", counts),
+            species_line(&self.products, formula, "Products", counts)
+        )
+    }
+
+    pub fn first_reactant(&self) -> Option<&str> {
+        self.reactants
+            .first()
+            .map(|species| species.name.as_deref().unwrap_or(&species.formula))
+    }
+
+    pub fn first_reactant_formula(&self) -> Option<&str> {
+        self.reactants
+            .first()
+            .map(|species| species.formula.as_str())
+    }
+}
+
+fn species_line(
+    species: &[SpeciesLabel],
+    formula: bool,
+    empty: &str,
+    counts: fn(&str) -> String,
+) -> String {
+    if species.is_empty() {
+        return empty.to_owned();
+    }
+    species
+        .iter()
+        .map(|species| {
+            let name = species
+                .name
+                .as_ref()
+                .filter(|_| !formula)
+                .cloned()
+                .unwrap_or_else(|| counts(&species.formula));
+            if species.coefficient == 1 {
+                name
+            } else {
+                format!("{} {name}", species.coefficient)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+use crate as fixture_crate;
+#[cfg(any(test, feature = "test-fixtures"))]
+#[doc(hidden)]
+#[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+pub mod test_fixtures;
+
+#[cfg(test)]
+mod tests;
