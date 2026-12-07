@@ -32,7 +32,8 @@ pub(super) fn free_hydrogens<'a>(
 }
 
 /// Whether `model`, launched as `frame`, is an encounter complex placed for
-/// this route and level, each placed hydrogen still bonded to its donor.
+/// this route and level and not yet reacted: no forming bond made, no
+/// breaking bond broken, each placed hydrogen still on its donor alone.
 pub(super) fn fits(
     model: &Model3d,
     plan: &TsPlan,
@@ -68,7 +69,7 @@ pub(super) fn fits(
         && complex.method == level.method
         && complex.solvent.as_deref() == level.solvent
         && complex.free_energy == free_energy
-        && (complex.hydrogen_moves.is_empty() || {
+        && {
             let positions: Vec<f64> = frame
                 .positions_angstrom
                 .iter()
@@ -76,12 +77,14 @@ pub(super) fn fits(
                 .map(|x| x / ANGSTROM_PER_BOHR)
                 .collect();
             reshiki_optimize::ts::bonds(&frame.numbers, &positions).is_ok_and(|bonds| {
-                complex.hydrogen_moves.iter().all(|&[donor, h, _]| {
-                    frame.numbers.get(h) == Some(&1)
-                        && bonds.contains(&(donor.min(h), donor.max(h)))
-                })
+                let bonded = |a: usize, b: usize| bonds.contains(&(a.min(b), a.max(b)));
+                complex.form.iter().all(|&[a, b]| !bonded(a, b))
+                    && complex.break_.iter().all(|&[a, b]| bonded(a, b))
+                    && complex.hydrogen_moves.iter().all(|&[donor, h, acceptor]| {
+                        frame.numbers.get(h) == Some(&1) && bonded(donor, h) && !bonded(h, acceptor)
+                    })
             })
-        })
+        }
 }
 
 fn canonical(pairs: &[(usize, usize)]) -> Vec<[usize; 2]> {

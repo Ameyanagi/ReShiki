@@ -113,6 +113,16 @@ fn chloride_meets_methyl_bromide_from_the_back() {
         &frame
     ));
     assert!(!fits(&model, &plan, gas(), true, &frame));
+    // Optimized into the products, it is no longer the reactants' complex.
+    let mut reacted = frame.clone();
+    let carbon = reacted.positions_angstrom[local(c)];
+    for (id, distance) in [(cl, 1.8), (br, 3.5)] {
+        let p = &mut reacted.positions_angstrom[local(id)];
+        let d: Vec<f64> = p.iter().zip(&carbon).map(|(p, c)| p - c).collect();
+        let norm = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+        *p = std::array::from_fn(|k| carbon[k] + d[k] / norm * distance);
+    }
+    assert!(!fits(&model, &plan, gas(), false, &reacted));
     let positions = model.frame_positions();
     let at = |id| positions[sources.iter().position(|s| *s == Some(id)).unwrap()];
     assert!(angle(at(cl), at(c), at(br)) > 170.);
