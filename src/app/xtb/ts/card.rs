@@ -953,16 +953,16 @@ impl App {
         }
         if let Some(failed) = failed {
             let (reason, detail) = failed.explain(self.xtb_can_retry(failed));
-            content = content
-                .push(line("No reliable transition state found.", Tone::Warning))
-                .push(line(
-                    if detail.is_empty() { reason } else { detail },
-                    Tone::Muted,
-                ))
-                .push(
-                    xtb::available()
-                        .then(|| failure_actions(view::Recovery::FinerPath, arrow, idle, false)),
-                );
+            content =
+                content
+                    .push(line("No reliable transition state found.", Tone::Warning))
+                    .push(line(
+                        if detail.is_empty() { reason } else { detail },
+                        Tone::Muted,
+                    ))
+                    .push(xtb::available().then(|| {
+                        failure_actions(self, view::Recovery::FinerPath, arrow, idle, false)
+                    }));
             if let Some(result) = result {
                 content = content.push(line(xtb::results::previous_result(result), Tone::Muted));
             }
@@ -989,6 +989,7 @@ impl App {
                 )
                 .push(xtb::available().then(|| {
                     failure_actions(
+                        self,
                         view.recovery,
                         arrow,
                         idle && (view.recovery != view::Recovery::ShowWhere || !stale),
@@ -1466,6 +1467,7 @@ impl canvas::Program<Message> for EnergyDiagram {
 }
 
 fn failure_actions(
+    app: &App,
     recovery: view::Recovery,
     arrow: u64,
     idle: bool,
@@ -1473,6 +1475,7 @@ fn failure_actions(
 ) -> Element<'static, Message> {
     row![
         recovery.button(
+            app,
             "xtb-ts-rerun",
             Some(arrow),
             idle,

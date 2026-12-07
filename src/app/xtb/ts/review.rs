@@ -3,7 +3,9 @@ use super::super::{
     Action as XtbAction, CalcTask, Page, available,
     tone::{Tone, line},
 };
-use super::{Action as TsAction, Retry, card, energy::Species, path_energies, scheme};
+use super::{
+    Action as TsAction, Retry, card, energy::Species, path_energies, saved_search, scheme,
+};
 use crate::app::reaction_mapping::{Preview, calculate, with_roles};
 use crate::app::xtb::level::Use;
 use crate::app::{App, InspectorTab, Message};
@@ -11,7 +13,7 @@ use crate::canvas::{BondChangeKind, BondChangeMark, HydrogenChip, HydrogenTone, 
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
-use reshiki::qcdata::MAX_TS_IMAGES;
+use reshiki::qcdata::finer_ts_images;
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
 use reshiki::reactions::{
     self,
@@ -1868,23 +1870,39 @@ impl App {
         self.xtb_review_open_inner(Mode::TransitionState, Some(arrow), true, Some(retry), false)
     }
 
-    fn xtb_finer_path_images(&self, arrow: u64) -> usize {
+    pub(super) fn xtb_finer_path_images(&self, arrow: u64) -> Option<usize> {
         // Prefer the request when an interrupted run leaves an older result in
-        // the card. Reopened files retain the completed band's scalar energies.
+        // the card. Refinement requests reuse a band or a saddle.
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        if let Some(super::super::Outcome::Failed(failed)) = &self.tab.xtb.outcome
-            && let Some(request) = failed.ts().filter(|request| request.arrow == arrow)
-        {
-            return (request.images + 6).min(MAX_TS_IMAGES);
-        }
-        if let card::ArrowResult::Found(result) = self.xtb_ts_card_result(arrow) {
-            let images = path_energies(result).len();
+        let failed_images = match &self.tab.xtb.outcome {
+            Some(super::super::Outcome::Failed(failed)) => failed
+                .ts()
+                .filter(|request| {
+                    request.arrow == arrow && matches!(request.retry, None | Some(Retry::FinerPath))
+                })
+                .map(|request| request.images),
+            _ => None,
+        };
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+        let failed_images = None;
+        let images = failed_images.or_else(|| {
+            let card::ArrowResult::Found(result) = self.xtb_ts_card_result(arrow) else {
+                return None;
+            };
+            let band = saved_search(result)
+                .and_then(|search| search.refined_from)
+                .and_then(|id| self.xtb_ts_source(arrow, id))
+                .map_or(result, |parent| &parent.result);
+            let images = path_energies(band).len();
             // An endpoint-only record does not establish the previous NEB density.
-            if images >= 5 {
-                return (images + 6).min(MAX_TS_IMAGES);
-            }
-        }
-        20
+            (images >= 5).then_some(images)
+        });
+        let Some(images) = images else {
+            // Legacy results with no band keep the original retry count.
+            return Some(20);
+        };
+        let finer = finer_ts_images(images);
+        (finer > images).then_some(finer)
     }
 
     fn xtb_review_open_inner(
@@ -1979,6 +1997,14 @@ impl App {
             energy_fallback,
             free_energy,
         } = options;
+        let path_points = match retry {
+            Some(Retry::FinerPath) => self
+                .xtb_finer_path_images(arrow)
+                .ok_or_else(|| "The last search already used the most path points.".to_owned())?
+                .to_string(),
+            Some(_) => "20".into(),
+            None => DEFAULT_PATH_POINTS.into(),
+        };
         let reaction = reactions::preview(doc, arrow)?;
         if !reaction.ready() {
             return Err("Assign reactants and products first".into());
@@ -2086,11 +2112,7 @@ impl App {
             task,
             free_energy,
             inputs,
-            path_points: match retry {
-                Some(Retry::FinerPath) => self.xtb_finer_path_images(arrow).to_string(),
-                Some(_) => "20".into(),
-                None => DEFAULT_PATH_POINTS.into(),
-            },
+            path_points,
             edit_species,
             advanced: false,
             mapping,

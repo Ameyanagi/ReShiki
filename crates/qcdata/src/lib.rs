@@ -66,6 +66,12 @@ pub const MAX_HESSIAN_ATOMS: usize = 200;
 pub const MAX_TS_ATOMS: usize = 120;
 /// Maximum number of NEB images, including both endpoints.
 pub const MAX_TS_IMAGES: usize = 24;
+
+/// Image count for a finer search after a transition-state run.
+pub fn finer_ts_images(images: usize) -> usize {
+    (images + 6).min(MAX_TS_IMAGES)
+}
+
 /// Maximum number of conformers retained in a conformer result.
 pub const MAX_SAVED_CONFORMERS: usize = 32;
 /// Step limit for trajectories and frames read from a single file.

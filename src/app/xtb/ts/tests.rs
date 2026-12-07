@@ -2186,9 +2186,13 @@ fn refine_highest_resumes_current_band_and_reopened_result_uses_a_finer_path() {
 }
 
 #[test]
-fn finer_retry_increases_the_previous_path_density() {
-    for previous in [15, 20] {
+fn finer_retry_increases_the_previous_path_density_until_the_cap() {
+    assert_eq!(qcdata::finer_ts_images(24), 24);
+    for (previous, expected) in [(3, Some(20)), (15, Some(21)), (20, Some(24)), (24, None)] {
         for saved in [false, true] {
+            if previous == 3 && !saved {
+                continue;
+            }
             let (mut app, arrow) = start();
             finish_model(&mut app);
             let run = app.tab.xtb.run.as_mut().unwrap();
@@ -2218,16 +2222,29 @@ fn finer_retry_increases_the_previous_path_density() {
                 let file = app.tab.doc.file_json().unwrap();
                 app = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
             }
+            let button = view::Recovery::FinerPath.button(
+                &app,
+                "xtb-ts-rerun",
+                Some(arrow),
+                true,
+                false,
+                Action::ShowWhere(arrow),
+            );
+            assert_eq!(button.is_some(), expected.is_some(), "saved={saved}");
             send(
                 &mut app,
                 XtbAction::Ts(Action::Retry(arrow, Retry::FinerPath)),
             );
+            let Some(expected) = expected else {
+                assert!(!app.ts_review_open());
+                assert!(!app.xtb_running());
+                continue;
+            };
             send(
                 &mut app,
                 XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
             );
             let run = app.tab.xtb.run.as_ref().unwrap();
-            let expected = if previous == 15 { 21 } else { 24 };
             assert_eq!(
                 run.ts.as_ref().unwrap().request.images,
                 expected,
@@ -2235,6 +2252,85 @@ fn finer_retry_increases_the_previous_path_density() {
             );
         }
     }
+}
+
+#[test]
+fn finer_retry_prefers_the_failed_search_count_over_an_older_band() {
+    for (retry, expected) in [
+        (None, 24),
+        (Some(Retry::FinerPath), 24),
+        (Some(Retry::RefineHighest), 21),
+    ] {
+        let (mut app, arrow) = start();
+        finish_model(&mut app);
+        let run = app.tab.xtb.run.as_ref().unwrap();
+        let serial = run.serial;
+        let mut report = example_report(run.launch.as_ref().unwrap());
+        Arc::get_mut(&mut report)
+            .unwrap()
+            .result
+            .trajectory
+            .as_mut()
+            .unwrap()
+            .energies_hartree
+            .resize(15, -5.);
+        send(
+            &mut app,
+            XtbAction::TsEvent(serial, Event::Done(Ok(report))),
+        );
+
+        calculate(&mut app, arrow);
+        let run = app.tab.xtb.run.as_mut().unwrap();
+        let serial = run.serial;
+        let request = &mut run.ts.as_mut().unwrap().request;
+        request.images = 20;
+        request.retry = retry;
+        let result = Err(crate::app::xtb::state::Failure::Other(
+            "Search failed".into(),
+        ));
+        send(&mut app, XtbAction::TsEvent(serial, Event::Done(result)));
+        assert_eq!(
+            app.xtb_finer_path_images(arrow),
+            Some(expected),
+            "{retry:?}"
+        );
+    }
+}
+
+#[test]
+fn finer_retry_uses_the_saved_gfn2_band_after_gxtb_refinement() {
+    let (mut app, arrow) = start();
+    finish_model(&mut app);
+    complete(&mut app);
+    let source = app.tab.doc.science.results.last_mut().unwrap();
+    let parent = Arc::make_mut(&mut source.result);
+    let band = parent.trajectory.as_mut().unwrap();
+    band.energies_hartree.resize(24, -5.);
+    let id = parent.transition_state_id().unwrap();
+    let mut child = source.clone();
+    let refined = Arc::make_mut(&mut child.result);
+    refined.trajectory = None;
+    let qcdata::Settings::Xtb(settings) = &mut refined.settings else {
+        panic!("expected xTB settings");
+    };
+    settings.method = XtbMethod::GXtb;
+    let search = refined
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap();
+    search.method = XtbMethod::GXtb;
+    search.refined_from = Some(id);
+    app.tab.doc.science.results.push(child);
+
+    let card::ArrowResult::Found(shown) = app.xtb_ts_card_result(arrow) else {
+        panic!("expected the saved g-xTB result");
+    };
+    assert_eq!(saved_search(shown).unwrap().refined_from, Some(id));
+    assert!(path_energies(shown).is_empty());
+    assert_eq!(app.xtb_finer_path_images(arrow), None);
 }
 
 #[test]

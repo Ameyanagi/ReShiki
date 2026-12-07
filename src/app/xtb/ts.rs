@@ -952,11 +952,8 @@ impl App {
             return Some(job::SearchPath::Finer(request.images));
         };
         let energies = path_energies(result);
-        let fallback = || {
-            job::SearchPath::Finer(
-                (energies.len() + 5).clamp(request.images, qcdata::MAX_TS_IMAGES),
-            )
-        };
+        let fallback =
+            || job::SearchPath::Finer(qcdata::finer_ts_images(energies.len()).max(request.images));
         let Some(session) = self.tab.xtb.ts_sessions.get(result) else {
             return Some(fallback());
         };

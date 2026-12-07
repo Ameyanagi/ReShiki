@@ -49,12 +49,18 @@ pub(super) enum Recovery {
 impl Recovery {
     pub(super) fn button(
         self,
+        app: &App,
         id: &'static str,
         arrow: Option<u64>,
         enabled: bool,
         has_endpoint: bool,
         show_where: Action,
-    ) -> Element<'static, Message> {
+    ) -> Option<Element<'static, Message>> {
+        if self == Self::FinerPath
+            && arrow.is_some_and(|arrow| app.xtb_finer_path_images(arrow).is_none())
+        {
+            return None;
+        }
         let label = match self {
             Self::CheckMap => "Check the atom map",
             Self::RefineHighest => "Refine from the highest point",
@@ -73,7 +79,7 @@ impl Recovery {
                 })
             }))
             .into();
-        if missing_endpoint {
+        Some(if missing_endpoint {
             hover_hint(
                 command,
                 "This result has no saved endpoint",
@@ -82,7 +88,7 @@ impl Recovery {
             .into()
         } else {
             command
-        }
+        })
     }
 }
 
@@ -1228,6 +1234,7 @@ impl App {
         }
         if !presentation.reliable() && crate::app::xtb::available() {
             details = details.push(presentation.recovery.button(
+                self,
                 "xtb-ts-rerun-20",
                 shown.arrow,
                 self.xtb_ts_can_rerun(shown)
