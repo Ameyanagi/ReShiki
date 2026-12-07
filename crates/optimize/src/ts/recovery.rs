@@ -102,10 +102,11 @@ pub fn refine_with_verification<P: Potential, T>(
     };
     let reactant = endpoint(false, search.reactant)?;
     let mut product = endpoint(true, search.product)?;
-    endpoint::validate_relaxed_identity(
+    endpoint::validate_prepared_endpoints(
         search.numbers,
         [search.reactant, search.product],
         [&reactant, &product],
+        true,
     )?;
     product.positions =
         mapping::superpose(&reactant.positions, &product.positions, search.masses_amu);

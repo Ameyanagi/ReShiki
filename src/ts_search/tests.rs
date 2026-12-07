@@ -66,6 +66,30 @@ fn find_transition_state_uses_retries_at_the_selected_level() {
 }
 
 #[test]
+fn endpoint_collapse_suggests_a_different_starting_complex_on_desktop() {
+    for (moved, action) in [
+        (
+            Some(ts::Endpoint::Reactant),
+            "Start with a reactant farther from the product.",
+        ),
+        (
+            Some(ts::Endpoint::Product),
+            "Start with a product farther from the reactant.",
+        ),
+        (None, "Try a different starting complex."),
+    ] {
+        let error = failed(ts::TsError::CollapsedEndpoints {
+            detail: ". Relaxation formed bond 1-2".into(),
+            moved,
+        });
+        assert!(matches!(
+            error,
+            Failure::Other(message) if message.contains(action) && !message.contains("1-2")
+        ));
+    }
+}
+
+#[test]
 fn retry_temperatures_in_the_verification_stages_make_desktop_candidates_unverified() {
     for (stage, reliable) in SCF_RETRY_STAGES {
         let report = scf_retry(stage);
