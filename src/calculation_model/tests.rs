@@ -170,7 +170,23 @@ fn staged_replacement_matches_the_desktop() {
     target.offset = Point::new(90., -40.);
     target.size = 1.5;
     target.style = models3d::Style::Wireframe;
-    let other_overlap = make_model(&doc, &atoms[3..4], &points[3..], vec![]);
+    target.look = models3d::Look::Glossy;
+    target.labels = models3d::Labels::Heteroatoms;
+    target.show_hydrogens = models3d::Hydrogens::Polar;
+    target.depth_fade = 0.7;
+    target.perspective = 0.8;
+    target.copy_opacity = 0.2;
+    target.background = models3d::Background::Card;
+    target.layout = models3d::Layout::View;
+    target.manual_frame = true;
+    let mut drawn = models3d::Drawn::of(&doc, &target);
+    drawn.atoms[1].1 = Point::new(32., 7.);
+    drawn.atoms[1].2 = 0.5;
+    target.drawn = Some(drawn);
+    let mut other_overlap = make_model(&doc, &atoms[3..4], &points[3..], vec![]);
+    let mut drawn = models3d::Drawn::of(&doc, &other_overlap);
+    drawn.atoms[0].1 = Point::new(107., -2.);
+    other_overlap.drawn = Some(drawn);
     let first = make_model(&doc, &atoms[4..5], &[[0.; 3]], vec![]);
     let last = make_model(&doc, &atoms[5..], &[[0.; 3]], vec![]);
     doc.models = vec![
@@ -195,7 +211,8 @@ fn staged_replacement_matches_the_desktop() {
     let before = doc.clone();
     let staged = CalculationModel::new(&doc, replacement, Some(2));
 
-    // Captured by running the desktop's staging and apply code at abc026e45.
+    // Original alignment captured at abc026e45. The view and drawn layout
+    // were captured with the non-default target at bb2012622.
     let aligned: Vec<_> = staged.model.atoms.iter().map(|atom| atom.xyz).collect();
     assert_eq!(aligned, points);
     assert_eq!(staged.model.hydrogens.len(), 1);
@@ -205,6 +222,32 @@ fn staged_replacement_matches_the_desktop() {
     assert_eq!(staged.model.offset, Point::new(72., -40.));
     assert_eq!(staged.model.size, 1.5);
     assert_eq!(staged.model.style, models3d::Style::Wireframe);
+    assert_eq!(staged.model.look, models3d::Look::Glossy);
+    assert_eq!(staged.model.labels, models3d::Labels::Heteroatoms);
+    assert_eq!(staged.model.show_hydrogens, models3d::Hydrogens::Polar);
+    assert_eq!(staged.model.depth_fade, 0.7);
+    assert_eq!(staged.model.perspective, 0.8);
+    assert_eq!(staged.model.copy_opacity, 0.2);
+    assert_eq!(staged.model.background, models3d::Background::Card);
+    assert_eq!(staged.model.layout, models3d::Layout::View);
+    assert!(staged.model.manual_frame);
+    assert_eq!(
+        staged.model.drawn,
+        Some(models3d::Drawn {
+            atoms: vec![
+                (atoms[0], Point::new(0., 0.), 0., None),
+                (atoms[1], Point::new(32., 7.), 0.5, None),
+                (atoms[2], Point::new(72., 0.), 0., None),
+                (atoms[3], Point::new(107., -2.), 0., None),
+            ],
+            bonds: atoms[..4]
+                .windows(2)
+                .map(|pair| (pair[0], pair[1], None, vec![], false))
+                .collect(),
+            depth_appearance: vec![],
+            at: Some(Point::new(54., 0.)),
+        })
+    );
     assert_eq!(staged.model.notes, ["replacement"]);
     assert_eq!(staged.previous, [other_overlap, target]);
     assert_eq!(staged.target, Some(1));
@@ -226,4 +269,51 @@ fn staged_replacement_matches_the_desktop() {
     let edited = stale.clone();
     assert!(!staged.apply(&mut stale));
     assert_eq!(stale, edited);
+}
+
+#[test]
+fn staged_append_places_a_new_both_view_after_an_unrelated_model() {
+    let mut doc = Document::default();
+    let existing = doc.add_atom("O", Point::new(-250., 0.));
+    let atom = doc.add_atom("C", Point::new(36., 0.));
+    let make_model = |id| {
+        models3d::Model3d::new(
+            &doc,
+            vec![models3d::Placed { id, xyz: [0.; 3] }],
+            vec![],
+            models3d::ForceField::Mmff94s,
+        )
+    };
+    let old = make_model(existing);
+    let mut model = make_model(atom);
+    model.display = Display::Both;
+    doc.models.push(old.clone());
+    let staged = CalculationModel::new(&doc, model, None);
+    assert!(staged.previous.is_empty());
+    assert_eq!(staged.target, None);
+    assert!(staged.apply(&mut doc));
+    let [kept, appended] = doc.models.as_slice() else {
+        panic!("expected the existing and appended models");
+    };
+    assert_eq!(kept, &old);
+    // The desktop at bb2012622 placed the new Both view beside its drawing.
+    assert_eq!(staged.model.offset, Point::default());
+    assert_eq!(
+        appended,
+        &models3d::Model3d {
+            offset: Point::new(61.596077, 0.),
+            ..staged.model.clone()
+        }
+    );
+    assert_eq!(appended.linked_atoms, [atom]);
+    assert_eq!(doc.version, crate::document::MODEL_POLISH);
+}
+
+#[test]
+fn build_notes_always_pass_model_validation() {
+    let long = "C1, ".repeat(200);
+    let note = super::model_note(&format!("worker said:\nheap limit {long}"));
+    assert!(!note.chars().any(char::is_control));
+    assert!(note.len() <= 512, "{}", note.len());
+    assert!(note.starts_with("worker said: heap limit C1"));
 }
