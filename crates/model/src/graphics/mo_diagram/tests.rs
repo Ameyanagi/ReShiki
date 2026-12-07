@@ -195,7 +195,7 @@ fn wide_water_diagram_fits_without_dropping_a_level() {
     let (parts, labels) = graphic.mo_parts(&style::DEFAULT);
     assert!(graphic.axis_x.x <= 0.8 * linear.width);
     assert_eq!(parts.iter().filter(|p| p.style.flat_caps).count(), 8);
-    assert!(labels.iter().any(|label| label.text == "Axis break"));
+    assert!(!labels.iter().any(|label| label.text == "Axis break"));
 
     let ticks: Vec<_> = labels
         .iter()
@@ -234,9 +234,9 @@ fn multiple_core_bands_break_without_splitting_the_frontier_gap() {
     mo.columns[0].energies_ev.insert(1, -280.);
     mo.columns[0].occupied = Some(6);
     mo.below = 5;
+    assert_eq!(BrokenAxis::new(&mo).unwrap().breaks.len(), 2);
     let graphic = placed(mo, &style::DEFAULT);
     let (_, labels) = graphic.mo_parts(&style::DEFAULT);
-    assert_eq!(labels.iter().filter(|a| a.text == "Axis break").count(), 2);
     assert!(labels.iter().any(|a| a.text == "gap 17.30 eV"));
 
     let mut mo = diels_alder();
@@ -247,6 +247,31 @@ fn multiple_core_bands_break_without_splitting_the_frontier_gap() {
         BrokenAxis::new(&mo).is_none(),
         "keep the frontier gap on one scale"
     );
+}
+
+#[test]
+fn a_break_just_below_the_homo_keeps_the_frontier_gap_continuous() {
+    let mo = MoDiagram::new(
+        1,
+        "core-gap".into(),
+        vec![column(Spin::Alpha, "", &[-560., -12., -5.], 2)],
+    );
+    let axis = BrokenAxis::new(&mo).unwrap();
+    assert_eq!(axis.breaks.len(), 1);
+    let gap = &axis.breaks[0];
+    assert!(gap.lo >= -560. && gap.hi <= -12.);
+    let delta = axis.display(-5.) - axis.display(-12.);
+    assert!((delta - 7.).abs() < 1e-10);
+}
+
+#[test]
+fn reopening_an_unbroken_version_50_diagram_leaves_its_frame_and_version_unchanged() {
+    let graphic = placed(diels_alder(), &style::DEFAULT);
+    let opened = read_native(graphic.clone()).unwrap();
+    assert_eq!(opened.graphics[0], graphic);
+    let saved = Document::from_json(&opened.file_json().unwrap()).unwrap();
+    assert_eq!(saved.version, MO_ENERGY_AXES);
+    assert_eq!(saved.graphics[0], graphic);
 }
 
 #[test]

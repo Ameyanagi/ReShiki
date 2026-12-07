@@ -1,5 +1,5 @@
 ---
-section: Fixes
+section: Changes
 issues: [1604]
 ---
 

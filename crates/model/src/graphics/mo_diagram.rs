@@ -609,10 +609,8 @@ impl Layout {
         let gap = homo
             .zip(lumo)
             .map(|((hi, he), (li, le))| (hi, li, format!("gap {} eV", signed(le - he))));
-        const BREAK_LABEL: &str = "Axis break";
-        let break_width = broken.map_or(0., |_| width_of(BREAK_LABEL, tick_size));
         let gap_width = gap.as_ref().map_or(0., |(_, _, text)| width_of(text, em));
-        let bracket = axis + em + gap_width.max(break_width);
+        let bracket = axis + em + gap_width;
         let picture_side = style.bond_length_world * 2.2;
         let picture_counts: Vec<_> = columns
             .iter()
@@ -749,13 +747,6 @@ impl Layout {
                         Point::new(axis + em * 0.32, slash - em * 0.18),
                     ]);
                 }
-                label(
-                    BREAK_LABEL.into(),
-                    axis + em * 0.55,
-                    centre,
-                    tick_size,
-                    None,
-                );
                 start = centre + em * 0.55;
             }
         }
