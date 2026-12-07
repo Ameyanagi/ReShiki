@@ -304,6 +304,9 @@ impl<'a> ArrowResult<'a> {
     }
 }
 
+/// A barrier from the separated species: ΔE‡ and ΔG‡ in kcal/mol.
+type Separated = Option<(f64, Option<f64>)>;
+
 pub(super) struct ReactionAnswer<'a> {
     pub(super) result: Option<&'a Arc<CalcResult>>,
     pub(super) stale: bool,
@@ -312,11 +315,10 @@ pub(super) struct ReactionAnswer<'a> {
     pub(super) batch: Option<EndpointResult>,
     batch_refusal: Option<&'a str>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
-    /// A 2→2 search's barrier from the separated species (ΔE‡, ΔG‡ in
-    /// kcal/mol), for the result and for each of the linked pair, as the
-    /// card shows them.
-    pub(super) separated: Option<(f64, Option<f64>)>,
-    pub(super) linked_separated: Option<[Option<(f64, Option<f64>)>; 2]>,
+    /// A 2→2 search's barrier from the separated species, for the result
+    /// and for each of the linked pair, as the card shows them.
+    pub(super) separated: Separated,
+    pub(super) linked_separated: Option<[Separated; 2]>,
     /// Levels with energies the card can show instead, after the same checks.
     other_levels: Vec<crate::app::xtb::level::Level>,
 }
@@ -1370,7 +1372,7 @@ fn stepper(live: &Live) -> Element<'static, Message> {
 /// `encounter`, a 2→2 pair, each barrier names its reference.
 pub(super) fn linked_barriers(
     pair: [&Arc<CalcResult>; 2],
-    separated: [Option<(f64, Option<f64>)>; 2],
+    separated: [Separated; 2],
     encounter: bool,
     unit: EnergyUnit,
 ) -> Element<'static, Message> {
