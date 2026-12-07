@@ -89,10 +89,18 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       if (format !== "rsk" && format !== "molden") {
         throw invalid(`openScene reads "rsk" or "molden", not ${String(format)}`);
       }
+      // The WebAssembly side takes a u32, which would wrap anything else.
+      const { result } = options;
+      if (
+        result !== undefined &&
+        !(Number.isInteger(result) && result >= 0 && result <= 0xffffffff)
+      ) {
+        throw invalid(`result must be a calculation result's index, not ${String(result)}`);
+      }
       await api.init();
       const id = ++scenes;
       // The scene lives where it opened: that worker, or this thread.
-      const [info, pin] = await figure("openScene", [id, bytes(data), format, options.result], {
+      const [info, pin] = await figure("openScene", [id, bytes(data), format, result], {
         report: true,
       });
       // Set as soon as close() is called, even if that close must be retried.
@@ -189,12 +197,12 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
             }),
           );
         },
-        // One close at a time; a close the queue turned away can be retried.
-        // A scene whose worker stopped is already gone.
+        // One close at a time, with a place in the queue however full it
+        // is. A scene whose worker stopped is already gone.
         close: () => {
           closed = true;
           builds.abort();
-          return (closing ??= figure("closeScene", [id], { pin }).catch((error) => {
+          return (closing ??= figure("closeScene", [id], { pin, reserved: true }).catch((error) => {
             if (error.lost) return;
             closing = undefined;
             throw error;

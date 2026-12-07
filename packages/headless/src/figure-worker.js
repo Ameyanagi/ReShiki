@@ -222,11 +222,16 @@ export function createFigureWorker({
      * `[value, backend]` to pin later jobs with. A `background` job waits,
      * without a time limit or a place in the queue, until no other job does;
      * aborting `signal` drops it while it waits, and `start` hears when it
-     * leaves the queue. */
-    run(operation, args, { pin, report = false, background = false, signal, start } = {}) {
+     * leaves the queue. A `reserved` job, such as freeing a scene, always
+     * gets a place in the queue and waits there as long as it takes. */
+    run(
+      operation,
+      args,
+      { pin, report = false, background = false, reserved = false, signal, start } = {},
+    ) {
       if (stale(pin)) return Promise.reject(lost());
       const busy = pumping && !running?.background;
-      if (!background && queue.length + Number(busy) >= maxPending) {
+      if (!background && !reserved && queue.length + Number(busy) >= maxPending) {
         return Promise.reject(failed("The rendering queue is full"));
       }
       // Queued jobs own their input. postMessage never transfers caller memory.
@@ -268,13 +273,14 @@ export function createFigureWorker({
           void pump();
           return;
         }
-        job.wait = setTimeout(() => {
-          const index = queue.indexOf(job);
-          if (index >= 0) {
-            queue.splice(index, 1);
-            reject(failed("Rendering waited too long in the queue"));
-          }
-        }, queueTimeout);
+        if (!reserved)
+          job.wait = setTimeout(() => {
+            const index = queue.indexOf(job);
+            if (index >= 0) {
+              queue.splice(index, 1);
+              reject(failed("Rendering waited too long in the queue"));
+            }
+          }, queueTimeout);
         queue.push(job);
         void pump();
       });
