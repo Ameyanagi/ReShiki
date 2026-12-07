@@ -12,7 +12,7 @@ import type { OrbitalPick, Scene } from "./index.js";
  *   opens. Changing any of them opens it again.
  * - `orbital`: the orbitals shown, separated by spaces: an index in its spin
  *   column, a name such as `HOMO-1`, or `ibo:0`, each after `beta:` for the
- *   beta column of an open shell. HOMO by default.
+ *   beta column of an open shell, else alpha. HOMO by default.
  * - `orbitals`: the picker's orbitals, written the same way. By default
  *   HOMO−3 to LUMO+3, and a path's localized orbitals, among those the file
  *   keeps coefficients for.

@@ -131,6 +131,12 @@ describe("orbital scenes", () => {
       });
       await expect(scene.showOrbital("HOMO-1")).rejects.toMatchObject({ code: "failed" });
       await expect(openScene("CCO")).rejects.toMatchObject({ code: "failed" });
+      // A result index past u32 would wrap to another result.
+      for (const result of [2 ** 32, -1, 0.5, Number.NaN]) {
+        await expect(openScene(fixture("butadiene.rsk"), "rsk", { result })).rejects.toMatchObject({
+          code: "invalid_arguments",
+        });
+      }
     },
     MESHES,
   );

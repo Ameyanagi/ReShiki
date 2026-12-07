@@ -405,7 +405,22 @@ const sources = async (page) => {
       unknown: make({ src: `${fixtures}butadiene.rsk`, orbital: "nonsense" }),
       light: make({ src: `${fixtures}butadiene.rsk`, orbital: "HOMO-5" }),
       index: make({ src: `${fixtures}butadiene.rsk`, orbitals: "10 lumo" }),
+      huge: make({ src: `${fixtures}butadiene.rsk`, result: "4294967296" }),
+      spin: make({
+        src: "../../../tests/fixtures/qc/cclib/molden5.7_dvb_un_sp.molden",
+        orbitals: "0",
+      }),
     };
+    // An orbital asked for while the first one builds decides `ready`.
+    const raced = make({ src: `${fixtures}butadiene.rsk` });
+    const status = raced.shadowRoot.querySelector(".status");
+    const observer = new MutationObserver(() => {
+      if (status.textContent !== "Building orbital…") return;
+      observer.disconnect();
+      raced.setAttribute("orbital", "nonsense");
+    });
+    observer.observe(status, { childList: true, characterData: true, subtree: true });
+    viewers.raced = raced;
     const out = {};
     for (const [key, viewer] of Object.entries(viewers)) out[key] = await settle(viewer);
     const index = viewers.index;
@@ -416,6 +431,7 @@ const sources = async (page) => {
     out.renamed = [...index.shadowRoot.querySelector("select").options]
       .filter((option) => !option.disabled)
       .map((option) => option.textContent);
+    out.spun = viewers.spin.shadowRoot.querySelectorAll("select option:not(:disabled)").length;
     for (const viewer of Object.values(viewers)) viewer.remove();
     return out;
   });
@@ -428,6 +444,10 @@ const sources = async (page) => {
   assert.deepEqual(outcome.index, { ok: 22 });
   assert.deepEqual(outcome.options, ["HOMO", "LUMO"], "orbitals by index in its column");
   assert.deepEqual(outcome.renamed, ["LUMO"], "the picker follows orbitals");
+  assert.equal(outcome.huge.error, "invalid_arguments", "a result past u32 does not wrap");
+  assert.equal(outcome.raced.events, 1, "the later orbital's error rejects ready");
+  assert.equal(outcome.spin.ok > 0, true);
+  assert.equal(outcome.spun, 1, "an unprefixed index lists the alpha orbital only");
 };
 
 // A page's accent wins over the dark theme's.
@@ -441,27 +461,121 @@ const theme = async (page) => {
 };
 
 // Playback runs from reactant to product even when the reactant has the
-// higher index, and starts over after the product.
+// higher index, and starts over after the product. A reactant at the last
+// frame with no product plays to the first.
 const reversed = async (page) => {
-  const frames = await page.evaluate(async () => {
-    const viewer = document.getElementById("claisen");
-    const path = viewer.scene.path;
-    viewer.scene.path = { ...path, reactant: 4, product: 0 };
-    viewer.frame = 4;
-    const play = viewer.shadowRoot.querySelector("[part~=play]");
-    const seen = [];
-    play.click();
-    const start = performance.now();
-    while (performance.now() - start < 700) {
-      if (seen.at(-1) !== viewer.frame) seen.push(viewer.frame);
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    play.click();
-    viewer.scene.path = path;
-    return seen;
-  });
-  const run = frames.join(" ");
+  const playback = (ends) =>
+    page.evaluate(async (ends) => {
+      const viewer = document.getElementById("claisen");
+      const path = viewer.scene.path;
+      const last = path.frames - 1;
+      viewer.scene.path = { ...path, reactant: ends[0] ?? last, product: ends[1] };
+      viewer.frame = viewer.scene.path.reactant;
+      const play = viewer.shadowRoot.querySelector("[part~=play]");
+      const seen = [];
+      play.click();
+      const start = performance.now();
+      while (seen.length < 7 && performance.now() - start < 10000) {
+        if (seen.at(-1) !== viewer.frame) seen.push(viewer.frame);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      play.click();
+      viewer.scene.path = path;
+      return seen.join(" ");
+    }, ends);
+  const run = await playback([4, 0]);
   assert.ok(run.includes("4 3 2 1 0 4"), `reactant 4 to product 0, then over: ${run}`);
+  const back = await playback([undefined, undefined]);
+  const [last, next, after] = back.split(" ").map(Number);
+  assert.ok(next === last - 1 && after === last - 2, `reactant last, no product: ${back}`);
+};
+
+// Playback keeps showing frames when each picture takes longer than a tick.
+const slowPlay = async (page) => {
+  const shown = await page.evaluate(async () => {
+    const viewer = document.getElementById("claisen");
+    const scene = viewer.scene;
+    const render = scene.render;
+    const seen = new Set();
+    const picture = viewer.shadowRoot.querySelector(".picture");
+    const observer = new MutationObserver(() =>
+      seen.add(picture.querySelector("svg")?.dataset.frame),
+    );
+    observer.observe(picture, { childList: true });
+    scene.render = async (view) => {
+      const svg = await render(view);
+      await new Promise((resolve) => setTimeout(resolve, 160));
+      return svg.replace("<svg", `<svg data-frame="${view.frame}"`);
+    };
+    const play = viewer.shadowRoot.querySelector("[part~=play]");
+    play.click();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    observer.disconnect();
+    play.click();
+    scene.render = render;
+    return seen.size;
+  });
+  assert.ok(shown >= 3, `pictures land while playing with slow renders: ${shown}`);
+};
+
+// A selection replaced while its picture renders leaves the newer error.
+const selection = async (page) => {
+  const outcome = await page.evaluate(async () => {
+    const viewer = document.getElementById("butadiene");
+    const scene = viewer.scene;
+    const render = scene.render;
+    let errors = 0;
+    const count = () => (errors += 1);
+    viewer.addEventListener("error", count);
+    let landed = false;
+    scene.render = async (view) => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return render(view);
+    };
+    const observer = new MutationObserver(() => (landed = true));
+    observer.observe(viewer.shadowRoot.querySelector(".picture"), { childList: true });
+    viewer.setAttribute("orbital", "LUMO");
+    viewer.setAttribute("orbital", "nonsense");
+    const start = performance.now();
+    while (!landed && performance.now() - start < 10000) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    observer.disconnect();
+    const status = viewer.shadowRoot.querySelector(".status").textContent;
+    scene.render = render;
+    viewer.removeEventListener("error", count);
+    viewer.removeAttribute("orbital");
+    return { status, errors };
+  });
+  assert.equal(outcome.errors, 1, "one error for the unknown orbital");
+  assert.ok(outcome.status, "the error stays shown after the older picture lands");
+};
+
+// Taken out while a turn settles and put back later, the viewer has no
+// turning cursor left.
+const rest = async (page) => {
+  const box = await page.locator("#molden").boundingBox();
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 20, y, { steps: 4 });
+  await page.mouse.up();
+  const moving = await page.evaluate(async () => {
+    const viewer = document.getElementById("molden");
+    const parent = viewer.parentElement;
+    const next = viewer.nextSibling;
+    const before = viewer.scene;
+    viewer.remove();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    parent.insertBefore(viewer, next);
+    const start = performance.now();
+    while ((!viewer.scene || viewer.scene === before) && performance.now() - start < 20000) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return viewer.shadowRoot.querySelector(".stage").classList.contains("moving");
+  });
+  assert.equal(moving, false, "no turning cursor after reattaching");
 };
 
 const play = async (page) => {
@@ -505,6 +619,9 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await sources(page);
     await theme(page);
     await reversed(page);
+    await slowPlay(page);
+    await selection(page);
+    await rest(page);
     await play(page);
     await reattach(page);
     assert.deepEqual(errors, [], "no page errors");

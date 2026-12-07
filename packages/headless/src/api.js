@@ -89,6 +89,14 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       if (format !== "rsk" && format !== "molden") {
         throw invalid(`openScene reads "rsk" or "molden", not ${String(format)}`);
       }
+      // The WebAssembly side takes a u32, which would wrap anything else.
+      const { result } = options;
+      if (
+        result !== undefined &&
+        !(Number.isInteger(result) && result >= 0 && result <= 0xffffffff)
+      ) {
+        throw invalid(`result must be a calculation result's index, not ${String(result)}`);
+      }
       await api.init();
       const id = ++scenes;
       // The scene lives where it opened: that worker, or this thread.

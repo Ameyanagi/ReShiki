@@ -280,12 +280,12 @@ fn a_path_keeps_only_the_window_near_the_frame_drawn_last_and_builds_a_key_once(
 }
 
 #[test]
-fn a_light_saved_path_draws_its_sampled_frames_without_orbitals() {
+fn a_light_saved_path_opens_by_default_and_draws_its_frames_without_orbitals() {
     let mut doc = fixture("claisen-path.rsk");
     let stored = &mut doc.science.results[0];
     stored.result = Arc::new(stored.result.light(&[]));
-    assert!(Scene::open(&doc, None).is_err());
-    let mut scene = Scene::open(&doc, Some(0)).unwrap();
+    // Opened by default too, as result 0 is: the molecule and its levels.
+    let mut scene = Scene::open(&doc, None).unwrap();
     let info = scene.info();
     let path = info.path.unwrap();
     assert_eq!((path.frames, path.ts, path.samples), (30, 15, 30));

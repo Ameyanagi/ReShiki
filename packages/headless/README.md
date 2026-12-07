@@ -172,8 +172,10 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   ring's centre; the scene draws a bond to every ring atom.
 - The scene draws one calculation result: `{ result }` picks it by index, or
   the first with orbital coefficients is used, a single geometry before a
-  reaction path. A path lists its canonical orbitals as at its transition
-  state, and its IBO-style localized orbitals (`{ ibo: 0 }`).
+  reaction path; in a light save with none, the first with orbitals, which
+  draws its molecule and lists its levels. A path lists its canonical
+  orbitals as at its transition state, and its IBO-style localized orbitals
+  (`{ ibo: 0 }`).
 - A reaction path draws any of its frames as a placed path animation does:
   one scale for every frame, each frame with its nearest orbital sample, and
   each canonical orbital following its character along the path.
@@ -256,8 +258,8 @@ reader can turn, zoom and, on a reaction path, scrub or play.
 - Attributes: `src` (a `.rsk`, or a URL whose path ends in `.molden`),
   `format` and `result` (an index) as `openScene` takes them; `orbital`, one
   or more orbitals to show (`HOMO`, `LUMO+1`, an index in its spin column,
-  `ibo:0`, each after `beta:` for the beta column);
-  `orbitals`, the picker's list (by default HOMO−3 to LUMO+3, where the file
+  `ibo:0`, each after `beta:` for the beta column, else alpha);
+  `orbitals`, the picker's list, named the same way (by default HOMO−3 to LUMO+3, where the file
   keeps their coefficients, and a path's localized orbitals); `iso`; `frame`
   (an index, `R`, `TS` or `P`); `rotation` (`w x y z`); `theme` (`light`,
   `dark` or `auto`); and `controls`, the controls to show out of `frame`,

@@ -27,11 +27,6 @@ const ZOOM = [0.5, 8];
 // Milliseconds after the last move before the full picture is drawn, and
 // after the last wheel turn before a wheel zoom counts as done.
 const REST = 150;
-// While the reader turns, a picture the next move has already superseded
-// still lands, one move behind. While they scrub, a picture of a frame
-// already left lands only once none has for this long, so a slow machine
-// keeps moving instead of waiting for the reader to stop.
-const STALE = 100;
 // Path playback: about 15 frames a second.
 const PLAY = 1000 / 15;
 // Radians a pixel of drag turns the model, as on the desktop canvas.
@@ -85,8 +80,10 @@ const token = (entry) =>
   (typeof entry.orbital === "object" ? `ibo:${entry.orbital.ibo}` : String(entry.orbital));
 // Whether a listed orbital (with its `index` in its spin column) is the one
 // an attribute names.
-const names = (entry, { orbital, spin }) =>
-  (spin === undefined || (entry.spin ?? "alpha") === spin) &&
+// Without `beta:`, an attribute names the alpha column, as showOrbitals
+// reads it.
+const names = (entry, { orbital, spin = "alpha" }) =>
+  (entry.spin ?? "alpha") === spin &&
   (typeof orbital === "string"
     ? plain(entry.label) === plain(orbital)
     : typeof orbital === "object"
@@ -198,11 +195,16 @@ export class ReshikiViewer extends HTMLElement {
   #gesture = false;
   #base;
   // Each view change is a revision; a picture lands only for the latest.
+  // View changes made while a picture renders join one next revision, so
+  // the picture in flight is never more than one behind.
   #revision = 0;
+  #rendering = 0;
   #committed = 0;
-  #landed = 0;
   #painting = false;
   #waiters = [];
+  // Counts orbital selections; the latest one's outcome is the one shown.
+  #selection = 0;
+  #showing = Promise.resolve();
 
   constructor() {
     super();
@@ -293,6 +295,7 @@ export class ReshikiViewer extends HTMLElement {
       clearTimeout(this.#rest);
       clearTimeout(this.#wheeling);
       this.#moving = false;
+      this.#$(".stage").classList.remove("moving");
       this.#opened = false;
       this.#loads += 1;
       this.#fetching?.abort();
@@ -308,7 +311,7 @@ export class ReshikiViewer extends HTMLElement {
 
   #apply(name, now) {
     if (SOURCE.includes(name)) this.#load();
-    else if (name === "orbital" || name === "iso") this.#show().catch(() => {});
+    else if (name === "orbital" || name === "iso") this.#select();
     else if (name === "orbitals") {
       this.#fillPicker();
       this.#bar();
@@ -434,7 +437,9 @@ export class ReshikiViewer extends HTMLElement {
       this.#bar();
       // The molecule first; the orbital follows once its mesh is built.
       await this.#paint();
-      await this.#show();
+      this.#select();
+      // An orbital asked for meanwhile decides `ready` instead.
+      for (let showing; showing !== this.#showing;) await (showing = this.#showing);
       if (current()) this.#settle.resolve(scene);
     } catch (error) {
       if (!current()) return;
@@ -443,12 +448,20 @@ export class ReshikiViewer extends HTMLElement {
     }
   }
 
+  #select() {
+    this.#showing = this.#show();
+    this.#showing.catch(() => {});
+  }
+
   // The orbitals the `orbital` attribute names, at the `iso` attribute's
   // isovalue; HOMO by default, or the first the file can draw. Settles once
-  // their picture is on the page, or rejects, reported, if it cannot be.
+  // their picture is on the page, or rejects, reported, if it cannot be. A
+  // selection replaced meanwhile settles quietly and leaves the status.
   async #show() {
     const scene = this.#scene;
     if (!scene) return;
+    const selection = ++this.#selection;
+    const current = () => scene === this.#scene && selection === this.#selection;
     this.#iso = clamp(Number(this.getAttribute("iso")) || 0.05, ISO);
     const drawable = scene.orbitals.filter((entry) => entry.available);
     const named = list(this.getAttribute("orbital")).map(pick);
@@ -467,11 +480,11 @@ export class ReshikiViewer extends HTMLElement {
     this.#status("Building orbital…");
     try {
       await scene.showOrbitals(this.#shown);
-      if (scene !== this.#scene) return;
+      if (!current()) return;
       await this.#paint();
-      if (scene === this.#scene) this.#status();
+      if (current()) this.#status();
     } catch (error) {
-      if (scene !== this.#scene) return;
+      if (!current()) return;
       this.#error(error, error.code === "failed" ? "Orbital needs full results" : error.message);
       throw error;
     }
@@ -578,25 +591,29 @@ export class ReshikiViewer extends HTMLElement {
   }
 
   // Asks for a picture of the current view. Settles once it, or a later
-  // view's, is on the page; rejects if its render fails.
+  // view's, is on the page; rejects if its render fails. Without a scene
+  // there is nothing to draw: the scene's load paints.
   #paint() {
-    const wanted = ++this.#revision;
+    if (!this.#scene) return Promise.resolve();
+    if (!this.#painting || this.#revision === this.#rendering) this.#revision += 1;
+    const wanted = this.#revision;
     const done = new Promise((resolve, reject) => this.#waiters.push({ wanted, resolve, reject }));
     done.catch(() => {});
     this.#draw();
     return done;
   }
 
-  // One render at a time. A picture whose view changed while it rendered
-  // is dropped, but for a turn's, and the latest view renders next.
+  // One render at a time, and the latest view renders next. A picture whose
+  // view changed while it rendered is one revision behind: it lands while
+  // the reader turns or scrubs, so the model keeps moving, and is dropped
+  // otherwise. Its waiters settle with the next picture.
   async #draw() {
     if (this.#painting) return;
     this.#painting = true;
     try {
       while (this.#scene && this.#committed < this.#revision) {
         const scene = this.#scene;
-        const revision = this.#revision;
-        const frame = this.#frame;
+        const revision = (this.#rendering = this.#revision);
         const settle = (outcome, value) => {
           this.#waiters = this.#waiters.filter((waiter) => {
             if (waiter.wanted > revision) return true;
@@ -620,16 +637,12 @@ export class ReshikiViewer extends HTMLElement {
           continue;
         }
         if (scene !== this.#scene) continue;
-        const now = performance.now();
-        const superseded = revision < this.#revision;
-        const timely = this.#moving && (frame === this.#frame || now - this.#landed > STALE);
-        if (superseded && !timely) continue;
+        if (revision < this.#revision && !this.#moving) continue;
         this.#$(".frame").classList.toggle("dark", this.#theme() === "dark");
         this.#$(".picture").innerHTML = svg;
         this.#base = undefined;
         this.#place();
         this.#committed = revision;
-        this.#landed = now;
         settle("resolve");
       }
     } finally {
@@ -695,15 +708,19 @@ export class ReshikiViewer extends HTMLElement {
   }
 
   // Plays from reactant to product, whichever way the indices run, and
-  // starts over after the product.
+  // starts over after the product. An end the path did not reach is the
+  // far end of the path. A tick while a picture renders is skipped, so
+  // every frame shown lands.
   #play() {
     const path = this.#scene?.path;
     if (!path || this.#playing) return;
-    const start = path.reactant ?? 0;
-    const end = path.product ?? path.frames - 1;
+    const last = path.frames - 1;
+    const start = path.reactant ?? (path.product === 0 ? last : 0);
+    const end = path.product ?? (start === last ? 0 : last);
     const step = Math.sign(end - start) || 1;
     if ((end - this.#frame) * step <= 0 || (this.#frame - start) * step < 0) this.#frame = start;
     this.#playing = setInterval(() => {
+      if (this.#painting) return;
       this.#frame = this.#frame === end ? start : this.#frame + step;
       this.#syncControls();
       this.#paint();
