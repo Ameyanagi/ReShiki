@@ -12,22 +12,11 @@ use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
 use reshiki::reactions::ts_plan::Side;
 use reshiki::science::{self, Freshness};
+pub(in crate::app::xtb) use reshiki::xtb_data::species::Species;
 use std::sync::{Arc, Weak};
 
 use reshiki_xtb_jobs::conformers::KCAL_PER_HARTREE;
 const TEMPERATURE_K: f64 = 298.15;
-
-/// One connected molecule, with its reviewed electronic state. Coefficients
-/// weight the final sum and never make a multi-molecule calculation input.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app::xtb) struct Species {
-    /// Empty for neutral H₂ supplied by the arrow conditions.
-    pub atoms: Vec<u64>,
-    pub coefficient: u32,
-    pub product: bool,
-    pub charge: i32,
-    pub multiplicity: u32,
-}
 
 #[derive(Default)]
 pub(in crate::app::xtb) struct State {

@@ -343,6 +343,9 @@ impl Scene {
     /// The molecule of `result` (an index into the file's calculation
     /// results), or of the first result with orbital coefficients: a
     /// single-geometry result, else a reaction path at its transition state.
+    /// A light save with no coefficients at all opens its first result with
+    /// orbitals in file order, as `Some(i)` would, to show its molecule and
+    /// levels.
     pub fn open(doc: &Document, result: Option<usize>) -> Result<Self, Problem> {
         let results = &doc.science.results;
         let (result, (source, frame)) = match result {
@@ -355,22 +358,25 @@ impl Scene {
                     .ok_or_else(|| failed(format!("Calculation result {i} has no orbitals")))?;
                 (i, found)
             }
-            None => results
-                .iter()
-                .enumerate()
-                .find_map(|(i, s)| Some((i, single(doc, &s.result, true)?)))
-                .or_else(|| {
-                    results
-                        .iter()
-                        .enumerate()
-                        .find_map(|(i, s)| Some((i, path(&s.result, true)?)))
-                })
-                .ok_or_else(|| {
-                    failed(
-                        "This file has no orbital coefficients. Save it from ReShiki with \
-                         the orbital placed, or with Keep full results",
-                    )
-                })?,
+            None => {
+                let mut stored = results.iter().enumerate();
+                stored
+                    .clone()
+                    .find_map(|(i, s)| Some((i, single(doc, &s.result, true)?)))
+                    .or_else(|| {
+                        stored
+                            .clone()
+                            .find_map(|(i, s)| Some((i, path(&s.result, true)?)))
+                    })
+                    .or_else(|| {
+                        stored.find_map(|(i, s)| {
+                            let found =
+                                single(doc, &s.result, false).or_else(|| path(&s.result, false))?;
+                            Some((i, found))
+                        })
+                    })
+                    .ok_or_else(|| failed("This file has no orbitals"))?
+            }
         };
         let missing = "This file does not keep this orbital's coefficients. Save it from \
                        ReShiki with Keep full results";

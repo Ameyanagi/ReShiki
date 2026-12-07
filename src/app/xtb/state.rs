@@ -177,13 +177,7 @@ pub(super) fn capitalized(text: &str) -> String {
     })
 }
 
-/// "U" for 92.
-pub(crate) fn symbol(z: u8) -> &'static str {
-    reshiki::editing::ELEMENTS
-        .get(usize::from(z).wrapping_sub(1))
-        .copied()
-        .unwrap_or("?")
-}
+pub(crate) use reshiki::xtb_data::symbol;
 
 /// Typed SCF overrides: accuracy, electronic temperature (K), maximum iterations.
 pub(crate) type Scf = (Option<f64>, Option<f64>, Option<u32>);

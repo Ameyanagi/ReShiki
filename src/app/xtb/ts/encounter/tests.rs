@@ -250,3 +250,40 @@ fn a_short_hydrogen_bond_is_not_a_reaction() {
     along(&mut frame, [1.60, 3.20]);
     assert!(!fits(&model, &plan, gas(), false, &frame));
 }
+
+/// CH₃NH₂ + F⁻ with both N–H implicit, so either may move: placement saves
+/// the one it aimed fluoride at, on the N–H line. The search's worker moves
+/// a saved hydrogen while it is free (`ts_search` tests).
+#[test]
+fn placement_saves_the_hydrogen_it_aims_at() {
+    let mut doc = Document::default();
+    let n = doc.add_atom("N", Point::new(0., 0.));
+    let c = doc.add_atom("C", Point::new(30., 0.));
+    let f = doc.add_atom("F", Point::new(100., 0.));
+    doc.add_bond(n, c, 1, "plain");
+    let amine = (
+        frame(
+            vec![7, 1, 6, 1, 1, 1, 1],
+            vec![
+                [0., 0., 0.],
+                [-0.33, 0.94, 0.],
+                [1.47, 0., 0.],
+                [1.83, 1.03, 0.],
+                [1.83, -0.51, 0.89],
+                [1.83, -0.51, -0.89],
+                [-0.34, -0.48, 0.83],
+            ],
+            0,
+        ),
+        vec![Some(n), None, Some(c), None, None, None, None],
+    );
+    let fluoride = (frame(vec![9], vec![[0.; 3]], -1), vec![Some(f)]);
+    let plan = plan(vec![], vec![], vec![(n, f)]);
+    let model = model(&doc, &[amine, fluoride], &plan, gas(), false).unwrap();
+    let [donor, h, acceptor] = model.encounter.as_ref().unwrap().hydrogen_moves[0];
+    let frame = launched(&doc, &model, n, -1);
+    let at = |i: usize| frame.positions_angstrom[i].map(|x| x as f32);
+    assert_eq!(frame.numbers[h], 1);
+    assert!(angle(at(donor), at(h), at(acceptor)) > 170.);
+    assert!(fits(&model, &plan, gas(), false, &frame));
+}

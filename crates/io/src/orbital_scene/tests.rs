@@ -280,12 +280,12 @@ fn a_path_keeps_only_the_window_near_the_frame_drawn_last_and_builds_a_key_once(
 }
 
 #[test]
-fn a_light_saved_path_draws_its_sampled_frames_without_orbitals() {
+fn a_light_saved_path_opens_by_default_and_draws_its_frames_without_orbitals() {
     let mut doc = fixture("claisen-path.rsk");
     let stored = &mut doc.science.results[0];
     stored.result = Arc::new(stored.result.light(&[]));
-    assert!(Scene::open(&doc, None).is_err());
-    let mut scene = Scene::open(&doc, Some(0)).unwrap();
+    // Opened by default too, as result 0 is: the molecule and its levels.
+    let mut scene = Scene::open(&doc, None).unwrap();
     let info = scene.info();
     let path = info.path.unwrap();
     assert_eq!((path.frames, path.ts, path.samples), (30, 15, 30));
@@ -295,6 +295,21 @@ fn a_light_saved_path_draws_its_sampled_frames_without_orbitals() {
         Err(Problem::Failed(_))
     ));
     assert!(scene.render(&named_frame("P")).unwrap().contains("<path"));
+}
+
+#[test]
+fn a_light_save_opens_its_first_result_in_file_order_by_default() {
+    let mut doc = fixture("butadiene.rsk");
+    let butadiene = &mut doc.science.results[0];
+    butadiene.result = Arc::new(butadiene.result.light(&[]));
+    let mut claisen = fixture("claisen-path.rsk").science.results.remove(0);
+    claisen.result = Arc::new(claisen.result.light(&[]));
+    doc.science.results.insert(0, claisen);
+    // The path comes first, so it opens, though the single geometry after
+    // it could show its molecule too.
+    let scene = Scene::open(&doc, None).unwrap();
+    assert_eq!(scene.info().result, 0);
+    assert!(scene.info().path.is_some());
 }
 
 /// A placed path animation's frame `frame` with `orbital` (the HOMO's

@@ -484,7 +484,7 @@ pub(in crate::app::xtb::ts) fn canceled_path_fixture(
         &mut app,
         XtbAction::TsEvent(
             serial,
-            Event::Discovery("Following the path · search 2".into()),
+            Event::Progress(Progress::Discovery("Following the path · search 2".into())),
         ),
     );
     assert!(app.status.contains("search 2"));
@@ -673,7 +673,7 @@ fn undoing_a_rerun_restores_the_earlier_multistep_path() {
         &mut app,
         XtbAction::TsEvent(
             serial,
-            Event::Discovery("Following the path · search 2".into()),
+            Event::Progress(Progress::Discovery("Following the path · search 2".into())),
         ),
     );
     send(&mut app, XtbAction::Cancel);

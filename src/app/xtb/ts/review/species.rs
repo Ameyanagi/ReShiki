@@ -2,13 +2,15 @@
 use super::super::energy::Species;
 use super::super::scheme::plan::{HYDROGEN, addition_note, hydrogen_drawing};
 use crate::app::xtb::state;
-use reshiki::chemistry::{ELEMENTS, document as chemistry};
 use reshiki::document::Document;
 use reshiki::reactions::ts_plan::{self, Side, TsPlan, TsPlanError};
 use reshiki::reactions::{self, Participant, Reaction};
+use reshiki::xtb_data::species::counts;
 use std::collections::{BTreeMap, HashSet};
 
-pub(in crate::app::xtb::ts) type Counts = BTreeMap<(u8, u16), i64>;
+pub(in crate::app::xtb::ts) use reshiki::xtb_data::species::{
+    Counts, formula, prepared_counts, symbol,
+};
 
 pub(super) struct Input {
     pub label: String,
@@ -16,78 +18,6 @@ pub(super) struct Input {
     pub unpaired: String,
     counts: Counts,
     species: Species,
-}
-
-fn counts(doc: &Document, ids: &[u64]) -> Result<Counts, String> {
-    let drawing = reshiki::editing::selection(doc, ids);
-    let prepared = chemistry::prepare(&drawing).map_err(|error| error.to_string())?;
-    prepared_counts(&prepared)
-}
-
-/// Atom/isotope counts include both bracket and implicit hydrogens. Shared
-/// with scheme balancing so both calculation paths use identical chemistry.
-pub(in crate::app::xtb::ts) fn prepared_counts(
-    prepared: &chemistry::Molecule,
-) -> Result<Counts, String> {
-    let mut counts = Counts::new();
-    for (atom, valence) in prepared
-        .state
-        .graph
-        .atoms
-        .iter()
-        .zip(&prepared.state.valences)
-    {
-        if atom.atomic_number == 0 {
-            return Err("Replace query atoms and R-groups with concrete atoms first".into());
-        }
-        *counts
-            .entry((atom.atomic_number, atom.isotope))
-            .or_default() += 1;
-        let h = i64::from(atom.explicit_hydrogens) + i64::from(valence.implicit_hydrogens);
-        if h > 0 {
-            *counts.entry((1, 0)).or_default() += h;
-        }
-    }
-    Ok(counts)
-}
-
-pub(in crate::app::xtb::ts) fn symbol((element, isotope): (u8, u16)) -> String {
-    let element = ELEMENTS.get(usize::from(element)).map_or("?", |e| e.symbol);
-    if isotope == 0 {
-        element.into()
-    } else {
-        format!("[{isotope}{element}]")
-    }
-}
-
-pub(in crate::app::xtb::ts) fn formula(counts: &Counts) -> String {
-    let mut terms: Vec<_> = counts
-        .iter()
-        .map(|(&key, &count)| (key.0, symbol(key), count))
-        .collect();
-    let has_carbon = terms.iter().any(|(element, ..)| *element == 6);
-    terms.sort_by_key(|(element, symbol, _)| {
-        let rank = match (has_carbon, element) {
-            (true, 6) => 0,
-            (true, 1) => 1,
-            _ => 2,
-        };
-        (rank, symbol.clone())
-    });
-    terms
-        .into_iter()
-        .map(|(_, symbol, count)| {
-            if count == 1 {
-                symbol
-            } else {
-                format!("{symbol}{count}")
-            }
-        })
-        .collect()
-}
-
-pub(super) fn species_formula(doc: &Document, atoms: &[u64]) -> Option<String> {
-    counts(doc, atoms).ok().map(|counts| formula(&counts))
 }
 
 pub(in crate::app::xtb::ts) fn has_drawn_transition_state(

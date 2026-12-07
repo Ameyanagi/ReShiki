@@ -343,8 +343,8 @@ test("a scene opened before a worker restart never reaches a scene opened after 
   expect(run.freed).toEqual([]);
 });
 
-test("a scene's close retries after the queue turns it away and is shared while in flight", async () => {
-  const run = setup({ maxPending: 1, jobTimeout: 1000 });
+test("a scene's close waits in a full queue, never turned away, and is shared while in flight", async () => {
+  const run = setup({ maxPending: 1, queueTimeout: 5, jobTimeout: 1000 });
   const scene = await run.api.openScene("A");
   let release: (() => void) | undefined;
   run.setOperation(
@@ -355,17 +355,19 @@ test("a scene's close retries after the queue turns it away and is shared while 
   );
   const busy = run.api.renderPng("CC", "smiles");
   await pause();
-  await expect(scene.close()).rejects.toThrow("queue is full");
+  await expect(run.api.renderPng("CC", "smiles")).rejects.toThrow("queue is full");
+  const closing = scene.close();
+  expect(scene.close()).toBe(closing);
   // Closed for every other call from the first close on.
   await expect(scene.render()).rejects.toThrow("This scene is closed");
+  // Longer than the queue's time limit: a close is never dropped from it.
+  await pause(20);
+  expect(run.freed).toEqual([]);
   release!();
   await busy;
   run.setOperation(undefined);
-  const closing = scene.close();
-  expect(scene.close()).toBe(closing);
   await closing;
   expect(run.freed).toEqual(["A"]);
-  await expect(scene.render()).rejects.toMatchObject({ code: "invalid_arguments" });
 });
 
 test("a scene opened on the calling thread stays there once a worker starts", async () => {

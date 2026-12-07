@@ -1734,10 +1734,6 @@ pub(super) fn barrier_refusal(plan: &Result<TsPlan, TsPlanError>) -> Option<Stri
     }
 }
 
-pub(super) fn species_formula(doc: &Document, atoms: &[u64]) -> Option<String> {
-    species::species_formula(doc, atoms)
-}
-
 pub(super) fn balanced_hydrogen(doc: &Document, reaction: &reactions::Reaction) -> Option<u32> {
     species::hydrogen_conditions(doc, reaction).next()?;
     let (inputs, _) = species::inputs(doc, reaction).ok()?;

@@ -1468,6 +1468,78 @@ fn saved_ts(doc: &Document) -> &reshiki_qcdata::TransitionStateRun {
 }
 
 #[test]
+fn independent_endpoints_raise_the_version_in_light_full_and_selection_saves() {
+    use crate::document::INDEPENDENT_ENDPOINTS;
+    use crate::graphics::{BracketSides, Graphic, GraphicKind, OrbitalPathLink};
+
+    let (mut doc, _) = transition_state_drawing();
+    Arc::make_mut(&mut doc.science.results[1].result)
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap()
+        .free_energy = true;
+    let source = Arc::clone(&doc.science.results[1].result);
+    let mut product = (*doc.science.frames[0]).clone();
+    product.positions_angstrom[0][0] += 0.5;
+    doc.science
+        .record_independent_endpoints(
+            &source,
+            -5.,
+            Some(-4.),
+            [
+                vec![Arc::clone(&doc.science.frames[0])],
+                vec![Arc::new(product)],
+            ],
+        )
+        .unwrap();
+    let endpoints = saved_ts(&doc)
+        .independent_endpoints
+        .as_ref()
+        .unwrap()
+        .clone();
+    let mut figure = Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Path,
+        Point::default(),
+        Point::new(100., 50.),
+        Default::default(),
+        BracketSides::Both,
+        false,
+    );
+    let stored = &doc.science.results[1];
+    figure.orbital_path = Some(Box::new(OrbitalPathLink {
+        result: result_key(&stored.result),
+        attachment: stored.attachment,
+    }));
+    doc.graphics.push(figure);
+    let selection = editing::selection(&doc, &doc.all_ids());
+    assert_eq!(selection.science.results.len(), 1);
+    let mut full = doc.clone();
+    full.science.results[1].keep_full = true;
+    let versions =
+        [("light", doc), ("full", full), ("selection", selection)].map(|(mode, drawing)| {
+            let saved = Document::from_native_file(&drawing.file_json().unwrap()).unwrap();
+            let search = saved
+                .science
+                .results
+                .iter()
+                .find_map(|stored| stored.result.run.as_ref()?.transition_state.as_deref())
+                .unwrap();
+            assert_eq!(
+                search.independent_endpoints.as_ref(),
+                Some(&endpoints),
+                "{mode}"
+            );
+            eprintln!("{mode}: stamped version {}", saved.version);
+            saved.version
+        });
+    assert_eq!(versions, [INDEPENDENT_ENDPOINTS; 3]);
+}
+
+#[test]
 fn independent_endpoints_over_budget_leave_the_saved_search_unchanged() {
     let (mut doc, _) = transition_state_drawing();
     let science = &mut doc.science;
