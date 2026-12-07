@@ -1542,6 +1542,10 @@ fn send(tx: &Arc<Progress>, cancel: &Cancel, event: Event) -> Result<(), Failure
 
 fn failed(error: impl Into<ts::TsError>) -> Failure {
     match error.into() {
+        ts::TsError::NoBarrier { endpoint } => Failure::Other(format!(
+            "No barrier along the path. The climbing image is lower than the {endpoint} endpoint. \
+             Check that the {endpoint} is a stable minimum, or try using solvent."
+        )),
         ts::TsError::Scf(message) => Failure::Scf(message),
         ts::TsError::Image { index, source } if source.is_scf() => Failure::Scf(format!(
             "NEB image {index} did not converge after SCF retries. Check the endpoint geometries"

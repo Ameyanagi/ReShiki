@@ -812,6 +812,47 @@ fn saved_band_refines_directly_and_verifies_both_irc_destinations() {
 }
 
 #[test]
+fn saved_band_checks_its_climbing_image_before_saddle_work() {
+    let mut path = saved_triangle_band();
+    let options = TsOptions {
+        images: path.len(),
+        ..Default::default()
+    };
+    for (energies, converged, endpoint) in [
+        (
+            [0.04, 0.03, 0.02, 0.01, 0.0],
+            true,
+            Some(Endpoint::Reactant),
+        ),
+        ([0.0, 0.01, 0.02, 0.03, 0.04], true, Some(Endpoint::Product)),
+        ([0.04, 0.0, 0.03, 0.0, -0.05], true, None),
+        ([0.04, 0.03, 0.02, 0.01, 0.0], false, None),
+    ] {
+        for (point, energy) in path.iter_mut().zip(energies) {
+            point.energy = energy;
+        }
+        let search = Search {
+            numbers: &[1; 3],
+            masses_amu: &[1., 2., 4.],
+            reactant: &path[0].positions,
+            product: &path.last().unwrap().positions,
+            options: &options,
+        };
+        let mut potential = Triangle::default();
+        let result = refine_from_band(&mut potential, &search, &path, converged, |event| {
+            assert!(matches!(event, Event::Stage(Stage::Saddle)));
+            ControlFlow::Break(())
+        });
+        let expected = endpoint.map_or(TsError::Cancelled, |endpoint| TsError::NoBarrier {
+            endpoint,
+        });
+        assert_eq!(result, Err(expected));
+        assert_eq!(potential.evaluations, 0);
+        assert_eq!(potential.hessians, 0);
+    }
+}
+
+#[test]
 fn independent_frequency_check_precedes_and_can_veto_irc() {
     use std::cell::Cell;
     let checked = Cell::new(false);
