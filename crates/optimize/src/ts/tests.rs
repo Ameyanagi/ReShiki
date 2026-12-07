@@ -545,7 +545,8 @@ fn geometry_refinement_rejects_target_endpoint_collapse_before_saddle_work() {
     );
     assert!(matches!(
         result,
-        Err(TsError::CollapsedEndpoints { detail }) if detail.contains("Product relaxation formed bonds 1–2")
+        Err(TsError::CollapsedEndpoints { detail, moved: Some(Endpoint::Product) })
+            if detail.contains("Product relaxation formed bond 1-2")
     ));
 }
 
@@ -593,7 +594,7 @@ fn endpoint_relaxation_must_leave_a_distinct_pair_before_interpolation() {
         assert_eq!(stages, [Stage::Endpoints]);
         assert!(matches!(
             collapsed,
-            Err(TsError::CollapsedEndpoints { detail }) if detail.is_empty()
+            Err(TsError::CollapsedEndpoints { detail, moved: None }) if detail.is_empty()
         ));
     }
 
@@ -658,9 +659,69 @@ fn matching_relaxed_bond_graphs_stop_a_reaction_with_distinct_geometries() {
     assert!(prepared_distances[1] - prepared_distances[0] > 0.1);
     let message = result.unwrap_err().to_string();
     assert!(
-        message.contains("Reactant relaxation formed bonds 1–2"),
+        message.contains("Reactant relaxation formed bond 1-2"),
         "{message}"
     );
+}
+
+#[test]
+fn elongated_dihydrogen_still_reaches_interpolation() {
+    struct DihydrogenWells;
+
+    impl Potential for DihydrogenWells {
+        fn evaluate(
+            &mut self,
+            positions: &[f64],
+            gradient: &mut [f64],
+            accuracy: Accuracy,
+        ) -> Result<f64, EvalError> {
+            let hh_angstrom = endpoint::distance(positions, 0, 1) * crate::ANGSTROM_PER_BOHR;
+            let well = if hh_angstrom < 1.1 { 0.84 } else { 1.8 };
+            gradient.fill(0.);
+            TargetSingleWell(well / crate::ANGSTROM_PER_BOHR)
+                .evaluate(positions, gradient, accuracy)
+        }
+    }
+
+    let positions = |hh: f64| {
+        [-hh / 2., 1.4, 0., hh / 2., 1.4, 0., 0., 0., 0.]
+            .map(|angstrom| angstrom / crate::ANGSTROM_PER_BOHR)
+    };
+    let numbers = [1, 1, 78];
+    let reactant = positions(0.74);
+    let product = positions(1.8);
+    let product_bonds = bonds(&numbers, &product).unwrap();
+    assert_eq!(product_bonds, [(0, 2), (1, 2)]);
+    assert!(bonds(&numbers, &reactant).unwrap().contains(&(0, 1)));
+
+    let mut relaxed_reactant = None;
+    let result = search(
+        &mut [DihydrogenWells],
+        &Search {
+            numbers: &numbers,
+            masses_amu: &[1., 1., 195.],
+            reactant: &reactant,
+            product: &product,
+            options: &TsOptions::default(),
+        },
+        |event| match event {
+            Event::PreparedEndpoint {
+                product: false,
+                minimum,
+                ..
+            } => {
+                relaxed_reactant = Some(minimum.positions.clone());
+                ControlFlow::Continue(())
+            }
+            Event::Stage(Stage::Interpolation) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        },
+    );
+    let relaxed = relaxed_reactant.unwrap();
+    assert_eq!(bonds(&numbers, &relaxed).unwrap(), product_bonds);
+    let hh_angstrom = endpoint::distance(&relaxed, 0, 1) * crate::ANGSTROM_PER_BOHR;
+    assert!((0.83..0.85).contains(&hh_angstrom), "{hh_angstrom}");
+    assert_eq!(result, Err(TsError::Cancelled));
 }
 
 #[test]

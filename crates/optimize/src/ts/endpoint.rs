@@ -16,13 +16,15 @@ use crate::{
     model_hessian::covalent_radius,
 };
 
-use super::{Minimum, TsError, mapping, minimize_with_options, validate_geometry};
+use super::{Endpoint, Minimum, TsError, mapping, minimize_with_options, validate_geometry};
 
 const TS_BOND_FACTOR: f64 = 1.2;
 // GFN2-xTB relaxes H₂ to 0.7767 Å. Allow for that geometry and small
 // relaxation differences while keeping the cutoff well below a broken bond.
 // Metal dihydrogen complexes with H–H distances of 0.80–0.90 Å are borderline.
 const H_H_CUTOFF: f64 = 0.82 / ANGSTROM_PER_BOHR;
+const H_H_CLEAR_FORMED: f64 = 0.80 / ANGSTROM_PER_BOHR;
+const H_H_CLEAR_BROKEN: f64 = 1.0 / ANGSTROM_PER_BOHR;
 const RESTRAINT_STIFFNESS: f64 = 0.5; // Eh/bohr², E = k (r - r_target)² / 2.
 const STAGES: usize = 5;
 const BREAK_DISTANCE: f64 = 3.0 / ANGSTROM_PER_BOHR; // bohr.
@@ -129,28 +131,26 @@ pub(super) fn validate_prepared_endpoints(
     }
     let seeds = source.map(|positions| BTreeSet::from_iter(bonded_pairs(numbers, positions)));
     let prepared = target.map(|point| BTreeSet::from_iter(bonded_pairs(numbers, &point.positions)));
-    if seeds[0] != seeds[1] && prepared[0] == prepared[1] {
-        let changes = ["Reactant", "Product"]
-            .into_iter()
-            .zip(seeds.iter().zip(&prepared))
-            .flat_map(|(name, (seed, relaxed))| {
-                [
-                    ("formed", relaxed.difference(seed)),
-                    ("broke", seed.difference(relaxed)),
-                ]
-                .into_iter()
-                .filter_map(move |(verb, pairs)| {
-                    let pairs = pairs
-                        .map(|&(a, b)| format!("{}–{}", a + 1, b + 1))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    (!pairs.is_empty()).then(|| format!("{name} relaxation {verb} bonds {pairs}"))
-                })
-            })
-            .collect::<Vec<_>>()
-            .join(". ");
+    if seeds[0] != seeds[1]
+        && prepared[0] == prepared[1]
+        && let [Some(reactant), Some(product)] = std::array::from_fn(|index| {
+            clear_bond_changes(
+                ["Reactant", "Product"][index],
+                numbers,
+                &target[index].positions,
+                &seeds[index],
+                &prepared[index],
+            )
+        })
+    {
+        let moved = match (reactant.is_empty(), product.is_empty()) {
+            (false, true) => Some(Endpoint::Reactant),
+            (true, false) => Some(Endpoint::Product),
+            _ => None,
+        };
         return Err(TsError::CollapsedEndpoints {
-            detail: format!(". {changes}"),
+            detail: format!("{reactant}{product}"),
+            moved,
         });
     }
     if preserve_identity {
@@ -178,9 +178,51 @@ pub(super) fn validate_prepared_endpoints(
     if rmsd <= 2.0 * 3.0_f64.sqrt() * crate::Level::Normal.criteria().max_step {
         return Err(TsError::CollapsedEndpoints {
             detail: String::new(),
+            moved: None,
         });
     }
     Ok(())
+}
+
+fn clear_bond_changes(
+    name: &str,
+    numbers: &[u8],
+    positions: &[f64],
+    seed: &BTreeSet<(usize, usize)>,
+    relaxed: &BTreeSet<(usize, usize)>,
+) -> Option<String> {
+    let mut changes = String::new();
+    // A marginal cutoff crossing may still describe the same bond, notably
+    // when H₂ stretches on a metal. Leave those cases to the geometry test.
+    for (formed, pairs) in [
+        (true, relaxed.difference(seed)),
+        (false, seed.difference(relaxed)),
+    ] {
+        let mut changed = Vec::new();
+        for &(a, b) in pairs {
+            let r = distance(positions, a, b);
+            let sum = covalent_radius(numbers[a]) + covalent_radius(numbers[b]);
+            let clearly_changed = match (formed, numbers[a] == 1 && numbers[b] == 1) {
+                (true, true) => r < H_H_CLEAR_FORMED,
+                (false, true) => r > H_H_CLEAR_BROKEN,
+                (true, false) => r < 1.1 * sum,
+                (false, false) => r > 1.3 * sum,
+            };
+            if !clearly_changed {
+                return None;
+            }
+            changed.push(format!("{}-{}", a + 1, b + 1));
+        }
+        if !changed.is_empty() {
+            let verb = if formed { "formed" } else { "broke" };
+            let noun = if changed.len() == 1 { "bond" } else { "bonds" };
+            changes.push_str(&format!(
+                ". {name} relaxation {verb} {noun} {}",
+                changed.join(", ")
+            ));
+        }
+    }
+    Some(changes)
 }
 
 /// Build an endpoint with five linearly staged, distance-only restrained

@@ -255,7 +255,10 @@ mod report {
                     format!("{error}. Try --keep-endpoints or a different starting complex.")
                 }
                 TsError::CollapsedEndpoints { .. } if command.refine.is_some() => {
-                    format!("target-method {error}")
+                    format!("target-method {error}. Try a different starting complex.")
+                }
+                TsError::CollapsedEndpoints { .. } => {
+                    format!("{error}. Try a different starting complex.")
                 }
                 _ => error.to_string(),
             };

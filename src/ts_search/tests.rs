@@ -67,14 +67,26 @@ fn find_transition_state_uses_retries_at_the_selected_level() {
 
 #[test]
 fn endpoint_collapse_suggests_a_different_starting_complex_on_desktop() {
-    let error = failed(ts::TsError::CollapsedEndpoints {
-        detail: ". Reactant relaxation formed bonds 1–2".into(),
-    });
-    assert!(matches!(
-        error,
-        Failure::Other(message) if message.contains("Start from a complex farther from the product")
-            && message.contains("Reactant relaxation formed bonds 1–2")
-    ));
+    for (moved, action) in [
+        (
+            Some(ts::Endpoint::Reactant),
+            "Start with a reactant farther from the product.",
+        ),
+        (
+            Some(ts::Endpoint::Product),
+            "Start with a product farther from the reactant.",
+        ),
+        (None, "Try a different starting complex."),
+    ] {
+        let error = failed(ts::TsError::CollapsedEndpoints {
+            detail: ". Relaxation formed bond 1-2".into(),
+            moved,
+        });
+        assert!(matches!(
+            error,
+            Failure::Other(message) if message.contains(action) && !message.contains("1-2")
+        ));
+    }
 }
 
 #[test]

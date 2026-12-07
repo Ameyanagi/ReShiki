@@ -206,7 +206,7 @@ fn collapsed_endpoints_write_both_geometries_and_the_cli_hint() {
     }
 
     let directory = tempfile::tempdir().unwrap();
-    let command = command(directory.path());
+    let mut command = command(directory.path());
     let mut partial = super::output::PartialRun::default();
     partial.numbers = vec![1, 1];
     let error = ts::search(
@@ -224,7 +224,7 @@ fn collapsed_endpoints_write_both_geometries_and_the_cli_hint() {
         },
     )
     .unwrap_err();
-    let CliError::Failed(reason) = partial.search_error(&command, error) else {
+    let CliError::Failed(reason) = partial.search_error(&command, error.clone()) else {
         panic!("expected a nonzero CLI result");
     };
     partial.write_failure(&command, &reason).unwrap();
@@ -234,11 +234,18 @@ fn collapsed_endpoints_write_both_geometries_and_the_cli_hint() {
         serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
     assert_eq!(report["stage"], "endpoints");
     assert_eq!(report["failure_reason"], reason);
-    assert!(reason.contains("Reactant relaxation formed bonds 1–2"));
+    assert!(reason.contains("Reactant relaxation formed bond 1-2"));
     assert!(reason.contains("Try --keep-endpoints"));
     assert!(!out.join("path.xyz").exists());
     assert!(out.join("reactant.xyz").is_file());
     assert!(out.join("product.xyz").is_file());
+
+    command.method = Method::Gxtb;
+    let CliError::Failed(reason) = partial.search_error(&command, error) else {
+        panic!("expected a nonzero CLI result");
+    };
+    assert!(reason.contains("Try a different starting complex"));
+    assert!(!reason.contains("--keep-endpoints"));
 }
 
 #[test]

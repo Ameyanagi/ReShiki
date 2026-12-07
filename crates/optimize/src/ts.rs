@@ -28,7 +28,7 @@ pub use mapping::least_motion_map;
 pub use modes::harmonic_modes;
 pub use reactive_start::{ReactiveStart, prepare_reactive_start};
 pub use recovery::{SaddleCandidate, refine, refine_from_candidate, refine_with_verification};
-use std::ops::ControlFlow;
+use std::{fmt, ops::ControlFlow};
 
 use crate::{Accuracy, EvalError, KCAL_PER_HARTREE, Options, Potential, Status, optimize};
 
@@ -217,6 +217,22 @@ pub struct Minimum {
     pub energy: f64,
 }
 
+/// An endpoint of the reactant-to-product band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endpoint {
+    Reactant,
+    Product,
+}
+
+impl fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Reactant => "reactant",
+            Self::Product => "product",
+        })
+    }
+}
+
 /// Identity of a relaxed IRC end under the supplied atom map. A unique match to
 /// an endpoint's covalent bond graph includes its other conformers and separated
 /// fragments. When both endpoint graphs match, the closer endpoint must have
@@ -377,7 +393,11 @@ pub enum TsError {
     #[error("{0}")]
     Failed(String),
     #[error("reactant and product are the same structure after endpoint preparation{detail}")]
-    CollapsedEndpoints { detail: String },
+    CollapsedEndpoints {
+        detail: String,
+        /// The endpoint that changed connectivity, when only one did.
+        moved: Option<Endpoint>,
+    },
     #[error("transition-state search cancelled")]
     Cancelled,
 }
