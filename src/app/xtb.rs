@@ -997,8 +997,12 @@ impl App {
         if let Some(live) = &run.ts
             && let Some(parent) = live.request.refined_from()
         {
-            return match self.xtb_gxtb_launch(live.request.arrow, parent) {
-                Some(launch) => self.xtb_start(launch),
+            let arrow = live.request.arrow;
+            return match self.xtb_gxtb_launch(arrow, parent) {
+                Some(launch) => {
+                    self.xtb_gxtb_take_placed_hydrogens(arrow, parent, &launch.frame);
+                    self.xtb_start(launch)
+                }
                 None => {
                     self.xtb_fail(state::Failure::Other(
                         "The saved GFN2-xTB calculation changed. Calculate the barrier again."
@@ -1640,22 +1644,8 @@ impl App {
                     false
                 }
             };
-        // A complex optimized at another level holds that level's
-        // coordinates now.
-        if applied && let qcdata::Settings::Xtb(settings) = &pending.result.settings {
-            let level = level::Level::of(settings);
-            for complex in doc.models.iter_mut().filter_map(|model| {
-                let moved = pending
-                    .launch
-                    .atoms
-                    .iter()
-                    .flatten()
-                    .any(|&id| model.contains(id));
-                model.encounter.as_mut().filter(|_| moved)
-            }) {
-                complex.method = level.method;
-                complex.solvent = level.solvent.map(str::to_owned);
-            }
+        if applied {
+            ts::retag(&mut doc, &pending.launch.atoms, &pending.result.settings);
         }
         if attached.freshness == Freshness::Current
             && !moved

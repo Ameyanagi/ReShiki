@@ -3230,6 +3230,50 @@ fn a_two_to_two_search_adds_its_encounter_complex_once() {
     assert_eq!(complex_models(&app, reactants), 1);
 }
 
+/// A g-xTB refinement moves the hydrogen its parent search moved, even
+/// when another hydrogen on the donor is nearer the acceptor.
+#[test]
+fn a_refinement_moves_its_parents_hydrogen() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let science = &app.tab.doc.science;
+    let frame = science
+        .frame(&science.results.last().unwrap().result.frame)
+        .unwrap()
+        .clone();
+    let index = |number| frame.numbers.iter().position(|&n| n == number).unwrap();
+    let (cl, c) = (index(17), index(6));
+    let distance = |h: usize| {
+        let [a, b] = [frame.positions_angstrom[h], frame.positions_angstrom[cl]];
+        (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>()
+    };
+    let mut hydrogens: Vec<_> = (0..frame.numbers.len())
+        .filter(|&i| frame.numbers[i] == 1)
+        .collect();
+    hydrogens.sort_by(|&a, &b| distance(a).total_cmp(&distance(b)));
+    let far = *hydrogens.last().unwrap();
+    assert_ne!(far, hydrogens[0], "the placed hydrogen is not the nearest");
+    let stored = app.tab.doc.science.results.last_mut().unwrap();
+    let result = Arc::make_mut(&mut stored.result);
+    let search = result
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap();
+    search.breaking_bonds.push([c, far]);
+    search.forming_bonds.push([far, cl]);
+    let source = Arc::clone(&stored.result);
+    send(&mut app, XtbAction::Ts(Action::RefineGxtb(arrow, source)));
+    let run = app.tab.xtb.run.as_ref().expect("the refinement starts");
+    assert_eq!(
+        run.ts.as_ref().unwrap().request.placed_hydrogens,
+        [[c, far, cl]],
+        "{}",
+        app.status
+    );
+}
+
 /// After a 2→2 run, the encounter complex in the drawing does not block the
 /// next one: in water each reactant is optimized again from its own model,
 /// and the search builds a new complex at that level. A run after an edit
@@ -3449,6 +3493,49 @@ fn optimizing_the_complex_at_another_level_retags_it() {
         search_builds_a_complex(&mut app, arrow),
         "gas: a new complex"
     );
+}
+
+/// "Use this geometry" on a gas step after a water optimization puts gas
+/// coordinates back on the complex, and its tag says so.
+#[test]
+fn using_an_earlier_step_retags_the_complex() {
+    let (mut app, _, [cl, ..], _) = two_to_two_search();
+    app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
+    app.tab.selected = vec![cl];
+    let optimize = |app: &mut App, solvent| {
+        app.xtb_set_level(crate::app::xtb::level::Level {
+            method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+            solvent,
+        });
+        send(app, XtbAction::Run);
+        let positions = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
+        let positions = positions.frame.positions_angstrom.clone();
+        app.xtb_test_finish_optimization(&positions, &positions);
+        if matches!(
+            app.tab.xtb.outcome,
+            Some(crate::app::xtb::Outcome::Review(_))
+        ) {
+            send(app, XtbAction::ApplyAnyway);
+        }
+        Arc::clone(&app.tab.doc.science.results.last().unwrap().result)
+    };
+    let gas = optimize(&mut app, None);
+    optimize(&mut app, Some("water"));
+    let solvent = |app: &App| {
+        app.tab
+            .doc
+            .models
+            .iter()
+            .find_map(|m| m.encounter.as_ref())
+            .unwrap()
+            .solvent
+            .clone()
+    };
+    assert_eq!(solvent(&app).as_deref(), Some("water"), "{}", app.status);
+    app.xtb_show_result(&gas);
+    send(&mut app, XtbAction::Palette(palette::Action::Step(0)));
+    send(&mut app, XtbAction::Palette(palette::Action::UseStep));
+    assert_eq!(solvent(&app), None, "{}", app.status);
 }
 
 /// Cancelling a re-run partway leaves the drawing's complex in place: the

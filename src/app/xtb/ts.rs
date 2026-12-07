@@ -52,6 +52,27 @@ pub(in crate::app) mod wh;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) use job::Event;
 
+/// After new coordinates from a calculation at `settings` are committed to
+/// `atoms`: each encounter complex they moved holds that level's geometry
+/// now. Every coordinate commit calls this.
+pub(super) fn retag(
+    doc: &mut Document,
+    atoms: &[Option<u64>],
+    settings: &reshiki::qcdata::Settings,
+) {
+    let reshiki::qcdata::Settings::Xtb(settings) = settings else {
+        return;
+    };
+    let level = Level::of(settings);
+    for complex in doc.models.iter_mut().filter_map(|model| {
+        let moved = atoms.iter().flatten().any(|&id| model.contains(id));
+        model.encounter.as_mut().filter(|_| moved)
+    }) {
+        complex.method = level.method;
+        complex.solvent = level.solvent.map(str::to_owned);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]

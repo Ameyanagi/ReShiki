@@ -1546,6 +1546,7 @@ impl App {
             index
         };
         let atoms = shown.atoms.to_vec();
+        let settings = shown.stored.result.settings.clone();
         let frame = Frame {
             positions_angstrom: positions,
             ..(**shown.frame).clone()
@@ -1581,6 +1582,7 @@ impl App {
             self.xtb_set_result_status(format!("{error}; nothing applied"), true);
             return;
         }
+        ts::retag(&mut doc, &atoms, &settings);
         let before = std::mem::replace(&mut self.tab.doc, doc);
         self.changed(before);
         if !self.error {
