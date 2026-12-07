@@ -554,6 +554,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/ids.rs`: Object IDs from a request
 - `crates/agent/src/ops/import.rs`: The `import` tool
 - `crates/agent/src/ops/inspect.rs`: The `inspect` tool
+- `crates/agent/src/ops/inspect/reactions.rs`: Read-only reaction steps using the same perception and chemistry as reaction review.
 - `crates/agent/src/ops/label_atoms.rs`: The `label_atoms` tool
 - `crates/agent/src/ops/live.rs`: Per-connection live tab grants and scratch document routing.
 - `crates/agent/src/ops/live/ticket.rs`: Request tickets that carry one live agent call to the UI thread and its reply back.
@@ -768,7 +769,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/crystal.rs`: Crystal and periodic structures (#417)
 - `crates/io/src/crystal/build.rs`: From atoms and a lattice to a drawing
 - `crates/io/src/crystal/cif.rs`: CIF
-- `crates/io/src/crystal/elements.rs`: Element symbols as crystal files write them, and covalent radii for perceiving bonds.
+- `crates/io/src/crystal/elements.rs`: Element symbols as crystal files write them.
 - `crates/io/src/crystal/haptic.rs`: Recognize complete face-bound carbon rings in molecular coordinate files.
 - `crates/io/src/crystal/pdb.rs`: PDB
 - `crates/io/src/crystal/poscar.rs`: VASP 5 POSCAR and CONTCAR
@@ -1009,6 +1010,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/graphics/heads.rs`
 - `crates/model/src/graphics/ir_figure.rs`: Stored parameters for a placed, editable infrared spectrum figure.
 - `crates/model/src/graphics/mo_diagram.rs`: A placed molecular orbital diagram and its vector layout.
+- `crates/model/src/graphics/mo_diagram/axis.rs`: A compact energy axis that omits empty intervals while keeping one vertical scale.
 - `crates/model/src/graphics/panel.rs`: Figure panels, rectangles with a tint, rounded corners, titles and dividers.
 - `crates/model/src/graphics/path.rs`: Connected path nodes and their editable Bézier constraints.
 - `crates/model/src/graphics/path/smooth.rs`
@@ -1086,6 +1088,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/reaction_mapping/search/six_center_cycle/aromatic.rs`: Valence-preserving Kekulé forms of the aromatic systems involved in a map.
 - `crates/model/src/reactions.rs`: Explicit reaction membership, independent of where a scheme is drawn.
 - `crates/model/src/reactions/hints.rs`: Informational checks of arrow meaning; neither chemistry nor drawing is edited.
+- `crates/model/src/reactions/review.rs`: Chemical composition, balance and electronic state shared by reaction review and inspection.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
 - `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.
 - `crates/model/src/reactions/ts_plan/transfers.rs`: Re-solve hydrogen transfers around pinned pairs, and tell a guess from a clear least-motion choice.

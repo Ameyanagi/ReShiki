@@ -546,6 +546,7 @@ class ReleaseTests(unittest.TestCase):
             exports["headless"],
             {
                 ".": {"types": "./src/index.d.ts", "default": "./src/index.js"},
+                "./viewer": {"types": "./src/viewer.d.ts", "default": "./src/viewer.js"},
                 "./reshiki_web_bg.wasm": "./dist/wasm/reshiki_web_bg.wasm",
             },
         )
