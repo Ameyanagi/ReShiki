@@ -572,6 +572,8 @@ const colors = async (page) => {
   assert.deepEqual(outcome.sent, [spec("HOMO"), spec("LUMO", ["#0000ff", "#ffff00"])]);
   assert.equal(outcome.hues, "blue yellow", "a malformed pair leaves only its orbital");
   assert.deepEqual([outcome.warnings, outcome.errors], [1, []], "with a warning, not an error");
+  outcome = await painted(["0.04", "0.045", "0.035", "0.03", "0.05"].map((iso) => ({ iso })));
+  assert.equal(outcome.warnings, 0, "an unchanged palette warns once, whatever else changes");
 
   outcome = await painted({ colors: "#ff0000 #00ff00 #0000ff" });
   assert.deepEqual(outcome.sent, [spec("HOMO", ["#ff0000", "#00ff00"]), spec("LUMO")]);
@@ -597,6 +599,39 @@ const colors = async (page) => {
 
   outcome = await painted({ colors: null, orbital: null });
   assert.equal(outcome.hues, "", "removed, the theme's again");
+};
+
+// A selection waiting for the one in flight is dropped when the element
+// leaves the page before its turn: whichever microtask after the request in
+// flight settles the element is removed in, nothing reaches the scene after.
+const detached = async (page) => {
+  const sent = await page.evaluate(async () => {
+    const src = document.getElementById("butadiene").getAttribute("src");
+    const sent = [];
+    for (let depth = 0; depth <= 6; depth++) {
+      const viewer = document.createElement("reshiki-viewer");
+      viewer.setAttribute("src", src);
+      viewer.setAttribute("controls", "");
+      document.body.append(viewer);
+      await viewer.ready;
+      const { scene } = viewer;
+      const calls = [];
+      let release;
+      scene.showOrbitals = () => {
+        calls.push(viewer.isConnected);
+        return calls.length > 1 ? Promise.resolve() : new Promise((resolve) => (release = resolve));
+      };
+      viewer.setAttribute("colors", "#ff0000 #00ff00");
+      viewer.setAttribute("colors", "#0000ff #ffff00");
+      release();
+      const later = (n) => (n ? queueMicrotask(() => later(n - 1)) : viewer.remove());
+      later(depth);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      sent.push(calls.filter((connected) => !connected).length);
+    }
+    return sent;
+  });
+  assert.deepEqual(sent, [0, 0, 0, 0, 0, 0, 0], "no palette reaches the scene once removed");
 };
 
 // Playback runs from reactant to product even when the reactant has the
@@ -758,6 +793,7 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await sources(page);
     await theme(page);
     await colors(page);
+    await detached(page);
     await reversed(page);
     await slowPlay(page);
     await selection(page);

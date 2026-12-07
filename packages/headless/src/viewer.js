@@ -211,6 +211,8 @@ export class ReshikiViewer extends HTMLElement {
   // The scene's orbital request in flight; selections made meanwhile wait,
   // and only the latest is sent.
   #requesting;
+  // The `colors` value last warned about, so an unchanged one warns once.
+  #warned;
 
   constructor() {
     super();
@@ -477,7 +479,9 @@ export class ReshikiViewer extends HTMLElement {
     const scene = this.#scene;
     if (!scene) return;
     const selection = ++this.#selection;
-    const current = () => scene === this.#scene && selection === this.#selection;
+    // A selection waiting while the element is out of the page is dropped.
+    const current = () =>
+      scene === this.#scene && selection === this.#selection && this.isConnected;
     this.#iso = clamp(Number(this.getAttribute("iso")) || 0.05, ISO);
     const drawable = scene.orbitals.filter((entry) => entry.available);
     const named = list(this.getAttribute("orbital")).map(pick);
@@ -493,15 +497,21 @@ export class ReshikiViewer extends HTMLElement {
         : [pick(token(drawable[0]))];
     // A pair that is not two #rrggbb colours leaves its orbital in the
     // theme's, with a warning; the pairs after it keep their orbitals.
-    const colors = list(this.getAttribute("colors"));
+    const text = this.getAttribute("colors") ?? "";
+    const colors = list(text);
+    const warn = text !== this.#warned;
+    this.#warned = undefined;
     this.#shown = picks.map((picked, index) => {
       const pair = colors.slice(2 * index, 2 * index + 2);
       if (pair.length === 2 && pair.every((color) => /^#[0-9a-f]{6}$/i.test(color)))
         return { ...picked, iso: this.#iso, colors: pair };
-      if (pair.length)
-        console.warn(
-          `reshiki-viewer: colors "${pair.join(" ")}" is not a pair of #rrggbb colours; orbital ${index + 1} keeps the theme's`,
-        );
+      if (pair.length) {
+        this.#warned = text;
+        if (warn)
+          console.warn(
+            `reshiki-viewer: colors "${pair.join(" ")}" is not a pair of #rrggbb colours; orbital ${index + 1} keeps the theme's`,
+          );
+      }
       return { ...picked, iso: this.#iso };
     });
     this.#syncControls();
