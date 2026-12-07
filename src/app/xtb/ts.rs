@@ -1081,7 +1081,8 @@ impl App {
             });
         match built {
             Ok(model) => {
-                let model = crate::app::models3d::CalculationModel::new(&self.tab.doc, model, None);
+                let model =
+                    reshiki::calculation_model::CalculationModel::new(&self.tab.doc, model, None);
                 if let Some(run) = &mut self.tab.xtb.run {
                     run.generated = Some(model);
                 }
@@ -1159,7 +1160,7 @@ impl App {
         let complex = run
             .generated
             .as_ref()
-            .map(super::super::models3d::CalculationModel::model)
+            .map(reshiki::calculation_model::CalculationModel::model)
             .into_iter()
             .chain(tab.doc.models.iter().filter(|model| model.contains(atom)))
             .find(|model| live.request.encounter_fits(model, frame));

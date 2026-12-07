@@ -150,7 +150,7 @@ explains how the crates and modules fit together.
 - `src/app/macos_files.rs`: Finder and Dock requests to open drawings, which open as tabs.
 - `src/app/model_export.rs`: Export the selected stored conformer through the usual file workflow.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
-- `src/app/models3d/refine.rs`: Refine starting geometries whose force-field shapes need an electronic method.
+- `src/app/models3d/refine.rs`: Drive a starting-geometry refinement and keep its progress attached to the model job.
 - `src/app/models3d/selection.rs`: A linked model frame can be selected independently of its source drawing.
 - `src/app/models3d/thumbnail.rs`: Prepared ball-and-stick thumbnails using the paper's model renderer.
 - `src/app/models3d/thumbnail/animation.rs`: Worker-owned movie frames through the model thumbnail/export SVG renderer.
@@ -331,6 +331,8 @@ explains how the crates and modules fit together.
 - `src/browser_render/cube.rs`: Transports cube meshes between the browser editor and its Web Worker.
 - `src/browser_render/snapshot.rs`: File JSON omits transient display state.
 - `src/browser_worker.rs`: One bounded module worker per job kind.
+- `src/calculation_model.rs`: Stage, align and apply a model produced for a calculation.
+- `src/calculation_model/refine.rs`: Prepare a gas-phase refinement and check its coordinates against the drawing.
 - `src/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/canvas.rs`: The molecule canvas
 - `src/canvas/cache.rs`: Canvas-local derived data, invalidated by document contents rather than edit hooks.
@@ -553,6 +555,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/ids.rs`: Object IDs from a request
 - `crates/agent/src/ops/import.rs`: The `import` tool
 - `crates/agent/src/ops/inspect.rs`: The `inspect` tool
+- `crates/agent/src/ops/inspect/reactions.rs`: Read-only reaction steps using the same perception and chemistry as reaction review.
 - `crates/agent/src/ops/label_atoms.rs`: The `label_atoms` tool
 - `crates/agent/src/ops/live.rs`: Per-connection live tab grants and scratch document routing.
 - `crates/agent/src/ops/live/ticket.rs`: Request tickets that carry one live agent call to the UI thread and its reply back.
@@ -1086,6 +1089,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/reaction_mapping/search/six_center_cycle/aromatic.rs`: Valence-preserving Kekulé forms of the aromatic systems involved in a map.
 - `crates/model/src/reactions.rs`: Explicit reaction membership, independent of where a scheme is drawn.
 - `crates/model/src/reactions/hints.rs`: Informational checks of arrow meaning; neither chemistry nor drawing is edited.
+- `crates/model/src/reactions/review.rs`: Chemical composition, balance and electronic state shared by reaction review and inspection.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
 - `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.
 - `crates/model/src/reactions/ts_plan/transfers.rs`: Re-solve hydrogen transfers around pinned pairs, and tell a guess from a clear least-motion choice.

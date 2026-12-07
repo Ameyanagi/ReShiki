@@ -1,10 +1,14 @@
 //! Explicit reaction membership, independent of where a scheme is drawn.
 use crate::document::{Arrow, Document, Point};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 #[cfg(test)]
 mod copy_tests;
 mod hints;
+pub mod review;
 #[cfg(test)]
 mod tests;
 pub mod ts_plan;
@@ -145,96 +149,129 @@ impl Row {
 /// Chemistry molecules in its scheme row, before and after the arrow, with
 /// its condition text. Reference and Illustration objects never take part.
 pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
-    preview_with_resting_agents(doc, arrow, false)
+    Previews::new(doc).preview(arrow)
 }
 
 /// Keep a marked molecule beside the scheme out of its calculation endpoints.
 pub fn calculation_preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
-    preview_with_resting_agents(doc, arrow, true)
+    Previews::new(doc).read(arrow, true)
 }
 
-fn preview_with_resting_agents(
-    doc: &Document,
-    arrow: u64,
-    calculation: bool,
-) -> Result<Reaction, &'static str> {
-    let Some(target) = doc.arrows.iter().find(|a| a.id == arrow) else {
-        return Err("Select a reaction arrow first.");
-    };
-    if !target.purpose.is_chemistry() {
-        return Err("This arrow is not Chemistry, so it has no reaction.");
-    }
-    // Retrosynthesis, resonance and mechanism arrows take no reaction roles.
-    if crate::arrows::Preset::from_kind(&target.kind)
-        .reaction_role_refusal()
-        .is_some()
-    {
-        return Err("This kind of arrow has no reaction roles.");
-    }
-    let labels = crate::arrow_labels::of(doc, arrow).map(|label| label.annotation);
-    if let Some(reaction) = doc.reactions.iter().find(|r| r.arrow == arrow) {
-        let mut reaction = reaction.clone();
-        // A color legend is not a condition.
-        let legend = reaction.colors.as_ref().and_then(|c| c.legend);
-        reaction.annotations.retain(|id| Some(*id) != legend);
-        for label in labels {
-            if !reaction.annotations.contains(&label) {
-                reaction.annotations.push(label);
-            }
+/// Reuse the drawing's geometry when perceiving several steps.
+pub struct Previews<'a> {
+    doc: &'a Document,
+    geometry: OnceCell<PreviewGeometry<'a>>,
+}
+
+struct PreviewGeometry<'a> {
+    parts: Vec<Vec<u64>>,
+    positions: HashMap<u64, Point>,
+    arrows: Vec<&'a Arrow>,
+}
+
+impl<'a> Previews<'a> {
+    pub fn new(doc: &'a Document) -> Self {
+        Self {
+            doc,
+            geometry: OnceCell::new(),
         }
-        return Ok(reaction);
     }
-    // A catalytic cycle's parts belong to its own steps.
-    let cycled = crate::cycles::part_ids(doc);
-    let ids: Vec<_> = doc
-        .atoms
-        .iter()
-        .filter(|a| a.purpose.is_chemistry() && !cycled.contains(&a.id))
-        .map(|a| a.id)
-        .collect();
-    let parts = molecules(doc, &ids);
-    let positions: HashMap<_, _> = doc
-        .atoms
-        .iter()
-        .filter(|a| doc.atom_visible(a.id))
-        .map(|a| (a.id, a.position))
-        .collect();
-    let arrows: Vec<_> = doc
-        .arrows
-        .iter()
-        .filter(|a| a.purpose.is_chemistry())
-        .collect();
-    let resting = if calculation {
-        resting_states_in(doc, &parts)
-    } else {
-        HashSet::new()
-    };
-    let row = Row::new(target, &arrows, &parts, &positions, &resting)
+
+    pub fn preview(&self, arrow: u64) -> Result<Reaction, &'static str> {
+        self.read(arrow, false)
+    }
+
+    fn read(&self, arrow: u64, calculation: bool) -> Result<Reaction, &'static str> {
+        let doc = self.doc;
+        let Some(target) = doc.arrows.iter().find(|a| a.id == arrow) else {
+            return Err("Select a reaction arrow first.");
+        };
+        if !target.purpose.is_chemistry() {
+            return Err("This arrow is not Chemistry, so it has no reaction.");
+        }
+        // Retrosynthesis, resonance and mechanism arrows take no reaction roles.
+        if crate::arrows::Preset::from_kind(&target.kind)
+            .reaction_role_refusal()
+            .is_some()
+        {
+            return Err("This kind of arrow has no reaction roles.");
+        }
+        let labels = crate::arrow_labels::of(doc, arrow).map(|label| label.annotation);
+        if let Some(reaction) = doc.reactions.iter().find(|r| r.arrow == arrow) {
+            let mut reaction = reaction.clone();
+            // A color legend is not a condition.
+            let legend = reaction.colors.as_ref().and_then(|c| c.legend);
+            reaction.annotations.retain(|id| Some(*id) != legend);
+            for label in labels {
+                if !reaction.annotations.contains(&label) {
+                    reaction.annotations.push(label);
+                }
+            }
+            return Ok(reaction);
+        }
+        let geometry = self.geometry.get_or_init(|| {
+            // A catalytic cycle's parts belong to its own steps.
+            let cycled = crate::cycles::part_ids(doc);
+            let ids: Vec<_> = doc
+                .atoms
+                .iter()
+                .filter(|a| a.purpose.is_chemistry() && !cycled.contains(&a.id))
+                .map(|a| a.id)
+                .collect();
+            PreviewGeometry {
+                parts: molecules(doc, &ids),
+                positions: doc
+                    .atoms
+                    .iter()
+                    .filter(|a| doc.atom_visible(a.id))
+                    .map(|a| (a.id, a.position))
+                    .collect(),
+                arrows: doc
+                    .arrows
+                    .iter()
+                    .filter(|a| a.purpose.is_chemistry())
+                    .collect(),
+            }
+        });
+        let parts = &geometry.parts;
+        let resting = if calculation {
+            resting_states_in(doc, parts)
+        } else {
+            HashSet::new()
+        };
+        let row = Row::new(
+            target,
+            &geometry.arrows,
+            parts,
+            &geometry.positions,
+            &resting,
+        )
         .ok_or("The reaction arrow needs distinct start and end points.")?;
-    if row.ambiguous {
-        return Err("A molecule crosses the arrow; assign roles instead.");
-    }
-    let mut reaction = Reaction::new(arrow);
-    let [before, after] = &row.ends;
-    for (role, ends) in [
-        (Role::Reactant, before),
-        (Role::Product, after),
-        (Role::Agent, &row.agents),
-    ] {
-        for index in ends {
-            if let Some(atoms) = parts.get(*index) {
-                reaction.participants_mut(role).push(Participant {
-                    atoms: atoms.clone(),
-                    coefficient: 1,
-                });
+        if row.ambiguous {
+            return Err("A molecule crosses the arrow; assign roles instead.");
+        }
+        let mut reaction = Reaction::new(arrow);
+        let [before, after] = &row.ends;
+        for (role, ends) in [
+            (Role::Reactant, before),
+            (Role::Product, after),
+            (Role::Agent, &row.agents),
+        ] {
+            for index in ends {
+                if let Some(atoms) = parts.get(*index) {
+                    reaction.participants_mut(role).push(Participant {
+                        atoms: atoms.clone(),
+                        coefficient: 1,
+                    });
+                }
             }
         }
+        if !reaction.ready() {
+            return Err("No starting material or product sits beside this arrow.");
+        }
+        reaction.annotations = labels.collect();
+        Ok(reaction)
     }
-    if !reaction.ready() {
-        return Err("No starting material or product sits beside this arrow.");
-    }
-    reaction.annotations = labels.collect();
-    Ok(reaction)
 }
 
 /// Older reaction drawings recorded both molecule captions and conditions in
@@ -473,7 +510,8 @@ pub fn calculation_condition_text<'a>(
     condition_annotations(doc, reaction).map(|text| text.text.as_str())
 }
 
-fn condition_annotations<'a>(
+/// Annotations interpreted as calculation conditions, including arrow labels.
+pub fn condition_annotations<'a>(
     doc: &'a Document,
     reaction: &'a Reaction,
 ) -> impl Iterator<Item = &'a crate::document::Annotation> {

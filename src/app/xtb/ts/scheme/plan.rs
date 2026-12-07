@@ -14,8 +14,8 @@ mod chemistry;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::app::xtb::ts) use chemistry::addition_note;
 use chemistry::{Composition, molecule};
-pub(in crate::app::xtb::ts) use chemistry::{HYDROGEN, addition_note, hydrogen_drawing};
 
 #[derive(Clone, Debug)]
 pub(in crate::app::xtb::ts) struct Species {
