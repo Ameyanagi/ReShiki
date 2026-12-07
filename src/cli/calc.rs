@@ -96,7 +96,7 @@ pub(super) fn run(
     use super::host::CliError;
     use serde_json::json;
 
-    let (computed, hello, _) = compute(&command)?;
+    let (computed, hello, geometry) = compute(&command, err)?;
     let serde_json::Value::Object(mut result) = serde_json::to_value(&computed).map_err(failed)?
     else {
         return Err(CliError::Failed(
@@ -117,6 +117,42 @@ pub(super) fn run(
             }),
         );
     }
+    if let Some(request) = &command.cube {
+        let orbitals = computed
+            .orbitals
+            .as_ref()
+            .ok_or_else(|| failed("the xTB worker returned no orbitals"))?;
+        let method = match command.method {
+            reshiki_xtb_worker::protocol::Method::Gfn2 => "GFN2-xTB",
+            reshiki_xtb_worker::protocol::Method::Gxtb => "g-xTB",
+            reshiki_xtb_worker::protocol::Method::Gfnff => "GFN-FF",
+        };
+        let cubes = super::cube::write(
+            &request.dir,
+            (&geometry.numbers, &geometry.positions),
+            orbitals,
+            &request.orbitals,
+            request.spacing,
+            method,
+            err,
+        )
+        .map_err(CliError::Failed)?;
+        let listed: Vec<_> = cubes
+            .iter()
+            .map(|cube| {
+                json!({
+                    "file": request.dir.join(&cube.file).to_string_lossy(),
+                    "orbital": cube.orbital,
+                    "spin": cube.spin,
+                    "number": cube.number,
+                    "energy_ev": cube.energy_ev,
+                    "spacing_bohr": cube.spacing_bohr,
+                    "points": cube.points,
+                })
+            })
+            .collect();
+        result.insert("cubes".into(), json!(listed));
+    }
     writeln!(out, "{}", serde_json::Value::Object(result)).map_err(CliError::Stdout)?;
     if computed.near_degenerate {
         let _ = writeln!(err, "{NEAR_DEGENERATE}");
@@ -130,6 +166,7 @@ pub(super) const NEAR_DEGENERATE: &str = "reshiki: Near-degenerate electronic st
 #[cfg(feature = "xtb")]
 pub(super) fn compute(
     command: &super::args::Calc,
+    err: &mut dyn std::io::Write,
 ) -> Result<
     (
         reshiki_xtb_worker::protocol::Computed,
@@ -172,7 +209,25 @@ pub(super) fn compute(
     let cancel = Cancel::default();
     let (mut session, hello) =
         Session::start(&executable, limits, &cancel).map_err(calculation_error)?;
-    session.open(&open, &cancel).map_err(calculation_error)?;
+    let opened = session.open(&open, &cancel).map_err(calculation_error)?;
+    if let Some(request) = &command.cube {
+        // The worker's resolved spin, which decides the cube names; its
+        // valence electron count need not share the total count's parity.
+        let bytes = super::cube::preflight(
+            &request.dir,
+            &request.orbitals,
+            request.spacing,
+            &open.positions,
+            opened.uhf > 0,
+        )
+        .map_err(CliError::Failed)?;
+        let _ = writeln!(
+            err,
+            "reshiki: writing cube files in {}, about {:.1} MB",
+            request.dir.display(),
+            bytes as f64 / 1e6
+        );
+    }
     let computed = session
         .compute(
             &Compute {
