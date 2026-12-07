@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     qcdata::{MappedAtom, XtbMethod},
     reactions::ts_plan::{self, Side},
-    xtb_data::arrow::test_fixtures::{claisen, diels_alder},
+    xtb_data::arrow::test_fixtures::{claisen, diels_alder, hydrogen_transfer},
 };
 
 fn add_order_zero_bond(doc: &mut Document, plan: &TsPlan) {
@@ -95,9 +95,10 @@ fn mapped_claisen_matches_the_desktop_request() {
         }
     );
     assert_eq!(frozen.display_title, "allyl vinyl ether → C₅H₈O");
-    assert_eq!(frozen.drawn_bonds, [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6)]);
+    let bonds = [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6)];
+    assert_eq!(drawn_bonds(&doc, &plan), bonds);
     add_order_zero_bond(&mut doc, &plan);
-    assert_eq!(drawn_bonds(&doc, &plan), frozen.drawn_bonds);
+    assert_eq!(drawn_bonds(&doc, &plan), bonds);
 }
 
 #[test]
@@ -156,10 +157,47 @@ fn reverse_start_diels_alder_matches_the_desktop_request() {
         }
     );
     assert_eq!(frozen.display_title, "buta-1,3-diene + C₂H₄ → C₆H₁₀");
-    assert_eq!(
-        frozen.drawn_bonds,
-        [(7, 8), (8, 9), (9, 10), (10, 11), (11, 12), (12, 7)]
-    );
+    let bonds = [(7, 8), (8, 9), (9, 10), (10, 11), (11, 12), (12, 7)];
+    assert_eq!(drawn_bonds(&doc, &plan), bonds);
     add_order_zero_bond(&mut doc, &plan);
-    assert_eq!(drawn_bonds(&doc, &plan), frozen.drawn_bonds);
+    assert_eq!(drawn_bonds(&doc, &plan), bonds);
+}
+
+// The hydrogen move matches `BondChanges::from_plan` on main at 9667cde00.
+#[test]
+fn hydrogen_transfer_keeps_its_move_and_solvent() {
+    let (doc, arrow) = hydrogen_transfer();
+    let plan = ts_plan::plan(&doc, arrow).unwrap();
+    let level = Level {
+        method: XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    };
+    let frozen = prepare(
+        &doc,
+        arrow,
+        plan,
+        Options {
+            level,
+            images: 15,
+            free_energy: false,
+            endpoint_fallback: None,
+            automatic: false,
+            charge: 0,
+            unpaired: 0,
+        },
+        |_| None,
+    )
+    .unwrap();
+
+    assert_eq!(frozen.search.level, level);
+    assert_eq!(frozen.search.plan.start, Side::Reactant);
+    assert_eq!(
+        frozen.mapping,
+        TransitionStateMapping {
+            formed: vec![],
+            broken: vec![],
+            hydrogen_moves: vec![pair(("C", 2), ("O", 3))],
+            automatic: false,
+        }
+    );
 }

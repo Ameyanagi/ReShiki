@@ -26,7 +26,6 @@ pub struct Frozen {
     pub mapping: TransitionStateMapping,
     pub context: TransitionStateContext,
     pub display_title: String,
-    pub drawn_bonds: Vec<(u64, u64)>,
     pub endpoint_fallback: Option<Vec<Species>>,
     pub charge: i32,
     pub unpaired: u32,
@@ -57,7 +56,6 @@ pub fn prepare(
         mapping,
         context,
         display_title: label.title(),
-        drawn_bonds: drawn_bonds(doc, &plan),
         search: Request {
             level: options.level.effective(),
             plan,
@@ -71,6 +69,8 @@ pub fn prepare(
     })
 }
 
+/// The drawn covalent bonds among the starting atoms, read when the worker
+/// starts so later edits to the drawing are seen.
 pub fn drawn_bonds(doc: &Document, plan: &TsPlan) -> Vec<(u64, u64)> {
     // Hydrogen interactions (order 0) are not covalent bonds.
     doc.bonds
