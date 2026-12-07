@@ -4,6 +4,8 @@ use crate::app::xtb::ts::card::tests::claisen;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use crate::app::xtb::ts::card::tests::{diels_alder, hydrogen_transfer};
 use reshiki::document::{Arrow, Point};
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::reactions::review::HYDROGEN_CHOICE_NOTE;
 use reshiki::reactions::{Participant, Reaction};
 
 fn app(doc: Document, arrow: u64) -> App {

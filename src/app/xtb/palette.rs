@@ -1547,7 +1547,8 @@ impl App {
         };
         let atoms = shown.atoms.to_vec();
         // Step 0 of an optimization is its input: the level of the newest
-        // optimization that produced those coordinates, if any.
+        // optimization of these same atoms that produced those coordinates,
+        // if any.
         let science = &self.tab.doc.science;
         let settings = if index > 0 || super::conformers::is_search(&shown.stored.result) {
             Some(shown.stored.result.settings.clone())
@@ -1558,6 +1559,9 @@ impl App {
                 .rev()
                 .find(|stored| {
                     stored.result.task == reshiki::qcdata::Task::Optimize
+                        && science
+                            .attachment(stored.attachment)
+                            .is_some_and(|link| link.atoms == atoms)
                         && science.frame(&stored.result.frame).is_some_and(|end| {
                             end.positions_angstrom.len() == positions.len()
                                 && end.positions_angstrom.iter().zip(&positions).all(|(a, b)| {

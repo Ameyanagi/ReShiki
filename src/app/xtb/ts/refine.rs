@@ -88,7 +88,7 @@ impl App {
             reshiki_optimize::ts::TsOptions::default().images,
             (frame.charge, frame.multiplicity - 1),
             (self.tab.xtb.ts_card.free_energy, None),
-            Some(Retry::Gxtb(parent)),
+            (Some(Retry::Gxtb(parent)), None),
         )
     }
 

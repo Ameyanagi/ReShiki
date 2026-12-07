@@ -877,14 +877,16 @@ impl App {
         images: usize,
         (charge, unpaired): (i32, u32),
         (free_energy, endpoint_fallback): (bool, Option<Vec<energy::Species>>),
-        retry: Option<Retry>,
+        (retry, accepted): (Option<Retry>, Option<Level>),
     ) -> Task<Message> {
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
         }
-        // g-xTB refinement keeps its source search's solvent. Other retries
-        // run at the drawing's level, as the card names it; a saved path is
-        // reused only at its own level (`xtb_ts_retry_path`).
+        // g-xTB refinement keeps its source search's solvent. A 2→2 search
+        // runs at the level its species were accepted at, even if the
+        // drawing's level changed while they ran. Other runs use the
+        // drawing's level, as the card names it; a saved path is reused only
+        // at its own level (`xtb_ts_retry_path`).
         let level = match retry {
             Some(Retry::Gxtb(parent)) => {
                 let solvent = self.xtb_ts_source(arrow, parent).and_then(|stored| {
@@ -898,7 +900,7 @@ impl App {
                     solvent,
                 }
             }
-            _ => self.xtb_level(),
+            _ => accepted.unwrap_or_else(|| self.xtb_level()),
         };
         if level::Use::Barrier.refusal(level.method).is_some() {
             // Direct runs skip the sheet that greys the method.
@@ -988,7 +990,7 @@ impl App {
         _images: usize,
         _electronic_state: (i32, u32),
         _options: (bool, Option<Vec<energy::Species>>),
-        _retry: Option<Retry>,
+        _run: (Option<Retry>, Option<Level>),
     ) -> Task<Message> {
         Task::none()
     }
@@ -1077,7 +1079,8 @@ impl App {
             });
         match built {
             Ok(model) => {
-                let model = crate::app::models3d::CalculationModel::new(&self.tab.doc, model, None);
+                let model =
+                    reshiki::calculation_model::CalculationModel::new(&self.tab.doc, model, None);
                 if let Some(run) = &mut self.tab.xtb.run {
                     run.generated = Some(model);
                 }
@@ -1190,7 +1193,7 @@ impl App {
         let complex = run
             .generated
             .as_ref()
-            .map(super::super::models3d::CalculationModel::model)
+            .map(reshiki::calculation_model::CalculationModel::model)
             .into_iter()
             .chain(tab.doc.models.iter().filter(|model| model.contains(atom)))
             .find(|model| live.request.encounter_fits(model, frame));

@@ -3555,10 +3555,29 @@ fn optimizing_the_complex_at_another_level_retags_it() {
     );
 }
 
+/// A 2→2 search starts at the level its species were accepted at, even when
+/// the drawing's level changes while they run, as it can while one waits
+/// for geometry review.
+#[test]
+fn a_two_to_two_search_keeps_its_accepted_level() {
+    let (doc, arrow, _) = sn2();
+    let mut app = reaction_app(doc, arrow);
+    calculate(&mut app, arrow);
+    optimize_species(&mut app);
+    send(&mut app, XtbAction::Solvent(Some("water")));
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species(&mut app);
+    }
+    let run = app.tab.xtb.run.as_ref().expect(&app.status);
+    assert!(run.ts.is_some(), "{}", app.status);
+    assert_eq!(run.config.solvent, None, "the accepted gas phase");
+}
+
 /// "Use this geometry" tags the complex with the level of the coordinates
 /// it commits: a water optimization's own step with water, its step 0 (the
 /// gas optimization's result it started from, not a methanol single point
-/// at those same coordinates) with gas, and a gas step with gas.
+/// at those same coordinates, nor another molecule's methanol optimization
+/// that ended there) with gas, and a gas step with gas.
 #[test]
 fn using_a_step_retags_the_complex_with_that_steps_level() {
     let (mut app, _, [cl, ..], _) = two_to_two_search();
@@ -3594,6 +3613,37 @@ fn using_a_step_retags_the_complex_with_that_steps_level() {
     app.xtb_test_finish_energy(&at);
     let point = &app.tab.doc.science.results.last().unwrap().result;
     assert_eq!(point.task, reshiki::qcdata::Task::Energy, "{}", app.status);
+    // Another molecule's methanol optimization that ended at the same
+    // coordinates, as one started from a copy of them can.
+    let science = &app.tab.doc.science;
+    let atoms = |stored: &reshiki::science::Stored| {
+        science
+            .attachment(stored.attachment)
+            .map(|link| link.atoms.clone())
+    };
+    let complex = science
+        .results
+        .iter()
+        .find(|stored| Arc::ptr_eq(&stored.result, &gas))
+        .and_then(atoms);
+    let mut other = science
+        .results
+        .iter()
+        .find(|stored| atoms(stored).is_some_and(|other| Some(other) != complex))
+        .unwrap()
+        .clone();
+    let mut copy = (*gas).clone();
+    let reshiki::qcdata::Settings::Xtb(settings) = &mut copy.settings else {
+        unreachable!()
+    };
+    settings.solvent = Some(reshiki::qcdata::Solvent {
+        model: reshiki::qcdata::SolventModel::Alpb,
+        name: "methanol".into(),
+        state: Default::default(),
+        correction: None,
+    });
+    other.result = Arc::new(copy);
+    app.tab.doc.science.results.push(other);
     app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
     let water = optimize(&mut app, Some("water"));
     let solvent = |app: &App| {

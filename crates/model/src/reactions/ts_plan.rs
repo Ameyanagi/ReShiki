@@ -55,9 +55,9 @@ pub enum TsPlanError {
     Shape { reactants: usize, products: usize },
     #[error("Atom map: {mapped} of {heavy} heavy atoms. Map every heavy atom first.")]
     Unmapped { mapped: usize, heavy: usize },
-    #[error("Map drawn hydrogens that are not terminal on a heavy atom")]
+    #[error("Map drawn hydrogens that are not terminal on a heavy atom.")]
     UnmappedHydrogen,
-    #[error("Map every isotope-labelled hydrogen before searching")]
+    #[error("Map every isotope-labelled hydrogen before searching.")]
     UnmappedIsotopeHydrogen,
     #[error("{0}")]
     Mismatch(String),

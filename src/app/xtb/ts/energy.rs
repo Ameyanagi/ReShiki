@@ -296,7 +296,8 @@ fn valid_species(doc: &Document, species: &[Species]) -> bool {
 }
 
 fn added_hydrogen_note(species: &[Species]) -> Option<String> {
-    use super::scheme::plan::{HYDROGEN, addition_note};
+    use super::scheme::plan::addition_note;
+    use reshiki::reactions::review::HYDROGEN;
     let hydrogen = species.iter().find(|species| species.atoms.is_empty())?;
     Some(addition_note(HYDROGEN, hydrogen.coefficient))
 }
@@ -1145,7 +1146,7 @@ impl App {
                         .totals
                         .reactants
                         .is_some_and(|(_, gibbs)| !free_energy || gibbs.is_some())
-                    && super::review::species::ts_state(&summary.species, Side::Reactant).ok()
+                    && reshiki::reactions::review::ts_state(&summary.species, Side::Reactant).ok()
                         == state
             })
             .map(|(_, result)| result)

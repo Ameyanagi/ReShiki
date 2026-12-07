@@ -3,6 +3,7 @@ use super::{Species, Step, Term, add_term};
 use crate::app::xtb::ts::{card, review::species as composition};
 use reshiki::chemistry::{self, document};
 use reshiki::document::{Document, Point};
+use reshiki::reactions::review::HYDROGEN;
 use reshiki::xtb_data::species::calculation;
 use std::collections::BTreeMap;
 
@@ -13,7 +14,6 @@ type Builtin = (
     &'static [(usize, usize, u8)],
 );
 
-pub(in crate::app::xtb::ts) const HYDROGEN: &str = "H₂";
 const DIHYDROGEN: Builtin = (HYDROGEN, "hydrogen", &["H", "H"], &[(0, 1, 1)]);
 
 const BUILTINS: &[Builtin] = &[
@@ -300,10 +300,6 @@ pub(super) fn candidates() -> Result<Vec<Species>, String> {
         candidates.push(species);
     }
     Ok(candidates)
-}
-
-pub(in crate::app::xtb::ts) fn hydrogen_drawing(doc: &mut Document) -> Result<Vec<u64>, String> {
-    add_builtin(doc, DIHYDROGEN)
 }
 
 fn add_builtin(doc: &mut Document, (_, _, elements, bonds): Builtin) -> Result<Vec<u64>, String> {

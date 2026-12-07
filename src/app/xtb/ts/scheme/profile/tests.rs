@@ -1375,7 +1375,7 @@ fn the_detached_zero_includes_the_energy_of_the_complement() {
     let arrow = path.arrows[0];
     let mut terms = doc.reactions[0].products.clone();
     terms.push(reshiki::reactions::Participant {
-        atoms: super::super::plan::hydrogen_drawing(&mut doc).unwrap(),
+        atoms: reshiki::reactions::review::draw_hydrogen(&mut doc),
         coefficient: 1,
     });
     let water = doc.add_atom("O", Point::new(40., -130.));
