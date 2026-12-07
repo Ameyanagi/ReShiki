@@ -266,7 +266,7 @@ pub fn refine_from_candidate<P: Potential, T>(
                         last = Some((report, verification));
                     }
                 }
-                Err(error @ (TsError::Scf(_) | TsError::Failed(_))) => {
+                Err(error @ (TsError::Scf(_) | TsError::Failed(_) | TsError::InvalidSaddle(_))) => {
                     if diagnostics.len() < MAX_DIAGNOSTICS {
                         diagnostics.push(format!(
                             "extra imaginary mode {} ({:+.1} bohr): {error}",

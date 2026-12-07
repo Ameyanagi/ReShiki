@@ -1059,7 +1059,7 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         product: product.hash(),
     });
     let scf_verification_warning = trace.verification_warning();
-    result.status = match scf_verification_warning.clone().or(reason) {
+    result.status = match reason.or_else(|| scf_verification_warning.clone()) {
         Some(reason) => qcdata::Status::NotConverged { reason },
         None => qcdata::Status::Converged,
     };
@@ -1545,6 +1545,9 @@ fn failed(error: impl Into<ts::TsError>) -> Failure {
         ts::TsError::NoBarrier { endpoint } => Failure::Other(format!(
             "No barrier along the path. The climbing image is lower than the {endpoint} endpoint. \
              Check that the {endpoint} is a stable minimum, or try using solvent."
+        )),
+        ts::TsError::InvalidSaddle(detail) => Failure::Other(format!(
+            "Saddle refinement produced an unphysical geometry: {detail}. Check the endpoint geometries."
         )),
         ts::TsError::Scf(message) => Failure::Scf(message),
         ts::TsError::Image { index, source } if source.is_scf() => Failure::Scf(format!(

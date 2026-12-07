@@ -384,6 +384,8 @@ pub enum TsError {
     Invalid(String),
     #[error("no barrier along the path: the climbing image is lower than the {endpoint} endpoint")]
     NoBarrier { endpoint: Endpoint },
+    #[error("saddle refinement produced an unphysical geometry: {0}")]
+    InvalidSaddle(String),
     #[error("SCF failure: {0}")]
     Scf(String),
     #[error("NEB image {index}: {source}")]
@@ -806,6 +808,34 @@ fn characterize<P: Potential, T>(
         diagnostics: saddle_diagnostics,
         hessian,
     } = refinement;
+    // The endpoint guard only excludes near-coincidence. A characterized
+    // molecular saddle needs more separation than that numerical limit.
+    for a in 0..search.numbers.len() {
+        for b in a + 1..search.numbers.len() {
+            let separation = endpoint::distance(&ts.positions, a, b);
+            if separation < 0.5 {
+                return Err(TsError::InvalidSaddle(format!(
+                    "atoms {} and {} are {:.3} Å apart",
+                    a + 1,
+                    b + 1,
+                    separation * crate::ANGSTROM_PER_BOHR
+                )));
+            }
+        }
+    }
+    if saddle_reason == SaddleReason::EnergyCeiling {
+        let peak = band
+            .path
+            .iter()
+            .map(|image| image.energy)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let excess = (ts.energy - peak) * KCAL_PER_HARTREE;
+        if excess > search.options.saddle_headroom_kcal {
+            return Err(TsError::InvalidSaddle(format!(
+                "energy is {excess:.1} kcal/mol above the path"
+            )));
+        }
+    }
     // The exact Hessian that certified the Newton displacement also supplies the
     // spectrum. Rotate it with the fitted geometry so the reported mode and IRC
     // launch share that frame. An exhausted Bofill model needs a fresh build.

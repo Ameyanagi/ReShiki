@@ -1091,7 +1091,7 @@ physical energy change `energy_change_kcal` in kcal/mol. Otherwise the field is 
 | `--workers N`       | ts      | Use 1 to 8 single-threaded xTB sessions. Defaults to the smallest of 4, available CPUs and interior images.                      |
 | `--remap-hydrogens` | ts      | Map heavy atoms by order and assign hydrogens by least motion. Print changed nearest heavy atoms on stderr.                      |
 | `--keep-endpoints`  | ts      | Skip GFN2 endpoint relaxation. A missing endpoint is still constructed. Incompatible with g-xTB and refinement.                  |
-| `--out-dir DIR`     | ts      | Write `reactant.xyz`, `product.xyz`, `ts.xyz`, `path.xyz`, `irc.xyz`, `ts.hess`, `report.json` and `irc-path.json` to new files. |
+| `--out-dir DIR`     | ts      | Write the endpoints, available paths and `report.json`, plus `ts.xyz` and `ts.hess` if verified or `candidate.xyz` if available. |
 | `--json FILE`       | ts      | Write the machine-readable report to a new file.                                                                                 |
 
 When an SCF calculation fails, the worker retries it at 1000 K and then 3000 K
@@ -1177,10 +1177,14 @@ the report marks the barrier unverified, gives the reason in `barriers.reason`,
 and withholds both numeric barriers. The candidate and its diagnostics remain
 available.
 
-An unverified candidate prints `Barrier unavailable`; both numeric
-`barriers` fields are `null` in JSON. Its structures and absolute energies remain
-available with `verification=unverified-candidate` in XYZ comments. If the
-reported failure is saddle refinement after NEB convergence, the search suggests
+An unverified candidate prints `Barrier unavailable`. Both numeric
+`barriers` fields are `null` in JSON. Its structure is saved as `candidate.xyz`.
+Its coordinates and energy are available under `structures.candidate` and
+`energies.candidate`, with the corresponding `ts` fields set to `null`.
+If refinement produces an unphysical geometry, the program skips frequency
+analysis and saves the highest evaluated interior NEB image as `candidate.xyz`
+when a band is available. The report identifies that image as a path seed.
+If saddle refinement fails after NEB convergence, the search suggests
 a larger `--images` value when the band can still be made finer. The suggestion
 is part of the stderr diagnostic, `failure_reason`, and `barriers.reason`. A failed refinement
 keeps the verified GFN2 result, its checks and barrier in `source_result` and
@@ -1201,9 +1205,9 @@ stopping reason in `saddle.reason` and optional SCF failures in
 from the reactant side through the TS to the product side. The two relaxed
 ends are included when they fit within the 1,000-frame import limit. When refinement
 is unconverged or the engine imaginary count differs from one, IRC is skipped.
-If IRC is skipped or fails, `irc.xyz` contains the TS frame. `ts.hess` can be
-read with ORCA's `InHess Read`. It uses the worker's Cartesian Hessian when
-available and the engine's Cartesian Hessian if the worker computation fails.
+`irc.xyz` is written only when IRC branches are available. A verified saddle's
+`ts.hess` uses the worker's Cartesian Hessian and can be read with ORCA's
+`InHess Read`.
 The version 2 JSON report includes spectra, IRC branch labels and energies, convergence,
 work counts and the hydrogen mapping review. `irc_error` and `worker_check_error`
 record verification failures when present. For each of `irc.plus` and `irc.minus`,
@@ -1222,7 +1226,7 @@ objects and each IRC branch also carry their method and units. `structures`
 stores atom numbers and the R/TS/P coordinates in bohr for provenance checks;
 `verified` reports the combined saddle, spectrum and connectivity checks.
 Output files must be new. The JSON destination must differ from the output
-directory and its six structure/Hessian files. `--json DIR/report.json` may name
+directory and its structure, path, and Hessian files. `--json DIR/report.json` may name
 the automatic report itself; it is written once.
 
 <a id="irc-path-json"></a>

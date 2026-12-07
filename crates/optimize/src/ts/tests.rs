@@ -853,6 +853,59 @@ fn saved_band_checks_its_climbing_image_before_saddle_work() {
 }
 
 #[test]
+fn unphysical_refinement_is_rejected_before_frequency_analysis() {
+    let path = saved_triangle_band();
+    let search = Search {
+        numbers: &[1; 3],
+        masses_amu: &[1., 2., 4.],
+        reactant: &path[0].positions,
+        product: &path[4].positions,
+        options: &TsOptions::default(),
+    };
+    let band = neb::Band::from_saved(&path, search.masses_amu, true);
+    let peak = &band.path[band.climbing];
+    let mut collapsed = peak.clone();
+    collapsed.positions[0..6].copy_from_slice(&[0., 0., 0., 0., 0., 0.31]);
+    let mut too_high = peak.clone();
+    too_high.energy += 60.;
+    for (point, detail) in [(collapsed, "atoms 1 and 2"), (too_high, "above the path")] {
+        let mut potential = Counted {
+            potential: &mut Triangle::default(),
+            evaluations: 0,
+            hessians: 0,
+        };
+        let refinement = saddle::Refinement {
+            point,
+            converged: false,
+            reason: SaddleReason::EnergyCeiling,
+            diagnostics: vec![],
+            hessian: None,
+        };
+        let mut stages = Vec::new();
+        let error = characterize(
+            &mut potential,
+            &search,
+            &band,
+            [path[0].clone(), path[4].clone()],
+            refinement,
+            &mut |event| {
+                if let Event::Stage(stage) = event {
+                    stages.push(stage);
+                }
+                ControlFlow::Break(())
+            },
+            &mut |_, _, _| -> Result<(bool, ()), TsError> {
+                unreachable!("invalid saddles cannot reach the worker check")
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(detail), "{error}");
+        assert!(stages.is_empty());
+        assert_eq!(potential.hessians, 0);
+    }
+}
+
+#[test]
 fn independent_frequency_check_precedes_and_can_veto_irc() {
     use std::cell::Cell;
     let checked = Cell::new(false);

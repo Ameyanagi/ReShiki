@@ -48,6 +48,18 @@ fn plan(start: Side) -> TsPlan {
 }
 
 #[test]
+fn invalid_saddle_explains_the_geometry_failure_and_next_step() {
+    let error = ts::TsError::InvalidSaddle("atoms 5 and 6 are 0.164 Å apart".into());
+    let Failure::Other(message) = failed(error) else {
+        panic!("expected a geometry failure");
+    };
+    assert_eq!(
+        message,
+        "Saddle refinement produced an unphysical geometry: atoms 5 and 6 are 0.164 Å apart. Check the endpoint geometries."
+    );
+}
+
+#[test]
 fn no_barrier_suggests_checking_the_named_endpoint() {
     for (endpoint, expected) in [
         (
