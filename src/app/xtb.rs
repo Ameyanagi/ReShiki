@@ -11,6 +11,7 @@ use super::{App, Message};
 use crate::app::shortcuts::undo_key;
 use crate::appearance::EnergyUnit;
 use iced::Task;
+use reshiki::calculation_model::CalculationModel;
 use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -266,7 +267,7 @@ pub(crate) struct Run {
     model_stage: Option<String>,
     /// Starting-model cautions and refinement details retained by the card.
     model_notes: Vec<String>,
-    generated: Option<super::models3d::CalculationModel>,
+    generated: Option<CalculationModel>,
     reaction: Option<u64>,
     started: iced::time::Instant,
     progress: Progress,
@@ -441,7 +442,7 @@ struct Pending {
     notes: Vec<String>,
     info: RunInfo,
     attempt: Option<Attempt>,
-    generated: Option<super::models3d::CalculationModel>,
+    generated: Option<CalculationModel>,
     energy_serial: Option<u64>,
     /// The source file for a staged model or reaction calculation.
     source_epoch: Option<u64>,
@@ -1047,8 +1048,7 @@ impl App {
                             &run.atoms,
                         )
                         .and_then(|generation| generation.target);
-                        let model =
-                            super::models3d::CalculationModel::new(&self.tab.doc, model, target);
+                        let model = CalculationModel::new(&self.tab.doc, model, target);
                         if let Some(run) = &mut self.tab.xtb.run {
                             run.generated = Some(model);
                         }
@@ -1113,11 +1113,7 @@ impl App {
         }
     }
 
-    pub(super) fn xtb_stage_model(
-        &mut self,
-        key: super::models3d::Key,
-        model: super::models3d::CalculationModel,
-    ) {
+    pub(super) fn xtb_stage_model(&mut self, key: super::models3d::Key, model: CalculationModel) {
         if let Some(run) = &mut self.tab.xtb.run
             && run.model == Some(key)
         {

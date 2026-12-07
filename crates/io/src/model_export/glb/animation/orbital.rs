@@ -930,6 +930,7 @@ mod tests {
             }],
             bonds: vec![],
             ellipsoids: vec![],
+            dashes: vec![],
             glossy: false,
         }
     }

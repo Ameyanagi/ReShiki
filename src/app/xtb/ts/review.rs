@@ -38,16 +38,10 @@ pub(in crate::app::xtb) struct EndpointWarning {
     cycle: Option<u64>,
 }
 
-pub(super) const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
-/// A map that keeps every bond, as an identity map of a degenerate
-/// rearrangement does. Pinning one pair usually finds the reaction.
-pub(super) const NO_CHANGE_NOTE: &str = "No bond changes. Pick one pair. ReShiki matches the rest.";
+use reshiki::reactions::review::{DEFAULT_PATH_POINTS, hydrogen_note, path_images};
+pub(super) use reshiki::reactions::review::{NO_CHANGE_NOTE, SHAPE_NOTE};
 /// Why "Orbitals along the path" waits when the map forms no bond.
 pub(super) const SCAN_NO_FORMING: &str = "No bond forms in this map, so there is no path to follow";
-/// Two different hydrogen transfers fit the drawing about equally well.
-pub(super) const HYDROGEN_CHOICE_NOTE: &str =
-    "Two ways fit. Click the amber H, then the atom that gets it.";
-pub(super) const TOO_MANY_ROUTES_NOTE: &str = "Too many ways to check. Pin the H that moves.";
 const MAP_CHANGED_NOTE: &str = "The atom map changed, so an H pin was removed.";
 const PIN_UNFIT_NOTE: &str = "An H pin no longer fits, so it was removed.";
 static NEXT_SHEET: AtomicU64 = AtomicU64::new(0);
@@ -648,14 +642,6 @@ fn solve_hydrogens(
     }
 }
 
-/// Run waits on this while least motion cannot settle the hydrogens.
-fn hydrogen_note(ambiguity: Ambiguity) -> &'static str {
-    match ambiguity {
-        Ambiguity::NearTie => HYDROGEN_CHOICE_NOTE,
-        Ambiguity::TooMany => TOO_MANY_ROUTES_NOTE,
-    }
-}
-
 /// Why a hydrogen cannot go from `donor` to `acceptor`, shown at the pair.
 fn transfer_refusal(doc: &Document, donor: u64, acceptor: u64, refusal: PinRefusal) -> String {
     let label = |id| {
@@ -942,12 +928,7 @@ impl Dialog {
         if self.retry.is_some() {
             return Ok(20);
         }
-        self.path_points
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|points| (10..=20).contains(points))
-            .ok_or_else(|| "Enter a whole number from 10 to 20 for the path points.".into())
+        path_images(&self.path_points)
     }
 
     fn refresh(&mut self, source: &Document, candidate: &Document) {
@@ -1717,10 +1698,6 @@ pub(super) fn barrier_refusal(plan: &Result<TsPlan, TsPlanError>) -> Option<Stri
     }
 }
 
-pub(super) fn species_formula(doc: &Document, atoms: &[u64]) -> Option<String> {
-    species::species_formula(doc, atoms)
-}
-
 pub(super) fn balanced_hydrogen(doc: &Document, reaction: &reactions::Reaction) -> Option<u32> {
     species::hydrogen_conditions(doc, reaction).next()?;
     let (inputs, _) = species::inputs(doc, reaction).ok()?;
@@ -2092,7 +2069,7 @@ impl App {
             task,
             free_energy,
             inputs,
-            path_points: "15".into(),
+            path_points: DEFAULT_PATH_POINTS.into(),
             edit_species,
             advanced: false,
             mapping,

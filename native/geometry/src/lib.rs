@@ -23,12 +23,7 @@ pub const MAX_ITERATIONS: u32 = 10_000;
 /// Maximum original-atom count times requested conformers for an ensemble.
 pub const ENSEMBLE_ATOM_BUDGET: usize = 6400;
 
-/// Periodic-table metals used by relaxed geometry and coordination admission.
-/// Keep this shared with callers so alkali ions such as crown-bound K are
-/// treated consistently with transition-metal coordination centres.
-pub fn is_metal_atomic_number(number: u32) -> bool {
-    matches!(number, 3 | 4 | 11..=13 | 19..=31 | 37..=50 | 55..=84 | 87..=116)
-}
+pub use reshiki_qcdata::is_metal_atomic_number;
 
 /// Original atom capacity used by the default admission envelope.
 const LEGACY_MAX_ATOMS: usize = 512;

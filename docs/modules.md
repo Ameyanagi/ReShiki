@@ -330,6 +330,7 @@ explains how the crates and modules fit together.
 - `src/browser_render/cube.rs`: Transports cube meshes between the browser editor and its Web Worker.
 - `src/browser_render/snapshot.rs`: File JSON omits transient display state.
 - `src/browser_worker.rs`: One bounded module worker per job kind.
+- `src/calculation_model.rs`: Stage, align and apply a model produced for a calculation.
 - `src/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/canvas.rs`: The molecule canvas
 - `src/canvas/cache.rs`: Canvas-local derived data, invalidated by document contents rather than edit hooks.
@@ -497,6 +498,7 @@ explains how the crates and modules fit together.
 - `src/ts_search/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
 - `src/ts_search/discovery/test_fixtures.rs`: Shared fixtures for ordinary and limited single-arrow searches.
 - `src/ts_search/drawn.rs`: Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
+- `src/ts_search/launch.rs`: Freeze the calculation inputs and saved identity of a reviewed arrow.
 - `src/ts_search/test_fixtures.rs`: Shared transition-state search fixtures for the library and desktop tests.
 - `src/updates.rs`: Channel-aware release checks and verified, staged stable updates.
 - `src/updates/browser.rs`: Release checks and links in the browser, where the host page ships updates.
@@ -509,6 +511,8 @@ explains how the crates and modules fit together.
 - `src/workers.rs`: Worker modes
 - `src/xtb_agent.rs`: The worker-backed calculation hook for the CLI and MCP hosts.
 - `src/xtb_data.rs`: Calculation levels and run metadata shared by xTB callers.
+- `src/xtb_data/arrow.rs`: Transition-state mapping and endpoint identity in the direction of a drawn arrow.
+- `src/xtb_data/arrow/test_fixtures.rs`: Shared mapped reaction drawings for arrow and desktop tests.
 - `src/xtb_data/species.rs`: Drawn species labels, composition and isolated calculation inputs.
 - `src/xtb_data/ts.rs`: Search data used by both the saved-result views and native TS calculations.
 - `src/xtb_pool.rs`: A sendable potential backed by a thread-affine xTB session.
@@ -549,6 +553,7 @@ explains how the crates and modules fit together.
 - `crates/agent/src/ops/ids.rs`: Object IDs from a request
 - `crates/agent/src/ops/import.rs`: The `import` tool
 - `crates/agent/src/ops/inspect.rs`: The `inspect` tool
+- `crates/agent/src/ops/inspect/reactions.rs`: Read-only reaction steps using the same perception and chemistry as reaction review.
 - `crates/agent/src/ops/label_atoms.rs`: The `label_atoms` tool
 - `crates/agent/src/ops/live.rs`: Per-connection live tab grants and scratch document routing.
 - `crates/agent/src/ops/live/ticket.rs`: Request tickets that carry one live agent call to the UI thread and its reply back.
@@ -763,7 +768,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/crystal.rs`: Crystal and periodic structures (#417)
 - `crates/io/src/crystal/build.rs`: From atoms and a lattice to a drawing
 - `crates/io/src/crystal/cif.rs`: CIF
-- `crates/io/src/crystal/elements.rs`: Element symbols as crystal files write them, and covalent radii for perceiving bonds.
+- `crates/io/src/crystal/elements.rs`: Element symbols as crystal files write them.
 - `crates/io/src/crystal/haptic.rs`: Recognize complete face-bound carbon rings in molecular coordinate files.
 - `crates/io/src/crystal/pdb.rs`: PDB
 - `crates/io/src/crystal/poscar.rs`: VASP 5 POSCAR and CONTCAR
@@ -1004,6 +1009,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/graphics/heads.rs`
 - `crates/model/src/graphics/ir_figure.rs`: Stored parameters for a placed, editable infrared spectrum figure.
 - `crates/model/src/graphics/mo_diagram.rs`: A placed molecular orbital diagram and its vector layout.
+- `crates/model/src/graphics/mo_diagram/axis.rs`: A compact energy axis that omits empty intervals while keeping one vertical scale.
 - `crates/model/src/graphics/panel.rs`: Figure panels, rectangles with a tint, rounded corners, titles and dividers.
 - `crates/model/src/graphics/path.rs`: Connected path nodes and their editable Bézier constraints.
 - `crates/model/src/graphics/path/smooth.rs`
@@ -1081,6 +1087,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/reaction_mapping/search/six_center_cycle/aromatic.rs`: Valence-preserving Kekulé forms of the aromatic systems involved in a map.
 - `crates/model/src/reactions.rs`: Explicit reaction membership, independent of where a scheme is drawn.
 - `crates/model/src/reactions/hints.rs`: Informational checks of arrow meaning; neither chemistry nor drawing is edited.
+- `crates/model/src/reactions/review.rs`: Chemical composition, balance and electronic state shared by reaction review and inspection.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
 - `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.
 - `crates/model/src/reactions/ts_plan/transfers.rs`: Re-solve hydrogen transfers around pinned pairs, and tell a guess from a clear least-motion choice.

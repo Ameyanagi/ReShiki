@@ -4,6 +4,8 @@ use crate::app::xtb::ts::card::tests::claisen;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use crate::app::xtb::ts::card::tests::{diels_alder, hydrogen_transfer};
 use reshiki::document::{Arrow, Point};
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::reactions::review::HYDROGEN_CHOICE_NOTE;
 use reshiki::reactions::{Participant, Reaction};
 
 fn app(doc: Document, arrow: u64) -> App {
@@ -902,15 +904,6 @@ fn palette_counts_assigned_and_inferred_arrows_together() {
     assert_eq!(app.xtb_review_target(), Some(inferred));
     app.tab.selected = vec![assigned];
     assert_eq!(app.xtb_review_target(), None);
-}
-
-#[test]
-fn species_title_formula_uses_plain_digits_and_the_requested_atoms() {
-    let (doc, _) = claisen();
-    assert_eq!(
-        species_formula(&doc, &doc.reactions[0].reactants[0].atoms).as_deref(),
-        Some("C5H8O")
-    );
 }
 
 #[test]
