@@ -221,9 +221,10 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   turns; draw `full` once the turning stops. `surface: { fill, mesh, opacity }`
   draws every shown orbital with the desktop's surface look: `fill` is
   `shaded` (the default), `solid`, `outline` or `none`, `mesh` adds mesh lines
-  (`fill: "none"` needs them), and `opacity` is 20 to 100. As on the desktop,
-  `outline` paints the lobe in the page's colour, so it hides what is behind
-  it unless made translucent. A see-through look such as `{ opacity: 50 }`
+  (`fill: "none"` needs them), and `opacity` is 20 to 100; any other key, or
+  a value that is not an object, is an error. As on the desktop, `outline`
+  paints the lobe in the page's colour (`background` when given, else the
+  theme's), so it hides what is behind it unless made translucent. A see-through look such as `{ opacity: 50 }`
   or `{ fill: "none", mesh: true }` keeps the atoms visible inside a lobe
   without a node, such as methane's lowest orbital.
 - `close()` frees the scene. A scene lives where it was opened: in the

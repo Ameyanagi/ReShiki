@@ -243,13 +243,15 @@ thread_local! {
     static EXPORT_MESHES: std::cell::RefCell<Option<Meshes>> = const { std::cell::RefCell::new(None) };
     /// Lobe colours of each orbital in the export meshes, when a scene gives them.
     static EXPORT_COLORS: std::cell::RefCell<Vec<[[u8; 3]; 2]>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The page colour a scene paints behind the model, when it gives one.
+    static EXPORT_PAPER: std::cell::Cell<Option<[u8; 3]>> = const { std::cell::Cell::new(None) };
 }
 
 /// Resolve the export worker's figure without changing the canvas mesh generation.
 pub const EXPORT_ORBITAL: &str = "path:export";
 
 pub fn with_export_meshes<T>(meshes: Meshes, draw: impl FnOnce() -> T) -> T {
-    with_scene_meshes(meshes, Vec::new(), draw)
+    with_scene_meshes(meshes, Vec::new(), None, draw)
 }
 
 /// [`with_export_meshes`] for meshes merging several orbitals
@@ -257,20 +259,29 @@ pub fn with_export_meshes<T>(meshes: Meshes, draw: impl FnOnce() -> T) -> T {
 pub fn with_scene_meshes<T>(
     meshes: Meshes,
     colors: Vec<[[u8; 3]; 2]>,
+    paper: Option<[u8; 3]>,
     draw: impl FnOnce() -> T,
 ) -> T {
-    struct Restore(Option<Meshes>, Vec<[[u8; 3]; 2]>);
+    struct Restore(Option<Meshes>, Vec<[[u8; 3]; 2]>, Option<[u8; 3]>);
     impl Drop for Restore {
         fn drop(&mut self) {
             EXPORT_MESHES.with_borrow_mut(|active| *active = self.0.take());
             EXPORT_COLORS.with_borrow_mut(|active| *active = std::mem::take(&mut self.1));
+            EXPORT_PAPER.set(self.2);
         }
     }
     let _restore = Restore(
         EXPORT_MESHES.replace(Some(meshes)),
         EXPORT_COLORS.replace(colors),
+        EXPORT_PAPER.replace(paper),
     );
     draw()
+}
+
+/// The page colour an outline or empty fill paints: the scene's, when it
+/// gives one, or the model's backdrop.
+pub(in crate::models3d) fn page(backdrop: [u8; 3]) -> [u8; 3] {
+    EXPORT_PAPER.get().unwrap_or(backdrop)
 }
 
 /// A registered path orbital, promoted as recently used.
@@ -946,6 +957,8 @@ pub(in crate::models3d) struct SurfacePaint {
     /// Positive and negative colour of each orbital in the meshes.
     pub colors: Vec<[[f32; 3]; 2]>,
     pub backdrop: [f32; 3],
+    /// What an outline or empty fill paints the lobes with.
+    pub page: [f32; 3],
     pub fade: f32,
     pub painted: f32,
     pub outline: Option<Outline>,
@@ -1060,6 +1073,7 @@ fn prepare(
     let primitive = prepared.paint(
         &paint.colors,
         paint.backdrop,
+        paint.page,
         paint.fade,
         paint.outline,
         paint.line_width,
@@ -1253,6 +1267,7 @@ impl Prepared {
         &self,
         colors: &[[[f32; 3]; 2]],
         backdrop: [f32; 3],
+        page: [f32; 3],
         fade: f32,
         outline: Option<Outline>,
         line_width: f32,
@@ -1300,7 +1315,7 @@ impl Prepared {
                             shaded(base, light, backdrop, fade)
                         }
                         Fill::Solid => rgb(mix(base, backdrop, fade)),
-                        Fill::Outline | Fill::None => rgb(backdrop),
+                        Fill::Outline | Fill::None => rgb(page),
                     }
                 };
                 let mut layers = layers.iter().zip(&fitted).filter(|(layer, _)| {

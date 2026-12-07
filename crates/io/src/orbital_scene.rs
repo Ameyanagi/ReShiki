@@ -14,7 +14,7 @@ use reshiki_model::graphics::{
 };
 use reshiki_model::models3d::{
     self,
-    surface::{Figure, Look, OrbitalRef, draw, mesh::Mesh, orbital},
+    surface::{Figure, Fill, Look, OrbitalRef, draw, mesh::Mesh, orbital},
 };
 use reshiki_model::orbital_levels::{self, Column};
 use reshiki_model::scene;
@@ -249,8 +249,40 @@ pub struct View {
     pub frame: Option<FrameRef>,
     /// How every shown orbital's surface is drawn, as a placed figure's
     /// look: shaded and opaque when not given.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "surface")]
     pub surface: Option<Look>,
+}
+
+/// A view's `surface`: an object with only [`Look`]'s keys, so a misspelt key
+/// or a list is an error instead of the default look. Saved figures keep
+/// [`Look`]'s own, more lenient reading.
+fn surface<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Look>, D::Error> {
+    use serde::de::Error;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Keys {
+        fill: Option<Fill>,
+        mesh: Option<bool>,
+        opacity: Option<u8>,
+    }
+    let Some(value) = Option::<serde_json::Value>::deserialize(input)? else {
+        return Ok(None);
+    };
+    if !value.is_object() {
+        return Err(D::Error::custom(format!(
+            "surface must be an object with fill, mesh and opacity, not {value}"
+        )));
+    }
+    let keys: Keys =
+        serde_json::from_value(value).map_err(|e| D::Error::custom(format!("surface: {e}")))?;
+    let default = Look::default();
+    Look::new(
+        keys.fill.unwrap_or(default.fill),
+        keys.mesh.unwrap_or(default.mesh),
+        keys.opacity.unwrap_or(default.opacity),
+    )
+    .map(Some)
+    .map_err(D::Error::custom)
 }
 
 /// A path frame by its index, or by name: "R", "TS" or "P".
@@ -749,7 +781,7 @@ impl Scene {
             Source::Path(path) if path.growth.is_none() => {
                 let grown = |meshes| {
                     let animation = path.animation(1., surface.clone());
-                    draw::with_scene_meshes(meshes, colors.clone(), || {
+                    draw::with_scene_meshes(meshes, colors.clone(), background, || {
                         path_animation::style_growth(&animation)
                     })
                 };
@@ -789,7 +821,7 @@ impl Scene {
             }
         };
         let (ink, lo, hi) = match meshes {
-            Some(meshes) => draw::with_scene_meshes(meshes, colors, draw),
+            Some(meshes) => draw::with_scene_meshes(meshes, colors, background, draw),
             None => draw(),
         }
         .ok_or_else(|| failed("The molecule cannot be drawn"))?;
