@@ -574,6 +574,36 @@ fn complete(app: &mut App) {
 }
 
 #[test]
+fn ts_keeps_start_model_notes_only_on_the_saved_model() {
+    let (mut app, _) = start();
+    finish_model(&mut app);
+    let mut source = app.tab.doc.clone();
+    let run = app.tab.xtb.run.as_mut().unwrap();
+    assert!(run.generated.as_ref().unwrap().apply(&mut source));
+    let mut model = source.models.remove(0);
+    let note = "Captured starting geometry";
+    model.notes = vec![note.into()];
+    let key = run.model.unwrap();
+    let staged = reshiki::calculation_model::CalculationModel::new(&app.tab.doc, model, None);
+    app.xtb_stage_model(key, staged);
+    let _ = app.xtb_launch();
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    assert_eq!(run.generated.as_ref().unwrap().notes(), [note]);
+    assert!(run.model_notes.is_empty());
+    complete(&mut app);
+    assert_eq!(app.tab.doc.models[0].notes, [note]);
+    let Some(super::super::Outcome::Done { notes, .. }) = &app.tab.xtb.outcome else {
+        panic!("{}", app.status);
+    };
+    assert!(notes.is_empty());
+    assert!(
+        !serde_json::to_string(&app.tab.doc.science)
+            .unwrap()
+            .contains(note)
+    );
+}
+
+#[test]
 fn transition_state_status_follows_energy_units_and_clears_on_molecule_selection() {
     use crate::appearance::EnergyUnit;
 

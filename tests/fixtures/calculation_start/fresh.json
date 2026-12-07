@@ -1,0 +1,72 @@
+{
+  "input": {
+    "atoms": [1],
+    "charge": 0,
+    "doc": {
+      "annotations": [],
+      "arrows": [],
+      "atom_labels": {"carbons": "skeletal", "hydrogens": true, "stereo": false},
+      "atoms": [
+        {"aromatic": false, "charge": 0, "element": "O", "explicit_h": 0, "id": 1, "isotope": 0, "label_h": 0, "map_num": 0, "no_implicit": false, "position": {"x": 20.0, "y": 15.0}, "radical_electrons": 0, "stereo": null}
+      ],
+      "bonds": [],
+      "drawing_style": {
+        "bold_width_pt": 2.0,
+        "bond_length_pt": 14.399999618530273,
+        "bond_length_world": 42.0,
+        "bond_spacing_ratio": 0.18000000715255737,
+        "crossing_clearance_pt": 0.800000011920929,
+        "font_family": "Arial",
+        "font_size_pt": 10.0,
+        "hash_spacing_pt": 2.5,
+        "line_width_pt": 0.6000000238418579,
+        "margin_width_pt": 1.600000023841858,
+        "name": "JACS / ACS",
+        "png_dpi": 1200
+      },
+      "graphics": [],
+      "groups": [],
+      "version": 15
+    },
+    "threads": 1,
+    "unpaired": 0
+  },
+  "expected": {
+    "atoms": [1, null, null],
+    "baseline": "46a9cba473be8e65/0",
+    "frame": {
+      "charge": 0,
+      "multiplicity": 1,
+      "numbers": [8, 1, 1],
+      "positions_angstrom": [
+        [0.0038919742219150066, 0.39779603481292725, 0.0],
+        [-0.765377402305603, -0.1914287954568863, 0.0],
+        [0.7614854574203491, -0.20636722445487976, 0.0]
+      ]
+    },
+    "model": {
+      "atoms": [{"id": 0, "xyz": [0.0038919742219150066, 0.39779603481292725, 0.0]}],
+      "background": "none",
+      "depth_fade": 0.3499999940395355,
+      "display": "two_d",
+      "fingerprint": "46a9cba473be8e65",
+      "force_field": "mmff94s",
+      "generated": {"bonds": [], "elements": ["O"], "sources": [1]},
+      "hydrogens": [
+        {"parent": 0, "xyz": [-0.765377402305603, -0.1914287954568863, 0.0]},
+        {"parent": 0, "xyz": [0.7614854574203491, -0.20636722445487976, 0.0]}
+      ],
+      "linked_atoms": [1],
+      "look": "flat",
+      "offset": {"x": 0.0, "y": 0.0},
+      "perspective": 0.20000000298023224,
+      "rotation": [0.14012840390205383, 0.7925428152084351, 0.10333283245563507, 0.5844332575798035],
+      "seed": 5395275,
+      "show_hydrogens": "all",
+      "size": 74.31819152832031,
+      "style": "ball_stick"
+    },
+    "notes": [],
+    "run_notes": []
+  }
+}
