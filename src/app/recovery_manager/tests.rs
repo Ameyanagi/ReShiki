@@ -38,13 +38,12 @@ fn act(app: &mut App, action: Action) -> Task<Message> {
 }
 
 #[tokio::test]
-#[ignore = "Opt-in renderer check for recovery controls and one-click restore"]
 async fn feedback_dialog_recovery_moves_the_offer_above_the_drawing() {
     use crate::app::drawing_polish_qa::Ui;
     let (_directory, _store, mut app) = seeded();
     let size = iced::Size::new(1024., 700.);
     let _ = app.update(Message::WindowSize(size));
-    let mut ui = Ui::new(size, false).await;
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
     let snapshot = ui.semantics(&app);
     let restore = snapshot
         .nodes
@@ -197,7 +196,7 @@ async fn the_restore_receipt_survives_label_refresh_and_edits_until_dismiss_or_t
             app.tab.doc.add_atom("Cl", Point::new(70., 0.));
             app.changed(before);
             assert!(app.recovery_notice().is_some());
-            let _ = app.update(Message::DismissRecovery);
+            let _ = act(&mut app, Action::DismissReceipt);
         }
 
         assert!(app.recovery_notice().is_none());
@@ -205,7 +204,39 @@ async fn the_restore_receipt_survives_label_refresh_and_edits_until_dismiss_or_t
 }
 
 #[tokio::test]
-#[ignore = "Opt-in renderer check for recovery canvas state"]
+async fn closing_the_recovery_receipt_keeps_newer_drafts_and_pending_discovery() {
+    use crate::app::drawing_polish_qa::Ui;
+
+    let (_directory, _store, mut app) = seeded();
+    let task = app.update(Message::Restore);
+    finish_test_task(&mut app, task).await;
+    assert!(app.recovery_manager.restored.is_some());
+
+    let size = iced::Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let discovery = 42;
+    app.recovery_manager.newer = 1;
+    app.recovery_manager.discovery = Some(discovery);
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    ui.activate(&mut app, "recovery-receipt-dismiss");
+    assert!(app.recovery_manager.restored.is_none());
+    assert_eq!(
+        app.recovery_manager.newer, 1,
+        "Closing the receipt must leave the newer draft notice visible"
+    );
+    assert!(app.recovery_notice().is_some());
+    assert!(!app.recovery_manager.dismissed);
+    assert_eq!(app.recovery_manager.discovery, Some(discovery));
+
+    let (_incoming_directory, incoming, _app) = seeded();
+    let _ = act(
+        &mut app,
+        Action::Discovered(discovery, Ok(incoming.discover())),
+    );
+    assert_eq!(app.recovered.len(), 2);
+}
+
+#[tokio::test]
 async fn editing_after_restore_keeps_canvas_bounds_and_state() {
     use crate::app::workspace::layout_snapshots::{canvas_bounds, pass};
     use iced::advanced::{
@@ -227,10 +258,13 @@ async fn editing_after_restore_keeps_canvas_bounds_and_state() {
     let (_directory, _store, mut app) = seeded();
     let size = iced::Size::new(1024., 700.);
     let _ = app.update(Message::WindowSize(size));
-    let mut renderer =
-        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
-            .await
-            .unwrap();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::default(),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
     let mut tree = Tree::empty();
     let mut layout = |app: &mut App, tree: &mut Tree| {
         for message in pass(app, &mut renderer, tree, size, None) {
@@ -277,7 +311,7 @@ async fn editing_after_restore_keeps_canvas_bounds_and_state() {
         marker
     );
 
-    let _ = app.update(Message::DismissRecovery);
+    let _ = act(&mut app, Action::DismissReceipt);
     layout(&mut app, &mut tree);
     assert!(app.viewport.height > bounds.height);
     assert_eq!(
