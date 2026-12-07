@@ -1197,7 +1197,7 @@ Extensions accepted by `file_open` and `file_save`; a dash means unsupported.
 | --- | --- |
 | `operation_api` | 2 |
 | `engine_protocol` | 1 |
-| `document` | 51 |
+| `document` | 52 |
 
 ## Proposal
 
