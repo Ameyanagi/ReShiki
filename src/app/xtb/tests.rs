@@ -302,6 +302,7 @@ impl App {
     }
 
     /// Finish the running single point at `positions`, at its own level.
+    #[cfg(feature = "xtb")]
     pub(in crate::app) fn xtb_test_finish_energy(&mut self, positions: &[[f64; 3]]) {
         let mut report = optimization(positions, positions);
         report.steps = 0;
