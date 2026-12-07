@@ -766,7 +766,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/crystal.rs`: Crystal and periodic structures (#417)
 - `crates/io/src/crystal/build.rs`: From atoms and a lattice to a drawing
 - `crates/io/src/crystal/cif.rs`: CIF
-- `crates/io/src/crystal/elements.rs`: Element symbols as crystal files write them, and covalent radii for perceiving bonds.
+- `crates/io/src/crystal/elements.rs`: Element symbols as crystal files write them.
 - `crates/io/src/crystal/haptic.rs`: Recognize complete face-bound carbon rings in molecular coordinate files.
 - `crates/io/src/crystal/pdb.rs`: PDB
 - `crates/io/src/crystal/poscar.rs`: VASP 5 POSCAR and CONTCAR
