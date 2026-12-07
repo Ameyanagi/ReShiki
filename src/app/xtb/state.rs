@@ -323,29 +323,7 @@ impl Settings {
     }
 }
 
-/// The live check under Charge: "94 electrons · multiplicity 1", or why the
-/// numbers cannot describe a molecule with `protons`.
-pub(crate) fn electrons(protons: u32, charge: i32, unpaired: u32) -> Result<String, String> {
-    let count = i64::from(protons) - i64::from(charge);
-    if count < 0 {
-        return Err("The charge leaves fewer than zero electrons".into());
-    }
-    if i64::from(unpaired) > count {
-        return Err(format!("Unpaired electrons must be between 0 and {count}"));
-    }
-    if (count - i64::from(unpaired)) % 2 != 0 {
-        return Err(if count % 2 != 0 {
-            "Odd electron count needs an odd number of unpaired electrons".into()
-        } else {
-            "Even electron count needs an even number of unpaired electrons".into()
-        });
-    }
-    Ok(format!(
-        "{count} electron{} · multiplicity {}",
-        if count == 1 { "" } else { "s" },
-        u64::from(unpaired) + 1
-    ))
-}
+pub(crate) use reshiki::reactions::review::electrons;
 
 /// Hill formula of atomic numbers, e.g. "C8H10N4O2".
 pub(crate) fn formula(numbers: &[u8]) -> String {
