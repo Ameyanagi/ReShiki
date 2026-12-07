@@ -417,7 +417,7 @@ fn hydrogen_moves_use_nearest_start_positions_then_map_order() {
 
 /// Two enol-forming transfers drawn so that both pairings move the
 /// hydrogens equally far: C1 and C2 each give one H to O3 or O4.
-fn tied_transfers() -> (Document, u64, BTreeMap<u32, u64>) {
+pub(in crate::reactions) fn tied_transfers() -> (Document, u64, BTreeMap<u32, u64>) {
     let mut doc = Document::default();
     let atoms = [("C", 1), ("C", 2), ("O", 3), ("O", 4), ("C", 5), ("C", 6)];
     let left = molecule(

@@ -443,4 +443,4 @@ fn hydrogen_moves(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

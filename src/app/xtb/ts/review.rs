@@ -4,7 +4,7 @@ use super::super::{
     tone::{Tone, line},
 };
 use super::{Action as TsAction, Retry, energy::Species, scheme};
-use crate::app::reaction_mapping::{Preview, calculate, with_roles};
+use crate::app::reaction_mapping::{Preview, calculate};
 use crate::app::xtb::level::Use;
 use crate::app::{App, InspectorTab, Message};
 use crate::canvas::{BondChangeKind, BondChangeMark, HydrogenChip, HydrogenTone, MapChip};
@@ -12,6 +12,10 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
+pub(super) use reshiki::reactions::review::hydrogen::HydrogenPin;
+use reshiki::reactions::review::hydrogen::{PinProblem, pin_hydrogens, sides, solve_hydrogens};
+pub(in crate::app) use reshiki::reactions::review::scheme::reaction_arrow;
+use reshiki::reactions::review::with_roles;
 use reshiki::reactions::{
     self,
     ts_plan::{self, Ambiguity, MapReview, PinRefusal, Side, TsPlan, TsPlanError},
@@ -508,20 +512,6 @@ enum Notice<'a> {
     Hint(&'static str),
 }
 
-fn sides(doc: &Document, arrow: u64) -> [Vec<u64>; 2] {
-    reshiki::reaction_mapping::reaction(doc, arrow).map_or_else(
-        |_| Default::default(),
-        |reaction| {
-            [&reaction.reactants, &reaction.products].map(|participants| {
-                participants
-                    .iter()
-                    .flat_map(|participant| participant.atoms.iter().copied())
-                    .collect()
-            })
-        },
-    )
-}
-
 /// Why two clicked atoms cannot be pinned together, shown at the pair.
 fn refusal(doc: &Document, a: u64, b: u64, taken: bool) -> Option<String> {
     let (x, y) = (doc.atom(a)?, doc.atom(b)?);
@@ -537,110 +527,6 @@ fn refusal(doc: &Document, a: u64, b: u64, taken: bool) -> Option<String> {
         Some("Already pinned. Click its chip to unpin.".into())
     } else {
         None
-    }
-}
-
-/// One hydrogen pinned to go from a donor to an acceptor, by the atoms
-/// clicked on both sides. A pin holds only while the atom map still pairs
-/// each reactant atom with the same product atom.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct HydrogenPin {
-    donor: u64,
-    donor_product: u64,
-    acceptor: u64,
-    acceptor_product: u64,
-}
-
-impl HydrogenPin {
-    /// From a donor and an acceptor clicked on either side.
-    fn new(doc: &Document, arrow: u64, donor: u64, acceptor: u64) -> Option<Self> {
-        let [left, right] = sides(doc, arrow);
-        let number = |id| doc.atom(id).map(|atom| atom.map_num).filter(|&n| n != 0);
-        let on = |side: &[u64], id| {
-            let wanted = number(id)?;
-            side.iter()
-                .copied()
-                .find(|&other| number(other) == Some(wanted))
-        };
-        Some(Self {
-            donor: on(&left, donor)?,
-            donor_product: on(&right, donor)?,
-            acceptor: on(&left, acceptor)?,
-            acceptor_product: on(&right, acceptor)?,
-        })
-    }
-
-    /// Both ends still map to the atoms pinned.
-    fn holds(&self, doc: &Document) -> bool {
-        let number = |id| doc.atom(id).map(|atom| atom.map_num).filter(|&n| n != 0);
-        number(self.donor).is_some_and(|n| number(self.donor_product) == Some(n))
-            && number(self.acceptor).is_some_and(|n| number(self.acceptor_product) == Some(n))
-    }
-}
-
-/// Why a hydrogen pin was refused or dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PinProblem {
-    Fit(PinRefusal),
-    /// A heavy-atom pin changed which atoms the pin's ends pair with.
-    MapChanged,
-}
-
-/// Fix the pinned hydrogen transfers in `plan` and re-solve the rest by
-/// least motion. A refusal is in the arrow direction.
-fn pin_hydrogens(
-    doc: &Document,
-    arrow: u64,
-    plan: &mut TsPlan,
-    pins: &[HydrogenPin],
-) -> Result<Option<Ambiguity>, (usize, PinProblem)> {
-    // A search from the products runs the arrow backwards: a hydrogen given
-    // by D to A is given back by A's product atom to D's.
-    let backwards = plan.start == Side::Product;
-    let start = pins
-        .iter()
-        .enumerate()
-        .map(|(index, pin)| {
-            if !pin.holds(doc) {
-                Err((index, PinProblem::MapChanged))
-            } else if backwards {
-                Ok((pin.acceptor_product, pin.donor_product))
-            } else {
-                Ok((pin.donor, pin.acceptor))
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let transfers =
-        ts_plan::pin_transfers(doc, arrow, plan, &start).map_err(|(index, refusal)| {
-            (
-                index,
-                PinProblem::Fit(PinRefusal {
-                    donor: refusal.donor != backwards,
-                    ..refusal
-                }),
-            )
-        })?;
-    plan.hydrogen_moves = transfers.moves;
-    Ok(transfers.ambiguous)
-}
-
-/// Apply the hydrogen pins that still hold and drop the rest. Returns
-/// whether the unpinned transfers are a guess, and why a pin was dropped.
-fn solve_hydrogens(
-    doc: &Document,
-    arrow: u64,
-    plan: &mut TsPlan,
-    pins: &mut Vec<HydrogenPin>,
-) -> (Option<Ambiguity>, Option<PinProblem>) {
-    let mut dropped = None;
-    loop {
-        match pin_hydrogens(doc, arrow, plan, pins) {
-            Ok(ambiguous) => return (ambiguous, dropped),
-            Err((index, problem)) => {
-                pins.remove(index);
-                dropped = Some(problem);
-            }
-        }
     }
 }
 
@@ -1649,16 +1535,6 @@ fn hydrogen_chips(
         }
     }
     chips
-}
-
-pub(in crate::app) fn reaction_arrow(doc: &Document, id: u64) -> bool {
-    doc.arrows.iter().any(|arrow| {
-        arrow.id == id
-            && arrow.purpose.is_chemistry()
-            && reshiki::arrows::Preset::from_kind(&arrow.kind)
-                .reaction_role_refusal()
-                .is_none()
-    })
 }
 
 fn send(action: Action) -> Message {

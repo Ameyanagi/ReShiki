@@ -333,6 +333,8 @@ explains how the crates and modules fit together.
 - `src/browser_worker.rs`: One bounded module worker per job kind.
 - `src/calculation_model.rs`: Stage, align and apply a model produced for a calculation.
 - `src/calculation_model/refine.rs`: Prepare a gas-phase refinement and check its coordinates against the drawing.
+- `src/calculation_model/stages.rs`: Select the starting model and prepare, generate and stage its replacement.
+- `src/calculation_model/start.rs`: Blocking start geometry for a transition-state calculation on one molecule.
 - `src/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/canvas.rs`: The molecule canvas
 - `src/canvas/cache.rs`: Canvas-local derived data, invalidated by document contents rather than edit hooks.
@@ -1090,6 +1092,9 @@ explains how the crates and modules fit together.
 - `crates/model/src/reactions.rs`: Explicit reaction membership, independent of where a scheme is drawn.
 - `crates/model/src/reactions/hints.rs`: Informational checks of arrow meaning; neither chemistry nor drawing is edited.
 - `crates/model/src/reactions/review.rs`: Chemical composition, balance and electronic state shared by reaction review and inspection.
+- `crates/model/src/reactions/review/hydrogen.rs`: Resolve hydrogen transfers with the current atom map and pins.
+- `crates/model/src/reactions/review/scheme.rs`: Scheme preview and routing for arrows with resting states.
+- `crates/model/src/reactions/review/species.rs`: Editable species inputs and their validation for reaction review.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
 - `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.
 - `crates/model/src/reactions/ts_plan/transfers.rs`: Re-solve hydrogen transfers around pinned pairs, and tell a guess from a clear least-motion choice.

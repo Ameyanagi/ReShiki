@@ -1,12 +1,8 @@
 //! Drive a starting-geometry refinement and keep its progress attached to the model job.
-use super::{Failure, Job, Key, force_field_caution, radical_subject};
+use super::{Failure, Job, Key, radical_subject};
 use crate::app::{App, Message, xtb};
 use iced::{Task, time::Instant};
-use reshiki::{
-    calculation_model::refine::Refinement,
-    geometry::{Optimized, Prepared},
-    models3d::Model3d,
-};
+use reshiki::{calculation_model::refine::Refinement, geometry::Prepared};
 use reshiki_xtb_worker::client::Cancel;
 
 pub(super) struct Refining {
@@ -47,7 +43,7 @@ impl Refining {
 
 pub(super) fn subtitle(job: &Job) -> Option<String> {
     if let Some(refining) = &job.refining {
-        Some(refining.line(&job.prepared))
+        Some(refining.line(&job.build.prepared))
     } else {
         job.rough
             .as_ref()
@@ -59,15 +55,8 @@ impl App {
     pub(super) fn start_model_refinement(
         &mut self,
         mut model_job: Job,
-        model: Model3d,
-        optimized: &Optimized,
+        refinement: Refinement,
     ) -> Task<Message> {
-        let Some(refinement) =
-            Refinement::new(&self.tab.doc, &model_job.prepared, model, optimized)
-        else {
-            self.record_model_failure(vec![], Failure::other("No atoms to refine"));
-            return self.xtb_model_finished(model_job.key, None);
-        };
         let job = refinement.job(self.xtb.settings.threads());
         let cancel = Cancel::default();
         let worker_cancel = cancel.clone();
@@ -139,7 +128,7 @@ impl App {
             xtb::RunEvent::Hessian => return Task::none(),
             xtb::RunEvent::Tick => {}
         }
-        let line = refining.line(&job.prepared);
+        let line = refining.line(&job.build.prepared);
         if self.status == refining.status {
             refining.status = format!("{line} · Esc cancels");
             self.status.clone_from(&refining.status);
@@ -174,10 +163,7 @@ impl App {
                 return Task::none();
             }
         };
-        let notes = force_field_caution(job, refined.field)
-            .into_iter()
-            .chain([refined.note]);
-        let named = self.model_succeeded(job, refined.model, notes);
+        let named = self.model_succeeded(job, refined.model, refined.field, Some(refined.note));
         if !self.error {
             self.xtb_model_spin(job.key, &refined.numbers);
         }

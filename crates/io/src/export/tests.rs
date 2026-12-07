@@ -581,6 +581,7 @@ fn outlined_svg_is_never_smaller_than_its_floor() {
             RasterBudget::file(1200, FILE_PIXELS),
             max_bytes,
             None,
+            None,
         )
         .map(|figure| figure.bytes.len())
     };
@@ -596,6 +597,7 @@ fn outlined_svg_is_never_smaller_than_its_floor() {
             Background::Canvas,
             RasterBudget::file(1200, FILE_PIXELS),
             1,
+            None,
             None,
         )
         .is_ok()

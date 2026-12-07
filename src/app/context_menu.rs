@@ -291,6 +291,7 @@ impl App {
                     Separator,
                     command("Copy", Message::Copy(false), true),
                     submenu("Copy as", Page::CopyAs),
+                    self.export_selection_entry(),
                     Entry::Item {
                         label: "Properties…",
                         action: Action::Properties(false),
@@ -508,6 +509,7 @@ impl App {
             .chain(self.copy_image_on_entry())
             .chain([
                 Entry::page("Copy as", Page::CopyAs),
+                self.export_selection_entry(),
                 command("Paste", Message::Paste, !self.tab.clipboard_busy),
                 command("Duplicate", Message::Duplicate, true),
             ])
@@ -1075,6 +1077,14 @@ impl App {
             Message::Generic(super::generic::Action::ExpandComponent(target.to_vec())),
             self.generic_expand_enabled(),
         )]
+    }
+
+    fn export_selection_entry(&self) -> Entry {
+        Entry::command(
+            "Export selection…",
+            self.selection_picture_message(),
+            self.picture_export_enabled(),
+        )
     }
 
     /// Copy image on ›, where a native clipboard can hold pictures.

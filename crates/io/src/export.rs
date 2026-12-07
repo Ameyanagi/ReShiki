@@ -175,13 +175,70 @@ pub async fn publication(
     .await
 }
 
+/// Export a picture of the drawing or selected objects. A selected MO diagram
+/// can still paint its pictures from the original drawing's orbital data.
+#[allow(clippy::too_many_arguments)]
+pub async fn publication_scoped(
+    engine: &crate::engine::LocalEngine,
+    source: Document,
+    selection: Option<&[u64]>,
+    format: &'static str,
+    pages: bool,
+    editable: bool,
+    background: Background,
+    dpi: u32,
+    max_pixels: u64,
+) -> Result<Publication, String> {
+    let (doc, plot_source) = if let Some(ids) = selection {
+        let part = crate::editing::selection(&source, ids);
+        if part.object_ids().next().is_none() {
+            return Err("Select objects to export".into());
+        }
+        let has_mo = part.graphics.iter().any(|graphic| graphic.mo.is_some());
+        (part, has_mo.then(|| Box::new(source)))
+    } else {
+        (source, None)
+    };
+    publication_snapshot(
+        engine,
+        doc,
+        plot_source,
+        format,
+        pages && selection.is_none(),
+        editable,
+        background,
+        dpi,
+        max_pixels,
+        usize::MAX,
+    )
+    .await
+}
+
 /// [`publication`] for a caller that accepts at most `max_bytes`: an
 /// `svg-office` figure certain to be larger fails early with [`OVER_BYTES`].
 /// The caller still checks the size of the figure it gets.
 #[allow(clippy::too_many_arguments)]
-pub async fn publication_within(
+pub fn publication_within(
     engine: &crate::engine::LocalEngine,
     doc: Document,
+    format: &'static str,
+    pages: bool,
+    editable: bool,
+    background: Background,
+    dpi: u32,
+    max_pixels: u64,
+    max_bytes: usize,
+) -> impl std::future::Future<Output = Result<Publication, String>> {
+    publication_snapshot(
+        engine, doc, None, format, pages, editable, background, dpi, max_pixels, max_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn publication_snapshot(
+    engine: &crate::engine::LocalEngine,
+    doc: Document,
+    plot_source: Option<Box<Document>>,
     format: &'static str,
     pages: bool,
     editable: bool,
@@ -206,7 +263,9 @@ pub async fn publication_within(
             png_fits(scene::bounds(&scene::primitives(&doc)), budget)?;
         }
     }
-    let (doc, notice) = figure_document(engine, doc).await?;
+    // This chemistry preparation future was about 32 KiB in the debug build.
+    // Boxing it kept the convert tests within the Tokio worker's stack budget.
+    let (doc, notice) = Box::pin(figure_document(engine, doc)).await?;
     let doc = doc.current();
     let attachment_notice = pages
         .then(|| crate::arrow_anchors::export_notice(&doc))
@@ -247,6 +306,7 @@ pub async fn publication_within(
                     RasterBudget::file(dpi, max_pixels),
                     max_bytes,
                     drawing.as_deref(),
+                    plot_source.as_deref(),
                 ),
             )
         }?;
@@ -284,6 +344,7 @@ pub fn figure(doc: &Document, format: &str) -> Result<Figure, String> {
             RasterBudget::file(crate::style::DEFAULT.png_dpi, FILE_PIXELS),
             usize::MAX,
             None,
+            None,
         ),
     )
 }
@@ -309,7 +370,16 @@ fn figure_with_budget_and_drawing(
 ) -> Result<Figure, String> {
     with_attachment_notice(
         doc,
-        render_drawing(doc, format, false, background, budget, usize::MAX, drawing),
+        render_drawing(
+            doc,
+            format,
+            false,
+            background,
+            budget,
+            usize::MAX,
+            drawing,
+            None,
+        ),
     )
 }
 
@@ -354,6 +424,7 @@ pub fn clipboard_figure_with_drawing(
             RasterBudget::clipboard(cfg!(windows), dpi),
             usize::MAX,
             drawing,
+            None,
         ),
     )
 }
@@ -442,6 +513,7 @@ pub const OVER_BYTES: &str = "The figure is larger than the output limit";
 /// `budget` sets the PNG resolution and its limits. An SVG with outlined text
 /// that cannot fit `max_bytes` is refused before it is written; the caller
 /// still checks the size of the figure it gets.
+#[allow(clippy::too_many_arguments)]
 fn render_drawing(
     doc: &Document,
     format: &str,
@@ -454,18 +526,24 @@ fn render_drawing(
     budget: RasterBudget,
     max_bytes: usize,
     drawing: Option<&[u8]>,
+    plot_source: Option<&Document>,
 ) -> Result<Figure, String> {
     doc.validate()?;
     let (doc, paper) = background.apply(doc);
     let doc = doc.as_ref();
     // Vector formats stroke plain bonds, so editors restyle their widths.
-    let primitives = if format == "png" {
-        let primitives = scene::primitives(doc);
-        png_fits(scene::bounds(&primitives), budget)?;
-        primitives
-    } else {
-        scene::vector_primitives(doc)
+    let vector = format != "png";
+    let primitives = match plot_source {
+        Some(source) => {
+            let (source, _) = background.apply(source);
+            scene::selection_primitives(doc, &source, vector)
+        }
+        None if vector => scene::vector_primitives(doc),
+        None => scene::primitives(doc),
     };
+    if !vector {
+        png_fits(scene::bounds(&primitives), budget)?;
+    }
     #[cfg(test)]
     SCENES.with(|scenes| scenes.set(scenes.get() + 1));
     let svg = scene::svg_of(doc, primitives, paper);

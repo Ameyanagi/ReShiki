@@ -323,7 +323,10 @@ impl App {
             Message::Export(format) => return Some(self.export_drawing(format)),
             Message::ExportAgain => return Some(self.export_again()),
             Message::ExportFigure(format, editable) => {
-                return Some(self.export_panel_figure(format, editable));
+                return Some(self.export_panel_figure(format, editable, false));
+            }
+            Message::ExportSelectionFigure(format, editable) => {
+                return Some(self.export_panel_figure(format, editable, true));
             }
             Message::FigureExported(result) => self.figure_exported(result),
             message @ (Message::EngineDone { .. }
