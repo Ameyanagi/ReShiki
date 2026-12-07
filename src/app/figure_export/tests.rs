@@ -433,7 +433,7 @@ async fn repeat_svg_keeps_saved_text_and_payload_choices_and_failed_write_is_ret
 
 async fn prepared_recipe(app: &App, recipe: Recipe) -> Prepared {
     use iced::futures::StreamExt;
-    let mut stream = iced_runtime::task::into_stream(app.prepare_recipe(recipe)).unwrap();
+    let mut stream = iced_runtime::task::into_stream(app.prepare_recipe(recipe, None)).unwrap();
     let Some(iced_runtime::Action::Output(result)) = stream.next().await else {
         panic!("Missing figure");
     };
@@ -617,6 +617,7 @@ async fn panel_swatch_is_captured_in_picture_bytes_without_changing_other_export
         false,
         false,
         app.export_picture_background(),
+        false,
     ))
     .unwrap();
     let Some(iced_runtime::Action::Output(panel)) = stream.next().await else {
@@ -642,7 +643,7 @@ async fn panel_swatch_is_captured_in_picture_bytes_without_changing_other_export
     // A remembered recipe is independent of the current panel's choice.
     let recipe = ordinary.recipe.unwrap();
     app.export_tab_background = Some(Background::Custom);
-    let mut stream = iced_runtime::task::into_stream(app.prepare_recipe(recipe)).unwrap();
+    let mut stream = iced_runtime::task::into_stream(app.prepare_recipe(recipe, None)).unwrap();
     let Some(iced_runtime::Action::Output(repeated)) = stream.next().await else {
         panic!("Missing repeated picture")
     };
@@ -711,4 +712,136 @@ fn feedback_write_failure_keeps_the_prepared_figure_for_retry() {
     assert!(!app.figure_exporting);
     assert!(app.error && app.file_feedback.is_some());
     assert_eq!(app.status, "Folder is read-only");
+}
+
+fn selected_mo_app() -> (App, u64) {
+    use reshiki::document::Document;
+    let mut app = labelled_app();
+    let mut doc = Document::from_native_file(include_bytes!(
+        "../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut doc);
+    let diagram = doc
+        .graphics
+        .iter()
+        .find(|graphic| graphic.mo.is_some())
+        .unwrap()
+        .id;
+    app.tab.doc = doc;
+    app.tab.busy = false;
+    app.appearance.export_dpi = crate::appearance::Dpi::try_from(300).unwrap();
+    app.appearance.export_background = crate::appearance::Background::White;
+    (app, diagram)
+}
+
+async fn prepare_selected(app: &App, format: &'static str, editable: bool) -> Prepared {
+    use iced::futures::StreamExt;
+    let mut stream = iced_runtime::task::into_stream(app.prepare_figure_background(
+        format,
+        false,
+        editable,
+        app.export_picture_background(),
+        true,
+    ))
+    .unwrap();
+    let Some(iced_runtime::Action::Output(result)) = stream.next().await else {
+        panic!("Missing selection export");
+    };
+    result.unwrap()
+}
+
+#[tokio::test]
+async fn the_picture_panel_offers_a_direct_selection_export() {
+    use crate::app::{InspectorTab, drawing_polish_qa::Ui};
+    use iced::advanced::widget::operation;
+    let (mut app, diagram) = selected_mo_app();
+    for size in [iced::Size::new(1280., 820.), iced::Size::new(1024., 700.)] {
+        let _ = app.update(Message::WindowSize(size));
+        let _ = app.show_inspector_tab(InspectorTab::Export);
+        app.tab.inspector_ui.figure = crate::app::inspector::FigureFormat::Png;
+        let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+        app.tab.selected.clear();
+        assert!(
+            !ui.semantics(&app)
+                .nodes
+                .iter()
+                .any(|node| node.id == "export-selection-figure")
+        );
+        app.tab.selected = vec![diagram];
+        let snapshot = ui.semantics(&app);
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .any(|node| node.id == "export-figure" && node.enabled)
+        );
+        assert!(
+            snapshot
+                .nodes
+                .iter()
+                .any(|node| node.id == "export-selection-figure" && node.enabled),
+            "{size:?}"
+        );
+        let mut action =
+            reshiki::accessibility::Activate::<Message>::new("export-selection-figure");
+        ui.operate(&app, &mut operation::black_box(&mut action));
+        assert!(matches!(
+            action.message(),
+            Some(Message::ExportSelectionFigure("png", _))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn selection_pictures_keep_linked_orbitals_and_embed_only_the_selection() {
+    let (mut app, diagram) = selected_mo_app();
+    app.tab.selected = vec![diagram];
+    app.appearance.export_svg_live_text = true;
+    app.export_tab_background = Some(crate::appearance::Background::White);
+    let source = app.tab.doc.clone();
+    let detached = reshiki::editing::selection(&source, &[diagram]);
+    let bare_svg = reshiki::export::drawing(&detached, "svg").unwrap();
+    let bare_svg = std::str::from_utf8(&bare_svg).unwrap();
+    for format in ["svg", "png", "pdf"] {
+        let export = prepare_selected(&app, format, true).await;
+        let embedded = reshiki::payload::read(&export.bytes).unwrap().unwrap();
+        assert_eq!(embedded.object_ids().collect::<Vec<_>>(), [diagram]);
+        assert!(embedded.atoms.is_empty());
+        assert!(export.recipe.is_none());
+        assert!(export.name.ends_with(&format!("-selection.{format}")));
+        match format {
+            "svg" => {
+                let svg = std::str::from_utf8(&export.bytes).unwrap();
+                assert!(svg.contains("HOMO"));
+                assert!(!svg.contains("aspirin"));
+                assert!(
+                    svg.matches("<path ").count() > bare_svg.matches("<path ").count(),
+                    "orbital pictures add paths"
+                );
+            }
+            "png" => {
+                let selected = image::load_from_memory(&export.bytes).unwrap().to_rgba8();
+                let full = prepared(&app, "png", false).await;
+                let full = image::load_from_memory(&full.bytes).unwrap();
+                assert!(selected.width() < full.width() && selected.height() < full.height());
+                assert_eq!(selected.get_pixel(0, 0).0, [255, 255, 255, 255]);
+                assert!(
+                    selected
+                        .pixels()
+                        .any(|pixel| pixel[0].abs_diff(pixel[2]) > 32)
+                );
+                assert!(
+                    export
+                        .details
+                        .iter()
+                        .any(|detail| detail.contains("at 300 dpi"))
+                );
+            }
+            "pdf" => assert!(export.bytes.starts_with(b"%PDF")),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(app.tab.selected, vec![diagram]);
+    assert_eq!(app.tab.doc, source);
 }

@@ -294,15 +294,31 @@ impl App {
         pages: bool,
         editable: bool,
     ) -> Task<Message> {
-        self.export_figure_background(format, pages, editable, self.appearance.export_background)
+        self.export_figure_background(
+            format,
+            pages,
+            editable,
+            self.appearance.export_background,
+            false,
+        )
     }
 
     pub(super) fn export_panel_figure(
         &mut self,
         format: &'static str,
         editable: bool,
+        selection_only: bool,
     ) -> Task<Message> {
-        self.export_figure_background(format, false, editable, self.export_picture_background())
+        if selection_only && self.tab.selected.is_empty() {
+            return Task::none();
+        }
+        self.export_figure_background(
+            format,
+            false,
+            editable,
+            self.export_picture_background(),
+            selection_only,
+        )
     }
 
     fn export_figure_background(
@@ -311,6 +327,7 @@ impl App {
         pages: bool,
         editable: bool,
         background: crate::appearance::Background,
+        selection_only: bool,
     ) -> Task<Message> {
         if self.figure_exporting {
             return Task::none();
@@ -319,7 +336,7 @@ impl App {
         self.error = false;
         let label = super::export_format_label(format);
         self.status = format!("Preparing {label} export…");
-        self.prepare_figure_background(format, pages, editable, background)
+        self.prepare_figure_background(format, pages, editable, background, selection_only)
             .then(|result| match result {
                 Ok(export) => export.start(),
                 Err(error) => Task::done(Message::FigureExported(Err(error))),
@@ -333,7 +350,13 @@ impl App {
         pages: bool,
         editable: bool,
     ) -> Task<Result<Prepared, String>> {
-        self.prepare_figure_background(format, pages, editable, self.appearance.export_background)
+        self.prepare_figure_background(
+            format,
+            pages,
+            editable,
+            self.appearance.export_background,
+            false,
+        )
     }
 
     fn prepare_figure_background(
@@ -342,6 +365,7 @@ impl App {
         pages: bool,
         editable: bool,
         background: crate::appearance::Background,
+        selection_only: bool,
     ) -> Task<Result<Prepared, String>> {
         let recipe = Recipe {
             format: format.into(),
@@ -358,10 +382,14 @@ impl App {
             },
             origin: Some((self.tab.id, self.tab.file_epoch)),
         };
-        self.prepare_recipe(recipe)
+        self.prepare_recipe(recipe, selection_only.then(|| self.tab.selected.clone()))
     }
 
-    fn prepare_recipe(&self, recipe: Recipe) -> Task<Result<Prepared, String>> {
+    fn prepare_recipe(
+        &self,
+        recipe: Recipe,
+        selection: Option<Vec<u64>>,
+    ) -> Task<Result<Prepared, String>> {
         let Some(format) = recipe.format() else {
             return Task::done(Err("This export format is unavailable.".into()));
         };
@@ -370,9 +398,19 @@ impl App {
         } else {
             format
         };
-        let doc = self.tab.doc.clone();
+        let doc = if selection.is_some() {
+            self.tab.xtb.orbitals.save_snapshot(self.tab.doc.clone())
+        } else {
+            self.tab.doc.clone()
+        };
         let engine = self.engine.clone();
-        let stem = self.export_stem();
+        let mut stem = self.export_stem();
+        if selection.is_some() {
+            stem = Some(format!(
+                "{}-selection",
+                stem.as_deref().unwrap_or("Molecule")
+            ));
+        }
         let background = recipe.background.paper(recipe.custom_background);
         let dpi = recipe.dpi.get();
         let pages = recipe.pages;
@@ -388,12 +426,13 @@ impl App {
                 #[cfg(target_arch = "wasm32")]
                 crate::web::after_paint().await;
                 #[cfg(target_arch = "wasm32")]
-                use reshiki::browser_render::publication;
+                use reshiki::browser_render::publication_scoped;
                 #[cfg(not(target_arch = "wasm32"))]
-                use reshiki::export::publication;
-                let p = publication(
+                use reshiki::export::publication_scoped;
+                let p = publication_scoped(
                     &engine,
                     doc,
+                    selection.as_deref(),
                     render_format,
                     pages,
                     editable,
@@ -403,7 +442,8 @@ impl App {
                 )
                 .await?;
                 let mut prepared = Prepared::new(p.bytes, format, stem, p.details, Kind::Figure);
-                prepared.recipe = Some(recipe);
+                // A selection belongs to this click, not to a repeat target.
+                prepared.recipe = selection.is_none().then_some(recipe);
                 prepared.directory = directory;
                 Ok::<_, String>(prepared)
             },
@@ -434,7 +474,7 @@ impl App {
         } else {
             self.tab.path.as_deref().and_then(source_identity)
         };
-        self.prepare_recipe(recipe).then(move |result| {
+        self.prepare_recipe(recipe, None).then(move |result| {
             let path = recent.path.clone();
             match result {
                 Ok(export) => export.save_again(path),

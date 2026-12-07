@@ -2821,6 +2821,19 @@ impl App {
             ]
             .spacing(6)
             .align_y(Alignment::Center),
+            (!self.tab.selected.is_empty()).then(|| {
+                reshiki::accessibility::button(
+                    "export-selection-figure",
+                    format!("Export selection as {figure}"),
+                    text("Export selection…").size(12),
+                )
+                .padding([7, 9])
+                .style(crate::appearance::secondary)
+                .on_press_maybe(
+                    (!self.tab.busy && !self.figure_exporting)
+                        .then_some(Message::ExportSelectionFigure(figure.code(), editable)),
+                )
+            }),
             row![
                 text("Structure").size(12),
                 hover_hint(
@@ -2876,7 +2889,7 @@ impl App {
                 text(if self.tab.selected.is_empty() {
                     "Copy and the files above use the full drawing."
                 } else {
-                    "Copy uses the selection · Files above use the full drawing."
+                    "Copy uses the selection · Export… saves the full drawing."
                 })
                 .size(11)
                 .style(muted_text),

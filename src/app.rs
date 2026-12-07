@@ -366,6 +366,7 @@ pub enum Message {
     /// drawing.
     ExportAgain,
     ExportFigure(&'static str, bool),
+    ExportSelectionFigure(&'static str, bool),
     CopySmiles,
     CopyAnalysis,
     CopyChemicalText,
