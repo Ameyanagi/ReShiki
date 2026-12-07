@@ -4174,13 +4174,16 @@ fn an_incomplete_saved_reference_takes_both_energies_from_later_species() {
 
 /// A 2→2 search whose bromides are relabelled iodides is stale: an iodide
 /// species batch in the same states is not saved as its reference, so a
-/// reopened drawing keeps the bromide one.
+/// reopened drawing keeps the bromide one, and the card's barrier stays the
+/// one from the bromide species.
 #[test]
 fn a_stale_search_keeps_its_saved_reference() {
     let (mut app, arrow, [.., br], _) = two_to_two_search();
     let search = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
     let saved = saved_search(&search).unwrap().separated_reactants_hartree;
     assert!(saved.is_some());
+    let bromide_barrier = app.xtb_card_separated_barrier(arrow, &search);
+    assert!(bromide_barrier.is_some());
     let bromide = app.tab.doc.reactions[0].products[1].atoms[0];
     for atom in [br, bromide] {
         app.tab.doc.atom_mut(atom).unwrap().element = "I".into();
@@ -4193,6 +4196,11 @@ fn a_stale_search_keeps_its_saved_reference() {
         optfreq_species(&mut app, 0.005);
     }
     assert!(app.tab.xtb.run.is_none(), "species only: {}", app.status);
+    assert_eq!(
+        app.xtb_card_separated_barrier(arrow, &search),
+        bromide_barrier,
+        "the iodide species are not the bromide saddle's reference"
+    );
     let file = app.tab.doc.file_json().unwrap();
     let reopened = Document::from_native_file(&file).unwrap();
     let references: Vec<_> = reopened

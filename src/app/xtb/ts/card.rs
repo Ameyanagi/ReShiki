@@ -848,7 +848,7 @@ impl App {
         // and the one from the complex becomes a note.
         let separated = result
             .filter(|_| encounter && barrier.is_some())
-            .and_then(|result| self.xtb_separated_barrier(&self.tab.doc, arrow, result));
+            .and_then(|result| self.xtb_card_separated_barrier(arrow, result));
         let unreliable =
             failed.is_some() || presentation.as_ref().is_some_and(|view| !view.reliable());
         let reference = if batch.is_some() {
@@ -879,7 +879,7 @@ impl App {
         content = if let Some(pair) = linked.filter(|_| barrier_refusal.is_none()) {
             let separated = pair.map(|result| {
                 encounter
-                    .then(|| self.xtb_separated_barrier(&self.tab.doc, arrow, result))
+                    .then(|| self.xtb_card_separated_barrier(arrow, result))
                     .flatten()
             });
             content
