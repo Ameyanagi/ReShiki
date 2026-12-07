@@ -905,15 +905,6 @@ fn palette_counts_assigned_and_inferred_arrows_together() {
 }
 
 #[test]
-fn species_title_formula_uses_plain_digits_and_the_requested_atoms() {
-    let (doc, _) = claisen();
-    assert_eq!(
-        species_formula(&doc, &doc.reactions[0].reactants[0].atoms).as_deref(),
-        Some("C5H8O")
-    );
-}
-
-#[test]
 fn barrier_support_uses_inferred_or_current_roles_without_requiring_an_atom_map() {
     let (doc, arrow) = drawn_claisen();
     let mut app = app(doc, arrow);

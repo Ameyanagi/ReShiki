@@ -13,6 +13,7 @@ use reshiki::qcdata::{
     Beta, CalcResult, Convergence, Frame, KCAL_PER_HARTREE, OrbitalSet, Orbitals, Settings, Source,
     Status, Task, XtbConventions,
 };
+pub(super) use reshiki::xtb_data::species::display_formula;
 use reshiki_xtb_jobs::OPTIMIZER_SEPARATOR;
 
 mod methods;
@@ -249,26 +250,6 @@ fn endpoint_species_formulas(frame: &Frame) -> Vec<String> {
     species
         .into_values()
         .map(|numbers| super::state::formula(&numbers))
-        .collect()
-}
-
-/// Set atom counts as subscripts while retaining isotope numbers in brackets.
-pub(super) fn display_formula(formula: &str) -> String {
-    let mut isotope = false;
-    formula
-        .chars()
-        .map(|character| {
-            match character {
-                '[' => isotope = true,
-                ']' => isotope = false,
-                '0'..='9' if !isotope => {
-                    return char::from_u32(character as u32 - '0' as u32 + '₀' as u32)
-                        .unwrap_or(character);
-                }
-                _ => {}
-            }
-            character
-        })
         .collect()
 }
 

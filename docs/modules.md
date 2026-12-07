@@ -496,6 +496,7 @@ explains how the crates and modules fit together.
 - `src/ts_search/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
 - `src/ts_search/discovery/test_fixtures.rs`: Shared fixtures for ordinary and limited single-arrow searches.
 - `src/ts_search/drawn.rs`: Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
+- `src/ts_search/launch.rs`: Freeze the calculation inputs and saved identity of a reviewed arrow.
 - `src/ts_search/test_fixtures.rs`: Shared transition-state search fixtures for the library and desktop tests.
 - `src/updates.rs`: Channel-aware release checks and verified, staged stable updates.
 - `src/updates/browser.rs`: Release checks and links in the browser, where the host page ships updates.
@@ -508,6 +509,8 @@ explains how the crates and modules fit together.
 - `src/workers.rs`: Worker modes
 - `src/xtb_agent.rs`: The worker-backed calculation hook for the CLI and MCP hosts.
 - `src/xtb_data.rs`: Calculation levels and run metadata shared by xTB callers.
+- `src/xtb_data/arrow.rs`: Transition-state mapping and endpoint identity in the direction of a drawn arrow.
+- `src/xtb_data/arrow/test_fixtures.rs`: Shared mapped reaction drawings for arrow and desktop tests.
 - `src/xtb_data/species.rs`: Drawn species labels, composition and isolated calculation inputs.
 - `src/xtb_data/ts.rs`: Search data used by both the saved-result views and native TS calculations.
 - `src/xtb_pool.rs`: A sendable potential backed by a thread-affine xTB session.

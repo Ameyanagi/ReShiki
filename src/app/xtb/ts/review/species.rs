@@ -2,10 +2,10 @@
 use super::super::energy::Species;
 use super::super::scheme::plan::{HYDROGEN, addition_note, hydrogen_drawing};
 use crate::app::xtb::state;
-use reshiki::chemistry::document as chemistry;
 use reshiki::document::Document;
 use reshiki::reactions::ts_plan::{self, Side, TsPlan, TsPlanError};
 use reshiki::reactions::{self, Participant, Reaction};
+use reshiki::xtb_data::species::counts;
 use std::collections::{BTreeMap, HashSet};
 
 pub(in crate::app::xtb::ts) use reshiki::xtb_data::species::{
@@ -18,16 +18,6 @@ pub(super) struct Input {
     pub unpaired: String,
     counts: Counts,
     species: Species,
-}
-
-fn counts(doc: &Document, ids: &[u64]) -> Result<Counts, String> {
-    let drawing = reshiki::editing::selection(doc, ids);
-    let prepared = chemistry::prepare(&drawing).map_err(|error| error.to_string())?;
-    prepared_counts(&prepared)
-}
-
-pub(super) fn species_formula(doc: &Document, atoms: &[u64]) -> Option<String> {
-    counts(doc, atoms).ok().map(|counts| formula(&counts))
 }
 
 pub(in crate::app::xtb::ts) fn has_drawn_transition_state(

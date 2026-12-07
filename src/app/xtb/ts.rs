@@ -1,26 +1,29 @@
 //! Transition-state searches and reaction-path previews from the reaction arrow.
+use super::is;
+use super::level::Level;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-use super::Action as XtbAction;
-use super::level::{self, Level};
-use super::{is, state};
+use super::{Action as XtbAction, level, state};
 use crate::app::{App, Message};
 use iced::Task;
 use iced::time::Instant;
 use reshiki::document::Document;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::qcdata;
 use reshiki::qcdata::{
-    self, CalcResult, Frame, Task as CalcTask, TransitionStateContext, TransitionStateId,
+    CalcResult, Frame, Task as CalcTask, TransitionStateContext, TransitionStateId,
     TransitionStateRun, XtbMethod,
 };
+use reshiki::reactions::Role;
 use reshiki::reactions::ts_plan::TsPlan;
-use reshiki::reactions::{Reaction, Role};
 use reshiki::science::ScienceError;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::ts_search::launch as search_launch;
+use reshiki::xtb_data::arrow::{self, endpoint_chemistry};
 use reshiki::xtb_data::ts::{Extras, SCF_RETRY_WARNING};
 pub(crate) use reshiki::xtb_data::ts::{FailedSearch, Retry, Stage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::xtb_data::ts::{SCF_ENDPOINT_WARNING, SCF_VERIFICATION_WARNING};
-use sha2::{Digest, Sha256};
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -376,26 +379,6 @@ pub(super) fn saved_search(result: &CalcResult) -> Option<&TransitionStateRun> {
     result.run.as_ref()?.transition_state.as_deref()
 }
 
-fn endpoint_chemistry(doc: &Document, reaction: &Reaction, role: Role) -> String {
-    let members: HashSet<_> = reaction
-        .participants(role)
-        .iter()
-        .flat_map(|participant| participant.atoms.iter().copied())
-        .collect();
-    let mut atoms: Vec<_> = doc
-        .atoms
-        .iter()
-        .filter(|atom| members.contains(&atom.id))
-        .collect();
-    // Insertion reassigns drawing IDs, so break map-number ties in drawing order.
-    atoms.sort_by_key(|atom| atom.map_num);
-    let ids: Vec<_> = atoms.iter().map(|atom| atom.id).collect();
-    format!(
-        "{:x}",
-        Sha256::digest(reshiki::science::baseline(doc, &ids))
-    )
-}
-
 pub(super) fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
     if !review::reaction_arrow(doc, arrow) {
         return None;
@@ -429,10 +412,10 @@ fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
     // change and each atom gives and gets as many H. Which donor fed which
     // acceptor was the run's own choice, pinned or by least motion, and is
     // not solved again here.
-    let drawn = card::BondChanges::from_plan(doc, &plan).0;
+    let drawn = arrow::mapping(doc, &plan);
     drawn.formed != search.mapping.formed
         || drawn.broken != search.mapping.broken
-        || !card::same_hydrogen_sites(&drawn, &search.mapping)
+        || !arrow::same_hydrogen_sites(&drawn, &search.mapping)
         || context.reactant_chemistry != endpoint_chemistry(doc, reaction, Role::Reactant)
         || context.product_chemistry != endpoint_chemistry(doc, reaction, Role::Product)
 }
@@ -459,14 +442,14 @@ impl App {
         let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
         let label = self.xtb_reaction_label(arrow);
         Some((
-            TransitionStateContext {
-                reactant_chemistry: endpoint_chemistry(doc, reaction, Role::Reactant),
-                product_chemistry: endpoint_chemistry(doc, reaction, Role::Product),
-                title: label.stored_title(),
-                reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
-                endpoint_complex: Some(plan.shape != (1, 1)),
-            },
-            card::BondChanges::from_plan(doc, &plan).0,
+            arrow::context(
+                doc,
+                reaction,
+                &plan,
+                label.stored_title(),
+                label.first_reactant(),
+            ),
+            arrow::mapping(doc, &plan),
         ))
     }
 
@@ -825,6 +808,7 @@ impl App {
         .then_some(session.as_ref())
     }
 
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     fn xtb_ts_begin(
         &mut self,
         arrow: u64,
@@ -834,8 +818,6 @@ impl App {
         (free_energy, endpoint_fallback): (bool, Option<Vec<energy::Species>>),
         retry: Option<Retry>,
     ) -> Task<Message> {
-        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
-        let _ = (images, endpoint_fallback);
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
         }
@@ -866,25 +848,7 @@ impl App {
             self.error = false;
             return Task::none();
         }
-        let method = level.method;
-        let config = state::Config {
-            // The run's electronic state and initial geometry use the
-            // ordinary xTB launch. The TS pipeline drives the actual task.
-            task: state::Task::Energy,
-            method,
-            charge,
-            unpaired,
-            solvent: level.solvent(),
-            xtb68: false,
-            accuracy: None,
-            temperature_k: None,
-            max_iterations: None,
-            threads: 1,
-            tight: false,
-            fixed: vec![],
-        };
-        let mut bonds = card::BondChanges::from_plan(&self.tab.doc, &plan);
-        bonds.0.automatic = match retry {
+        let automatic = match retry {
             Some(Retry::Gxtb(parent)) => self
                 .xtb_ts_source(arrow, parent)
                 .and_then(|stored| saved_search(&stored.result))
@@ -895,19 +859,42 @@ impl App {
                 .ts_card
                 .automatic_map((self.tab.file_epoch, arrow), &plan),
         };
-        let Ok(reaction) = reshiki::reaction_mapping::reaction(&self.tab.doc, arrow) else {
+        let Ok(frozen) = search_launch::prepare(
+            &self.tab.doc,
+            arrow,
+            plan,
+            search_launch::Options {
+                level,
+                images,
+                free_energy,
+                endpoint_fallback,
+                automatic,
+                charge,
+                unpaired,
+            },
+            |atoms| self.xtb_existing_molecule_name(atoms).map(str::to_owned),
+        ) else {
             return Task::none();
         };
-        let label = self.xtb_reaction_label(arrow);
-        let context = TransitionStateContext {
-            reactant_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Reactant),
-            product_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Product),
-            title: label.stored_title(),
-            reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
-            endpoint_complex: Some(plan.shape != (1, 1)),
+        let search = frozen.search;
+        let config = state::Config {
+            // The run's electronic state and initial geometry use the
+            // ordinary xTB launch. The TS pipeline drives the actual task.
+            task: state::Task::Energy,
+            method: search.level.method,
+            charge: frozen.charge,
+            unpaired: frozen.unpaired,
+            solvent: search.level.solvent,
+            xtb68: false,
+            accuracy: None,
+            temperature_k: None,
+            max_iterations: None,
+            threads: 1,
+            tight: false,
+            fixed: vec![],
         };
         self.xtb_begin(super::Request {
-            atoms: plan.start_atoms.clone(),
+            atoms: search.plan.start_atoms.clone(),
             config,
             spin_typed: true,
             keep_full: false,
@@ -915,24 +902,33 @@ impl App {
             search: None,
             reaction: Some(arrow),
             ts: Some(Request {
-                method,
-                solvent: level.solvent(),
-                arrow,
-                free_energy,
-                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                endpoint_fallback,
-                bonds,
-                context,
-                display_title: Some(label.title()),
-                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                plan,
-                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                drawings: scheme::run::Drawings::new(&self.tab.doc),
-                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                images,
+                method: search.level.method,
+                solvent: search.level.solvent,
+                arrow: frozen.arrow,
+                free_energy: search.free_energy,
+                endpoint_fallback: frozen.endpoint_fallback,
+                bonds: card::BondChanges(frozen.mapping),
+                context: frozen.context,
+                display_title: Some(frozen.display_title),
+                plan: search.plan,
+                drawings: search.drawings,
+                images: search.images,
                 retry,
             }),
         })
+    }
+
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+    fn xtb_ts_begin(
+        &mut self,
+        _arrow: u64,
+        _plan: TsPlan,
+        _images: usize,
+        _electronic_state: (i32, u32),
+        _options: (bool, Option<Vec<energy::Species>>),
+        _retry: Option<Retry>,
+    ) -> Task<Message> {
+        Task::none()
     }
 }
 
@@ -1006,20 +1002,8 @@ impl App {
         };
         let request = live.request.clone();
         self.tab.xtb.walsh.rerun(request.arrow);
-        let plan = &request.plan;
-        // Hydrogen interactions (order 0) are not covalent bonds.
-        let drawn_bonds: Vec<_> = self
-            .tab
-            .doc
-            .bonds
-            .iter()
-            .filter(|bond| {
-                bond.order > 0
-                    && plan.start_atoms.contains(&bond.a)
-                    && plan.start_atoms.contains(&bond.b)
-            })
-            .map(|bond| (bond.a, bond.b))
-            .collect();
+        // Read the current drawing once the starting model is ready.
+        let drawn_bonds = search_launch::drawn_bonds(&self.tab.doc, &request.plan);
         let Some(run) = self.tab.xtb.run.as_mut() else {
             return Task::none();
         };
