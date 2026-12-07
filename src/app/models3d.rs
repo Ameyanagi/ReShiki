@@ -233,8 +233,13 @@ impl App {
         let named = match generated {
             Ok((Generated::Model(model), field)) => self.model_succeeded(&job, model, field, None),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-            Ok((Generated::Refine(refinement), _)) => {
+            Ok((Generated::Refine(Some(refinement)), _)) => {
                 return self.start_model_refinement(job, refinement);
+            }
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            Ok((Generated::Refine(None), _)) => {
+                self.record_model_failure(vec![], Failure::no_atoms_to_refine());
+                return self.xtb_model_finished(key, None);
             }
             Err(failure) => {
                 self.record_model_failure(job.prepared.ids().to_vec(), failure);
@@ -620,7 +625,8 @@ impl App {
         reaction: Option<u64>,
     ) -> Task<Message> {
         let (atoms, display) = match stages::source(&self.tab.doc, atoms, display, generation) {
-            Ok(source) => source,
+            Ok(Some(source)) => source,
+            Ok(None) => return Task::none(),
             Err(reason) => {
                 self.status = reason.into();
                 self.error = true;

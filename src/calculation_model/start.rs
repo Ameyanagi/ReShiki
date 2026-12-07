@@ -80,6 +80,9 @@ fn generate(build: &Build, client: &Client, cancel: &Cancel) -> Result<Optimized
 }
 
 /// Run on a blocking thread. Dropping a pending geometry request stops its worker.
+///
+/// The supplied charge and spin are treated as typed values, as in desktop TS
+/// runs. This skips the parity correction for untyped spin after refinement.
 pub fn start(
     doc: &Document,
     atoms: &[u64],
@@ -106,7 +109,10 @@ pub fn start(
             Decision::Cluster(model) => staged = Some(*model),
             Decision::Generate(settings) => {
                 let (ids, _) = stages::source(doc, atoms.to_vec(), Display::Both, settings)
-                    .map_err(StartError::Source)?;
+                    .map_err(StartError::Source)?
+                    .ok_or(StartError::Source(
+                        "The 3D model is out of date; update it first",
+                    ))?;
                 let build = Build::prepare(doc, &ids, settings)?;
                 progress(Progress::Generating);
                 let exe = executable().map_err(Failure::other)?;
@@ -115,7 +121,8 @@ pub fn start(
                 let optimized = generate(&build, &client, cancel)?;
                 let (mut model, note) = match build.generated(doc, &optimized)? {
                     Generated::Model(model) => (model, None),
-                    Generated::Refine(refinement) => {
+                    Generated::Refine(None) => return Err(Failure::no_atoms_to_refine().into()),
+                    Generated::Refine(Some(refinement)) => {
                         progress(Progress::Refining(refinement.method()));
                         let started = Instant::now();
                         let result = run::run(&exe, refinement.job(threads), cancel, |event| {

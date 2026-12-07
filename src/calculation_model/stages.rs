@@ -80,19 +80,19 @@ pub fn decide(
 }
 
 /// The atoms and display for an Update come from the linked model.
+/// A target that no longer exists has no source.
 pub fn source(
     doc: &Document,
     atoms: Vec<u64>,
     display: Display,
     generation: ModelGeneration,
-) -> Result<(Vec<u64>, Display), &'static str> {
+) -> Result<Option<(Vec<u64>, Display)>, &'static str> {
     let Some(index) = generation.target else {
-        return Ok((atoms, display));
+        return Ok(Some((atoms, display)));
     };
-    let model = doc
-        .models
-        .get(index)
-        .ok_or("The 3D model is out of date; update it first")?;
+    let Some(model) = doc.models.get(index) else {
+        return Ok(None);
+    };
     let atoms = model.chemistry_ids(doc);
     if atoms
         .first()
@@ -111,7 +111,7 @@ pub fn source(
     {
         return Err("No 3D model: the structure has geometry from a file");
     }
-    Ok((atoms, model.display))
+    Ok(Some((atoms, model.display)))
 }
 
 pub struct Build {
@@ -128,7 +128,7 @@ pub struct Build {
 pub enum Generated {
     Model(Model3d),
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    Refine(Refinement),
+    Refine(Option<Refinement>),
 }
 
 impl Build {
@@ -182,9 +182,12 @@ impl Build {
             optimized.force_field,
             self.strict_error.as_ref(),
         ) {
-            return Refinement::new(_doc, &self.prepared, model, optimized)
-                .map(Generated::Refine)
-                .ok_or_else(|| Failure::other("No atoms to refine"));
+            return Ok(Generated::Refine(Refinement::new(
+                _doc,
+                &self.prepared,
+                model,
+                optimized,
+            )));
         }
         Ok(Generated::Model(model))
     }
@@ -236,6 +239,11 @@ pub struct Failure {
 }
 
 impl Failure {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub fn no_atoms_to_refine() -> Self {
+        Self::other("No atoms to refine")
+    }
+
     pub fn other(error: impl std::fmt::Display) -> Self {
         Self {
             message: format!("Can't build a starting 3D structure: {error}"),

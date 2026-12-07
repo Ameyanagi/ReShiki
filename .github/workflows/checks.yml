@@ -714,7 +714,7 @@ jobs:
           RESHIKI_REQUIRE_INCHI_HELPER: "1"
           RESHIKI_DATA_DIR: ${{ runner.temp }}/reshiki-xtb-tests
         run: |
-          cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb,test-fixtures --lib --bin reshiki -- app::xtb:: app::nmr:: app::context_menu:: app::workspace:: app::command_palette:: app::models3d:: app::updates:: app::shortcuts:: app::dispatch app::shortcut_focus app::help:: app::inspector_pages:: app::document_styles:: app::theme_generator:: app::github:: app::joining:: app::graphics:: app::compound_numbers:: app::profile_animation:: cli:: ts_search:: xtb_agent:: xtb_pool:: launch::mcp
+          cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb,test-fixtures --lib --bin reshiki -- app::xtb:: app::nmr:: app::context_menu:: app::workspace:: app::command_palette:: app::models3d:: app::updates:: app::shortcuts:: app::dispatch app::shortcut_focus app::help:: app::inspector_pages:: app::document_styles:: app::theme_generator:: app::github:: app::joining:: app::graphics:: app::compound_numbers:: app::profile_animation:: calculation_model:: cli:: ts_search:: xtb_agent:: xtb_pool:: launch::mcp
   xtb-windows-packages:
     name: Unsigned Windows xTB (${{ matrix.arch }})
     needs: scope
