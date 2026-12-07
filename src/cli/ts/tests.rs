@@ -594,8 +594,9 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
             "irc" => summary.report.connects = false,
             _ => unreachable!(),
         }
-        let (success, table, _, json) = finish_report(&summary);
+        let (success, table, stderr, json) = finish_report(&summary);
         assert!(!success, "{failure}");
+        assert!(!stderr.contains("--images"), "{stderr}");
         let barrier = table
             .lines()
             .find(|line| line.starts_with("Barrier"))
@@ -625,6 +626,56 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
             );
             assert!(!text.contains("Barrier"));
         }
+    }
+}
+
+#[test]
+fn failed_saddle_hides_the_barrier_and_suggests_a_finer_band() {
+    for (method, label, images, converged, worker_failed, hint) in [
+        (Method::Gfn2, "GFN2-xTB", 15, true, false, Some(21)),
+        (Method::Gxtb, "g-xTB", 15, true, false, Some(21)),
+        (Method::Gfn2, "GFN2-xTB", 22, true, false, Some(24)),
+        (Method::Gfn2, "GFN2-xTB", 24, true, false, None),
+        (Method::Gfn2, "GFN2-xTB", 15, false, false, None),
+        (Method::Gfn2, "GFN2-xTB", 15, true, true, None),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = command(directory.path());
+        command.method = method;
+        command.images = images;
+        let mut summary = summary(&command);
+        summary.report.neb_converged = converged;
+        summary.report.saddle_converged = false;
+        summary.report.saddle_reason = reshiki_optimize::ts::SaddleReason::HessianBudgetExhausted;
+        summary.report.irc = None;
+        summary.report.connects = false;
+        if worker_failed {
+            summary.worker_check = Err("SCF failed".into());
+        }
+
+        let (success, table, stderr, json) = finish_report(&summary);
+        assert!(!success);
+        assert!(
+            table.contains(&format!(
+                "Barrier       unavailable · {label} candidate is unverified"
+            )),
+            "{table}"
+        );
+        assert_eq!(json["barriers"]["verified"], false);
+        assert!(json["barriers"]["forward"].is_null());
+        assert!(json["barriers"]["reverse"].is_null());
+        let mut reason = if worker_failed {
+            "worker check failed: SCF failed".to_owned()
+        } else {
+            "saddle refinement did not converge (recovery Hessian budget exhausted)".to_owned()
+        };
+        if let Some(finer) = hint {
+            use std::fmt::Write as _;
+            write!(reason, " · try a finer band with --images {finer}").unwrap();
+        }
+        assert_eq!(json["failure_reason"], reason);
+        assert_eq!(json["barriers"]["reason"], reason);
+        assert_eq!(stderr, format!("reshiki: {reason}\n"));
     }
 }
 
@@ -1159,7 +1210,7 @@ fn ceiling_reason_and_optional_probe_failure_reach_cli_report() {
     );
     assert_eq!(
         json["failure_reason"],
-        "saddle refinement did not converge (energy ceiling exhausted)"
+        "saddle refinement did not converge (energy ceiling exhausted) · try a finer band with --images 11"
     );
 }
 

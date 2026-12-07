@@ -102,7 +102,7 @@ mod report {
     use reshiki_optimize::ts::{
         Event, IMAGINARY_CM1, ReactiveStart, SaddleReason, TsError, TsReport,
     };
-    use reshiki_xtb_worker::protocol::{Engine, Method};
+    use reshiki_xtb_worker::protocol::Engine;
     use serde_json::json;
     use std::{
         fs,
@@ -565,11 +565,22 @@ mod report {
                         .map(|reason| format!("IRC failed: {reason}"))
                 })
                 .or_else(|| {
-                    skipped_irc_reason(
+                    let reason = skipped_irc_reason(
                         self.report.saddle_converged,
                         self.report.saddle_reason,
                         self.report.imaginary,
-                    )
+                    )?;
+                    let images = self.command.images;
+                    let finer = (images + 6).min(Ts::MAX_IMAGES);
+                    if (!self.report.saddle_converged
+                        || self.report.saddle_reason != SaddleReason::Stationary)
+                        && self.command.refine.is_none()
+                        && self.report.neb_converged
+                        && finer > images
+                    {
+                        return Some(format!("{reason} · try a finer band with --images {finer}"));
+                    }
+                    Some(reason)
                 })
                 .or_else(|| self.scf.verification_warning())
                 .or_else(|| {
@@ -588,11 +599,6 @@ mod report {
                         ))
                     .then(|| "IRC did not connect the reactant and product".into())
                 })
-        }
-
-        fn barriers_allowed(&self) -> bool {
-            self.scf.verification_stage().is_none()
-                && (self.command.target_method() != Method::Gxtb || self.failure_reason().is_none())
         }
 
         pub fn write_table(&self, out: &mut dyn Write) -> Result<(), CliError> {
@@ -654,7 +660,7 @@ mod report {
             if let Some(source) = self.source_report {
                 write_retained(source, out)?;
             }
-            let barrier = if self.barriers_allowed() {
+            let barrier = if self.failure_reason().is_none() {
                 format!(
                     "forward {:.2} kcal/mol · reverse {:.2} kcal/mol",
                     report.forward_barrier_kcal(),
@@ -663,7 +669,10 @@ mod report {
             } else if let Some(stage) = self.scf.verification_stage() {
                 format!("unavailable · SCF retry settings used during {stage}")
             } else {
-                "unavailable · g-xTB candidate is unverified".into()
+                format!(
+                    "unavailable · {} candidate is unverified",
+                    self.command.method_label()
+                )
             };
             let path = if self.command.refine.is_some() {
                 format!("R / TS / P profile · saddle {saddle} {} steps", self.steps)
@@ -926,10 +935,10 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 "barriers": {
                     "method": method,
                     "units": "kcal/mol",
-                    "verified": self.failure_reason().is_none(),
-                    "reason": self.scf.verification_warning(),
-                    "forward": self.barriers_allowed().then(|| report.forward_barrier_kcal()),
-                    "reverse": self.barriers_allowed().then(|| report.reverse_barrier_kcal()),
+                    "verified": failure.is_none(),
+                    "reason": failure.as_deref(),
+                    "forward": failure.is_none().then(|| report.forward_barrier_kcal()),
+                    "reverse": failure.is_none().then(|| report.reverse_barrier_kcal()),
                 },
                 "methods": {
                     "energies": method,
