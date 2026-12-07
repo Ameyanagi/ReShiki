@@ -382,6 +382,13 @@ const reattach = async (page) => {
 const sources = async (page) => {
   const outcome = await page.evaluate(async () => {
     const fixtures = "../../../crates/io/tests/fixtures/orbital-scene/";
+    // The butadiene Molden file with only a beta column.
+    const molden = await (await fetch(`${fixtures}butadiene-gfn2.molden`)).text();
+    const betaOnly = URL.createObjectURL(
+      new Blob([
+        molden.replaceAll("Spin= Alpha", "Spin= Beta").replace(/Occup= *2\.0*/g, "Occup= 1.0"),
+      ]),
+    );
     const make = (attributes) => {
       const viewer = document.createElement("reshiki-viewer");
       for (const [name, value] of Object.entries(attributes)) viewer.setAttribute(name, value);
@@ -411,6 +418,14 @@ const sources = async (page) => {
         orbitals: "0",
       }),
     };
+    viewers.beta = make({ src: betaOnly, format: "molden", orbital: "0", orbitals: "0" });
+    // An orbital asked for from the first one's `error` listener decides
+    // `ready`.
+    const recovered = make({ src: `${fixtures}butadiene.rsk`, orbital: "nonsense" });
+    recovered.addEventListener("error", () => recovered.setAttribute("orbital", "HOMO"), {
+      once: true,
+    });
+    viewers.recovered = recovered;
     // An orbital asked for while the first one builds decides `ready`.
     const raced = make({ src: `${fixtures}butadiene.rsk` });
     const status = raced.shadowRoot.querySelector(".status");
@@ -431,6 +446,12 @@ const sources = async (page) => {
     out.renamed = [...index.shadowRoot.querySelector("select").options]
       .filter((option) => !option.disabled)
       .map((option) => option.textContent);
+    const betaPicker = viewers.beta.shadowRoot.querySelector("select");
+    out.betaPicker = [
+      betaPicker.querySelectorAll("option:not(:disabled)").length,
+      betaPicker.value,
+    ];
+    URL.revokeObjectURL(betaOnly);
     out.spun = viewers.spin.shadowRoot.querySelectorAll("select option:not(:disabled)").length;
     for (const viewer of Object.values(viewers)) viewer.remove();
     return out;
@@ -448,6 +469,9 @@ const sources = async (page) => {
   assert.equal(outcome.raced.events, 1, "the later orbital's error rejects ready");
   assert.equal(outcome.spin.ok > 0, true);
   assert.equal(outcome.spun, 1, "an unprefixed index lists the alpha orbital only");
+  assert.deepEqual(outcome.beta, { ok: 22 });
+  assert.deepEqual(outcome.betaPicker, [1, "0"], "on a beta-only file, 0 is its beta orbital");
+  assert.deepEqual(outcome.recovered, { ok: 22 }, "an orbital set in the error listener wins");
 };
 
 // A page's accent wins over the dark theme's.

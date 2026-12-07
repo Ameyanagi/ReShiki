@@ -80,10 +80,10 @@ const token = (entry) =>
   (typeof entry.orbital === "object" ? `ibo:${entry.orbital.ibo}` : String(entry.orbital));
 // Whether a listed orbital (with its `index` in its spin column) is the one
 // an attribute names.
-// Without `beta:`, an attribute names the alpha column, as showOrbitals
-// reads it.
-const names = (entry, { orbital, spin = "alpha" }) =>
-  (entry.spin ?? "alpha") === spin &&
+// Without a spin, an attribute names `unprefixed`: the alpha column, or the
+// only column a file keeps, as showOrbitals reads it.
+const names = (entry, { orbital, spin }, unprefixed) =>
+  (entry.spin ?? "alpha") === (spin ?? unprefixed) &&
   (typeof orbital === "string"
     ? plain(entry.label) === plain(orbital)
     : typeof orbital === "object"
@@ -186,6 +186,8 @@ export class ReshikiViewer extends HTMLElement {
   #iso = 0.05;
   #shown = [];
   #entries = [];
+  // The spin column an orbital without `beta:` names.
+  #unprefixed = "alpha";
   #moving = false;
   #rest;
   #wheeling;
@@ -486,7 +488,8 @@ export class ReshikiViewer extends HTMLElement {
     } catch (error) {
       if (!current()) return;
       this.#error(error, error.code === "failed" ? "Orbital needs full results" : error.message);
-      throw error;
+      // An `error` listener may already have asked for another orbital.
+      if (current()) throw error;
     }
   }
 
@@ -515,10 +518,11 @@ export class ReshikiViewer extends HTMLElement {
       counts[spin] = (counts[spin] ?? -1) + 1;
       return { ...entry, index: counts[spin] };
     });
+    this.#unprefixed = counts.alpha === undefined && counts.beta !== undefined ? "beta" : "alpha";
     const drawable = indexed.filter((entry) => entry.available);
     const named = list(this.getAttribute("orbitals")).map(pick);
     this.#entries = named.length
-      ? drawable.filter((entry) => named.some((picked) => names(entry, picked)))
+      ? drawable.filter((entry) => named.some((picked) => names(entry, picked, this.#unprefixed)))
       : drawable.filter((entry) => {
           if (typeof entry.orbital === "object") return true;
           const offset = frontier(entry.label);
@@ -552,7 +556,7 @@ export class ReshikiViewer extends HTMLElement {
     const select = this.#$("select");
     const chosen =
       this.#shown.length === 1
-        ? this.#entries.findIndex((entry) => names(entry, this.#shown[0]))
+        ? this.#entries.findIndex((entry) => names(entry, this.#shown[0], this.#unprefixed))
         : -1;
     select.value = chosen >= 0 ? String(chosen) : "several";
     this.#$("input[part=iso]").value = String(isoPosition(this.#iso));

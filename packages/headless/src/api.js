@@ -100,7 +100,7 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       await api.init();
       const id = ++scenes;
       // The scene lives where it opened: that worker, or this thread.
-      const [info, pin] = await figure("openScene", [id, bytes(data), format, options.result], {
+      const [info, pin] = await figure("openScene", [id, bytes(data), format, result], {
         report: true,
       });
       // Set as soon as close() is called, even if that close must be retried.

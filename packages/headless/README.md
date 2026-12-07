@@ -258,9 +258,10 @@ reader can turn, zoom and, on a reaction path, scrub or play.
 - Attributes: `src` (a `.rsk`, or a URL whose path ends in `.molden`),
   `format` and `result` (an index) as `openScene` takes them; `orbital`, one
   or more orbitals to show (`HOMO`, `LUMO+1`, an index in its spin column,
-  `ibo:0`, each after `beta:` for the beta column, else alpha);
-  `orbitals`, the picker's list, named the same way (by default HOMO−3 to LUMO+3, where the file
-  keeps their coefficients, and a path's localized orbitals); `iso`; `frame`
+  `ibo:0`, each after `beta:` for the beta column, else alpha or the only
+  column kept); `orbitals`, the picker's list, named the same way (by
+  default HOMO−3 to LUMO+3, where the file keeps their coefficients, and a
+  path's localized orbitals); `iso`; `frame`
   (an index, `R`, `TS` or `P`); `rotation` (`w x y z`); `theme` (`light`,
   `dark` or `auto`); and `controls`, the controls to show out of `frame`,
   `play`, `picker`, `iso`, `zoom` and `reset` (all by default).

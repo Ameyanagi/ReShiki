@@ -344,7 +344,8 @@ impl Scene {
     /// results), or of the first result with orbital coefficients: a
     /// single-geometry result, else a reaction path at its transition state.
     /// A light save with no coefficients at all opens its first result with
-    /// orbitals, as `Some(i)` would, to show its molecule and levels.
+    /// orbitals in file order, as `Some(i)` would, to show its molecule and
+    /// levels.
     pub fn open(doc: &Document, result: Option<usize>) -> Result<Self, Problem> {
         let results = &doc.science.results;
         let (result, (source, frame)) = match result {
@@ -358,17 +359,22 @@ impl Scene {
                 (i, found)
             }
             None => {
-                let first = |need_rows| {
-                    let mut stored = results.iter().enumerate();
-                    stored
-                        .clone()
-                        .find_map(|(i, s)| Some((i, single(doc, &s.result, need_rows)?)))
-                        .or_else(|| {
-                            stored.find_map(|(i, s)| Some((i, path(&s.result, need_rows)?)))
+                let mut stored = results.iter().enumerate();
+                stored
+                    .clone()
+                    .find_map(|(i, s)| Some((i, single(doc, &s.result, true)?)))
+                    .or_else(|| {
+                        stored
+                            .clone()
+                            .find_map(|(i, s)| Some((i, path(&s.result, true)?)))
+                    })
+                    .or_else(|| {
+                        stored.find_map(|(i, s)| {
+                            let found =
+                                single(doc, &s.result, false).or_else(|| path(&s.result, false))?;
+                            Some((i, found))
                         })
-                };
-                first(true)
-                    .or_else(|| first(false))
+                    })
                     .ok_or_else(|| failed("This file has no orbitals"))?
             }
         };
