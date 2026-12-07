@@ -1,9 +1,9 @@
 {
   "catalog": "ReShiki retained aliases 1",
   "schema": 1,
-  "entry_count": 85,
-  "alias_count": 97,
-  "data_sha256": "f49943ea10c21c8d49c4b743acbbe84a0903117ddc2d934b7c4b16dc1aec7769",
+  "entry_count": 87,
+  "alias_count": 99,
+  "data_sha256": "121e26849d56e906276ec6fef252681dfe26d43e7ec93a19d1e33ec6e0ed918f",
   "opsin": {
     "version": "3.0-SNAPSHOT",
     "commit": "42e87ac6efb1bd9f578986f5ea7ee1faa8e93c91",
@@ -101,6 +101,7 @@
   "adaptations": [
     "Finite selected OPSIN retained names and complete functional-class names; per-alias source token references remain in data.json.",
     "Independent explicit graphs index complete names; catalog order defines stable display order.",
+    "Ozone and hydrazoic acid use pinned OPSIN tokens as exact-graph fallbacks when systematic generation rejects the structure.",
     "One existing ChEBI retained (+)-lactic acid equivalence is selected; no other optical signs are inferred.",
     "Twenty amino-acid template identities, five usual nucleobase identities and ten Haworth sugar identities use the frozen asset SMILES (tautomer_smiles when specified).",
     "The separate frozen 7H adenine and guanine graphs retain plain OPSIN names, whose bundled tokens encode 7H; explicit 9H and 7H aliases never relax tautomer identity.",
