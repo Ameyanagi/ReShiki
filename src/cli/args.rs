@@ -910,8 +910,13 @@ fn ts(options: &Options) -> Result<Command, String> {
             })
             .transpose()
     };
-    let images = count(options.images.as_deref(), "--images", 5, 24)?
-        .unwrap_or_else(|| reshiki_optimize::ts::TsOptions::default().images);
+    let images = count(
+        options.images.as_deref(),
+        "--images",
+        5,
+        crate::qcdata::MAX_TS_IMAGES,
+    )?
+    .unwrap_or_else(|| reshiki_optimize::ts::TsOptions::default().images);
     let workers = count(options.workers.as_deref(), "--workers", 1, 8)?.unwrap_or_else(|| {
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         4.min(cpus).min(images - 2)

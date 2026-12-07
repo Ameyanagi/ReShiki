@@ -2181,8 +2181,60 @@ fn refine_highest_resumes_current_band_and_reopened_result_uses_a_finer_path() {
             &run.ts.as_ref().unwrap().request,
             run.launch.as_ref().unwrap()
         ),
-        Some(job::SearchPath::Finer(20))
+        Some(job::SearchPath::Finer(11))
     ));
+}
+
+#[test]
+fn finer_retry_increases_the_previous_path_density() {
+    for previous in [15, 20] {
+        for saved in [false, true] {
+            let (mut app, arrow) = start();
+            finish_model(&mut app);
+            let run = app.tab.xtb.run.as_mut().unwrap();
+            let serial = run.serial;
+            run.ts.as_mut().unwrap().request.images = previous;
+            let outcome = if saved {
+                let mut report = example_report(run.launch.as_ref().unwrap());
+                let data = Arc::get_mut(&mut report).unwrap();
+                data.result.status = Status::NotConverged {
+                    reason: "Saddle refinement did not converge".into(),
+                };
+                data.result
+                    .trajectory
+                    .as_mut()
+                    .unwrap()
+                    .energies_hartree
+                    .resize(previous, -5.);
+                data.extras.saddle_converged = false;
+                Ok(report)
+            } else {
+                Err(crate::app::xtb::state::Failure::Other(
+                    "Search failed".into(),
+                ))
+            };
+            send(&mut app, XtbAction::TsEvent(serial, Event::Done(outcome)));
+            if saved {
+                let file = app.tab.doc.file_json().unwrap();
+                app = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+            }
+            send(
+                &mut app,
+                XtbAction::Ts(Action::Retry(arrow, Retry::FinerPath)),
+            );
+            send(
+                &mut app,
+                XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
+            );
+            let run = app.tab.xtb.run.as_ref().unwrap();
+            let expected = if previous == 15 { 21 } else { 24 };
+            assert_eq!(
+                run.ts.as_ref().unwrap().request.images,
+                expected,
+                "saved={saved}"
+            );
+        }
+    }
 }
 
 #[test]

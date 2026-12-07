@@ -3,7 +3,7 @@ use super::super::{
     Action as XtbAction, CalcTask, Page, available,
     tone::{Tone, line},
 };
-use super::{Action as TsAction, Retry, energy::Species, scheme};
+use super::{Action as TsAction, Retry, card, energy::Species, path_energies, scheme};
 use crate::app::reaction_mapping::{Preview, calculate, with_roles};
 use crate::app::xtb::level::Use;
 use crate::app::{App, InspectorTab, Message};
@@ -11,6 +11,7 @@ use crate::canvas::{BondChangeKind, BondChangeMark, HydrogenChip, HydrogenTone, 
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
+use reshiki::qcdata::MAX_TS_IMAGES;
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
 use reshiki::reactions::{
     self,
@@ -925,9 +926,6 @@ impl Dialog {
     }
 
     fn images(&self) -> Result<usize, String> {
-        if self.retry.is_some() {
-            return Ok(20);
-        }
         path_images(&self.path_points)
     }
 
@@ -1870,6 +1868,25 @@ impl App {
         self.xtb_review_open_inner(Mode::TransitionState, Some(arrow), true, Some(retry), false)
     }
 
+    fn xtb_finer_path_images(&self, arrow: u64) -> usize {
+        // Prefer the request when an interrupted run leaves an older result in
+        // the card. Reopened files retain the completed band's scalar energies.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(super::super::Outcome::Failed(failed)) = &self.tab.xtb.outcome
+            && let Some(request) = failed.ts().filter(|request| request.arrow == arrow)
+        {
+            return (request.images + 6).min(MAX_TS_IMAGES);
+        }
+        if let card::ArrowResult::Found(result) = self.xtb_ts_card_result(arrow) {
+            let images = path_energies(result).len();
+            // An endpoint-only record does not establish the previous NEB density.
+            if images >= 5 {
+                return (images + 6).min(MAX_TS_IMAGES);
+            }
+        }
+        20
+    }
+
     fn xtb_review_open_inner(
         &mut self,
         mode: Mode,
@@ -2069,7 +2086,11 @@ impl App {
             task,
             free_energy,
             inputs,
-            path_points: DEFAULT_PATH_POINTS.into(),
+            path_points: match retry {
+                Some(Retry::FinerPath) => self.xtb_finer_path_images(arrow).to_string(),
+                Some(_) => "20".into(),
+                None => DEFAULT_PATH_POINTS.into(),
+            },
             edit_species,
             advanced: false,
             mapping,

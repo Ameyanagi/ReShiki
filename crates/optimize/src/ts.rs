@@ -426,8 +426,11 @@ impl Search<'_> {
                 "expected one finite positive mass per atom".into(),
             ));
         }
-        if !(5..=24).contains(&self.options.images) {
-            return Err(TsError::Invalid("images must be in 5..=24".into()));
+        if !(5..=reshiki_qcdata::MAX_TS_IMAGES).contains(&self.options.images) {
+            return Err(TsError::Invalid(format!(
+                "images must be in 5..={}",
+                reshiki_qcdata::MAX_TS_IMAGES
+            )));
         }
         if !self.options.saddle_headroom_kcal.is_finite() || self.options.saddle_headroom_kcal < 0.
         {
