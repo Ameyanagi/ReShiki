@@ -444,7 +444,7 @@ impl App {
         iso: f32,
         frame: usize,
     ) -> Vec<(usize, String)> {
-        let Some(cursor) = path.arc_lengths_sqrt_amu_bohr.get(frame).copied() else {
+        let Some(cursor) = path.orbital_coordinates().get(frame).copied() else {
             return vec![];
         };
         let mut samples: Vec<_> = (0..plot.samples()).collect();
@@ -592,7 +592,7 @@ pub(in crate::app::xtb) fn export_figure(
     cache: &mut std::collections::HashMap<usize, Arc<[Mesh; 2]>>,
 ) -> Result<(Figure, Arc<[Mesh; 2]>), String> {
     let coordinate = *path
-        .arc_lengths_sqrt_amu_bohr
+        .orbital_coordinates()
         .get(frame)
         .ok_or("Missing orbital frame.")?;
     let i = path_animation::nearest_sample(&plot.diagram, coordinate, |_| true).unwrap_or(0);
@@ -632,4 +632,42 @@ pub(in crate::app::xtb) fn export_figure(
     };
     cache.insert(i, meshes.clone());
     Ok((figure(draw::EXPORT_ORBITAL, appearance), meshes))
+}
+
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+mod tests {
+    use super::super::irc;
+    use super::super::tests::{HOMO, app_with_diagram, diagram, sample_key, with_coefficients};
+    use super::*;
+
+    #[test]
+    fn placed_and_exported_orbitals_use_the_paths_sample_coordinates() {
+        let (app, result) = app_with_diagram();
+        let orbital = Orbital::Canonical(HOMO);
+        let appearance = app.tab.xtb.orbitals.appearance();
+        let mut path = irc::saved(&result).unwrap().clone();
+        let frame = path.ts_index;
+        assert_eq!(path.arc_lengths_sqrt_amu_bohr[frame], 0.);
+        for forming_distances in [vec![3.6, 2.4, 1.5], vec![]] {
+            path.forming_distances_angstrom = forming_distances;
+            let mut spectrum = diagram(path.orbital_coordinates());
+            with_coefficients(&mut spectrum);
+            path.orbitals.publish(Arc::new(spectrum));
+            let plot = Plot::new(&path).unwrap();
+            let expected = sample_key(&plot.diagram, &path, HOMO, frame, appearance.0);
+
+            let placed = App::xtb_path_figure(&path, orbital, frame, appearance, false).unwrap();
+            let mut exported = std::collections::HashMap::new();
+            export_figure(&path, &plot, orbital, frame, appearance, &mut exported).unwrap();
+            assert_eq!(
+                (
+                    placed.orbital.result,
+                    exported.into_keys().collect::<Vec<_>>()
+                ),
+                (expected, vec![frame]),
+                "forming distances: {:?}",
+                path.forming_distances_angstrom
+            );
+        }
+    }
 }

@@ -379,14 +379,15 @@ pub const CAPTION_PLACES: u32 = 40;
 pub const DRAWING_ELEMENTS: u32 = 40;
 /// Editable circular bends on placed compression tubing.
 pub const TUBE_BENDS: u32 = 41;
-/// Calculation frames and results stored with molecules (xTB).
+/// Calculation frames, results, and placed IR spectra.
 pub const CALCULATIONS: u32 = 42;
-/// Editable reaction energy profiles with linked calculation provenance.
+/// Editable reaction energy profiles and 3D model frame atom order.
 pub const ENERGY_PROFILES: u32 = 43;
 /// Per-step arrow links on reaction scheme energy profiles.
 pub const SCHEME_PROFILE_LINKS: u32 = 44;
-/// Profiles that split a single drawn arrow into elementary steps or preserve an unresolved gap.
+/// Profiles with elementary steps or unresolved gaps.
 pub const ELEMENTARY_PROFILE_STEPS: u32 = 45;
+/// User-pinned and imported chemical atom maps, and manually placed 3D model frames.
 pub const MAP_PINS: u32 = 46;
 /// Resting-state roles, placed profile references and catalytic-cycle links.
 pub const PROFILE_REFERENCES: u32 = 47;
@@ -398,12 +399,14 @@ pub const UV_FIGURES: u32 = 47;
 pub const ARROW_ATOM_PAIRS: u32 = 47;
 /// Placed reaction-path animations linked to their path result (same release).
 pub const PATH_ANIMATIONS: u32 = 47;
-/// Rigid forming-distance paths with Woodward–Hoffmann symmetry labels.
+/// Rigid forming-distance paths with Woodward–Hoffmann symmetry labels, and placed orbital path diagrams.
 pub const FORMING_DISTANCE_SCAN: u32 = 48;
 /// The drawing's calculation level: method and solvent the next run uses.
 pub const CALC_LEVEL: u32 = 49;
 /// Placed MO diagram frames sized for the linear energy layout.
 pub const MO_ENERGY_AXES: u32 = 50;
+/// Independently optimized endpoint results stored with transition-state searches.
+pub const INDEPENDENT_ENDPOINTS: u32 = 51;
 /// Placed MO diagram frames sized for a marked break in the energy axis.
 pub const MO_AXIS_BREAKS: u32 = 52;
 
@@ -420,9 +423,12 @@ pub const MO_AXIS_BREAKS: u32 = 52;
 /// Reference or Illustration molecule or arrow, color by origin settings, figure panels,
 /// lasting layouts, arrow bodies, arcs, callout leaders, condition icons, catalytic
 /// cycles or equipment pieces require version 40. Custom compression-tube
-/// routes require version 41. Calculation frames and results require version 42.
-/// Reaction energy profiles require version 43 and per-step arrow links require version 44.
+/// routes require version 41. Calculation frames, results, and placed IR spectra
+/// require version 42. Reaction energy profiles and 3D frame atom order require
+/// version 43. Per-step arrow links require version 44.
 /// Profiles with unresolved gaps or several steps for one drawn arrow require version 45.
+/// Pinned atom maps and manually placed 3D model frames require version 46.
+/// Placed orbital path diagrams require version 48.
 /// Optional atom-label settings, including steroid α/β display, retain this
 /// version; older readers may ignore those presentation preferences.
 /// Optional per-highlight style overrides belong to version 40's highlight
@@ -465,15 +471,16 @@ pub const MO_AXIS_BREAKS: u32 = 52;
 /// | 39 | Names in property captions: a name line and custom names. |
 /// | 40 | Property-caption decimal places and compound-number metadata; drawing styles, object purpose, color by origin, panels and lasting layouts, arrow bodies, callout leaders, condition icons, cycles and equipment. |
 /// | 41 | Custom compression-tube routes with editable circular bends. |
-/// | 42 | Calculation frames and results linked to molecules; orbital surfaces placed on 3D models. |
-/// | 43 | Editable reaction energy profiles. |
+/// | 42 | Calculation frames and results linked to molecules, orbital surfaces, and placed IR spectra. |
+/// | 43 | Editable reaction energy profiles and 3D frame atom order. |
 /// | 44 | Per-step arrow links on scheme energy profiles. |
 /// | 45 | Elementary steps and unresolved gaps within one scheme arrow. |
-/// | 46 | User-pinned chemical atom maps. |
+/// | 46 | User-pinned and imported chemical atom maps, and manually placed 3D model frames. |
 /// | 47 | Resting-state roles, explicit zero-energy references, catalytic-cycle profile links; cube fields and ESP surfaces on 3D models; mechanism-arrow ends between two atoms; UV–visible spectrum figures; reaction-path animations. |
-/// | 48 | Forming-distance scans with mirror labels on canonical orbitals. |
+/// | 48 | Forming-distance scans with mirror labels on canonical orbitals, and placed orbital path diagrams. |
 /// | 49 | The drawing's calculation level (method and solvent). |
 /// | 50 | Placed MO diagram frames sized for the linear energy layout. |
+/// | 51 | Independently optimized endpoint energies and geometries saved with transition-state searches. |
 /// | 52 | Compact placed MO diagram frames with a marked break in the energy axis. |
 pub const VERSION: u32 = MO_AXIS_BREAKS;
 
@@ -873,7 +880,7 @@ impl Document {
         } else if self
             .atoms
             .iter()
-            .any(|a| a.map_num != 0 && a.map_origin == MapOrigin::User)
+            .any(|a| a.map_num != 0 && a.map_origin.pinned())
         {
             MAP_PINS
         } else {
@@ -883,7 +890,16 @@ impl Document {
             .science
             .results
             .iter()
+            .filter_map(|stored| stored.result.run.as_ref()?.transition_state.as_deref())
+            .any(|search| search.independent_endpoints.is_some())
+        {
+            INDEPENDENT_ENDPOINTS
+        } else if self
+            .science
+            .results
+            .iter()
             .any(|stored| stored.result.task == reshiki_qcdata::Task::FormingBondScan)
+            || self.graphics.iter().any(|g| g.orbital_path.is_some())
         {
             FORMING_DISTANCE_SCAN
         } else if self.models.iter().any(|m| m.volume.is_some())
@@ -900,6 +916,8 @@ impl Document {
                 })
         {
             PROFILE_REFERENCES
+        } else if self.models.iter().any(|m| m.manual_frame) {
+            MAP_PINS
         } else if self
             .graphics
             .iter()
@@ -920,11 +938,16 @@ impl Document {
             .any(|p| p.steps.iter().any(|s| s.source.is_some()))
         {
             SCHEME_PROFILE_LINKS
-        } else if self.graphics.iter().any(|g| g.energy_profile.is_some()) {
+        } else if self.graphics.iter().any(|g| g.energy_profile.is_some())
+            || self.models.iter().any(|m| !m.frame_atom_order.is_empty())
+        {
             ENERGY_PROFILES
         } else if !self.science.is_empty()
             || self.orbital_figures().next().is_some()
-            || self.graphics.iter().any(|g| g.mo.is_some())
+            || self
+                .graphics
+                .iter()
+                .any(|g| g.mo.is_some() || g.ir.is_some())
         {
             CALCULATIONS
         } else if self.graphics.iter().any(|g| {

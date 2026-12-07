@@ -18,10 +18,10 @@ static NEXT_SERIAL: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 mod worker;
+#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+pub(in crate::app::xtb::ts) use reshiki::ts_search::Drawings;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki_xtb_worker::client::Cancel;
-#[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
-pub(in crate::app::xtb::ts) use worker::drawn::{Drawings, References};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct StepOptions {
@@ -105,13 +105,7 @@ pub(in crate::app) struct SpeciesValue {
     pub launch: Option<reshiki::science::Launch>,
 }
 
-/// An existing drawing was independently matched to this calculated minimum.
-#[derive(Clone, Debug)]
-pub(in crate::app) struct DrawnSpecies {
-    pub atoms: Vec<u64>,
-    pub label: String,
-    pub baseline: String,
-}
+pub(in crate::app) use reshiki::xtb_data::ts::DrawnSpecies;
 
 /// All frames and energies use this arrow's atom map, charge, spin and level.
 #[derive(Clone, Debug)]

@@ -7,15 +7,10 @@ use crate::app::workspace::{control, hover_hint};
 use crate::app::{App, Message};
 use iced::widget::{column, row, text, tooltip};
 use iced::{Alignment, Element, Length};
-use reshiki::qcdata::{self, XtbMethod};
-use reshiki_xtb_jobs::method::supports_solvent;
+use reshiki::qcdata::XtbMethod;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Level {
-    pub method: XtbMethod,
-    /// One of [`SOLVENTS`]; `None` is the gas phase. GFN-FF ignores it.
-    pub solvent: Option<&'static str>,
-}
+pub(crate) use reshiki::xtb_data::Level;
+use reshiki_xtb_jobs::method::supports_solvent;
 
 const METHOD_WIDTH: f32 = 84.;
 const SOLVENT_WIDTH: f32 = 140.;
@@ -39,87 +34,6 @@ impl Use {
             (Self::Scan, XtbMethod::GXtb) => Some("this scan runs GFN2-xTB only"),
             _ => None,
         }
-    }
-}
-
-impl Level {
-    #[cfg(test)]
-    pub(crate) const fn gas(method: XtbMethod) -> Self {
-        Self {
-            method,
-            solvent: None,
-        }
-    }
-
-    pub(crate) fn from_doc(level: &reshiki::science::Level) -> Self {
-        Self {
-            method: level.method,
-            // The file was validated against the same list.
-            solvent: level
-                .solvent
-                .as_deref()
-                .and_then(|name| SOLVENTS.into_iter().find(|s| *s == name)),
-        }
-    }
-
-    pub(crate) fn to_doc(self) -> reshiki::science::Level {
-        reshiki::science::Level {
-            method: self.method,
-            solvent: self.solvent.map(str::to_owned),
-        }
-    }
-
-    /// The level a run actually has: GFN-FF in the gas phase.
-    pub(crate) fn effective(self) -> Self {
-        Self {
-            solvent: self.solvent(),
-            ..self
-        }
-    }
-
-    /// The solvent a run uses: none with GFN-FF.
-    pub(crate) fn solvent(self) -> Option<&'static str> {
-        self.solvent.filter(|_| supports_solvent(self.method))
-    }
-
-    /// Whether a stored result was calculated at this level.
-    pub(crate) fn matches(self, settings: &qcdata::XtbSettings) -> bool {
-        settings.method == self.method
-            && match (&settings.solvent, self.solvent()) {
-                (None, None) => true,
-                // xtb names are stored in lower case: "dmso".
-                (Some(s), Some(name)) => {
-                    s.model == qcdata::SolventModel::Alpb
-                        && s.state == Default::default()
-                        && s.name.eq_ignore_ascii_case(name)
-                }
-                _ => false,
-            }
-    }
-
-    /// The level a stored xTB result ran at, if the menus offer it.
-    pub(crate) fn of(settings: &qcdata::XtbSettings) -> Self {
-        Self {
-            method: settings.method,
-            solvent: settings.solvent.as_ref().and_then(|s| {
-                SOLVENTS
-                    .into_iter()
-                    .find(|name| name.eq_ignore_ascii_case(&s.name))
-            }),
-        }
-    }
-
-    /// "g-xTB · water"; the gas phase goes unsaid.
-    pub(crate) fn label(self) -> String {
-        match self.solvent() {
-            Some(solvent) => format!("{} · {solvent}", self.method.label()),
-            None => self.method.label().into(),
-        }
-    }
-
-    /// "Calculate reaction energy · g-xTB · water".
-    pub(crate) fn button(self, action: &str) -> String {
-        format!("{action} · {}", self.label())
     }
 }
 
