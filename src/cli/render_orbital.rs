@@ -202,7 +202,7 @@ fn calculate(mut command: Calc, err: &mut dyn Write) -> Result<(Document, bool),
         solvent.correction =
             reshiki_xtb_jobs::method::solvent_correction(command.method.xtb_method());
     }
-    let (computed, hello, geometry) = super::calc::compute(&command)?;
+    let (computed, hello, geometry) = super::calc::compute(&command, err)?;
     if computed.near_degenerate {
         let _ = writeln!(err, "{}", super::calc::NEAR_DEGENERATE);
     }
