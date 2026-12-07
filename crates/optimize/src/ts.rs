@@ -663,8 +663,10 @@ pub fn search_with_verification<P: Potential + Send, T>(
 /// `neb_converged` preserves the earlier band's convergence status. All images
 /// must describe the same potential and atomic state as `potential`.
 ///
-/// Events begin at [`Stage::Saddle`]. Returning `ControlFlow::Break(())` from
-/// `on_event` cancels refinement or characterization just as in [`search`].
+/// If a converged band's highest endpoint is above every interior image,
+/// refinement stops before [`Stage::Saddle`]. Returning
+/// `ControlFlow::Break(())` from `on_event` cancels refinement or
+/// characterization just as in [`search`].
 pub fn refine_from_band<P: Potential>(
     potential: &mut P,
     search: &Search<'_>,
@@ -732,6 +734,16 @@ fn refine_and_characterize<P: Potential, T>(
     on_event: &mut impl FnMut(Event) -> ControlFlow<()>,
     verify: &mut impl FnMut(&mut P, &[f64], usize) -> Result<(bool, T), TsError>,
 ) -> Result<(TsReport, T), TsError> {
+    let (endpoint, energy) = if reactant.energy >= product.energy {
+        ("reactant", reactant.energy)
+    } else {
+        ("product", product.energy)
+    };
+    if band.converged && energy > band.path[band.climbing].energy {
+        return Err(TsError::Failed(format!(
+            "No barrier along the path. The highest image is the {endpoint} endpoint."
+        )));
+    }
     emit(on_event, Event::Stage(Stage::Saddle))?;
     let refinement =
         saddle::refine_band(potential, band, search.masses_amu, search.options, on_event)?;

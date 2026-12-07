@@ -694,6 +694,42 @@ fn saved_band_refines_directly_and_verifies_both_irc_destinations() {
 }
 
 #[test]
+fn a_converged_band_with_an_endpoint_maximum_stops_before_saddle_work() {
+    let mut path = saved_triangle_band();
+    let options = TsOptions {
+        images: path.len(),
+        ..Default::default()
+    };
+    for (energies, endpoint) in [
+        ([0.04, 0.03, 0.02, 0.01, 0.0], "reactant"),
+        ([0.0, 0.01, 0.02, 0.03, 0.04], "product"),
+    ] {
+        for (point, energy) in path.iter_mut().zip(energies) {
+            point.energy = energy;
+        }
+        let search = Search {
+            numbers: &[1; 3],
+            masses_amu: &[1., 2., 4.],
+            reactant: &path[0].positions,
+            product: &path.last().unwrap().positions,
+            options: &options,
+        };
+        let mut potential = Triangle::default();
+        let result = refine_from_band(&mut potential, &search, &path, true, |_| {
+            ControlFlow::Break(())
+        });
+        assert_eq!(
+            result,
+            Err(TsError::Failed(format!(
+                "No barrier along the path. The highest image is the {endpoint} endpoint."
+            )))
+        );
+        assert_eq!(potential.evaluations, 0);
+        assert_eq!(potential.hessians, 0);
+    }
+}
+
+#[test]
 fn independent_frequency_check_precedes_and_can_veto_irc() {
     use std::cell::Cell;
     let checked = Cell::new(false);
