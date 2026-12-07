@@ -10,7 +10,9 @@ use super::{App, Message, document_tab::TabId, inspector::Section};
 use crate::canvas::Edit;
 use iced::widget::{Space, canvas, column, row, slider, text};
 use iced::{Alignment, Element, Length, Task};
-use reshiki::calculation_model::{CalculationModel, models_overlap, prepare_replacement};
+use reshiki::calculation_model::{
+    CalculationModel, element_name, model_note, models_overlap, prepare_replacement,
+};
 use reshiki::document::Document;
 use reshiki::geometry::{
     self, AtomProblem, Client, ForceField, ModelGeneration, Optimized, Prepared, Radical,
@@ -21,7 +23,9 @@ use reshiki::models3d::{
 use std::sync::Arc;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-pub(super) mod refine;
+mod refine;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::calculation_model::refine as refinement;
 mod selection;
 pub(in crate::app) mod thumbnail;
 
@@ -109,7 +113,7 @@ pub(crate) struct Job {
     /// Why strict chemistry checks refused a model built in relaxed mode.
     strict_error: Option<geometry::Error>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    rough: Option<refine::Rough>,
+    rough: Option<refinement::Rough>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     refining: Option<refine::Refining>,
     started: iced::time::Instant,
@@ -249,7 +253,13 @@ impl App {
             Ok((model, optimized)) => {
                 let field = optimized.force_field;
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                if refine::needed(&job, field) {
+                if refinement::needed(
+                    &job.prepared,
+                    job.rough.as_ref(),
+                    job.force_field,
+                    field,
+                    job.strict_error.as_ref(),
+                ) {
                     return self.start_model_refinement(job, model, &optimized);
                 }
                 self.model_succeeded(&job, model, force_field_caution(&job, field))
@@ -712,7 +722,7 @@ impl App {
         let mut rough = None;
         let prepared = prepare(&self.tab.doc, &atoms).and_then(|(prepared, strict_error)| {
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-            let prepared = refine::prepare(prepared, &mut rough)?;
+            let prepared = refinement::prepare(prepared, &mut rough)?;
             #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
             prepared.check_generation()?;
             Ok((prepared, strict_error))
@@ -1933,29 +1943,6 @@ fn prepare(
         Err(strict) => Prepared::starting(doc, atoms, geometry::Mode::Relaxed)
             .map(|prepared| (prepared, Some(strict))),
     }
-}
-
-fn element_name(symbol: &str) -> String {
-    super::command_palette::catalog::element_name(symbol)
-        .unwrap_or_else(|| if symbol == "*" { "wildcard" } else { symbol }.into())
-        .to_lowercase()
-}
-
-/// A build note as a saved model note may be: one line of at most 512 bytes.
-fn model_note(note: &str) -> String {
-    let mut note: String = note
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if note.len() > 512 {
-        let mut end = 509;
-        while !note.is_char_boundary(end) {
-            end -= 1;
-        }
-        note.truncate(end);
-        note.push('…');
-    }
-    note
 }
 
 fn force_field_caution(job: &Job, field: ForceField) -> Option<String> {

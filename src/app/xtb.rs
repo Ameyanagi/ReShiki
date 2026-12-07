@@ -1132,7 +1132,7 @@ impl App {
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    pub(super) fn xtb_model_spin(&mut self, key: super::models3d::Key, frame: &Frame) {
+    pub(super) fn xtb_model_spin(&mut self, key: super::models3d::Key, numbers: &[u8]) {
         if let Some(run) = &mut self.tab.xtb.run
             && run.launch.is_none()
             && run.model == Some(key)
@@ -1140,8 +1140,8 @@ impl App {
             && let Some(&first) = run.atoms.first()
         {
             let (_, multiplicity) = science::drawn_state(&self.tab.doc, first);
-            let unpaired = super::models3d::refine::unpaired_electrons(
-                &frame.numbers,
+            let unpaired = reshiki::calculation_model::refine::unpaired_electrons(
+                numbers,
                 run.config.charge,
                 multiplicity - 1,
             );
