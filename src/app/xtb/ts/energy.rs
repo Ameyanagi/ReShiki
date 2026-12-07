@@ -1117,7 +1117,7 @@ impl App {
     /// separated reference: at its level, in the saddle's electronic state
     /// by the reviewed charges and spins, and with a Gibbs energy when the
     /// search has one.
-    pub(in crate::app::xtb) fn xtb_separated_batch(
+    pub(super) fn xtb_separated_batch(
         &self,
         doc: &Document,
         arrow: u64,

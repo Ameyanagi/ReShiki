@@ -13,7 +13,7 @@ use reshiki::graphics::{
     EnergyProfileState, EnergyProfileStateKind as Kind, EnergyProfileStep, EnergyUnit, Graphic,
     GraphicStyle,
 };
-use reshiki::qcdata::{self, CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
+use reshiki::qcdata::{CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
 use reshiki::reactions::{self, Reaction, Role};
 use reshiki::scene;
 use sha2::{Digest, Sha256};
