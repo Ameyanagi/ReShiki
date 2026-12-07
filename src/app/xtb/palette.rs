@@ -1546,7 +1546,27 @@ impl App {
             index
         };
         let atoms = shown.atoms.to_vec();
-        let settings = shown.stored.result.settings.clone();
+        // Step 0 of an optimization is its input: the level of the newest
+        // result that ended at those coordinates, if any.
+        let science = &self.tab.doc.science;
+        let settings =
+            if index > 0 || super::conformers::is_search(&shown.stored.result) {
+                Some(shown.stored.result.settings.clone())
+            } else {
+                science
+                    .results
+                    .iter()
+                    .rev()
+                    .find(|stored| {
+                        science.frame(&stored.result.frame).is_some_and(|end| {
+                            end.positions_angstrom.len() == positions.len()
+                                && end.positions_angstrom.iter().zip(&positions).all(|(a, b)| {
+                                    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
+                                })
+                        })
+                    })
+                    .map(|stored| stored.result.settings.clone())
+            };
         let frame = Frame {
             positions_angstrom: positions,
             ..(**shown.frame).clone()
@@ -1582,7 +1602,9 @@ impl App {
             self.xtb_set_result_status(format!("{error}; nothing applied"), true);
             return;
         }
-        ts::retag(&mut doc, &atoms, &settings);
+        if let Some(settings) = &settings {
+            ts::retag(&mut doc, &atoms, settings);
+        }
         let before = std::mem::replace(&mut self.tab.doc, doc);
         self.changed(before);
         if !self.error {
