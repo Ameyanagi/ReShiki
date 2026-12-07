@@ -33,7 +33,7 @@ pub(super) fn free_hydrogens<'a>(
 
 /// Whether `model`, launched as `frame`, is an encounter complex placed for
 /// this route and level and not yet reacted: no forming bond made, no
-/// breaking bond broken, each placed hydrogen still on its donor alone.
+/// breaking bond broken, each placed hydrogen still nearer its donor.
 pub(super) fn fits(
     model: &Model3d,
     plan: &TsPlan,
@@ -81,7 +81,16 @@ pub(super) fn fits(
                 complex.form.iter().all(|&[a, b]| !bonded(a, b))
                     && complex.break_.iter().all(|&[a, b]| bonded(a, b))
                     && complex.hydrogen_moves.iter().all(|&[donor, h, acceptor]| {
-                        frame.numbers.get(h) == Some(&1) && bonded(donor, h) && !bonded(h, acceptor)
+                        // A hydrogen bond to the acceptor can be as short as
+                        // a perceived bond; only a nearer acceptor took it.
+                        frame.numbers.get(h) == Some(&1)
+                            && bonded(donor, h)
+                            && !(bonded(h, acceptor)
+                                && reshiki_optimize::ts::nearer_acceptor(
+                                    &frame.numbers,
+                                    &positions,
+                                    [donor, h, acceptor],
+                                ))
                     })
             })
         }

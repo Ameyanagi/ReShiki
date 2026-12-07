@@ -210,3 +210,43 @@ fn an_implicit_proton_transfer_places_the_base_beyond_the_hydrogen() {
         "no hydrogen lies between O and N"
     );
 }
+
+/// Water donating to iodide: a short O–H···I hydrogen bond (H···I 1.90 Å)
+/// is within the perceived-bond cutoff, but the hydrogen is still nearer
+/// oxygen for their sizes, so the complex is unreacted. With the hydrogen
+/// moved onto iodine it has reacted.
+#[test]
+fn a_short_hydrogen_bond_is_not_a_reaction() {
+    let mut doc = Document::default();
+    let o = doc.add_atom("O", Point::new(0., 0.));
+    let i = doc.add_atom("I", Point::new(60., 0.));
+    let water = (
+        frame(
+            vec![8, 1, 1],
+            vec![[0., 0., 0.], [0.96, 0., 0.], [-0.24, 0.93, 0.]],
+            0,
+        ),
+        vec![Some(o), None, None],
+    );
+    let iodide = (frame(vec![53], vec![[5., 5., 5.]], -1), vec![Some(i)]);
+    let plan = plan(vec![], vec![], vec![(o, i)]);
+    let model = model(&doc, &[water, iodide], &plan, gas(), false).unwrap();
+    let [donor, h, acceptor] = model.encounter.as_ref().unwrap().hydrogen_moves[0];
+    let mut frame = launched(&doc, &model, o, -1);
+    let along = |frame: &mut Frame, [to_h, to_i]: [f64; 2]| {
+        let origin = frame.positions_angstrom[donor];
+        let d: Vec<f64> = frame.positions_angstrom[h]
+            .iter()
+            .zip(&origin)
+            .map(|(p, o)| p - o)
+            .collect();
+        let norm = d.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let at = |r: f64| std::array::from_fn(|k| origin[k] + d[k] / norm * r);
+        frame.positions_angstrom[h] = at(to_h);
+        frame.positions_angstrom[acceptor] = at(to_i);
+    };
+    along(&mut frame, [1.00, 2.90]);
+    assert!(fits(&model, &plan, gas(), false, &frame));
+    along(&mut frame, [1.60, 3.20]);
+    assert!(!fits(&model, &plan, gas(), false, &frame));
+}

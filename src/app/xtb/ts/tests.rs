@@ -3495,10 +3495,12 @@ fn optimizing_the_complex_at_another_level_retags_it() {
     );
 }
 
-/// "Use this geometry" on a gas step after a water optimization puts gas
-/// coordinates back on the complex, and its tag says so.
+/// "Use this geometry" tags the complex with the level of the coordinates
+/// it commits: a water optimization's own step with water, its step 0 (the
+/// gas optimization's result it started from) with gas, and a gas step
+/// with gas.
 #[test]
-fn using_an_earlier_step_retags_the_complex() {
+fn using_a_step_retags_the_complex_with_that_steps_level() {
     let (mut app, _, [cl, ..], _) = two_to_two_search();
     app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
     app.tab.selected = vec![cl];
@@ -3508,9 +3510,10 @@ fn using_an_earlier_step_retags_the_complex() {
             solvent,
         });
         send(app, XtbAction::Run);
-        let positions = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
-        let positions = positions.frame.positions_angstrom.clone();
-        app.xtb_test_finish_optimization(&positions, &positions);
+        let start = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
+        let start = start.frame.positions_angstrom.clone();
+        let end: Vec<_> = start.iter().map(|&[x, y, z]| [x + 0.05, y, z]).collect();
+        app.xtb_test_finish_optimization(&start, &end);
         if matches!(
             app.tab.xtb.outcome,
             Some(crate::app::xtb::Outcome::Review(_))
@@ -3520,7 +3523,7 @@ fn using_an_earlier_step_retags_the_complex() {
         Arc::clone(&app.tab.doc.science.results.last().unwrap().result)
     };
     let gas = optimize(&mut app, None);
-    optimize(&mut app, Some("water"));
+    let water = optimize(&mut app, Some("water"));
     let solvent = |app: &App| {
         app.tab
             .doc
@@ -3532,10 +3535,19 @@ fn using_an_earlier_step_retags_the_complex() {
             .clone()
     };
     assert_eq!(solvent(&app).as_deref(), Some("water"), "{}", app.status);
-    app.xtb_show_result(&gas);
-    send(&mut app, XtbAction::Palette(palette::Action::Step(0)));
-    send(&mut app, XtbAction::Palette(palette::Action::UseStep));
-    assert_eq!(solvent(&app), None, "{}", app.status);
+    let mut use_step = |result: &Arc<_>, step| {
+        app.xtb_show_result(result);
+        send(&mut app, XtbAction::Palette(palette::Action::Step(step)));
+        send(&mut app, XtbAction::Palette(palette::Action::UseStep));
+        solvent(&app)
+    };
+    assert_eq!(
+        use_step(&water, 0),
+        None,
+        "the gas result water started from"
+    );
+    assert_eq!(use_step(&water, 1).as_deref(), Some("water"));
+    assert_eq!(use_step(&gas, 1), None);
 }
 
 /// Cancelling a re-run partway leaves the drawing's complex in place: the
