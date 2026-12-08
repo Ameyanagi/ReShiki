@@ -1535,13 +1535,7 @@ impl App {
         }
         let (doc, details) = prepared.for_figure_refresh();
         if let Some(orbitals) = &details.orbitals {
-            for mo in doc.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
-                if mo.linked && mo.molecule.is_some() && pending.launch.atoms.contains(&mo.molecule)
-                {
-                    mo.relink(details.result_key.clone(), orbitals.columns.clone());
-                    mo.alpha_gap = orbitals.alpha_gap;
-                }
-            }
+            orbitals.relink(doc, &pending.launch.atoms, &details.result_key);
         }
         let reaction = details.reaction_arrow;
         let mut reset_profile_zero = same_file

@@ -114,6 +114,18 @@ pub struct OrbitalRefresh {
     pub alpha_gap: bool,
 }
 
+impl OrbitalRefresh {
+    /// Relink live MO diagrams that belong to the molecule just calculated.
+    pub fn relink(&self, doc: &mut Document, atoms: &[Option<u64>], result_key: &str) {
+        for mo in doc.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
+            if mo.linked && mo.molecule.is_some() && atoms.contains(&mo.molecule) {
+                mo.relink(result_key.to_owned(), self.columns.clone());
+                mo.alpha_gap = self.alpha_gap;
+            }
+        }
+    }
+}
+
 /// The stored result's identity and which updates its launch allowed.
 pub struct StoreDetails {
     pub attached: Attached,
