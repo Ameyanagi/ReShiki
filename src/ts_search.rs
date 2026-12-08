@@ -269,6 +269,7 @@ pub fn run(
     let verify = |worker: &mut Worker, positions: &[f64], imaginary: usize| {
         check.verify(worker, positions, imaginary)
     };
+    let from_guess = matches!(&path, SearchPath::Refine { .. });
     let (report, checked) = match path {
         SearchPath::Saved {
             points,
@@ -300,7 +301,7 @@ pub fn run(
                 }),
             );
         }
-        failed(error)
+        failed_search(error, from_guess)
     })?;
     check_cancel(cancel)?;
     if report.irc.is_none() && report.irc_error.is_none() {
@@ -1540,14 +1541,25 @@ fn send(tx: &Arc<Progress>, cancel: &Cancel, event: Event) -> Result<(), Failure
     }
 }
 
+fn failed_search(error: ts::TsError, from_guess: bool) -> Failure {
+    let ts::TsError::InvalidSaddle(detail) = error else {
+        return failed(error);
+    };
+    let hint = if from_guess {
+        "Check the TS guess geometry."
+    } else {
+        "Try a finer path with more images."
+    };
+    Failure::Other(format!(
+        "Saddle refinement produced an unphysical geometry: {detail}. {hint}"
+    ))
+}
+
 fn failed(error: impl Into<ts::TsError>) -> Failure {
     match error.into() {
         ts::TsError::NoBarrier { endpoint } => Failure::Other(format!(
             "No barrier along the path. The climbing image is lower than the {endpoint} endpoint. \
              Check that the {endpoint} is a stable minimum, or try using solvent."
-        )),
-        ts::TsError::InvalidSaddle(detail) => Failure::Other(format!(
-            "Saddle refinement produced an unphysical geometry: {detail}. Try a finer path with more images."
         )),
         ts::TsError::Scf(message) => Failure::Scf(message),
         ts::TsError::Image { index, source } if source.is_scf() => Failure::Scf(format!(

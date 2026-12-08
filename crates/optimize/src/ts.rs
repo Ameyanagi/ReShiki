@@ -784,17 +784,37 @@ fn refine_and_characterize<P: Potential, T>(
         search,
         band,
         [reactant, product],
+        SaddleReference::band(band),
         refinement,
         on_event,
         verify,
     )
 }
 
+#[derive(Clone, Copy)]
+enum SaddleReference {
+    BandMaximum(f64),
+    HigherEndpoint(f64),
+}
+
+impl SaddleReference {
+    fn band(band: &neb::Band) -> Self {
+        Self::BandMaximum(
+            band.path
+                .iter()
+                .map(|image| image.energy)
+                .fold(f64::NEG_INFINITY, f64::max),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn characterize<P: Potential, T>(
     potential: &mut Counted<'_, P>,
     search: &Search<'_>,
     band: &neb::Band,
     endpoints: [Minimum; 2],
+    reference: SaddleReference,
     refinement: saddle::Refinement,
     on_event: &mut impl FnMut(Event) -> ControlFlow<()>,
     verify: &mut impl FnMut(&mut P, &[f64], usize) -> Result<(bool, T), TsError>,
@@ -811,7 +831,10 @@ fn characterize<P: Potential, T>(
     // These are geometry sanity limits, independent of the optimizer's
     // headroom. Recovery can legitimately find a peak above a coarse band.
     const MIN_SADDLE_SEPARATION_ANGSTROM: f64 = 0.5;
-    const MAX_SADDLE_EXCESS_KCAL: f64 = 100.;
+    const MAX_BAND_EXCESS_KCAL: f64 = 100.;
+    // A guess has no sampled barrier for comparison, so allow a larger
+    // rise from the higher endpoint than from an evaluated band.
+    const MAX_ENDPOINT_EXCESS_KCAL: f64 = 250.;
     for a in 0..search.numbers.len() {
         for b in a + 1..search.numbers.len() {
             let separation = endpoint::distance(&ts.positions, a, b) * crate::ANGSTROM_PER_BOHR;
@@ -824,15 +847,16 @@ fn characterize<P: Potential, T>(
             }
         }
     }
-    let peak = band
-        .path
-        .iter()
-        .map(|image| image.energy)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let excess = (ts.energy - peak) * KCAL_PER_HARTREE;
-    if excess > MAX_SADDLE_EXCESS_KCAL {
+    let (reference_energy, limit, reference_name) = match reference {
+        SaddleReference::BandMaximum(energy) => (energy, MAX_BAND_EXCESS_KCAL, "the path"),
+        SaddleReference::HigherEndpoint(energy) => {
+            (energy, MAX_ENDPOINT_EXCESS_KCAL, "the higher endpoint")
+        }
+    };
+    let excess = (ts.energy - reference_energy) * KCAL_PER_HARTREE;
+    if excess > limit {
         return Err(TsError::InvalidSaddle(format!(
-            "energy is {excess:.1} kcal/mol above the path"
+            "energy is {excess:.1} kcal/mol above {reference_name}"
         )));
     }
     // The exact Hessian that certified the Newton displacement also supplies the

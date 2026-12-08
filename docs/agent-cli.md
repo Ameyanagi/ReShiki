@@ -1187,6 +1187,8 @@ analysis and saves the highest evaluated interior NEB image as `candidate.xyz`
 when a band is available. The failed report's top-level `candidate` object
 records its `kind` (`highest_neb_image`), 1-based `image`, `energy_eh`, atomic
 `numbers`, and flattened Cartesian `positions_bohr`, including with `--json` alone.
+The geometry check allows up to 100 kcal/mol above the evaluated band or,
+for a supplied TS guess, 250 kcal/mol above the higher prepared endpoint.
 If saddle refinement fails after NEB convergence, the search suggests
 a larger `--images` value when the band can still be made finer. The suggestion
 is part of the stderr diagnostic, `failure_reason`, and `barriers.reason`. A failed refinement

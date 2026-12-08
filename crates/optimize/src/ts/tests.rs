@@ -378,6 +378,60 @@ impl Potential for TargetTriangle {
 }
 
 #[test]
+fn explicit_ts_guess_is_checked_against_endpoint_energies() {
+    struct ElevatedTriangle(Triangle);
+
+    impl Potential for ElevatedTriangle {
+        fn evaluate(
+            &mut self,
+            x: &[f64],
+            g: &mut [f64],
+            accuracy: Accuracy,
+        ) -> Result<f64, EvalError> {
+            let energy = self.0.evaluate(x, g, accuracy)?;
+            // Offset the whole neighbourhood of the saddle while leaving its
+            // gradient and Hessian unchanged and both endpoints at zero.
+            let raised = (1.5..1.9).contains(&endpoint::distance(x, 0, 1));
+            Ok(if raised { energy + 60. } else { energy })
+        }
+
+        fn hessian(&mut self, x: &[f64], h: &mut [f64]) -> Option<Result<(), EvalError>> {
+            self.0.hessian(x, h)
+        }
+    }
+
+    let search = Search {
+        numbers: &[1; 3],
+        masses_amu: &[1., 2., 4.],
+        reactant: &triangle(1.1),
+        product: &triangle(2.3),
+        options: &TsOptions::default(),
+    };
+    let mut potential = ElevatedTriangle(Triangle {
+        analytic: true,
+        ..Default::default()
+    });
+    let error = refine_with_verification(
+        &mut potential,
+        &search,
+        &triangle(1.7),
+        |event| {
+            if matches!(event, Event::Stage(Stage::Frequencies)) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+        |_, _, _| Ok((false, ())),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, TsError::InvalidSaddle(reason) if reason.contains("above the higher endpoint")),
+        "{error}"
+    );
+}
+
+#[test]
 fn geometry_refinement_reoptimizes_on_target_and_verifies_its_own_barrier() {
     let reactant = triangle(1.1);
     let product = triangle(2.3);
@@ -901,6 +955,7 @@ fn unphysical_refinement_is_rejected_before_frequency_analysis() {
             &search,
             &band,
             [path[0].clone(), path[4].clone()],
+            SaddleReference::band(&band),
             refinement,
             &mut |event| {
                 if let Event::Stage(stage) = event {
@@ -945,6 +1000,7 @@ fn higher_midpoint_within_a_plausible_range_remains_an_unverified_candidate() {
         &search,
         &band,
         [path[0].clone(), path[4].clone()],
+        SaddleReference::band(&band),
         saddle::Refinement {
             point,
             converged: false,
