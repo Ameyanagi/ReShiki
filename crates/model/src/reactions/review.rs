@@ -12,6 +12,8 @@ pub mod hydrogen;
 #[doc(hidden)]
 pub mod scheme;
 #[doc(hidden)]
+pub mod sheet;
+#[doc(hidden)]
 pub mod species;
 
 #[cfg(test)]
