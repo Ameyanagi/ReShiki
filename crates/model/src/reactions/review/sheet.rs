@@ -3,6 +3,7 @@ use super::hydrogen::{HydrogenPin, PinProblem, sides, solve_hydrogens};
 use super::{
     NO_CHANGE_NOTE, SHAPE_NOTE, Species, hydrogen_note, path_images, species, ts_state, with_roles,
 };
+use super::{ReviewedArrow, Search};
 use crate::document::{Document, MapOrigin};
 use crate::reaction_mapping::Proposal;
 use crate::reactions::{
@@ -73,6 +74,26 @@ pub fn barrier_refusal(plan: &Result<TsPlan, TsPlanError>) -> Option<String> {
         | TsPlanError::UnmappedHydrogen
         | TsPlanError::UnmappedIsotopeHydrogen => None,
         _ => Some(error.to_string()),
+    }
+}
+
+/// Why two clicked atoms cannot be pinned together, shown at the pair.
+/// `taken`: either atom is already in a pin pair or carries a user map number.
+#[doc(hidden)]
+pub fn pair_refusal(doc: &Document, a: u64, b: u64, taken: bool) -> Option<String> {
+    let (x, y) = (doc.atom(a)?, doc.atom(b)?);
+    let name = |atom: &crate::document::Atom| match atom.isotope {
+        0 => atom.element.clone(),
+        mass => format!("{mass}{}", atom.element),
+    };
+    if x.element != y.element {
+        Some(format!("{} → {}: different elements", x.element, y.element))
+    } else if x.isotope != y.isotope {
+        Some(format!("{} → {}: different isotopes", name(x), name(y)))
+    } else if taken {
+        Some("Already pinned. Click its chip to unpin.".into())
+    } else {
+        None
     }
 }
 
@@ -183,7 +204,7 @@ impl Sheet {
             .chain(&reaction.products)
             .any(|p| p.coefficient != 1)
         {
-            Mapping::Failed("Expand coefficients to review a one-to-one atom map".into())
+            Mapping::Failed(super::COEFFICIENT_NOTE.into())
         } else if matches!(
             changes,
             Some(Err(TsPlanError::Unmapped { .. }
@@ -307,35 +328,7 @@ impl Sheet {
         images: &str,
         pin: PinEdit,
     ) -> Result<(), String> {
-        if matches!(self.mapping, Mapping::Finding) || pin == PinEdit::Finding {
-            return Err("Finding atom correspondence…".into());
-        }
-        if pin == PinEdit::ConfirmImported {
-            return Err("Replace the imported map or cancel the pin.".into());
-        }
-        if self.mode == Mode::Energy {
-            return Ok(());
-        }
-        if let Some(note) = self.barrier_note {
-            return Err(note.into());
-        }
-        if let Mapping::Failed(error) = &self.mapping {
-            return Err(error.clone());
-        }
-        if self.energy_only(scheme) {
-            return Ok(());
-        }
-        let plan = self.plan.as_ref().map_err(|error| match error {
-            TsPlanError::Shape { .. } => SHAPE_NOTE.into(),
-            TsPlanError::NoChange => NO_CHANGE_NOTE.into(),
-            _ => error.to_string(),
-        })?;
-        path_images(images)?;
-        ts_state(species, plan.start)?;
-        if let Some(choice) = self.hydrogen_choice {
-            return Err(hydrogen_note(choice).into());
-        }
-        Ok(())
+        self.search_start(species, scheme, images, pin).map(|_| ())
     }
 
     #[doc(hidden)]
@@ -364,6 +357,76 @@ impl Sheet {
         let species = species::validate(&self.inputs)?;
         self.can_run(&species, scheme, images, pin)?;
         Ok(species)
+    }
+
+    fn search_start<'a>(
+        &'a self,
+        species: &'a [Species],
+        scheme: bool,
+        images: &str,
+        pin: PinEdit,
+    ) -> Result<Option<(&'a TsPlan, usize, &'a Species)>, String> {
+        if matches!(self.mapping, Mapping::Finding) || pin == PinEdit::Finding {
+            return Err("Finding atom correspondence…".into());
+        }
+        if pin == PinEdit::ConfirmImported {
+            return Err("Replace the imported map or cancel the pin.".into());
+        }
+        if self.mode == Mode::Energy {
+            return Ok(None);
+        }
+        if let Some(note) = self.barrier_note {
+            return Err(note.into());
+        }
+        if let Mapping::Failed(error) = &self.mapping {
+            return Err(error.clone());
+        }
+        if self.energy_only(scheme) {
+            return Ok(None);
+        }
+        let plan = self.plan.as_ref().map_err(|error| match error {
+            TsPlanError::Shape { .. } => SHAPE_NOTE.into(),
+            TsPlanError::NoChange => NO_CHANGE_NOTE.into(),
+            _ => error.to_string(),
+        })?;
+        let images = path_images(images)?;
+        let start = ts_state(species, plan.start)?;
+        if let Some(choice) = self.hydrogen_choice {
+            return Err(hydrogen_note(choice).into());
+        }
+        Ok(Some((plan, images, start)))
+    }
+
+    #[doc(hidden)]
+    pub fn reviewed_launch(
+        &self,
+        scheme: bool,
+        images: &str,
+        pin: PinEdit,
+        free_energy: bool,
+        energy_alone: bool,
+    ) -> Result<ReviewedArrow, String> {
+        let species = species::validate(&self.inputs)?;
+        let search =
+            self.search_start(&species, scheme, images, pin)?
+                .map(|(plan, images, start)| Search {
+                    plan: plan.clone(),
+                    images,
+                    charge: start.charge,
+                    unpaired: start.multiplicity - 1,
+                    endpoint_fallback: self.energy_fallback.then(|| species.clone()),
+                });
+        Ok(ReviewedArrow {
+            search,
+            species,
+            free_energy,
+            automatic: !energy_alone && self.mapping.proposal().is_some(),
+            barrier_refusal: if self.energy_only(scheme) {
+                self.plan.as_ref().err().map(ToString::to_string)
+            } else {
+                self.barrier_refusal()
+            },
+        })
     }
 }
 
