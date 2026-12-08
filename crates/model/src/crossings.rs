@@ -1,6 +1,6 @@
 //! Drawing depth at crossings; never changes chemical connectivity.
 use crate::{
-    document::{Document, Point},
+    document::{Bond, Document, Point},
     graphics::{GraphicStyle, PathCommand},
     scene::Primitive,
 };
@@ -1112,12 +1112,11 @@ pub fn cut(mut primitives: Vec<Primitive>, gaps: &[Gap]) -> Vec<Primitive> {
     primitives
 }
 
-/// Straight bond bodies can be filled outlines or mitred vector strokes.
-/// Round just their new clearance edges after all gaps have been applied.
-/// Ordinary stroked lines already have round caps.
-pub(crate) fn cut_bond(primitives: Vec<Primitive>, gaps: &[Gap]) -> Vec<Primitive> {
-    if gaps.is_empty() {
-        return primitives;
+/// Plain bond bodies can be filled outlines or mitred vector strokes.
+/// Round their new clearance edges after all gaps have been applied.
+pub(crate) fn cut_bond(bond: &Bond, primitives: Vec<Primitive>, gaps: &[Gap]) -> Vec<Primitive> {
+    if gaps.is_empty() || bond.display != "plain" || bond.is_dative() {
+        return cut(primitives, gaps);
     }
     let mut out = Vec::new();
     for primitive in primitives {

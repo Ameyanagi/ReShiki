@@ -244,10 +244,12 @@ impl Paint {
             return vec![];
         };
         let original = match part {
-            Primitive::Polygon(p) => p.clone(),
-            Primitive::Line(a, b, w) => capsule(*a, *b, *w),
-            _ => return vec![],
+            Primitive::Line(a, b, w) => vec![capsule(*a, *b, *w)],
+            _ => clip::contours(part),
         };
+        if original.is_empty() {
+            return vec![];
+        }
         let width = doc.drawing_style.world(
             if matches!(bond.display.as_str(), "bold" | "wedge" | "hollow_wedge") {
                 doc.drawing_style.bold_width_pt
@@ -266,12 +268,15 @@ impl Paint {
                 let corner = self
                     .corners
                     .get(&(bond.a.min(bond.b), bond.a.max(bond.b), id));
-                let mask = if matches!(part, Primitive::Polygon(_)) {
-                    corner.unwrap_or(&round)
-                } else {
+                let mask = if matches!(part, Primitive::Line(..)) {
                     &round
+                } else {
+                    corner.unwrap_or(&round)
                 };
-                let pieces = mask_clip(&original, mask, false);
+                let pieces: Vec<_> = original
+                    .iter()
+                    .flat_map(|contour| mask_clip(contour, mask, false))
+                    .collect();
                 let other = self
                     .node(if id == bond.a { bond.b } else { bond.a })
                     .position;

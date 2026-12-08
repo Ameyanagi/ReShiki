@@ -3411,27 +3411,32 @@ fn push_junctions(
         use crate::graphics::PathCommand;
         let mut batches: std::collections::BTreeMap<u32, Vec<PathCommand>> = Default::default();
         for (bond_index, points) in junction.parts {
-            let parts = crate::crossings::cut(
-                vec![Primitive::Polygon(points)],
-                crossing_gaps
-                    .get(bond_index)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-            );
+            let gaps = crossing_gaps
+                .get(bond_index)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let outline = vec![Primitive::Polygon(points)];
             let parts = if let Some(bond) = doc.bonds.get(bond_index) {
-                opacity.bond_parts(doc, bond, parts)
+                opacity.bond_parts(doc, bond, crate::crossings::cut_bond(bond, outline, gaps))
             } else {
-                parts
+                crate::crossings::cut(outline, gaps)
             };
             for part in parts {
                 let (alpha, part) = take_opacity(part);
-                if let Primitive::Polygon(points) = part
+                if let Primitive::Polygon(points) = &part
                     && let Some(first) = points.first()
                 {
                     let commands = batches.entry(alpha.to_bits()).or_default();
                     commands.push(PathCommand::Move(*first));
                     commands.extend(points.iter().skip(1).copied().map(PathCommand::Line));
                     commands.push(PathCommand::Close);
+                } else if let Primitive::Path {
+                    commands,
+                    filled: true,
+                    ..
+                } = part
+                {
+                    batches.entry(alpha.to_bits()).or_default().extend(commands);
                 }
             }
         }
@@ -4025,11 +4030,11 @@ fn finish_bond_paint(
         if gaps.is_empty() {
             out.extend(primitives);
         } else {
-            out.extend(crate::crossings::cut_bond(primitives.collect(), gaps));
+            out.extend(crate::crossings::cut_bond(b, primitives.collect(), gaps));
         }
     } else {
         for BondPiece { primitive, depth } in pieces {
-            let cut = crate::crossings::cut_bond(vec![primitive], gaps);
+            let cut = crate::crossings::cut_bond(b, vec![primitive], gaps);
             if let Some(rail) = depth {
                 out.extend(scene.opacity.rail_parts(scene.doc, b, &rail, cut));
             } else {

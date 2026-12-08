@@ -931,3 +931,71 @@ fn dative_projection_end_occlusion_matches_drawn_geometry() {
     }
     assert!(mismatches.is_empty(), "occlusion drift: {mismatches:?}");
 }
+
+#[test]
+fn crossings_keep_the_opaque_corner_of_a_faded_bond() {
+    use crate::{bond_joins::Joins, crossings};
+
+    let doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/rear-opacity/c60-rear-opacity-25.rsk"
+    ))
+    .unwrap();
+    let paint = Paint::new(&doc);
+    let bond = doc.bonds.iter().find(|b| (b.a, b.b) == (13, 23)).unwrap();
+    assert!(paint.manages_bond(bond));
+    let a = doc.atom(bond.a).unwrap().position;
+    let b = doc.atom(bond.b).unwrap().position;
+    let outline = Primitive::Polygon(Joins::new(&doc).polygon(bond, a, b));
+
+    // Build the clearance separately to exercise the paint handoff. Ordinary
+    // bond crossings on faded bonds are handled by visibility itself.
+    let mut crossing = Document::default();
+    let start = crossing.add_atom("C", a);
+    let end = crossing.add_atom("C", b);
+    crossing.add_bond(start, end, 1, "plain");
+    let middle = a.lerp(b, 0.5);
+    let length = a.distance(b);
+    let (x, y) = (21. * (b.y - a.y) / length, 21. * (b.x - a.x) / length);
+    let start = crossing.add_atom("C", middle.offset(-x, y));
+    let end = crossing.add_atom("C", middle.offset(x, -y));
+    crossing.add_bond(start, end, 1, "plain");
+    let gaps = crossings::gaps(&crossing);
+    assert_eq!(gaps[0].len(), 1);
+    let flat = crossings::cut(vec![outline.clone()], &gaps[0]);
+    let expected: Vec<_> = flat
+        .iter()
+        .flat_map(|part| paint.exposed_caps(&doc, bond, part))
+        .collect();
+    assert!(!expected.is_empty(), "The faded bond has a rim corner");
+    let flat_parts = paint.bond_parts(&doc, bond, flat);
+    assert!(
+        expected.iter().all(|cap| flat_parts.contains(cap)),
+        "The flat outline repaints the corner at full opacity"
+    );
+
+    let rounded = crossings::cut_bond(bond, vec![outline], &gaps[0]);
+    assert!(
+        rounded
+            .iter()
+            .all(|part| matches!(part, Primitive::Path { filled: true, .. }))
+    );
+    let parts = paint.bond_parts(&doc, bond, rounded);
+    let near_edges = |points: &[Point], outline: &[Point]| {
+        points.iter().all(|&p| {
+            crate::polygon::closed_edges(outline)
+                .any(|(a, b)| crate::graphics::segment_distance(p, a, b) < 0.001)
+        })
+    };
+    for cap in &expected {
+        let Primitive::Polygon(corner) = cap else {
+            panic!("A restored corner is an opaque polygon");
+        };
+        assert!(
+            parts.iter().any(|part| {
+                matches!(part, Primitive::Polygon(restored)
+                    if near_edges(corner, restored) && near_edges(restored, corner))
+            }),
+            "Rounded outlines also repaint the original opaque corner: {corner:?}"
+        );
+    }
+}

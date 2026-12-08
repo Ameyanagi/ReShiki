@@ -434,3 +434,138 @@ fn check_crossing_caps(mut doc: Document) {
         );
     }
 }
+
+#[test]
+fn crossings_preserve_flat_wedge_and_bold_ends() {
+    use crate::{bond_joins::Joins, crossings, graphics::flattened, palette::Color};
+
+    for display in ["wedge", "bold"] {
+        let mut doc = drawing(
+            &[
+                (-21., 0.),
+                (21., 0.),
+                (42., 36.373066),
+                (0., -21.),
+                (0., 21.),
+            ],
+            &[(0, 1, 1, display), (1, 2, 1, "plain"), (3, 4, 1, "plain")],
+        );
+        let color = Color::Custom([32, 80, 145]);
+        doc.bonds[0].color = color;
+        let gaps = crossings::gaps(&doc);
+        assert_eq!(gaps[0].len(), 1);
+        let outline =
+            Joins::new(&doc).polygon(&doc.bonds[0], doc.atoms[0].position, doc.atoms[1].position);
+        let legacy: Vec<_> = crossings::cut(vec![Primitive::Polygon(outline)], &gaps[0])
+            .into_iter()
+            .map(|part| {
+                let Primitive::Polygon(mut points) = part else {
+                    panic!("A flat cut must keep a polygon");
+                };
+                points.push(points[0]);
+                points
+            })
+            .collect();
+        assert_eq!(legacy.len(), 2);
+        for parts in [primitives(&doc), vector_primitives(&doc)] {
+            let painted: Vec<_> = parts
+                .iter()
+                .flat_map(|part| match part {
+                    Primitive::Path {
+                        commands,
+                        style,
+                        filled: true,
+                    } if style.fill == Some(color) => flattened(commands),
+                    _ => Vec::new(),
+                })
+                .collect();
+            assert_eq!(
+                painted, legacy,
+                "{display} must keep its straight cut edges"
+            );
+        }
+    }
+}
+
+#[test]
+fn crossings_round_the_plain_junction_underlay() {
+    use crate::{
+        bond_joins::Joins, crossings, graphics::PathCommand, palette::Color, rear_opacity::Paint,
+    };
+
+    let mut doc = drawing(
+        &[(0., 0.), (42., 0.), (21., -36.373066), (21., 36.373066)],
+        &[(0, 1, 1, "plain"), (0, 2, 1, "plain"), (0, 3, 1, "plain")],
+    );
+    doc.bonds[0].color = Color::Custom([32, 80, 145]);
+    let width = doc.drawing_style.line_width();
+    let x = width * 2.15
+        + doc
+            .drawing_style
+            .world(doc.drawing_style.crossing_clearance_pt);
+    let first = doc.add_atom("C", Point::new(x, -2.));
+    let last = doc.add_atom("C", Point::new(x, 2.));
+    doc.add_bond(first, last, 1, "plain");
+
+    let junctions = Joins::new(&doc).junctions();
+    assert_eq!(junctions.len(), 1);
+    let gaps = crossings::gaps(&doc);
+    assert_eq!(gaps[0].len(), 1);
+    let mut underlay = Vec::new();
+    push_junctions(
+        &mut underlay,
+        &mut Joined::default(),
+        junctions,
+        &gaps,
+        &doc,
+        &Paint::new(&doc),
+    );
+    let [
+        Primitive::Path {
+            commands,
+            filled: true,
+            ..
+        },
+    ] = underlay.as_slice()
+    else {
+        panic!("Expected the mixed-colour junction underlay");
+    };
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, PathCommand::Cubic(..)))
+            .count(),
+        2,
+        "The surviving underlay edge needs the same cap as its bond",
+    );
+}
+
+#[test]
+fn crossings_preserve_the_flat_dative_head() {
+    use crate::{bonds::DATIVE, crossings};
+
+    let mut doc = drawing(&[(-21., 0.), (21., 0.)], &[(0, 1, DATIVE, "plain")]);
+    let head = primitives(&doc)
+        .into_iter()
+        .find(|part| matches!(part, Primitive::Polygon(_)))
+        .expect("Dative head");
+    let a = doc.add_atom("C", Point::new(19., -21.));
+    let b = doc.add_atom("C", Point::new(19., 21.));
+    doc.add_bond(a, b, 1, "plain");
+    let gaps = crossings::gaps(&doc);
+    assert_eq!(gaps[0].len(), 1);
+    let legacy_head = crossings::cut(vec![head], &gaps[0]);
+    assert!(
+        !legacy_head.is_empty(),
+        "The crossing clips the dative head"
+    );
+    for parts in [primitives(&doc), vector_primitives(&doc)] {
+        assert_eq!(
+            parts
+                .into_iter()
+                .filter(|part| matches!(part, Primitive::Polygon(_)))
+                .collect::<Vec<_>>(),
+            legacy_head
+        );
+    }
+}
