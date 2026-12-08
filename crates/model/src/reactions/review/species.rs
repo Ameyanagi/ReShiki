@@ -1,10 +1,14 @@
 //! Editable species inputs and their validation for reaction review.
-use super::{self as review, Counts, Species, difference, imbalance};
+use super::{
+    self as review, Counts, HYDROGEN, Species, addition_note, condition_parts, counts, difference,
+    display_formula, formula, hydrogen_token, imbalance,
+};
 use crate::document::Document;
 use crate::reactions::{
-    Reaction,
+    self as reactions, Reaction,
     ts_plan::{TsPlan, TsPlanError, side_molecules},
 };
+use std::collections::HashSet;
 
 pub struct Input {
     pub label: String,
@@ -132,4 +136,95 @@ pub fn barrier_note(
         inputs.iter().map(|input| (input.counts(), input.species())),
         plan,
     )
+}
+
+#[doc(hidden)]
+pub fn has_drawn_transition_state(doc: &Document, reaction: &Reaction) -> bool {
+    let endpoints: HashSet<_> = reaction
+        .reactants
+        .iter()
+        .chain(&reaction.products)
+        .flat_map(|participant| participant.atoms.iter().copied())
+        .collect();
+    doc.bonds.iter().any(|bond| {
+        // Partial and dashed coordination bonds also occur in stable species.
+        // Both ends must be enclosed by a transition-state bracket.
+        let partial = bond.order == 7 || (bond.is_dative() && bond.base_display() == "dashed");
+        partial
+            && endpoints.contains(&bond.a)
+            && endpoints.contains(&bond.b)
+            && doc.graphics.iter().any(|graphic| {
+                graphic.kind.brackets()
+                    && graphic.superscript.as_deref() == Some("‡")
+                    && [bond.a, bond.b].into_iter().all(|id| {
+                        doc.atom(id)
+                            .is_some_and(|atom| graphic.frame_contains(atom.position))
+                    })
+            })
+    })
+}
+
+#[doc(hidden)]
+pub fn ignored(doc: &Document, reaction: &Reaction, hydrogen: Option<u32>) -> Option<String> {
+    let mut labels: Vec<_> = reaction
+        .agents
+        .iter()
+        .enumerate()
+        .map(|(index, reagent)| {
+            counts(doc, &reagent.atoms)
+                .map(|counts| display_formula(&formula(&counts)))
+                .unwrap_or_else(|_| format!("Reagent {}", index + 1))
+        })
+        .collect();
+    labels.extend(reactions::condition_text(doc, reaction).filter_map(|text| {
+        let text = if hydrogen.is_some() {
+            condition_parts(text)
+                .filter_map(|part| {
+                    // Keep slashes inside other conditions, such as Pd/C.
+                    let rest = part
+                        .split('/')
+                        .filter(|item| hydrogen_token(item).is_none())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    let rest = rest.trim();
+                    (!rest.is_empty()).then(|| rest.to_owned())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        (!text.is_empty() && text != "+").then_some(text)
+    }));
+    let note = hydrogen.map(|coefficient| addition_note(HYDROGEN, coefficient));
+    let ignored = (!labels.is_empty()).then(|| format!("Not calculated: {}", labels.join(", ")));
+    let combined = note.into_iter().chain(ignored).collect::<Vec<_>>();
+    (!combined.is_empty()).then(|| combined.join("\n"))
+}
+
+/// Warn when a constrained search leaves a drawn stereo configuration unchecked.
+/// The caller supplies the same selected SMILES identity used by naming.
+#[doc(hidden)]
+pub fn target_stereo_note(
+    doc: &Document,
+    reaction: &Reaction,
+    shape: (usize, usize),
+    selected_smiles: impl Fn(&Document, &[u64]) -> Option<String>,
+) -> Option<&'static str> {
+    let (target, note) = match shape {
+        (1, 1 | 2) => (
+            &reaction.products,
+            "Stereochemistry of the drawn product is not checked; compare it with the result.",
+        ),
+        (2, 1) => (
+            &reaction.reactants,
+            "Stereochemistry of the drawn reactant is not checked; compare it with the result.",
+        ),
+        _ => return None,
+    };
+    target
+        .iter()
+        .flat_map(|participant| reactions::molecules(doc, &participant.atoms))
+        .any(|atoms| selected_smiles(doc, &atoms).is_some_and(|s| s.contains(['@', '/', '\\'])))
+        .then_some(note)
 }

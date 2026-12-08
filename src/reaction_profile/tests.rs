@@ -92,7 +92,16 @@ impl Replay {
                 let (refined, delta) = search_energies(result, assessment.refined_kcal).unwrap();
                 assert_eq!(Some(refined), *barrier);
                 assert_eq!(delta, *energy);
-                from_search(doc, &reaction, result, Some(refined), delta, names, *unit)
+                resolved_profile(
+                    doc,
+                    &reaction,
+                    Some((result, (refined, delta))),
+                    false,
+                    None,
+                    || names,
+                    *unit,
+                )
+                .unwrap()
             }
             Source::Endpoints {
                 level,
@@ -107,7 +116,8 @@ impl Replay {
                     },
                     frames: frames.clone(),
                 };
-                from_endpoints(doc, &reaction, &batch, names, *unit)
+                resolved_profile(doc, &reaction, None, false, Some(&batch), || names, *unit)
+                    .unwrap()
             }
         };
         assert_eq!(
@@ -203,6 +213,75 @@ fn replay_refresh(case: &str) {
 #[test]
 fn rerun_refresh_preserves_authored_profile_edits() {
     replay_refresh("rerun");
+}
+
+#[test]
+fn only_the_new_usable_search_supplies_a_refresh() {
+    // Mirrors rerun_updates_the_profile_with_one_undo_and_keeps_its_frame_and_style
+    // and reassigned_reactant_keeps_the_finished_rerun_off_the_card_and_profile
+    // in src/app/xtb/ts/tests/placed_profile.rs.
+    let replay = Replay::read("rerun");
+    let doc = replay.staged.as_ref().unwrap();
+    let [older @ .., latest] = doc.science.results.as_slice() else {
+        panic!("expected the staged rerun");
+    };
+    let previous = &older.last().unwrap().result;
+    let result = &latest.result;
+    assert!(!is_new_arrow_answer(doc, Some(previous), false, None));
+    assert!(is_new_arrow_answer(doc, Some(result), false, None));
+    assert!(!is_new_arrow_answer(doc, Some(result), true, None));
+
+    let recipe = replay.recipe.as_ref().unwrap();
+    let reaction = linked_reaction(doc, recipe.arrow).unwrap();
+    let assessment = assess_result(result, None);
+    let energies = search_energies(result, assessment.refined_kcal).unwrap();
+    let names = || reaction_label(doc, Some(&reaction), |_| None).endpoint_names();
+    let search = Some((result.as_ref(), energies));
+    assert_eq!(
+        resolved_profile(doc, &reaction, search, false, None, names, recipe.unit),
+        replay.fresh
+    );
+    assert!(resolved_profile(doc, &reaction, search, true, None, names, recipe.unit).is_none());
+}
+
+#[test]
+fn a_finished_endpoint_batch_supplies_a_refresh() {
+    // The endpoint-batch capture in desktop-profile-capture.txt completes the
+    // same ordinary worker Done event used in src/app/xtb/ts/energy/tests.rs.
+    let replay = Replay::read("endpoint-batch");
+    let doc = replay.staged.as_ref().unwrap();
+    let recipe = replay.recipe.as_ref().unwrap();
+    let Source::Endpoints {
+        level,
+        gibbs,
+        frames,
+    } = &recipe.source
+    else {
+        panic!("expected endpoint energies from the desktop capture");
+    };
+    let batch = EndpointResult {
+        totals: Totals {
+            level: Level::from_doc(level),
+            energy: recipe.energy,
+            gibbs: *gibbs,
+        },
+        frames: frames.clone(),
+    };
+    assert!(is_new_arrow_answer(doc, None, true, Some(&batch)));
+    let reaction = linked_reaction(doc, recipe.arrow).unwrap();
+    let names = || reaction_label(doc, Some(&reaction), |_| None).endpoint_names();
+    assert_eq!(
+        resolved_profile(
+            doc,
+            &reaction,
+            None,
+            false,
+            Some(&batch),
+            names,
+            recipe.unit
+        ),
+        replay.fresh
+    );
 }
 
 #[test]

@@ -1492,12 +1492,8 @@ impl App {
                     .into(),
             );
         } else if !forced {
-            let mut reasons = Vec::new();
-            if details.optimizes_geometry
-                && let Some(frame) = pending.frames.first()
-            {
-                reasons = match science::stereo_changes(&self.tab.doc, &pending.launch.atoms, frame)
-                {
+            let mut reasons =
+                match prepared.stereo_check(&pending.launch, pending.frames.first(), forced) {
                     Ok(changes) => changes
                         .iter()
                         .map(|change| {
@@ -1508,7 +1504,6 @@ impl App {
                         .collect(),
                     Err(error) => vec![format!("The stereo check could not run: {error}.")],
                 };
-            }
             if self.tab.drawing_edit_active() {
                 reasons.push("An edit was open when the calculation finished.".into());
             }

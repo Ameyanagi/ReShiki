@@ -464,17 +464,9 @@ impl App {
         reaction: &Reaction,
         shape: (usize, usize),
     ) -> Option<&'static str> {
-        let (target, note) = match shape {
-            (1, 1 | 2) => (
-                &reaction.products,
-                "Stereochemistry of the drawn product is not checked; compare it with the result.",
-            ),
-            (2, 1) => (
-                &reaction.reactants,
-                "Stereochemistry of the drawn reactant is not checked; compare it with the result.",
-            ),
-            _ => return None,
-        };
+        if !matches!(shape, (1, 1 | 2) | (2, 1)) {
+            return None;
+        }
         let key = ((self.tab.file_epoch, reaction.arrow), self.tab.revision);
         let cache = &self.tab.xtb.ts_card.target_stereo;
         if let Some((at, note)) = cache.get()
@@ -482,15 +474,16 @@ impl App {
         {
             return note;
         }
-        let doc = &self.tab.doc;
-        let defined = target
-            .iter()
-            .flat_map(|participant| reshiki::reactions::molecules(doc, &participant.atoms))
-            .any(|atoms| {
-                reshiki::naming::selected_identity(doc, &atoms)
-                    .is_ok_and(|identity| identity.smiles.contains(['@', '/', '\\']))
-            });
-        let note = defined.then_some(note);
+        let note = reshiki::reactions::review::species::target_stereo_note(
+            &self.tab.doc,
+            reaction,
+            shape,
+            |doc, atoms| {
+                reshiki::naming::selected_identity(doc, atoms)
+                    .ok()
+                    .map(|id| id.smiles)
+            },
+        );
         cache.set(Some((key, note)));
         note
     }

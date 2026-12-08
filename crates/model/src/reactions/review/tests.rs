@@ -1,11 +1,142 @@
-use super::{hydrogen, scheme, species, with_roles};
+use super::{hydrogen, proposal_needs_review, scheme, sheet::Mapping, species, with_roles};
 use crate as fixture_crate;
-use crate::document::{Arrow, Document, Point};
-use crate::reactions::{self, ts_plan};
+use crate::document::{Annotation, Arrow, Document, Point};
+use crate::reactions::{self, Participant, Reaction, ts_plan};
 pub(super) use fixtures::ions;
 use std::borrow::Cow;
+use std::sync::Arc;
 
 mod fixtures;
+
+#[test]
+fn tied_and_incomplete_proposals_need_review() {
+    // Mirrors mapper_ties_and_unfinished_searches_require_review_before_applying
+    // in src/app/xtb/ts/review/tests.rs.
+    let (mut doc, arrow, _) = ts_plan::tests::claisen();
+    let reaction = doc.reactions.pop().unwrap();
+    doc.arrows[0].start = Point::new(110., 0.);
+    doc.arrows[0].end = Point::new(250., 0.);
+    for (participants, start) in [(&reaction.reactants, -80.), (&reaction.products, 310.)] {
+        for (index, id) in participants[0].atoms.iter().enumerate() {
+            let atom = doc.atom_mut(*id).unwrap();
+            atom.position = Point::new(start + 25. * index as f32, 0.);
+            atom.map_num = 0;
+        }
+    }
+    doc.add_atom("O", Point::new(180., -32.));
+    let source = with_roles(&doc, arrow).unwrap();
+    let proposal = crate::reaction_mapping::propose(&source, arrow, Default::default()).unwrap();
+    for tied in [true, false] {
+        let mut proposal = proposal.clone();
+        proposal.complete = tied;
+        proposal.multiple_best = tied;
+        assert!(proposal_needs_review(&Mapping::Proposed(Arc::new(
+            proposal
+        ))));
+    }
+    // The same fixture's sure proposal is used by
+    // sure_auto_map_is_found_silently_then_reviewed_once_and_committed_together.
+    assert!(!proposal_needs_review(&Mapping::Proposed(Arc::new(
+        proposal
+    ))));
+    assert_eq!(
+        species::ignored(&source, &source.reactions[0], None).as_deref(),
+        Some("Not calculated: H₂O")
+    );
+    let super::Review::Arrow(candidate) = super::review(&doc, arrow, Default::default()) else {
+        panic!("expected an arrow review");
+    };
+    assert!(!candidate.proposal_needs_review());
+}
+
+#[test]
+fn rotated_transition_state_bracket_matches_its_interior() {
+    // Mirrors the desktop test of the same name in src/app/xtb/ts/review/tests.rs.
+    use crate::graphics::{BracketSides, Graphic, GraphicKind};
+
+    let mut doc = Document::default();
+    let nitrogen = doc.add_atom("N", Point::new(25., 5.));
+    let zinc = doc.add_atom("Zn", Point::new(30., 10.));
+    doc.add_bond(nitrogen, zinc, 5, "dashed");
+    let mut bracket = Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Brackets,
+        Point::default(),
+        Point::new(40., 20.),
+        Default::default(),
+        BracketSides::Both,
+        false,
+    );
+    bracket.axis_x = Point::new(40., 40.);
+    bracket.axis_y = Point::new(-20., 20.);
+    bracket.superscript = Some("‡".into());
+    doc.graphics.push(bracket);
+    let mut reaction = Reaction::new(0);
+    reaction.reactants.push(Participant {
+        atoms: vec![nitrogen, zinc],
+        coefficient: 1,
+    });
+    assert!(!species::has_drawn_transition_state(&doc, &reaction));
+    doc.atom_mut(nitrogen).unwrap().position = Point::new(5., 25.);
+    doc.atom_mut(zinc).unwrap().position = Point::new(10., 30.);
+    assert!(species::has_drawn_transition_state(&doc, &reaction));
+}
+
+#[test]
+fn ignored_conditions_keep_the_catalyst_and_the_hydrogen_addition() {
+    // Mirrors the note assertions in hydrogen_conditions_recognize_gas_annotations_and_preserve_catalysts
+    // in src/app/xtb/ts/review/tests.rs.
+    let (mut doc, _) = ions(false);
+    let id = doc.next_id();
+    doc.annotations.push(Annotation {
+        id,
+        position: Point::new(100., -20.),
+        text: String::new(),
+        format: Default::default(),
+        angle: 0.,
+    });
+    doc.reactions[0].annotations.push(id);
+    for (text, catalyst) in [
+        ("H2 (1 atm), Pd/C", "Pd/C"),
+        ("H2/Pd-C", "Pd-C"),
+        ("Pd-C/H2", "Pd-C"),
+    ] {
+        doc.annotations[0].text = text.into();
+        assert_eq!(
+            species::ignored(&doc, &doc.reactions[0], Some(1)).unwrap(),
+            format!("Balanced by adding H₂\nNot calculated: {catalyst}")
+        );
+    }
+}
+
+#[test]
+fn only_defined_target_stereo_adds_a_review_note() {
+    // Mirrors drawn_product_stereo_adds_one_note_to_the_card_and_review in
+    // src/app/xtb/ts/card/tests.rs, where a plain bond is replaced by a wedge.
+    let mut doc = Document::default();
+    let center = doc.add_atom("C", Point::default());
+    let fluorine = doc.add_atom("F", Point::new(0., -28.));
+    let chlorine = doc.add_atom("Cl", Point::new(-28., 14.));
+    let bromine = doc.add_atom("Br", Point::new(28., 14.));
+    doc.add_bond(center, fluorine, 1, "plain");
+    doc.add_bond(center, chlorine, 1, "plain");
+    doc.add_bond(center, bromine, 1, "plain");
+    let mut reaction = Reaction::new(0);
+    reaction.products.push(Participant {
+        atoms: vec![center, fluorine, chlorine, bromine],
+        coefficient: 1,
+    });
+    let identity = |doc: &Document, atoms: &[u64]| crate::molecule_names::identity(doc, atoms).ok();
+    assert_eq!(
+        species::target_stereo_note(&doc, &reaction, (1, 1), identity),
+        None
+    );
+    doc.bonds[0].display = "wedge".into();
+    assert_eq!(
+        species::target_stereo_note(&doc, &reaction, (1, 1), identity),
+        Some("Stereochemistry of the drawn product is not checked; compare it with the result.")
+    );
+}
 
 #[test]
 fn reviewed_unpaired_electrons_convert_to_internal_multiplicity_and_check_parity() {

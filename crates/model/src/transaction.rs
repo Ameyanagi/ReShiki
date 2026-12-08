@@ -331,6 +331,23 @@ pub fn prepare_edit(
     reconcile(doc, before)
 }
 
+/// Prepare a candidate replacement as an edit. The change flag is measured
+/// before the final caption pass, as it is for desktop document replacements.
+pub fn reconcile_replacement(
+    candidate: &mut Document,
+    before: &Document,
+) -> Result<Option<(Reconciled, bool)>, Rejection> {
+    if candidate == before {
+        return Ok(None);
+    }
+    let edit = prepare_edit(candidate, before.clone(), reconcile)?;
+    let changed = candidate != edit.before();
+    // Reference edits historically ran the caption pass twice. The second pass
+    // detaches a caption moved by the first while its molecule stayed put.
+    crate::molecule_names::reconcile(candidate, edit.before());
+    Ok(Some((edit, changed)))
+}
+
 /// Reconciles `doc` after an edit from `before`, or rolls it back to `before`.
 ///
 /// The stages run in a fixed order:

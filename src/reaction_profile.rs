@@ -109,6 +109,32 @@ pub fn search_energies(result: &CalcResult, refined_kcal: Option<f64>) -> Option
     Some((refined_kcal?, reaction_energy_kcal(result)?))
 }
 
+/// Build the profile for the resolved answer. Independent endpoint energies
+/// take precedence over an assessed, current search.
+pub fn resolved_profile(
+    doc: &Document,
+    reaction: &Reaction,
+    search: Option<(&CalcResult, (f64, f64))>,
+    stale: bool,
+    batch: Option<&EndpointResult>,
+    names: impl FnOnce() -> [String; 2],
+    unit: EnergyUnit,
+) -> Option<EnergyProfile> {
+    if let Some(batch) = batch {
+        return Some(from_endpoints(doc, reaction, batch, names(), unit));
+    }
+    let (result, (barrier, energy)) = search.filter(|_| !stale)?;
+    Some(from_search(
+        doc,
+        reaction,
+        result,
+        Some(barrier),
+        energy,
+        names(),
+        unit,
+    ))
+}
+
 /// Build an arrow profile from the resolved energies and saved geometry of a search.
 pub fn from_search(
     doc: &Document,
@@ -343,6 +369,24 @@ pub fn linked_reaction(doc: &Document, arrow: u64) -> Option<Reaction> {
     linked
         .then(|| reactions::preview(doc, arrow).ok())
         .flatten()
+}
+
+/// Whether the resolved answer belongs to the finishing endpoint batch or to
+/// the result just staged in the drawing. A failed run can leave an older
+/// answer on the reaction card.
+pub fn is_new_arrow_answer(
+    doc: &Document,
+    shown: Option<&Arc<CalcResult>>,
+    finishing_energy_batch: bool,
+    batch: Option<&EndpointResult>,
+) -> bool {
+    if finishing_energy_batch {
+        batch.is_some()
+    } else {
+        shown
+            .zip(doc.science.results.last())
+            .is_some_and(|(shown, stored)| Arc::ptr_eq(shown, &stored.result))
+    }
 }
 
 #[cfg(test)]

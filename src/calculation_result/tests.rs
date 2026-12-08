@@ -7,6 +7,105 @@ use std::sync::Arc;
 const CAPTURE: &str = include_str!("tests/desktop-store-capture.txt");
 const INPUTS: &str = include_str!("tests/desktop-store-inputs.jsonl");
 
+#[test]
+fn inverted_geometry_pauses_the_optimization_store_until_forced() {
+    // Mirrors a_stereo_change_waits_for_apply_anyway_or_discard in src/app/xtb/tests.rs.
+    use crate::document::Point;
+    use crate::models3d::{ForceField, Hydrogen, Placed};
+    use crate::qcdata::{Provenance, Settings, Source};
+    use crate::science::StereoChange;
+
+    let mut doc = Document::default();
+    let c = doc.add_atom("C", Point::default());
+    let f = doc.add_atom("F", Point::new(0., -28.));
+    let cl = doc.add_atom("Cl", Point::new(-28., 14.));
+    let br = doc.add_atom("Br", Point::new(28., 14.));
+    doc.add_bond(c, f, 1, "wedge");
+    doc.add_bond(c, cl, 1, "plain");
+    doc.add_bond(c, br, 1, "plain");
+    let atoms = [c, f, cl, br]
+        .into_iter()
+        .zip([[0., 0., 0.], [0., 1., 0.8], [-1., -0.5, 0.], [1., -0.5, 0.]])
+        .map(|(id, xyz)| Placed { id, xyz })
+        .collect();
+    let hydrogens = vec![Hydrogen {
+        parent: c,
+        xyz: [0., 0., -1.],
+    }];
+    doc.models
+        .push(Model3d::new(&doc, atoms, hydrogens, ForceField::Mmff94s));
+    crate::models3d::require_version(&mut doc);
+    let launch = science::launch(&doc, c, 0, 1).unwrap();
+    let mut frame = (*launch.frame).clone();
+    for point in &mut frame.positions_angstrom {
+        point[0] = -point[0];
+    }
+    let result = CalcResult {
+        frame: frame.hash(),
+        input_frame: Some(launch.frame.hash()),
+        task: Task::Optimize,
+        endpoints: None,
+        settings: Settings::Imported { keywords: vec![] },
+        provenance: Provenance {
+            program: "xTB".into(),
+            program_version: None,
+            method: None,
+            basis: None,
+            source: Source::Calculated {
+                engine_revision: "fixture".into(),
+            },
+        },
+        status: Status::Converged,
+        energy_hartree: Some(-5.070_176),
+        energy_terms: Default::default(),
+        gradient_hartree_per_bohr: vec![],
+        hessian_hartree_per_bohr2: vec![],
+        charges: vec![],
+        dipole_e_bohr: None,
+        bond_orders: vec![],
+        orbitals: None,
+        excited_states: vec![],
+        vibrations: None,
+        thermo: None,
+        trajectory: None,
+        keep_full: false,
+        omitted_bytes: None,
+        run: None,
+    };
+    let staged = prepare_store(
+        &doc,
+        StoreInput {
+            launch: &launch,
+            frames: std::slice::from_ref(&frame),
+            result: &result,
+            generated: None,
+            accepted: None,
+            pushed: false,
+            same_source: true,
+            segments: &[],
+            energy_arrow: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        staged.stereo_check(&launch, Some(&frame), false).unwrap(),
+        [StereoChange::Centre {
+            atom: c,
+            inverted: true
+        }]
+    );
+    assert!(doc.science.results.is_empty());
+    assert!(
+        staged
+            .stereo_check(&launch, Some(&frame), true)
+            .unwrap()
+            .is_empty()
+    );
+    let committed = commit_store(staged).unwrap();
+    assert_eq!(committed.document.science.results.len(), 1);
+    assert!(committed.details.geometry_applied);
+}
+
 #[derive(Deserialize)]
 struct Replay {
     before: Document,

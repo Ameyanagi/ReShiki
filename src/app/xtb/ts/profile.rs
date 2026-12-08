@@ -387,26 +387,16 @@ impl App {
         reaction: &Reaction,
         answer: ReactionAnswer<'_>,
     ) -> Option<EnergyProfile> {
-        if let Some(batch) = answer.batch {
-            return Some(reaction_profile::from_endpoints(
-                doc,
-                reaction,
-                &batch,
-                self.xtb_reaction_label(reaction.arrow).endpoint_names(),
-                self.appearance.energy_unit,
-            ));
-        }
-        let result = answer.result.filter(|_| !answer.stale)?;
-        let (barrier, energy) = answer.search_energies?;
-        Some(reaction_profile::from_search(
+        let search = answer.result.map(Arc::as_ref).zip(answer.search_energies);
+        reaction_profile::resolved_profile(
             doc,
             reaction,
-            result,
-            Some(barrier),
-            energy,
-            self.xtb_reaction_label(reaction.arrow).endpoint_names(),
+            search,
+            answer.stale,
+            answer.batch.as_ref(),
+            || self.xtb_reaction_label(reaction.arrow).endpoint_names(),
             self.appearance.energy_unit,
-        ))
+        )
     }
 
     pub(in crate::app::xtb) fn xtb_refresh_reaction_profile(
@@ -419,15 +409,12 @@ impl App {
             return false;
         };
         let answer = self.xtb_resolve_reaction(doc, arrow, finishing_serial);
-        // An unsuccessful search or refinement can leave the card on an older result.
-        let new_answer = if finishing_serial.is_some() {
-            answer.batch.is_some()
-        } else {
-            answer
-                .result
-                .zip(doc.science.results.last())
-                .is_some_and(|(shown, stored)| Arc::ptr_eq(shown, &stored.result))
-        };
+        let new_answer = reaction_profile::is_new_arrow_answer(
+            doc,
+            answer.result,
+            finishing_serial.is_some(),
+            answer.batch.as_ref(),
+        );
         if new_answer && let Some(fresh) = self.xtb_resolved_profile(doc, &reaction, answer) {
             return reaction_profile::refresh_arrow(doc, fresh);
         }

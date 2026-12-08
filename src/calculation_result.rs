@@ -165,6 +165,24 @@ impl PreparedStore<'_> {
         &self.details
     }
 
+    /// A stereo change or check failure needs approval before committing the store.
+    pub fn stereo_check(
+        &self,
+        launch: &Launch,
+        frame: Option<&Frame>,
+        forced: bool,
+    ) -> Result<Vec<science::StereoChange>, ScienceError> {
+        if !forced
+            && self.details.attached.freshness == Freshness::Current
+            && !self.details.model_moved
+            && self.details.optimizes_geometry
+            && let Some(frame) = frame
+        {
+            return science::stereo_changes(self.before, &launch.atoms, frame);
+        }
+        Ok(Vec::new())
+    }
+
     /// Existing linked figures can join the same edit before reconciliation.
     pub fn for_figure_refresh(&mut self) -> (&mut Document, &StoreDetails) {
         (&mut self.document, &self.details)

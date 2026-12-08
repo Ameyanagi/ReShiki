@@ -17,7 +17,8 @@ pub mod sheet;
 pub mod species;
 #[doc(hidden)]
 pub use arrow::{
-    Candidate, Card, Choices, Review, ReviewedArrow, Search, accept, barrier_available, review,
+    Candidate, Card, Choices, Review, ReviewedArrow, Search, accept, barrier_available,
+    proposal_needs_review, review,
 };
 
 #[cfg(test)]
@@ -38,6 +39,14 @@ pub fn path_images(points: &str) -> Result<usize, String> {
         .ok()
         .filter(|points| (10..=20).contains(points))
         .ok_or_else(|| "Enter a whole number from 10 to 20 for the path points.".into())
+}
+
+pub fn addition_note(label: &str, coefficient: u32) -> String {
+    if coefficient == 1 {
+        format!("Balanced by adding {label}")
+    } else {
+        format!("Balanced by adding {coefficient} {label}")
+    }
 }
 
 pub fn hydrogen_note(ambiguity: Ambiguity) -> &'static str {
@@ -117,6 +126,26 @@ pub fn formula(counts: &Counts) -> String {
             } else {
                 format!("{symbol}{count}")
             }
+        })
+        .collect()
+}
+
+/// Set atom counts as subscripts while retaining isotope numbers in brackets.
+pub fn display_formula(formula: &str) -> String {
+    let mut isotope = false;
+    formula
+        .chars()
+        .map(|character| {
+            match character {
+                '[' => isotope = true,
+                ']' => isotope = false,
+                '0'..='9' if !isotope => {
+                    return char::from_u32(character as u32 - '0' as u32 + '₀' as u32)
+                        .unwrap_or(character);
+                }
+                _ => {}
+            }
+            character
         })
         .collect()
 }
