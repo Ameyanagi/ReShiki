@@ -34,15 +34,29 @@ pub(super) enum Recovery {
     FinerPath,
 }
 
+pub(super) fn finer_path_limit_note() -> String {
+    let limit = reshiki::qcdata::MAX_TS_IMAGES;
+    format!(
+        "This search used the maximum of {limit} path points. Check the atom map or endpoints, \
+         or use Recalculate to change the setup."
+    )
+}
+
 impl Recovery {
     pub(super) fn button(
         self,
+        app: &App,
         id: &'static str,
         arrow: Option<u64>,
         enabled: bool,
         has_endpoint: bool,
         show_where: Action,
-    ) -> Element<'static, Message> {
+    ) -> Option<Element<'static, Message>> {
+        if self == Self::FinerPath
+            && arrow.is_some_and(|arrow| app.xtb_finer_path_images(arrow).is_none())
+        {
+            return None;
+        }
         let label = match self {
             Self::CheckMap => "Check the atom map",
             Self::RefineHighest => "Refine from the highest point",
@@ -61,7 +75,7 @@ impl Recovery {
                 })
             }))
             .into();
-        if missing_endpoint {
+        Some(if missing_endpoint {
             hover_hint(
                 command,
                 "This result has no saved endpoint",
@@ -70,7 +84,7 @@ impl Recovery {
             .into()
         } else {
             command
-        }
+        })
     }
 }
 
@@ -1075,14 +1089,19 @@ impl App {
                 );
         }
         if !presentation.reliable() && crate::app::xtb::available() {
-            details = details.push(presentation.recovery.button(
-                "xtb-ts-rerun-20",
-                shown.arrow,
-                self.xtb_ts_can_rerun(shown)
-                    && (presentation.recovery != Recovery::ShowWhere || !shown.stale),
-                has_reached_endpoint(result),
-                Action::ReachedEndpoint,
-            ));
+            let command = presentation
+                .recovery
+                .button(
+                    self,
+                    "xtb-ts-rerun-20",
+                    shown.arrow,
+                    self.xtb_ts_can_rerun(shown)
+                        && (presentation.recovery != Recovery::ShowWhere || !shown.stale),
+                    has_reached_endpoint(result),
+                    Action::ReachedEndpoint,
+                )
+                .unwrap_or_else(|| line(finer_path_limit_note(), Tone::Muted));
+            details = details.push(command);
         }
         details = details.push(line(
             "Semi-empirical barriers are rough estimates. Refine with DFT before quoting them.",

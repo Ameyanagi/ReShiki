@@ -359,6 +359,14 @@ fn rerun_with_failed_barrier(app: &mut App, arrow: u64) {
     let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
     assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
     assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
+    finish_fallback_endpoints(app);
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+    assert_eq!(answer.batch.unwrap().totals.energy, 0.);
+    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
+}
+
+fn finish_fallback_endpoints(app: &mut App) {
     for _ in 0..2 {
         if app.tab.model_job.is_some() {
             finish_model(app);
@@ -377,10 +385,56 @@ fn rerun_with_failed_barrier(app: &mut App, arrow: u64) {
             .clone();
         app.xtb_test_finish_optimization(&positions, &positions);
     }
-    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
-    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
-    assert_eq!(answer.batch.unwrap().totals.energy, 0.);
-    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
+}
+
+#[tokio::test]
+async fn finer_retry_uses_the_failed_barrier_count_after_endpoint_energy_finishes() {
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let serial = run.serial;
+    let request = &run.ts.as_ref().unwrap().request;
+    assert_eq!(request.images, 15);
+    assert!(request.endpoint_fallback.is_some());
+    send(
+        &mut app,
+        XtbAction::TsEvent(
+            serial,
+            Event::Done(Err(state::Failure::Other("test TS worker failed".into()))),
+        ),
+    );
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    finish_fallback_endpoints(&mut app);
+    assert!(!app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    assert!(app.xtb_energy_result(arrow, None).0.is_some());
+    assert!(matches!(
+        app.tab.xtb.outcome,
+        Some(crate::app::xtb::Outcome::Done { .. })
+    ));
+
+    assert_eq!(app.xtb_finer_path_images(arrow), Some(21));
+    let ui = card::tests::ViewHarness::new().await;
+    let retry = ui
+        .activate(app.xtb_reaction_card(arrow), "xtb-ts-rerun")
+        .expect("The reaction card still offers a finer path");
+    let _ = app.update(retry);
+    send(
+        &mut app,
+        XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
+    );
+    let retry = &app
+        .tab
+        .xtb
+        .run
+        .as_ref()
+        .unwrap()
+        .ts
+        .as_ref()
+        .unwrap()
+        .request;
+    assert_eq!(retry.images, 21);
 }
 
 #[test]
@@ -2252,8 +2306,162 @@ fn refine_highest_resumes_current_band_and_reopened_result_uses_a_finer_path() {
             &run.ts.as_ref().unwrap().request,
             run.launch.as_ref().unwrap()
         ),
-        Some(job::SearchPath::Finer(20))
+        Some(job::SearchPath::Finer(11))
     ));
+}
+
+#[test]
+fn finer_retry_increases_the_previous_path_density_until_the_cap() {
+    assert_eq!(qcdata::finer_ts_images(24), 24);
+    for (previous, expected) in [(3, Some(20)), (15, Some(21)), (20, Some(24)), (24, None)] {
+        for saved in [false, true] {
+            if previous == 3 && !saved {
+                continue;
+            }
+            let (mut app, arrow) = start();
+            finish_model(&mut app);
+            let run = app.tab.xtb.run.as_mut().unwrap();
+            let serial = run.serial;
+            run.ts.as_mut().unwrap().request.images = previous;
+            let outcome = if saved {
+                let mut report = example_report(run.launch.as_ref().unwrap());
+                let data = Arc::get_mut(&mut report).unwrap();
+                data.result.status = Status::NotConverged {
+                    reason: "Saddle refinement did not converge".into(),
+                };
+                data.result
+                    .trajectory
+                    .as_mut()
+                    .unwrap()
+                    .energies_hartree
+                    .resize(previous, -5.);
+                data.extras.saddle_converged = false;
+                Ok(report)
+            } else {
+                Err(crate::app::xtb::state::Failure::Other(
+                    "Search failed".into(),
+                ))
+            };
+            send(&mut app, XtbAction::TsEvent(serial, Event::Done(outcome)));
+            if saved {
+                let file = app.tab.doc.file_json().unwrap();
+                app = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+            }
+            let button = view::Recovery::FinerPath.button(
+                &app,
+                "xtb-ts-rerun",
+                Some(arrow),
+                true,
+                false,
+                Action::ShowWhere(arrow),
+            );
+            assert_eq!(button.is_some(), expected.is_some(), "saved={saved}");
+            send(
+                &mut app,
+                XtbAction::Ts(Action::Retry(arrow, Retry::FinerPath)),
+            );
+            let Some(expected) = expected else {
+                assert!(!app.ts_review_open());
+                assert!(!app.xtb_running());
+                assert!(app.error);
+                assert_eq!(
+                    app.status,
+                    "This search used the maximum of 24 path points. Check the atom map or endpoints, \
+                     or use Recalculate to change the setup."
+                );
+                continue;
+            };
+            send(
+                &mut app,
+                XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
+            );
+            let run = app.tab.xtb.run.as_ref().unwrap();
+            assert_eq!(
+                run.ts.as_ref().unwrap().request.images,
+                expected,
+                "saved={saved}"
+            );
+        }
+    }
+}
+
+#[test]
+fn finer_retry_prefers_the_failed_search_count_over_an_older_band() {
+    for (retry, expected) in [
+        (None, 24),
+        (Some(Retry::FinerPath), 24),
+        (Some(Retry::RefineHighest), 21),
+    ] {
+        let (mut app, arrow) = start();
+        finish_model(&mut app);
+        let run = app.tab.xtb.run.as_ref().unwrap();
+        let serial = run.serial;
+        let mut report = example_report(run.launch.as_ref().unwrap());
+        Arc::get_mut(&mut report)
+            .unwrap()
+            .result
+            .trajectory
+            .as_mut()
+            .unwrap()
+            .energies_hartree
+            .resize(15, -5.);
+        send(
+            &mut app,
+            XtbAction::TsEvent(serial, Event::Done(Ok(report))),
+        );
+
+        calculate(&mut app, arrow);
+        let run = app.tab.xtb.run.as_mut().unwrap();
+        let serial = run.serial;
+        let request = &mut run.ts.as_mut().unwrap().request;
+        request.images = 20;
+        request.retry = retry;
+        let result = Err(crate::app::xtb::state::Failure::Other(
+            "Search failed".into(),
+        ));
+        send(&mut app, XtbAction::TsEvent(serial, Event::Done(result)));
+        assert_eq!(
+            app.xtb_finer_path_images(arrow),
+            Some(expected),
+            "{retry:?}"
+        );
+    }
+}
+
+#[test]
+fn finer_retry_uses_the_saved_gfn2_band_after_gxtb_refinement() {
+    let (mut app, arrow) = start();
+    finish_model(&mut app);
+    complete(&mut app);
+    let source = app.tab.doc.science.results.last_mut().unwrap();
+    let parent = Arc::make_mut(&mut source.result);
+    let band = parent.trajectory.as_mut().unwrap();
+    band.energies_hartree.resize(24, -5.);
+    let id = parent.transition_state_id().unwrap();
+    let mut child = source.clone();
+    let refined = Arc::make_mut(&mut child.result);
+    refined.trajectory = None;
+    let qcdata::Settings::Xtb(settings) = &mut refined.settings else {
+        panic!("expected xTB settings");
+    };
+    settings.method = XtbMethod::GXtb;
+    let search = refined
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap();
+    search.method = XtbMethod::GXtb;
+    search.refined_from = Some(id);
+    app.tab.doc.science.results.push(child);
+
+    let card::ArrowResult::Found(shown) = app.xtb_ts_card_result(arrow) else {
+        panic!("expected the saved g-xTB result");
+    };
+    assert_eq!(saved_search(shown).unwrap().refined_from, Some(id));
+    assert!(path_energies(shown).is_empty());
+    assert_eq!(app.xtb_finer_path_images(arrow), None);
 }
 
 #[test]
