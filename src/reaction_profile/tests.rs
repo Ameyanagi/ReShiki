@@ -16,7 +16,6 @@ const INPUTS: &str = include_str!("tests/desktop-profile-inputs.jsonl");
 struct Replay {
     before: Document,
     staged: Option<Document>,
-    builder_doc: Option<Document>,
     row_arrow: Option<u64>,
     recipe: Option<Recipe>,
     fresh: Option<EnergyProfile>,
@@ -56,12 +55,24 @@ struct MoRecipe {
 
 impl Replay {
     fn read(case: &str) -> Self {
-        let prefix = format!(r#"{{"case":"{case}","#);
+        let input_case = if case == "stale-source" {
+            "rerun"
+        } else {
+            case
+        };
+        let prefix = format!(r#"{{"case":"{input_case}","#);
         let input = INPUTS
             .lines()
             .find(|line| line.starts_with(&prefix))
             .unwrap();
-        serde_json::from_str(input).unwrap()
+        let mut replay: Self = serde_json::from_str(input).unwrap();
+        if case == "stale-source" {
+            for doc in [&mut replay.before, replay.staged.as_mut().unwrap()] {
+                let profile = doc.graphics[0].energy_profile.as_mut().unwrap();
+                profile.source_key = "b".repeat(64);
+            }
+        }
+        replay
     }
 
     fn build_profile(&self) -> EnergyProfile {
@@ -71,11 +82,7 @@ impl Replay {
             energy,
             source,
         } = self.recipe.as_ref().unwrap();
-        let doc = self
-            .builder_doc
-            .as_ref()
-            .or(self.staged.as_ref())
-            .unwrap_or(&self.before);
+        let doc = self.staged.as_ref().unwrap_or(&self.before);
         let reaction = reactions::preview(doc, *arrow).unwrap();
         let names = reaction_label(doc, Some(&reaction), |_| None).endpoint_names();
         let actual = match source {
@@ -84,7 +91,7 @@ impl Replay {
                 let assessed = assess_result(result, None).refined_kcal;
                 assert_eq!(assessed, *barrier);
                 assert_eq!(reaction_energy_kcal(result), Some(*energy));
-                from_search(doc, &reaction, result, assessed, *energy, names, *unit).unwrap()
+                from_search(doc, &reaction, result, assessed, *energy, names, *unit)
             }
             Source::Endpoints {
                 level,

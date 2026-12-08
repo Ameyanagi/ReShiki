@@ -12,7 +12,7 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
-use reshiki::reaction_profile::balanced_hydrogen;
+use reshiki::reactions::review::balanced_hydrogen;
 use reshiki::reactions::{
     self,
     ts_plan::{self, Ambiguity, MapReview, PinRefusal, Side, TsPlan, TsPlanError},

@@ -409,7 +409,7 @@ impl App {
             ));
         }
         let result = answer.result.filter(|_| !answer.stale)?;
-        reaction_profile::from_search(
+        Some(reaction_profile::from_search(
             doc,
             reaction,
             result,
@@ -417,7 +417,7 @@ impl App {
             answer.endpoint_energy?,
             self.xtb_reaction_label(reaction.arrow).endpoint_names(),
             self.appearance.energy_unit,
-        )
+        ))
     }
 
     pub(in crate::app::xtb) fn xtb_refresh_reaction_profile(
