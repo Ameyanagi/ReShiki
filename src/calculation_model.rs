@@ -7,6 +7,14 @@ use crate::models3d::{self, Display};
 #[doc(hidden)]
 pub mod refine;
 
+#[doc(hidden)]
+pub mod stages;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[doc(hidden)]
+mod start;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub use start::{Progress, Start, StartError, start};
+
 /// Lowercase element name used in model build notes and failures.
 pub fn element_name(symbol: &str) -> String {
     crate::naming::element_name(symbol)
@@ -69,10 +77,12 @@ impl CalculationModel {
         &self.model
     }
 
-    /// Whether applying this model would remove a 2→2 search's encounter
-    /// complex.
+    /// Whether applying this model of one part of a 2→2 search's encounter
+    /// complex, such as one reactant, would remove the complex.
     pub fn replaces_encounter(&self) -> bool {
-        self.previous.iter().any(|model| model.encounter.is_some())
+        self.previous.iter().any(|old| {
+            old.encounter.is_some() && old.linked_atoms.iter().any(|&id| !self.model.contains(id))
+        })
     }
 
     pub fn apply(&self, doc: &mut Document) -> bool {

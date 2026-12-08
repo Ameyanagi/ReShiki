@@ -3,7 +3,18 @@ use super::ts_plan::{self, Ambiguity, Side, TsPlan, TsPlanError};
 use super::{Participant, Reaction, Role, molecules, whole_molecules};
 use crate::chemistry::{ELEMENTS, document as chemistry};
 use crate::document::{Document, Point};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
+
+#[doc(hidden)]
+pub mod hydrogen;
+#[doc(hidden)]
+pub mod scheme;
+#[doc(hidden)]
+pub mod species;
+
+#[cfg(test)]
+mod tests;
 
 pub const HYDROGEN: &str = "H₂";
 pub const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2, 2→1 and 2→2 reactions. Reaction energy works for any stoichiometry.";
@@ -26,6 +37,18 @@ pub fn hydrogen_note(ambiguity: Ambiguity) -> &'static str {
         Ambiguity::NearTie => HYDROGEN_CHOICE_NOTE,
         Ambiguity::TooMany => "Too many ways to check. Pin the H that moves.",
     }
+}
+
+/// Supply inferred roles on a copy so the mapper and planner can use their
+/// ordinary input. Only an accepted edit installs the copy in the document.
+pub fn with_roles(doc: &Document, arrow: u64) -> Result<Cow<'_, Document>, &'static str> {
+    if crate::reaction_mapping::reaction(doc, arrow).is_ok() {
+        return Ok(Cow::Borrowed(doc));
+    }
+    let reaction = super::preview(doc, arrow)?;
+    let mut candidate = doc.clone();
+    candidate.reactions.push(reaction);
+    Ok(Cow::Owned(candidate))
 }
 
 pub type Counts = BTreeMap<(u8, u16), i64>;
@@ -456,6 +479,27 @@ pub fn ts_state(species: &[Species], start: Side) -> Result<(i32, u32), String> 
         .map(|item| item.charge)
         .sum();
     Ok((charge, spin as u32 + 1))
+}
+
+/// A 2→2 search starts from the reactants' encounter complex, placed along
+/// a bond forming between them or a hydrogen moving from one to the other.
+/// An atom in neither reactant, such as an added hydrogen, may join them.
+pub fn check_joined(plan: &TsPlan, species: &[Species]) -> Result<(), String> {
+    let molecule = |id| {
+        species
+            .iter()
+            .position(|item| !item.product && item.atoms.contains(&id))
+    };
+    let joined = plan.shape != (2, 2)
+        || plan.form.iter().chain(&plan.hydrogen_moves).any(|&(a, b)| {
+            match (molecule(a), molecule(b)) {
+                (Some(a), Some(b)) => a != b,
+                _ => true,
+            }
+        });
+    joined
+        .then_some(())
+        .ok_or_else(|| "A 2→2 search needs a bond forming between the two reactants".into())
 }
 
 /// The live check under Charge: "94 electrons · multiplicity 1", or why the

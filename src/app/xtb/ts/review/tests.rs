@@ -3,10 +3,15 @@ use super::*;
 use crate::app::xtb::ts::card::tests::claisen;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use crate::app::xtb::ts::card::tests::{diels_alder, hydrogen_transfer};
+use fixtures::ions;
+use reshiki as fixture_crate;
 use reshiki::document::{Arrow, Point};
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::reactions::review::HYDROGEN_CHOICE_NOTE;
 use reshiki::reactions::{Participant, Reaction};
+
+#[path = "../../../../../crates/model/src/reactions/review/tests/fixtures.rs"]
+mod fixtures;
 
 fn app(doc: Document, arrow: u64) -> App {
     let (mut app, _) = App::new();
@@ -778,6 +783,66 @@ fn an_added_hydrogen_alone_does_not_join_the_edit_before_it() {
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+/// A 2→2 step whose bond changes all stay inside one reactant, as an allyl
+/// bromide 1,3-shift beside a spectator chloride, is refused on the review
+/// sheet before any species runs: no encounter complex can join them.
+#[test]
+fn a_two_to_two_review_refuses_reactants_that_never_bond() {
+    let mut doc = Document::default();
+    let mut side = |offset: f32, bonds: &[(usize, usize, u8)]| {
+        let atoms: Vec<_> = [
+            ("C", 0., 0.),
+            ("C", 30., 0.),
+            ("C", 60., 0.),
+            ("Br", 30., 30.),
+        ]
+        .into_iter()
+        .zip([1, 2, 3, 5])
+        .map(|((element, x, y), map)| {
+            let id = doc.add_atom(element, Point::new(offset + x, y));
+            doc.atom_mut(id).unwrap().map_num = map;
+            id
+        })
+        .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a], atoms[b], order, "plain");
+        }
+        let chloride = doc.add_atom("Cl", Point::new(offset + 90., 0.));
+        let atom = doc.atom_mut(chloride).unwrap();
+        atom.map_num = 4;
+        atom.charge = -1;
+        [atoms, vec![chloride]].map(|atoms| Participant {
+            atoms,
+            coefficient: 1,
+        })
+    };
+    let reactants = side(-200., &[(0, 1, 1), (1, 2, 2), (0, 3, 1)]);
+    let products = side(100., &[(0, 1, 2), (1, 2, 1), (2, 3, 1)]);
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-40., 0.),
+        Point::new(40., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    reaction.reactants = reactants.into();
+    reaction.products = products.into();
+    doc.reactions.push(reaction);
+    let mut app = app(doc, arrow);
+    calculate_hydrogenation(&mut app, arrow);
+    let dialog = app.tab.xtb.ts_review.as_ref().unwrap();
+    assert_eq!(
+        dialog.validate().unwrap_err(),
+        "A 2→2 search needs a bond forming between the two reactants"
+    );
+    let _ = app.update(send(Action::Accept));
+    assert!(!app.xtb_running());
+    assert!(!app.tab.xtb.energy_state.in_progress());
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
 fn calculate_nitro_reduction_reports_missing_water_oxygen() {
     let (doc, arrow) = nitro_reduction("H2, Pd/C", false);
@@ -1001,28 +1066,6 @@ fn barrier_support_counts_molecular_species_and_rejects_coefficients() {
     let extra = app.tab.doc.add_atom("O", Point::new(-30., 0.));
     app.tab.doc.reactions[0].reactants[0].atoms.push(extra);
     assert!(!app.xtb_reaction_supports_barrier(arrow));
-}
-
-#[test]
-fn reviewed_unpaired_electrons_convert_to_internal_multiplicity_and_check_parity() {
-    let (doc, _) = ions(false);
-    let (mut inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
-    assert!(inputs.iter().all(|input| input.unpaired == "0"));
-    inputs[0].unpaired = "2".into();
-    assert_eq!(species::validate(&inputs).unwrap()[0].multiplicity, 3);
-    inputs[0].unpaired = "1".into();
-    assert!(
-        species::validate(&inputs).is_err(),
-        "electron parity still applies"
-    );
-    for invalid in ["-1", "0.5", "4294967295"] {
-        inputs[0].unpaired = invalid.into();
-        assert!(
-            species::validate(&inputs)
-                .unwrap_err()
-                .contains("nonnegative whole-number")
-        );
-    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -2189,55 +2232,6 @@ fn reviewed_charges_set_the_run_state_and_incompatible_unpaired_counts_block_it(
     let _ = app.update(send(Action::Accept));
     assert_eq!(app.tab.xtb.run.as_ref().unwrap().config.charge, -2);
     assert!(app.tab.doc.atoms.iter().all(|atom| atom.charge == 0));
-}
-
-fn ions(extra_chloride: bool) -> (Document, u64) {
-    let mut doc = Document::default();
-    let arrow = doc.next_id();
-    doc.arrows.push(Arrow::new(
-        arrow,
-        Point::new(50., 0.),
-        Point::new(150., 0.),
-        Default::default(),
-        Default::default(),
-    ));
-    let mut reaction = Reaction::new(arrow);
-    for (product, atoms) in [
-        (false, &mut reaction.reactants),
-        (true, &mut reaction.products),
-    ] {
-        let x = if product { 185. } else { 0. };
-        let na = doc.add_atom("Na", Point::new(x, 0.));
-        let sodium = doc.atom_mut(na).unwrap();
-        sodium.charge = 1;
-        sodium.map_num = 1;
-        atoms.push(Participant {
-            atoms: vec![na],
-            coefficient: 1,
-        });
-        if product || !extra_chloride {
-            let cl = doc.add_atom("Cl", Point::new(x + 22., 0.));
-            let chloride = doc.atom_mut(cl).unwrap();
-            chloride.charge = -1;
-            chloride.map_num = 2;
-            atoms.push(Participant {
-                atoms: vec![cl],
-                coefficient: 1,
-            });
-        }
-    }
-    doc.reactions.push(reaction);
-    (doc, arrow)
-}
-
-#[test]
-fn imbalance_names_the_element_and_charge_difference() {
-    let (doc, _) = ions(true);
-    let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
-    assert_eq!(
-        species::validate(&inputs).unwrap_err(),
-        "Products have one more Cl and charge −1 relative to reactants"
-    );
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]

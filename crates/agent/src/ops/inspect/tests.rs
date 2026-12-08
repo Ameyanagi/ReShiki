@@ -439,6 +439,66 @@ async fn inspect_blocks_a_search_until_ambiguous_hydrogen_transfers_are_pinned()
     );
 }
 
+/// A 2→2 step whose bond changes all stay inside one reactant, as an allyl
+/// bromide 1,3-shift beside a spectator chloride, has no encounter complex
+/// to start from, so its search is not offered.
+#[tokio::test]
+async fn inspect_refuses_a_two_to_two_search_whose_reactants_never_bond() {
+    use crate::reactions::{Participant, Reaction};
+    let mut doc = Document::default();
+    let mut side = |offset: f32, bonds: &[(usize, usize, u8)]| {
+        let atoms: Vec<_> = [
+            ("C", 0., 0.),
+            ("C", 30., 0.),
+            ("C", 60., 0.),
+            ("Br", 30., 30.),
+        ]
+        .into_iter()
+        .zip([1, 2, 3, 5])
+        .map(|((element, x, y), map)| {
+            let id = doc.add_atom(element, Point::new(offset + x, y));
+            doc.atom_mut(id).unwrap().map_num = map;
+            id
+        })
+        .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a], atoms[b], order, "plain");
+        }
+        let chloride = doc.add_atom("Cl", Point::new(offset + 90., 0.));
+        let atom = doc.atom_mut(chloride).unwrap();
+        atom.map_num = 4;
+        atom.charge = -1;
+        [atoms, vec![chloride]].map(|atoms| Participant {
+            atoms,
+            coefficient: 1,
+        })
+    };
+    let reactants = side(-200., &[(0, 1, 1), (1, 2, 2), (0, 3, 1)]);
+    let products = side(100., &[(0, 1, 2), (1, 2, 1), (2, 3, 1)]);
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-40., 0.),
+        Point::new(40., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    reaction.reactants = reactants.into();
+    reaction.products = products.into();
+    doc.reactions.push(reaction);
+    let (host, handle) = hosting(doc, Budgets::default());
+    let summary = inspect_ok(&host, &handle, Value::Null).await;
+    let step = &summary["reactions"][0];
+    assert_eq!(step["stoichiometry"], "2→2");
+    assert_eq!(step["errors"], json!([]));
+    assert_eq!(step["ts_eligible"], false);
+    assert_eq!(
+        step["ts_reason"],
+        "A 2→2 search needs a bond forming between the two reactants"
+    );
+}
+
 #[tokio::test]
 async fn inspect_names_mo_diagrams() {
     use crate::graphics::{Graphic, MoDiagram};

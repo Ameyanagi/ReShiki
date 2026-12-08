@@ -647,11 +647,12 @@ fn profile_data<'a>(
 }
 
 impl State {
-    /// Whether run `serial` is a species of a batch a 2→2 search follows.
-    pub(in crate::app::xtb) fn leads_to_search(&self, serial: u64) -> bool {
+    /// Whether run `serial` is a species of a reaction energy run that no
+    /// search follows.
+    pub(in crate::app::xtb) fn energy_only(&self, serial: u64) -> bool {
         self.batch
             .as_ref()
-            .is_some_and(|batch| batch.active == Some(serial) && batch.then.is_some())
+            .is_some_and(|batch| batch.active == Some(serial) && batch.then.is_none())
     }
 
     pub(in crate::app::xtb) fn placement_arrow(&self, doc: &Document, serial: u64) -> Option<u64> {

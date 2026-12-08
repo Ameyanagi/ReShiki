@@ -1,25 +1,15 @@
 //! Chemical composition and electronic settings from the species drawings.
-use super::super::energy::Species;
 use super::super::scheme::plan::addition_note;
 use reshiki::document::Document;
 use reshiki::reactions::review::HYDROGEN;
-use reshiki::reactions::review::{
-    self, condition_parts, counts, difference, hydrogen_token, imbalance,
-};
+pub(super) use reshiki::reactions::review::species::{Input, inputs, validate};
+use reshiki::reactions::review::{self, condition_parts, counts, hydrogen_token};
 pub(super) use reshiki::reactions::review::{hydrogen_conditions, ts_state};
 use reshiki::reactions::ts_plan::{TsPlan, TsPlanError};
 use reshiki::reactions::{self, Participant, Reaction};
 use std::collections::HashSet;
 
 pub(in crate::app::xtb::ts) use reshiki::xtb_data::species::{Counts, formula, prepared_counts};
-
-pub(super) struct Input {
-    pub label: String,
-    pub charge: String,
-    pub unpaired: String,
-    counts: Counts,
-    species: Species,
-}
 
 pub(in crate::app::xtb::ts) fn has_drawn_transition_state(
     doc: &Document,
@@ -49,37 +39,11 @@ pub(in crate::app::xtb::ts) fn has_drawn_transition_state(
     })
 }
 
-pub(super) fn inputs(
-    doc: &Document,
-    reaction: &Reaction,
-) -> Result<(Vec<Input>, (usize, usize)), String> {
-    let (drawn, (reactants, products)) = review::inputs(doc, reaction)?;
-    let inputs = drawn
-        .into_iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let side_index = if item.species.product {
-                index - reactants
-            } else {
-                index
-            };
-            Input {
-                label: item.label(side_index),
-                charge: item.species.charge.to_string(),
-                unpaired: item.species.multiplicity.saturating_sub(1).to_string(),
-                counts: item.counts,
-                species: item.species,
-            }
-        })
-        .collect();
-    Ok((inputs, (reactants, products)))
-}
-
 pub(super) fn added_hydrogen(inputs: &[Input]) -> Option<u32> {
     inputs
         .iter()
-        .find(|input| input.species.atoms.is_empty())
-        .map(|input| input.species.coefficient)
+        .find(|input| input.species().atoms.is_empty())
+        .map(|input| input.species().coefficient)
 }
 
 pub(super) fn review_plan(
@@ -87,7 +51,10 @@ pub(super) fn review_plan(
     arrow: u64,
     inputs: &[Input],
 ) -> Result<TsPlan, TsPlanError> {
-    let reactants = inputs.iter().filter(|input| !input.species.product).count();
+    let reactants = inputs
+        .iter()
+        .filter(|input| !input.species().product)
+        .count();
     review::plan(
         doc,
         arrow,
@@ -107,7 +74,7 @@ pub(super) fn barrier_note(
 ) -> Option<&'static str> {
     review::barrier_note(
         doc,
-        inputs.iter().map(|input| (&input.counts, &input.species)),
+        inputs.iter().map(|input| (input.counts(), input.species())),
         plan,
     )
 }
@@ -169,47 +136,4 @@ pub(super) fn ignored(
     let ignored = (!labels.is_empty()).then(|| format!("Not calculated: {}", labels.join(", ")));
     let combined = note.into_iter().chain(ignored).collect::<Vec<_>>();
     (!combined.is_empty()).then(|| combined.join("\n"))
-}
-
-pub(super) fn validate(inputs: &[Input]) -> Result<Vec<Species>, String> {
-    let mut species = Vec::with_capacity(inputs.len());
-    for input in inputs {
-        let mut item = input.species.clone();
-        item.charge = input
-            .charge
-            .trim()
-            .replace('−', "-")
-            .parse()
-            .map_err(|_| format!("{} needs a whole-number charge", input.label))?;
-        if item.atoms.is_empty() && (item.charge != 0 || input.unpaired.trim() != "0") {
-            return Err("Added H₂ must be neutral and closed-shell".into());
-        }
-        species.push(item);
-    }
-    let (atoms, total_charge) = difference(
-        inputs
-            .iter()
-            .zip(&species)
-            .map(|(input, item)| (&input.counts, item)),
-    );
-    if let Some(error) = imbalance(atoms, total_charge) {
-        return Err(error);
-    }
-    for (input, item) in inputs.iter().zip(&mut species) {
-        item.multiplicity = input
-            .unpaired
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .and_then(|unpaired| unpaired.checked_add(1))
-            .ok_or_else(|| {
-                format!(
-                    "{} needs a nonnegative whole-number count of unpaired electrons",
-                    input.label
-                )
-            })?;
-        review::check_electrons(&input.counts, item)
-            .map_err(|error| format!("{} · {error}", input.label))?;
-    }
-    Ok(species)
 }

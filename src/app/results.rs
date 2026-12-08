@@ -1055,6 +1055,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::Export(..)
         | Message::ExportAgain
         | Message::ExportFigure(..)
+        | Message::ExportSelectionFigure(..)
         | Message::CopySmiles
         | Message::CopyAnalysis
         | Message::CopyChemicalText

@@ -31,6 +31,42 @@ fn labels(app: &App, page: Page) -> Vec<&'static str> {
 }
 
 #[test]
+fn the_selection_context_menu_exports_with_the_picture_panel_settings() {
+    let (mut app, _) = App::new();
+    app.tab.doc = Default::default();
+    app.tab.busy = false;
+    assert!(!labels(&app, Page::Main).contains(&"Export selection…"));
+
+    let atom = app.tab.doc.add_atom("O", World::default());
+    app.set_selection(vec![atom]);
+    app.tab.inspector_ui.figure = inspector::FigureFormat::Pdf;
+    app.export_tab_editable = Some(false);
+
+    let entries = labels(&app, Page::Main);
+    let copy_as = entries
+        .iter()
+        .position(|label| *label == "Copy as")
+        .unwrap();
+    assert_eq!(entries[copy_as + 1], "Export selection…");
+    let export = app
+        .context_entries(Page::Main)
+        .into_iter()
+        .find_map(|entry| match entry {
+            Entry::Item {
+                label: "Export selection…",
+                action: Action::Run(message),
+                enabled: true,
+                ..
+            } => Some(message),
+            _ => None,
+        });
+    assert!(matches!(
+        export.as_deref(),
+        Some(Message::ExportSelectionFigure("pdf", false))
+    ));
+}
+
+#[test]
 fn reaction_calculate_command_uses_the_clicked_arrow_and_respects_xtb_availability() {
     use crate::app::xtb::{self, ts};
     use reshiki::purpose::Purpose;
@@ -436,6 +472,7 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Copy",
             "Copy image on",
             "Copy as",
+            "Export selection…",
             "Paste",
             "Duplicate",
             "—",

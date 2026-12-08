@@ -250,6 +250,7 @@ fn ts_preflight(
     review::path_images(review::DEFAULT_PATH_POINTS)?;
     let species: Vec<_> = inputs.iter().map(|input| input.species.clone()).collect();
     review::ts_state(&species, plan.start)?;
+    review::check_joined(&plan, &species)?;
     if let Some(note) = crate::reactions::ts_plan::pin_transfers(doc, arrow, &plan, &[])
         .ok()
         .and_then(|transfers| transfers.ambiguous)

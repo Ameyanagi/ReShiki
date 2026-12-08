@@ -2513,6 +2513,37 @@ pub fn vector_primitives(doc: &Document) -> Vec<Primitive> {
         true,
     )
 }
+
+/// Paint the selected picture, using the source drawing only for linked plot data.
+pub fn selection_primitives(doc: &Document, source: &Document, lines: bool) -> Vec<Primitive> {
+    let mut part = doc.clone();
+    for graphic in &mut part.graphics {
+        if let Some(mo) = &mut graphic.mo {
+            // Selection detaches the native copy. Restore this reference on
+            // the render-only copy so its orbital pictures can use the model.
+            mo.molecule = source
+                .graphics
+                .iter()
+                .find(|original| original.id == graphic.id)
+                .and_then(|original| original.mo.as_deref())
+                .and_then(|original| original.molecule);
+        }
+    }
+    if part.graphics.iter().any(|graphic| graphic.table.is_some()) {
+        return table::primitives_with_options(source, &part, lines, SceneGraphics::default());
+    }
+    let flat = crate::models3d::drawn(&part);
+    let opacity = crate::rear_opacity::Paint::new(&flat);
+    primitives_with_tables(
+        source,
+        &part,
+        &flat,
+        &opacity,
+        SceneGraphics::default(),
+        Resolve::Scene,
+        lines,
+    )
+}
 /// Drawing primitives using shared rear-opacity paint. `flat` must be
 /// [`crate::models3d::drawn`] of this same raw, unmaterialized document, and
 /// `opacity` its `rear_opacity::Paint::new`: atoms shown as 3D models are not

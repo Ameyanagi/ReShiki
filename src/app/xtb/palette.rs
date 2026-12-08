@@ -1606,9 +1606,7 @@ impl App {
             self.xtb_set_result_status(format!("{error}; nothing applied"), true);
             return;
         }
-        if let Some(settings) = &settings {
-            ts::retag(&mut doc, &atoms, settings);
-        }
+        ts::retag(&mut doc, &atoms, settings.as_ref());
         let before = std::mem::replace(&mut self.tab.doc, doc);
         self.changed(before);
         if !self.error {

@@ -579,6 +579,36 @@ fn complete(app: &mut App) {
 }
 
 #[test]
+fn ts_keeps_start_model_notes_only_on_the_saved_model() {
+    let (mut app, _) = start();
+    finish_model(&mut app);
+    let mut source = app.tab.doc.clone();
+    let run = app.tab.xtb.run.as_mut().unwrap();
+    assert!(run.generated.as_ref().unwrap().apply(&mut source));
+    let mut model = source.models.remove(0);
+    let note = "Captured starting geometry";
+    model.notes = vec![note.into()];
+    let key = run.model.unwrap();
+    let staged = reshiki::calculation_model::CalculationModel::new(&app.tab.doc, model, None);
+    app.xtb_stage_model(key, staged);
+    let _ = app.xtb_launch();
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    assert_eq!(run.generated.as_ref().unwrap().notes(), [note]);
+    assert!(run.model_notes.is_empty());
+    complete(&mut app);
+    assert_eq!(app.tab.doc.models[0].notes, [note]);
+    let Some(super::super::Outcome::Done { notes, .. }) = &app.tab.xtb.outcome else {
+        panic!("{}", app.status);
+    };
+    assert!(notes.is_empty());
+    assert!(
+        !serde_json::to_string(&app.tab.doc.science)
+            .unwrap()
+            .contains(note)
+    );
+}
+
+#[test]
 fn transition_state_status_follows_energy_units_and_clears_on_molecule_selection() {
     use crate::appearance::EnergyUnit;
 
@@ -3083,8 +3113,7 @@ fn sn2() -> (Document, u64, [u64; 3]) {
     (doc, arrow, [cl, c, br])
 }
 
-/// Answer one species' 3D model, if it asked for one, and its optimization:
-/// carbon at the origin, a halogen bonded along +x, hydrogens behind carbon.
+/// Answer one species' 3D model, if it asked for one, and its optimization.
 fn optimize_species(app: &mut App) {
     answer_species_model(app);
     let run = app.tab.xtb.run.as_ref().unwrap();
@@ -3672,6 +3701,47 @@ fn using_a_step_retags_the_complex_with_that_steps_level() {
     assert_eq!(use_step(&gas, 1), None);
 }
 
+/// Step 0 of the complex's first whole optimization is its placement, which
+/// no stored optimization produced: its level is unknown, so the complex is
+/// no longer tagged for reuse, instead of keeping the water tag on gas
+/// coordinates.
+#[test]
+fn step_zero_of_a_first_optimization_drops_the_complex_tag() {
+    let (mut app, _, [cl, ..], _) = two_to_two_search();
+    app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
+    app.tab.selected = vec![cl];
+    app.xtb_set_level(crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    });
+    send(&mut app, XtbAction::Run);
+    let start = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
+    let start = start.frame.positions_angstrom.clone();
+    let end: Vec<_> = start.iter().map(|&[x, y, z]| [x + 0.05, y, z]).collect();
+    app.xtb_test_finish_optimization(&start, &end);
+    if matches!(
+        app.tab.xtb.outcome,
+        Some(crate::app::xtb::Outcome::Review(_))
+    ) {
+        send(&mut app, XtbAction::ApplyAnyway);
+    }
+    let water = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    let tag = |app: &App| {
+        app.tab
+            .doc
+            .models
+            .iter()
+            .find_map(|m| m.encounter.as_ref())
+            .map(|complex| complex.solvent.clone())
+    };
+    assert_eq!(tag(&app), Some(Some("water".into())), "{}", app.status);
+    app.xtb_show_result(&water);
+    send(&mut app, XtbAction::Palette(palette::Action::Step(0)));
+    send(&mut app, XtbAction::Palette(palette::Action::UseStep));
+    assert!(app.status.contains("step 0"), "{}", app.status);
+    assert_eq!(tag(&app), None);
+}
+
 /// Cancelling a re-run partway leaves the drawing's complex in place: the
 /// reactants' new geometries stay with their results.
 #[test]
@@ -3692,6 +3762,41 @@ fn a_cancelled_rerun_keeps_the_complex() {
     assert_eq!(complex_models(&app, reactants), 1);
 }
 
+/// A reactant that failed during a re-run and is then run again on its own
+/// keeps its new geometry with its result: no search follows it, so the
+/// drawing's complex stays.
+#[test]
+fn a_retried_species_keeps_the_complex() {
+    let (mut app, arrow, reactants, _) = two_to_two_search();
+    let models = app.tab.doc.models.clone();
+    app.xtb_set_level(crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    });
+    calculate(&mut app, arrow);
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    answer_species_model(&mut app);
+    assert!(app.tab.xtb.run.as_ref().unwrap().launch.is_some());
+    app.xtb_fail(crate::app::xtb::state::Failure::Other("crashed".into()));
+    assert!(!app.tab.xtb.energy_state.in_progress());
+    assert!(
+        matches!(
+            app.tab.xtb.outcome,
+            Some(crate::app::xtb::Outcome::Failed(_))
+        ),
+        "{}",
+        app.status
+    );
+    send(&mut app, XtbAction::RunAgain);
+    assert!(app.tab.xtb.run.is_some(), "{}", app.status);
+    optimize_species(&mut app);
+    assert!(app.tab.xtb.run.is_none(), "{}", app.status);
+    assert_eq!(app.tab.doc.models, models, "{}", app.status);
+    assert_eq!(complex_models(&app, reactants), 1);
+}
+
+/// A 2→2 barrier is measured from the encounter complex, and says so; the
+/// reactant energies that ran with the search do not make it "previous".
 /// A 2→2 barrier leads from the separated species; the one from the
 /// encounter complex follows as a note. The reactant energies that ran with
 /// the search do not make it "previous".
