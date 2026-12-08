@@ -347,13 +347,17 @@ ground-glass joints, or use an adapter to connect two sizes.
 
 1. Click **Insert equipment…** (the flask in the last row of the tools palette), or
    choose **Insert equipment…** in the command palette. The side panel lists
-   the pieces.
+   the pieces as cards. **Glassware** shows the glass shelf; **Gas line**
+   shows fittings, valves, tubing and tube furnaces.
 2. Search by name or keyword in English or Japanese (`round`, `Liebig`,
-   `ナス`, `丸底`, `29/42`), or pick a category.
-3. Click a size such as **100 mL · 15/25**. The piece follows the pointer.
-   Click to place it and return to **Select** and **Properties**, with the
-   piece selected. Turn on **Keep placing** to place several copies, then
-   press Esc to stop.
+   `ナス`, `丸底`, `29/42`), or click a category such as **Condensers**. A
+   search covers both shelves.
+3. Click a card. The piece follows the pointer. If it comes in several sizes,
+   the card above the list shows one row per option, such as **Volume**,
+   **Joint** or **Outlet**; click a value to switch the size and keep the
+   other choices. Click the drawing to place it and return to **Select** and
+   **Properties**, with the piece selected. Turn on **Keep placing** to place
+   several copies, then press Esc to stop.
 
 Gas-line valves, regulators and instruments offer **Exterior** and **Section**
 views. Ball and needle valves have selectable positions; check and relief valves
@@ -559,8 +563,8 @@ Other drawing commands wait for **Accept** or
 ### Keep and share equipment pieces
 
 The Equipment panel shows pieces from three places: the built-in catalogue,
-**My pieces**, and lab folders you link. The second menu under the search box
-shows one library or all of them.
+**My pieces**, and lab folders you link. Once you have pieces of your own or a
+linked folder, a menu under the categories shows one library or all of them.
 
 - **Libraries → Import…** adds `.reshiki-piece` files (one piece) and
   `.reshiki-pieces` files (a lab's set) to My pieces. Every piece in the file
