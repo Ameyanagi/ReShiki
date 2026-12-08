@@ -126,6 +126,8 @@ pub(crate) struct Ts {
 }
 
 impl Ts {
+    pub(crate) const MAX_IMAGES: usize = 24;
+
     #[cfg(any(feature = "xtb", test))]
     pub(crate) fn target_method(&self) -> Method {
         self.refine.unwrap_or(self.method)
@@ -910,7 +912,7 @@ fn ts(options: &Options) -> Result<Command, String> {
             })
             .transpose()
     };
-    let images = count(options.images.as_deref(), "--images", 5, 24)?
+    let images = count(options.images.as_deref(), "--images", 5, Ts::MAX_IMAGES)?
         .unwrap_or_else(|| reshiki_optimize::ts::TsOptions::default().images);
     let workers = count(options.workers.as_deref(), "--workers", 1, 8)?.unwrap_or_else(|| {
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);

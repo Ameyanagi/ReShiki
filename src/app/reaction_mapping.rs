@@ -6,6 +6,7 @@ use super::workspace::{
 use super::{App, InspectorTab, Message, Tool};
 use iced::widget::{Column, column, row, text, tooltip};
 use iced::{Alignment, Element, Length, Task};
+use reshiki::reactions::review::with_roles;
 use reshiki::{
     document::{Document, Point},
     reaction_mapping::{self as mapping, Budget, Proposal},
@@ -146,18 +147,6 @@ impl Preview {
             .into(),
         )
     }
-}
-
-/// Supply inferred roles on a copy so the mapper and planner can use their
-/// ordinary input. Only an accepted edit installs the copy in the document.
-pub(super) fn with_roles(doc: &Document, arrow: u64) -> Result<Cow<'_, Document>, &'static str> {
-    if mapping::reaction(doc, arrow).is_ok() {
-        return Ok(Cow::Borrowed(doc));
-    }
-    let reaction = reshiki::reactions::preview(doc, arrow)?;
-    let mut candidate = doc.clone();
-    candidate.reactions.push(reaction);
-    Ok(Cow::Owned(candidate))
 }
 
 impl State {
