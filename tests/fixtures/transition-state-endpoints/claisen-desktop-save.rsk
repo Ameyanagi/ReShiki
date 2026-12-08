@@ -1502,7 +1502,7 @@
             ]
           },
           "run": {
-            "seconds": 90.705066875,
+            "seconds": 87.771706667,
             "scf_iterations": [
               11,
               2,
@@ -5530,7 +5530,7 @@
               10,
               9
             ],
-            "finished": "2026-12-08T07:43:03Z",
+            "finished": "2026-12-08T08:08:06Z",
             "transition_state": {
               "method": "gfn2_xtb",
               "irc": {
@@ -11962,8 +11962,8 @@
               "context": {
                 "reactant_chemistry": "6af9fa854b7d6a7c8e1a500bee2784840b5ce706fe4574ebff6349d61f25ed3f",
                 "product_chemistry": "f9147c8421637e7a7893e1152e25ad51440db72fde146f122d256636c62d38e9",
-                "title": "C5H8O → C5H8O",
-                "reactant": "C5H8O",
+                "title": "3-(ethenyloxy)prop-1-ene → pent-4-enal",
+                "reactant": "3-(ethenyloxy)prop-1-ene",
                 "endpoint_complex": false
               },
               "endpoint_energies_hartree": [
@@ -12061,7 +12061,7 @@
                 ],
                 [
                   "Time · Building endpoints",
-                  "7.02 s"
+                  "6.88 s"
                 ],
                 [
                   "Time · IDPP interpolation",
@@ -12069,11 +12069,11 @@
                 ],
                 [
                   "Time · CI-NEB",
-                  "41.53 s"
+                  "38.50 s"
                 ],
                 [
                   "Time · P-RFO refinement",
-                  "0.76 s"
+                  "0.75 s"
                 ],
                 [
                   "Time · Frequency analysis",
@@ -12081,11 +12081,11 @@
                 ],
                 [
                   "Time · Worker check",
-                  "0.28 s"
+                  "0.29 s"
                 ],
                 [
                   "Time · IRC verification",
-                  "41.02 s"
+                  "41.26 s"
                 ],
                 [
                   "Worker frequencies (cm⁻¹)",
