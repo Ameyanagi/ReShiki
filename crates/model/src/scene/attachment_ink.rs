@@ -233,6 +233,9 @@ fn intersects_fraction(part: &Primitive, origin: Point, axis: Point, at: f32) ->
         Primitive::Opacity { alpha, primitive } => {
             *alpha > 0. && intersects_fraction(primitive, origin, axis, at)
         }
+        Primitive::MoLevel { primitives, .. } => primitives
+            .iter()
+            .any(|p| intersects_fraction(p, origin, axis, at)),
         Primitive::Line(a, b, width) => *width > 0. && range(&[*a, *b], *width * 0.5),
         Primitive::Polygon(points) => signed_area(points).abs() > 1e-10 && range(points, 0.),
         Primitive::Path {

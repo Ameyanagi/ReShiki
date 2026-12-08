@@ -44,6 +44,13 @@ pub enum Primitive {
         primitive: Box<Primitive>,
     },
     Picture(Box<crate::graphics::Graphic>),
+    /// A placed MO diagram level's ink: vector export groups it under the
+    /// level's orbital, over a transparent box a reader can click; other
+    /// backends draw `primitives` alone.
+    MoLevel {
+        level: Box<crate::graphics::mo_diagram::MoLevel>,
+        primitives: Vec<Primitive>,
+    },
     /// Text runs ([`Primitive::Text`]) turned `angle` degrees clockwise
     /// about `pivot`.
     Rotated {
@@ -3168,12 +3175,19 @@ pub(crate) fn glow_primitive(
 const GLOW_ALPHA: f32 = 0.9;
 /// `primitive` at `opacity`, or as it is when opaque.
 fn see_through(primitive: Primitive, opacity: Option<f32>) -> Primitive {
-    match opacity {
-        Some(alpha) => Primitive::Opacity {
+    match (opacity, primitive) {
+        // Each stroke fades on its own, so overlaps composite as before.
+        (Some(_), Primitive::MoLevel { level, primitives }) => Primitive::MoLevel {
+            level,
+            primitives: (primitives.into_iter())
+                .map(|p| see_through(p, opacity))
+                .collect(),
+        },
+        (Some(alpha), primitive) => Primitive::Opacity {
             alpha,
             primitive: Box::new(primitive),
         },
-        None => primitive,
+        (None, primitive) => primitive,
     }
 }
 /// `commands` filled with `gradient` from its start color into `fill`, in
@@ -3666,7 +3680,11 @@ fn push_arrows_and_annotations(
         options.paint(a.id, out, |out| push_annotation(out, a, cell_text));
     }
 }
-fn push_annotation(out: &mut Vec<Primitive>, a: &crate::document::Annotation, cell_text: bool) {
+pub(crate) fn push_annotation(
+    out: &mut Vec<Primitive>,
+    a: &crate::document::Annotation,
+    cell_text: bool,
+) {
     let layout = if cell_text {
         crate::typography::cell_layout(&a.text, &a.format)
     } else {
@@ -4662,6 +4680,11 @@ pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
             Primitive::Picture(g) => {
                 let (lo, hi) = g.bounds();
                 points.extend([lo, hi]);
+            }
+            Primitive::MoLevel { primitives, .. } => {
+                let (lo, hi) = bounds(primitives);
+                let pad = STYLE.world(4.);
+                points.extend([lo.offset(pad, pad), hi.offset(-pad, -pad)]);
             }
             Primitive::Rotated {
                 pivot,
