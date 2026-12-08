@@ -5,7 +5,7 @@ use crate::app::workspace::{
 };
 use crate::app::xtb::level::Use as LevelUse;
 use crate::app::xtb::tone::{Tone, line, toned_text};
-use crate::app::xtb::{self, Action as XtbAction, EnergyUnit, Outcome};
+use crate::app::xtb::{self, Action as XtbAction, EnergyUnit, Failed, Outcome};
 use crate::app::{App, Message};
 use crate::canvas::{BondChangeKind, BondChangeMark};
 use iced::widget::{
@@ -33,6 +33,8 @@ pub(in crate::app::xtb) struct State {
     pub(super) barrier: bool,
     pub(super) free_energy: bool,
     pub(in crate::app::xtb) status: Option<(u64, Status, String)>,
+    /// The failed barrier while its endpoint batch uses the outcome slot.
+    pub(in crate::app::xtb) fallback_failure: Option<Box<Failed>>,
     automatic_maps: Vec<(Scope, TsPlan)>,
     /// Maps run from the review sheet; a rerun with any of them skips it.
     /// Flagged when the run was energy only, which skips only energy reruns.
@@ -56,6 +58,7 @@ impl Default for State {
             barrier: card.barrier,
             free_energy: card.free_energy,
             status: None,
+            fallback_failure: None,
             automatic_maps: Vec::new(),
             reviewed_maps: Vec::new(),
             hydrogen_pins: Vec::new(),
@@ -362,6 +365,17 @@ impl App {
         }
     }
 
+    pub(super) fn xtb_ts_failure(&self, arrow: u64) -> Option<&Failed> {
+        let latest = match &self.tab.xtb.outcome {
+            Some(Outcome::Failed(failed)) => Some(failed.as_ref()),
+            _ => None,
+        };
+        latest
+            .into_iter()
+            .chain(self.tab.xtb.ts_card.fallback_failure.as_deref())
+            .find(|failed| failed.ts().is_some_and(|ts| ts.arrow == arrow))
+    }
+
     fn xtb_card_bonds(
         &self,
         arrow: u64,
@@ -377,12 +391,7 @@ impl App {
             .and_then(|run| run.ts.as_ref())
             .map(|live| &live.request)
             .filter(|request| request.arrow == arrow)
-            .or_else(|| match &self.tab.xtb.outcome {
-                Some(Outcome::Failed(failed)) => {
-                    failed.ts().filter(|request| request.arrow == arrow)
-                }
-                _ => None,
-            });
+            .or_else(|| self.xtb_ts_failure(arrow).and_then(Failed::ts));
         let previous = request
             .map(|request| &request.bonds.0)
             .or_else(|| search.map(|search| &search.mapping));
@@ -748,14 +757,7 @@ impl App {
             })
             .flatten();
         let search = result.and_then(|result| super::saved_search(result));
-        let failed = match &self.tab.xtb.outcome {
-            Some(Outcome::Failed(failed))
-                if failed.ts().is_some_and(|request| request.arrow == arrow) =>
-            {
-                Some(failed)
-            }
-            _ => None,
-        };
+        let failed = self.xtb_ts_failure(arrow);
         let refine_failed = failed.filter(|failed| {
             failed
                 .ts()

@@ -1594,15 +1594,11 @@ impl App {
         // Prefer the request when an interrupted run leaves an older result in
         // the card. Refinement requests reuse a band or a saddle.
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        let failed_images = match &self.tab.xtb.outcome {
-            Some(super::super::Outcome::Failed(failed)) => failed
-                .ts()
-                .filter(|request| {
-                    request.arrow == arrow && matches!(request.retry, None | Some(Retry::FinerPath))
-                })
-                .map(|request| request.images),
-            _ => None,
-        };
+        let failed_images = self
+            .xtb_ts_failure(arrow)
+            .and_then(super::super::Failed::ts)
+            .filter(|request| matches!(request.retry, None | Some(Retry::FinerPath)))
+            .map(|request| request.images);
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
         let failed_images = None;
         let images = failed_images.or_else(|| {

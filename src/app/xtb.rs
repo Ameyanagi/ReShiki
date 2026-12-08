@@ -935,6 +935,16 @@ impl App {
     }
 
     fn xtb_begin_from(&mut self, request: Request, launch: Option<Launch>) -> Task<Message> {
+        let outcome = self.tab.xtb.outcome.take();
+        match (request.reaction.filter(|_| request.ts.is_none()), outcome) {
+            (Some(arrow), Some(Outcome::Failed(failed)))
+                if failed.ts().is_some_and(|ts| ts.arrow == arrow) =>
+            {
+                self.tab.xtb.ts_card.fallback_failure = Some(failed);
+            }
+            (None, _) => self.tab.xtb.ts_card.fallback_failure = None,
+            _ => {}
+        }
         let limit = request.config.task.limit();
         if request.atoms.len() > limit {
             self.xtb_fail(state::Failure::TooMany {
@@ -951,7 +961,6 @@ impl App {
             self.xtb_end_preview();
         }
         self.tab.xtb.serial = self.tab.xtb.serial.wrapping_add(1);
-        self.tab.xtb.outcome = None;
         self.tab.xtb.run = Some(Run {
             serial: self.tab.xtb.serial,
             atoms: request.atoms,

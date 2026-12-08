@@ -359,6 +359,14 @@ fn rerun_with_failed_barrier(app: &mut App, arrow: u64) {
     let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
     assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
     assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
+    finish_fallback_endpoints(app);
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
+    assert_eq!(answer.batch.unwrap().totals.energy, 0.);
+    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
+}
+
+fn finish_fallback_endpoints(app: &mut App) {
     for _ in 0..2 {
         if app.tab.model_job.is_some() {
             finish_model(app);
@@ -377,10 +385,56 @@ fn rerun_with_failed_barrier(app: &mut App, arrow: u64) {
             .clone();
         app.xtb_test_finish_optimization(&positions, &positions);
     }
-    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
-    assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
-    assert_eq!(answer.batch.unwrap().totals.energy, 0.);
-    assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
+}
+
+#[tokio::test]
+async fn finer_retry_uses_the_failed_barrier_count_after_endpoint_energy_finishes() {
+    let (doc, arrow) = card::tests::claisen();
+    let mut app = reaction_app(doc, arrow);
+    calculate(&mut app, arrow);
+    finish_model(&mut app);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let serial = run.serial;
+    let request = &run.ts.as_ref().unwrap().request;
+    assert_eq!(request.images, 15);
+    assert!(request.endpoint_fallback.is_some());
+    send(
+        &mut app,
+        XtbAction::TsEvent(
+            serial,
+            Event::Done(Err(state::Failure::Other("test TS worker failed".into()))),
+        ),
+    );
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    finish_fallback_endpoints(&mut app);
+    assert!(!app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    assert!(app.xtb_energy_result(arrow, None).0.is_some());
+    assert!(matches!(
+        app.tab.xtb.outcome,
+        Some(crate::app::xtb::Outcome::Done { .. })
+    ));
+
+    assert_eq!(app.xtb_finer_path_images(arrow), Some(21));
+    let ui = card::tests::ViewHarness::new().await;
+    let retry = ui
+        .activate(app.xtb_reaction_card(arrow), "xtb-ts-rerun")
+        .expect("The reaction card still offers a finer path");
+    let _ = app.update(retry);
+    send(
+        &mut app,
+        XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
+    );
+    let retry = &app
+        .tab
+        .xtb
+        .run
+        .as_ref()
+        .unwrap()
+        .ts
+        .as_ref()
+        .unwrap()
+        .request;
+    assert_eq!(retry.images, 21);
 }
 
 #[test]
