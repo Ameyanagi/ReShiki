@@ -1370,6 +1370,7 @@ fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out
     let gas = |id: &str| gas_line(&builtin::find(id).unwrap());
     for id in [
         "reshiki/compression-union-1-4",
+        "reshiki/compression-bulkhead-union-bored-through-1-4",
         "reshiki/gas-needle-valve-1-4",
         "reshiki/gas-pressure-gauge-1-4-npt",
         "reshiki/mass-flow-controller",
@@ -1431,6 +1432,34 @@ fn a_family_offers_one_control_per_variant_field_and_keeps_the_other_values() {
         closest(&liebigs, &BTreeMap::new()).unwrap().key,
         liebigs[0].key
     );
+}
+
+#[test]
+fn standard_reaches_the_plain_size_when_other_sizes_add_different_fields() {
+    let (mut app, _) = App::new();
+    let size = |id: &str, fields: &[(&str, &str)]| {
+        let mut d = (*builtin::find("reshiki/rbf-100-15").unwrap()).clone();
+        d.id = id.into();
+        d.family = "lab/flask".into();
+        d.variant = (fields.iter())
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        Arc::new(d)
+    };
+    let libraries = &mut app.equipment.libraries;
+    libraries.mine.pieces = vec![
+        size("lab/barb", &[("outlet", "Hose barb")]),
+        size("lab/jacket", &[("jacket", "Water")]),
+        size("lab/plain", &[]),
+    ];
+    libraries.index();
+    let sizes: Vec<&Entry> = (libraries.entries.iter())
+        .filter(|e| e.definition.family == "lab/flask")
+        .collect();
+    for (from, key) in [(0, "outlet"), (1, "jacket")] {
+        let plain = with_value(&sizes, &sizes[from].definition.variant, key, "").unwrap();
+        assert_eq!(plain.definition.id, "lab/plain", "from {key}");
+    }
 }
 
 #[test]

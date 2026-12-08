@@ -496,7 +496,8 @@ pub fn matches(d: &Definition, query: &str) -> bool {
 const CARD_WIDTH: f32 = 84.;
 const CARD_PREVIEW: f32 = 92.;
 
-/// Compression, NPT and work-tube parts and tube furnaces: the Gas line shelf.
+/// Compression, NPT and work-tube parts, tube fittings (bored-through ones
+/// have no plug) and tube furnaces: the Gas line shelf.
 pub fn gas_line(d: &Definition) -> bool {
     d.joints.iter().any(|j| {
         matches!(
@@ -506,7 +507,10 @@ pub fn gas_line(d: &Definition) -> bool {
                 ..
             }
         )
-    }) || (d.keywords.iter()).any(|k| k.to_lowercase().contains("tube furnace"))
+    }) || (d.keywords.iter()).any(|k| {
+        let k = k.to_lowercase();
+        k.contains("tube furnace") || k.contains("tube fitting")
+    })
 }
 
 impl Filter {
@@ -607,14 +611,18 @@ fn with_value<'a>(
     closest(&fits, &wanted)
 }
 
-/// The size sharing most variant values with `wanted`, the first on a tie.
+/// The size differing least from `wanted`, a missing field counting as
+/// Standard, the first on a tie.
 fn closest<'a>(sizes: &[&'a Entry], wanted: &BTreeMap<String, String>) -> Option<&'a Entry> {
-    let score = |e: &Entry| {
-        (wanted.iter())
-            .filter(|(k, v)| e.definition.variant.get(*k) == Some(*v))
-            .count()
+    let misses = |e: &Entry| {
+        let variant = &e.definition.variant;
+        (wanted
+            .keys()
+            .filter(|k| variant.get(*k) != wanted.get(*k))
+            .count())
+            + (variant.keys().filter(|k| !wanted.contains_key(*k)).count())
     };
-    sizes.iter().copied().rev().max_by_key(|e| score(e))
+    sizes.iter().copied().min_by_key(|e| misses(e))
 }
 
 impl App {
@@ -682,8 +690,20 @@ impl App {
                 self.status = format!("{} · {how} · Esc cancels", named(&definition));
                 self.error = false;
                 self.tab.connect = None;
+                // A new family's options sit above the cards: bring them into view.
+                let new_family =
+                    (self.equipment.armed.as_ref()).is_none_or(|a| a.family != definition.family);
                 self.equipment.armed = Some(definition);
                 self.tool = Tool::Equipment;
+                if new_family {
+                    return Task::batch([
+                        super::focus_drawing(),
+                        iced::widget::operation::snap_to(
+                            "inspector-content",
+                            iced::widget::operation::RelativeOffset::START,
+                        ),
+                    ]);
+                }
                 return super::focus_drawing();
             }
             Action::Close => {
@@ -1214,6 +1234,12 @@ impl App {
         }
         // Chips keep the order of the category list, whatever comes first.
         categories.sort_by_key(|f| f.0.map(|c| c as u8));
+        // A category the shelf, library or search no longer holds shows all.
+        let category = if categories.contains(&state.category) {
+            state.category
+        } else {
+            Filter(None)
+        };
         let scope = |gas: bool, name: &'static str| {
             let on = state.gas_line == gas;
             reshiki::accessibility::button(
@@ -1230,7 +1256,7 @@ impl App {
             .on_press(Message::Equipment(Action::GasLine(gas)))
         };
         let chips = row(categories.into_iter().map(|f| {
-            let on = state.category == f;
+            let on = category == f;
             reshiki::accessibility::button(
                 format!(
                     "equipment-category-{}",
@@ -1277,19 +1303,25 @@ impl App {
             );
         }
         if let Some(d) = armed {
-            let source = (entries.iter())
-                .find(|e| Arc::ptr_eq(&e.definition, d))
-                .map_or(Source::BuiltIn, |e| e.source);
-            // The options come from the whole family, whatever the search shows.
+            let armed_entry = (entries.iter()).find(|e| Arc::ptr_eq(&e.definition, d));
+            let source = armed_entry.map_or(Source::BuiltIn, |e| e.source);
+            // The options come from the whole family in the library shown,
+            // whatever the search shows.
+            let library = state.shelf.unwrap_or(source);
             let sizes: Vec<&Entry> = (entries.iter())
-                .filter(|e| e.source == source && e.definition.family == d.family)
+                .filter(|e| e.in_library(library) && e.definition.family == d.family)
                 .collect();
             let mut card = column![text(title(d)).size(14)].spacing(8);
             for (key, values) in options(&sizes) {
                 let current = d.variant.get(&key).cloned().unwrap_or_default();
                 let choices = row(values.iter().filter_map(|value| {
-                    let target = with_value(&sizes, &d.variant, &key, value)?;
                     let on = *value == current;
+                    // The checked value keeps the armed piece, revision and all.
+                    let target = if on {
+                        armed_entry?
+                    } else {
+                        with_value(&sizes, &d.variant, &key, value)?
+                    };
                     let shown = option_value(&key, value);
                     Some(
                         reshiki::accessibility::button(
@@ -1398,12 +1430,14 @@ impl App {
         let mut families: Vec<Vec<&Entry>> = Vec::new();
         for e in on_shelf.into_iter().filter(|e| {
             in_scope(e)
-                && state.category.0.is_none_or(|c| c == e.definition.category)
+                && category.0.is_none_or(|c| c == e.definition.category)
                 && matches(&e.definition, &state.query)
         }) {
             match families.iter_mut().find(|sizes| {
+                // A library shown alone keeps its shared copies with its own sizes.
                 sizes.first().is_some_and(|first| {
-                    first.source == e.source && first.definition.family == e.definition.family
+                    state.shelf.unwrap_or(first.source) == state.shelf.unwrap_or(e.source)
+                        && first.definition.family == e.definition.family
                 })
             }) {
                 Some(sizes) => sizes.push(e),
