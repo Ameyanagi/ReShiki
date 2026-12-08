@@ -57,7 +57,8 @@ pub(super) async fn run(
     let saved = match summary.results {
         0 if summary.saved => "Updated the linked reaction profile".into(),
         0 => "No calculation result saved".into(),
-        count => format!("Saved {count} calculation result(s)"),
+        1 => "Saved 1 calculation result".into(),
+        count => format!("Saved {count} calculation results"),
     };
     lines.push(if summary.saved {
         format!("{saved} · {}", output.display())
@@ -484,8 +485,11 @@ fn store(
     let decision = match prepared.decision(launch, frames, false) {
         StoreDecision::PauseForStereoReview(changes) => {
             let reason = match changes {
+                Ok(changes) if changes.len() == 1 => {
+                    "Endpoint optimization changed stereochemistry at 1 site.".into()
+                }
                 Ok(changes) => format!(
-                    "Endpoint optimization changed stereochemistry at {} site(s).",
+                    "Endpoint optimization changed stereochemistry at {} sites.",
                     changes.len()
                 ),
                 Err(error) => format!("The stereo check could not run: {error}."),
