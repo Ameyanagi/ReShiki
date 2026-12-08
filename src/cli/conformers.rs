@@ -92,7 +92,15 @@ pub(super) async fn run(
             .config
             .check_atoms(ids.len())
             .map_err(|error| failed(&error))?;
-        let (drawn_charge, _) = science::drawn_state(&doc, atom);
+        let (drawn_charge, drawn_multiplicity) = science::drawn_state(&doc, atom);
+        // Refuse an open shell for GFN-FF before building the model, like the desktop.
+        let method = request.config.minimizer.effective_method(request.method);
+        let unpaired = request.uhf.unwrap_or(drawn_multiplicity - 1);
+        if !reshiki_xtb_jobs::method::accepts_spin(method, unpaired) {
+            return Err(closed_shell(
+                request.uhf.is_none() && drawn_multiplicity.is_multiple_of(2),
+            ));
+        }
         let charge = request.charge.unwrap_or(drawn_charge);
         let cancel = Cancel::default();
         let start =
@@ -133,14 +141,9 @@ pub(super) async fn run(
             None,
         )
         .map_err(|error| match error {
+            // Launch already checked that multiplicity agrees with the electron count.
             Failure::Other(message) if message == conformers::CLOSED_SHELL => {
-                // Launch already checked that multiplicity agrees with the electron count.
-                let detail = if frame.multiplicity.is_multiple_of(2) {
-                    "The molecule has an odd electron count, so GFN-FF cannot run it"
-                } else {
-                    "Pass --uhf 0"
-                };
-                CliError::Failed(format!("{message}. {detail}"))
+                closed_shell(frame.multiplicity.is_multiple_of(2))
             }
             error => failed(&error),
         })?;
@@ -183,6 +186,15 @@ pub(super) async fn run(
         ensemble.method,
     )
     .map_err(CliError::Stdout)
+}
+
+fn closed_shell(odd_electrons: bool) -> CliError {
+    let detail = if odd_electrons {
+        "The molecule has an odd electron count, so GFN-FF cannot run it"
+    } else {
+        "Pass --uhf 0"
+    };
+    CliError::Failed(format!("{}. {detail}", conformers::CLOSED_SHELL))
 }
 
 fn request_error(error: RequestError) -> CliError {

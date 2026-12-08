@@ -56,6 +56,8 @@ has every help text as the program prints it.
   whose name starts with `-` still works: `reshiki --cli analyze -- -sample.mol`.
 - A lone `-` means standard input, or standard output after `-o`.
 - Exit 2 means the command line, including the selected object, needs to change.
+  Not every flag problem uses it: a charge or spin the method cannot run, such as
+  `--method gfnff --uhf 2`, exits 1.
 
 ## Input
 

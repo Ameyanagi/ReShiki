@@ -306,7 +306,11 @@ fn conformers_reports_content_errors_and_refuses_gfnff_solvent() {
             "{error}"
         );
     }
-    for (smiles, spin, odd) in [("[CH3]", &[][..], true), ("O", &["--uhf", "2"][..], false)] {
+    for (smiles, spin, odd) in [
+        ("[CH3]", &[][..], true),
+        ("O", &["--uhf", "2"][..], false),
+        ("O", &["--uhf", "1"][..], false),
+    ] {
         let mut args = vec![
             "conformers",
             "--smiles",
