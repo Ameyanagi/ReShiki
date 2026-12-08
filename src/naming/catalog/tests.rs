@@ -38,16 +38,34 @@ fn catalog_identity_is_order_invariant_without_relaxing_stereo_charge_or_isotope
 }
 
 #[test]
+fn retained_fallback_requires_an_exact_opted_in_graph() -> Result<(), String> {
+    for (smiles, name) in [
+        ("O=[O+][O-]", Some("ozone")),
+        ("N=[N+]=[N-]", Some("hydrazoic acid")),
+        ("[18O]=[O+][O-]", None),
+        ("[N-]=[N+]=[N-]", None),
+        ("CCO", None),
+    ] {
+        let canonical = canonical_smiles(smiles)?;
+        assert_eq!(
+            retained_fallback(&canonical)?.map(|alias| alias.name.as_str()),
+            name
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn every_curated_alias_has_pinned_evidence_and_decodes_to_its_independent_graph()
 -> Result<(), String> {
     let data: Catalog = serde_json::from_str(DATA).unwrap();
-    assert_eq!(data.entries.len(), 85);
+    assert_eq!(data.entries.len(), 87);
     assert_eq!(
         data.entries
             .iter()
             .map(|entry| entry.aliases.len())
             .sum::<usize>(),
-        97
+        99
     );
     let parser = nazuchem_n2s::Parser::new().map_err(|error| error.to_string())?;
     for entry in &data.entries {

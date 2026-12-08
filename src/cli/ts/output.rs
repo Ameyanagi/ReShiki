@@ -44,20 +44,12 @@ fn path_xyz(
 fn irc_xyz(
     numbers: &[u8],
     ts: &Minimum,
-    branches: Option<&[IrcBranch; 2]>,
+    branches: &[IrcBranch; 2],
+    center: &str,
     annotation: &str,
 ) -> String {
     let mut text = String::new();
-    let Some([plus, minus]) = branches else {
-        xyz(
-            &mut text,
-            numbers,
-            &ts.positions,
-            &format!("TS E={:.8} Eh", ts.energy),
-            annotation,
-        );
-        return text;
-    };
+    let [plus, minus] = branches;
     let ((left, left_mode), (right, right_mode)) =
         if (plus.reached, minus.reached) == (Reached::Reactant, Reached::Product) {
             ((plus, "+mode"), (minus, "-mode"))
@@ -84,7 +76,7 @@ fn irc_xyz(
     for point in left.path.iter().rev() {
         frame(point, left_mode);
     }
-    frame(ts, "TS");
+    frame(ts, center);
     for point in &right.path {
         frame(point, right_mode);
     }
@@ -113,13 +105,16 @@ mod report {
     use crate::cli::ts::{geometry::MovingHydrogen, worker::HessianAnalysis};
     use crate::xtb_pool::{ScfSummary, ScfTrace};
 
-    const OUTPUTS: [&str; 8] = [
+    const OUTPUTS: [&str; 11] = [
         "reactant.xyz",
         "product.xyz",
         "ts.xyz",
+        "candidate.xyz",
         "path.xyz",
         "irc.xyz",
+        "candidate-irc.xyz",
         "ts.hess",
+        "candidate.hess",
         "report.json",
         "irc-path.json",
     ];
@@ -215,6 +210,7 @@ mod report {
         band: Vec<Minimum>,
         band_temperatures_k: Vec<Option<f64>>,
         iteration: Option<usize>,
+        rejected_saddle: bool,
     }
 
     #[derive(Default)]
@@ -236,6 +232,7 @@ mod report {
                 band: Vec::new(),
                 band_temperatures_k: Vec::new(),
                 iteration: None,
+                rejected_saddle: false,
             }
         }
     }
@@ -246,11 +243,24 @@ mod report {
             self.scf.enter(stage);
         }
 
-        pub fn search_error(&mut self, error: TsError) -> CliError {
+        pub fn search_error(&mut self, command: &Ts, error: TsError) -> CliError {
             if let TsError::Image { index, .. } = &error {
                 self.image_index = Some(*index);
             }
-            CliError::Failed(error.to_string())
+            self.rejected_saddle = matches!(error, TsError::InvalidSaddle(_));
+            let reason = match &error {
+                TsError::CollapsedEndpoints { .. } if command.target_method() != Method::Gxtb => {
+                    format!("{error}. Try --keep-endpoints or a different starting complex.")
+                }
+                TsError::CollapsedEndpoints { .. } if command.refine.is_some() => {
+                    format!("target-method {error}. Try a different starting complex.")
+                }
+                TsError::CollapsedEndpoints { .. } => {
+                    format!("{error}. Try a different starting complex.")
+                }
+                _ => error.to_string(),
+            };
+            CliError::Failed(reason)
         }
 
         pub fn save_endpoints(&mut self, positions: [Option<Vec<f64>>; 2], relaxed: [bool; 2]) {
@@ -328,6 +338,18 @@ mod report {
             if command.out_dir.is_none() && command.json.is_none() {
                 return Ok(());
             }
+            let candidate = self
+                .rejected_saddle
+                .then(|| {
+                    self.band
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .take(self.band.len().saturating_sub(2))
+                        .filter(|(_, point)| point.energy.is_finite())
+                        .max_by(|(_, a), (_, b)| a.energy.total_cmp(&b.energy))
+                })
+                .flatten();
             if let Some(dir) = &command.out_dir {
                 fs::create_dir_all(dir)
                     .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
@@ -355,6 +377,21 @@ mod report {
                     );
                     io::write_output(&dir.join("path.xyz"), text.as_bytes(), false)?;
                 }
+                if let Some((image, point)) = candidate {
+                    let mut text = String::new();
+                    let comment = energy_comment(
+                        &format!("Highest interior NEB image {}", image + 1),
+                        point.energy,
+                    );
+                    xyz(
+                        &mut text,
+                        &self.numbers,
+                        &point.positions,
+                        &comment,
+                        &format!(" method={} verification=path-seed", command.method_key()),
+                    );
+                    io::write_output(&dir.join("candidate.xyz"), text.as_bytes(), false)?;
+                }
             }
             write_report(
                 command,
@@ -366,6 +403,13 @@ mod report {
                     "stage": self.stage,
                     "image_index": self.image_index,
                     "failure_reason": reason,
+                    "candidate": candidate.map(|(image, point)| json!({
+                        "kind": "highest_neb_image",
+                        "image": image + 1,
+                        "energy_eh": point.energy,
+                        "numbers": self.numbers,
+                        "positions_bohr": point.positions,
+                    })),
                     "endpoints_relaxed": self.endpoints_relaxed(),
                     "settings": {
                         "method": command.method_key(),
@@ -553,13 +597,23 @@ mod report {
                         .map(|reason| format!("IRC failed: {reason}"))
                 })
                 .or_else(|| {
-                    skipped_irc_reason(
+                    let reason = skipped_irc_reason(
                         self.report.saddle_converged,
                         self.report.saddle_reason,
                         self.report.imaginary,
-                    )
+                    )?;
+                    let images = self.command.images;
+                    let finer = (images + 6).min(Ts::MAX_IMAGES);
+                    if (!self.report.saddle_converged
+                        || self.report.saddle_reason != SaddleReason::Stationary)
+                        && self.command.refine.is_none()
+                        && self.report.neb_converged
+                        && finer > images
+                    {
+                        return Some(format!("{reason} · try a finer band with --images {finer}"));
+                    }
+                    Some(reason)
                 })
-                .or_else(|| self.scf.verification_warning())
                 .or_else(|| {
                     let reached = self
                         .report
@@ -576,15 +630,13 @@ mod report {
                         ))
                     .then(|| "IRC did not connect the reactant and product".into())
                 })
-        }
-
-        fn barriers_allowed(&self) -> bool {
-            self.scf.verification_stage().is_none()
-                && (self.command.target_method() != Method::Gxtb || self.failure_reason().is_none())
+                .or_else(|| self.scf.verification_warning())
         }
 
         pub fn write_table(&self, out: &mut dyn Write) -> Result<(), CliError> {
             let report = &self.report;
+            let failure = self.failure_reason();
+            let verified = failure.is_none();
             let irc = match &report.irc {
                 Some(branches @ [plus, minus]) => {
                     let mut text = if report.connects {
@@ -642,19 +694,28 @@ mod report {
             if let Some(source) = self.source_report {
                 write_retained(source, out)?;
             }
-            let barrier = if self.barriers_allowed() {
+            let barrier = if verified {
                 format!(
                     "forward {:.2} kcal/mol · reverse {:.2} kcal/mol",
                     report.forward_barrier_kcal(),
                     report.reverse_barrier_kcal()
                 )
-            } else if let Some(stage) = self.scf.verification_stage() {
+            } else if let Some(stage) = self.scf.verification_stage()
+                && failure == self.scf.verification_warning()
+            {
                 format!("unavailable · SCF retry settings used during {stage}")
             } else {
-                "unavailable · g-xTB candidate is unverified".into()
+                format!(
+                    "unavailable · {} candidate is unverified",
+                    self.command.method_label()
+                )
             };
             let path = if self.command.refine.is_some() {
-                format!("R / TS / P profile · saddle {saddle} {} steps", self.steps)
+                let center = if verified { "TS" } else { "candidate" };
+                format!(
+                    "R / {center} / P profile · saddle {saddle} {} steps",
+                    self.steps
+                )
             } else {
                 format!(
                     "{} images · NEB {neb} {} iterations · saddle {saddle} {} steps",
@@ -663,12 +724,17 @@ mod report {
                     self.steps
                 )
             };
+            let (headline, energy_label) = if verified {
+                ("Transition state", "TS")
+            } else {
+                ("Unverified candidate", "Candidate")
+            };
             writeln!(
                 out,
-                "Transition state · {} · {} {}/{} · charge {} · uhf {}\n\
+                "{headline} · {} · {} {}/{} · charge {} · uhf {}\n\
 Reactant      {:.8} Eh\n\
 Product       {:.8} Eh\n\
-TS            {:.8} Eh\n\
+{energy_label:14}{:.8} Eh\n\
 Barrier       {barrier}\n\
 Imaginary     {} · {} ({worker_check})\n\
 IRC           {irc}\n\
@@ -707,6 +773,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
 
         fn write_structures(&self, dir: &Path) -> Result<(), String> {
             let report = &self.report;
+            let verified = self.failure_reason().is_none();
             let frame = Frame {
                 numbers: self.numbers.to_vec(),
                 positions_angstrom: report
@@ -726,12 +793,14 @@ Work          {} gradients · {} Hessians · {:.1} s",
             let hessian = self
                 .worker_check
                 .as_ref()
-                .map_or(&report.hessian, |analysis| &analysis.hessian);
+                .map_or(report.hessian.as_slice(), |analysis| {
+                    analysis.hessian.as_slice()
+                });
             let hessian = write_orca_hess(&frame, hessian).map_err(|error| error.to_string())?;
             let annotation = format!(
                 " method={} verification={}",
                 self.command.method_key(),
-                if self.failure_reason().is_none() {
+                if verified {
                     "verified"
                 } else {
                     "unverified-candidate"
@@ -753,32 +822,64 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 .first()
                 .filter(|&&f| f < -IMAGINARY_CM1)
                 .map_or_else(|| "none".into(), |f| format!("{f:.1} cm-1"));
-            let outputs = [
-                single(
-                    &report.reactant,
-                    format!("Reactant E={:.8} Eh", report.reactant.energy),
-                ),
-                single(
-                    &report.product,
-                    format!("Product E={:.8} Eh", report.product.energy),
-                ),
-                single(
-                    &report.ts,
+            let (filename, center, comment) = if verified {
+                (
+                    "ts.xyz",
+                    "TS",
                     format!("TS E={:.8} Eh imaginary={imaginary}", report.ts.energy),
+                )
+            } else {
+                (
+                    "candidate.xyz",
+                    "Unverified candidate",
+                    energy_comment("Unverified candidate", report.ts.energy),
+                )
+            };
+            let outputs = [
+                (
+                    "reactant.xyz",
+                    single(
+                        &report.reactant,
+                        energy_comment("Reactant", report.reactant.energy),
+                    ),
                 ),
-                path_xyz(
-                    self.numbers,
-                    &report.path,
-                    &self.path_temperatures_k,
-                    &annotation,
+                (
+                    "product.xyz",
+                    single(
+                        &report.product,
+                        energy_comment("Product", report.product.energy),
+                    ),
                 ),
-                irc_xyz(self.numbers, &report.ts, report.irc.as_ref(), &annotation),
-                hessian,
+                (filename, single(&report.ts, comment)),
+                (
+                    "path.xyz",
+                    path_xyz(
+                        self.numbers,
+                        &report.path,
+                        &self.path_temperatures_k,
+                        &annotation,
+                    ),
+                ),
             ];
             fs::create_dir_all(dir)
                 .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-            for (name, text) in OUTPUTS.into_iter().zip(outputs) {
+            for (name, text) in outputs {
                 io::write_output(&dir.join(name), text.as_bytes(), false)?;
+            }
+            let hessian_file = if verified {
+                "ts.hess"
+            } else {
+                "candidate.hess"
+            };
+            io::write_output(&dir.join(hessian_file), hessian.as_bytes(), false)?;
+            if let Some(branches) = &report.irc {
+                let irc_file = if verified {
+                    "irc.xyz"
+                } else {
+                    "candidate-irc.xyz"
+                };
+                let text = irc_xyz(self.numbers, &report.ts, branches, center, &annotation);
+                io::write_output(&dir.join(irc_file), text.as_bytes(), false)?;
             }
             if let Some(text) = self.irc_path(&frame)? {
                 io::write_output(&dir.join("irc-path.json"), text.as_bytes(), false)?;
@@ -857,8 +958,10 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "saddle"
                 } else if report.imaginary != 1 {
                     "frequencies"
-                } else {
+                } else if failure == self.scf.verification_warning() {
                     self.scf.verification_stage().unwrap_or("irc")
+                } else {
+                    "irc"
                 }
             });
             let [plus, minus] = report.irc_diagnostics();
@@ -909,15 +1012,16 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "units": "hartree",
                     "reactant": report.reactant.energy,
                     "product": report.product.energy,
-                    "ts": report.ts.energy,
+                    "ts": failure.is_none().then_some(report.ts.energy),
+                    "candidate": failure.is_some().then_some(report.ts.energy),
                 },
                 "barriers": {
                     "method": method,
                     "units": "kcal/mol",
-                    "verified": self.failure_reason().is_none(),
-                    "reason": self.scf.verification_warning(),
-                    "forward": self.barriers_allowed().then(|| report.forward_barrier_kcal()),
-                    "reverse": self.barriers_allowed().then(|| report.reverse_barrier_kcal()),
+                    "verified": failure.is_none(),
+                    "reason": failure.as_deref(),
+                    "forward": failure.is_none().then(|| report.forward_barrier_kcal()),
+                    "reverse": failure.is_none().then(|| report.reverse_barrier_kcal()),
                 },
                 "methods": {
                     "energies": method,
@@ -938,7 +1042,8 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "method": method,
                     "reactant": report.reactant.positions,
                     "product": report.product.positions,
-                    "ts": report.ts.positions,
+                    "ts": failure.is_none().then_some(&report.ts.positions),
+                    "candidate": failure.is_some().then_some(&report.ts.positions),
                 },
                 "source_result": self.source_report,
                 "source_seed": (self.command.from.is_some() && self.source_report.is_none()).then(|| json!({
@@ -1069,7 +1174,7 @@ mod tests {
         assert_eq!(read.numbers, numbers);
         assert_eq!(read.positions, [[0., 0., 0.], [0., 0., 1.0583544211]]);
         let branches = [plus, minus];
-        let irc = irc_xyz(&numbers, &ts, Some(&branches), "");
+        let irc = irc_xyz(&numbers, &ts, &branches, "TS", "");
         assert_eq!(
             irc.lines().skip(1).step_by(4).collect::<Vec<_>>(),
             [
@@ -1091,10 +1196,10 @@ mod tests {
                 ..minus
             },
         ];
-        let irc = irc_xyz(&numbers, &ts, Some(&unlabelled), "");
+        let irc = irc_xyz(&numbers, &ts, &unlabelled, "Unverified candidate", "");
         assert_eq!(irc.lines().nth(1), Some("-mode E=-2.00000000 Eh"));
         assert_eq!(irc.lines().count(), 20);
-        assert_eq!(irc_xyz(&numbers, &ts, None, "").lines().count(), 4);
+        assert!(irc.contains("Unverified candidate E=-1.00000000 Eh"));
     }
 
     #[test]
@@ -1119,7 +1224,7 @@ mod tests {
                 branch(plus_steps, -1., Reached::Reactant),
                 branch(minus_steps, 1., Reached::Product),
             ];
-            let text = irc_xyz(&numbers, &ts, Some(&branches), "");
+            let text = irc_xyz(&numbers, &ts, &branches, "TS", "");
             let file = reshiki_io::qcread::read("irc.xyz", text.as_bytes()).unwrap();
             // The neutral/lowest-spin assumption is existing XYZ metadata
             // behavior. In particular, no frames were dropped by the reader.
