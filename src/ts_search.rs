@@ -175,10 +175,11 @@ pub fn run(
     } else {
         "Building endpoints"
     });
-    if !(5..=24).contains(&images) {
-        return Err(Failure::Other(
-            "A transition-state search needs 5 to 24 images".into(),
-        ));
+    if !(5..=qcdata::MAX_TS_IMAGES).contains(&images) {
+        return Err(Failure::Other(format!(
+            "A transition-state search needs 5 to {} images",
+            qcdata::MAX_TS_IMAGES
+        )));
     }
     check_cancel(cancel)?;
     let changes = changes(launch, plan)?;
