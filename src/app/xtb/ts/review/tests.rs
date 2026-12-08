@@ -3,10 +3,15 @@ use super::*;
 use crate::app::xtb::ts::card::tests::claisen;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use crate::app::xtb::ts::card::tests::{diels_alder, hydrogen_transfer};
+use fixtures::ions;
+use reshiki as fixture_crate;
 use reshiki::document::{Arrow, Point};
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::reactions::review::HYDROGEN_CHOICE_NOTE;
 use reshiki::reactions::{Participant, Reaction};
+
+#[path = "../../../../../crates/model/src/reactions/review/tests/fixtures.rs"]
+mod fixtures;
 
 fn app(doc: Document, arrow: u64) -> App {
     let (mut app, _) = App::new();
@@ -953,28 +958,6 @@ fn barrier_support_counts_molecular_species_and_rejects_coefficients() {
     let extra = app.tab.doc.add_atom("O", Point::new(-30., 0.));
     app.tab.doc.reactions[0].reactants[0].atoms.push(extra);
     assert!(!app.xtb_reaction_supports_barrier(arrow));
-}
-
-#[test]
-fn reviewed_unpaired_electrons_convert_to_internal_multiplicity_and_check_parity() {
-    let (doc, _) = ions(false);
-    let (mut inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
-    assert!(inputs.iter().all(|input| input.unpaired == "0"));
-    inputs[0].unpaired = "2".into();
-    assert_eq!(species::validate(&inputs).unwrap()[0].multiplicity, 3);
-    inputs[0].unpaired = "1".into();
-    assert!(
-        species::validate(&inputs).is_err(),
-        "electron parity still applies"
-    );
-    for invalid in ["-1", "0.5", "4294967295"] {
-        inputs[0].unpaired = invalid.into();
-        assert!(
-            species::validate(&inputs)
-                .unwrap_err()
-                .contains("nonnegative whole-number")
-        );
-    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -2126,55 +2109,6 @@ fn reviewed_charges_set_the_run_state_and_incompatible_unpaired_counts_block_it(
     let _ = app.update(send(Action::Accept));
     assert_eq!(app.tab.xtb.run.as_ref().unwrap().config.charge, -2);
     assert!(app.tab.doc.atoms.iter().all(|atom| atom.charge == 0));
-}
-
-fn ions(extra_chloride: bool) -> (Document, u64) {
-    let mut doc = Document::default();
-    let arrow = doc.next_id();
-    doc.arrows.push(Arrow::new(
-        arrow,
-        Point::new(50., 0.),
-        Point::new(150., 0.),
-        Default::default(),
-        Default::default(),
-    ));
-    let mut reaction = Reaction::new(arrow);
-    for (product, atoms) in [
-        (false, &mut reaction.reactants),
-        (true, &mut reaction.products),
-    ] {
-        let x = if product { 185. } else { 0. };
-        let na = doc.add_atom("Na", Point::new(x, 0.));
-        let sodium = doc.atom_mut(na).unwrap();
-        sodium.charge = 1;
-        sodium.map_num = 1;
-        atoms.push(Participant {
-            atoms: vec![na],
-            coefficient: 1,
-        });
-        if product || !extra_chloride {
-            let cl = doc.add_atom("Cl", Point::new(x + 22., 0.));
-            let chloride = doc.atom_mut(cl).unwrap();
-            chloride.charge = -1;
-            chloride.map_num = 2;
-            atoms.push(Participant {
-                atoms: vec![cl],
-                coefficient: 1,
-            });
-        }
-    }
-    doc.reactions.push(reaction);
-    (doc, arrow)
-}
-
-#[test]
-fn imbalance_names_the_element_and_charge_difference() {
-    let (doc, _) = ions(true);
-    let (inputs, _) = species::inputs(&doc, &doc.reactions[0]).unwrap();
-    assert_eq!(
-        species::validate(&inputs).unwrap_err(),
-        "Products have one more Cl and charge −1 relative to reactants"
-    );
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
