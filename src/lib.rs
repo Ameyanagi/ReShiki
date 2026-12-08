@@ -55,6 +55,8 @@ pub mod browser_worker;
 #[doc(hidden)]
 pub mod calculation_model;
 #[doc(hidden)]
+pub mod calculation_result;
+#[doc(hidden)]
 pub mod calculation_stereo;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]

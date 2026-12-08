@@ -297,7 +297,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/scheme/profile.rs`: The scheme's common-reference figure uses the same native graphic, model placement, link editing and undo path as a single-arrow energy profile.
 - `src/app/xtb/ts/scheme/run.rs`: A scheme owns a queue, while every calculation keeps the ordinary isolated molecule/TS worker boundary.
 - `src/app/xtb/ts/scheme/run/worker.rs`
-- `src/app/xtb/ts/scheme/store.rs`: Attach finished calculations to their drawn molecules.
+- `src/app/xtb/ts/scheme/store.rs`: Store finished calculations from a reaction scheme.
 - `src/app/xtb/ts/scheme/view.rs`: A single setup sheet and the multistep reaction's progress and Path result.
 - `src/app/xtb/ts/thumbnails.rs`: Saved-geometry preparation for the reactant, TS and product profile models.
 - `src/app/xtb/ts/view.rs`: Transition-state path profile and the saved saddle's details.
@@ -334,6 +334,8 @@ explains how the crates and modules fit together.
 - `src/calculation_model/refine.rs`: Prepare a gas-phase refinement and check its coordinates against the drawing.
 - `src/calculation_model/stages.rs`: Select the starting model and prepare, generate and stage its replacement.
 - `src/calculation_model/start.rs`: Blocking start geometry for a transition-state calculation on one molecule.
+- `src/calculation_result.rs`: Stage and store a finished calculation as a document edit.
+- `src/calculation_result/drawn.rs`: Attach finished results to their drawn species.
 - `src/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/canvas.rs`: The molecule canvas
 - `src/canvas/cache.rs`: Canvas-local derived data, invalidated by document contents rather than edit hooks.

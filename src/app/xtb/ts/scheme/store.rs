@@ -1,94 +1,14 @@
-//! Attach finished calculations to their drawn molecules. A balancing species
-//! without drawing atoms belongs only to the scheme report and placed figure.
+//! Store finished calculations from a reaction scheme.
 use crate::app::App;
-use reshiki::document::Document;
-use reshiki::qcdata::{CalcResult, Frame};
-use reshiki::science::{self, Freshness, Launch};
+use reshiki::calculation_result::{attach_drawn_result as save, same_drawn_atoms as same_atoms};
+#[cfg(test)]
+use reshiki::{
+    document::Document,
+    qcdata::{CalcResult, Frame},
+    science::{self, Launch},
+};
+#[cfg(test)]
 use std::sync::Arc;
-
-fn same_atoms(order: &[Option<u64>], molecule: &[u64]) -> bool {
-    order.iter().flatten().count() == molecule.len()
-        && molecule.iter().all(|id| order.contains(&Some(*id)))
-}
-
-fn save(
-    doc: &mut Document,
-    atoms: &[u64],
-    launch: Option<&Launch>,
-    result: &Arc<CalcResult>,
-    frames: &[Arc<Frame>],
-) -> Result<(), String> {
-    if atoms.is_empty() {
-        return Ok(());
-    }
-    // A cached single-card minimum may have acquired frequencies in this run.
-    // In that case the original input frame and drawing order are already stored.
-    let stored_launch;
-    let launch = match launch {
-        Some(launch) if same_atoms(&launch.atoms, atoms) => launch,
-        Some(_) => return Ok(()),
-        None => {
-            let hash = result.input_frame.unwrap_or(result.frame);
-            let existing = doc.science.attachments.iter().find(|link| {
-                link.frame == hash
-                    && same_atoms(&link.atoms, atoms)
-                    && link.freshness(doc) == Freshness::Current
-            });
-            let Some(link) = existing else {
-                return Ok(());
-            };
-            let Some(frame) = doc.science.frame(&hash) else {
-                return Ok(());
-            };
-            stored_launch = Launch {
-                frame: Arc::clone(frame),
-                atoms: link.atoms.clone(),
-                baseline: link.baseline.clone(),
-            };
-            &stored_launch
-        }
-    };
-    let ids: Vec<_> = launch.atoms.iter().flatten().copied().collect();
-    if science::baseline(doc, &ids) != launch.baseline {
-        return Ok(());
-    }
-    if doc.science.results.iter().any(|stored| {
-        doc.science
-            .attachment(stored.attachment)
-            .is_some_and(|link| link.atoms == launch.atoms)
-            && (Arc::ptr_eq(&stored.result, result) || stored.result == *result)
-    }) {
-        return Ok(());
-    }
-    science::attach(
-        doc,
-        launch,
-        frames.iter().map(|f| f.as_ref().clone()).collect(),
-        result.as_ref().clone(),
-    )
-    .map(|_| ())
-    .map_err(|error| error.to_string())
-}
-
-impl crate::app::xtb::ts::Session {
-    /// A placed elementary-step profile can bind its IRC to these local
-    /// results after reopening the drawing. Keep the arrow result last.
-    pub(in crate::app::xtb) fn store_segments(
-        &self,
-        doc: &mut Document,
-        launch: &Launch,
-    ) -> Vec<String> {
-        let atoms: Vec<_> = launch.atoms.iter().flatten().copied().collect();
-        self.discovered_path
-            .iter()
-            .flat_map(|path| &path.segments)
-            .filter_map(|segment| {
-                save(doc, &atoms, Some(launch), &segment.ts, &segment.frames).err()
-            })
-            .map(|reason| format!("Could not save a path step: {reason}"))
-            .collect()
-    }
-}
 
 impl App {
     pub(in crate::app) fn xtb_finish_pending_scheme(&mut self) {

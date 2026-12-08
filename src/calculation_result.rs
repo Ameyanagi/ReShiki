@@ -1,0 +1,209 @@
+//! Stage and store a finished calculation as a document edit.
+
+use crate::calculation_model::{CalculationModel, model_shows};
+use crate::document::Document;
+use crate::orbital_levels::{self, Column};
+use crate::qcdata::{CalcResult, Frame, Status, Task, TransitionStateId};
+use crate::science::{self, Attached, Freshness, Launch, ScienceError, Stored};
+use crate::transaction;
+use crate::xtb_data::{arrow, ts::DiscoveredSegment, xtb68};
+
+mod drawn;
+pub use drawn::{attach_drawn_result, same_drawn_atoms};
+
+/// The result and launch state a host supplies after finishing a report.
+pub struct StoreInput<'a> {
+    pub launch: &'a Launch,
+    pub frames: &'a [Frame],
+    pub result: &'a CalcResult,
+    pub generated: Option<&'a CalculationModel>,
+    /// Model positions before a push along an imaginary mode, in launch order.
+    pub accepted: Option<&'a [[f64; 3]]>,
+    pub pushed: bool,
+    /// Whether this is still the source document. Desktop callers check the epoch.
+    pub same_source: bool,
+    pub segments: &'a [DiscoveredSegment],
+    /// The host's current endpoint-energy batch arrow, when storing a species result.
+    pub energy_arrow: Option<u64>,
+}
+
+/// Data for relinking a placed molecular orbital diagram.
+pub struct OrbitalRefresh {
+    pub columns: Vec<Column>,
+    pub alpha_gap: bool,
+}
+
+/// The stored result's identity and which updates its launch allowed.
+pub struct StoreDetails {
+    pub attached: Attached,
+    pub result_row: u64,
+    pub result_key: String,
+    pub transition_state_id: Option<TransitionStateId>,
+    /// The current endpoint-energy or TS arrow, before the 3D model check for row placement.
+    pub reaction_arrow: Option<u64>,
+    pub orbitals: Option<OrbitalRefresh>,
+    pub model_moved: bool,
+    pub optimizes_geometry: bool,
+    pub geometry_applied: bool,
+    pub geometry_error: Option<ScienceError>,
+    pub unconverged_push: bool,
+    pub segment_errors: Vec<ScienceError>,
+}
+
+impl StoreDetails {
+    pub fn stored<'a>(&self, doc: &'a Document) -> Option<&'a Stored> {
+        doc.science
+            .results
+            .iter()
+            .rev()
+            .find(|stored| stored.row == self.result_row)
+    }
+}
+
+/// The staged drawing, tied to the document it was prepared against.
+pub struct PreparedStore<'a> {
+    before: &'a Document,
+    document: Document,
+    details: StoreDetails,
+}
+
+impl PreparedStore<'_> {
+    pub fn details(&self) -> &StoreDetails {
+        &self.details
+    }
+
+    /// Existing linked figures can join the same edit before reconciliation.
+    pub fn for_figure_refresh(&mut self) -> (&mut Document, &StoreDetails) {
+        (&mut self.document, &self.details)
+    }
+}
+
+/// The reconciled drawing and the edit token the host can commit to its history.
+pub struct CommittedStore {
+    pub document: Document,
+    pub edit: transaction::Reconciled,
+    pub details: StoreDetails,
+}
+
+/// Attach local saddles followed by the main result, then stage eligible 3D
+/// changes. The source drawing is available for review until the host commits.
+pub fn prepare_store<'a>(
+    before: &'a Document,
+    input: StoreInput<'_>,
+) -> Result<PreparedStore<'a>, ScienceError> {
+    let mut document = before.clone();
+    let launch = input.launch;
+    let segment_errors = if input.same_source && !input.segments.is_empty() {
+        // Placed elementary-step profiles bind to these records on reopen.
+        let atoms: Vec<_> = launch.atoms.iter().flatten().copied().collect();
+        input
+            .segments
+            .iter()
+            .filter_map(|segment| {
+                attach_drawn_result(
+                    &mut document,
+                    &atoms,
+                    Some(launch),
+                    &segment.ts,
+                    &segment.frames,
+                )
+                .err()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let attached = science::attach(
+        &mut document,
+        launch,
+        input.frames.to_vec(),
+        input.result.clone(),
+    )?;
+    let current = attached.freshness == Freshness::Current;
+    let model_moved = input
+        .generated
+        .is_some_and(|model| !input.same_source || !current || !model.apply(&mut document))
+        || !model_shows(
+            &document,
+            &launch.atoms,
+            input.accepted.unwrap_or(&launch.frame.positions_angstrom),
+        );
+
+    let optimizes_geometry = matches!(input.result.task, Task::Optimize | Task::Conformers);
+    let unconverged_push = input.pushed && !matches!(input.result.status, Status::Converged);
+    let geometry = (optimizes_geometry && !unconverged_push && !model_moved && current)
+        .then(|| science::apply_geometry(&mut document, attached.attachment, &input.result.frame));
+    let geometry_applied = matches!(geometry, Some(Ok(())));
+    let reaction_arrow = if input.same_source && current {
+        input
+            .energy_arrow
+            .or_else(|| arrow::placement_arrow(before, input.result))
+    } else {
+        None
+    };
+
+    let stored = document
+        .science
+        .results
+        .last()
+        .ok_or(ScienceError::Unknown)?;
+    let orbitals = if current
+        && !model_moved
+        && (!optimizes_geometry || geometry_applied)
+        && let Some(orbitals) = &stored.result.orbitals
+    {
+        let columns = orbital_levels::columns(orbitals);
+        (!columns.is_empty()).then(|| OrbitalRefresh {
+            columns,
+            alpha_gap: xtb68(&stored.result),
+        })
+    } else {
+        None
+    };
+    let details = StoreDetails {
+        attached,
+        result_row: stored.row,
+        result_key: science::result_key(&stored.result),
+        transition_state_id: stored.result.transition_state_id(),
+        reaction_arrow,
+        orbitals,
+        model_moved,
+        optimizes_geometry,
+        geometry_applied,
+        geometry_error: geometry.and_then(Result::err),
+        unconverged_push,
+        segment_errors,
+    };
+    Ok(PreparedStore {
+        before,
+        document,
+        details,
+    })
+}
+
+/// Reconcile the staged edit, including placing a current model in the
+/// reaction row. Rejection leaves the source drawing intact.
+pub fn commit_store(prepared: PreparedStore<'_>) -> Result<CommittedStore, transaction::Rejection> {
+    let PreparedStore {
+        before,
+        mut document,
+        details,
+    } = prepared;
+    let reaction = details.reaction_arrow.filter(|_| !details.model_moved);
+    let edit = transaction::prepare_edit(
+        &mut document,
+        before.clone(),
+        |doc, before| match reaction {
+            Some(arrow) => transaction::reconcile_with_reaction_row(doc, before, arrow),
+            None => transaction::reconcile(doc, before),
+        },
+    )?;
+    Ok(CommittedStore {
+        document,
+        edit,
+        details,
+    })
+}
+
+#[cfg(test)]
+mod tests;

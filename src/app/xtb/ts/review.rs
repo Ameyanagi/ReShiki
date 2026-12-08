@@ -23,6 +23,7 @@ use reshiki::reactions::{
     self,
     ts_plan::{self, MapReview, Side, TsPlan, TsPlanError},
 };
+pub(super) use reshiki::xtb_data::arrow::current_plan;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -1414,24 +1415,6 @@ pub(super) fn scan_charges(dialog: &Dialog) -> Vec<(Vec<u64>, i32)> {
         .filter(|s| !s.atoms.is_empty())
         .map(|s| (s.atoms, s.charge))
         .collect()
-}
-
-pub(super) fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
-    let drawn = ts_plan::plan_for_review(doc, arrow);
-    if drawn.is_ok() {
-        return drawn;
-    }
-    let Ok(reaction) = reactions::preview(doc, arrow) else {
-        return drawn;
-    };
-    if species::hydrogen_conditions(doc, &reaction)
-        .next()
-        .is_none()
-    {
-        return drawn;
-    }
-    let (inputs, _) = species::inputs(doc, &reaction).map_err(TsPlanError::Unsupported)?;
-    species::review_plan(doc, arrow, &inputs)
 }
 
 pub(super) fn balanced_hydrogen(doc: &Document, reaction: &reactions::Reaction) -> Option<u32> {
