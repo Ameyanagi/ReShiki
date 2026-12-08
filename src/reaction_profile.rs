@@ -6,16 +6,22 @@ use crate::graphics::{
     EnergyProfileStep, EnergyUnit,
 };
 use crate::qcdata::{CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
-use crate::reaction_energy::reaction_energy_kcal;
+use crate::reaction_energy::{EndpointResult, reaction_energy_kcal};
 use crate::reactions::{self, Reaction, Role, review::balanced_hydrogen};
 use crate::xtb_data::ts::{method_name, optimized_reactant_energy, saved_search};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 mod geometry;
+mod source;
 #[doc(hidden)]
 pub use geometry::{
-    BondChanges, bond_changes, bonds, endpoint_changes, profile_geometry_from_frames, stable_bonds,
+    BondChanges, bond_changes, bonds, endpoint_changes, profile_geometry_from_frames, profile_side,
+    stable_bonds,
+};
+pub use source::{
+    matches_sources, source_reaction_prefix, source_reaction_prefix_from, source_reactions,
 };
 
 /// Hash the role chemistry and correspondence in drawing order. Atom
@@ -24,8 +30,7 @@ pub fn source_key(doc: &Document, reaction: &Reaction) -> String {
     reaction_key(doc, reaction, false)
 }
 
-#[doc(hidden)]
-pub fn reaction_key(doc: &Document, reaction: &Reaction, legacy_resting: bool) -> String {
+fn reaction_key(doc: &Document, reaction: &Reaction, legacy_resting: bool) -> String {
     let mut mapped = [HashMap::<u32, Vec<usize>>::new(), HashMap::new()];
     let mut stereo_groups = HashMap::new();
     let roles = Role::ALL.map(|role| {
@@ -148,8 +153,26 @@ pub fn from_search(
     profile
 }
 
-#[doc(hidden)]
-pub fn make_energy_profile(
+/// Build an arrow profile from independent endpoint optimizations.
+pub fn from_endpoints(
+    doc: &Document,
+    reaction: &Reaction,
+    EndpointResult { totals, frames }: &EndpointResult,
+    [reactant, product]: [String; 2],
+    unit: EnergyUnit,
+) -> EnergyProfile {
+    let mut states = vec![
+        state(Kind::Reactant, reactant, 0.),
+        state(Kind::Product, product, totals.energy),
+    ];
+    for (state, frames) in states.iter_mut().zip(frames) {
+        let frames: Vec<_> = frames.iter().map(Arc::as_ref).collect();
+        state.geometry = profile_side(&frames);
+    }
+    make_energy_profile(doc, reaction, totals.level.label(), states, vec![], unit)
+}
+
+fn make_energy_profile(
     doc: &Document,
     reaction: &Reaction,
     method: String,
@@ -284,6 +307,38 @@ pub fn irc_trace(path: &IrcPath, reference: f64, barrier: f64) -> Option<Vec<Irc
     }
     samples.dedup_by(|a, b| a.point.x == b.point.x);
     Some(samples)
+}
+
+/// Replace matching single-arrow profiles in place and keep their authored frames.
+/// Returns whether any manual energy zero fell back to the default.
+pub fn refresh_arrow(doc: &mut Document, fresh: EnergyProfile) -> bool {
+    let mut reset = false;
+    for placed in doc
+        .graphics
+        .iter_mut()
+        .filter_map(|g| g.energy_profile.as_deref_mut())
+    {
+        if placed.linked
+            && placed.steps.len() == 1
+            && placed.source == fresh.source
+            && placed.source_key == fresh.source_key
+        {
+            reset |= placed.relink(fresh.clone());
+        }
+    }
+    reset
+}
+
+/// Resolve the arrow only if it has a linked single-step profile.
+pub fn linked_reaction(doc: &Document, arrow: u64) -> Option<Reaction> {
+    let linked = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.energy_profile.as_deref())
+        .any(|profile| profile.linked && profile.steps.len() == 1 && profile.source == Some(arrow));
+    linked
+        .then(|| reactions::preview(doc, arrow).ok())
+        .flatten()
 }
 
 #[cfg(test)]

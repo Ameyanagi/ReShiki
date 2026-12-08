@@ -501,6 +501,7 @@ explains how the crates and modules fit together.
 - `src/reaction_energy/batch.rs`: Sequence independent endpoint calculations against a single reaction.
 - `src/reaction_profile.rs`: Build single-arrow energy profiles from calculation results.
 - `src/reaction_profile/geometry.rs`: Geometry and bonds shared by arrow profiles and path thumbnails.
+- `src/reaction_profile/source.rs`: Resolve the current drawing sources of saved energy profiles.
 - `src/rendering.rs`: Prefer Windows' native DX12 backend before considering software rendering.
 - `src/session.rs`: GUI-free startup arguments and host edit-session ownership.
 - `src/ts_search.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.

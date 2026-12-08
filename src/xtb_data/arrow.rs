@@ -16,6 +16,10 @@ use std::collections::HashSet;
 /// Whether the arrow can take reaction roles.
 pub use crate::reactions::review::scheme::reaction_arrow as is_reaction_arrow;
 
+pub use crate::reactions::review::scheme::{
+    arrow_has_resting_state, path_resting_states, preview as scheme_preview,
+};
+
 /// The arrow's review plan, including hydrogen supplied by the drawn conditions.
 pub fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     let drawn = ts_plan::plan_for_review(doc, arrow);

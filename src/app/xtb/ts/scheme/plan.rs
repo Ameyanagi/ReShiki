@@ -4,9 +4,9 @@
 //! molecular identity. Balancing is deliberately limited to one exact, unique
 //! molecule; a formula match alone never chooses between structural isomers.
 use reshiki::document::{Document, Point};
-pub(in crate::app::xtb::ts) use reshiki::reactions::review::scheme::preview;
-use reshiki::reactions::review::scheme::{path_resting_states, reaction_arrow};
 use reshiki::reactions::{self, Participant, Reaction};
+use reshiki::xtb_data::arrow::path_resting_states;
+pub(in crate::app::xtb::ts) use reshiki::xtb_data::arrow::scheme_preview as preview;
 use reshiki::xtb_data::species::calculation;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -299,7 +299,7 @@ impl Plan {
             .iter()
             .filter(|arrow| selected.contains(&arrow.id))
         {
-            if !reaction_arrow(doc, arrow.id) {
+            if !super::super::review::reaction_arrow(doc, arrow.id) {
                 return Err("Select forward reaction arrows to calculate a scheme".into());
             }
             let reaction = preview(doc, arrow.id)?;
