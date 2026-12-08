@@ -8,9 +8,7 @@ use crate::app::{App, xtb::ts::profile};
 use reshiki::document::{Document, Point};
 use reshiki::graphics::{EnergyProfile, EnergyProfileKind, EnergyUnit, Graphic, GraphicStyle};
 use reshiki::qcdata::CalcResult;
-use reshiki::reaction_profile::path::{
-    build, build_from_drawing, default_gibbs as default_path_gibbs,
-};
+use reshiki::reaction_profile::path;
 use std::sync::Arc;
 
 pub(super) use reshiki::reaction_profile::path::overall;
@@ -23,40 +21,26 @@ fn default_gibbs(
     let mut active = options.iter().filter(|options| options.any()).peekable();
     let preferred = active.peek().is_some()
         && active.all(|options| !options.reaction_energy && !options.barrier);
-    default_path_gibbs(plan, report, preferred)
+    path::default_gibbs(plan, report, preferred)
 }
 
 impl super::State {
-    /// Refresh each linked figure in the same edit that stores the calculation.
     pub(in crate::app::xtb) fn refresh_linked_profiles(
         &self,
         drawing: &Document,
-        graphics: &mut [Graphic],
+        doc: &mut Document,
         unit: EnergyUnit,
     ) -> bool {
-        let electronic = std::cell::OnceCell::new();
-        let gibbs = std::cell::OnceCell::new();
-        let mut reset = false;
-        for figure in graphics
-            .iter_mut()
-            .filter_map(|g| g.energy_profile.as_deref_mut())
-        {
-            if !self.follows(drawing, figure) {
-                continue;
-            }
-            let free = figure.energy_kind == EnergyProfileKind::Gibbs;
-            let cache = if free { &gibbs } else { &electronic };
-            let fresh = cache.get_or_init(|| {
-                let mut profile = build(drawing, &self.plan, &self.work.report, free, unit)
-                    .filter(|profile| profile.states.len() <= EnergyProfile::MAX_STATES)?;
-                self.apply_live_zero(&mut profile);
-                Some(profile)
-            });
-            if let Some(fresh) = fresh {
-                reset |= figure.relink(fresh.clone());
-            }
-        }
-        reset
+        path::refresh_linked(
+            doc,
+            drawing,
+            &self.plan,
+            &self.work.report,
+            unit,
+            |profile| {
+                self.apply_live_zero(profile);
+            },
+        )
     }
 
     fn apply_live_zero(&self, profile: &mut EnergyProfile) {
@@ -85,7 +69,7 @@ impl App {
             Some(id) => Some(self.xtb_cycle_drawing(id)?),
             None => None,
         };
-        let mut profile = build_from_drawing(
+        let mut profile = path::build_from_drawing(
             cycle.as_deref().unwrap_or(&self.tab.doc),
             &state.plan,
             &state.work.report,
@@ -145,11 +129,11 @@ impl App {
             .into_iter()
             .filter_map(|source| {
                 let state = source.state(&self.tab.xtb)?;
-                (state.can_follow(figure)
+                (state.plan.can_follow(figure)
                     && self.xtb_path_current(source)
                     && self
                         .xtb_profile_reactions(figure)
-                        .is_some_and(|steps| state.follows_steps(&steps)))
+                        .is_some_and(|steps| state.plan.follows_steps(&steps)))
                 .then_some(state)
             })
             .flat_map(|state| &state.work.report.steps)
@@ -177,7 +161,7 @@ impl App {
         };
         let fresh = graphic.energy_profile.as_deref().and_then(|profile| {
             let path = self.tab.xtb.single_path.as_ref()?;
-            if !path.follows(&self.tab.doc, profile) {
+            if !path.plan.follows(&self.tab.doc, profile) {
                 return None;
             }
             self.xtb_path_profile_for(
@@ -243,7 +227,8 @@ impl App {
         };
         if let Some(index) = self.tab.doc.graphics.iter().position(|g| {
             g.energy_profile.as_deref().is_some_and(|profile| {
-                profile.energy_kind == fresh.energy_kind && state.follows(&self.tab.doc, profile)
+                profile.energy_kind == fresh.energy_kind
+                    && state.plan.follows(&self.tab.doc, profile)
             })
         }) {
             self.xtb_relink_and_select_profile(index, fresh);
@@ -289,7 +274,7 @@ impl App {
             && self.tab.xtb.scheme.as_ref().is_some_and(|state| {
                 state.refresh_linked_profiles(
                     &before,
-                    &mut self.tab.doc.graphics,
+                    &mut self.tab.doc,
                     self.appearance.energy_unit,
                 )
             });

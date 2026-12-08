@@ -117,23 +117,33 @@ impl Replay {
         actual
     }
 
-    fn commit(&self, mut doc: Document, case: &str) {
-        let before = self.before.clone();
-        let edit = transaction::prepare_edit(&mut doc, before.clone(), |doc, before| {
-            if let Some(arrow) = self.row_arrow {
-                transaction::reconcile_with_reaction_row(doc, before, arrow)
-            } else {
-                transaction::reconcile(doc, before)
-            }
-        })
-        .unwrap();
-        let mut history = History::default();
-        assert!(edit.commit(&mut doc, &mut history, false).recorded);
-        assert_native_json(&doc, captured(case));
-        assert!(history.undo(&mut doc));
-        assert_eq!(doc, before);
-        assert!(!history.can_undo());
+    fn commit(&self, doc: Document, case: &str) {
+        assert_undoable_native_edit(doc, self.before.clone(), self.row_arrow, captured(case));
     }
+}
+
+mod path;
+
+fn assert_undoable_native_edit(
+    mut doc: Document,
+    before: Document,
+    row_arrow: Option<u64>,
+    expected: &str,
+) {
+    let edit = transaction::prepare_edit(&mut doc, before.clone(), |doc, before| {
+        if let Some(arrow) = row_arrow {
+            transaction::reconcile_with_reaction_row(doc, before, arrow)
+        } else {
+            transaction::reconcile(doc, before)
+        }
+    })
+    .unwrap();
+    let mut history = History::default();
+    assert!(edit.commit(&mut doc, &mut history, false).recorded);
+    assert_native_json(&doc, expected);
+    assert!(history.undo(&mut doc));
+    assert_eq!(doc, before);
+    assert!(!history.can_undo());
 }
 
 fn captured(case: &str) -> &str {

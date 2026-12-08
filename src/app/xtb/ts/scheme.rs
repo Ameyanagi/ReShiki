@@ -135,37 +135,6 @@ impl State {
         })
     }
 
-    fn follows(
-        &self,
-        doc: &reshiki::document::Document,
-        figure: &reshiki::graphics::EnergyProfile,
-    ) -> bool {
-        self.can_follow(figure)
-            && super::profile::source_reactions(doc, figure)
-                .is_some_and(|steps| self.follows_steps(&steps))
-    }
-
-    fn can_follow(&self, figure: &reshiki::graphics::EnergyProfile) -> bool {
-        if let Some(cycle) = self.plan.cycle {
-            return figure.linked && figure.source == Some(cycle) && !figure.cycle_steps.is_empty();
-        }
-        figure.linked
-            && figure.cycle_steps.is_empty()
-            && (self.plan.arrows.len() > 1
-                || figure.steps.len() > 1
-                || self.plan.reference.is_some())
-            && figure.source == self.plan.arrows.first().copied()
-    }
-
-    fn follows_steps(&self, steps: &[reshiki::reactions::Reaction]) -> bool {
-        if self.plan.cycle.is_some() {
-            return true;
-        }
-        let mut arrows: Vec<_> = steps.iter().map(|step| step.arrow).collect();
-        arrows.dedup();
-        arrows == self.plan.arrows
-    }
-
     fn busy(&self) -> bool {
         self.reviews.is_some() || self.work.running()
     }
@@ -276,29 +245,12 @@ impl App {
     ) -> Option<State> {
         let path = session.discovered_path.as_deref()?;
         let arrow = session.arrow;
-        let search = super::saved_search(result)?;
-        if super::saved_search_stale(doc, search) {
-            return None;
-        }
-        let free = search.free_energy;
-        let mut plan = Plan::single(doc, arrow).ok()?;
-        plan.resolve_names(doc, |atoms| {
-            self.xtb_existing_molecule_name_in(doc, atoms)
-                .map(str::to_owned)
-        });
-        let level = match &result.settings {
-            reshiki::qcdata::Settings::Xtb(settings) => Level {
-                method: search.method,
-                ..Level::of(settings)
-            },
-            reshiki::qcdata::Settings::Imported { .. } => return None,
-        };
-        let mut value = run::StepValue::empty(arrow, level);
-        value.ts = Some(result.clone());
-        value.energy = super::view::reaction_energy_kcal(result);
-        value.gibbs = super::view::reaction_gibbs_kcal(result);
-        value.transition_state_requested = true;
-        value.discovered = Some(path.clone());
+        let (plan, value, free) =
+            reshiki::reaction_profile::path::from_search(doc, arrow, result, path, |atoms| {
+                self.xtb_existing_molecule_name_in(doc, atoms)
+                    .map(str::to_owned)
+            })?;
+        let level = value.level;
         let mut work = run::State::default();
         work.report.steps.push(Some(value));
         work.steps.push(run::StepStatus::Done);
@@ -433,10 +385,10 @@ impl App {
             || selected_source
             || self.selected_energy_profile().is_some_and(|graphic| {
                 graphic.energy_profile.as_deref().is_some_and(|profile| {
-                    state.can_follow(profile)
+                    state.plan.can_follow(profile)
                         && self
                             .xtb_placed_profile_reactions(graphic.id, profile)
-                            .is_some_and(|steps| state.follows_steps(&steps))
+                            .is_some_and(|steps| state.plan.follows_steps(&steps))
                 })
             })
     }
@@ -590,11 +542,11 @@ impl App {
             .enumerate()
             .filter_map(|(index, graphic)| {
                 let figure = graphic.energy_profile.as_deref()?;
-                if !state.can_follow(figure) {
+                if !state.plan.can_follow(figure) {
                     return None;
                 }
                 let reactions = self.xtb_placed_profile_reactions(graphic.id, figure)?;
-                if !state.follows_steps(&reactions) {
+                if !state.plan.follows_steps(&reactions) {
                     return None;
                 }
                 let minima = figure

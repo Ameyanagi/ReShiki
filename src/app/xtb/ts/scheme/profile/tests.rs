@@ -8,7 +8,7 @@ use reshiki::graphics::{BracketSides, EnergyProfileModels, GraphicKind};
 use reshiki::graphics::{EnergyProfileStateKind as Kind, EnergyProfileStep};
 use reshiki::qcdata::{Frame, KCAL_PER_HARTREE};
 use reshiki::qcdata::{Task, Thermo, Vibrations};
-use reshiki::reaction_profile::profile_geometry_from_frames;
+use reshiki::reaction_profile::{path::build, profile_geometry_from_frames};
 use std::cell::Cell;
 
 fn report(plan: &Plan) -> Report {
@@ -947,6 +947,7 @@ fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
             .scheme
             .as_ref()
             .unwrap()
+            .plan
             .follows(&app.tab.doc, &p)
     );
     app.xtb_place_path_profile(PathSource::Scheme);

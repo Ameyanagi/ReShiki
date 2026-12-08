@@ -146,6 +146,22 @@ pub fn arrow_has_resting_state(doc: &Document, arrow: u64) -> bool {
     !path_resting_states(doc, &[reaction], marked).is_empty()
 }
 
+/// The arrow if the launch atoms still belong to one of its drawn endpoints.
+pub fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
+    if !is_reaction_arrow(doc, arrow) {
+        return None;
+    }
+    let reaction = crate::reaction_mapping::reaction(doc, arrow).ok()?;
+    let mut linked = atoms.iter().flatten().peekable();
+    linked.peek()?;
+    reaction
+        .reactants
+        .iter()
+        .chain(&reaction.products)
+        .any(|participant| linked.clone().all(|id| participant.atoms.contains(id)))
+        .then_some(arrow)
+}
+
 /// The arrow's review plan, including hydrogen supplied by the drawn conditions.
 pub fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     let drawn = ts_plan::plan_for_review(doc, arrow);
