@@ -1561,11 +1561,8 @@ impl App {
                 ts::bound_arrow(before, arrow, &pending.launch.atoms).is_some()
             })
         {
-            reset_profile_zero |= path.refresh_linked_profiles(
-                before,
-                &mut doc.graphics,
-                self.appearance.energy_unit,
-            );
+            reset_profile_zero |=
+                path.refresh_linked_profiles(before, doc, self.appearance.energy_unit);
         }
         let changed = *doc != *before;
         let committed = calculation_result::commit_store(prepared);

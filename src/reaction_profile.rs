@@ -1,4 +1,4 @@
-//! Build single-arrow energy profiles from calculation results.
+//! Build and refresh energy profiles from reaction and path calculations.
 
 use crate::document::Document;
 use crate::graphics::{

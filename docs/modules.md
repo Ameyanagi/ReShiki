@@ -498,7 +498,7 @@ explains how the crates and modules fit together.
 - `src/printing.rs`: Snapshot-based printing.
 - `src/reaction_energy.rs`: Select independent endpoint minima and calculate a reaction's energy.
 - `src/reaction_energy/batch.rs`: Sequence independent endpoint calculations against a single reaction.
-- `src/reaction_profile.rs`: Build single-arrow energy profiles from calculation results.
+- `src/reaction_profile.rs`: Build and refresh energy profiles from reaction and path calculations.
 - `src/reaction_profile/geometry.rs`: Geometry and bonds shared by arrow profiles and path thumbnails.
 - `src/reaction_profile/path.rs`: Build energy profiles for discovered paths and multistep reaction schemes.
 - `src/reaction_profile/plan.rs`: Read the selected, drawn reaction path without changing the drawing.

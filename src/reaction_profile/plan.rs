@@ -216,7 +216,7 @@ impl Plan {
             .resting_source_key()
     }
 
-    pub fn resting_source_key(&self) -> Option<String> {
+    pub(super) fn resting_source_key(&self) -> Option<String> {
         let description = match self.reference.as_ref()? {
             RestingState::Level(index) => serde_json::json!(["level", index]),
             RestingState::Detached {

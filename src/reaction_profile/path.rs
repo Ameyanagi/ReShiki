@@ -6,14 +6,86 @@ use crate::graphics::{
     EnergyProfile, EnergyProfileGeometry, EnergyProfileKind, EnergyProfileStateKind as Kind,
     EnergyProfileStep, EnergyUnit,
 };
-use crate::qcdata::{CalcResult, Frame, KCAL_PER_HARTREE};
+use crate::qcdata::{CalcResult, Frame, KCAL_PER_HARTREE, Settings};
+use crate::reaction_energy::{reaction_energy_kcal, reaction_gibbs_kcal};
 use crate::xtb_data::{
     Level as CalcLevel,
-    arrow::scheme_preview as preview,
+    arrow::{saved_search_stale, scheme_preview as preview},
     species::drawn_name,
     ts::{DiscoveredMinimum, DiscoveredPath, saved_search},
 };
 use std::sync::Arc;
+
+/// Prepare the plan and result row for a single-arrow discovered search.
+/// The returned flag records whether the search requested free energy.
+pub fn from_search(
+    doc: &Document,
+    arrow: u64,
+    result: &Arc<CalcResult>,
+    path: &DiscoveredPath,
+    name: impl FnMut(&[u64]) -> Option<String>,
+) -> Option<(Plan, StepValue, bool)> {
+    let search = saved_search(result)?;
+    if saved_search_stale(doc, search) {
+        return None;
+    }
+    let mut plan = Plan::single(doc, arrow).ok()?;
+    plan.resolve_names(doc, name);
+    let Settings::Xtb(settings) = &result.settings else {
+        return None;
+    };
+    let level = CalcLevel {
+        method: search.method,
+        ..CalcLevel::of(settings)
+    };
+    let mut value = StepValue::empty(arrow, level);
+    value.ts = Some(Arc::clone(result));
+    value.energy = reaction_energy_kcal(result);
+    value.gibbs = reaction_gibbs_kcal(result);
+    value.transition_state_requested = true;
+    value.discovered = Some(path.clone());
+    Some((plan, value, search.free_energy))
+}
+
+/// Refresh linked path and scheme figures in a staged document, using the
+/// drawing before the store to resolve their sources. Returns whether any
+/// authored zero fell back to the default.
+///
+/// An interactive caller can apply its live reference to the fresh profiles
+/// before relinking. Pass a no-op closure when using the calculation reference.
+pub fn refresh_linked(
+    doc: &mut Document,
+    drawing: &Document,
+    plan: &Plan,
+    report: &Report,
+    unit: EnergyUnit,
+    apply_reference: impl Fn(&mut EnergyProfile),
+) -> bool {
+    let electronic = std::cell::OnceCell::new();
+    let gibbs = std::cell::OnceCell::new();
+    let mut reset = false;
+    for figure in doc
+        .graphics
+        .iter_mut()
+        .filter_map(|g| g.energy_profile.as_deref_mut())
+    {
+        if !plan.follows(drawing, figure) {
+            continue;
+        }
+        let free = figure.energy_kind == EnergyProfileKind::Gibbs;
+        let cache = if free { &gibbs } else { &electronic };
+        let fresh = cache.get_or_init(|| {
+            let mut profile = build(drawing, plan, report, free, unit)
+                .filter(|profile| profile.states.len() <= EnergyProfile::MAX_STATES)?;
+            apply_reference(&mut profile);
+            Some(profile)
+        });
+        if let Some(fresh) = fresh {
+            reset |= figure.relink(fresh.clone());
+        }
+    }
+    reset
+}
 
 /// Every level describes the same chemical inventory, including co-reactants
 /// waiting for later steps and coproducts retained from earlier steps.

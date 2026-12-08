@@ -27,6 +27,12 @@ pub fn reaction_energy_kcal(result: &CalcResult) -> Option<f64> {
     kcal.is_finite().then_some(kcal)
 }
 
+/// The saved Gibbs energy difference between optimized endpoints in kcal/mol.
+pub fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {
+    let delta = saved_search(result)?.reaction_gibbs_hartree()? * KCAL_PER_HARTREE;
+    delta.is_finite().then_some(delta)
+}
+
 /// Electronic and optional Gibbs reaction energies in kcal/mol.
 #[derive(Debug, PartialEq)]
 pub struct Totals {

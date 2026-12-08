@@ -7,6 +7,32 @@ use crate::reactions::{self, Reaction, Role};
 use crate::xtb_data::arrow::{arrow_has_resting_state, scheme_preview};
 use std::collections::BTreeSet;
 
+impl Plan {
+    pub fn follows(&self, doc: &Document, figure: &EnergyProfile) -> bool {
+        self.can_follow(figure)
+            && source_reactions(doc, figure).is_some_and(|steps| self.follows_steps(&steps))
+    }
+
+    pub fn can_follow(&self, figure: &EnergyProfile) -> bool {
+        if let Some(cycle) = self.cycle {
+            return figure.linked && figure.source == Some(cycle) && !figure.cycle_steps.is_empty();
+        }
+        figure.linked
+            && figure.cycle_steps.is_empty()
+            && (self.arrows.len() > 1 || figure.steps.len() > 1 || self.reference.is_some())
+            && figure.source == self.arrows.first().copied()
+    }
+
+    pub fn follows_steps(&self, steps: &[Reaction]) -> bool {
+        if self.cycle.is_some() {
+            return true;
+        }
+        let mut arrows: Vec<_> = steps.iter().map(|step| step.arrow).collect();
+        arrows.dedup();
+        arrows == self.arrows
+    }
+}
+
 /// Resolve every authored step before treating a linked figure as current.
 /// Version 43 figures may carry only a chemistry key for a later step.
 pub fn source_reactions(doc: &Document, profile: &EnergyProfile) -> Option<Vec<Reaction>> {

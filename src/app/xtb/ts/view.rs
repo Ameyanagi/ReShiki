@@ -9,7 +9,7 @@ use crate::app::{App, Message};
 use iced::widget::{canvas, column, container, row, text, tooltip};
 use iced::{Element, Length, Rectangle, Renderer, Theme, mouse};
 use reshiki::qcdata::{CalcResult, Frame, KCAL_PER_HARTREE, Status, XtbMethod};
-pub(in crate::app::xtb) use reshiki::reaction_energy::reaction_energy_kcal;
+pub(in crate::app::xtb) use reshiki::reaction_energy::{reaction_energy_kcal, reaction_gibbs_kcal};
 
 pub(super) use reshiki::xtb_data::ts::DISCOVERED_PATH;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
@@ -396,11 +396,6 @@ pub(in crate::app::xtb) fn path_endpoint_energy(
 ) -> Option<f64> {
     reshiki::reaction_profile::search_energies(result, presentation.refined_kcal)
         .map(|(_, energy)| energy)
-}
-
-pub(in crate::app::xtb) fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {
-    let delta = super::saved_search(result)?.reaction_gibbs_hartree()? * KCAL_PER_HARTREE;
-    delta.is_finite().then_some(delta)
 }
 
 pub(super) fn reaction_gibbs_unavailable(result: &CalcResult) -> Option<String> {

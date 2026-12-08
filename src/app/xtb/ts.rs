@@ -22,6 +22,7 @@ use reshiki::science::ScienceError;
 use reshiki::ts_search::{self, ReportMetadata, launch as search_launch};
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::xtb_data::arrow;
+pub(super) use reshiki::xtb_data::arrow::bound_arrow;
 #[cfg(test)]
 use reshiki::xtb_data::arrow::endpoint_chemistry;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
@@ -396,21 +397,6 @@ impl Sessions {
         self.0.retain(|(weak, _)| weak.strong_count() > 0);
         self.0.push((Arc::downgrade(result), session));
     }
-}
-
-pub(super) fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
-    if !review::reaction_arrow(doc, arrow) {
-        return None;
-    }
-    let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
-    let mut linked = atoms.iter().flatten().peekable();
-    linked.peek()?;
-    reaction
-        .reactants
-        .iter()
-        .chain(&reaction.products)
-        .any(|participant| linked.clone().all(|id| participant.atoms.contains(id)))
-        .then_some(arrow)
 }
 
 pub(super) fn not_verified(result: &CalcResult) -> bool {
