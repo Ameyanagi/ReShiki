@@ -334,7 +334,7 @@ fn d2_defaults_are_electronic_reaction_energy_and_barrier_only() {
 #[test]
 fn all_distinct_minima_finish_before_the_first_ts_job() {
     let mut request = request();
-    request.plan = Plan::example().1;
+    request.plan = plan::example().1;
     let mut fake = Fake::default();
     calculate(&request, &mut fake, &Cancel::default(), |_| {}).unwrap();
     let species = request.plan.species.len();
@@ -355,7 +355,7 @@ fn all_distinct_minima_finish_before_the_first_ts_job() {
 #[test]
 fn endpoint_only_steps_complete_before_an_earlier_arrow_starts_its_ts() {
     let mut request = request();
-    request.plan = Plan::example().1;
+    request.plan = plan::example().1;
     request.options[1].barrier = false;
     let mut fake = Fake::default();
     let mut events = Vec::new();
@@ -384,7 +384,7 @@ fn endpoint_only_steps_complete_before_an_earlier_arrow_starts_its_ts() {
 #[test]
 fn a_free_barrier_only_requests_frequencies_for_its_separate_reactants() {
     let mut request = request();
-    request.plan = Plan::example().1;
+    request.plan = plan::example().1;
     request.options = vec![
         StepOptions {
             reaction_energy: false,
@@ -1307,7 +1307,7 @@ fn cancellation_publishes_discovered_minima_and_gaps_before_stopping_the_queue()
 fn running_scheme_app() -> (crate::app::App, Plan) {
     use crate::app::xtb::ts::scheme::{self, Action};
 
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let (mut app, _) = crate::app::App::new();
     app.tab.doc = doc;
     app.tab.selected = plan.arrows.clone();

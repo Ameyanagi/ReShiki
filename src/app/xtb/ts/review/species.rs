@@ -13,7 +13,7 @@ use reshiki::reactions::ts_plan::{TsPlan, TsPlanError};
 use reshiki::reactions::{self, Participant, Reaction};
 use std::collections::HashSet;
 
-pub(in crate::app::xtb::ts) use reshiki::xtb_data::species::{Counts, formula, prepared_counts};
+pub(in crate::app::xtb::ts) use reshiki::xtb_data::species::{Counts, formula};
 
 pub(super) struct Input {
     pub label: String,

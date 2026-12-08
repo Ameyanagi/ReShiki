@@ -393,7 +393,7 @@ async fn atom_map_review_preparation_has_progress_and_cancel_in_the_card() {
 #[cfg(all(not(target_arch = "wasm32"), not(feature = "xtb")))]
 #[test]
 fn predict_scheme_calculate_is_disabled_without_xtb_like_the_context_menu() {
-    let (doc, plan) = super::super::plan::Plan::example();
+    let (doc, plan) = super::super::plan::example();
     let (mut app, _) = App::new();
     app.tab.busy = false;
     app.tab.doc = doc;

@@ -103,6 +103,7 @@ pub(in crate::app::xtb) struct CycleSetupError {
 
 pub(in crate::app::xtb) struct State {
     plan: Plan,
+    endpoint_warning: bool,
     name_requests: Vec<(String, Vec<u64>)>,
     refresh_names: bool,
     options: Vec<StepOptions>,
@@ -197,7 +198,7 @@ impl State {
             .plan
             .steps
             .iter()
-            .filter_map(plan::Step::skipped_barrier)
+            .filter_map(plan::skipped_barrier)
             .collect();
         let name = if self.plan.cycle.is_some() {
             "Cycle"
@@ -308,6 +309,7 @@ impl App {
                 ..Default::default()
             }],
             plan,
+            endpoint_warning: false,
             name_requests: vec![],
             refresh_names: false,
             level,
@@ -682,7 +684,7 @@ impl App {
                 .xtb
                 .scheme
                 .as_ref()
-                .is_some_and(|state| state.plan.endpoint_warning)
+                .is_some_and(|state| state.endpoint_warning)
             {
                 return Some(task);
             }
@@ -725,7 +727,7 @@ impl App {
         } else {
             &self.tab.selected
         };
-        let endpoint_warning = Plan::has_endpoint_warning(&self.tab.doc, warning_arrows, cycle);
+        let endpoint_warning = plan::has_endpoint_warning(&self.tab.doc, warning_arrows, cycle);
         let plan = match (selected, requested, cycle) {
             // Retained rows refer to this plan's species indices, including after
             // reordering arrows in the drawing. Keep those indices on reopening.
@@ -750,7 +752,6 @@ impl App {
         if cycle.is_some() {
             self.tab.xtb.cycle_setup_error = None;
         }
-        plan.endpoint_warning = endpoint_warning;
         plan.resolve_names(&self.tab.doc, |atoms| {
             self.xtb_existing_molecule_name(atoms).map(str::to_owned)
         });
@@ -765,6 +766,7 @@ impl App {
         if let Some(existing) = state.as_mut().filter(|_| current) {
             existing.original = Some(existing.options.clone());
             existing.plan = plan;
+            existing.endpoint_warning = endpoint_warning;
             existing.name_requests = name_requests;
             existing.refresh_names = false;
             existing.sheet = true;
@@ -776,6 +778,7 @@ impl App {
                 original: Some(options.clone()),
                 options,
                 plan,
+                endpoint_warning,
                 name_requests,
                 refresh_names: false,
                 level,
@@ -902,7 +905,7 @@ impl App {
                 {
                     state.work.cancel();
                     if !draining {
-                        self.status = state.plan.changed_message().into();
+                        self.status = plan::changed_message(&state.plan).into();
                     }
                     return Task::none();
                 }
@@ -954,14 +957,14 @@ impl App {
             return Task::none();
         }
         if state.epoch != self.tab.file_epoch || !state.plan.current(&self.tab.doc) {
-            self.status = state.plan.changed_message().into();
+            self.status = plan::changed_message(&state.plan).into();
             self.error = true;
             state.sheet = false;
             return Task::none();
         }
         if retry.is_some() {
             // A replacement conformer leaves the scheme's chemistry snapshot current.
-            state.plan.refresh_calculations(&self.tab.doc);
+            plan::refresh_calculations(&mut state.plan, &self.tab.doc);
         }
         state.sheet = false;
         state.revision = self.tab.revision;
@@ -1006,8 +1009,8 @@ impl App {
             };
             let arrow = step.arrow;
             let free = options.free_barrier;
-            let detached_map = step.has_added_copies();
-            return match state.plan.review_document(index, &self.tab.doc) {
+            let detached_map = plan::has_added_copies(step);
+            return match plan::review_document(&state.plan, index, &self.tab.doc) {
                 Ok(doc) => self.xtb_review_scheme_step(index, doc, arrow, free, detached_map),
                 Err(reason) => self.xtb_scheme_reviewed(index, Err(reason)),
             };

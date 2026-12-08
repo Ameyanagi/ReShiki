@@ -1,5 +1,5 @@
 //! Place a reaction result on the drawing and keep its linked figure current.
-use super::scheme::{PathSource, plan::Plan};
+use super::scheme::PathSource;
 use super::{card::ReactionAnswer, irc};
 use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
@@ -15,6 +15,7 @@ use reshiki::graphics::{
 use reshiki::qcdata::{CalcResult, KCAL_PER_HARTREE};
 #[cfg(any(test, not(target_arch = "wasm32")))]
 pub(in crate::app) use reshiki::reaction_profile::source_reaction_prefix;
+pub(in crate::app) use reshiki::reaction_profile::source_reactions;
 use reshiki::reaction_profile::{self, irc_trace, iter_irc_points};
 pub(in crate::app) use reshiki::reaction_profile::{IrcSample, irc_samples, source_key, state};
 use reshiki::reactions::{self, Reaction};
@@ -67,13 +68,6 @@ pub(in crate::app) fn zero_controls(
 #[cfg(test)]
 pub(in crate::app) fn source_current(doc: &Document, profile: &EnergyProfile) -> bool {
     source_reactions(doc, profile).is_some()
-}
-
-pub(in crate::app) fn source_reactions(
-    doc: &Document,
-    profile: &EnergyProfile,
-) -> Option<Vec<Reaction>> {
-    reaction_profile::source_reactions(doc, profile, Plan::resting_fingerprint)
 }
 
 #[derive(Default)]
@@ -144,13 +138,7 @@ impl SourceCache {
             return current.then_some(prefix);
         }
         let cycle = self.figure_cycle(doc, profile);
-        let current = reaction_profile::matches_sources(
-            doc,
-            profile,
-            cycle.as_deref(),
-            &prefix,
-            Plan::resting_fingerprint,
-        );
+        let current = reaction_profile::matches_sources(doc, profile, cycle.as_deref(), &prefix);
         if let Some(cached) = self.figures.get_mut(&id) {
             cached.current = Some(current);
         }

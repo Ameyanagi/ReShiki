@@ -1,6 +1,6 @@
 //! A scheme owns a queue, while every calculation keeps the ordinary isolated
 //! molecule/TS worker boundary. Partial results survive cancellation and retry.
-use super::plan::Plan;
+use super::plan::{self, Plan};
 use crate::app::xtb::level::Level;
 use crate::app::xtb::ts::Stage;
 use reshiki::{
@@ -75,7 +75,7 @@ fn frequency_species(
         };
         if options.frequencies() {
             species.extend(step.reactants.iter().map(|term| term.species));
-            species.extend(plan.detached_reference());
+            species.extend(plan::detached_reference(plan));
         }
         if options.free_energy {
             species.extend(step.products.iter().map(|term| term.species));
