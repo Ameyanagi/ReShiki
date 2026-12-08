@@ -3,10 +3,12 @@ use super::super::energy::Species;
 use super::super::scheme::plan::addition_note;
 use reshiki::document::Document;
 use reshiki::reactions::review::HYDROGEN;
+#[cfg(test)]
+pub(super) use reshiki::reactions::review::hydrogen_conditions;
+pub(super) use reshiki::reactions::review::ts_state;
 use reshiki::reactions::review::{
     self, condition_parts, counts, difference, hydrogen_token, imbalance,
 };
-pub(super) use reshiki::reactions::review::{hydrogen_conditions, ts_state};
 use reshiki::reactions::ts_plan::{TsPlan, TsPlanError};
 use reshiki::reactions::{self, Participant, Reaction};
 use std::collections::HashSet;

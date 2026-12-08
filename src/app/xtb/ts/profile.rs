@@ -1,6 +1,6 @@
 //! Place a reaction result on the drawing and keep its linked figure current.
 use super::scheme::PathSource;
-use super::{card::ReactionAnswer, energy::EndpointResult, irc, optimized_reactant_energy, view};
+use super::{card::ReactionAnswer, energy::EndpointResult, irc};
 use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
 use iced::{
@@ -10,14 +10,14 @@ use iced::{
 use reshiki::document::{Document, Point};
 use reshiki::graphics::{
     EnergyProfile, EnergyProfileGeometry, EnergyProfileModels, EnergyProfileSample,
-    EnergyProfileState, EnergyProfileStateKind as Kind, EnergyProfileStep, EnergyUnit, Graphic,
-    GraphicStyle,
+    EnergyProfileStateKind as Kind, EnergyUnit, Graphic, GraphicStyle,
 };
-use reshiki::qcdata::{CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
+use reshiki::qcdata::{CalcResult, KCAL_PER_HARTREE};
+use reshiki::reaction_profile::{self, irc_trace, iter_irc_points, reaction_key};
+pub(in crate::app) use reshiki::reaction_profile::{IrcSample, irc_samples, source_key, state};
 use reshiki::reactions::{self, Reaction, Role};
 use reshiki::scene;
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, Debug)]
@@ -60,82 +60,6 @@ pub(in crate::app) fn zero_controls(
         );
     }
     controls.into()
-}
-
-/// Hash the role chemistry and correspondence in drawing order. Atom
-/// positions and first-seen stereo group labels survive paste renumbering.
-pub(in crate::app) fn source_key(doc: &Document, reaction: &Reaction) -> String {
-    reaction_key(doc, reaction, false)
-}
-
-fn reaction_key(doc: &Document, reaction: &Reaction, legacy_resting: bool) -> String {
-    let mut mapped = [HashMap::<u32, Vec<usize>>::new(), HashMap::new()];
-    let mut stereo_groups = HashMap::new();
-    let roles = Role::ALL.map(|role| {
-        let mut participants: Vec<_> = reaction
-            .participants(role)
-            .iter()
-            .map(|participant| {
-                let atoms: Vec<_> = doc
-                    .atoms
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, atom)| participant.atoms.contains(&atom.id))
-                    .collect();
-                (atoms, participant.coefficient)
-            })
-            .collect();
-        participants.sort_by_key(|(atoms, _)| atoms.first().map(|(i, _)| *i));
-        let side = match role {
-            Role::Reactant => Some(&mut mapped[0]),
-            Role::Product => Some(&mut mapped[1]),
-            Role::Agent => None,
-        };
-        if let Some(side) = side {
-            for (i, (_, atom)) in participants.iter().flat_map(|(atoms, _)| atoms).enumerate() {
-                if atom.map_num != 0 {
-                    side.entry(atom.map_num).or_default().push(i);
-                }
-            }
-        }
-        participants
-            .into_iter()
-            .map(|(atoms, coefficient)| {
-                let ids: Vec<_> = atoms.iter().map(|(_, atom)| atom.id).collect();
-                let baseline =
-                    reshiki::science::baseline_with_stereo_groups(doc, &ids, |mut group| {
-                        let next = stereo_groups.len() as u32 + 1;
-                        group.number = *stereo_groups.entry(group).or_insert(next);
-                        group
-                    });
-                (coefficient, baseline)
-            })
-            .collect::<Vec<_>>()
-    });
-    let [reactants, mut products] = mapped;
-    let mut pairs: Vec<_> = reactants
-        .into_iter()
-        .filter_map(|(map, atoms)| Some((atoms, products.remove(&map)?)))
-        .collect();
-    pairs.sort_unstable();
-    let hydrogen = super::review::balanced_hydrogen(doc, reaction);
-    let chemistry = if let Some(hydrogen) = hydrogen {
-        serde_json::to_vec(&(roles, pairs, hydrogen))
-    } else {
-        serde_json::to_vec(&(roles, pairs))
-    };
-    let mut hash = Sha256::new();
-    hash.update(chemistry.unwrap_or_default());
-    if legacy_resting {
-        let baselines: Vec<_> = reactions::resting_states(doc)
-            .iter()
-            .map(|atoms| reshiki::science::baseline(doc, atoms))
-            .collect();
-        if !baselines.is_empty() {
-            hash.update(serde_json::to_vec(&baselines).unwrap_or_default());
-        }
-    }
-    format!("{:x}", hash.finalize())
 }
 
 #[cfg(test)]
@@ -650,43 +574,6 @@ impl App {
         });
     }
 
-    fn xtb_saved_energy_profile(
-        &self,
-        doc: &Document,
-        reaction: &Reaction,
-        result: &CalcResult,
-        presentation: view::Presentation,
-        energy: f64,
-    ) -> Option<EnergyProfile> {
-        let [reactant, product] = self.xtb_reaction_label(reaction.arrow).endpoint_names();
-        let mut states = vec![state(Kind::Reactant, reactant, 0.)];
-        let mut samples = vec![];
-        if let Some(barrier) = presentation.refined_kcal.filter(|e| e.is_finite()) {
-            states.push(state(Kind::TransitionState, "TS‡".into(), barrier));
-            if let Some(reference) = optimized_reactant_energy(result)
-                && let Some(path) = irc::saved(result)
-            {
-                samples = irc_samples(path, reference, barrier, energy);
-            }
-        }
-        states.push(state(Kind::Product, product, energy));
-        let mut profile =
-            self.make_energy_profile(doc, reaction, presentation.method, states, samples);
-        if let Some((models, rotation)) = super::thumbnails::profile_geometry(doc, result) {
-            profile.rotation = rotation;
-            let [r, ts, p] = models;
-            let [reactant, middle @ .., product] = profile.states.as_mut_slice() else {
-                return None;
-            };
-            reactant.geometry = Some(r);
-            if let [transition] = middle {
-                transition.geometry = Some(ts);
-            }
-            product.geometry = Some(p);
-        }
-        Some(profile)
-    }
-
     fn xtb_endpoint_energy_profile(
         &self,
         doc: &Document,
@@ -702,36 +589,14 @@ impl App {
             let frames: Vec<_> = frames.iter().map(Arc::as_ref).collect();
             state.geometry = super::thumbnails::profile_side(&frames);
         }
-        self.make_energy_profile(doc, reaction, totals.level.label(), states, vec![])
-    }
-
-    fn make_energy_profile(
-        &self,
-        doc: &Document,
-        reaction: &Reaction,
-        method: String,
-        states: Vec<EnergyProfileState>,
-        irc: Vec<EnergyProfileSample>,
-    ) -> EnergyProfile {
-        let to = states.len() - 1;
-        let step = EnergyProfileStep {
-            unresolved: false,
-            from: 0,
-            to,
-            transition: (to == 2).then_some(1),
-            source: None,
-            source_key: None,
-            irc,
-        };
-        let mut profile = EnergyProfile::new(
-            reaction.arrow,
-            source_key(doc, reaction),
-            method,
+        reaction_profile::make_energy_profile(
+            doc,
+            reaction,
+            totals.level.label(),
             states,
-            vec![step],
-        );
-        profile.unit = self.appearance.energy_unit;
-        profile
+            vec![],
+            self.appearance.energy_unit,
+        )
     }
 
     fn xtb_resolved_profile(
@@ -744,12 +609,14 @@ impl App {
             return Some(self.xtb_endpoint_energy_profile(doc, reaction, batch));
         }
         let result = answer.result.filter(|_| !answer.stale)?;
-        self.xtb_saved_energy_profile(
+        reaction_profile::from_search(
             doc,
             reaction,
             result,
-            answer.presentation?,
+            answer.presentation?.refined_kcal,
             answer.endpoint_energy?,
+            self.xtb_reaction_label(reaction.arrow).endpoint_names(),
+            self.appearance.energy_unit,
         )
     }
 
@@ -816,35 +683,10 @@ impl App {
     }
 }
 
-pub(in crate::app::xtb) fn state(
-    kind: Kind,
-    label: String,
-    energy_kcal: f64,
-) -> EnergyProfileState {
-    let mut label = label.replace(char::is_control, " ");
-    if label.len() > 256 {
-        label.truncate(label.floor_char_boundary(253));
-        label.push('…');
-    }
-    EnergyProfileState {
-        kind,
-        label,
-        energy_kcal,
-        geometry: None,
-    }
-}
-
 #[derive(Clone)]
 pub(in crate::app) struct ProfileIrc {
     result: Arc<CalcResult>,
     pub samples: Vec<IrcSample>,
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::app) struct IrcSample {
-    pub point: EnergyProfileSample,
-    pub coordinate: f64,
-    pub frame: usize,
 }
 
 impl ProfileIrc {
@@ -937,91 +779,6 @@ impl App {
     }
 }
 
-pub(in crate::app::xtb) fn irc_samples(
-    path: &IrcPath,
-    reference: f64,
-    barrier: f64,
-    product: f64,
-) -> Vec<EnergyProfileSample> {
-    irc_trace(path, reference, barrier).map_or_else(Vec::new, |trace| {
-        iter_irc_points(
-            &trace,
-            [
-                EnergyProfileSample {
-                    x: 0.,
-                    energy_kcal: 0.,
-                },
-                EnergyProfileSample {
-                    x: 1.,
-                    energy_kcal: product,
-                },
-            ],
-        )
-        .collect()
-    })
-}
-
-fn iter_irc_points(
-    trace: &[IrcSample],
-    [from, to]: [EnergyProfileSample; 2],
-) -> impl Iterator<Item = EnergyProfileSample> {
-    std::iter::once(from)
-        .chain(trace.iter().map(|p| p.point))
-        .chain(std::iter::once(to))
-}
-
-fn irc_trace(path: &IrcPath, reference: f64, barrier: f64) -> Option<Vec<IrcSample>> {
-    use IrcEndpoint::{Product, Reactant};
-    let reversed = match path.reached {
-        [Reactant, Product] => false,
-        [Product, Reactant] => true,
-        _ => return None,
-    };
-    let arc = &path.arc_lengths_sqrt_amu_bohr;
-    let energies = &path.trajectory.energies_hartree;
-    let &[lo, .., hi] = arc.as_slice() else {
-        return None;
-    };
-    if arc.len() != energies.len()
-        || !(1..arc.len() - 1).contains(&path.ts_index)
-        || !(lo < 0. && hi > 0.)
-    {
-        return None;
-    }
-    let mut samples: Vec<_> = arc
-        .iter()
-        .zip(energies)
-        .enumerate()
-        .filter(|&(index, (&s, _))| index == path.ts_index || s != 0.)
-        .map(|(index, (&s, &energy))| {
-            // Leave room to connect the traced ends to the optimized states.
-            let x = if index < path.ts_index {
-                0.5 - 0.46 * s / lo
-            } else {
-                0.5 + 0.46 * s / hi
-            };
-            let energy_kcal = if index == path.ts_index {
-                barrier
-            } else {
-                (energy - reference) * KCAL_PER_HARTREE
-            };
-            IrcSample {
-                point: EnergyProfileSample {
-                    x: if reversed { 1. - x } else { x },
-                    energy_kcal,
-                },
-                coordinate: if reversed { -s } else { s },
-                frame: index,
-            }
-        })
-        .collect();
-    if reversed {
-        samples.reverse();
-    }
-    samples.dedup_by(|a, b| a.point.x == b.point.x);
-    Some(samples)
-}
-
 fn profile_origin(doc: &Document, reaction: &Reaction, size: Point) -> Option<Point> {
     profile_origin_for_ids(doc, &reaction.ids(), size)
 }
@@ -1061,6 +818,7 @@ pub(in crate::app::xtb) fn profile_origin_for_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reshiki::graphics::EnergyProfileStep;
 
     fn figure(steps: usize, energy: f64) -> EnergyProfile {
         let mut states = vec![state(Kind::Reactant, "R".into(), 0.)];

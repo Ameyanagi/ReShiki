@@ -12,6 +12,7 @@ use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
+use reshiki::reaction_profile::balanced_hydrogen;
 use reshiki::reactions::{
     self,
     ts_plan::{self, Ambiguity, MapReview, PinRefusal, Side, TsPlan, TsPlanError},
@@ -1670,12 +1671,6 @@ pub(super) fn barrier_refusal(plan: &Result<TsPlan, TsPlanError>) -> Option<Stri
         | TsPlanError::UnmappedIsotopeHydrogen => None,
         _ => Some(error.to_string()),
     }
-}
-
-pub(super) fn balanced_hydrogen(doc: &Document, reaction: &reactions::Reaction) -> Option<u32> {
-    species::hydrogen_conditions(doc, reaction).next()?;
-    let (inputs, _) = species::inputs(doc, reaction).ok()?;
-    species::added_hydrogen(&inputs)
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
