@@ -12,6 +12,7 @@ use crate::app::xtb::{self, Page};
 use crate::app::{App, InspectorTab, Message};
 use iced::Task;
 use iced::keyboard::{Key, Modifiers, key::Named};
+use reshiki::reactions::review::scheme::arrow_has_resting_state;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -654,7 +655,7 @@ impl App {
         &mut self,
         arrow: u64,
     ) -> Option<Task<Message>> {
-        if !Plan::arrow_has_resting_state(&self.tab.doc, arrow) {
+        if !arrow_has_resting_state(&self.tab.doc, arrow) {
             return None;
         }
         if !self.xtb_can_calculate_reaction(arrow) || self.scheme_sheet_visible() {
