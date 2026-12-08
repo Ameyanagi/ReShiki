@@ -25,13 +25,6 @@ pub struct DiscoveredEdge {
     pub report: Arc<Report>,
 }
 
-#[derive(Clone, Debug)]
-pub struct DiscoveredGap {
-    pub reactant: usize,
-    pub product: usize,
-    pub reason: String,
-}
-
 #[derive(Clone)]
 struct Analysis {
     checked: Result<Arc<Computed>, ts::TsError>,

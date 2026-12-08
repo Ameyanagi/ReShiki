@@ -1,5 +1,5 @@
 //! A single setup sheet and the multistep reaction's progress and Path result.
-use super::run::{StepOptions, StepStatus, StepValue};
+use super::run::{StepOptions, StepStatus, StepValue, minimum_label};
 use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State, send};
 use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style, relaxation_stroke};
 use crate::app::help::{Placement, modal};
@@ -700,7 +700,7 @@ impl App {
                         } else if position + 1 == path.order.len() {
                             "Product".to_owned()
                         } else {
-                            path.minima.get(node)?.label(&self.tab.doc, index, position)
+                            minimum_label(path.minima.get(node)?, &self.tab.doc, index, position)
                         })
                     };
                     for pair in path.order.array_windows::<2>() {

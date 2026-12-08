@@ -17,7 +17,7 @@ use reshiki::reactions::Role;
 use reshiki::reactions::ts_plan::TsPlan;
 use reshiki::science::ScienceError;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-use reshiki::ts_search::launch as search_launch;
+use reshiki::ts_search::{self, ReportMetadata, launch as search_launch};
 use reshiki::xtb_data::arrow::{self, endpoint_chemistry};
 use reshiki::xtb_data::ts::{Extras, SCF_RETRY_WARNING};
 pub(crate) use reshiki::xtb_data::ts::{FailedSearch, Retry, Stage};
@@ -119,6 +119,18 @@ impl Request {
         match self.retry {
             Some(Retry::Gxtb(parent)) => Some(parent),
             _ => None,
+        }
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    fn report_metadata(&self) -> ReportMetadata<'_> {
+        ReportMetadata {
+            method: self.method,
+            arrow: self.arrow,
+            refined_from: self.refined_from(),
+            free_energy: self.free_energy,
+            mapping: &self.bonds.0,
+            context: &self.context,
         }
     }
 
@@ -1076,51 +1088,19 @@ impl App {
                 let Some(launch) = run.launch.take() else {
                     return Task::none();
                 };
-                let path = scheme::run::DiscoveredPath::from_search(&report, &request);
-                let job::Report {
-                    mut result,
+                let ts_search::FinishedReport {
+                    result,
                     frames,
-                    mut extras,
+                    extras,
                     info,
-                    ..
-                } = Arc::unwrap_or_clone(report);
-                result.keep_full = run.keep_full;
-                if let Some(summary) = &mut result.run {
-                    let mut diagnostics = extras.diagnostics.clone();
-                    if !extras.worker_frequencies.is_empty() {
-                        diagnostics.push((
-                            "Worker frequencies (cm⁻¹)".into(),
-                            extras
-                                .worker_frequencies
-                                .iter()
-                                .map(|value| format!("{value:.1}"))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        ));
-                    }
-                    summary.transition_state = Some(Box::new(TransitionStateRun {
-                        independent_endpoints: None,
-                        method: request.method,
-                        refined_from: request.refined_from(),
-                        arrow: Some(request.arrow),
-                        free_energy: request.free_energy,
-                        endpoint_energies_hartree: Some(extras.endpoint_energies_hartree),
-                        endpoint_thermo: extras.endpoint_thermo.clone(),
-                        reached_positions_angstrom: extras.reached_positions_angstrom.clone(),
-                        saddle_converged: extras.saddle_converged,
-                        imaginary: extras.num_imaginary,
-                        imaginary_cm1: extras.engine_imaginary,
-                        climbing_image: extras.climbing,
-                        irc: extras.irc.take(),
-                        forming_bonds: std::mem::take(&mut extras.forming),
-                        breaking_bonds: std::mem::take(&mut extras.breaking),
-                        mapping: request.bonds.0,
-                        diagnostics,
-                        context: Some(request.context),
-                    }));
-                }
+                    discovered,
+                } = ts_search::finish_report(
+                    Arc::unwrap_or_clone(report),
+                    request.report_metadata(),
+                    run.keep_full,
+                );
                 let session = Rc::new(Session {
-                    discovered_path: path.map(Arc::new),
+                    discovered_path: discovered.map(Arc::new),
                     extras,
                     arrow: request.arrow,
                     freshness: Cell::new(None),
