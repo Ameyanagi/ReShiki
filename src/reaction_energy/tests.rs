@@ -310,3 +310,6 @@ fn desktop_calculation_only_hydrogen_enters_totals_without_an_attachment() {
     assert_eq!(doc.science.results.len(), 2);
     check_endpoints("hydrogen", &species, &terms, task, level);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod jobs;

@@ -15,11 +15,11 @@ use reshiki::calculation_model::{
     CalculationModel, model_matches, model_shows,
     stages::{self, Decision, LaunchError},
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use reshiki::calculation_result::job_for_frame as job;
 use reshiki::calculation_result::{self, StoreInput};
 use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
-#[cfg(any(test, not(target_arch = "wasm32")))]
-use reshiki::science::isotope_masses;
 use reshiki::science::{self, Freshness, Launch};
 use results::RunInfo;
 use state::{FailureDetails, Progress, Settings};
@@ -1222,19 +1222,7 @@ impl App {
                 ..(*launch.frame).clone()
             });
         }
-        // The vibrational analysis needs the masses of isotope-labelled atoms;
-        // the stored frame keeps them, so a recompute uses the same ones.
-        if config.task.frequencies()
-            && launch.frame.masses_amu.is_empty()
-            && let Some(masses) = isotope_masses(&launch.frame)
-        {
-            launch.frame = Arc::new(Frame {
-                masses_amu: masses,
-                ..(*launch.frame).clone()
-            });
-        }
-        let fixed = fixed_indices(&launch.atoms, &config.fixed).collect();
-        let job = job(config, &launch.frame, fixed);
+        let job = calculation_result::job(config, &mut launch);
         run.label = format!("xTB · {}", state::formula(&launch.frame.numbers));
         run.launch = Some(launch);
         run.revision = (epoch, revision);
@@ -1719,59 +1707,6 @@ impl Run {
     }
 }
 
-/// The worker job for `config` on `frame`, holding frame atoms `fixed`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn job(config: &state::Config, frame: &Frame, fixed: Vec<usize>) -> run::Job {
-    use reshiki_xtb_jobs::{method, run::worker_method};
-    use reshiki_xtb_worker::protocol::{Conventions, ScfSettings, SolventModel};
-
-    let isotope_labels = if frame.masses_amu.is_empty() {
-        Vec::new()
-    } else {
-        frame
-            .numbers
-            .iter()
-            .enumerate()
-            .map(|(index, &number)| {
-                u32::from(number) * 1000
-                    + u32::from(frame.isotopes.get(index).copied().unwrap_or(0))
-            })
-            .collect()
-    };
-    run::Job {
-        optimize: config.task.optimizes(),
-        frequencies: config.task.frequencies(),
-        masses: (!frame.masses_amu.is_empty()).then(|| frame.masses_amu.clone()),
-        isotope_labels,
-        numbers: frame.numbers.clone(),
-        positions: frame.positions_angstrom.clone(),
-        charge: config.charge,
-        uhf: config.unpaired,
-        method: worker_method(config.method),
-        conventions: if config.xtb68 {
-            Conventions::Xtb68
-        } else {
-            Conventions::Axtb
-        },
-        scf: ScfSettings {
-            accuracy: config.accuracy,
-            electronic_temperature_k: config.temperature_k,
-            max_iterations: config.max_iterations,
-            retries: vec![],
-        },
-        solvent: config
-            .solvent
-            .map(|name| method::solvent(SolventModel::Alpb, name)),
-        threads: config.threads,
-        fixed,
-        tight: config.tight,
-        topology: None,
-        max_steps: None,
-        properties: None,
-        thermo: Default::default(),
-    }
-}
-
 /// The document with the model of `atom`'s molecule at `positions` (Å,
 /// frame order), shown beside the drawing if it was 2D only.
 pub(super) fn preview(doc: &Document, atom: u64, positions: &[[f64; 3]]) -> Option<Document> {
@@ -1796,14 +1731,6 @@ fn preview_geometry(doc: &mut Document, atom: u64, positions: &[[f64; 3]]) -> Op
     Some(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn fixed_indices(atoms: &[Option<u64>], fixed: &[u64]) -> impl Iterator<Item = usize> {
-    atoms
-        .iter()
-        .enumerate()
-        .filter_map(move |(index, id)| id.is_some_and(|id| fixed.contains(&id)).then_some(index))
-}
-
 /// The result to store from a finished run.
 #[cfg(not(target_arch = "wasm32"))]
 fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failure> {
@@ -1811,81 +1738,17 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
         .launch
         .clone()
         .ok_or_else(|| state::Failure::Other("the run finished before it started".into()))?;
-    let input = launch.frame.hash();
-    let optimized = run.config.task.optimizes();
-    let frames = if optimized {
-        vec![Frame {
-            positions_angstrom: report.positions.clone(),
-            ..(*launch.frame).clone()
-        }]
-    } else {
-        vec![]
-    };
-    let frame = frames.first().unwrap_or(&launch.frame);
-    let task = match run.config.task {
-        CalcTask::Energy => qcdata::Task::Energy,
-        CalcTask::Optimize | CalcTask::OptFreq => qcdata::Task::Optimize,
-        CalcTask::Frequencies => qcdata::Task::Hessian,
-        CalcTask::Conformers => qcdata::Task::Conformers,
-    };
-    let gfnff_reference = (run.config.method == qcdata::XtbMethod::GfnFf).then_some(input);
-    let computed = &report.computed;
-    let mut result = computed
-        .to_calc_result(frame, task, &report.engine, gfnff_reference)
-        .map_err(|error| state::Failure::Other(error.to_string()))?;
-    if optimized {
-        result.provenance.method = Some(run::optimizer_provenance(
-            result.provenance.method.as_deref().unwrap_or("xTB"),
-            &report.optimizers,
-        ));
-    }
-    if let qcdata::Settings::Xtb(settings) = &mut result.settings {
-        settings.threads = Some(run.config.threads);
-        settings.convergence =
-            optimized.then_some(if run.config.tight || run.config.task.frequencies() {
-                qcdata::Convergence::Tight
-            } else {
-                qcdata::Convergence::Normal
-            });
-        settings.fixed_atoms = fixed_indices(&launch.atoms, &run.config.fixed)
-            .map(|index| index as u32)
-            .collect();
-    }
-    result.run = Some(qcdata::RunSummary {
-        seconds: run.seconds(),
-        scf_iterations: report
-            .evaluations
-            .iter()
-            .map(|evaluation| evaluation.scf_iterations as u32)
-            .collect(),
-        finished: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-        search: None,
-        transition_state: None,
-    });
-    let status = if report.converged {
-        qcdata::Status::Converged
-    } else {
-        qcdata::Status::NotConverged {
-            reason: format!("Stopped after {} steps", report.steps),
+    let converted = calculation_result::from_report(&run.config, &launch, report, || {
+        calculation_result::ReportMetadata {
+            seconds: run.seconds(),
+            finished: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            keep_full: run.keep_full,
         }
-    };
-    let trajectory = optimized.then(|| qcdata::Trajectory {
-        numbers: launch.frame.numbers.clone(),
-        isotopes: launch.frame.isotopes.clone(),
-        masses_amu: launch.frame.masses_amu.clone(),
-        charge: launch.frame.charge,
-        multiplicity: launch.frame.multiplicity,
-        positions_angstrom: report.path.clone(),
-        energies_hartree: report.energies.clone(),
-        labels: vec![],
-        minimizer_energies_hartree: vec![],
-        cluster_sizes: vec![],
-        rmsd_to_best_angstrom: vec![],
-    });
-    result.input_frame = optimized.then_some(input);
-    result.status = status;
-    result.trajectory = trajectory;
-    result.keep_full = run.keep_full;
+    })
+    .map_err(|error| state::Failure::Other(error.to_string()))?;
+    let calculation_result::ConvertedReport { result, frames } = converted;
+    let optimized = run.config.task.optimizes();
+    let computed = &report.computed;
     let mut notes = run.model_notes.clone();
     if computed.near_degenerate {
         notes.push(state::NEAR_DEGENERATE.into());

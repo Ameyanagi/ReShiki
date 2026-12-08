@@ -334,8 +334,9 @@ explains how the crates and modules fit together.
 - `src/calculation_model/refine.rs`: Prepare a gas-phase refinement and check its coordinates against the drawing.
 - `src/calculation_model/stages.rs`: Select the starting model and prepare, generate and stage its replacement.
 - `src/calculation_model/start.rs`: Blocking start geometry for a transition-state calculation on one molecule.
-- `src/calculation_result.rs`: Stage and store a finished calculation as a document edit.
+- `src/calculation_result.rs`: Convert calculation reports and stage their results as document edits.
 - `src/calculation_result/drawn.rs`: Attach finished results to their drawn species.
+- `src/calculation_result/ordinary.rs`: Build ordinary xTB worker jobs and turn their reports into stored results.
 - `src/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/canvas.rs`: The molecule canvas
 - `src/canvas/cache.rs`: Canvas-local derived data, invalidated by document contents rather than edit hooks.
