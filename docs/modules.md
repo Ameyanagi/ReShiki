@@ -519,6 +519,7 @@ explains how the crates and modules fit together.
 - `src/xtb_data/arrow/test_fixtures.rs`: Shared mapped reaction drawings for arrow and desktop tests.
 - `src/xtb_data/species.rs`: Drawn species labels, composition and isolated calculation inputs.
 - `src/xtb_data/ts.rs`: Search data used by both the saved-result views and native TS calculations.
+- `src/xtb_data/ts/assessment.rs`: Verify a saved or just-completed transition-state calculation.
 - `src/xtb_pool.rs`: A sendable potential backed by a thread-affine xTB session.
 
 ## reshiki-agent

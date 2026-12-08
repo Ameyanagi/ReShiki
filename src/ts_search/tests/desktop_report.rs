@@ -231,3 +231,41 @@ fn scheme_steps_use_the_separated_species_convention() {
     assert_eq!(run.context, Some(input.context));
     assert_eq!(run.diagnostics, rows);
 }
+
+fn replay_assessment(name: &str) {
+    let (finished, output) = replay_capture(name);
+    let (_, details) = output.split_once(",\"fallback_reason\":").unwrap();
+    let (fallback_reason, details) = details.split_once(",\"refined_kcal\":").unwrap();
+    let (refined_kcal, _) = details.split_once(",\"result\":").unwrap();
+    let assessment = assess_result(&finished.result, Some(&finished.extras));
+    assert_eq!(
+        json!(assessment.fallback_reason).to_string(),
+        fallback_reason,
+        "{name} fallback reason"
+    );
+    assert_eq!(
+        json!(assessment.refined_kcal).to_string(),
+        refined_kcal,
+        "{name} refined barrier"
+    );
+}
+
+#[test]
+fn claisen_barrier_matches_desktop_capture() {
+    replay_assessment("claisen");
+}
+
+#[test]
+fn connected_irc_barrier_matches_desktop_capture() {
+    replay_assessment("connected-irc");
+}
+
+#[test]
+fn frequency_disagreement_reason_matches_desktop_capture() {
+    replay_assessment("frequency-disagreement");
+}
+
+#[test]
+fn discovered_path_reason_matches_desktop_capture() {
+    replay_assessment("discovered-path");
+}

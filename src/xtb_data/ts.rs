@@ -2,6 +2,12 @@
 use crate::qcdata::{CalcResult, Frame, TransitionStateId};
 use std::sync::Arc;
 
+mod assessment;
+pub use assessment::{
+    Assessment, AssessmentIssue, IMAGINARY_CM1, assess_result, is_ts, method_name,
+    optimized_reactant_energy, path_energies, relative_energies, reported_reason, saved_search,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
     FinerPath,

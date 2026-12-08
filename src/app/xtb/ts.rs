@@ -9,9 +9,10 @@ use iced::time::Instant;
 use reshiki::document::Document;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::qcdata;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::qcdata::Task as CalcTask;
 use reshiki::qcdata::{
-    CalcResult, Frame, Task as CalcTask, TransitionStateContext, TransitionStateId,
-    TransitionStateRun, XtbMethod,
+    CalcResult, Frame, TransitionStateContext, TransitionStateId, TransitionStateRun, XtbMethod,
 };
 use reshiki::reactions::Role;
 use reshiki::reactions::ts_plan::TsPlan;
@@ -19,10 +20,11 @@ use reshiki::science::ScienceError;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::ts_search::{self, ReportMetadata, launch as search_launch};
 use reshiki::xtb_data::arrow::{self, endpoint_chemistry};
-use reshiki::xtb_data::ts::{Extras, SCF_RETRY_WARNING};
+use reshiki::xtb_data::ts::{Extras, SCF_RETRY_WARNING, optimized_reactant_energy};
 pub(crate) use reshiki::xtb_data::ts::{FailedSearch, Retry, Stage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::xtb_data::ts::{SCF_ENDPOINT_WARNING, SCF_VERIFICATION_WARNING};
+pub(super) use reshiki::xtb_data::ts::{is_ts, path_energies, saved_search};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
@@ -383,14 +385,6 @@ impl Sessions {
     }
 }
 
-pub(super) fn is_ts(result: &CalcResult) -> bool {
-    result.task == CalcTask::TransitionState
-}
-
-pub(super) fn saved_search(result: &CalcResult) -> Option<&TransitionStateRun> {
-    result.run.as_ref()?.transition_state.as_deref()
-}
-
 pub(super) fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
     if !review::reaction_arrow(doc, arrow) {
         return None;
@@ -507,20 +501,6 @@ impl App {
             .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).stored_title()))
             .unwrap_or_else(|| "Reaction".into())
     }
-}
-
-pub(super) fn path_energies(result: &CalcResult) -> &[f64] {
-    result
-        .trajectory
-        .as_ref()
-        .filter(|_| is_ts(result))
-        .map_or(&[], |path| &path.energies_hartree)
-}
-
-fn optimized_reactant_energy(result: &CalcResult) -> Option<f64> {
-    saved_search(result)
-        .and_then(|search| search.endpoint_energies_hartree.map(|[r, _]| r))
-        .or_else(|| path_energies(result).first().copied())
 }
 
 /// A saved TS links to its starting molecule. Find current plans that can
