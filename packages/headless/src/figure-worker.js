@@ -220,8 +220,8 @@ export function createFigureWorker({
   return {
     /** `pin` runs the job only on that backend; `report` resolves
      * `[value, backend]` to pin later jobs with. A `background` job waits,
-     * without a time limit or a place in the queue, until no other job does;
-     * aborting `signal` drops it while it waits, and `start` hears when it
+     * without a time limit or a place in the queue, until no other job does.
+     * Aborting `signal` drops a job while it waits, and `start` hears when it
      * leaves the queue. A `reserved` job, such as freeing a scene, always
      * gets a place in the queue and waits there as long as it takes. */
     run(
@@ -256,9 +256,11 @@ export function createFigureWorker({
           },
         };
         const abort = () => {
-          const index = idle.indexOf(job);
+          const jobs = background ? idle : queue;
+          const index = jobs.indexOf(job);
           if (index >= 0) {
-            idle.splice(index, 1);
+            jobs.splice(index, 1);
+            clearTimeout(job.wait);
             reject(signal.reason);
           }
         };
@@ -267,8 +269,8 @@ export function createFigureWorker({
           rested = false;
           signal?.removeEventListener("abort", abort);
         };
+        signal?.addEventListener("abort", abort, { once: true });
         if (background) {
-          signal?.addEventListener("abort", abort, { once: true });
           idle.push(job);
           void pump();
           return;
@@ -278,6 +280,7 @@ export function createFigureWorker({
             const index = queue.indexOf(job);
             if (index >= 0) {
               queue.splice(index, 1);
+              signal?.removeEventListener("abort", abort);
               reject(failed("Rendering waited too long in the queue"));
             }
           }, queueTimeout);

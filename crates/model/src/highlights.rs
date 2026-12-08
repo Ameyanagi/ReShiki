@@ -423,6 +423,7 @@ fn primitives_for_style(
                     doc,
                     bond,
                     paths(BTreeMap::from([(color, commands)])).collect(),
+                    false,
                 ),
             );
         }

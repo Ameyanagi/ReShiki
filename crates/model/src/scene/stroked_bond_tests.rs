@@ -346,3 +346,271 @@ fn stroked_bounds_match_the_filled_outlines() {
         }
     }
 }
+
+#[test]
+fn crossing_caps_match_isolated_bonds_in_a_chain() {
+    let doc = drawing(
+        &[(-21., 0.), (21., 0.), (42., 36.373066)],
+        &[(0, 1, 1, "plain"), (1, 2, 1, "plain")],
+    );
+    check_crossing_caps(doc);
+}
+
+#[test]
+fn crossing_caps_match_isolated_bonds_in_a_ring() {
+    for order in [1, 2] {
+        let doc = drawing(
+            &[
+                (-21., 0.),
+                (21., 0.),
+                (42., 36.373066),
+                (21., 72.74613),
+                (-21., 72.74613),
+                (-42., 36.373066),
+            ],
+            &[
+                (0, 1, order, "plain"),
+                (1, 2, 1, "plain"),
+                (2, 3, 1, "plain"),
+                (3, 4, 1, "plain"),
+                (4, 5, 1, "plain"),
+                (5, 0, 1, "plain"),
+            ],
+        );
+        check_crossing_caps(doc);
+    }
+}
+
+fn check_crossing_caps(mut doc: Document) {
+    // Sample both sides of the crossing at high resolution. The atom ends
+    // are outside the crop where the joined and isolated bonds can differ.
+    use resvg::{tiny_skia, usvg};
+    let add_crossing = |doc: &mut Document| {
+        let a = doc.add_atom("C", Point::new(0., -21.));
+        let b = doc.add_atom("C", Point::new(0., 21.));
+        doc.add_bond(a, b, 1, "plain");
+    };
+    let order = doc.bonds[0].order;
+    let mut isolated = drawing(&[(-21., 0.), (21., 0.)], &[(0, 1, order, "plain")]);
+    // A ring double bond has its second rail on the inside.
+    if order == 2 {
+        isolated.bonds[0].double_position = crate::bonds::DoublePosition::Right;
+    }
+    add_crossing(&mut isolated);
+    add_crossing(&mut doc);
+
+    let raster = |parts| {
+        let lo = Point::new(-10., -4.);
+        let hi = Point::new(10., 12.);
+        let svg = super::svg::render_part(parts, lo, hi);
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+        let mut pixels = tiny_skia::Pixmap::new(640, 512).unwrap();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(32., 32.),
+            &mut pixels.as_mut(),
+        );
+        pixels
+    };
+    for (pass, parts) in [
+        ("canvas", primitives as fn(&Document) -> _),
+        ("SVG", vector_primitives),
+    ] {
+        let expected = raster(parts(&isolated));
+        let joined = parts(&doc);
+        if pass == "SVG" {
+            assert!(lines(&joined).iter().any(|(points, ..)| points.len() > 2));
+        }
+        let actual = raster(joined);
+        let different = expected
+            .pixels()
+            .iter()
+            .zip(actual.pixels())
+            .filter(|(a, b)| a.alpha().abs_diff(b.alpha()) > 100)
+            .count();
+        assert!(
+            different < 35,
+            "{pass}, order {order}: {different} pixels differ near the caps",
+        );
+    }
+}
+
+#[test]
+fn crossings_preserve_flat_wedge_and_bold_ends() {
+    use crate::{bond_joins::Joins, crossings, graphics::flattened, palette::Color};
+
+    for display in ["wedge", "bold"] {
+        let mut doc = drawing(
+            &[
+                (-21., 0.),
+                (21., 0.),
+                (42., 36.373066),
+                (0., -21.),
+                (0., 21.),
+            ],
+            &[(0, 1, 1, display), (1, 2, 1, "plain"), (3, 4, 1, "plain")],
+        );
+        let color = Color::Custom([32, 80, 145]);
+        doc.bonds[0].color = color;
+        let gaps = crossings::gaps(&doc);
+        assert_eq!(gaps[0].len(), 1);
+        let outline =
+            Joins::new(&doc).polygon(&doc.bonds[0], doc.atoms[0].position, doc.atoms[1].position);
+        let legacy: Vec<_> = crossings::cut(vec![Primitive::Polygon(outline)], &gaps[0])
+            .into_iter()
+            .map(|part| {
+                let Primitive::Polygon(mut points) = part else {
+                    panic!("A flat cut must keep a polygon");
+                };
+                points.push(points[0]);
+                points
+            })
+            .collect();
+        assert_eq!(legacy.len(), 2);
+        for parts in [primitives(&doc), vector_primitives(&doc)] {
+            let painted: Vec<_> = parts
+                .iter()
+                .flat_map(|part| match part {
+                    Primitive::Path {
+                        commands,
+                        style,
+                        filled: true,
+                    } if style.fill == Some(color) => flattened(commands),
+                    _ => Vec::new(),
+                })
+                .collect();
+            assert_eq!(
+                painted, legacy,
+                "{display} must keep its straight cut edges"
+            );
+        }
+    }
+}
+
+#[test]
+fn crossings_round_the_plain_junction_underlay() {
+    use crate::{
+        bond_joins::Joins, crossings, graphics::PathCommand, palette::Color, rear_opacity::Paint,
+    };
+
+    let mut doc = drawing(
+        &[(0., 0.), (42., 0.), (21., -36.373066), (21., 36.373066)],
+        &[(0, 1, 1, "plain"), (0, 2, 1, "plain"), (0, 3, 1, "plain")],
+    );
+    doc.bonds[0].color = Color::Custom([32, 80, 145]);
+    let width = doc.drawing_style.line_width();
+    let x = width * 2.15
+        + doc
+            .drawing_style
+            .world(doc.drawing_style.crossing_clearance_pt);
+    let first = doc.add_atom("C", Point::new(x, -2.));
+    let last = doc.add_atom("C", Point::new(x, 2.));
+    doc.add_bond(first, last, 1, "plain");
+
+    let junctions = Joins::new(&doc).junctions();
+    assert_eq!(junctions.len(), 1);
+    let gaps = crossings::gaps(&doc);
+    assert_eq!(gaps[0].len(), 1);
+    let mut underlay = Vec::new();
+    push_junctions(
+        &mut underlay,
+        &mut Joined::default(),
+        junctions,
+        &gaps,
+        &doc,
+        &Paint::new(&doc),
+    );
+    let [
+        Primitive::Path {
+            commands,
+            filled: true,
+            ..
+        },
+    ] = underlay.as_slice()
+    else {
+        panic!("Expected the mixed-colour junction underlay");
+    };
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, PathCommand::Cubic(..)))
+            .count(),
+        2,
+        "The surviving underlay edge needs the same cap as its bond",
+    );
+}
+
+#[test]
+fn crossings_round_the_joined_dative_shaft() {
+    use crate::{bond_joins::Joins, bonds::DATIVE, crossings, palette::Color};
+
+    let mut doc = drawing(
+        &[
+            (-21., 0.),
+            (21., 0.),
+            (-42., 36.373066),
+            (0., -21.),
+            (0., 21.),
+        ],
+        &[
+            (0, 1, DATIVE, "plain"),
+            (0, 2, 1, "plain"),
+            (3, 4, 1, "plain"),
+        ],
+    );
+    let color = Color::Custom([32, 80, 145]);
+    doc.bonds[0].color = color;
+    doc.bonds[0].projection = true;
+    assert!(Joins::new(&doc).needed(&doc.bonds[0]));
+    assert_eq!(crossings::gaps(&doc)[0].len(), 1);
+
+    for (pass, parts) in [
+        ("canvas", primitives(&doc)),
+        ("SVG", vector_primitives(&doc)),
+    ] {
+        let curves = parts
+            .iter()
+            .filter_map(|part| match part {
+                Primitive::Path {
+                    commands,
+                    style,
+                    filled: true,
+                } if style.fill == Some(color) => Some(commands),
+                _ => None,
+            })
+            .flatten()
+            .filter(|command| matches!(command, crate::graphics::PathCommand::Cubic(..)))
+            .count();
+        assert_eq!(curves, 4, "{pass} must round both cut ends of the shaft");
+    }
+}
+
+#[test]
+fn crossings_preserve_the_flat_dative_head() {
+    use crate::{bonds::DATIVE, crossings};
+
+    let mut doc = drawing(&[(-21., 0.), (21., 0.)], &[(0, 1, DATIVE, "plain")]);
+    let head = primitives(&doc)
+        .into_iter()
+        .find(|part| matches!(part, Primitive::Polygon(_)))
+        .expect("Dative head");
+    let a = doc.add_atom("C", Point::new(19., -21.));
+    let b = doc.add_atom("C", Point::new(19., 21.));
+    doc.add_bond(a, b, 1, "plain");
+    let gaps = crossings::gaps(&doc);
+    assert_eq!(gaps[0].len(), 1);
+    let legacy_head = crossings::cut(vec![head], &gaps[0]);
+    assert!(
+        !legacy_head.is_empty(),
+        "The crossing clips the dative head"
+    );
+    for parts in [primitives(&doc), vector_primitives(&doc)] {
+        assert_eq!(
+            parts
+                .into_iter()
+                .filter(|part| matches!(part, Primitive::Polygon(_)))
+                .collect::<Vec<_>>(),
+            legacy_head
+        );
+    }
+}

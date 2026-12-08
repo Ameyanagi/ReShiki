@@ -216,11 +216,12 @@ export interface ScenePath {
 
 /** One calculation's molecule and orbitals, kept with their meshes in the
  * rendering worker until closed. A path scene builds the shown orbitals at
- * up to 30 samples past the frame rendered last's in the background, nearest
- * first, once the worker has been idle for 300 ms; without a worker, only
- * that frame's own sample. `built` follows the frame rendered last: it fires
- * when that frame has a nearer sample to show, so render it again then. It
- * never fires for a selection replaced meanwhile, or after `close`.
+ * the frame rendered last's sample and two more (the path's ends first) in
+ * the background, once the worker has been idle for 300 ms; without a
+ * worker, only that frame's own sample. `built` follows the frame rendered
+ * last: it fires when that frame has a nearer sample to show, so render it
+ * again then. It never fires for a selection replaced meanwhile, or after
+ * `close`.
  *
  * ```js
  * const stop = new AbortController();
