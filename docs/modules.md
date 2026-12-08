@@ -1094,6 +1094,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/reactions/review.rs`: Chemical composition, balance and electronic state shared by reaction review and inspection.
 - `crates/model/src/reactions/review/hydrogen.rs`: Resolve hydrogen transfers with the current atom map and pins.
 - `crates/model/src/reactions/review/scheme.rs`: Scheme preview and routing for arrows with resting states.
+- `crates/model/src/reactions/review/sheet.rs`: Prepare a reaction review sheet and validate its atom map, plan and species.
 - `crates/model/src/reactions/review/species.rs`: Editable species inputs and their validation for reaction review.
 - `crates/model/src/reactions/ts_plan.rs`: Derive transition-state search inputs from a reaction's drawing and atom map.
 - `crates/model/src/reactions/ts_plan/dihydrogen.rs`: Materialize just the ordinary hydrogens contributed by H₂.

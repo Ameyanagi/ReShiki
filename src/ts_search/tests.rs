@@ -48,6 +48,27 @@ fn plan(start: Side) -> TsPlan {
 }
 
 #[test]
+fn no_barrier_suggests_checking_the_named_endpoint() {
+    for (endpoint, expected) in [
+        (
+            ts::Endpoint::Reactant,
+            "No barrier along the path. The climbing image is lower than the reactant endpoint. \
+             Check that the reactant is a stable minimum, or try using solvent.",
+        ),
+        (
+            ts::Endpoint::Product,
+            "No barrier along the path. The climbing image is lower than the product endpoint. \
+             Check that the product is a stable minimum, or try using solvent.",
+        ),
+    ] {
+        let Failure::Other(message) = failed(ts::TsError::NoBarrier { endpoint }) else {
+            panic!("expected a no-barrier message");
+        };
+        assert_eq!(message, expected);
+    }
+}
+
+#[test]
 fn find_transition_state_uses_retries_at_the_selected_level() {
     let level = Level {
         method: qcdata::XtbMethod::GXtb,
@@ -63,6 +84,30 @@ fn find_transition_state_uses_retries_at_the_selected_level() {
     });
     assert!(matches!(error, Failure::Scf(message)
         if message.contains("NEB image 2") && message.contains("Check the endpoint geometries")));
+}
+
+#[test]
+fn endpoint_collapse_suggests_a_different_starting_complex_on_desktop() {
+    for (moved, action) in [
+        (
+            Some(ts::Endpoint::Reactant),
+            "Start with a reactant farther from the product.",
+        ),
+        (
+            Some(ts::Endpoint::Product),
+            "Start with a product farther from the reactant.",
+        ),
+        (None, "Try a different starting complex."),
+    ] {
+        let error = failed(ts::TsError::CollapsedEndpoints {
+            detail: ". Relaxation formed bond 1-2".into(),
+            moved,
+        });
+        assert!(matches!(
+            error,
+            Failure::Other(message) if message.contains(action) && !message.contains("1-2")
+        ));
+    }
 }
 
 #[test]

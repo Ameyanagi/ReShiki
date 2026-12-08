@@ -33,6 +33,7 @@ impl AliasSource {
 pub struct Alias {
     pub name: String,
     pub source: AliasSource,
+    fallback: bool,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +55,8 @@ struct Name {
     name: String,
     source: Source,
     evidence: Vec<Evidence>,
+    #[serde(default)]
+    fallback: bool,
 }
 #[derive(Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +160,7 @@ fn load() -> Result<Index, String> {
             aliases.push(Alias {
                 name: alias.name,
                 source,
+                fallback: alias.fallback,
             });
         }
         if index.insert(identity, aliases).is_some() {
@@ -176,6 +180,12 @@ pub fn aliases_for_smiles(smiles: &str) -> Result<Vec<Alias>, String> {
         return Err("Offline aliases require one connected molecule".into());
     }
     Ok(index()?.get(&identity).cloned().unwrap_or_default())
+}
+
+pub(super) fn retained_fallback(identity: &str) -> Result<Option<&'static Alias>, String> {
+    Ok(index()?
+        .get(identity)
+        .and_then(|aliases| aliases.iter().find(|alias| alias.fallback)))
 }
 
 #[cfg(test)]
