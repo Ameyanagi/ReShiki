@@ -14,15 +14,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
 /// Whether the arrow can take reaction roles.
-pub fn is_reaction_arrow(doc: &Document, id: u64) -> bool {
-    doc.arrows.iter().any(|arrow| {
-        arrow.id == id
-            && arrow.purpose.is_chemistry()
-            && crate::arrows::Preset::from_kind(&arrow.kind)
-                .reaction_role_refusal()
-                .is_none()
-    })
-}
+pub use crate::reactions::review::scheme::reaction_arrow as is_reaction_arrow;
 
 /// The arrow's review plan, including hydrogen supplied by the drawn conditions.
 pub fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {

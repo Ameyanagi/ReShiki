@@ -15,6 +15,7 @@ use reshiki::graphics::{
 use reshiki::qcdata::{CalcResult, KCAL_PER_HARTREE};
 use reshiki::reaction_profile::{self, irc_trace, iter_irc_points, reaction_key};
 pub(in crate::app) use reshiki::reaction_profile::{IrcSample, irc_samples, source_key, state};
+use reshiki::reactions::review::scheme::arrow_has_resting_state;
 use reshiki::reactions::{self, Reaction, Role};
 use reshiki::scene;
 use std::collections::{BTreeMap, BTreeSet};
@@ -244,7 +245,7 @@ fn source_reaction_prefix_from(
         if profile.steps.len() > 1
             || profile.reference.is_some()
             || profile.resting_source_key.is_some()
-            || super::scheme::plan::Plan::arrow_has_resting_state(doc, id)
+            || arrow_has_resting_state(doc, id)
         {
             let current = super::scheme::plan::preview(doc, id).ok().filter(same);
             if current.is_some() || !legacy {
