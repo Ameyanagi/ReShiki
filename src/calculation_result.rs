@@ -23,7 +23,7 @@ pub enum CalcTask {
     Optimize,
     OptFreq,
     Frequencies,
-    /// A conformer search, set up in the card's Conformers fields.
+    /// A conformer search.
     Conformers,
 }
 

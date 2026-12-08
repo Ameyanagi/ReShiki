@@ -488,16 +488,12 @@ impl App {
                 self.tab.xtb.energy_state.batch = Some(batch);
                 continue;
             }
-            let Some(config) = reaction_energy::job_config(
+            let config = reaction_energy::job_config(
                 &species,
                 batch.task,
                 batch.level,
                 self.xtb.settings.threads(),
-            ) else {
-                self.status = "Review the reaction species before calculating its energy".into();
-                self.error = false;
-                return Task::none();
-            };
+            );
             let arrow = batch.arrow;
             self.tab.xtb.energy_state.batch = Some(batch);
             let launch = species.atoms.is_empty().then(hydrogen_launch);

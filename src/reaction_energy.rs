@@ -93,17 +93,12 @@ pub fn valid_species(doc: &Document, species: &[Species]) -> bool {
 }
 
 /// Ordinary optimization settings for a species with its reviewed electronic state.
-pub fn job_config(
-    species: &Species,
-    task: CalcTask,
-    level: Level,
-    threads: u32,
-) -> Option<JobConfig> {
-    Some(JobConfig {
+pub fn job_config(species: &Species, task: CalcTask, level: Level, threads: u32) -> JobConfig {
+    JobConfig {
         task,
         method: level.method,
         charge: species.charge,
-        unpaired: species.multiplicity.checked_sub(1)?,
+        unpaired: species.multiplicity - 1,
         solvent: level.solvent(),
         xtb68: false,
         accuracy: None,
@@ -112,7 +107,7 @@ pub fn job_config(
         threads,
         tight: false,
         fixed: vec![],
-    })
+    }
 }
 
 /// The neutral singlet H₂ supplied by the reaction conditions.

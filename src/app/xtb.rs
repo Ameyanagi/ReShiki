@@ -20,8 +20,6 @@ pub(super) use reshiki::calculation_result::job_for_frame as job;
 use reshiki::calculation_result::{self, StoreInput};
 use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
-#[cfg(test)]
-use reshiki::science::isotope_masses;
 use reshiki::science::{self, Freshness, Launch};
 use results::RunInfo;
 use state::{FailureDetails, Progress, Settings};

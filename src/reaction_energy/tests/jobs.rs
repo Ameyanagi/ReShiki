@@ -114,7 +114,7 @@ fn replay(name: &str, species: &Species) {
     } else {
         CalcTask::Optimize
     };
-    let config = job_config(species, task, level, input.threads).unwrap();
+    let config = job_config(species, task, level, input.threads);
     let mut launch = science::Launch::from(input.launch);
     let request = job(&config, &mut launch);
     let report = input.report.into();
