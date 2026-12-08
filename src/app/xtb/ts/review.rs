@@ -3,7 +3,9 @@ use super::super::{
     Action as XtbAction, CalcTask, Page, available,
     tone::{Tone, line},
 };
-use super::{Action as TsAction, Retry, energy::Species, scheme};
+use super::{
+    Action as TsAction, Retry, card, energy::Species, path_energies, saved_search, scheme,
+};
 use crate::app::reaction_mapping::{Preview, calculate};
 use crate::app::xtb::level::Use;
 use crate::app::{App, InspectorTab, Message};
@@ -11,6 +13,7 @@ use crate::canvas::{BondChangeKind, BondChangeMark, HydrogenChip, HydrogenTone, 
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
+use reshiki::qcdata::finer_ts_images;
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
 use reshiki::reactions::review::balanced_hydrogen;
 pub(super) use reshiki::reactions::review::hydrogen::HydrogenPin;
@@ -759,17 +762,9 @@ impl Dialog {
         }))
     }
 
-    fn image_field(&self) -> &str {
-        if self.retry.is_some() {
-            "20"
-        } else {
-            &self.path_points
-        }
-    }
-
     #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
     fn images(&self) -> Result<usize, String> {
-        reshiki::reactions::review::path_images(self.image_field())
+        reshiki::reactions::review::path_images(&self.path_points)
     }
 
     fn refresh(&mut self, source: &Document, candidate: &Document) {
@@ -896,7 +891,7 @@ impl Dialog {
         self.sheet.can_run(
             species,
             self.scheme.is_some(),
-            self.image_field(),
+            &self.path_points,
             self.pin_edit(),
         )
     }
@@ -952,7 +947,7 @@ impl Dialog {
 
     fn validate(&self) -> Result<Vec<Species>, String> {
         self.sheet
-            .reviewed(self.scheme.is_some(), self.image_field(), self.pin_edit())
+            .reviewed(self.scheme.is_some(), &self.path_points, self.pin_edit())
     }
 
     fn needs_review(&self) -> bool {
@@ -1564,6 +1559,37 @@ impl App {
         self.xtb_review_open_inner(Mode::TransitionState, Some(arrow), true, Some(retry), false)
     }
 
+    pub(super) fn xtb_finer_path_images(&self, arrow: u64) -> Option<usize> {
+        // Prefer the request when an interrupted run leaves an older result in
+        // the card. Refinement requests reuse a band or a saddle.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let failed_images = self
+            .xtb_ts_failure(arrow)
+            .and_then(super::super::Failed::ts)
+            .filter(|request| matches!(request.retry, None | Some(Retry::FinerPath)))
+            .map(|request| request.images);
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+        let failed_images = None;
+        let images = failed_images.or_else(|| {
+            let card::ArrowResult::Found(result) = self.xtb_ts_card_result(arrow) else {
+                return None;
+            };
+            let band = saved_search(result)
+                .and_then(|search| search.refined_from)
+                .and_then(|id| self.xtb_ts_source(arrow, id))
+                .map_or(result, |parent| &parent.result);
+            let images = path_energies(band).len();
+            // An endpoint-only record does not establish the previous NEB density.
+            (images >= 5).then_some(images)
+        });
+        let Some(images) = images else {
+            // Legacy results with no band keep the original retry count.
+            return Some(20);
+        };
+        let finer = finer_ts_images(images);
+        (finer > images).then_some(finer)
+    }
+
     fn xtb_review_open_inner(
         &mut self,
         mode: Mode,
@@ -1656,6 +1682,14 @@ impl App {
             energy_fallback,
             free_energy,
         } = options;
+        let path_points = match retry {
+            Some(Retry::FinerPath) => self
+                .xtb_finer_path_images(arrow)
+                .ok_or_else(super::view::finer_path_limit_note)?
+                .to_string(),
+            Some(_) => "20".into(),
+            None => DEFAULT_PATH_POINTS.into(),
+        };
         let reaction = reactions::preview(doc, arrow)?;
         let source = with_roles(doc, arrow)?;
         let (sheet, changes) = Sheet::open(
@@ -1708,7 +1742,7 @@ impl App {
             endpoint_warning,
             task,
             free_energy,
-            path_points: DEFAULT_PATH_POINTS.into(),
+            path_points,
             edit_species,
             advanced: false,
             changes,
@@ -1990,7 +2024,7 @@ impl App {
         let energy_alone = dialog.energy_alone();
         let reviewed = match dialog.sheet.reviewed_launch(
             dialog.scheme.is_some(),
-            dialog.image_field(),
+            &dialog.path_points,
             dialog.pin_edit(),
             dialog.free_energy,
             energy_alone,
