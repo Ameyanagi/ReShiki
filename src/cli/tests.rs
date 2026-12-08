@@ -1852,10 +1852,17 @@ async fn ts_preflight_rejects_json_collisions_with_the_output_directory_and_its_
     let missing_xyz = temp.path().join("missing.xyz");
     let out_dir = temp.path().join("out");
     let structure = out_dir.join("ts.xyz");
+    let candidate = out_dir.join("candidate.xyz");
+    let candidate_hessian = out_dir.join("candidate.hess");
     let cases = [
         (out_dir.clone(), &out_dir),
         (temp.path().join("absent/../out"), &out_dir),
         (temp.path().join("absent/../out/ts.xyz"), &structure),
+        (temp.path().join("absent/../out/candidate.xyz"), &candidate),
+        (
+            temp.path().join("absent/../out/candidate.hess"),
+            &candidate_hessian,
+        ),
     ];
     let mut results = Vec::new();
     for (json, target) in cases {
@@ -2703,6 +2710,59 @@ async fn name_preserves_unspecified_smiles_double_bonds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn name_accepts_exact_charge_separated_inorganic_graphs() {
+    for (smiles, expected, retained) in [
+        ("[O-][O+]=O", "ozone", true),
+        ("O=[O+][O-]", "ozone", true),
+        ("[N-]=[N+]=N", "hydrazoic acid", true),
+        ("[N-]=[N+]=[N-]", "azide", false),
+        ("C[N+](=O)[O-]", "nitromethane", false),
+    ] {
+        let (code, out, err) = call(&["name", "--smiles", smiles]).await;
+        assert_eq!(code, SUCCESS, "{smiles}: {err}");
+        assert_eq!(out.trim(), expected);
+        let (code, out, err) = call(&["name", "--smiles", smiles, "--json"]).await;
+        assert_eq!(code, SUCCESS, "{smiles}: {err}");
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(result["value"]["name"], expected);
+        assert_eq!(result["value"]["reason"] == "retained_name", retained);
+        if retained {
+            assert_eq!(result["value"]["aliases"], json!([]));
+            assert_eq!(result["value"]["preferred"], false);
+            assert_eq!(
+                result["value"]["detail"],
+                crate::naming::RETAINED_NAME_DETAIL
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn name_machine_output_reports_execution_errors() {
+    for (smiles, flag, detail) in [
+        ("[O]", "--json", "This structure can't be named locally yet"),
+        (
+            "CC=[C@AL1]=CC",
+            "--locants",
+            "allene or coordination stereo",
+        ),
+    ] {
+        let (code, out, err) = call(&["name", "--smiles", smiles, flag]).await;
+        assert_eq!(code, FAILURE);
+        assert!(err.contains(detail), "{err}");
+        let result: Value = serde_json::from_str(&out).expect("one JSON error on stdout");
+        assert_eq!(result["error"]["code"], "failed");
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(detail)
+        );
+        assert!(result.get("value").is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn name_rejects_specified_cumulene_ez_without_printing_a_name() {
     for smiles in [
         "C/C=C=C=C/C",
@@ -2734,7 +2794,13 @@ async fn name_rejects_specified_cumulene_ez_without_printing_a_name() {
             }
             let (code, out, err) = call(&tokens).await;
             assert_eq!(code, FAILURE, "{smiles}: {err}");
-            assert!(out.is_empty(), "{smiles}: {out}");
+            if json {
+                let result: Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(result["error"]["code"], "failed");
+                assert!(result.get("value").is_none());
+            } else {
+                assert!(out.is_empty(), "{smiles}: {out}");
+            }
             assert!(
                 err.contains("Naming does not support cumulene E/Z configuration yet; no less specific name was substituted"),
                 "{smiles}: {err}"
@@ -2743,7 +2809,9 @@ async fn name_rejects_specified_cumulene_ez_without_printing_a_name() {
     }
     let (code, out, err) = call(&["name", "--smiles", "CC=[C@AL1]=CC", "--json"]).await;
     assert_eq!(code, FAILURE, "{err}");
-    assert!(out.is_empty(), "{out}");
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["error"]["code"], "failed");
+    assert!(result.get("value").is_none());
     assert!(
         err.contains("Naming does not support allene or coordination stereo classes"),
         "{err}"
@@ -2762,7 +2830,9 @@ async fn name_checks_raw_smiles_files_including_auto_format() {
         }
         let (code, out, err) = call(&tokens).await;
         assert_eq!(code, FAILURE, "{format:?}: {err}");
-        assert!(out.is_empty(), "{format:?}: {out}");
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(result["error"]["code"], "failed");
+        assert!(result.get("value").is_none());
         assert!(
             err.contains("Naming does not support cumulene E/Z configuration yet"),
             "{format:?}: {err}"
@@ -2878,7 +2948,7 @@ async fn name_json_keeps_biochemical_aliases_stereospecific() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn name_declined_inputs_fail_without_stdout() {
+async fn name_declined_inputs_fail_without_a_name() {
     // Import would drop the allene stereo; the raw SMILES check declines it.
     for smiles in ["CC.O", "[13CH3][NH]", "FC=[C@AL1]=CF"] {
         for json in [false, true] {
@@ -2888,7 +2958,13 @@ async fn name_declined_inputs_fail_without_stdout() {
             }
             let (code, out, err) = call(&tokens).await;
             assert_eq!(code, FAILURE, "{tokens:?}: {err}");
-            assert!(out.is_empty(), "{tokens:?}: {out}");
+            if json {
+                let result: Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(result["error"]["code"], "failed");
+                assert!(result.get("value").is_none());
+            } else {
+                assert!(out.is_empty(), "{tokens:?}: {out}");
+            }
             assert!(err.starts_with("reshiki: error: "), "{tokens:?}: {err}");
         }
     }

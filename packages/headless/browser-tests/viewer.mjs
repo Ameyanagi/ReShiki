@@ -495,6 +495,145 @@ const theme = async (page) => {
   assert.equal(accent, "rgb(255, 0, 0)", "the page's accent shows in dark");
 };
 
+// `colors` gives each shown orbital its own pair, in order, positive lobe
+// first; an orbital past the last pair, or with a pair that is not two
+// #rrggbb colours (warned about), keeps the theme's, and the pairs after it
+// keep their orbitals. The specs sent to the scene are checked, and the
+// picture's hues too: it shades each lobe, so pure red, green, blue and
+// yellow, which the theme does not use, stand for the pairs.
+const colors = async (page) => {
+  const painted = (attributes) =>
+    page.evaluate(async (attributes) => {
+      const viewer = document.getElementById("butadiene");
+      const scene = viewer.scene;
+      const calls = [];
+      const warnings = [];
+      const errors = [];
+      const { showOrbitals } = scene;
+      const { warn } = console;
+      scene.showOrbitals = (list) => {
+        calls.push(structuredClone(list));
+        return showOrbitals(list);
+      };
+      console.warn = (message) => warnings.push(String(message));
+      const failed = (event) => errors.push(event.detail?.message ?? String(event.detail));
+      viewer.addEventListener("error", failed);
+      const hues = () => {
+        const seen = new Set();
+        const svg = viewer.shadowRoot.querySelector(".picture").innerHTML;
+        for (const match of svg.matchAll(/rgb\((\d+),(\d+),(\d+)\)/g)) {
+          const [r, g, b] = match.slice(1).map(Number);
+          if (r - g > 40 && Math.abs(g - b) <= 2) seen.add("red");
+          if (g - r > 40 && Math.abs(r - b) <= 2) seen.add("green");
+          if (b - r > 40 && Math.abs(r - g) <= 2) seen.add("blue");
+          if (r - b > 40 && Math.abs(r - g) <= 2) seen.add("yellow");
+        }
+        return [...seen].sort().join(" ");
+      };
+      const before = hues();
+      try {
+        for (const step of [attributes].flat())
+          for (const [name, value] of Object.entries(step))
+            if (value === null) viewer.removeAttribute(name);
+            else viewer.setAttribute(name, value);
+        const start = performance.now();
+        while (hues() === before && performance.now() - start < 5000)
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      } finally {
+        scene.showOrbitals = showOrbitals;
+        console.warn = warn;
+        viewer.removeEventListener("error", failed);
+      }
+      return {
+        sent: calls.at(-1),
+        calls: calls.length,
+        hues: hues(),
+        warnings: warnings.length,
+        errors,
+        status: viewer.shadowRoot.querySelector(".status").textContent,
+      };
+    }, attributes);
+  const spec = (orbital, colors) => ({ orbital, iso: 0.05, ...(colors && { colors }) });
+
+  let outcome = await painted({ orbital: "HOMO LUMO", colors: "#FF0000 #00ff00 #0000ff #ffff00" });
+  assert.deepEqual(outcome.sent, [
+    spec("HOMO", ["#FF0000", "#00ff00"]),
+    spec("LUMO", ["#0000ff", "#ffff00"]),
+  ]);
+  assert.equal(outcome.hues, "blue green red yellow", "each orbital takes its pair");
+
+  outcome = await painted({ colors: "#ff0000 #00ff00" });
+  assert.deepEqual(outcome.sent, [spec("HOMO", ["#ff0000", "#00ff00"]), spec("LUMO")]);
+  assert.equal(outcome.hues, "green red", "an orbital past the last pair keeps the theme's");
+  assert.equal(outcome.warnings, 0, "and is not warned about");
+
+  outcome = await painted({ colors: "#ff0000 #oops #0000ff #ffff00" });
+  assert.deepEqual(outcome.sent, [spec("HOMO"), spec("LUMO", ["#0000ff", "#ffff00"])]);
+  assert.equal(outcome.hues, "blue yellow", "a malformed pair leaves only its orbital");
+  assert.deepEqual([outcome.warnings, outcome.errors], [1, []], "with a warning, not an error");
+  outcome = await painted(["0.04", "0.045", "0.035", "0.03", "0.05"].map((iso) => ({ iso })));
+  assert.equal(outcome.warnings, 0, "an unchanged palette warns once, whatever else changes");
+
+  outcome = await painted({ colors: "#ff0000 #00ff00 #0000ff" });
+  assert.deepEqual(outcome.sent, [spec("HOMO", ["#ff0000", "#00ff00"]), spec("LUMO")]);
+  assert.equal(outcome.hues, "green red");
+  assert.deepEqual(
+    [outcome.warnings, outcome.errors],
+    [1, []],
+    "an incomplete pair is warned about",
+  );
+
+  // Nine quick changes: one request in flight at a time, the latest sent.
+  const palettes = ["#ff0000", "#00ff00", "#0000ff", "#ffff00"].flatMap((a) =>
+    ["#ff0000", "#00ff00"].map((b) => ({ colors: `${a} ${b}` })),
+  );
+  outcome = await painted([...palettes, { colors: "#0000ff #ffff00 #ff0000 #00ff00" }]);
+  assert.deepEqual(outcome.sent, [
+    spec("HOMO", ["#0000ff", "#ffff00"]),
+    spec("LUMO", ["#ff0000", "#00ff00"]),
+  ]);
+  assert.ok(outcome.calls <= 2, `the changes between are skipped: ${outcome.calls} requests`);
+  assert.deepEqual([outcome.errors, outcome.status], [[], ""], "the last palette shows");
+  assert.equal(outcome.hues, "blue green red yellow");
+
+  outcome = await painted({ colors: null, orbital: null });
+  assert.equal(outcome.hues, "", "removed, the theme's again");
+};
+
+// A selection waiting for the one in flight is dropped when the element
+// leaves the page before its turn: whichever microtask after the request in
+// flight settles the element is removed in, nothing reaches the scene after.
+const detached = async (page) => {
+  const sent = await page.evaluate(async () => {
+    const src = document.getElementById("butadiene").getAttribute("src");
+    const sent = [];
+    for (let depth = 0; depth <= 6; depth++) {
+      const viewer = document.createElement("reshiki-viewer");
+      viewer.setAttribute("src", src);
+      viewer.setAttribute("controls", "");
+      document.body.append(viewer);
+      await viewer.ready;
+      const { scene } = viewer;
+      const calls = [];
+      let release;
+      scene.showOrbitals = () => {
+        calls.push(viewer.isConnected);
+        return calls.length > 1 ? Promise.resolve() : new Promise((resolve) => (release = resolve));
+      };
+      viewer.setAttribute("colors", "#ff0000 #00ff00");
+      viewer.setAttribute("colors", "#0000ff #ffff00");
+      release();
+      const later = (n) => (n ? queueMicrotask(() => later(n - 1)) : viewer.remove());
+      later(depth);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      sent.push(calls.filter((connected) => !connected).length);
+    }
+    return sent;
+  });
+  assert.deepEqual(sent, [0, 0, 0, 0, 0, 0, 0], "no palette reaches the scene once removed");
+};
+
 // Playback runs from reactant to product even when the reactant has the
 // higher index, and starts over after the product. A reactant at the last
 // frame with no product plays to the first.
@@ -653,6 +792,8 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await stale(page);
     await sources(page);
     await theme(page);
+    await colors(page);
+    await detached(page);
     await reversed(page);
     await slowPlay(page);
     await selection(page);

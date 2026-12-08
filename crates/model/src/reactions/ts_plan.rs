@@ -254,7 +254,7 @@ fn mapped_changes(from: &MappedSide<'_>, to: &MappedSide<'_>) -> Result<MapRevie
     })
 }
 
-fn side_molecules(
+pub(super) fn side_molecules(
     doc: &Document,
     participants: &[Participant],
 ) -> Result<Vec<Vec<u64>>, TsPlanError> {
@@ -442,4 +442,4 @@ fn hydrogen_moves(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
