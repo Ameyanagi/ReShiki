@@ -366,15 +366,9 @@ fn select_arrow(doc: &Document, requested: Option<u64>) -> Result<Reaction, CliE
     if candidates.is_empty() {
         lines.push("The drawing has no arrows.".into());
     }
-    let names = SpeciesNames::collect(
-        doc,
-        candidates
-            .iter()
-            .filter_map(|(_, result)| result.as_ref().ok()),
-    );
     for (item, result) in candidates {
         let description = result.map_or_else(str::to_owned, |reaction| {
-            arrow::reaction_label(doc, Some(&reaction), |atoms| names.for_atoms(doc, atoms)).title()
+            arrow::reaction_label(doc, Some(&reaction), |_| None).title()
         });
         lines.push(format!("  {} ({}) · {description}", item.id, item.kind));
     }
@@ -406,12 +400,12 @@ fn review_arrow(
     let usage = |reason: &str| CliError::Usage(reason.to_owned());
     let reviewed = match &candidate {
         Review::Scheme => return Err(usage(&format!("Arrow {id} uses a resting-state scheme."))),
+        Review::Refused(reason) => return Err(usage(reason)),
         _ if drawn_ts && !command.accept_proposed => {
             return Err(usage(
                 "Review the drawn endpoint or pass --accept-proposed to run.",
             ));
         }
-        Review::Refused(reason) => return Err(usage(reason)),
         Review::Arrow(reviewed) => reviewed,
     };
     let run = reviewed.run().map_err(usage)?;

@@ -122,7 +122,7 @@ async fn arrow_selection_reports_candidates_and_uses_a_stable_id() {
         )),
         "{err}"
     );
-    assert!(err.contains(" → "), "{err}");
+    assert!(err.contains("C₈H₁₂"), "{err}");
 }
 
 #[tokio::test]
@@ -264,11 +264,11 @@ async fn an_ambiguous_no_change_map_requires_consent() {
 }
 
 #[tokio::test]
-async fn a_drawn_transition_state_requires_consent() {
+async fn a_drawn_transition_state_is_warned_before_the_refusal() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("claisen.rsk");
     fs::write(&input, CLAISEN).unwrap();
-    let mut args = vec![
+    let args = [
         "ts",
         "--rsk",
         input.to_str().unwrap(),
@@ -276,15 +276,13 @@ async fn a_drawn_transition_state_requires_consent() {
         "20",
         "--force",
     ];
+    // The desktop warns about the drawn endpoint and shows the refusal at once.
     let (code, _, err) = cli(&args).await;
     assert_eq!(code, USAGE, "{err}");
     assert!(
-        err.contains("Review the drawn endpoint or pass --accept-proposed"),
+        err.contains("A drawn endpoint is marked as a transition state."),
         "{err}"
     );
-    args.push("--accept-proposed");
-    let (code, _, err) = cli(&args).await;
-    assert_eq!(code, USAGE, "{err}");
     assert!(err.contains("Explicit valence"), "{err}");
     assert_eq!(fs::read(input).unwrap(), CLAISEN);
 }
@@ -338,7 +336,7 @@ fn native_output_matches_the_named_desktop_claisen_save() {
 }
 
 /// `--method gfn2` saves the same level as the desktop. The ethane map is
-/// complete and Calculate runs the endpoint batch without mapping consent.
+/// complete and unambiguous, so the run proceeds without consent (D1).
 #[cfg(feature = "test-fixtures")]
 #[test]
 fn endpoint_only_exit_one_saves_two_minima_and_refreshes_the_linked_profile() {
