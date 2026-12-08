@@ -186,6 +186,18 @@ export interface SceneView {
    * {@link ScenePath.frames}, or `"R"`, `"TS"` or `"P"`; the transition
    * state by default. Single geometries take none. */
   frame?: number | "R" | "TS" | "P";
+  /** How every shown orbital's surface is drawn, as the desktop's surface
+   * look: `fill` (`shaded` by default, or `solid`, `outline` or `none`),
+   * `mesh` lines (off by default; `fill: "none"` needs them) and `opacity`
+   * (20 to 100; 100 by default). `null` or omitted is the default, shaded
+   * and opaque. */
+  surface?: SurfaceLook | null;
+}
+
+export interface SurfaceLook {
+  fill?: "solid" | "shaded" | "outline" | "none";
+  mesh?: boolean;
+  opacity?: number;
 }
 
 /** A reaction path's frames, as a placed path animation plays them. */

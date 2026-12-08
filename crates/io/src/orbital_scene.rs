@@ -14,7 +14,7 @@ use reshiki_model::graphics::{
 };
 use reshiki_model::models3d::{
     self,
-    surface::{Figure, Look, OrbitalRef, draw, mesh::Mesh, orbital},
+    surface::{Figure, Fill, Look, OrbitalRef, draw, mesh::Mesh, orbital},
 };
 use reshiki_model::orbital_levels::{self, Column};
 use reshiki_model::scene;
@@ -247,6 +247,48 @@ pub struct View {
     /// "TS" or "P"; the transition state when not given.
     #[serde(default)]
     pub frame: Option<FrameRef>,
+    /// How every shown orbital's surface is drawn, as a placed figure's
+    /// look: shaded and opaque when not given.
+    #[serde(default, deserialize_with = "surface")]
+    pub surface: Option<Look>,
+}
+
+/// A view's `surface`: an object with only [`Look`]'s keys, so a misspelt key
+/// or a list is an error instead of the default look. Saved figures keep
+/// [`Look`]'s own, more lenient reading.
+fn surface<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Look>, D::Error> {
+    use serde::de::Error;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Keys {
+        fill: Option<Fill>,
+        mesh: Option<bool>,
+        opacity: Option<u8>,
+    }
+    let Some(value) = Option::<serde_json::Value>::deserialize(input)? else {
+        return Ok(None);
+    };
+    let Some(object) = value.as_object() else {
+        return Err(D::Error::custom(format!(
+            "surface must be an object with fill, mesh and opacity, not {value}"
+        )));
+    };
+    // JSON writes NaN and infinities as null: a key given must have a value.
+    if let Some((key, _)) = object.iter().find(|(_, value)| value.is_null()) {
+        return Err(D::Error::custom(format!(
+            "surface {key} must be a value, not null (as NaN and Infinity are sent)"
+        )));
+    }
+    let keys: Keys =
+        serde_json::from_value(value).map_err(|e| D::Error::custom(format!("surface: {e}")))?;
+    let default = Look::default();
+    Look::new(
+        keys.fill.unwrap_or(default.fill),
+        keys.mesh.unwrap_or(default.mesh),
+        keys.opacity.unwrap_or(default.opacity),
+    )
+    .map(Some)
+    .map_err(D::Error::custom)
 }
 
 /// A path frame by its index, or by name: "R", "TS" or "P".
@@ -726,7 +768,9 @@ impl Scene {
             (Source::Result(_), None) => {}
         }
         self.doc.canvas_theme = theme;
-        let surface = (self.shown.first()).map(|(key, _)| scene_figure(f32::from_bits(key.iso)));
+        let surface = (self.shown.first()).map(|(key, _)| {
+            scene_figure(f32::from_bits(key.iso), view.surface.unwrap_or_default())
+        });
         let colors: Vec<_> = (self.shown.iter())
             .map(|(_, colors)| colors.unwrap_or(draw::figure_colors(theme.is_dark())))
             .collect();
@@ -742,7 +786,7 @@ impl Scene {
             Source::Path(path) if path.growth.is_none() => {
                 let grown = |meshes| {
                     let animation = path.animation(1., surface.clone());
-                    draw::with_scene_meshes(meshes, colors.clone(), || {
+                    draw::with_scene_meshes(meshes, colors.clone(), background, || {
                         path_animation::style_growth(&animation)
                     })
                 };
@@ -782,7 +826,7 @@ impl Scene {
             }
         };
         let (ink, lo, hi) = match meshes {
-            Some(meshes) => draw::with_scene_meshes(meshes, colors, draw),
+            Some(meshes) => draw::with_scene_meshes(meshes, colors, background, draw),
             None => draw(),
         }
         .ok_or_else(|| failed("The molecule cannot be drawn"))?;
@@ -1031,7 +1075,7 @@ fn path(result: &CalcResult, need_rows: bool) -> Option<(Source, Frame)> {
 }
 
 /// The surface figure a scene draws with its own meshes.
-fn scene_figure(iso: f32) -> Figure {
+fn scene_figure(iso: f32, look: Look) -> Figure {
     Figure {
         orbital: OrbitalRef {
             result: draw::EXPORT_ORBITAL.into(),
@@ -1039,7 +1083,7 @@ fn scene_figure(iso: f32) -> Figure {
             index: 0,
         },
         iso,
-        look: Look::default(),
+        look,
         snapshot: None,
     }
 }
