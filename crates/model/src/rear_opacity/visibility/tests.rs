@@ -454,7 +454,7 @@ fn view_visibility_cages_keep_entire_rim_and_fade_hidden_interior() {
                 let x = doc.atom(a).unwrap().position;
                 let y = doc.atom(b).unwrap().position;
                 let width = doc.drawing_style.line_width() * 3.;
-                let parts = paint.bond_parts(&doc, bond, vec![Primitive::Line(x, y, width)]);
+                let parts = paint.bond_parts(&doc, bond, vec![Primitive::Line(x, y, width)], false);
                 assert!(
                     matches!(parts.as_slice(),[Primitive::Line(first,last,w)] if *first==x&&*last==y&&*w==width),
                     "Complete rim stroke changed"
@@ -562,7 +562,8 @@ fn view_visibility_rotations_are_live_and_opaque_output_is_exact() {
                             );
                         }
                         let width = doc.drawing_style.line_width() * 3.;
-                        let parts = paint.bond_parts(&doc, b, vec![Primitive::Line(a, z, width)]);
+                        let parts =
+                            paint.bond_parts(&doc, b, vec![Primitive::Line(a, z, width)], false);
                         assert!(
                             matches!(parts.as_slice(),[Primitive::Line(first,last,w)] if *first==a&&*last==z&&*w==width),
                             "Rotated full stroke at {angle}/{alpha}"
@@ -658,6 +659,7 @@ fn view_visibility_hidden_middle_is_split_without_fading_exposed_endpoints() {
             doc.atom(bond.b).unwrap().position,
             2.,
         )],
+        false,
     );
     assert!(
         parts
@@ -897,6 +899,7 @@ fn view_visibility_rim_backbone_and_inward_rail_have_independent_depth() {
                 &b,
                 &rail,
                 vec![Primitive::Line(first, last, doc.drawing_style.line_width())],
+                false,
             );
             if parts
                 .iter()
@@ -1069,7 +1072,7 @@ fn view_visibility_external_foreground_clips_cap_without_hitting_rim_anchor() {
                 doc.atom(bond.b).unwrap().position,
             );
             let image = raster(
-                &paint.bond_parts(&doc, bond, vec![Primitive::Polygon(outline)]),
+                &paint.bond_parts(&doc, bond, vec![Primitive::Polygon(outline)], false),
                 width,
             );
             let actual = image.pixel(448, 512).unwrap().alpha();
@@ -1152,6 +1155,7 @@ fn view_visibility_centered_double_rails_do_not_erase_managed_rear_ink() {
             Point::new(50., 0.),
             1.,
         )],
+        false,
     );
     assert!(
         parts
