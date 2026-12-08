@@ -8,7 +8,7 @@
 // Ctrl/⌘ with the wheel, or the buttons zoom; two fingers, or Shift with a
 // drag, pan. A plain wheel scrolls the page. While it turns, the viewer draws
 // the turning mesh, then the full picture once it rests.
-import { PLAYING } from "./api.js";
+import { BUILDING, PLAYING } from "./api.js";
 import { openScene } from "./index.js";
 
 const CONTROLS = ["frame", "play", "picker", "iso", "zoom", "reset"];
@@ -39,7 +39,8 @@ const STEP = 10;
 const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
 // One download per file for every viewer loading it at once, so a page of
 // panels on one file fetches it once. A settled download is forgotten: a
-// later load asks the browser, and its cache, again.
+// later load asks the browser, and its cache, again. Each viewer gets its
+// own error, so each reports a failed download.
 const downloads = new Map();
 const download = (src) => {
   const url = new URL(src, document.baseURI).href;
@@ -53,7 +54,9 @@ const download = (src) => {
       .finally(() => downloads.delete(url));
     downloads.set(url, file);
   }
-  return file;
+  return file.catch((error) => {
+    throw new Error(error.message, { cause: error });
+  });
 };
 // Quaternions are [w, x, y, z], as the scene takes them.
 const compose = ([aw, ax, ay, az], [bw, bx, by, bz]) => [
@@ -769,8 +772,9 @@ export class ReshikiViewer extends HTMLElement {
 
   // Plays from reactant to product, whichever way the indices run, and
   // starts over after the product. An end the path did not reach is the
-  // far end of the path. A tick while a picture renders is skipped, so
-  // every frame shown lands.
+  // far end of the path. A tick while a picture renders, or while the
+  // frame's sample builds, is skipped, so every frame shown lands with its
+  // own orbital.
   #play() {
     const path = this.#scene?.path;
     if (!path || this.#playing) return;
@@ -780,7 +784,7 @@ export class ReshikiViewer extends HTMLElement {
     const step = Math.sign(end - start) || 1;
     if ((end - this.#frame) * step <= 0 || (this.#frame - start) * step < 0) this.#frame = start;
     this.#playing = setInterval(() => {
-      if (this.#painting) return;
+      if (this.#painting || this.#scene?.[BUILDING]?.()) return;
       this.#frame = this.#frame === end ? start : this.#frame + step;
       this.#syncControls();
       this.#paint();

@@ -197,9 +197,9 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   background, one per worker job, each only 300 ms after the worker's last
   job, a build included, so drag frames never wait for a build. Rendering
   another frame meshes its own sample the same way, and moving on drops the
-  meshes the new window does not reach, but for the transition state's. Until then a frame shows the nearest sample already
-  meshed, and `built` fires when the frame rendered last has a nearer one:
-  render it again then. Several shown orbitals reach each sample together.
+  meshes the new window does not reach, but for the transition state's.
+  Until then a frame shows the nearest sample already meshed, and `built`
+  fires when the frame rendered last has a nearer one: render it again then. Several shown orbitals reach each sample together.
   Scrub with `quality: "turning"` and draw `full` once the scrubbing stops,
   as the desktop does: a new frame's full-detail surface takes several
   hundred milliseconds. Without a worker the meshing would block the page,

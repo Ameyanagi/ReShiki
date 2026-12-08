@@ -27,8 +27,8 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
   const aheads: number[] = [];
   const keeps: number[] = [];
   const builtAt: number[] = [];
-  // Called while a build runs, to act in the middle of one.
-  const hooks: { onBuild?: () => void } = {};
+  // Called while a build or a render runs, to act in the middle of one.
+  const hooks: { onBuild?: () => void; onRender?: () => void } = {};
   const module = { customCompiledModule: true };
   let operation: ((name: string, args: unknown[], fonts: number[]) => unknown) | undefined;
   const wasmFor = (main = false) => {
@@ -63,6 +63,7 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
           render: (view: string) => {
             views.push(view);
             calls.push(`render ${text}`);
+            hooks.onRender?.();
             return text;
           },
           build: (ahead: number, keep: number) => {
@@ -689,6 +690,30 @@ test("a played path builds each frame's sample between frames, then the rest", a
   expect(run.calls.slice(-1)).toEqual(["build path"]);
   expect([run.aheads.at(-1), run.keeps.at(-1)]).toEqual([30, 30]);
   await scene.close();
+});
+
+test("a closed playing path drops its queued build", async () => {
+  const run = setup({ idleDelay: 300 });
+  run.progress.push({ remaining: 1, nearer: true });
+  const scene = await run.api.openScene("path");
+  await scene.showOrbital("HOMO");
+  // A frame drawn during the first build runs before the next build, and the
+  // scene closes while it renders.
+  let frame: Promise<unknown> | undefined;
+  let closed: Promise<void> | undefined;
+  run.hooks.onBuild = () => {
+    run.hooks.onBuild = undefined;
+    frame = scene.render({ frame: 2 }).catch(() => {});
+  };
+  run.hooks.onRender = () => {
+    run.hooks.onRender = undefined;
+    closed = scene.close();
+  };
+  scene[PLAYING](true);
+  await settled(run.calls);
+  await frame;
+  await closed;
+  expect(run.calls).toEqual(["show path", "build path", "render path"]);
 });
 
 test("an orbital change refused during a build leaves that build's news", async () => {

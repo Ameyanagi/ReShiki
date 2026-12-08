@@ -35,6 +35,7 @@ const serve = async (route) => {
 const open = async (browser, options = {}) => {
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, ...options });
   await context.route(`${origin}/**`, serve);
+  await context.route(`${origin}/**/unavailable.rsk`, (route) => route.fulfill({ status: 503 }));
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -692,6 +693,44 @@ const slowPlay = async (page) => {
   assert.ok(shown >= 3, `pictures land while playing with slow renders: ${shown}`);
 };
 
+// Playback holds a frame while its sample builds, so the build's picture
+// lands on the frame it was built for.
+const slowBuild = async (page) => {
+  const outcome = await page.evaluate(async () => {
+    const viewer = document.getElementById("claisen");
+    const post = Worker.prototype.postMessage;
+    let building = 0;
+    let moved = 0;
+    const frames = new Set();
+    Worker.prototype.postMessage = function (message, ...rest) {
+      if (message?.operation !== "buildScene") return post.call(this, message, ...rest);
+      building += 1;
+      const done = ({ data }) => {
+        if (data?.id !== message.id) return;
+        this.removeEventListener("message", done);
+        building -= 1;
+      };
+      this.addEventListener("message", done);
+      setTimeout(() => post.call(this, message, ...rest), 400);
+    };
+    const play = viewer.shadowRoot.querySelector("[part~=play]");
+    play.click();
+    let last = viewer.frame;
+    const start = performance.now();
+    while (performance.now() - start < 3000) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      if (viewer.frame !== last && building > 0) moved += 1;
+      last = viewer.frame;
+      frames.add(last);
+    }
+    play.click();
+    Worker.prototype.postMessage = post;
+    return { moved, frames: frames.size };
+  });
+  assert.equal(outcome.moved, 0, "no frame moves on while its sample builds");
+  assert.ok(outcome.frames >= 2, `frames still play: ${outcome.frames}`);
+};
+
 // A selection replaced while its picture renders leaves the newer error.
 const selection = async (page) => {
   const outcome = await page.evaluate(async () => {
@@ -752,7 +791,8 @@ const rest = async (page) => {
   assert.equal(moving, false, "no turning cursor after reattaching");
 };
 
-// Viewers loading one file at once download it once; a later load asks again.
+// Viewers loading one file at once download it once, and each reports a
+// failed download; a later load asks again.
 const shared = async (page) => {
   const file = "claisen-path.rsk?v=shared";
   const fetched = [];
@@ -775,6 +815,33 @@ const shared = async (page) => {
       },
       [file, n],
     );
+  const failed = await page.evaluate(async () => {
+    const viewers = Array.from({ length: 2 }, () => {
+      const viewer = document.createElement("reshiki-viewer");
+      viewer.setAttribute("src", "unavailable.rsk");
+      viewer.errors = 0;
+      viewer.addEventListener("error", () => (viewer.errors += 1));
+      document.body.append(viewer);
+      return viewer;
+    });
+    const settled = await Promise.all(
+      viewers.map((viewer) =>
+        viewer.ready.then(
+          () => ({}),
+          () => ({
+            status: viewer.shadowRoot.querySelector(".status").textContent,
+            errors: viewer.errors,
+          }),
+        ),
+      ),
+    );
+    for (const viewer of viewers) viewer.remove();
+    return settled;
+  });
+  for (const { status, errors } of failed) {
+    assert.match(status, /HTTP 503/, "each viewer shows the failed download");
+    assert.equal(errors, 1, "each viewer reports the failed download");
+  }
   try {
     const frames = await load(3);
     assert.equal(new Set(frames).size, 1, "each viewer opens the whole path");
@@ -830,6 +897,7 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await detached(page);
     await reversed(page);
     await slowPlay(page);
+    await slowBuild(page);
     await selection(page);
     await rest(page);
     await shared(page);

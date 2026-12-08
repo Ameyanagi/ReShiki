@@ -16,6 +16,9 @@ const AHEAD = 30;
 // each frame's own sample is built between frames, as soon as it is reached,
 // and every sample built is kept.
 export const PLAYING = Symbol("playing");
+// True while a playing scene's frame waits for its sample's build in the
+// worker, so playback holds that frame until the build's picture lands.
+export const BUILDING = Symbol("building");
 
 // Dependency injection keeps loader and transport checks independent of Wasm.
 export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
@@ -183,6 +186,7 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         showing = request.catch(() => {});
         return request;
       };
+      scene[BUILDING] = () => playing && building && pin !== DIRECT;
       scene[PLAYING] = (on) => {
         playing = on;
         if (on) {

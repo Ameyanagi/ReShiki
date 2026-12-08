@@ -243,6 +243,24 @@ fn a_path_builds_the_shown_frame_first_then_outward_together() {
 }
 
 #[test]
+fn an_idle_path_builds_both_ends_from_a_frame_between_them() {
+    let mut scene = open("claisen-path.rsk");
+    scene.show(&[shown(name("HOMO"))]).unwrap();
+    scene.render(&at(FrameRef::Index(20))).unwrap();
+    let Source::Path(path) = &scene.source else {
+        unreachable!()
+    };
+    let own = path.nearest(20);
+    // The saddle's sample is built already, so it takes no place of the two.
+    while scene.build_next(2, 2).remaining > 0 {}
+    let mut built = samples(&scene, 0);
+    built.sort();
+    let mut ends = [0, own, 15, 29];
+    ends.sort();
+    assert_eq!(built, ends);
+}
+
+#[test]
 fn a_path_keeps_only_the_window_near_the_frame_drawn_last_and_builds_a_key_once() {
     let mut scene = open("claisen-path.rsk");
     // The same orbital in other colours is one build.
@@ -251,14 +269,16 @@ fn a_path_keeps_only_the_window_near_the_frame_drawn_last_and_builds_a_key_once(
         ..shown(name("HOMO"))
     };
     scene.show(&[shown(name("HOMO")), recoloured]).unwrap();
-    // The window: the frame's sample, the ends, the saddle's, then two either
-    // side of the frame's.
+    // The window: the frame's sample, the ends, then outward from the frame's,
+    // six in all, and the saddle's, built when shown and always kept.
     let window = |scene: &Scene, frame: usize| -> Vec<usize> {
         let Source::Path(path) = &scene.source else {
             unreachable!()
         };
         let mut window = path_animation::build_order(30, 15, path.nearest(frame));
+        window.retain(|&s| s != 15);
         window.truncate(6);
+        window.push(15);
         window.sort();
         window
     };
