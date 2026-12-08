@@ -1174,6 +1174,19 @@ impl App {
             .science
             .frame(&search.frame)
             .map(|frame| (frame.charge, frame.multiplicity));
+        // Each species in the state of the one saved with the search, when
+        // saved: equal totals can hide a product pair in other states.
+        let states = |result: &EndpointResult| {
+            result.frames.each_ref().map(|side| {
+                let mut states: Vec<_> = side
+                    .iter()
+                    .map(|frame| (frame.charge, frame.multiplicity))
+                    .collect();
+                states.sort_unstable();
+                states
+            })
+        };
+        let saved = EndpointResult::from_search(doc, search).map(|saved| states(&saved));
         self.xtb_energy_summaries(doc, arrow, None)
             .into_iter()
             .find(|(summary, result)| {
@@ -1184,6 +1197,7 @@ impl App {
                         .is_some_and(|(_, gibbs)| !free_energy || gibbs.is_some())
                     && reshiki::reactions::review::ts_state(&summary.species, Side::Reactant).ok()
                         == state
+                    && saved.as_ref().is_none_or(|saved| *saved == states(result))
             })
             .map(|(_, result)| result)
     }

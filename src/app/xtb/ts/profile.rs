@@ -702,14 +702,15 @@ impl App {
         Some(profile)
     }
 
-    /// `barrier`: a 2→2 search's barriers from the separated species and
-    /// from the encounter complex (kcal/mol); the first is plotted.
+    /// `saddle`: a 2→2 search with its barriers from the separated species
+    /// and from the encounter complex (kcal/mol); the first is plotted, at
+    /// the saddle's geometry.
     fn xtb_endpoint_energy_profile(
         &self,
         doc: &Document,
         reaction: &Reaction,
         EndpointResult { totals, frames }: EndpointResult,
-        barrier: Option<(f64, f64)>,
+        saddle: Option<(&CalcResult, f64, f64)>,
     ) -> EnergyProfile {
         let [reactant, product] = self.xtb_reaction_label(reaction.arrow).endpoint_names();
         let mut states = vec![
@@ -721,12 +722,15 @@ impl App {
             state.geometry = super::thumbnails::profile_side(&frames);
         }
         let mut method = totals.level.label();
-        if let Some((separated, _)) = barrier {
-            states.insert(1, state(Kind::TransitionState, "TS‡".into(), separated));
+        if let Some((result, separated, _)) = saddle {
+            let mut ts = state(Kind::TransitionState, "TS‡".into(), separated);
+            ts.geometry =
+                super::thumbnails::profile_geometry(doc, result).map(|([_, ts, _], _)| ts);
+            states.insert(1, ts);
             method.push_str(" · from the separated species");
         }
         let mut profile = self.make_energy_profile(doc, reaction, method, states, vec![]);
-        profile.encounter_barrier_kcal = barrier.map(|(_, complex)| complex);
+        profile.encounter_barrier_kcal = saddle.map(|(_, _, complex)| complex);
         profile
     }
 
@@ -784,13 +788,14 @@ impl App {
             None => answer.batch,
         };
         if let Some(batch) = batch {
-            let barrier = saddle.and_then(|(result, complex)| {
+            let saddle = saddle.and_then(|(result, complex)| {
                 Some((
+                    result.as_ref(),
                     self.xtb_separated_barrier(doc, reaction.arrow, result)?.0,
                     complex,
                 ))
             });
-            return Some(self.xtb_endpoint_energy_profile(doc, reaction, batch, barrier));
+            return Some(self.xtb_endpoint_energy_profile(doc, reaction, batch, saddle));
         }
         let result = answer.result.filter(|_| !answer.stale)?;
         self.xtb_saved_energy_profile(

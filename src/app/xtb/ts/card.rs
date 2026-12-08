@@ -651,16 +651,27 @@ impl App {
             }
         };
         let separated = result.and_then(separated_of);
-        let separated_reaction = result
-            .filter(|_| encounter)
-            .and_then(|result| {
-                if stale {
-                    super::energy::EndpointResult::saved_separated(doc, result)
-                } else {
-                    self.xtb_separated_reference(doc, arrow, result)
-                }
+        let reference = result.filter(|_| encounter).and_then(|result| {
+            if stale {
+                super::energy::EndpointResult::saved_separated(doc, result)
+            } else {
+                self.xtb_separated_reference(doc, arrow, result)
+            }
+        });
+        let separated_reaction = reference.as_ref().map(|reference| reference.totals.energy);
+        // At the saddle's own level, the reaction energy comes from the
+        // species its barrier does, not from another electronic state run
+        // since; species at another level stay as shown, labelled by level.
+        let saddle_level = |shown: &super::energy::EndpointResult| {
+            result.is_some_and(|result| {
+                matches!(&result.settings, reshiki::qcdata::Settings::Xtb(settings)
+                    if shown.totals.level.matches(settings))
             })
-            .map(|reference| reference.totals.energy);
+        };
+        let batch = match (batch, reference) {
+            (Some(shown), Some(reference)) if saddle_level(&shown) => Some(reference),
+            (batch, _) => batch,
+        };
         let linked_separated = linked.map(|pair| pair.map(separated_of));
         ReactionAnswer {
             result,

@@ -4431,8 +4431,8 @@ fn optimize_species_lower(app: &mut App, lower: f64) {
 }
 
 /// After an anionic 2→2 search, species run alone as neutral doublets at the
-/// same level are another electronic state: the card's diagram plots the
-/// saddle beside the anions' product, as the placed profile does.
+/// same level are another electronic state: the card's reaction energy and
+/// diagram read the anions' product, as the placed profile does.
 #[test]
 fn the_card_diagram_keeps_the_saddles_electronic_state() {
     let (mut app, arrow, ..) = two_to_two_search();
@@ -4455,6 +4455,7 @@ fn the_card_diagram_keeps_the_saddles_electronic_state() {
         .as_ref()
         .and_then(|view| view.refined_kcal);
     let (plotted, product) = card::diagram(&answer, barrier);
+    let readout = answer.batch.as_ref().map(|batch| batch.totals.energy);
     send(
         &mut app,
         XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
@@ -4468,6 +4469,62 @@ fn the_card_diagram_keeps_the_saddles_electronic_state() {
         (card[0] - placed[1]).abs() < 1e-6 && (card[1] - placed[2]).abs() < 1e-6,
         "card {card:?}, profile {placed:?}"
     );
+    let readout = readout.unwrap_or(f64::NAN);
+    assert!(
+        (readout - placed[2]).abs() < 1e-6,
+        "Reaction ΔE {readout}, profile {placed:?}"
+    );
+}
+
+/// Products in another electronic state with the same totals, CH₃Cl⁻ and
+/// Br· doublets beside the SN2 anions' reactants, are not the search's
+/// species: their ΔE is not saved with it.
+#[test]
+fn products_in_another_state_are_not_saved_with_the_search() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let saved = |app: &App| {
+        let file = app.tab.doc.file_json().unwrap();
+        let reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+        reopened
+            .xtb_resolve_reaction(&reopened.tab.doc, arrow, None)
+            .batch
+            .map(|batch| batch.totals.energy)
+    };
+    let before = saved(&app).unwrap();
+    let mut batch = sn2_species(&app, true);
+    for species in batch.iter_mut().filter(|species| species.product) {
+        species.charge = if species.atoms.len() == 1 { 0 } else { -1 };
+        species.multiplicity = 2;
+    }
+    let _ = app.xtb_reaction_energy_begin(arrow, batch, state::Task::Optimize, None);
+    let mut runs = 0;
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species_lower(&mut app, 0.01);
+        runs += 1;
+    }
+    assert_eq!(runs, 2, "only the products run: {}", app.status);
+    let after = saved(&app).unwrap();
+    assert!((after - before).abs() < 1e-6, "saved ΔE {before} → {after}");
+}
+
+/// A placed 2→2 profile shows the saddle's geometry at its TS, placed live
+/// or after reopening.
+#[test]
+fn a_placed_two_to_two_profile_shows_the_saddle() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let file = app.tab.doc.file_json().unwrap();
+    let mut reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+    for app in [&mut app, &mut reopened] {
+        send(app, XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))));
+        let profile = app.tab.doc.graphics.last().unwrap();
+        let profile = profile.energy_profile.as_ref().unwrap();
+        let geometry: Vec<_> = profile
+            .states
+            .iter()
+            .map(|s| s.geometry.is_some())
+            .collect();
+        assert_eq!(geometry, [true; 3], "{}", profile.method);
+    }
 }
 
 /// Reusing both reactants and recalculating only a product at the same
