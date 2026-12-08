@@ -42,6 +42,7 @@ mod discovery;
 mod drawn;
 #[doc(hidden)]
 pub mod launch;
+pub mod orbitals;
 mod report;
 pub use crate::xtb_data::ts::{
     Assessment, AssessmentIssue, DiscoveredGap, DiscoveredMinimum, DiscoveredPath,
