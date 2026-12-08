@@ -444,6 +444,33 @@ fn aligned_gap_label_clears_crowded_frontier_labels() {
 }
 
 #[test]
+fn aligned_gap_label_uses_the_open_space_between_frontier_bars() {
+    let mut mo = MoDiagram::new(
+        1,
+        "open-gap".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-10.9, -10.7, -10.35, -8.91, 1.63, 7.34, 7.78],
+            4,
+        )],
+    );
+    mo.below = 3;
+    mo.above = 2;
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    let gap = layout
+        .labels
+        .iter()
+        .find(|label| label.text == "ΔE = 10.54 eV")
+        .unwrap();
+    let bracket = &layout.lines[layout.gap_line.unwrap()];
+    assert!(
+        gap.left.x > bracket[1].x,
+        "the gap label fits between the bars"
+    );
+}
+
+#[test]
 fn near_degenerate_benzene_levels_have_separate_label_leaders() {
     let mut mo = benzene();
     mo.columns[0].energies_ev[2] += 0.002;

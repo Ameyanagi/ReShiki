@@ -730,17 +730,6 @@ impl Layout {
         let height = (top + plot_height + footer).max(pictures_height + em * 2.);
         let bottom = height - footer;
         let y = |energy| top + (bottom - top) * ((high - display(energy)) / (high - low)) as f32;
-        // Between the frontier bars, leave room before the column's labels.
-        let gap_in_column = aligned
-            && gap_width <= em * 5.2
-            && homo
-                .zip(lumo)
-                .is_some_and(|((_, he), (_, le))| y(he / unit) - y(le / unit) >= em * 2.);
-        let bracket = if gap_in_column {
-            axis + em * 0.95
-        } else {
-            axis + em + gap_width
-        };
         let label_bottom = if aligned { height - em * 0.65 } else { bottom };
         let ideal_labels: Vec<_> = energies
             .into_iter()
@@ -767,6 +756,33 @@ impl Layout {
                 *label = (*label + next) / 2.;
             }
         }
+        let gap_in_column = aligned
+            && homo.zip(lumo).is_some_and(|((_, he), (_, le))| {
+                let (h, l) = (y(he / unit), y(le / unit));
+                if h - l < em * 2. {
+                    return false;
+                }
+                let middle = (h + l) / 2.;
+                // Even wide gap text fits when the orbital labels leave this row clear.
+                let clearance = (gap_size + em) / 2. + em * 0.1;
+                gap_width <= em * 5.2
+                    || columns.first().is_none_or(|column| {
+                        column
+                            .groups
+                            .iter()
+                            .filter(|g| !g.labels.is_empty())
+                            .all(|group| {
+                                label_positions
+                                    .get(group.row)
+                                    .is_some_and(|row| (row - middle).abs() >= clearance)
+                            })
+                    })
+            });
+        let bracket = if gap_in_column {
+            axis + em * 0.95
+        } else {
+            axis + em + gap_width
+        };
         let mut width = bracket + if aligned { em * 0.55 } else { em };
         for ((c, source), picture_count) in columns.iter_mut().zip(&mo.columns).zip(picture_counts)
         {
