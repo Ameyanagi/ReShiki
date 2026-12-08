@@ -697,6 +697,23 @@ fn calculate_hydrogenation_returns_energy_and_explains_the_barrier() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
+fn calculation_only_hydrogen_keeps_desktop_batch_status() {
+    use crate::app::xtb::ts::tests::{assert_batch_status, batch_capture, configure_batch_capture};
+
+    let (doc, arrow) = hydrogenation(true, Some("H₂"), false);
+    let mut app = app(doc, arrow);
+    configure_batch_capture(&mut app);
+    calculate_hydrogenation(&mut app, arrow);
+    for index in 0..3 {
+        assert_batch_status(&app, &batch_capture("hydrogen", "job", index));
+        finish_fake_energy_term(&mut app);
+    }
+    assert_batch_status(&app, &batch_capture("hydrogen", "final", 0));
+    assert_eq!(app.tab.doc.science.results.len(), 2);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
 fn carbonyl_hydrogenation_with_barrier_off_also_starts_without_a_sheet() {
     let (doc, arrow) = hydrogenation(true, Some("H₂"), false);
     let mut app = app(doc, arrow);

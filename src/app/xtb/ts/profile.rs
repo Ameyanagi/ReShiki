@@ -789,15 +789,9 @@ impl App {
             return;
         };
         let mut next = doc.clone();
-        let save_error = unverified_searches
-            .iter()
-            .find_map(|search| {
-                doc.science
-                    .results
-                    .iter()
-                    .find(|stored| super::super::is(search, &stored.result))
-            })
-            .and_then(|stored| batch.record(&mut next.science, &stored.result).err());
+        let save_error = batch
+            .record_for_searches(&mut next.science, unverified_searches)
+            .err();
         let reset = linked_reaction(doc, arrow).is_some_and(|reaction| {
             refresh(
                 &mut next,

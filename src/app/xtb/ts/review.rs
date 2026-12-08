@@ -17,13 +17,13 @@ use reshiki::qcdata::finer_ts_images;
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
 pub(super) use reshiki::reactions::review::hydrogen::HydrogenPin;
 use reshiki::reactions::review::hydrogen::{add_pin, sides, solve_hydrogens};
-pub(in crate::app) use reshiki::reactions::review::scheme::reaction_arrow;
 use reshiki::reactions::review::with_roles;
 use reshiki::reactions::{
     self,
     ts_plan::{self, MapReview, Side, TsPlan, TsPlanError},
 };
 pub(super) use reshiki::xtb_data::arrow::current_plan;
+pub(in crate::app) use reshiki::xtb_data::arrow::is_reaction_arrow as reaction_arrow;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},

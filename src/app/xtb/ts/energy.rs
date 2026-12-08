@@ -9,89 +9,33 @@ use crate::app::{App, Message};
 use iced::widget::column;
 use iced::{Element, Task};
 use reshiki::document::Document;
-use reshiki::qcdata::{CalcResult, Frame};
+use reshiki::qcdata::CalcResult;
 pub(super) use reshiki::reaction_energy::EndpointResult;
-#[cfg(not(target_arch = "wasm32"))]
-use reshiki::reaction_energy::matches_minimum as matching;
-use reshiki::reaction_energy::{self, Totals, hydrogen_launch, totals, valid_species};
-pub(in crate::app::xtb) use reshiki::reaction_energy::{matching_thermo, scheme_reusable};
-use reshiki::science::{self, Freshness};
+use reshiki::reaction_energy::{Batch, StartError, Step, StopReason, Totals};
+pub(in crate::app::xtb) use reshiki::reaction_energy::{Input, matching_thermo, scheme_reusable};
+use reshiki::science;
 pub(in crate::app::xtb) use reshiki::xtb_data::species::Species;
 use std::sync::{Arc, Weak};
 
 #[derive(Default)]
 pub(in crate::app::xtb) struct State {
-    batch: Option<Batch>,
+    batch: Option<ActiveBatch>,
     summaries: Vec<Summary>,
     stopped: Option<(u64, String)>,
 }
 
-struct Batch {
-    arrow: u64,
-    species: Vec<Species>,
-    task: CalcTask,
-    level: Level,
-    snapshot: String,
+struct ActiveBatch {
+    terms: Batch,
     barrier_refusal: Option<String>,
     unverified_searches: Vec<Weak<CalcResult>>,
-    next: usize,
-    reused: usize,
-    inputs: Vec<Input>,
     active: Option<u64>,
     review: bool,
 }
 
-impl Batch {
-    fn is_current(&self, doc: &Document) -> bool {
-        snapshot(doc, self.arrow, &self.species).as_ref() == Some(&self.snapshot)
-    }
-}
-
 struct Summary {
-    arrow: u64,
-    species: Vec<Species>,
-    task: CalcTask,
-    level: Level,
-    snapshot: String,
+    terms: Batch,
     barrier_refusal: Option<String>,
-    reused: usize,
-    inputs: Vec<Input>,
     preceding_ts: Vec<Weak<CalcResult>>,
-}
-
-/// The exact stored calculation used for one term, retained across later
-/// calculations of the same species. Attachment IDs alone are not unique to
-/// results, and a frame can have several calculations with different values.
-pub(in crate::app::xtb) struct Input {
-    pub(in crate::app::xtb) attachment: Option<u64>,
-    pub(in crate::app::xtb) result: Arc<CalcResult>,
-    previous: Vec<Weak<CalcResult>>,
-    calculation_frame: Option<Arc<Frame>>,
-}
-
-impl Input {
-    fn from_view(view: science::ResultView<'_>) -> Self {
-        Self {
-            attachment: Some(view.stored.attachment),
-            result: Arc::clone(&view.stored.result),
-            previous: Vec::new(),
-            calculation_frame: None,
-        }
-    }
-
-    fn matches(&self, result: &Arc<CalcResult>) -> bool {
-        Arc::ptr_eq(&self.result, result)
-            || self
-                .previous
-                .iter()
-                .any(|previous| xtb::is(previous, result))
-    }
-
-    pub(in crate::app::xtb) fn frame<'a>(&'a self, doc: &'a Document) -> Option<&'a Arc<Frame>> {
-        self.calculation_frame
-            .as_ref()
-            .or_else(|| doc.science.frame(&self.result.frame))
-    }
 }
 
 trait TotalsText {
@@ -117,79 +61,6 @@ impl TotalsText for Totals {
     }
 }
 
-/// A conservative snapshot of roles and chemistry, independent of generated
-/// 3D models and stored results. Edits never silently carry reviewed settings
-/// over to a different species while the queue runs.
-fn snapshot(doc: &Document, arrow: u64, species: &[Species]) -> Option<String> {
-    if !super::review::reaction_arrow(doc, arrow) {
-        return None;
-    }
-    let reaction = doc.reactions.iter().find(|r| r.arrow == arrow)?;
-    let mut ids: Vec<_> = species
-        .iter()
-        .flat_map(|s| s.atoms.iter().copied())
-        .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let atoms: Option<Vec<_>> = ids
-        .iter()
-        .map(|&id| {
-            let a = doc.atom(id)?;
-            Some(serde_json::json!([
-                a.id,
-                a.element,
-                a.charge,
-                a.radical_electrons,
-                a.singlet,
-                a.isotope,
-                a.explicit_h,
-                a.no_implicit,
-                a.aromatic,
-                a.stereo,
-                a.stereo_group,
-                a.map_num,
-                a.purpose,
-                a.centroid,
-                a.attachment,
-            ]))
-        })
-        .collect();
-    let bonds: Vec<_> = doc
-        .bonds
-        .iter()
-        .filter(|b| ids.binary_search(&b.a).is_ok() || ids.binary_search(&b.b).is_ok())
-        .map(|b| {
-            serde_json::json!([
-                b.a,
-                b.b,
-                b.order,
-                b.stereo,
-                b.stereo_atoms,
-                b.stereo_authoritative,
-                b.display,
-                b.distance_derived,
-            ])
-        })
-        .collect();
-    let chemistry: Vec<_> = species
-        .iter()
-        .map(|species| science::baseline(doc, &species.atoms))
-        .collect();
-    let conditions = added_hydrogen_note(species)
-        .map(|_| reshiki::reactions::calculation_condition_text(doc, reaction).collect::<Vec<_>>());
-    Some(
-        serde_json::json!([
-            reaction.reactants,
-            reaction.products,
-            atoms?,
-            bonds,
-            chemistry,
-            conditions
-        ])
-        .to_string(),
-    )
-}
-
 fn added_hydrogen_note(species: &[Species]) -> Option<String> {
     use super::scheme::plan::addition_note;
     use reshiki::reactions::review::HYDROGEN;
@@ -197,75 +68,23 @@ fn added_hydrogen_note(species: &[Species]) -> Option<String> {
     Some(addition_note(HYDROGEN, hydrogen.coefficient))
 }
 
-fn reusable(doc: &Document, species: &Species, task: CalcTask, level: Level) -> Option<Input> {
-    reaction_energy::reusable(doc, species, task, level).map(Input::from_view)
-}
-
-fn completed(doc: &Document, species: &Species, task: CalcTask, level: Level) -> Option<Input> {
-    reaction_energy::newly_stored(doc, species, task, level).map(Input::from_view)
-}
-
-fn input_totals(
-    doc: &Document,
-    species: &[Species],
-    inputs: &[Input],
-    task: CalcTask,
-    level: Level,
-) -> Option<Totals> {
-    current_totals(doc, species, inputs.iter(), task, level)
-}
-
-fn current_totals<'a>(
-    doc: &Document,
-    species: &[Species],
-    inputs: impl Iterator<Item = &'a Input> + Clone,
-    task: CalcTask,
-    level: Level,
-) -> Option<Totals> {
-    let science = &doc.science;
-    if inputs.clone().count() != species.len()
-        || !inputs.clone().all(|input| {
-            input.frame(doc).is_some()
-                && input.attachment.is_none_or(|id| {
-                    science
-                        .results
-                        .iter()
-                        .any(|stored| stored.attachment == id && input.matches(&stored.result))
-                        && science.attachment(id).is_some_and(|attachment| {
-                            attachment.freshness(doc) == Freshness::Current
-                        })
-                })
-        })
-    {
-        return None;
+fn stop_text(reason: StopReason) -> &'static str {
+    match reason {
+        StopReason::ReactionChanged => "Reaction energy stopped: the reaction changed",
+        StopReason::StaleResult => "Reaction energy stopped: a species result is stale",
+        StopReason::SpeciesNotConverged => {
+            "Reaction energy stopped: the species optimization did not converge"
+        }
+        StopReason::HydrogenNotConverged => {
+            "Reaction energy stopped: the H₂ optimization did not converge"
+        }
     }
-    totals(
-        species
-            .iter()
-            .zip(inputs.map(|input| input.result.as_ref())),
-        task,
-        level,
-    )
-}
-
-fn profile_data<'a>(
-    doc: &Document,
-    species: &[Species],
-    inputs: impl Iterator<Item = &'a Input> + Clone,
-    task: CalcTask,
-    level: Level,
-) -> Option<EndpointResult> {
-    let totals = current_totals(doc, species, inputs.clone(), task, level)?;
-    EndpointResult::with_frames(
-        totals,
-        species.iter().zip(inputs.map(|input| input.frame(doc))),
-    )
 }
 
 impl State {
     pub(in crate::app::xtb) fn placement_arrow(&self, doc: &Document, serial: u64) -> Option<u64> {
         let batch = self.batch.as_ref().filter(|b| b.active == Some(serial))?;
-        batch.is_current(doc).then_some(batch.arrow)
+        batch.terms.is_current(doc).then_some(batch.terms.arrow())
     }
 
     /// The last stored result can finish the batch along with cached terms.
@@ -274,19 +93,8 @@ impl State {
         let batch = self
             .batch
             .as_ref()
-            .filter(|b| b.arrow == arrow && b.active == Some(serial) && b.is_current(doc))?;
-        let (current, remaining) = batch.species.get(batch.next..)?.split_first()?;
-        let mut tail = vec![completed(doc, current, batch.task, batch.level)?];
-        for species in remaining {
-            tail.push(reusable(doc, species, batch.task, batch.level)?);
-        }
-        profile_data(
-            doc,
-            &batch.species,
-            batch.inputs.iter().chain(&tail),
-            batch.task,
-            batch.level,
-        )
+            .filter(|b| b.terms.arrow() == arrow && b.active == Some(serial))?;
+        batch.terms.finishing_result(doc)
     }
 
     /// Follow light or pinned copies while keeping Undo's original identity.
@@ -313,23 +121,13 @@ impl State {
                 searches.push(Arc::downgrade(&new.result));
             }
         }
-        let inputs = self
+        for terms in self
             .batch
             .iter_mut()
-            .flat_map(|batch| &mut batch.inputs)
-            .chain(
-                self.summaries
-                    .iter_mut()
-                    .flat_map(|summary| &mut summary.inputs),
-            );
-        for input in inputs {
-            if input.attachment == Some(old.attachment) && input.matches(&old.result) {
-                input
-                    .previous
-                    .retain(|previous| previous.strong_count() > 0);
-                input.previous.push(Arc::downgrade(&input.result));
-                input.result = Arc::clone(&new.result);
-            }
+            .map(|batch| &mut batch.terms)
+            .chain(self.summaries.iter_mut().map(|summary| &mut summary.terms))
+        {
+            terms.follow_result(old, new);
         }
     }
 
@@ -347,7 +145,7 @@ impl State {
         let Some(batch) = self.batch.take() else {
             return false;
         };
-        self.stopped = Some((batch.arrow, reason.into()));
+        self.stopped = Some((batch.terms.arrow(), reason.into()));
         true
     }
 
@@ -356,14 +154,14 @@ impl State {
         Some(if batch.review {
             format!(
                 "Reaction energy · review species {} of {}",
-                batch.next + 1,
-                batch.species.len()
+                batch.terms.inputs().len() + 1,
+                batch.terms.species().len()
             )
         } else {
             format!(
                 "Reaction energy · species {} of {}",
-                batch.next + 1,
-                batch.species.len()
+                batch.terms.inputs().len() + 1,
+                batch.terms.species().len()
             )
         })
     }
@@ -391,33 +189,23 @@ impl App {
         level: Level,
         unverified_search: Option<Arc<CalcResult>>,
     ) -> Task<Message> {
-        // GFN-FF in any solvent is the gas phase, one level.
-        let level = level.effective();
         if !xtb::available() || !self.xtb_can_start() {
             return Task::none();
         }
-        if !matches!(task, CalcTask::Optimize | CalcTask::OptFreq)
-            || !valid_species(&self.tab.doc, &species)
-        {
-            self.status = "Review the reaction species before calculating its energy".into();
-            self.error = false;
-            return Task::none();
-        }
-        let Some(snapshot) = snapshot(&self.tab.doc, arrow, &species) else {
-            return Task::none();
+        let terms = match Batch::new(&self.tab.doc, arrow, species, task, level) {
+            Ok(terms) => terms,
+            Err(StartError::InvalidTerms) => {
+                self.status = "Review the reaction species before calculating its energy".into();
+                self.error = false;
+                return Task::none();
+            }
+            Err(StartError::MissingReaction) => return Task::none(),
         };
         self.tab.xtb.energy_state.stopped = None;
-        self.tab.xtb.energy_state.batch = Some(Batch {
-            arrow,
-            species,
-            task,
-            level,
-            snapshot,
+        self.tab.xtb.energy_state.batch = Some(ActiveBatch {
+            terms,
             barrier_refusal,
             unverified_searches: unverified_search.iter().map(Arc::downgrade).collect(),
-            next: 0,
-            reused: 0,
-            inputs: Vec::new(),
             active: None,
             review: false,
         });
@@ -425,139 +213,99 @@ impl App {
     }
 
     fn xtb_reaction_energy_next(&mut self) -> Task<Message> {
-        loop {
-            let Some(mut batch) = self.tab.xtb.energy_state.batch.take() else {
-                return Task::none();
-            };
-            if !batch.is_current(&self.tab.doc) {
-                self.status = "Reaction energy stopped: the reaction changed".into();
-                self.tab.xtb.energy_state.stopped = Some((batch.arrow, self.status.clone()));
-                self.error = false;
-                return Task::none();
-            }
-            let Some(species) = batch.species.get(batch.next).cloned() else {
-                let Some(totals) = input_totals(
-                    &self.tab.doc,
-                    &batch.species,
-                    &batch.inputs,
-                    batch.task,
-                    batch.level,
-                ) else {
-                    self.status = "Reaction energy stopped: a species result is stale".into();
-                    self.tab.xtb.energy_state.stopped = Some((batch.arrow, self.status.clone()));
+        let Some(mut batch) = self.tab.xtb.energy_state.batch.take() else {
+            return Task::none();
+        };
+        let arrow = batch.terms.arrow();
+        let (atoms, config, launch) = loop {
+            match batch.terms.step(&self.tab.doc, self.xtb.settings.threads()) {
+                Ok(Step::Reused) => {}
+                Ok(Step::Run {
+                    atoms,
+                    config,
+                    launch,
+                }) => break (atoms, config, launch),
+                Ok(Step::Complete(result)) => {
+                    self.xtb_finish_reaction_energy_batch(batch, result.totals);
+                    return Task::none();
+                }
+                Err(reason) => {
+                    self.status = stop_text(reason).into();
+                    self.tab.xtb.energy_state.stopped = Some((arrow, self.status.clone()));
                     self.error = false;
                     return Task::none();
-                };
-                self.status = totals.line_with_species(self.appearance.energy_unit, &batch.species);
-                if self.xtb_selected_reaction() == Some(batch.arrow) {
-                    self.tab.xtb.ts_card.status = Some((
-                        batch.arrow,
-                        super::card::Status::ReactionEnergy,
-                        self.status.clone(),
-                    ));
                 }
-                let preceding_ts = match self.xtb_ts_card_display_result(batch.arrow) {
-                    super::card::ArrowResult::Found(result) => vec![Arc::downgrade(result)],
-                    _ => Vec::new(),
-                };
-                self.error = false;
-                self.tab
-                    .xtb
-                    .energy_state
-                    .summaries
-                    .retain(|s| s.arrow != batch.arrow || s.level != batch.level);
-                self.tab.xtb.energy_state.summaries.push(Summary {
-                    arrow: batch.arrow,
-                    species: batch.species,
-                    task: batch.task,
-                    level: batch.level,
-                    snapshot: batch.snapshot,
-                    barrier_refusal: batch.barrier_refusal,
-                    reused: batch.reused,
-                    inputs: batch.inputs,
-                    preceding_ts,
-                });
-                self.xtb_follow_energy_batch_profile(batch.arrow, &batch.unverified_searches);
-                self.xtb_show_reaction_energy(batch.arrow, batch.level);
-                return Task::none();
-            };
-            if let Some(input) = reusable(&self.tab.doc, &species, batch.task, batch.level) {
-                batch.inputs.push(input);
-                batch.next += 1;
-                batch.reused += 1;
-                self.tab.xtb.energy_state.batch = Some(batch);
-                continue;
             }
-            let config = reaction_energy::job_config(
-                &species,
-                batch.task,
-                batch.level,
-                self.xtb.settings.threads(),
-            );
-            let arrow = batch.arrow;
-            self.tab.xtb.energy_state.batch = Some(batch);
-            let launch = species.atoms.is_empty().then(hydrogen_launch);
-            let task = self.xtb_begin_from(
-                Request {
-                    atoms: species.atoms,
-                    config,
-                    spin_typed: true,
-                    keep_full: false,
-                    start: None,
-                    search: None,
-                    ts: None,
-                    reaction: Some(arrow),
-                },
-                launch,
-            );
-            let serial = self.tab.xtb.run.as_ref().map(|r| r.serial);
-            if let Some(batch) = &mut self.tab.xtb.energy_state.batch {
-                batch.active = serial;
-            }
-            if let Some(progress) = self.tab.xtb.energy_state.progress() {
-                self.status = format!("{progress} · {}", self.status);
-            }
-            return task;
+        };
+        self.tab.xtb.energy_state.batch = Some(batch);
+        let task = self.xtb_begin_from(
+            Request {
+                atoms,
+                config,
+                spin_typed: true,
+                keep_full: false,
+                start: None,
+                search: None,
+                ts: None,
+                reaction: Some(arrow),
+            },
+            launch,
+        );
+        let serial = self.tab.xtb.run.as_ref().map(|r| r.serial);
+        if let Some(batch) = &mut self.tab.xtb.energy_state.batch {
+            batch.active = serial;
         }
+        if let Some(progress) = self.tab.xtb.energy_state.progress() {
+            self.status = format!("{progress} · {}", self.status);
+        }
+        task
+    }
+
+    fn xtb_finish_reaction_energy_batch(&mut self, batch: ActiveBatch, totals: Totals) {
+        let arrow = batch.terms.arrow();
+        let level = batch.terms.level();
+        self.status = totals.line_with_species(self.appearance.energy_unit, batch.terms.species());
+        if self.xtb_selected_reaction() == Some(arrow) {
+            self.tab.xtb.ts_card.status = Some((
+                arrow,
+                super::card::Status::ReactionEnergy,
+                self.status.clone(),
+            ));
+        }
+        let preceding_ts = match self.xtb_ts_card_display_result(arrow) {
+            super::card::ArrowResult::Found(result) => vec![Arc::downgrade(result)],
+            _ => Vec::new(),
+        };
+        self.error = false;
+        let summaries = &mut self.tab.xtb.energy_state.summaries;
+        summaries.retain(|s| s.terms.arrow() != arrow || s.terms.level() != level);
+        summaries.push(Summary {
+            terms: batch.terms,
+            barrier_refusal: batch.barrier_refusal,
+            preceding_ts,
+        });
+        self.xtb_follow_energy_batch_profile(arrow, &batch.unverified_searches);
+        self.xtb_show_reaction_energy(arrow, level);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app::xtb) fn xtb_complete_added_hydrogen(
         &mut self,
-        serial: u64,
         pending: super::super::Pending,
     ) -> Task<Message> {
         let Some(batch) = &mut self.tab.xtb.energy_state.batch else {
             return Task::none();
         };
-        if !batch.is_current(&self.tab.doc) {
-            let reason = "Reaction energy stopped: the reaction changed";
+        if let Err(reason) = batch.terms.accept_hydrogen(
+            &self.tab.doc,
+            pending.result,
+            pending.frames.into_iter().next(),
+        ) {
+            let reason = stop_text(reason);
             self.tab.xtb.energy_state.stop(reason);
             self.status = reason.into();
             return Task::none();
         }
-        let frame = batch
-            .species
-            .get(batch.next)
-            .filter(|species| batch.active == Some(serial) && species.atoms.is_empty())
-            .and_then(|species| {
-                pending.frames.into_iter().next().filter(|frame| {
-                    matching(&pending.result, frame, species, batch.task, batch.level)
-                })
-            });
-        let Some(frame) = frame else {
-            let reason = "Reaction energy stopped: the H₂ optimization did not converge";
-            self.tab.xtb.energy_state.stop(reason);
-            self.status = reason.into();
-            return Task::none();
-        };
-        batch.inputs.push(Input {
-            attachment: None,
-            result: Arc::new(pending.result),
-            previous: Vec::new(),
-            calculation_frame: Some(Arc::new(frame)),
-        });
-        batch.next += 1;
         batch.active = None;
         self.xtb_reaction_energy_next()
     }
@@ -571,35 +319,23 @@ impl App {
         let Some(batch) = &mut self.tab.xtb.energy_state.batch else {
             return Task::none();
         };
-        if !batch.is_current(&self.tab.doc) {
-            let reason = "Reaction energy stopped: the reaction changed";
-            self.tab.xtb.energy_state.stop(reason);
-            self.status = reason.into();
-            self.error = false;
-            return Task::none();
-        }
-        if matches!(self.tab.xtb.outcome, Some(Outcome::Review(_))) {
-            batch.review = true;
-            self.status = format!("Reaction energy paused · {}", self.status);
-            return Task::none();
-        }
-        let input = matches!(self.tab.xtb.outcome, Some(Outcome::Done { .. }))
-            .then(|| {
-                batch
-                    .species
-                    .get(batch.next)
-                    .and_then(|species| completed(&self.tab.doc, species, batch.task, batch.level))
-            })
-            .flatten();
-        let Some(input) = input else {
-            let reason = "Reaction energy stopped: the species optimization did not converge";
-            self.tab.xtb.energy_state.stop(reason);
-            self.status = reason.into();
-            self.error = false;
-            return Task::none();
+        let accepted = match self.tab.xtb.outcome {
+            Some(Outcome::Done { .. }) => batch.terms.accept_stored(&self.tab.doc),
+            _ if !batch.terms.is_current(&self.tab.doc) => Err(StopReason::ReactionChanged),
+            Some(Outcome::Review(_)) => {
+                batch.review = true;
+                self.status = format!("Reaction energy paused · {}", self.status);
+                return Task::none();
+            }
+            _ => Err(StopReason::SpeciesNotConverged),
         };
-        batch.inputs.push(input);
-        batch.next += 1;
+        if let Err(reason) = accepted {
+            let reason = stop_text(reason);
+            self.tab.xtb.energy_state.stop(reason);
+            self.status = reason.into();
+            self.error = false;
+            return Task::none();
+        }
         batch.active = None;
         batch.review = false;
         self.xtb_reaction_energy_next()
@@ -627,30 +363,28 @@ impl App {
     ) -> Vec<(&'a Summary, EndpointResult)> {
         let mut valid: Vec<(&Summary, EndpointResult)> = Vec::new();
         for summary in self.tab.xtb.energy_state.summaries.iter().rev() {
-            if summary.arrow != arrow
-                || valid.iter().any(|(kept, _)| kept.level == summary.level)
+            if summary.terms.arrow() != arrow
+                || valid
+                    .iter()
+                    .any(|(kept, _)| kept.terms.level() == summary.terms.level())
                 || newer_ts.is_some_and(|result| {
                     !summary
                         .preceding_ts
                         .iter()
                         .any(|previous| xtb::is(previous, result))
                 })
-                || snapshot(doc, arrow, &summary.species).as_ref() != Some(&summary.snapshot)
             {
                 continue;
             }
-            if let Some(result) = profile_data(
-                doc,
-                &summary.species,
-                summary.inputs.iter(),
-                summary.task,
-                summary.level,
-            ) {
+            if let Some(result) = summary.terms.result(doc) {
                 valid.push((summary, result));
             }
         }
         let level = self.xtb_level().effective();
-        if let Some(index) = valid.iter().position(|(summary, _)| summary.level == level) {
+        if let Some(index) = valid
+            .iter()
+            .position(|(summary, _)| summary.terms.level() == level)
+        {
             let shown = valid.remove(index);
             valid.insert(0, shown);
         }
@@ -669,7 +403,9 @@ impl App {
         let shown = candidates.next().map(|(_, result)| result);
         (
             shown,
-            candidates.map(|(summary, _)| summary.level).collect(),
+            candidates
+                .map(|(summary, _)| summary.terms.level())
+                .collect(),
         )
     }
 
@@ -683,7 +419,9 @@ impl App {
         let state = &self.tab.xtb.energy_state;
         let mut candidates = self.xtb_energy_candidates(doc, arrow, newer_ts).into_iter();
         let shown = candidates.next();
-        let others = candidates.map(|(summary, _)| summary.level).collect();
+        let others = candidates
+            .map(|(summary, _)| summary.terms.level())
+            .collect();
         let summary = shown.as_ref().map(|(summary, _)| *summary);
         let result = if let Some(serial) = finishing_serial {
             state.finishing_result(doc, arrow, serial)
@@ -691,10 +429,11 @@ impl App {
             shown.map(|(_, result)| result)
         };
         // Like a summary, a running batch speaks only for unchanged chemistry.
-        let refusal = match state.batch.as_ref().filter(|batch| {
-            batch.arrow == arrow
-                && snapshot(doc, arrow, &batch.species).as_ref() == Some(&batch.snapshot)
-        }) {
+        let refusal = match state
+            .batch
+            .as_ref()
+            .filter(|batch| batch.terms.arrow() == arrow && batch.terms.is_current(doc))
+        {
             Some(batch) => batch.barrier_refusal.as_deref(),
             None => summary.and_then(|summary| summary.barrier_refusal.as_deref()),
         };
@@ -707,7 +446,7 @@ impl App {
             .energy_state
             .summaries
             .iter()
-            .any(|summary| summary.arrow == arrow)
+            .any(|summary| summary.terms.arrow() == arrow)
     }
 
     pub(in crate::app::xtb) fn xtb_energy_status(&self, arrow: u64) -> Option<String> {
@@ -718,7 +457,7 @@ impl App {
         Some(
             result
                 .totals
-                .line_with_species(self.appearance.energy_unit, &summary.species),
+                .line_with_species(self.appearance.energy_unit, summary.terms.species()),
         )
     }
 
@@ -736,7 +475,7 @@ impl App {
             .results
             .iter()
             .find(|stored| {
-                input.attachment == Some(stored.attachment) && input.matches(&stored.result)
+                input.attachment() == Some(stored.attachment) && input.matches(&stored.result)
             })
             .map(|stored| Arc::clone(&stored.result))
     }
@@ -750,8 +489,12 @@ impl App {
         let (summary, result) = self
             .xtb_dock_energy_candidates(arrow, None)
             .into_iter()
-            .find(|(summary, _)| summary.level == level)?;
-        Some((&summary.species, &summary.inputs, result.totals))
+            .find(|(summary, _)| summary.terms.level() == level)?;
+        Some((
+            summary.terms.species(),
+            summary.terms.inputs(),
+            result.totals,
+        ))
     }
 
     pub(in crate::app::xtb) fn xtb_available_reaction_energy_level(
@@ -765,9 +508,9 @@ impl App {
             .filter(|level| {
                 candidates
                     .iter()
-                    .any(|(summary, _)| summary.level == *level)
+                    .any(|(summary, _)| summary.terms.level() == *level)
             })
-            .or_else(|| candidates.first().map(|(summary, _)| summary.level))
+            .or_else(|| candidates.first().map(|(summary, _)| summary.terms.level()))
     }
 
     fn xtb_dock_energy_candidates(
@@ -791,7 +534,11 @@ impl App {
         others: Vec<Level>,
     ) -> Option<Element<'_, Message>> {
         let state = &self.tab.xtb.energy_state;
-        if let Some(batch) = state.batch.as_ref().filter(|batch| batch.arrow == arrow) {
+        if let Some(batch) = state
+            .batch
+            .as_ref()
+            .filter(|batch| batch.terms.arrow() == arrow)
+        {
             let mut body =
                 column![line(state.progress().unwrap_or_default(), Tone::Muted)].spacing(6);
             if batch.review
@@ -812,7 +559,10 @@ impl App {
             );
         }
         let stopped = state.stopped.as_ref().filter(|(at, _)| *at == arrow);
-        let any = state.summaries.iter().any(|summary| summary.arrow == arrow);
+        let any = state
+            .summaries
+            .iter()
+            .any(|summary| summary.terms.arrow() == arrow);
         if stopped.is_none() && !any {
             return None;
         }
@@ -832,12 +582,12 @@ impl App {
                         Tone::Warning,
                     ));
                 }
-                Some((summary, _)) if showing_batch && summary.reused > 0 => {
+                Some((summary, _)) if showing_batch && summary.terms.reused() > 0 => {
                     body = body.push(line(
                         format!(
                             "Reused {} current species result{}",
-                            summary.reused,
-                            if summary.reused == 1 { "" } else { "s" }
+                            summary.terms.reused(),
+                            if summary.terms.reused() == 1 { "" } else { "s" }
                         ),
                         Tone::Muted,
                     ));

@@ -1285,7 +1285,7 @@ impl App {
                 Ok(pending) => {
                     self.tab.xtb.run = None;
                     if reaction_energy && pending.launch.atoms.iter().all(Option::is_none) {
-                        return self.xtb_complete_added_hydrogen(serial, pending);
+                        return self.xtb_complete_added_hydrogen(pending);
                     }
                     self.xtb_store(pending, false);
                     if reaction_energy {
