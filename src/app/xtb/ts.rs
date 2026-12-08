@@ -368,7 +368,7 @@ impl Session {
         (self.extras.num_imaginary >= 2
             && atoms > 0
             && saved_search(result).is_none_or(|search| search.arrow == Some(self.arrow))
-            && (5..=24).contains(&energies.len())
+            && (5..=qcdata::MAX_TS_IMAGES).contains(&energies.len())
             && self.extras.image_positions.len() == energies.len()
             && self
                 .extras
@@ -929,7 +929,8 @@ impl App {
             return Some(job::SearchPath::Finer(request.images));
         };
         let energies = path_energies(result);
-        let fallback = || job::SearchPath::Finer((energies.len() + 5).clamp(request.images, 24));
+        let fallback =
+            || job::SearchPath::Finer(qcdata::finer_ts_images(energies.len()).max(request.images));
         let Some(session) = self.tab.xtb.ts_sessions.get(result) else {
             return Some(fallback());
         };
@@ -942,7 +943,7 @@ impl App {
                 if Level::of(settings).solvent() == request.solvent)
             || result.input_frame != Some(launch.frame.hash())
             || self.xtb_ts_search_stale(result)
-            || !(5..=24).contains(&energies.len())
+            || !(5..=qcdata::MAX_TS_IMAGES).contains(&energies.len())
             || images.len() != energies.len()
             || images
                 .iter()
