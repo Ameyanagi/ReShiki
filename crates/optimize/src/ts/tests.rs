@@ -378,6 +378,60 @@ impl Potential for TargetTriangle {
 }
 
 #[test]
+fn explicit_ts_guess_is_checked_against_endpoint_energies() {
+    struct ElevatedTriangle(Triangle);
+
+    impl Potential for ElevatedTriangle {
+        fn evaluate(
+            &mut self,
+            x: &[f64],
+            g: &mut [f64],
+            accuracy: Accuracy,
+        ) -> Result<f64, EvalError> {
+            let energy = self.0.evaluate(x, g, accuracy)?;
+            // Offset the whole neighbourhood of the saddle while leaving its
+            // gradient and Hessian unchanged and both endpoints at zero.
+            let raised = (1.5..1.9).contains(&endpoint::distance(x, 0, 1));
+            Ok(if raised { energy + 60. } else { energy })
+        }
+
+        fn hessian(&mut self, x: &[f64], h: &mut [f64]) -> Option<Result<(), EvalError>> {
+            self.0.hessian(x, h)
+        }
+    }
+
+    let search = Search {
+        numbers: &[1; 3],
+        masses_amu: &[1., 2., 4.],
+        reactant: &triangle(1.1),
+        product: &triangle(2.3),
+        options: &TsOptions::default(),
+    };
+    let mut potential = ElevatedTriangle(Triangle {
+        analytic: true,
+        ..Default::default()
+    });
+    let error = refine_with_verification(
+        &mut potential,
+        &search,
+        &triangle(1.7),
+        |event| {
+            if matches!(event, Event::Stage(Stage::Frequencies)) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+        |_, _, _| Ok((false, ())),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, TsError::InvalidSaddle(reason) if reason.contains("above the higher endpoint")),
+        "{error}"
+    );
+}
+
+#[test]
 fn geometry_refinement_reoptimizes_on_target_and_verifies_its_own_barrier() {
     let reactant = triangle(1.1);
     let product = triangle(2.3);
@@ -850,6 +904,118 @@ fn saved_band_checks_its_climbing_image_before_saddle_work() {
         assert_eq!(potential.evaluations, 0);
         assert_eq!(potential.hessians, 0);
     }
+}
+
+#[test]
+fn unphysical_refinement_is_rejected_before_frequency_analysis() {
+    let path = saved_triangle_band();
+    let search = Search {
+        numbers: &[1; 3],
+        masses_amu: &[1., 2., 4.],
+        reactant: &path[0].positions,
+        product: &path[4].positions,
+        options: &TsOptions::default(),
+    };
+    let band = neb::Band::from_saved(&path, search.masses_amu, true);
+    let peak = &band.path[band.climbing];
+    let mut collapsed = peak.clone();
+    collapsed.positions[0..6].copy_from_slice(&[0., 0., 0., 0., 0., 0.31]);
+    let mut compressed = collapsed.clone();
+    compressed.positions[5] = 0.4 / crate::ANGSTROM_PER_BOHR;
+    let mut too_high = peak.clone();
+    too_high.energy += 60.;
+    for (point, reason, detail) in [
+        (collapsed, SaddleReason::EnergyCeiling, "atoms 1 and 2"),
+        (
+            compressed,
+            SaddleReason::MinimumRadiusExhausted,
+            "0.400 Å apart",
+        ),
+        (
+            too_high,
+            SaddleReason::HessianBudgetExhausted,
+            "above the path",
+        ),
+    ] {
+        let mut potential = Counted {
+            potential: &mut Triangle::default(),
+            evaluations: 0,
+            hessians: 0,
+        };
+        let refinement = saddle::Refinement {
+            point,
+            converged: false,
+            reason,
+            diagnostics: vec![],
+            hessian: None,
+        };
+        let mut stages = Vec::new();
+        let error = characterize(
+            &mut potential,
+            &search,
+            &band,
+            [path[0].clone(), path[4].clone()],
+            SaddleReference::band(&band),
+            refinement,
+            &mut |event| {
+                if let Event::Stage(stage) = event {
+                    stages.push(stage);
+                }
+                ControlFlow::Break(())
+            },
+            &mut |_, _, _| -> Result<(bool, ()), TsError> {
+                unreachable!("invalid saddles cannot reach the worker check")
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(detail), "{error}");
+        assert!(stages.is_empty());
+        assert_eq!(potential.hessians, 0);
+    }
+}
+
+#[test]
+fn higher_midpoint_within_a_plausible_range_remains_an_unverified_candidate() {
+    let path = saved_triangle_band();
+    let search = Search {
+        numbers: &[1; 3],
+        masses_amu: &[1., 2., 4.],
+        reactant: &path[0].positions,
+        product: &path[4].positions,
+        options: &TsOptions::default(),
+    };
+    let band = neb::Band::from_saved(&path, search.masses_amu, true);
+    let mut point = band.path[band.climbing].clone();
+    point.energy += 12. / KCAL_PER_HARTREE;
+    let mut potential = Counted {
+        potential: &mut Triangle {
+            analytic: true,
+            ..Default::default()
+        },
+        evaluations: 0,
+        hessians: 0,
+    };
+    let (report, ()) = characterize(
+        &mut potential,
+        &search,
+        &band,
+        [path[0].clone(), path[4].clone()],
+        SaddleReference::band(&band),
+        saddle::Refinement {
+            point,
+            converged: false,
+            reason: SaddleReason::EnergyCeiling,
+            diagnostics: vec![],
+            hessian: None,
+        },
+        &mut proceed,
+        &mut |_, _, _| Ok((false, ())),
+    )
+    .unwrap();
+    assert_eq!(report.saddle_reason, SaddleReason::EnergyCeiling);
+    assert!(!report.saddle_converged);
+    assert!(!report.frequencies_cm1.is_empty());
+    assert!(report.irc.is_none());
 }
 
 #[test]

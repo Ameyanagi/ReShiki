@@ -3,9 +3,11 @@ use super::ts_plan::{self, Ambiguity, Side, TsPlan, TsPlanError};
 use super::{Participant, Reaction, Role, molecules, whole_molecules};
 use crate::chemistry::{ELEMENTS, document as chemistry};
 use crate::document::{Document, Point};
+use reshiki_qcdata::MAX_TS_IMAGES;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
+mod arrow;
 #[doc(hidden)]
 pub mod hydrogen;
 #[doc(hidden)]
@@ -14,14 +16,20 @@ pub mod scheme;
 pub mod sheet;
 #[doc(hidden)]
 pub mod species;
+#[doc(hidden)]
+pub use arrow::{
+    Candidate, Card, Choices, Review, ReviewedArrow, Search, accept, barrier_available, review,
+};
 
 #[cfg(test)]
 mod tests;
 
 pub const HYDROGEN: &str = "H₂";
+const COEFFICIENT_NOTE: &str = "Expand coefficients to review a one-to-one atom map";
 pub const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
 pub const NO_CHANGE_NOTE: &str = "No bond changes. Pick one pair. ReShiki matches the rest.";
 pub const DEFAULT_PATH_POINTS: &str = "15";
+pub const MIN_PATH_POINTS: usize = 10;
 pub const HYDROGEN_CHOICE_NOTE: &str =
     "Two ways fit. Click the amber H, then the atom that gets it.";
 
@@ -30,8 +38,10 @@ pub fn path_images(points: &str) -> Result<usize, String> {
         .trim()
         .parse::<usize>()
         .ok()
-        .filter(|points| (10..=20).contains(points))
-        .ok_or_else(|| "Enter a whole number from 10 to 20 for the path points.".into())
+        .filter(|points| (MIN_PATH_POINTS..=MAX_TS_IMAGES).contains(points))
+        .ok_or_else(|| {
+            format!("Enter a whole number from {MIN_PATH_POINTS} to {MAX_TS_IMAGES} for the path points.")
+        })
 }
 
 pub fn hydrogen_note(ambiguity: Ambiguity) -> &'static str {

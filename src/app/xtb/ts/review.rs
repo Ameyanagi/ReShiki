@@ -3,7 +3,9 @@ use super::super::{
     Action as XtbAction, CalcTask, Page, available,
     tone::{Tone, line},
 };
-use super::{Action as TsAction, Retry, energy::Species, scheme};
+use super::{
+    Action as TsAction, Retry, card, energy::Species, path_energies, saved_search, scheme,
+};
 use crate::app::reaction_mapping::{Preview, calculate};
 use crate::app::xtb::level::Use;
 use crate::app::{App, InspectorTab, Message};
@@ -11,14 +13,15 @@ use crate::canvas::{BondChangeKind, BondChangeMark, HydrogenChip, HydrogenTone, 
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
+use reshiki::qcdata::finer_ts_images;
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
 pub(super) use reshiki::reactions::review::hydrogen::HydrogenPin;
-use reshiki::reactions::review::hydrogen::{PinProblem, pin_hydrogens, sides, solve_hydrogens};
+use reshiki::reactions::review::hydrogen::{add_pin, sides, solve_hydrogens};
 pub(in crate::app) use reshiki::reactions::review::scheme::reaction_arrow;
 use reshiki::reactions::review::with_roles;
 use reshiki::reactions::{
     self,
-    ts_plan::{self, MapReview, PinRefusal, Side, TsPlan, TsPlanError},
+    ts_plan::{self, MapReview, Side, TsPlan, TsPlanError},
 };
 use std::sync::{
     Arc,
@@ -42,8 +45,8 @@ pub(in crate::app::xtb) struct EndpointWarning {
     cycle: Option<u64>,
 }
 
-use reshiki::reactions::review::sheet::{self, MAP_CHANGED_NOTE, Mapping, PinEdit, Sheet};
-use reshiki::reactions::review::{DEFAULT_PATH_POINTS, hydrogen_note};
+use reshiki::reactions::review::sheet::{self, Mapping, PinEdit, Sheet};
+use reshiki::reactions::review::{Card, DEFAULT_PATH_POINTS, hydrogen_note};
 pub(super) use reshiki::reactions::review::{NO_CHANGE_NOTE, SHAPE_NOTE};
 pub(super) use sheet::barrier_refusal;
 /// Why "Orbitals along the path" waits when the map forms no bond.
@@ -489,42 +492,6 @@ enum Notice<'a> {
     Hint(&'static str),
 }
 
-/// Why two clicked atoms cannot be pinned together, shown at the pair.
-fn refusal(doc: &Document, a: u64, b: u64, taken: bool) -> Option<String> {
-    let (x, y) = (doc.atom(a)?, doc.atom(b)?);
-    let name = |atom: &reshiki::document::Atom| match atom.isotope {
-        0 => atom.element.clone(),
-        mass => format!("{mass}{}", atom.element),
-    };
-    if x.element != y.element {
-        Some(format!("{} → {}: different elements", x.element, y.element))
-    } else if x.isotope != y.isotope {
-        Some(format!("{} → {}: different isotopes", name(x), name(y)))
-    } else if taken {
-        Some("Already pinned. Click its chip to unpin.".into())
-    } else {
-        None
-    }
-}
-
-/// Why a hydrogen cannot go from `donor` to `acceptor`, shown at the pair.
-fn transfer_refusal(doc: &Document, donor: u64, acceptor: u64, refusal: PinRefusal) -> String {
-    let label = |id| {
-        doc.atom(id).map_or_else(
-            || "?".into(),
-            |atom| format!("{}{}", atom.element, atom.map_num),
-        )
-    };
-    let (d, a) = (label(donor), label(acceptor));
-    let reason = match (refusal.donor, refusal.pinned) {
-        (true, false) => format!("{d} keeps its H"),
-        (true, true) => format!("{d} has no other H to give"),
-        (false, false) => format!("{a} gains no H"),
-        (false, true) => format!("{a} gains no other H"),
-    };
-    format!("{d} → {a}: {reason}")
-}
-
 pub(in crate::app::xtb) struct Dialog {
     sheet: Sheet,
     id: u64,
@@ -793,16 +760,9 @@ impl Dialog {
         }))
     }
 
-    fn image_field(&self) -> &str {
-        if self.retry.is_some() {
-            "20"
-        } else {
-            &self.path_points
-        }
-    }
-
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
     fn images(&self) -> Result<usize, String> {
-        reshiki::reactions::review::path_images(self.image_field())
+        reshiki::reactions::review::path_images(&self.path_points)
     }
 
     fn refresh(&mut self, source: &Document, candidate: &Document) {
@@ -929,7 +889,7 @@ impl Dialog {
         self.sheet.can_run(
             species,
             self.scheme.is_some(),
-            self.image_field(),
+            &self.path_points,
             self.pin_edit(),
         )
     }
@@ -985,7 +945,7 @@ impl Dialog {
 
     fn validate(&self) -> Result<Vec<Species>, String> {
         self.sheet
-            .reviewed(self.scheme.is_some(), self.image_field(), self.pin_edit())
+            .reviewed(self.scheme.is_some(), &self.path_points, self.pin_edit())
     }
 
     fn needs_review(&self) -> bool {
@@ -1120,7 +1080,7 @@ impl Dialog {
                 let taken = [a, b]
                     .iter()
                     .any(|&id| pair_of(&self.pins, id).is_some() || user_number(id).is_some());
-                if let Some(reason) = refusal(&source, a, b, taken) {
+                if let Some(reason) = sheet::pair_refusal(&source, a, b, taken) {
                     self.pins.refused = Some((vec![a, b], reason));
                     Task::none()
                 } else {
@@ -1201,34 +1161,17 @@ impl Dialog {
         if let Some((source, candidate)) = self.documents(doc)
             && let Ok(plan) = &self.plan
         {
-            let mut pins = self.pins.hydrogens.clone();
-            let refusal = match HydrogenPin::new(&candidate, self.arrow, donor, acceptor) {
-                Some(pin) => {
-                    pins.push(pin);
-                    pin_hydrogens(&candidate, self.arrow, &mut plan.clone(), &pins).err()
-                }
-                None => Some((
-                    0,
-                    PinProblem::Fit(PinRefusal {
-                        donor: true,
-                        pinned: false,
-                    }),
-                )),
-            };
-            match refusal {
-                None => {
-                    self.pins.hydrogens = pins;
-                    self.refresh(&source, &candidate);
-                }
-                Some((_, problem)) => {
-                    let reason = match problem {
-                        PinProblem::Fit(refusal) => {
-                            transfer_refusal(&candidate, donor, acceptor, refusal)
-                        }
-                        PinProblem::MapChanged => MAP_CHANGED_NOTE.into(),
-                    };
-                    self.pins.refused = Some((vec![donor, acceptor], reason));
-                }
+            let mut plan = plan.clone();
+            match add_pin(
+                &candidate,
+                self.arrow,
+                &mut plan,
+                &mut self.pins.hydrogens,
+                donor,
+                acceptor,
+            ) {
+                Ok(_) => self.refresh(&source, &candidate),
+                Err(reason) => self.pins.refused = Some((vec![donor, acceptor], reason)),
             }
         }
         self.sync_rings();
@@ -1507,23 +1450,7 @@ pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Messa
 
 impl App {
     pub(in crate::app) fn xtb_reaction_supports_barrier(&self, arrow: u64) -> bool {
-        if !reaction_arrow(&self.tab.doc, arrow) {
-            return false;
-        }
-        let Ok(source) = with_roles(&self.tab.doc, arrow) else {
-            return false;
-        };
-        let Ok(reaction) = reshiki::reaction_mapping::reaction(&source, arrow) else {
-            return false;
-        };
-        reaction.ready()
-            && reaction
-                .reactants
-                .iter()
-                .chain(&reaction.products)
-                .all(|participant| participant.coefficient == 1)
-            && species::shape(&source, reaction)
-                .is_ok_and(|shape| matches!(shape, (1, 1 | 2) | (2, 1)))
+        reshiki::reactions::review::barrier_available(&self.tab.doc, arrow).is_ok()
     }
 
     pub(in crate::app) fn xtb_can_calculate_reaction(&self, arrow: u64) -> bool {
@@ -1547,12 +1474,12 @@ impl App {
             return Task::none();
         }
         let choices = &self.tab.xtb.ts_card;
-        let mode = if choices.barrier {
-            Mode::TransitionState
-        } else {
-            Mode::Energy
-        };
-        let energy_fallback = choices.barrier && (choices.reaction_energy || choices.free_energy);
+        let (mode, energy_fallback) = Card {
+            barrier: choices.barrier,
+            reaction_energy: choices.reaction_energy,
+            free_energy: choices.free_energy,
+        }
+        .mode();
         self.xtb_review_open_inner(mode, Some(arrow), false, None, energy_fallback)
     }
 
@@ -1663,6 +1590,37 @@ impl App {
         self.xtb_review_open_inner(Mode::TransitionState, Some(arrow), true, Some(retry), false)
     }
 
+    pub(super) fn xtb_finer_path_images(&self, arrow: u64) -> Option<usize> {
+        // Prefer the request when an interrupted run leaves an older result in
+        // the card. Refinement requests reuse a band or a saddle.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let failed_images = self
+            .xtb_ts_failure(arrow)
+            .and_then(super::super::Failed::ts)
+            .filter(|request| matches!(request.retry, None | Some(Retry::FinerPath)))
+            .map(|request| request.images);
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+        let failed_images = None;
+        let images = failed_images.or_else(|| {
+            let card::ArrowResult::Found(result) = self.xtb_ts_card_result(arrow) else {
+                return None;
+            };
+            let band = saved_search(result)
+                .and_then(|search| search.refined_from)
+                .and_then(|id| self.xtb_ts_source(arrow, id))
+                .map_or(result, |parent| &parent.result);
+            let images = path_energies(band).len();
+            // An endpoint-only record does not establish the previous NEB density.
+            (images >= 5).then_some(images)
+        });
+        let Some(images) = images else {
+            // Legacy results with no band keep the original retry count.
+            return Some(20);
+        };
+        let finer = finer_ts_images(images);
+        (finer > images).then_some(finer)
+    }
+
     fn xtb_review_open_inner(
         &mut self,
         mode: Mode,
@@ -1755,6 +1713,14 @@ impl App {
             energy_fallback,
             free_energy,
         } = options;
+        let path_points = match retry {
+            Some(Retry::FinerPath) => self
+                .xtb_finer_path_images(arrow)
+                .ok_or_else(super::view::finer_path_limit_note)?
+                .to_string(),
+            Some(_) => "20".into(),
+            None => DEFAULT_PATH_POINTS.into(),
+        };
         let reaction = reactions::preview(doc, arrow)?;
         let source = with_roles(doc, arrow)?;
         let (sheet, changes) = Sheet::open(
@@ -1807,7 +1773,7 @@ impl App {
             endpoint_warning,
             task,
             free_energy,
-            path_points: DEFAULT_PATH_POINTS.into(),
+            path_points,
             edit_species,
             advanced: false,
             changes,
@@ -2085,36 +2051,38 @@ impl App {
 
     /// `shown`: the user ran it from the sheet, rather than it starting directly.
     fn xtb_review_run(&mut self, dialog: Dialog, shown: bool) -> Task<Message> {
-        let species = match dialog.validate() {
-            Ok(species) => species,
+        let arrow = dialog.arrow;
+        let energy_alone = dialog.energy_alone();
+        let reviewed = match dialog.sheet.reviewed_launch(
+            dialog.scheme.is_some(),
+            &dialog.path_points,
+            dialog.pin_edit(),
+            dialog.free_energy,
+            energy_alone,
+        ) {
+            Ok(reviewed) => reviewed,
             Err(error) => return self.review_error(error),
         };
-        let arrow = dialog.arrow;
         if let Some((index, source)) = &dialog.scheme {
             let input = (|| {
-                let images = dialog.images()?;
-                let plan = dialog.plan.as_ref().map_err(ToString::to_string)?;
-                let start = species::ts_state(&species, plan.start)?;
-                let proposal = dialog.mapping.proposal();
-                let document = match proposal {
+                let search = reviewed
+                    .search
+                    .ok_or("A scheme barrier needs a transition-state plan")?;
+                let document = match dialog.mapping.proposal() {
                     Some(proposal) => proposal.apply(&*dialog.detached(source)?, true)?,
                     None => source.as_ref().clone(),
                 };
                 Ok(scheme::run::TsInput {
                     document,
-                    plan: plan.clone(),
-                    images,
-                    charge: start.charge,
-                    multiplicity: start.multiplicity,
-                    automatic: proposal.is_some(),
+                    plan: search.plan,
+                    images: search.images,
+                    charge: search.charge,
+                    multiplicity: search.unpaired + 1,
+                    automatic: reviewed.automatic,
                 })
             })();
             return self.xtb_scheme_reviewed(*index, input);
         }
-        // Energy alone needs no map, so it writes none.
-        let energy_only = dialog.energy_only();
-        let energy_alone = dialog.energy_alone();
-        let proposal = dialog.mapping.proposal().filter(|_| !energy_alone);
         // The map a rerun will rebuild, remembered (or refreshed). A barrier
         // run writes the map it used. Energy alone writes none, so a rerun
         // finds the map the sheet opened with: the drawing's, or the
@@ -2154,7 +2122,7 @@ impl App {
             Err(error) => return self.review_error(error),
         }
         let scope = (self.tab.file_epoch, arrow);
-        if proposal.is_some()
+        if reviewed.automatic
             && let Ok(plan) = &dialog.plan
         {
             self.tab.xtb.ts_card.accept_automatic_map(scope, plan);
@@ -2171,44 +2139,26 @@ impl App {
                 .ts_card
                 .accept_reviewed_map(scope, key, energy_alone);
         }
-        match dialog.mode {
-            Mode::TransitionState if !energy_only => {
-                // A rerun of this reaction starts from the same hydrogen pins.
-                self.tab
-                    .xtb
-                    .ts_card
-                    .keep_hydrogen_pins(scope, dialog.pins.hydrogens.clone());
-                let Ok(images) = dialog.images() else {
-                    return Task::none();
-                };
-                let Ok(plan) = dialog.sheet.plan else {
-                    return Task::none();
-                };
-                let start = match species::ts_state(&species, plan.start) {
-                    Ok(start) => start,
-                    Err(error) => return self.review_error(error),
-                };
-                let unpaired = start.multiplicity - 1;
-                self.xtb_ts_begin(
-                    arrow,
-                    plan,
-                    images,
-                    (start.charge, unpaired),
-                    (
-                        dialog.free_energy,
-                        dialog.sheet.energy_fallback.then_some(species),
-                    ),
-                    dialog.retry,
-                )
-            }
-            Mode::TransitionState | Mode::Energy => {
-                let refusal = if energy_only {
-                    dialog.plan.as_ref().err().map(ToString::to_string)
-                } else {
-                    dialog.barrier_refusal()
-                };
-                self.xtb_reaction_energy_begin(arrow, species, dialog.task, refusal)
-            }
+        if let Some(search) = reviewed.search {
+            self.tab
+                .xtb
+                .ts_card
+                .keep_hydrogen_pins(scope, dialog.pins.hydrogens);
+            self.xtb_ts_begin(
+                arrow,
+                search.plan,
+                search.images,
+                (search.charge, search.unpaired),
+                (reviewed.free_energy, search.endpoint_fallback),
+                dialog.retry,
+            )
+        } else {
+            self.xtb_reaction_energy_begin(
+                arrow,
+                reviewed.species,
+                dialog.task,
+                reviewed.barrier_refusal,
+            )
         }
     }
 }
