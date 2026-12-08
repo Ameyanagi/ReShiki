@@ -215,7 +215,7 @@ fn endpoint_value(
 ) -> StepValue {
     let mut value = StepValue::empty(step.arrow, request.level);
     value.transition_state_requested =
-        options.transition_state() || step.skipped_barrier().is_some();
+        options.transition_state() || plan::skipped_barrier(step).is_some();
     let sum = |terms: &[super::super::plan::Term], free| {
         super::super::plan::sum_energy(terms.iter().copied(), |index| {
             species_energy(minima.values.get(&index)?, free)
@@ -314,7 +314,8 @@ fn calculate(
             }
         }
     }
-    if let (Some(species), Some(&(index, ..))) = (request.plan.detached_reference(), active.first())
+    if let (Some(species), Some(&(index, ..))) =
+        (plan::detached_reference(&request.plan), active.first())
         && needed.insert(species)
     {
         owners.push((species, index));
@@ -353,7 +354,7 @@ fn calculate(
                 // Suppressing pending thermal quantities must not erase the
                 // original request to verify a transition-state connection.
                 value.transition_state_requested =
-                    options.transition_state() || step.skipped_barrier().is_some();
+                    options.transition_state() || plan::skipped_barrier(step).is_some();
                 if value.energy.is_some() {
                     emit(EventKind::Endpoints { index, value });
                 }

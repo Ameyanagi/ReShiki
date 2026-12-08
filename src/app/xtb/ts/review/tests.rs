@@ -1421,7 +1421,7 @@ fn edit_map_hands_off_the_inferred_proposal_without_editing_the_drawing() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
 fn an_ambiguous_added_species_map_can_skip_its_barrier_and_keep_the_scheme_open() {
-    let (doc, plan) = scheme::plan::Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let before = doc.clone();
     let mut app = self::app(doc, plan.arrows[0]);
     app.tab.selected = plan.arrows;
@@ -1473,7 +1473,7 @@ async fn next_scheme_review(task: Task<Message>) -> Message {
 #[tokio::test]
 async fn a_balanced_hydrogenation_without_catalyst_keeps_the_scheme_energy() {
     for free_energy in [false, true] {
-        let (doc, plan) = scheme::plan::Plan::example();
+        let (doc, plan) = scheme::plan::example();
         let before = doc.clone();
         let second = plan.arrows[1];
         let mut app = self::app(doc, second);
@@ -1550,7 +1550,7 @@ async fn a_balanced_hydrogenation_without_catalyst_keeps_the_scheme_energy() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[tokio::test]
 async fn a_failed_map_continues_to_the_next_barrier_review() {
-    let (doc, plan) = scheme::plan::Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let first = plan.arrows[0];
     let second = plan.arrows[1];
     let mut app = self::app(doc.clone(), first);

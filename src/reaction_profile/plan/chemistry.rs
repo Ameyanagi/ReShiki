@@ -1,10 +1,9 @@
 //! Exact atom/isotope/charge accounting and single-molecule inputs.
 use super::{Species, Step, Term, add_term};
-use crate::app::xtb::ts::{card, review::species as composition};
-use reshiki::chemistry::{self, document};
-use reshiki::document::{Document, Point};
-use reshiki::reactions::review::HYDROGEN;
-use reshiki::xtb_data::species::calculation;
+use crate::chemistry::{self, document};
+use crate::document::{Document, Point};
+use crate::reactions::review::HYDROGEN;
+use crate::xtb_data::species::{self as composition, calculation, compound_label, molecule_name};
 use std::collections::BTreeMap;
 
 type Builtin = (
@@ -32,7 +31,7 @@ const BUILTINS: &[Builtin] = &[
     DIHYDROGEN,
 ];
 
-pub(in crate::app::xtb::ts) fn addition_note(label: &str, coefficient: u32) -> String {
+pub fn addition_note(label: &str, coefficient: u32) -> String {
     if coefficient == 1 {
         format!("Balanced by adding {label}")
     } else {
@@ -204,8 +203,8 @@ pub(super) fn inventory(
 /// Compound numbering is an instance label; the descriptive name remains
 /// available separately for the expanded setup and result views.
 pub(super) fn labels(doc: &Document, atoms: &[u64], formula: &str) -> (String, String) {
-    let number = card::compound_label(doc, atoms);
-    let name = card::molecule_name(doc, atoms).unwrap_or(formula);
+    let number = compound_label(doc, atoms);
+    let name = molecule_name(doc, atoms).unwrap_or(formula);
     (number.unwrap_or(name).to_owned(), name.to_owned())
 }
 
@@ -213,7 +212,7 @@ pub(super) fn molecule(doc: &Document, atoms: &[u64]) -> Result<Species, String>
     let calculation = calculation(doc, atoms);
     let prepared = document::prepare(&calculation).map_err(|error| error.to_string())?;
     let first = *atoms.first().ok_or("A reaction species has no atoms")?;
-    let (charge, multiplicity) = reshiki::science::drawn_state(&calculation, first);
+    let (charge, multiplicity) = crate::science::drawn_state(&calculation, first);
     let composition = Composition {
         atoms: composition::prepared_counts(&prepared)?,
         charge: i64::from(charge),
@@ -229,7 +228,7 @@ pub(super) fn molecule(doc: &Document, atoms: &[u64]) -> Result<Species, String>
             )
             .ok_or("Electron count overflow")
         })?;
-    crate::app::xtb::state::electrons(
+    crate::reactions::review::electrons(
         u32::try_from(protons).map_err(|_| "The molecule has too many electrons")?,
         charge,
         multiplicity.saturating_sub(1),
@@ -242,7 +241,7 @@ pub(super) fn molecule(doc: &Document, atoms: &[u64]) -> Result<Species, String>
         "{}/{charge}/{multiplicity}",
         identity.unwrap_or_else(|| format!(
             "drawn:{atoms:?}:{}",
-            reshiki::science::baseline(&calculation, atoms)
+            crate::science::baseline(&calculation, atoms)
         ))
     );
     let formula = composition::formula(&composition.atoms);
@@ -265,7 +264,7 @@ pub(super) fn molecule(doc: &Document, atoms: &[u64]) -> Result<Species, String>
 fn molecular_identity(state: &chemistry::stereo::perception::State) -> Option<String> {
     // Naming intentionally removes explicit unknown stereo. Calculation reuse
     // cannot establish a conformer correspondence across that boundary.
-    if reshiki::molecule_names::unknown_atom_units(state)
+    if crate::molecule_names::unknown_atom_units(state)
         .into_iter()
         .any(|unknown| unknown)
         || state
@@ -276,13 +275,13 @@ fn molecular_identity(state: &chemistry::stereo::perception::State) -> Option<St
     {
         return None;
     }
-    let identity = reshiki::molecule_names::canonical_identity(state).ok()?;
+    let identity = crate::molecule_names::canonical_identity(state).ok()?;
     let normalized = chemistry::smiles::prepare(&identity)
         .ok()
         // Canonical identity stores M/P axes in reserved atom maps. Decode
         // them before re-encoding, since ordinary maps are otherwise removed.
-        .and_then(|prepared| reshiki::molecule_names::apply_axis_markers(&prepared.state).ok())
-        .and_then(|state| reshiki::molecule_names::canonical_identity(&state).ok());
+        .and_then(|prepared| crate::molecule_names::apply_axis_markers(&prepared.state).ok())
+        .and_then(|state| crate::molecule_names::canonical_identity(&state).ok());
     Some(normalized.unwrap_or(identity))
 }
 
@@ -326,7 +325,7 @@ mod tests {
         let neighbor = doc.add_atom("O", Point::new(80., 0.));
         doc.atom_mut(neighbor).unwrap().charge = -1;
         doc.add_bond(water, neighbor, 0, "plain");
-        assert_eq!(reshiki::science::drawn_state(&doc, water), (-1, 1));
+        assert_eq!(crate::science::drawn_state(&doc, water), (-1, 1));
         let isolated = molecule(&doc, &[water]).unwrap();
         assert_eq!((isolated.charge, isolated.multiplicity), (0, 1));
         assert_eq!(isolated.formula, "H2O");
@@ -335,7 +334,7 @@ mod tests {
         atom.explicit_h = 1;
         atom.no_implicit = true;
         atom.radical_electrons = 1;
-        assert_eq!(reshiki::science::drawn_state(&doc, water), (0, 2));
+        assert_eq!(crate::science::drawn_state(&doc, water), (0, 2));
         let isolated = molecule(&doc, &[water]).unwrap();
         assert_eq!((isolated.charge, isolated.multiplicity), (0, 1));
     }
@@ -404,14 +403,14 @@ mod tests {
         let first = molecular_identity(&state).unwrap();
         assert_eq!(
             first,
-            reshiki::molecule_names::canonical_identity(&state).unwrap()
+            crate::molecule_names::canonical_identity(&state).unwrap()
         );
         assert_eq!(first.matches(":90000").count(), 2);
         state.metadata.bonds[axis].stereo = 7;
         let second = molecular_identity(&state).unwrap();
         assert_eq!(
             second,
-            reshiki::molecule_names::canonical_identity(&state).unwrap()
+            crate::molecule_names::canonical_identity(&state).unwrap()
         );
         assert_ne!(first, second);
     }

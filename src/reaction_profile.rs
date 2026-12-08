@@ -14,6 +14,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 mod geometry;
+#[doc(hidden)]
+pub mod plan;
 mod source;
 #[doc(hidden)]
 pub use geometry::{

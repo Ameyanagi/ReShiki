@@ -1,6 +1,6 @@
 //! Resolve the current drawing sources of saved energy profiles.
 
-use super::{reaction_key, source_key};
+use super::{plan::Plan, reaction_key, source_key};
 use crate::document::Document;
 use crate::graphics::EnergyProfile;
 use crate::reactions::{self, Reaction, Role};
@@ -9,22 +9,10 @@ use std::collections::BTreeSet;
 
 /// Resolve every authored step before treating a linked figure as current.
 /// Version 43 figures may carry only a chemistry key for a later step.
-/// The scheme planner supplies the fingerprint for a drawn resting state.
-pub fn source_reactions(
-    doc: &Document,
-    profile: &EnergyProfile,
-    resting_fingerprint: impl FnOnce(&Document, &[Reaction], Option<u64>) -> Option<String>,
-) -> Option<Vec<Reaction>> {
+pub fn source_reactions(doc: &Document, profile: &EnergyProfile) -> Option<Vec<Reaction>> {
     let cycle = linked_cycle(doc, profile);
     let reactions = source_reaction_prefix_from(doc, profile, cycle.as_ref());
-    matches_sources(
-        doc,
-        profile,
-        cycle.as_ref(),
-        &reactions,
-        resting_fingerprint,
-    )
-    .then_some(reactions)
+    matches_sources(doc, profile, cycle.as_ref(), &reactions).then_some(reactions)
 }
 
 fn linked_cycle(doc: &Document, profile: &EnergyProfile) -> Option<Document> {
@@ -42,14 +30,13 @@ pub fn matches_sources(
     profile: &EnergyProfile,
     cycle: Option<&Document>,
     reactions: &[Reaction],
-    resting_fingerprint: impl FnOnce(&Document, &[Reaction], Option<u64>) -> Option<String>,
 ) -> bool {
     if reactions.is_empty() || reactions.len() != profile.steps.len() {
         return false;
     }
     let drawing = cycle.unwrap_or(doc);
     let cycle_id = cycle.and(profile.source);
-    resting_fingerprint(drawing, reactions, cycle_id) == profile.resting_source_key
+    Plan::resting_fingerprint(drawing, reactions, cycle_id) == profile.resting_source_key
 }
 
 /// A stale later step may still leave earlier, independently verified scheme

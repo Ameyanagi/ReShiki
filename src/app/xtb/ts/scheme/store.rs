@@ -229,6 +229,7 @@ mod tests {
         app.tab.xtb.scheme = Some(super::super::State {
             options: vec![super::super::run::StepOptions::default(); 2],
             plan,
+            endpoint_warning: false,
             name_requests: Vec::new(),
             refresh_names: false,
             level: crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
