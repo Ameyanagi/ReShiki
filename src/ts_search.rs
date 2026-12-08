@@ -276,6 +276,7 @@ pub fn run(
     let verify = |worker: &mut Worker, positions: &[f64], imaginary: usize| {
         check.verify(worker, positions, imaginary)
     };
+    let from_guess = matches!(&path, SearchPath::Refine { .. });
     let (report, checked) = match path {
         SearchPath::Saved {
             points,
@@ -307,7 +308,7 @@ pub fn run(
                 }),
             );
         }
-        failed(error)
+        failed_search(error, from_guess)
     })?;
     check_cancel(cancel)?;
     if report.irc.is_none() && report.irc_error.is_none() {
@@ -1066,7 +1067,7 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         product: product.hash(),
     });
     let scf_verification_warning = trace.verification_warning();
-    result.status = match scf_verification_warning.clone().or(reason) {
+    result.status = match reason.or_else(|| scf_verification_warning.clone()) {
         Some(reason) => qcdata::Status::NotConverged { reason },
         None => qcdata::Status::Converged,
     };
@@ -1547,13 +1548,43 @@ fn send(tx: &Arc<Progress>, cancel: &Cancel, event: Event) -> Result<(), Failure
     }
 }
 
+fn failed_search(error: ts::TsError, from_guess: bool) -> Failure {
+    let ts::TsError::InvalidSaddle(detail) = error else {
+        return failed(error);
+    };
+    let hint = if from_guess {
+        "Check the TS guess geometry."
+    } else {
+        "Try a finer path with more images."
+    };
+    Failure::Other(format!(
+        "Saddle refinement produced an unphysical geometry: {detail}. {hint}"
+    ))
+}
+
 fn failed(error: impl Into<ts::TsError>) -> Failure {
     match error.into() {
+        ts::TsError::NoBarrier { endpoint } => Failure::Other(format!(
+            "No barrier along the path. The climbing image is lower than the {endpoint} endpoint. \
+             Check that the {endpoint} is a stable minimum, or try using solvent."
+        )),
         ts::TsError::Scf(message) => Failure::Scf(message),
         ts::TsError::Image { index, source } if source.is_scf() => Failure::Scf(format!(
             "NEB image {index} did not converge after SCF retries. Check the endpoint geometries"
         )),
         ts::TsError::Cancelled => Failure::Other("Calculation canceled".into()),
+        ts::TsError::CollapsedEndpoints { moved, .. } => Failure::Other(
+            match moved {
+                Some(ts::Endpoint::Reactant) => {
+                    "The reactant relaxed into the product. Start with a reactant farther from the product."
+                }
+                Some(ts::Endpoint::Product) => {
+                    "The product relaxed into the reactant. Start with a product farther from the reactant."
+                }
+                None => "The reactant and product are the same structure. Try a different starting complex.",
+            }
+            .into(),
+        ),
         error => Failure::Other(error.to_string()),
     }
 }
