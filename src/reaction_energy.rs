@@ -1,6 +1,6 @@
 //! Select independent endpoint minima and calculate a reaction's energy.
 
-use crate::calculation_result::CalcTask;
+use crate::calculation_result::{CalcTask, JobConfig};
 use crate::document::Document;
 use crate::qcdata::{self, CalcResult, Frame, KCAL_PER_HARTREE};
 use crate::science::{self, Freshness};
@@ -90,6 +90,29 @@ pub fn valid_species(doc: &Document, species: &[Species]) -> bool {
                     },
                 )
         })
+}
+
+/// Ordinary optimization settings for a species with its reviewed electronic state.
+pub fn job_config(
+    species: &Species,
+    task: CalcTask,
+    level: Level,
+    threads: u32,
+) -> Option<JobConfig> {
+    Some(JobConfig {
+        task,
+        method: level.method,
+        charge: species.charge,
+        unpaired: species.multiplicity.checked_sub(1)?,
+        solvent: level.solvent(),
+        xtb68: false,
+        accuracy: None,
+        temperature_k: None,
+        max_iterations: None,
+        threads,
+        tight: false,
+        fixed: vec![],
+    })
 }
 
 /// The neutral singlet H₂ supplied by the reaction conditions.

@@ -4,7 +4,7 @@
 use crate::app::workspace::accessible_command;
 use crate::app::xtb::level::Level;
 use crate::app::xtb::tone::{Tone, line};
-use crate::app::xtb::{self, CalcTask, EnergyUnit, Outcome, Request, state};
+use crate::app::xtb::{self, CalcTask, EnergyUnit, Outcome, Request};
 use crate::app::{App, Message};
 use iced::widget::column;
 use iced::{Element, Task};
@@ -493,19 +493,15 @@ impl App {
                 self.tab.xtb.energy_state.batch = Some(batch);
                 continue;
             }
-            let config = state::Config {
-                task: batch.task,
-                method: batch.level.method,
-                charge: species.charge,
-                unpaired: species.multiplicity - 1,
-                solvent: batch.level.solvent(),
-                xtb68: false,
-                accuracy: None,
-                temperature_k: None,
-                max_iterations: None,
-                threads: self.xtb.settings.threads(),
-                tight: false,
-                fixed: vec![],
+            let Some(config) = reaction_energy::job_config(
+                &species,
+                batch.task,
+                batch.level,
+                self.xtb.settings.threads(),
+            ) else {
+                self.status = "Review the reaction species before calculating its energy".into();
+                self.error = false;
+                return Task::none();
             };
             let arrow = batch.arrow;
             self.tab.xtb.energy_state.batch = Some(batch);

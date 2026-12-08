@@ -1,15 +1,19 @@
-//! Stage and store a finished calculation as a document edit.
+//! Convert calculation reports and stage their results as document edits.
 
 use crate::calculation_model::{CalculationModel, model_shows};
 use crate::document::Document;
 use crate::orbital_levels::{self, Column};
-use crate::qcdata::{self, CalcResult, Frame, Status, Task, TransitionStateId};
+use crate::qcdata::{self, CalcResult, Frame, Status, Task, TransitionStateId, XtbMethod};
 use crate::science::{self, Attached, Freshness, Launch, ScienceError, Stored};
 use crate::transaction;
 use crate::xtb_data::{arrow, ts::DiscoveredSegment, xtb68};
 
 mod drawn;
+#[cfg(not(target_arch = "wasm32"))]
+mod ordinary;
 pub use drawn::{attach_drawn_result, same_drawn_atoms};
+#[cfg(not(target_arch = "wasm32"))]
+pub use ordinary::{ConvertedReport, ReportMetadata, from_report, job, job_for_frame};
 
 /// A calculation task selected by an xTB caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +50,45 @@ impl CalcTask {
             Self::OptFreq | Self::Frequencies => qcdata::MAX_HESSIAN_ATOMS,
             Self::Conformers => reshiki_xtb_jobs::conformers::MAX_ATOMS,
         }
+    }
+}
+
+/// The electronic temperature "Retry at 1000 K" uses.
+pub const RETRY_TEMPERATURE_K: f64 = 1000.;
+
+/// Settings shared by ordinary xTB launches and report conversion.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JobConfig {
+    pub task: CalcTask,
+    pub method: XtbMethod,
+    pub charge: i32,
+    pub unpaired: u32,
+    /// One of [`crate::science::SOLVENTS`]; `None` for the gas phase and for GFN-FF.
+    pub solvent: Option<&'static str>,
+    /// "xtb 6.8 compatible" numerical conventions.
+    pub xtb68: bool,
+    /// SCF overrides; `None` is the method's default. Always `None` for GFN-FF.
+    pub accuracy: Option<f64>,
+    pub temperature_k: Option<f64>,
+    pub max_iterations: Option<u32>,
+    pub threads: u32,
+    pub tight: bool,
+    /// Drawing atoms the optimizer holds fixed.
+    pub fixed: Vec<u64>,
+}
+
+impl JobConfig {
+    /// The same calculation at the retry electronic temperature, unless it
+    /// already runs that hot (or has no SCF).
+    pub fn hotter(&self) -> Option<Self> {
+        (reshiki_xtb_jobs::method::supports_scf(self.method)
+            && self
+                .temperature_k
+                .is_none_or(|kelvin| kelvin < RETRY_TEMPERATURE_K))
+        .then(|| Self {
+            temperature_k: Some(RETRY_TEMPERATURE_K),
+            ..self.clone()
+        })
     }
 }
 
