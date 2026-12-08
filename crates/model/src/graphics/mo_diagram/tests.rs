@@ -421,7 +421,13 @@ fn aligned_gap_label_clears_crowded_frontier_labels() {
         )],
     );
     mo.below = 3;
-    let layout = Layout::new(&mo, &style::DEFAULT);
+    // Georgia uses a gap label below the former 5.2 em cutoff. When the face
+    // is unavailable, the same geometry must clear the fallback glyphs.
+    let style = DrawingStyle {
+        font_family: "Georgia".into(),
+        ..style::DEFAULT.clone()
+    };
+    let layout = Layout::new(&mo, &style);
     let gap = layout
         .labels
         .iter()
@@ -441,6 +447,33 @@ fn aligned_gap_label_clears_crowded_frontier_labels() {
             || label.left.x + label.width < gap.left.x;
         assert!(separate, "{:?} overlaps {}", label.text, gap.text);
     }
+    let homo = layout
+        .labels
+        .iter()
+        .find(|l| l.orbital == Some((0, 3)))
+        .unwrap();
+    assert!(
+        layout
+            .label_leaders
+            .iter()
+            .any(|leader| { leader.last().is_some_and(|end| end.y == homo.left.y) }),
+        "the crowded HOMO should have a leader"
+    );
+
+    let bounds = crate::graphics::table::Frame {
+        origin: gap.left.offset(0., -gap.size / 2.),
+        axis_x: Point::new(gap.width, 0.),
+        axis_y: Point::new(0., gap.size),
+    };
+    assert!(
+        layout
+            .label_leaders
+            .iter()
+            .all(|leader| leader.windows(2).all(|pair| {
+                crate::graphics::table::clip::segment(bounds, pair[0], pair[1]).is_none()
+            })),
+        "a level leader crosses the gap label"
+    );
 }
 
 #[test]

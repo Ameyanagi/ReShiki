@@ -763,20 +763,19 @@ impl Layout {
                     return false;
                 }
                 let middle = (h + l) / 2.;
-                // Even wide gap text fits when the orbital labels leave this row clear.
+                // Leave room for the leaders of nearby orbital labels.
                 let clearance = (gap_size + em) / 2. + em * 0.1;
-                gap_width <= em * 5.2
-                    || columns.first().is_none_or(|column| {
-                        column
-                            .groups
-                            .iter()
-                            .filter(|g| !g.labels.is_empty())
-                            .all(|group| {
-                                label_positions
-                                    .get(group.row)
-                                    .is_some_and(|row| (row - middle).abs() >= clearance)
-                            })
-                    })
+                columns.first().is_none_or(|column| {
+                    column
+                        .groups
+                        .iter()
+                        .filter(|g| !g.labels.is_empty())
+                        .all(|group| {
+                            label_positions
+                                .get(group.row)
+                                .is_some_and(|row| (row - middle).abs() >= clearance)
+                        })
+                })
             });
         let bracket = if gap_in_column {
             axis + em * 0.95
@@ -986,19 +985,11 @@ impl Layout {
                 // set's electrons together and keep one position per bar.
                 let side = aligned && g.has_side_electrons(source, em);
                 if side {
-                    if first_label.is_none() {
-                        label_end += em * 0.99;
-                    }
                     let anchor = Point::new(label_end - em * 0.44, g.label_y);
                     side_electrons.push((c.index, *g.levels.start(), anchor));
                     label_end += (level_count(&g.levels) - 1) as f32 * em * SIDE_ELECTRON_STEP_EM;
                 }
-                if let Some(index) = g
-                    .labels
-                    .first()
-                    .map(|(i, _)| *i)
-                    .or_else(|| side.then_some(*g.levels.end()))
-                {
+                if let Some(&(index, _)) = g.labels.first() {
                     let bar_y = g.bar_y(index);
                     let nearby = aligned && label_x - right <= em * 0.85;
                     if (bar_y - g.label_y).abs() > 0.5 || (!nearby && label_x - right > em * 0.7) {
@@ -1024,7 +1015,7 @@ impl Layout {
                             centre: Point::new(c.picture_x, g.bar_y(orbital)),
                             connector: Point::new(
                                 label_end + em * 0.28,
-                                if first_label.is_some() || side {
+                                if first_label.is_some() {
                                     g.label_y
                                 } else {
                                     g.bar_y(orbital)
