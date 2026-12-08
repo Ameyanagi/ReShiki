@@ -8,6 +8,25 @@ use crate::{
 pub use nazuchem_ir::{AlternativeName, IsotopeStyle, NameReason, NameStatus};
 use std::collections::{HashMap, HashSet};
 
+/// English element name for `symbol`, read from OPSIN's element token list
+/// (which names every element except hydrogen).
+pub fn element_name(symbol: &str) -> Option<String> {
+    if symbol == "H" {
+        return Some("Hydrogen".into());
+    }
+    let tag = format!("value=\"[{symbol}]\"");
+    include_str!("../resources/naming/opsin/elementaryAtoms.xml")
+        .lines()
+        .find(|line| line.contains(&tag))
+        .and_then(|line| line.split('>').nth(1)?.split(['|', '<']).next())
+        .map(|name| {
+            let mut chars = name.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+}
+
 /// Preserve ReShiki's operational limits and shared reservation accounting.
 pub(crate) fn kernel_budget() -> nazuchem_kernel::budget::Budget {
     let budget = reshiki_process_heap::policy::Capabilities::detect().resolve();
@@ -151,7 +170,14 @@ pub struct Record {
     pub warnings: Vec<String>,
     pub provenance: Provenance,
 }
+pub const RETAINED_NAME_DETAIL: &str =
+    "This retained name reconstructs the exact structure. Its IUPAC preference is unaudited.";
+
 impl Record {
+    pub fn is_retained_name(&self) -> bool {
+        matches!(self.provenance, Provenance::OpsinRustRetainedName { .. })
+    }
+
     /// The expanded input read by OPSIN, separate from a generated name.
     pub fn interpreted_name(&self) -> Option<&str> {
         match &self.provenance {

@@ -131,7 +131,7 @@ impl App {
                 }
             }
             Action::Activate => {
-                if self.figure_exporting
+                if self.figure_exporting.is_some()
                     && self.file_feedback.as_ref().is_some_and(|feedback| {
                         matches!(feedback.follow_up, Some(FollowUp::ChooseFolder(_)))
                     })
@@ -152,7 +152,8 @@ impl App {
                     }
                     Some(FollowUp::ChooseFolder(export)) => {
                         self.figure_exporting =
-                            matches!(export.kind, crate::app::figure_export::Kind::Figure);
+                            matches!(export.kind, crate::app::figure_export::Kind::Figure)
+                                .then_some(export.origin);
                         return Arc::unwrap_or_clone(export).start();
                     }
                     None => {}
@@ -164,7 +165,7 @@ impl App {
             Action::Revealed(Err(error)) => self.file_feedback(error, true, None),
             Action::ExportWriteFailed(error, export) => {
                 if matches!(export.kind, crate::app::figure_export::Kind::Figure) {
-                    self.figure_exporting = false;
+                    self.figure_exporting = None;
                 }
                 self.file_export_failed(&error, Some(FollowUp::ChooseFolder(export)));
                 self.status = error;

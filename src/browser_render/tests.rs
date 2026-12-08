@@ -68,6 +68,7 @@ async fn publication_protocol_preserves_existing_bytes_and_details() {
         }
         let request = Request::Publication {
             document: Snapshot::owned(doc),
+            selection: None,
             format: format.into(),
             pages: false,
             editable: true,
@@ -82,6 +83,38 @@ async fn publication_protocol_preserves_existing_bytes_and_details() {
         assert_eq!(actual.bytes, expected.bytes, "{format}");
         assert_eq!(actual.details, expected.details, "{format}");
     }
+}
+
+#[tokio::test]
+async fn publication_protocol_exports_only_the_selected_objects() {
+    let mut doc = drawing();
+    doc.annotations[0].text = "Selected caption".into();
+    doc.annotations.push(Annotation {
+        id: 2,
+        position: Point::new(100., 80.),
+        text: "Outside the selection".into(),
+        format: Default::default(),
+        angle: 0.,
+    });
+    let request = Request::Publication {
+        document: Snapshot::borrowed(&doc),
+        selection: Some(vec![1]),
+        format: "svg".into(),
+        pages: false,
+        editable: false,
+        background: Background::Transparent,
+        dpi: 144,
+        max_pixels: 1_000_000,
+    };
+    let output = decode(
+        respond(&serde_json::to_vec(&request).unwrap())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let svg = std::str::from_utf8(&output.bytes).unwrap();
+    assert!(svg.contains("Selected caption"));
+    assert!(!svg.contains("Outside the selection"));
 }
 
 #[tokio::test]
@@ -215,6 +248,7 @@ async fn centroid_exports_preserve_refreshed_atom_and_bond_markers() {
             .unwrap();
             let request = Request::Publication {
                 document: Snapshot::borrowed(&doc),
+                selection: None,
                 format: format.into(),
                 pages: false,
                 editable: false,
@@ -348,6 +382,7 @@ async fn failed_chemistry_keeps_the_same_visible_snapshot_across_the_worker_prot
     );
     let request = Request::Publication {
         document: Snapshot::borrowed(&doc),
+        selection: None,
         format: "svg-office".into(),
         pages: false,
         editable: false,

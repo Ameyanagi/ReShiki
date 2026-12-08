@@ -1,14 +1,10 @@
 //! Refinement policy and the two-stage generation lifecycle, with worker replies injected.
 use super::super::xtb;
-use super::refine::{nudge, refine_method, unpaired_electrons};
 use super::*;
 use reshiki::document::Point;
 use reshiki::geometry::Point3;
-use reshiki::qcdata::XtbMethod;
 use reshiki_xtb_jobs::{Failure as XtbFailure, run};
 
-const CEF3: [u8; 4] = [58, 9, 9, 9];
-const PROPYL: [u8; 10] = [6, 6, 6, 1, 1, 1, 1, 1, 1, 1];
 const START: [[f64; 3]; 4] = [
     [0., 0., 0.],
     [2.3, 0., 0.],
@@ -21,56 +17,6 @@ const REFINED: [[f64; 3]; 4] = [
     [-1.10, 1.84, -0.08],
     [-1.05, -1.88, 0.11],
 ];
-
-#[test]
-fn refinement_selects_gxtb_for_f_block_elements_and_gfn2_for_other_examples() {
-    for (name, numbers) in [
-        ("CeF3", CEF3.as_slice()),
-        ("UF6", &[92, 9, 9, 9, 9, 9, 9][..]),
-        ("ThCl4", &[90, 17, 17, 17, 17][..]),
-    ] {
-        assert_eq!(refine_method(numbers), XtbMethod::GXtb, "{name}");
-    }
-    for (name, numbers) in [
-        ("XeF4", &[54, 9, 9, 9, 9][..]),
-        ("O2", &[8, 8][..]),
-        ("propyl radical", PROPYL.as_slice()),
-    ] {
-        assert_eq!(refine_method(numbers), XtbMethod::Gfn2Xtb, "{name}");
-    }
-}
-
-#[test]
-fn refinement_spin_respects_electron_parity_and_drawn_radicals() {
-    assert_eq!(unpaired_electrons(&CEF3, 0, 0), 1, "neutral CeF3");
-    assert_eq!(unpaired_electrons(&[8, 8], 0, 0), 0, "drawn O=O");
-    assert_eq!(unpaired_electrons(&PROPYL, 0, 1), 1, "drawn propyl radical");
-    assert_eq!(
-        unpaired_electrons(&CEF3, 1, 0),
-        0,
-        "the charge participates in electron parity"
-    );
-}
-
-#[test]
-fn refinement_nudges_are_deterministic_small_and_break_coordinate_symmetry() {
-    let offsets: Vec<_> = (0..256)
-        .map(|index| {
-            std::array::from_fn::<_, 3, _>(|axis| {
-                let offset = nudge(index, axis);
-                assert_eq!(offset, nudge(index, axis));
-                assert!(offset.is_finite());
-                assert!(offset.abs() <= 0.05, "atom {index}, axis {axis}: {offset}");
-                offset
-            })
-        })
-        .collect();
-    assert!(offsets.iter().flatten().any(|offset| *offset != 0.));
-    assert!(
-        offsets.windows(2).any(|pair| pair[0] != pair[1]),
-        "the displacement must change relative positions, rather than only translate the molecule"
-    );
-}
 
 /// A selected CeF3 whose unsupported force-field shape needs a rough start.
 pub(in crate::app) fn cerium() -> (App, Vec<u64>) {
@@ -317,41 +263,6 @@ fn a_rough_refinement_with_a_short_reply_names_the_atom_and_applies_nothing() {
         app.status,
         "Can't build a starting 3D structure for Ce (cerium): g-xTB returned a different number of atoms."
     );
-}
-
-#[test]
-fn a_hydrogen_that_moved_to_another_atom_is_caught() {
-    use super::refine::hydrogens_kept;
-    let mut doc = Document::default();
-    let a = doc.add_atom("C", Point::default());
-    let b = doc.add_atom("C", Point::new(42., 0.));
-    doc.add_bond(a, b, 1, "plain");
-    let prepared = Prepared::new(&doc, &[a]).unwrap();
-    let model = models3d::Model3d::new(
-        &doc,
-        vec![
-            models3d::Placed {
-                id: a,
-                xyz: [0., 0., 0.],
-            },
-            models3d::Placed {
-                id: b,
-                xyz: [3., 0., 0.],
-            },
-        ],
-        vec![models3d::Hydrogen {
-            parent: a,
-            xyz: [0.96, 0., 0.],
-        }],
-        models3d::ForceField::Uff,
-    );
-    let kept = [[0., 0., 0.], [3., 0., 0.], [0.96, 0., 0.]];
-    let moved = [[0., 0., 0.], [3., 0., 0.], [2.04, 0., 0.]];
-    assert!(hydrogens_kept(&prepared, &model, &kept));
-    assert!(!hydrogens_kept(&prepared, &model, &moved));
-    // A drawn bond that came apart (C–C 5 Å) is refused like the worker would.
-    let apart = [[0., 0., 0.], [5., 0., 0.], [0.96, 0., 0.]];
-    assert!(!hydrogens_kept(&prepared, &model, &apart));
 }
 
 #[test]
@@ -671,10 +582,29 @@ fn canceling_refinement_discards_the_job_and_ignores_a_late_result() {
 }
 
 #[test]
-fn build_notes_always_pass_model_validation() {
-    let long = "C1, ".repeat(200);
-    let note = super::model_note(&format!("worker said:\nheap limit {long}"));
-    assert!(!note.chars().any(char::is_control));
-    assert!(note.len() <= 512, "{}", note.len());
-    assert!(note.starts_with("worker said: heap limit C1"));
+fn unconverged_and_rejected_optional_reports_save_the_desktop_build_notes() {
+    let positions = [[0.01, -0.02, 0.03], [0.97, 0., 0.], [-0.23, 0.94, 0.]];
+    for (positions, note) in [
+        (
+            positions.as_slice(),
+            "Refined with GFN2-xTB · stopped after 3 steps, not converged",
+        ),
+        (
+            &positions[..2],
+            "xTB refinement returned a different number of atoms; showing the UFF model",
+        ),
+    ] {
+        let mut app = water();
+        let key = app.tab.model_job.as_ref().unwrap().key;
+        generated(&mut app, &WATER, vec![0, 0], false);
+        let mut result = report();
+        result.positions = positions.to_vec();
+        result.steps = 3;
+        result.converged = false;
+        refined(&mut app, key, Ok(Arc::new(result)));
+        assert_eq!(
+            app.tab.doc.models[0].notes,
+            ["UFF used: no MMFF94s parameters for this molecule", note]
+        );
+    }
 }

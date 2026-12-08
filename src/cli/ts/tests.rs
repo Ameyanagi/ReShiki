@@ -125,7 +125,7 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
         },
     )
     .unwrap_err();
-    let CliError::Failed(reason) = partial.search_error(error) else {
+    let CliError::Failed(reason) = partial.search_error(&command, error) else {
         panic!("expected a nonzero CLI result");
     };
     partial.write_failure(&command, &reason).unwrap();
@@ -179,6 +179,73 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
         Some("image 2 method=gfn2 verification=failed")
     );
     assert!(!out.join("ts.xyz").exists());
+}
+
+#[test]
+fn collapsed_endpoints_write_both_geometries_and_the_cli_hint() {
+    use crate::cli::host::CliError;
+    use reshiki_optimize::{Accuracy, EvalError, Potential, ts};
+    use std::ops::ControlFlow;
+
+    struct Well;
+
+    impl Potential for Well {
+        fn evaluate(
+            &mut self,
+            positions: &[f64],
+            gradient: &mut [f64],
+            _: Accuracy,
+        ) -> Result<f64, EvalError> {
+            // The two atoms remain on the z axis and relax to the same bond length.
+            let displacement = positions[5] - positions[2] - 1.2;
+            gradient.fill(0.);
+            gradient[2] = -displacement;
+            gradient[5] = displacement;
+            Ok(0.5 * displacement * displacement)
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = command(directory.path());
+    let mut partial = super::output::PartialRun::default();
+    partial.numbers = vec![1, 1];
+    let error = ts::search(
+        &mut [Well],
+        &ts::Search {
+            numbers: &[1, 1],
+            masses_amu: &[1., 1.],
+            reactant: &[0., 0., 0., 0., 0., 1.9],
+            product: &[0., 0., 0., 0., 0., 1.2],
+            options: &ts::TsOptions::default(),
+        },
+        |event| {
+            partial.observe(event, true);
+            ControlFlow::Continue(())
+        },
+    )
+    .unwrap_err();
+    let CliError::Failed(reason) = partial.search_error(&command, error.clone()) else {
+        panic!("expected a nonzero CLI result");
+    };
+    partial.write_failure(&command, &reason).unwrap();
+
+    let out = command.out_dir.as_ref().unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["stage"], "endpoints");
+    assert_eq!(report["failure_reason"], reason);
+    assert!(reason.contains("Reactant relaxation formed bond 1-2"));
+    assert!(reason.contains("Try --keep-endpoints"));
+    assert!(!out.join("path.xyz").exists());
+    assert!(out.join("reactant.xyz").is_file());
+    assert!(out.join("product.xyz").is_file());
+
+    command.method = Method::Gxtb;
+    let CliError::Failed(reason) = partial.search_error(&command, error) else {
+        panic!("expected a nonzero CLI result");
+    };
+    assert!(reason.contains("Try a different starting complex"));
+    assert!(!reason.contains("--keep-endpoints"));
 }
 
 #[test]
@@ -340,7 +407,12 @@ fn scf_retries_in_verification_stages_withhold_the_barrier() {
         assert_eq!(json["stage"], serde_json::json!(stage));
         assert!(json["image_index"].is_null());
         assert_eq!(json["scf_retried_evaluations"]["neb"], 3);
-        assert_eq!(json["energies"]["ts"], -1.);
+        if stage.is_some() {
+            assert!(json["energies"]["ts"].is_null());
+            assert_eq!(json["energies"]["candidate"], -1.);
+        } else {
+            assert_eq!(json["energies"]["ts"], -1.);
+        }
         if let Some(stage) = stage {
             let reason = format!("Barrier unverified because {stage} used SCF retry settings");
             assert!(table.contains("Barrier       unavailable"));
@@ -440,6 +512,9 @@ fn gxtb_report_labels_every_calculation_and_exports_a_verified_saddle() {
         );
         assert!(!text.contains("Barrier"));
     }
+    let hessian = std::fs::read_to_string(dir.join("ts.hess")).unwrap();
+    assert!(hessian.contains("$hessian\n6\n"), "{hessian}");
+    assert!(hessian.contains("5.0000000000E-01"), "{hessian}");
 }
 
 #[test]
@@ -527,8 +602,9 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
             "irc" => summary.report.connects = false,
             _ => unreachable!(),
         }
-        let (success, table, _, json) = finish_report(&summary);
+        let (success, table, stderr, json) = finish_report(&summary);
         assert!(!success, "{failure}");
+        assert!(!stderr.contains("--images"), "{stderr}");
         let barrier = table
             .lines()
             .find(|line| line.starts_with("Barrier"))
@@ -546,9 +622,9 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
         for file in [
             "reactant.xyz",
             "product.xyz",
-            "ts.xyz",
+            "candidate.xyz",
             "path.xyz",
-            "irc.xyz",
+            "candidate-irc.xyz",
         ] {
             let text =
                 std::fs::read_to_string(command.out_dir.as_ref().unwrap().join(file)).unwrap();
@@ -558,6 +634,184 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
             );
             assert!(!text.contains("Barrier"));
         }
+    }
+}
+
+#[test]
+fn saddle_failure_precedes_scf_retry_context() {
+    let directory = tempfile::tempdir().unwrap();
+    let command = command(directory.path());
+    let mut summary = summary(&command);
+    summary.report.saddle_converged = false;
+    summary.report.saddle_reason = reshiki_optimize::ts::SaddleReason::EnergyCeiling;
+    summary.report.irc = None;
+    summary.report.connects = false;
+    summary.scf.by_stage.insert("frequencies", 1);
+    let (success, table, stderr, json) = finish_report(&summary);
+    assert!(!success);
+    assert_eq!(
+        stderr.lines().next(),
+        Some(
+            "reshiki: saddle refinement did not converge (energy ceiling exhausted) · try a finer band with --images 11"
+        )
+    );
+    assert!(stderr.contains("Barrier unverified because frequencies used SCF retry settings"));
+    assert!(table.contains("Barrier       unavailable · GFN2-xTB candidate is unverified"));
+    assert_eq!(json["stage"], "saddle");
+}
+
+#[test]
+fn disconnected_irc_precedes_scf_retry_context() {
+    let directory = tempfile::tempdir().unwrap();
+    let command = command(directory.path());
+    let mut summary = summary(&command);
+    summary.report.connects = false;
+    summary.scf.by_stage.insert("frequencies", 1);
+    let (success, _, stderr, json) = finish_report(&summary);
+    assert!(!success);
+    assert_eq!(
+        stderr.lines().next(),
+        Some("reshiki: IRC did not connect the reactant and product")
+    );
+    assert_eq!(json["stage"], "irc");
+}
+
+#[test]
+fn unverified_refinement_exports_only_a_named_candidate() {
+    let directory = tempfile::tempdir().unwrap();
+    let command = command(directory.path());
+    let mut summary = summary(&command);
+    summary.report.saddle_converged = false;
+    summary.report.saddle_reason = reshiki_optimize::ts::SaddleReason::EnergyCeiling;
+    summary.report.irc = None;
+    summary.report.connects = false;
+    let (success, table, _, json) = finish_report(&summary);
+    assert!(!success);
+    let dir = command.out_dir.as_ref().unwrap();
+    assert!(!dir.join("ts.xyz").exists());
+    assert!(!dir.join("ts.hess").exists());
+    assert!(!dir.join("irc.xyz").exists());
+    let candidate = std::fs::read_to_string(dir.join("candidate.xyz")).unwrap();
+    assert!(candidate.contains("Unverified candidate"));
+    let hessian = std::fs::read_to_string(dir.join("candidate.hess")).unwrap();
+    assert!(hessian.contains("5.0000000000E-01"), "{hessian}");
+    assert!(
+        table.starts_with("Unverified candidate · GFN2-xTB"),
+        "{table}"
+    );
+    assert!(json["energies"]["ts"].is_null());
+    assert_eq!(json["energies"]["candidate"], -1.);
+    assert!(json["structures"]["ts"].is_null());
+    assert_eq!(
+        json["structures"]["candidate"],
+        serde_json::json!(summary.report.ts.positions)
+    );
+}
+
+#[test]
+fn invalid_saddle_keeps_the_highest_interior_band_image_without_frequencies() {
+    use super::{CliError, output::PartialRun};
+    use reshiki_optimize::ts::{Event, Stage, TsError};
+
+    let directory = tempfile::tempdir().unwrap();
+    let command = command(directory.path());
+    let positions = (2..=6)
+        .map(|distance| point(0., f64::from(distance)).positions)
+        .collect::<Vec<_>>();
+    let mut partial = PartialRun::default();
+    partial.numbers = vec![6, 1];
+    partial.observe(
+        Event::Band {
+            iteration: 3,
+            positions: &positions,
+            energies: &[0.04, 0., 0.03, 0., -0.05],
+            electronic_temperatures_k: &[None; 5],
+        },
+        true,
+    );
+    partial.observe(Event::Stage(Stage::Saddle), true);
+    let error = TsError::InvalidSaddle("atoms 5 and 6 are 0.164 Å apart".into());
+    let CliError::Failed(reason) = partial.search_error(&command, error) else {
+        panic!("expected a saved failure");
+    };
+    partial.write_failure(&command, &reason).unwrap();
+    let dir = command.out_dir.as_ref().unwrap();
+    let text = std::fs::read_to_string(dir.join("candidate.xyz")).unwrap();
+    assert!(text.contains("Highest interior NEB image 3"));
+    assert!(text.contains("verification=path-seed"));
+    assert!(dir.join("path.xyz").exists());
+    assert!(!dir.join("ts.xyz").exists());
+    assert!(!dir.join("ts.hess").exists());
+    assert!(!dir.join("candidate.hess").exists());
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("report.json")).unwrap()).unwrap();
+    assert_eq!(json["stage"], "saddle");
+    assert_eq!(json["failure_reason"], reason);
+    assert_eq!(json["verified"], false);
+    assert_eq!(json["candidate"]["image"], 3);
+    assert_eq!(json["candidate"]["energy_eh"], 0.03);
+    assert!(json["frequencies_cm1"].is_null());
+
+    let mut json_only = self::command(directory.path());
+    json_only.out_dir = None;
+    json_only.json = Some(directory.path().join("only.json"));
+    partial.write_failure(&json_only, &reason).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(json_only.json.unwrap()).unwrap()).unwrap();
+    assert_eq!(json["candidate"]["numbers"], serde_json::json!([6, 1]));
+    assert_eq!(
+        json["candidate"]["positions_bohr"],
+        serde_json::json!(positions[2])
+    );
+}
+
+#[test]
+fn failed_saddle_hides_the_barrier_and_suggests_a_finer_band() {
+    for (method, label, images, converged, worker_failed, hint) in [
+        (Method::Gfn2, "GFN2-xTB", 15, true, false, Some(21)),
+        (Method::Gxtb, "g-xTB", 15, true, false, Some(21)),
+        (Method::Gfn2, "GFN2-xTB", 22, true, false, Some(24)),
+        (Method::Gfn2, "GFN2-xTB", 24, true, false, None),
+        (Method::Gfn2, "GFN2-xTB", 15, false, false, None),
+        (Method::Gfn2, "GFN2-xTB", 15, true, true, None),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = command(directory.path());
+        command.method = method;
+        command.images = images;
+        let mut summary = summary(&command);
+        summary.report.neb_converged = converged;
+        summary.report.saddle_converged = false;
+        summary.report.saddle_reason = reshiki_optimize::ts::SaddleReason::HessianBudgetExhausted;
+        summary.report.irc = None;
+        summary.report.connects = false;
+        if worker_failed {
+            summary.worker_check = Err("SCF failed".into());
+        }
+
+        let (success, table, stderr, json) = finish_report(&summary);
+        assert!(!success);
+        assert!(
+            table.contains(&format!(
+                "Barrier       unavailable · {label} candidate is unverified"
+            )),
+            "{table}"
+        );
+        assert_eq!(json["barriers"]["verified"], false);
+        assert!(json["barriers"]["forward"].is_null());
+        assert!(json["barriers"]["reverse"].is_null());
+        let mut reason = if worker_failed {
+            "worker check failed: SCF failed".to_owned()
+        } else {
+            "saddle refinement did not converge (recovery Hessian budget exhausted)".to_owned()
+        };
+        if let Some(finer) = hint {
+            use std::fmt::Write as _;
+            write!(reason, " · try a finer band with --images {finer}").unwrap();
+        }
+        assert_eq!(json["failure_reason"], reason);
+        assert_eq!(json["barriers"]["reason"], reason);
+        assert_eq!(stderr, format!("reshiki: {reason}\n"));
     }
 }
 
@@ -1027,7 +1281,10 @@ pub(in crate::cli) fn worker_failure_keeps_characterized_candidate_and_files() {
     let (success, table, stderr, json) = finish_report(&summary);
     assert!(!success);
     let reason = "worker check failed: SCF failed during the final Hessian";
-    assert!(table.starts_with("Transition state · GFN2-xTB"), "{table}");
+    assert!(
+        table.starts_with("Unverified candidate · GFN2-xTB"),
+        "{table}"
+    );
     assert!(
         table
             .lines()
@@ -1037,7 +1294,8 @@ pub(in crate::cli) fn worker_failure_keeps_characterized_candidate_and_files() {
         "{table}"
     );
     assert_eq!(stderr, format!("reshiki: {reason}\n"));
-    assert_eq!(json["energies"]["ts"], -1.);
+    assert!(json["energies"]["ts"].is_null());
+    assert_eq!(json["energies"]["candidate"], -1.);
     assert_eq!(json["frequencies_cm1"], serde_json::json!([-50.1]));
     assert_eq!(json["imaginary_count"], 1);
     assert!(json["worker_frequencies_cm1"].is_null());
@@ -1049,10 +1307,9 @@ pub(in crate::cli) fn worker_failure_keeps_characterized_candidate_and_files() {
     for name in [
         "reactant.xyz",
         "product.xyz",
-        "ts.xyz",
+        "candidate.xyz",
         "path.xyz",
-        "irc.xyz",
-        "ts.hess",
+        "candidate-irc.xyz",
     ] {
         let path = command.out_dir.as_ref().unwrap().join(name);
         assert!(
@@ -1061,11 +1318,12 @@ pub(in crate::cli) fn worker_failure_keeps_characterized_candidate_and_files() {
             path.display()
         );
     }
-    let hessian =
-        std::fs::read_to_string(command.out_dir.as_ref().unwrap().join("ts.hess")).unwrap();
-    assert!(hessian.contains("$hessian\n6\n"), "{hessian}");
+    let dir = command.out_dir.as_ref().unwrap();
+    assert!(!dir.join("ts.hess").exists());
+    assert!(!dir.join("ts.xyz").exists());
+    assert!(!dir.join("irc.xyz").exists());
+    let hessian = std::fs::read_to_string(dir.join("candidate.hess")).unwrap();
     assert!(hessian.contains("2.5000000000E-01"), "{hessian}");
-    assert!(!hessian.contains("5.0000000000E-01"), "{hessian}");
 }
 
 #[test]
@@ -1092,7 +1350,7 @@ fn ceiling_reason_and_optional_probe_failure_reach_cli_report() {
     );
     assert_eq!(
         json["failure_reason"],
-        "saddle refinement did not converge (energy ceiling exhausted)"
+        "saddle refinement did not converge (energy ceiling exhausted) · try a finer band with --images 11"
     );
 }
 
@@ -1151,7 +1409,8 @@ fn irc_relaxation_failure_preserves_candidate_and_trace_diagnostics() {
         assert_eq!(stderr, format!("reshiki: IRC failed: {message}\n"));
         assert_eq!(json["irc_error"], message);
         assert_eq!(json["failure_reason"], format!("IRC failed: {message}"));
-        assert_eq!(json["energies"]["ts"], -1.);
+        assert!(json["energies"]["ts"].is_null());
+        assert_eq!(json["energies"]["candidate"], -1.);
         assert_eq!(json["frequencies_cm1"], serde_json::json!([-50.1]));
         for (side, trace) in ["plus", "minus"].into_iter().zip(traces) {
             let branch = &json["irc"][side];
@@ -1165,13 +1424,7 @@ fn irc_relaxation_failure_preserves_candidate_and_trace_diagnostics() {
                 assert!(branch.is_null());
             }
         }
-        let irc =
-            std::fs::read_to_string(command.out_dir.as_ref().unwrap().join("irc.xyz")).unwrap();
-        assert_eq!(irc.lines().count(), 4);
-        assert_eq!(
-            irc.lines().nth(1),
-            Some("TS E=-1.00000000 Eh method=gfn2 verification=unverified-candidate")
-        );
+        assert!(!command.out_dir.as_ref().unwrap().join("irc.xyz").exists());
     }
 }
 

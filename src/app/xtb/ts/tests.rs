@@ -577,6 +577,36 @@ fn complete(app: &mut App) {
 }
 
 #[test]
+fn ts_keeps_start_model_notes_only_on_the_saved_model() {
+    let (mut app, _) = start();
+    finish_model(&mut app);
+    let mut source = app.tab.doc.clone();
+    let run = app.tab.xtb.run.as_mut().unwrap();
+    assert!(run.generated.as_ref().unwrap().apply(&mut source));
+    let mut model = source.models.remove(0);
+    let note = "Captured starting geometry";
+    model.notes = vec![note.into()];
+    let key = run.model.unwrap();
+    let staged = reshiki::calculation_model::CalculationModel::new(&app.tab.doc, model, None);
+    app.xtb_stage_model(key, staged);
+    let _ = app.xtb_launch();
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    assert_eq!(run.generated.as_ref().unwrap().notes(), [note]);
+    assert!(run.model_notes.is_empty());
+    complete(&mut app);
+    assert_eq!(app.tab.doc.models[0].notes, [note]);
+    let Some(super::super::Outcome::Done { notes, .. }) = &app.tab.xtb.outcome else {
+        panic!("{}", app.status);
+    };
+    assert!(notes.is_empty());
+    assert!(
+        !serde_json::to_string(&app.tab.doc.science)
+            .unwrap()
+            .contains(note)
+    );
+}
+
+#[test]
 fn transition_state_status_follows_energy_units_and_clears_on_molecule_selection() {
     use crate::appearance::EnergyUnit;
 
@@ -736,6 +766,47 @@ fn saved_arrow_with_an_unrelated_attachment_stays_unbound() {
         reopened.xtb_ts_card_result(arrow),
         card::ArrowResult::Missing
     ));
+}
+
+#[tokio::test]
+#[ignore = "Opt-in desktop capture with a replayed geometry failure"]
+async fn capture_invalid_saddle_geometry_failure() {
+    let (mut app, arrow) = start();
+    finish_model(&mut app);
+    let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+    let reason = "Saddle refinement produced an unphysical geometry: atoms 5 and 6 are 0.164 Å apart. Try a finer path with more images.";
+    send(
+        &mut app,
+        XtbAction::TsEvent(
+            serial,
+            Event::Done(Err(state::Failure::Other(reason.into()))),
+        ),
+    );
+    assert!(app.tab.doc.science.results.is_empty());
+    let ui = card::tests::ViewHarness::new().await;
+    let texts = ui.inspect(app.xtb_reaction_card(arrow)).texts;
+    assert!(
+        texts
+            .iter()
+            .any(|line| line == "No reliable transition state found.")
+    );
+    assert!(texts.iter().any(|line| line == reason));
+    assert!(texts.iter().all(|line| line != "Transition state found"));
+
+    if let Some(output) = std::env::var_os("RESHIKI_INVALID_SADDLE_CAPTURE") {
+        use crate::app::InspectorTab;
+        use crate::appearance::Mode;
+        let size = iced::Size::new(1280., 820.);
+        let _ = app.update(Message::WindowSize(size));
+        let _ = app.show_inspector_tab(InspectorTab::Predict);
+        app.xtb.page = super::super::Page::Xtb;
+        for (theme, mode) in [("light", Mode::Light), ("dark", Mode::Dark)] {
+            app.appearance.mode = mode;
+            let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+            let file = std::path::Path::new(&output).join(format!("invalid-saddle-{theme}.png"));
+            ui.capture(&app, Some(&file));
+        }
+    }
 }
 
 #[tokio::test]

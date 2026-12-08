@@ -932,6 +932,7 @@ pub(super) fn commits_draft(message: &Message) -> bool {
             | Message::Export(_)
             | Message::ExportAgain
             | Message::ExportFigure(..)
+            | Message::ExportSelectionFigure(..)
             | Message::Copy(_)
             | Message::CopyImage
             | Message::CopyForOffice

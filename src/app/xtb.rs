@@ -11,7 +11,10 @@ use super::{App, Message};
 use crate::app::shortcuts::undo_key;
 use crate::appearance::EnergyUnit;
 use iced::Task;
-use reshiki::calculation_model::CalculationModel;
+use reshiki::calculation_model::{
+    CalculationModel,
+    stages::{self, Decision, LaunchError},
+};
 use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
 #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -991,9 +994,9 @@ impl App {
         let Some(run) = &self.tab.xtb.run else {
             return Task::none();
         };
-        let Some(&atom) = run.atoms.first() else {
+        if run.atoms.is_empty() {
             return Task::none();
-        };
+        }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if let Some(live) = &run.ts
             && let Some(parent) = live.request.refined_from()
@@ -1009,61 +1012,30 @@ impl App {
                 }
             };
         }
-        // A run the user starts takes the whole model, which may hold a
-        // complex; a reaction's species and a conformer search take one
-        // molecule.
-        let launch = |doc: &Document| {
-            let launch = if run.reaction.is_none() && run.search.is_none() {
-                science::launch_model
-            } else {
-                science::launch
-            };
-            launch(
-                doc,
-                atom,
-                run.config.charge,
-                run.config.unpaired.saturating_add(1),
-            )
-        };
-        let launch = if let Some(model) = &run.generated {
-            let mut doc = self.tab.doc.clone();
-            if model.apply(&mut doc) {
-                launch(&doc)
-            } else {
-                Err(science::ScienceError::StaleModel)
-            }
-        } else {
-            launch(&self.tab.doc)
-        };
-        match launch {
-            Ok(launch) => self.xtb_start(launch),
-            Err(science::ScienceError::NoModel | science::ScienceError::StaleModel)
-                if run.model.is_none() && run.generated.is_none() =>
-            {
-                match reshiki::geometry::metal_cluster_start(&self.tab.doc, &run.atoms) {
-                    Ok(Some(mut model)) => {
-                        model.display = reshiki::models3d::Display::Both;
-                        let target = reshiki::geometry::ModelGeneration::for_calculation(
-                            &self.tab.doc,
-                            &run.atoms,
-                        )
-                        .and_then(|generation| generation.target);
-                        let model = CalculationModel::new(&self.tab.doc, model, target);
-                        if let Some(run) = &mut self.tab.xtb.run {
-                            run.generated = Some(model);
-                        }
-                        return self.xtb_launch();
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        self.xtb_fail(state::Failure::Other(format!(
-                            "Can't build a starting 3D structure: {error}"
-                        )));
-                        return Task::none();
-                    }
+        match stages::decide(
+            &self.tab.doc,
+            &run.atoms,
+            run.config.charge,
+            run.config.unpaired,
+            run.reaction.is_none() && run.search.is_none(),
+            run.generated.as_ref(),
+            run.model.is_some(),
+        ) {
+            Ok(Decision::Ready(launch)) => self.xtb_start(launch),
+            Ok(Decision::Cluster(model)) => {
+                if let Some(run) = &mut self.tab.xtb.run {
+                    run.generated = Some(*model);
                 }
+                self.xtb_launch()
+            }
+            Ok(Decision::Generate(generation)) => {
                 let serial = self.tab.model_serial;
-                let task = self.model_for_calculation(run.atoms.clone(), run.reaction);
+                let task = self.generate_model(
+                    run.atoms.clone(),
+                    reshiki::models3d::Display::Both,
+                    generation,
+                    run.reaction,
+                );
                 // Only a generation this call started: a refused start, such
                 // as a shape the force field gets wrong, leaves another
                 // molecule's job in place.
@@ -1098,7 +1070,16 @@ impl App {
                 self.error = false;
                 task
             }
-            Err(error @ (science::ScienceError::NoModel | science::ScienceError::StaleModel)) => {
+            Ok(Decision::Unavailable(_)) => {
+                self.xtb_fail(state::Failure::Other(format!(
+                    "xTB not started · {}",
+                    self.status
+                )));
+                Task::none()
+            }
+            Err(LaunchError::Science(
+                error @ (science::ScienceError::NoModel | science::ScienceError::StaleModel),
+            )) => {
                 let message = self.model_failure_message(&run.atoms).map_or_else(
                     || format!("xTB not started: {error}"),
                     |message| format!("xTB not started · {message}"),
@@ -1132,7 +1113,7 @@ impl App {
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    pub(super) fn xtb_model_spin(&mut self, key: super::models3d::Key, frame: &Frame) {
+    pub(super) fn xtb_model_spin(&mut self, key: super::models3d::Key, numbers: &[u8]) {
         if let Some(run) = &mut self.tab.xtb.run
             && run.launch.is_none()
             && run.model == Some(key)
@@ -1140,8 +1121,8 @@ impl App {
             && let Some(&first) = run.atoms.first()
         {
             let (_, multiplicity) = science::drawn_state(&self.tab.doc, first);
-            let unpaired = super::models3d::refine::unpaired_electrons(
-                &frame.numbers,
+            let unpaired = reshiki::calculation_model::refine::unpaired_electrons(
+                numbers,
                 run.config.charge,
                 multiplicity - 1,
             );
@@ -1194,19 +1175,10 @@ impl App {
         let Some(run) = &mut self.tab.xtb.run else {
             return Task::none();
         };
-        // The notes of the model it starts from: how that model was built.
-        let built = run
-            .generated
-            .as_ref()
-            .map(|model| model.notes().to_vec())
-            .or_else(|| {
-                let first = launch.atoms.iter().flatten().next()?;
-                let model = self.tab.doc.models.iter().find(|m| m.contains(*first))?;
-                Some(model.notes.clone())
-            });
         // A transition-state run may start from a saved path, not this model.
         if run.ts.is_none() {
-            let mut built = built.unwrap_or_default();
+            let mut built =
+                stages::build_notes(&self.tab.doc, &launch, run.generated.as_ref()).to_vec();
             built.retain(|note| !run.model_notes.contains(note));
             built.dedup();
             run.model_notes.splice(0..0, built);

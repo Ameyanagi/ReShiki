@@ -3,6 +3,42 @@
 use crate::document::Document;
 use crate::models3d::{self, Display};
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[doc(hidden)]
+pub mod refine;
+
+#[doc(hidden)]
+pub mod stages;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[doc(hidden)]
+mod start;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub use start::{Progress, Start, StartError, start};
+
+/// Lowercase element name used in model build notes and failures.
+pub fn element_name(symbol: &str) -> String {
+    crate::naming::element_name(symbol)
+        .unwrap_or_else(|| if symbol == "*" { "wildcard" } else { symbol }.into())
+        .to_lowercase()
+}
+
+/// A build note as a saved model note may be: one line of at most 512 bytes.
+pub fn model_note(note: &str) -> String {
+    let mut note: String = note
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if note.len() > 512 {
+        let mut end = 509;
+        while !note.is_char_boundary(end) {
+            end -= 1;
+        }
+        note.truncate(end);
+        note.push('…');
+    }
+    note
+}
+
 /// A generated model and the models it can replace when its result is stored.
 pub struct CalculationModel {
     model: models3d::Model3d,

@@ -220,7 +220,12 @@ impl App {
         }
         if let Some((ticket, record)) = &self.tab.naming.structure {
             let current = ticket.is_current(self.tab.revision, self.tab.file_epoch);
-            content = content.push(section("Generated systematic name"));
+            let retained = record.is_retained_name();
+            content = content.push(section(if retained {
+                "Retained name"
+            } else {
+                "Generated systematic name"
+            }));
             if !current {
                 content = content.push(
                     text("Drawing changed · Generate the name again")
@@ -231,7 +236,7 @@ impl App {
             if let Some(name) = &record.systematic_name {
                 content = content.push(self.locant_name(name, LocantTarget::Structure, 13.));
             }
-            if let Some(status) = record.name_status {
+            if !retained && let Some(status) = record.name_status {
                 content = content.push(hover_hint(
                     container(text(status.label()).size(11).style(muted_text))
                         .id("naming.name-status")
@@ -256,7 +261,9 @@ impl App {
             let source = provenance
                 .cloned()
                 .unwrap_or_else(|| record.provenance.label());
-            let check = if matches!(
+            let check = if retained {
+                "Exact structure match"
+            } else if matches!(
                 record.name_status,
                 Some(naming::NameStatus::NotPreferred(
                     naming::NameReason::RadicalIon
@@ -268,7 +275,11 @@ impl App {
             };
             content = content.push(hover_hint(
                 text(check).size(11).style(muted_text),
-                source.clone(),
+                if retained {
+                    format!("{source}\n{}", naming::RETAINED_NAME_DETAIL)
+                } else {
+                    source.clone()
+                },
                 iced::widget::tooltip::Position::Top,
             ));
             for warning in record
@@ -280,18 +291,34 @@ impl App {
             }
             content = content.push(
                 row![
-                    accessible_command("naming.copy-name", "Copy systematic name", "Copy name")
-                        .value(source)
-                        .on_press(Message::Naming(Action::CopyName)),
+                    accessible_command(
+                        "naming.copy-name",
+                        if retained {
+                            "Copy retained name"
+                        } else {
+                            "Copy systematic name"
+                        },
+                        "Copy name"
+                    )
+                    .value(source)
+                    .on_press(Message::Naming(Action::CopyName)),
                     accessible_command(
                         "naming.copy-formatted-name",
-                        "Copy formatted systematic name",
+                        if retained {
+                            "Copy formatted retained name"
+                        } else {
+                            "Copy formatted systematic name"
+                        },
                         "Copy formatted name"
                     )
                     .on_press(Message::Naming(Action::CopyFormattedName)),
                     accessible_command(
                         "naming.caption",
-                        "Insert systematic name caption",
+                        if retained {
+                            "Insert retained name caption"
+                        } else {
+                            "Insert systematic name caption"
+                        },
                         "Insert caption"
                     )
                     .on_press_maybe(

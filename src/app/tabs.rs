@@ -608,7 +608,7 @@ impl App {
                     ..
                 } => export_result(*result, format),
                 Message::FigureExported(result) => {
-                    self.figure_exporting = false;
+                    self.figure_exporting = None;
                     if let Ok(Some(saved)) = result
                         && let Some(recent) = saved.recent
                     {
@@ -620,14 +620,14 @@ impl App {
                     kind: super::figure_export::Kind::Figure,
                     ..
                 }) => {
-                    self.figure_exporting = false;
+                    self.figure_exporting = None;
                     Task::none()
                 }
                 Message::FileFeedback(super::files::feedback::Action::ExportWriteFailed(
                     _,
                     export,
                 )) if matches!(export.kind, super::figure_export::Kind::Figure) => {
-                    self.figure_exporting = false;
+                    self.figure_exporting = None;
                     Task::none()
                 }
                 Message::CopyAsPrepared(..)

@@ -539,7 +539,9 @@ impl App {
                     command("Export pages as PDF…")
                         .style(crate::appearance::primary)
                         .on_press_maybe(
-                            (!self.figure_exporting).then_some(Message::Pages(Action::Export)),
+                            self.figure_exporting
+                                .is_none()
+                                .then_some(Message::Pages(Action::Export)),
                         )
                         .width(Length::Fill),
                 );
@@ -726,7 +728,9 @@ impl App {
                     command("Export pages as PDF…")
                         .style(crate::appearance::primary)
                         .on_press_maybe(
-                            (!self.figure_exporting).then_some(Message::Pages(Action::Export)),
+                            self.figure_exporting
+                                .is_none()
+                                .then_some(Message::Pages(Action::Export)),
                         )
                         .width(Length::Fill),
                 );
