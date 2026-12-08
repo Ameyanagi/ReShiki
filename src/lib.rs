@@ -79,6 +79,8 @@ pub(crate) mod native_process;
 pub mod office_addin;
 pub mod path_orbitals;
 pub mod printing;
+#[doc(hidden)]
+pub mod reaction_energy;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[doc(hidden)]
 pub mod ts_search;

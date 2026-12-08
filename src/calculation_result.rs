@@ -3,13 +3,51 @@
 use crate::calculation_model::{CalculationModel, model_shows};
 use crate::document::Document;
 use crate::orbital_levels::{self, Column};
-use crate::qcdata::{CalcResult, Frame, Status, Task, TransitionStateId};
+use crate::qcdata::{self, CalcResult, Frame, Status, Task, TransitionStateId};
 use crate::science::{self, Attached, Freshness, Launch, ScienceError, Stored};
 use crate::transaction;
 use crate::xtb_data::{arrow, ts::DiscoveredSegment, xtb68};
 
 mod drawn;
 pub use drawn::{attach_drawn_result, same_drawn_atoms};
+
+/// A calculation task selected by an xTB caller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CalcTask {
+    Energy,
+    #[default]
+    Optimize,
+    OptFreq,
+    Frequencies,
+    /// A conformer search, set up in the card's Conformers fields.
+    Conformers,
+}
+
+impl CalcTask {
+    pub const ALL: [(Self, &'static str); 5] = [
+        (Self::Energy, "Energy"),
+        (Self::Optimize, "Optimize"),
+        (Self::OptFreq, "Opt + freq"),
+        (Self::Frequencies, "Frequencies"),
+        (Self::Conformers, "Conformers"),
+    ];
+
+    pub fn optimizes(self) -> bool {
+        matches!(self, Self::Optimize | Self::OptFreq)
+    }
+
+    pub fn frequencies(self) -> bool {
+        matches!(self, Self::OptFreq | Self::Frequencies)
+    }
+
+    pub fn limit(self) -> usize {
+        match self {
+            Self::Energy | Self::Optimize => qcdata::MAX_CALC_ATOMS,
+            Self::OptFreq | Self::Frequencies => qcdata::MAX_HESSIAN_ATOMS,
+            Self::Conformers => reshiki_xtb_jobs::conformers::MAX_ATOMS,
+        }
+    }
+}
 
 /// The result and launch state a host supplies after finishing a report.
 pub struct StoreInput<'a> {

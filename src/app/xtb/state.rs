@@ -9,43 +9,7 @@ pub(crate) use method::supports_scf as electronic;
 pub(super) const CLOSED_SHELL: &str =
     "GFN-FF calculates closed shells only: set Unpaired electrons to 0";
 
-/// A task the Calculate card runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Task {
-    Energy,
-    #[default]
-    Optimize,
-    OptFreq,
-    Frequencies,
-    /// A conformer search, set up in the card's Conformers fields.
-    Conformers,
-}
-
-impl Task {
-    pub(crate) const ALL: [(Self, &'static str); 5] = [
-        (Self::Energy, "Energy"),
-        (Self::Optimize, "Optimize"),
-        (Self::OptFreq, "Opt + freq"),
-        (Self::Frequencies, "Frequencies"),
-        (Self::Conformers, "Conformers"),
-    ];
-
-    pub(crate) fn optimizes(self) -> bool {
-        matches!(self, Self::Optimize | Self::OptFreq)
-    }
-
-    pub(crate) fn frequencies(self) -> bool {
-        matches!(self, Self::OptFreq | Self::Frequencies)
-    }
-
-    pub(crate) fn limit(self) -> usize {
-        match self {
-            Self::Energy | Self::Optimize => qcdata::MAX_CALC_ATOMS,
-            Self::OptFreq | Self::Frequencies => qcdata::MAX_HESSIAN_ATOMS,
-            Self::Conformers => super::conformers::MAX_ATOMS,
-        }
-    }
-}
+pub(crate) use reshiki::calculation_result::CalcTask as Task;
 
 /// Shown disabled, each with the reason, until their tabs arrive.
 /// The methods in the card's order; GFN2-xTB is the default.
