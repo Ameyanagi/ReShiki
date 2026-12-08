@@ -4507,6 +4507,47 @@ fn products_in_another_state_are_not_saved_with_the_search() {
     assert!((after - before).abs() < 1e-6, "saved ΔE {before} → {after}");
 }
 
+/// After the bromide SN2 search, both Br relabelled I and the iodide species
+/// calculated at the same level: the stale saddle's saved bromides never
+/// stand in for them, on the card or in a placed profile.
+#[test]
+fn a_stale_reference_never_replaces_a_relabelled_reactions_species() {
+    let (mut app, arrow, [.., br], _) = two_to_two_search();
+    let search = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    let product = app.tab.doc.reactions[0].products[1].atoms[0];
+    for atom in [br, product] {
+        app.tab.doc.atom_mut(atom).unwrap().element = "I".into();
+    }
+    assert!(app.xtb_ts_result_stale(&search));
+    app.tab.xtb.ts_card.barrier = false;
+    calculate(&mut app, arrow);
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species(&mut app);
+    }
+    assert!(app.tab.xtb.run.is_none(), "species only: {}", app.status);
+    let iodine = |frames: &[Vec<Arc<reshiki::qcdata::Frame>>; 2]| {
+        frames
+            .iter()
+            .flatten()
+            .any(|frame| frame.numbers.contains(&53))
+    };
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    assert!(
+        answer
+            .batch
+            .as_ref()
+            .is_some_and(|batch| iodine(&batch.frames))
+    );
+    send(
+        &mut app,
+        XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
+    );
+    let profile = app.tab.doc.graphics.last().unwrap();
+    let profile = profile.energy_profile.as_ref().unwrap();
+    let product = profile.states.last().unwrap().geometry.as_ref().unwrap();
+    assert!(product.frame.numbers.contains(&53), "{}", profile.method);
+}
+
 /// A placed 2→2 profile shows the saddle's geometry at its TS, placed live
 /// or after reopening.
 #[test]

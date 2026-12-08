@@ -1978,3 +1978,32 @@ mod execution {
         );
     }
 }
+
+/// A triplet CO + O₂ → CO₂ + O search saved with singlet CO₂ and triplet O:
+/// triplet CO₂ with singlet O has the same states between them, but each
+/// molecule is in another state, so it is not the saved species.
+#[test]
+fn swapped_spins_are_not_the_saved_species() {
+    let frame = |atoms: &[u64], numbers: &[u8], multiplicity| {
+        Arc::new(Frame {
+            numbers: numbers.to_vec(),
+            positions_angstrom: vec![[0.; 3]; numbers.len()],
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity,
+            drawing_atoms: atoms.iter().copied().map(Some).collect(),
+        })
+    };
+    let reactants = vec![frame(&[1, 2], &[6, 8], 1), frame(&[3, 4], &[8, 8], 3)];
+    let saved = [
+        reactants.clone(),
+        vec![frame(&[1, 2, 3], &[6, 8, 8], 1), frame(&[4], &[8], 3)],
+    ];
+    let swapped = [
+        reactants.clone(),
+        vec![frame(&[1, 2, 3], &[6, 8, 8], 3), frame(&[4], &[8], 1)],
+    ];
+    assert!(same_species(&saved, &saved.clone()));
+    assert!(!same_species(&saved, &swapped));
+}

@@ -194,6 +194,29 @@ fn saved_reactants(search: &CalcResult) -> Option<(f64, Option<f64>)> {
         .filter(|&(_, gibbs)| !saved.free_energy || gibbs.is_some())
 }
 
+/// Whether a batch has the species saved with a search: each molecule, by
+/// its drawing atoms and elements, in its own charge and multiplicity.
+/// Equal totals can hide a product pair in other states.
+fn same_species(saved: &[Vec<Arc<Frame>>; 2], batch: &[Vec<Arc<Frame>>; 2]) -> bool {
+    let species = |frames: &[Vec<Arc<Frame>>; 2]| {
+        frames.each_ref().map(|side| {
+            let mut species: Vec<_> = side
+                .iter()
+                .map(|frame| {
+                    let mut atoms = frame.drawing_atoms.clone();
+                    let mut numbers = frame.numbers.clone();
+                    atoms.sort_unstable();
+                    numbers.sort_unstable();
+                    (atoms, numbers, frame.charge, frame.multiplicity)
+                })
+                .collect();
+            species.sort_unstable();
+            species
+        })
+    };
+    species(saved) == species(batch)
+}
+
 /// Saves a 2→2 search's separated species with it: the reactants its
 /// barrier is measured from and the reaction energy, so a reopened card
 /// reads both as before.
@@ -1174,19 +1197,7 @@ impl App {
             .science
             .frame(&search.frame)
             .map(|frame| (frame.charge, frame.multiplicity));
-        // Each species in the state of the one saved with the search, when
-        // saved: equal totals can hide a product pair in other states.
-        let states = |result: &EndpointResult| {
-            result.frames.each_ref().map(|side| {
-                let mut states: Vec<_> = side
-                    .iter()
-                    .map(|frame| (frame.charge, frame.multiplicity))
-                    .collect();
-                states.sort_unstable();
-                states
-            })
-        };
-        let saved = EndpointResult::from_search(doc, search).map(|saved| states(&saved));
+        let saved = EndpointResult::from_search(doc, search);
         self.xtb_energy_summaries(doc, arrow, None)
             .into_iter()
             .find(|(summary, result)| {
@@ -1197,7 +1208,9 @@ impl App {
                         .is_some_and(|(_, gibbs)| !free_energy || gibbs.is_some())
                     && reshiki::reactions::review::ts_state(&summary.species, Side::Reactant).ok()
                         == state
-                    && saved.as_ref().is_none_or(|saved| *saved == states(result))
+                    && saved
+                        .as_ref()
+                        .is_none_or(|saved| same_species(&saved.frames, &result.frames))
             })
             .map(|(_, result)| result)
     }
