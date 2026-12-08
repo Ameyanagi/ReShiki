@@ -978,6 +978,35 @@ const TS: CommandSpec = CommandSpec {
     body: ts_help,
 };
 
+pub(crate) const TS_RSK: CommandSpec = CommandSpec {
+    name: "ts --rsk",
+    usage: "reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
+    [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]",
+    options: &[
+        ts_option("--rsk", Some("SCHEME.rsk"), "Run a drawing."),
+        ts_option("--arrow", Some("ID"), "Select an arrow ID."),
+        ts_option("-o", Some("OUT.rsk"), "Save to this file."),
+        ts_option(
+            "--force",
+            None,
+            "Replace an existing output. Without -o, save in place.",
+        ),
+        ts_option(
+            "--accept-proposed",
+            None,
+            "Accept an ambiguous proposed map or a drawn transition-state endpoint.",
+        ),
+        ts_option("--pin", Some("A:B"), "Pin drawing atom IDs."),
+        ts_option("--keep-stereo-change", None, "Allow stereo changes."),
+        ts_option("--keep-full", None, "Save full results."),
+        ts_option("--method", Some("METHOD"), "Override the method."),
+        ts_option("--solvent", Some("NAME"), "Override the solvent."),
+        ts_option("--unit", Some("UNIT"), "Choose the energy unit."),
+    ],
+    ..TS
+};
+
 const PATH_ORBITALS: CommandSpec = CommandSpec {
     name: "path-orbitals",
     summary: "Compute the orbitals along a ts path, as the app's Path tab shows them",
@@ -1529,7 +1558,7 @@ fn calc_help() -> String {
 }
 
 fn ts_help() -> String {
-    format!(
+    let mut text = format!(
         "Usage: {}\n\n\
 Search using GFN2-xTB (default) or g-xTB with axtb conventions, in the gas\n\
 phase or, with --alpb, in implicit solvent. The app's solvents are\n\
@@ -1559,7 +1588,20 @@ reshiki --cli ts --refine gxtb --from results --out-dir refined\n",
         crate::science::SOLVENTS.join(", "),
         reshiki_optimize::ts::MAX_ATOMS,
         option_help(&TS, 28),
-    )
+    );
+    text.push_str(&format!(
+        "\nDrawing mode\n\nUsage: {}\n\n\
+Run one arrow as the desktop Calculate card does. The drawing's saved method\n\
+and solvent are used, with GFN2-xTB in the gas phase as the initial level.\n\
+Resting-state schemes require the desktop app. Warnings go to stderr.\n\n\
+{}\n\
+Exit 0 for a verified transition state or discovered route, 1 for a calculation\n\
+failure, unverified candidate or endpoint-only result, and 2 for usage or\n\
+review errors. The drawing is saved only when there is a result to store.\n",
+        TS_RSK.usage,
+        option_help(&TS_RSK, 28),
+    ));
+    text
 }
 
 fn path_orbitals_help() -> String {
