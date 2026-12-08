@@ -949,3 +949,93 @@ fn parity_references() {
         }
     }
 }
+
+/// Mesh lines: the only strokes drawn at 0.9 opacity.
+fn mesh_lines(svg: &str) -> usize {
+    svg.matches("stroke-opacity=\"0.9\"").count()
+}
+
+/// Surface fills painted in `[r, g, b]`.
+fn filled(svg: &str, [r, g, b]: [u8; 3]) -> usize {
+    svg.matches(&format!("fill=\"rgb({r},{g},{b})\" fill-rule"))
+        .count()
+}
+
+/// Mesh lines, opacity and the page colour each reach the picture, and the
+/// next default render is opaque again.
+fn assert_looks(scene: &mut Scene) {
+    let view = |json: &str| serde_json::from_str::<View>(json).unwrap();
+    let opaque = scene.render(&View::default()).unwrap();
+    let outline = scene
+        .render(&view(r#"{"surface":{"fill":"outline"}}"#))
+        .unwrap();
+    let meshed = scene
+        .render(&view(r#"{"surface":{"fill":"outline","mesh":true}}"#))
+        .unwrap();
+    assert_eq!(mesh_lines(&outline), 0);
+    assert!(mesh_lines(&meshed) > 0);
+    let half = scene
+        .render(&view(r#"{"surface":{"opacity":50}}"#))
+        .unwrap();
+    assert!(half.contains("<g opacity=\"0.5\">"));
+    assert!(!opaque.contains("<g opacity="));
+    // An outline paints the lobes in the page colour, the render's own
+    // background when it gives one.
+    let paper = CanvasTheme::Light.background();
+    assert!(filled(&outline, paper) > 0);
+    let dark = scene
+        .render(&view(
+            r##"{"background":"#102030","surface":{"fill":"outline"}}"##,
+        ))
+        .unwrap();
+    assert_eq!(filled(&dark, paper), 0);
+    assert!(filled(&dark, [0x10, 0x20, 0x30]) > 0);
+    assert_eq!(scene.render(&View::default()).unwrap(), opaque);
+}
+
+#[test]
+fn a_surface_look_applies_to_every_shown_orbital_and_is_validated() {
+    let view = |json: &str| serde_json::from_str::<View>(json);
+    let mut scene = open("butadiene.rsk");
+    scene
+        .show(&[shown(name("HOMO")), shown(name("LUMO"))])
+        .unwrap();
+    let opaque = scene.render(&View::default()).unwrap();
+    let given = view(r#"{"surface":{}}"#).unwrap();
+    assert_eq!(given.surface, Some(Look::default()));
+    assert_eq!(view(r#"{"surface":null}"#).unwrap().surface, None);
+    assert_eq!(scene.render(&given).unwrap(), opaque);
+    for json in [
+        r#"{"surface":{"opacity":50}}"#,
+        r#"{"surface":{"fill":"outline","mesh":true}}"#,
+        r#"{"surface":{"fill":"none","mesh":true,"opacity":20}}"#,
+    ] {
+        let svg = scene.render(&view(json).unwrap()).unwrap();
+        assert_eq!(root(&svg), root(&opaque), "{json}");
+        assert_ne!(svg, opaque, "{json}");
+    }
+    assert_looks(&mut scene);
+    for (json, message) in [
+        (r#"{"surface":{"fill":"none"}}"#, "requires mesh"),
+        (r#"{"surface":{"opacity":10}}"#, "between 20 and 100"),
+        (r#"{"surface":{"fill":"glass"}}"#, "unknown variant"),
+        (r#"{"surface":{"Opacity":50}}"#, "unknown field `Opacity`"),
+        (r#"{"surface":["solid",true,50]}"#, "must be an object"),
+        (r#"{"surface":"outline"}"#, "must be an object"),
+        (r#"{"surface":{"opacity":null}}"#, "opacity must be a value"),
+        (
+            r#"{"surface":{"fill":"outline","mesh":null}}"#,
+            "mesh must be a value",
+        ),
+    ] {
+        let error = view(json).unwrap_err().to_string();
+        assert!(error.contains(message), "{json}: {error}");
+    }
+}
+
+#[test]
+fn a_surface_look_draws_a_path_frame_too() {
+    let mut scene = open("claisen-path.rsk");
+    scene.show(&[shown(name("HOMO"))]).unwrap();
+    assert_looks(&mut scene);
+}

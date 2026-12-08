@@ -157,7 +157,7 @@ Grids, meshes and animation frames are never saved.
   motion when not drawn and shown for review.
 - Pipeline (MIT OR Apache-2.0, written from the papers): endpoints built in 3D and optimized with
   xTB, superimposed by the atom map → IDPP interpolation (Smidstrup et al. 2014) → climbing-image
-  NEB on GFN2-xTB gradients (10 to 20 images) → P-RFO saddle refinement with the analytic
+  NEB on GFN2-xTB gradients (10 to 24 images) → P-RFO saddle refinement with the analytic
   Hessian and Bofill updates → frequency check (exactly one imaginary) → IRC in both directions,
   which must connect reactant and product.
 - Path tab in the results palette: energy profile, clickable images, path animation, and a TS
