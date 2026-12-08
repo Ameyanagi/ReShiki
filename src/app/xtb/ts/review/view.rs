@@ -11,7 +11,8 @@ use crate::app::xtb::level::{self, Use};
 use crate::app::{App, Message};
 use iced::widget::{Space, column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
-use reshiki::qcdata::XtbMethod;
+use reshiki::qcdata::{MAX_TS_IMAGES, XtbMethod};
+use reshiki::reactions::review::{DEFAULT_PATH_POINTS, MIN_PATH_POINTS};
 
 fn pin(atom: u64) -> Message {
     send(Action::Pin(atom))
@@ -293,11 +294,11 @@ impl App {
             if dialog.advanced {
                 content = content.push(
                     row![
-                        text("Path points (10–20)").size(12),
+                        text(format!("Path points ({MIN_PATH_POINTS}–{MAX_TS_IMAGES})")).size(12),
                         reshiki::accessibility::text_input(
                             "ts.review.path-points",
                             "Path points",
-                            "15",
+                            DEFAULT_PATH_POINTS,
                             &dialog.path_points,
                         )
                         .style(crate::appearance::input_style)

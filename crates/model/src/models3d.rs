@@ -3820,6 +3820,7 @@ impl View<'_> {
             surface::draw::SurfacePaint {
                 colors: surface::draw::orbital_colors(model, paint.dark),
                 backdrop: float(paint.backdrop),
+                page: float(surface::draw::page(paint.backdrop)),
                 fade: paint.fade(self.reach, 0.),
                 painted,
                 outline: paint.outline(paint.line),
