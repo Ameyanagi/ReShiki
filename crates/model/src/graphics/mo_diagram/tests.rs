@@ -191,11 +191,33 @@ fn default_diagram_places_each_bar_at_its_energy_on_the_ev_axis() {
 
 #[test]
 fn wide_water_diagram_fits_without_dropping_a_level() {
-    let mo = wide_water();
-    let linear = Layout::build(&mo, &style::DEFAULT, None, None);
+    for style in [MoLayout::Legacy, MoLayout::Aligned] {
+        let mut mo = wide_water();
+        mo.layout = style;
+        assert_wide_water_energy_scale(mo);
+    }
+}
+
+fn assert_wide_water_energy_scale(mo: MoDiagram) {
     let graphic = placed(mo.clone(), &style::DEFAULT);
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    if mo.layout == MoLayout::Legacy {
+        let linear = Layout::build(&mo, &style::DEFAULT, None, None);
+        assert!(graphic.axis_x.x <= 0.8 * linear.width);
+    }
+    assert_eq!(
+        layout
+            .lines
+            .iter()
+            .filter(|points| matches!(
+                points.as_slice(),
+                [a, b] if a.x < b.x && a.y > b.y
+            ))
+            .count(),
+        2,
+        "the broken axis has two slash marks",
+    );
     let (parts, labels) = graphic.mo_parts(&style::DEFAULT);
-    assert!(graphic.axis_x.x <= 0.8 * linear.width);
     assert_eq!(parts.iter().filter(|p| p.style.flat_caps).count(), 8);
     assert!(!labels.iter().any(|label| label.text == "Axis break"));
 
@@ -312,10 +334,113 @@ fn reopening_a_linear_wide_diagram_refits_the_frame_once() {
 
 #[test]
 fn crowded_diels_alder_levels_have_separate_label_leaders() {
-    let mo = diels_alder();
+    for (style, min_leaders) in [(MoLayout::Legacy, 3), (MoLayout::Aligned, 2)] {
+        let mut mo = diels_alder();
+        mo.layout = style;
+        let layout = Layout::new(&mo, &style::DEFAULT);
+        // Aligned labels next to their bar need fewer leaders.
+        assert!(layout.label_leaders.len() >= min_leaders, "{style:?}");
+        assert_separate_label_leaders(&layout);
+    }
+}
+
+#[test]
+fn crowded_degenerate_levels_keep_each_electron_arrow_visible() {
+    let energies = &[-11.25, -10.95, -10.95, -6.02, 5.];
+    for columns in [
+        vec![column(Spin::Alpha, "", energies, 3)],
+        vec![
+            column(Spin::Alpha, "α", energies, 3),
+            column(Spin::Beta, "β", energies, 3),
+        ],
+    ] {
+        let mo = MoDiagram::new(1, "crowded-electrons".into(), columns);
+        let graphic = placed(mo.clone(), &style::DEFAULT);
+        let layout = Layout::new(&mo, &style::DEFAULT);
+        let em = layout.font.size();
+        let (parts, _) = layout.ink(&graphic, &mo);
+        for c in &layout.columns {
+            let group = c.groups.iter().find(|g| g.levels == (1..=2)).unwrap();
+            assert!(group.above.min(group.below) * 0.35 < em * 0.12);
+            let label_right = layout
+                .labels
+                .iter()
+                .filter(|l| {
+                    l.orbital
+                        .is_some_and(|(col, i)| col == c.index && group.levels.contains(&i))
+                })
+                .map(|label| layout.world(&graphic, label.left).x + label.width)
+                .max_by(f32::total_cmp)
+                .unwrap();
+            let row = layout.world(&graphic, Point::new(c.left, group.label_y));
+            let column_right = layout
+                .world(
+                    &graphic,
+                    Point::new(c.left + c.bar_space + c.label_space + em * 2.4, 0.),
+                )
+                .x;
+            let mut shafts: Vec<_> = parts
+                .iter()
+                .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
+                .filter_map(|p| match p.commands.as_slice() {
+                    [PathCommand::Move(tail), PathCommand::Line(tip)]
+                        if tail.x == tip.x
+                            && label_right < tail.x
+                            && tail.x < column_right
+                            && ((tail.y + tip.y) / 2. - row.y).abs() < 0.001 =>
+                    {
+                        assert!(((tail.y - tip.y).abs() - em * 0.44).abs() < 0.001);
+                        Some((tail.x, tip.y > tail.y))
+                    }
+                    _ => None,
+                })
+                .collect();
+            shafts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(shafts.windows(2).all(|s| s[1].0 - s[0].0 > em * 0.25));
+            let directions: Vec<_> = shafts.into_iter().map(|(_, down)| down).collect();
+            let expected = if layout.closed {
+                vec![false, true, false, true]
+            } else {
+                vec![c.beta; 2]
+            };
+            assert_eq!(directions, expected, "column {}", c.index);
+        }
+    }
+}
+
+#[test]
+fn aligned_gap_label_clears_crowded_frontier_labels() {
+    let mut mo = MoDiagram::new(
+        1,
+        "tight-gap".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-11.4, -11.2, -11., -10.85, -6.45, 10.],
+            4,
+        )],
+    );
+    mo.below = 3;
     let layout = Layout::new(&mo, &style::DEFAULT);
-    assert!(layout.label_leaders.len() >= 2);
-    assert_separate_label_leaders(&layout);
+    let gap = layout
+        .labels
+        .iter()
+        .find(|l| l.text.starts_with("ΔE = "))
+        .unwrap();
+    let bracket = &layout.lines[layout.gap_line.unwrap()];
+    let gap_height = (bracket[2].y - bracket[1].y).abs();
+    let em = layout.font.size();
+    assert!(
+        (2. * em..=2.5 * em).contains(&gap_height),
+        "gap {} em",
+        gap_height / em
+    );
+    for label in layout.labels.iter().filter(|l| l.orbital.is_some()) {
+        let separate = (label.left.y - gap.left.y).abs() >= (gap.size + label.size) / 2.
+            || gap.left.x + gap.width < label.left.x
+            || label.left.x + label.width < gap.left.x;
+        assert!(separate, "{:?} overlaps {}", label.text, gap.text);
+    }
 }
 
 #[test]
@@ -330,6 +455,7 @@ fn near_degenerate_benzene_levels_have_separate_label_leaders() {
 }
 
 fn assert_separate_label_leaders(layout: &Layout) {
+    // Two diagonal leaders can share bounding-box space without meeting.
     let cross =
         |a: Point, b: Point, c: Point| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     for (i, first) in layout.label_leaders.iter().enumerate() {

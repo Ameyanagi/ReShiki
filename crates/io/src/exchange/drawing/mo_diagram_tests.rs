@@ -67,25 +67,44 @@ fn left_midpoint(a: &Annotation) -> Point {
 fn a_saved_mo_diagram_keeps_its_svg_and_cdxml_bytes() {
     use crate::graphics::MoLayout;
 
-    // Version-50 teaching drawing published with the original placed layout.
+    // Font registration mutates a shared cache. Run this test's registration
+    // in its own process so concurrent layout tests see their normal fonts.
+    const CHILD: &str = "RESHIKI_MO_GOLDEN_FONT_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let name = std::thread::current().name().unwrap().to_owned();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    crate::style::add_font(
+        include_bytes!("../../../../../tests/fixtures/mo-layout/ReShikiMOFixtureSans-Regular.ttf")
+            .to_vec(),
+    )
+    .unwrap();
     let bytes = include_bytes!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk");
-    let original: Document = serde_json::from_slice(bytes).unwrap();
-    let opened = Document::from_json(bytes).unwrap();
+    let mut opened = Document::from_json(bytes).unwrap();
+    opened.drawing_style.font_family = "ReShiki MO Fixture Sans".into();
     let saved = Document::from_json(&opened.file_json().unwrap()).unwrap();
+    let svg = include_bytes!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.svg");
+    let cdxml = include_str!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.cdxml");
     for reopened in [&opened, &saved] {
-        assert_eq!(reopened.version, original.version);
+        assert_eq!(reopened.version, 50);
         assert_eq!(
             reopened.graphics[0].mo.as_ref().unwrap().layout,
             MoLayout::Legacy
         );
-        assert_eq!(
-            crate::export::drawing(reopened, "svg").unwrap(),
-            crate::export::drawing(&original, "svg").unwrap()
-        );
-        assert_eq!(
-            write(reopened, Options::default()).unwrap(),
-            write(&original, Options::default()).unwrap()
-        );
+        assert_eq!(crate::export::drawing(reopened, "svg").unwrap(), svg);
+        assert_eq!(write(reopened, Options::default()).unwrap(), cdxml);
     }
 }
 
