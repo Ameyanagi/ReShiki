@@ -9,6 +9,7 @@ use crate::app::{App, Message};
 use iced::widget::{canvas, column, container, row, text, tooltip};
 use iced::{Element, Length, Rectangle, Renderer, Theme, mouse};
 use reshiki::qcdata::{CalcResult, Frame, KCAL_PER_HARTREE, Status, XtbMethod};
+pub(in crate::app::xtb) use reshiki::reaction_energy::reaction_energy_kcal;
 
 pub(super) use reshiki::xtb_data::ts::DISCOVERED_PATH;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
@@ -387,21 +388,6 @@ fn profile_note(positions: bool, stale: bool) -> Option<&'static str> {
 
 fn selection_label(delta: f64, unit: EnergyUnit) -> String {
     format!("ΔE {}", unit.format(delta))
-}
-
-/// The optimized endpoints remain valid reaction-energy evidence even if the
-/// saddle was not verified. Older saves kept these same endpoints in the band.
-pub(in crate::app::xtb) fn reaction_energy_kcal(result: &CalcResult) -> Option<f64> {
-    let hartree = super::saved_search(result)
-        .and_then(|search| search.reaction_energy_hartree())
-        .or_else(|| {
-            let [reactant, .., product] = super::path_energies(result) else {
-                return None;
-            };
-            Some(product - reactant)
-        })?;
-    let kcal = hartree * KCAL_PER_HARTREE;
-    kcal.is_finite().then_some(kcal)
 }
 
 pub(in crate::app::xtb) fn path_endpoint_energy(

@@ -231,6 +231,12 @@ pub fn inputs(doc: &Document, reaction: &Reaction) -> Result<(Vec<Input>, (usize
     Ok((left, shape))
 }
 
+/// The coefficient of calculation-only H₂ when it balances the drawn reaction.
+pub fn balanced_hydrogen(doc: &Document, reaction: &Reaction) -> Option<u32> {
+    hydrogen_conditions(doc, reaction).next()?;
+    species::added_hydrogen(&species::inputs(doc, reaction).ok()?.0)
+}
+
 pub fn plan(
     doc: &Document,
     arrow: u64,

@@ -15,6 +15,7 @@ use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
 use reshiki::qcdata::finer_ts_images;
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
+use reshiki::reactions::review::balanced_hydrogen;
 pub(super) use reshiki::reactions::review::hydrogen::HydrogenPin;
 use reshiki::reactions::review::hydrogen::{add_pin, sides, solve_hydrogens};
 use reshiki::reactions::review::with_roles;
@@ -1415,12 +1416,6 @@ pub(super) fn scan_charges(dialog: &Dialog) -> Vec<(Vec<u64>, i32)> {
         .filter(|s| !s.atoms.is_empty())
         .map(|s| (s.atoms, s.charge))
         .collect()
-}
-
-pub(super) fn balanced_hydrogen(doc: &Document, reaction: &reactions::Reaction) -> Option<u32> {
-    species::hydrogen_conditions(doc, reaction).next()?;
-    let (inputs, _) = species::inputs(doc, reaction).ok()?;
-    species::added_hydrogen(&inputs)
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {

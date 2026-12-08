@@ -12,6 +12,21 @@ pub use batch::{Batch, Input, StartError, Step, StopReason};
 
 const TEMPERATURE_K: f64 = 298.15;
 
+/// The optimized endpoints remain valid reaction-energy evidence even if the
+/// saddle was not verified. Older saves kept these same endpoints in the band.
+pub fn reaction_energy_kcal(result: &CalcResult) -> Option<f64> {
+    let hartree = saved_search(result)
+        .and_then(|search| search.reaction_energy_hartree())
+        .or_else(|| {
+            let [reactant, .., product] = crate::xtb_data::ts::path_energies(result) else {
+                return None;
+            };
+            Some(product - reactant)
+        })?;
+    let kcal = hartree * KCAL_PER_HARTREE;
+    kcal.is_finite().then_some(kcal)
+}
+
 /// Electronic and optional Gibbs reaction energies in kcal/mol.
 #[derive(Debug, PartialEq)]
 pub struct Totals {

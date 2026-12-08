@@ -2,10 +2,11 @@
 use super::super::scheme::plan::addition_note;
 use reshiki::document::Document;
 use reshiki::reactions::review::HYDROGEN;
-pub(super) use reshiki::reactions::review::hydrogen_conditions;
-pub(super) use reshiki::reactions::review::species::{added_hydrogen, inputs, validate};
 #[cfg(test)]
-pub(super) use reshiki::reactions::review::species::{barrier_note, review_plan, shape};
+pub(super) use reshiki::reactions::review::hydrogen_conditions;
+pub(super) use reshiki::reactions::review::species::{added_hydrogen, validate};
+#[cfg(test)]
+pub(super) use reshiki::reactions::review::species::{barrier_note, inputs, review_plan, shape};
 use reshiki::reactions::review::{condition_parts, counts, hydrogen_token};
 use reshiki::reactions::{self, Reaction};
 use std::collections::HashSet;

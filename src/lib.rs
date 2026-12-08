@@ -81,6 +81,7 @@ pub mod path_orbitals;
 pub mod printing;
 #[doc(hidden)]
 pub mod reaction_energy;
+pub mod reaction_profile;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[doc(hidden)]
 pub mod ts_search;
