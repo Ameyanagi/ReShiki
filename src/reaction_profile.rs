@@ -6,6 +6,7 @@ use crate::graphics::{
     EnergyProfileStep, EnergyUnit,
 };
 use crate::qcdata::{CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
+use crate::reaction_energy::reaction_energy_kcal;
 use crate::reactions::{self, Reaction, Role, review::balanced_hydrogen};
 use crate::xtb_data::ts::{method_name, optimized_reactant_energy, saved_search};
 use sha2::{Digest, Sha256};
@@ -94,6 +95,11 @@ pub fn reaction_key(doc: &Document, reaction: &Reaction, legacy_resting: bool) -
     format!("{:x}", hash.finalize())
 }
 
+/// The assessed barrier and endpoint difference in kcal/mol for a verified search.
+pub fn search_energies(result: &CalcResult, refined_kcal: Option<f64>) -> Option<(f64, f64)> {
+    Some((refined_kcal?, reaction_energy_kcal(result)?))
+}
+
 /// Build an arrow profile from the resolved energies and saved geometry of a search.
 pub fn from_search(
     doc: &Document,
@@ -104,17 +110,30 @@ pub fn from_search(
     [reactant, product]: [String; 2],
     unit: EnergyUnit,
 ) -> EnergyProfile {
-    let mut states = vec![state(Kind::Reactant, reactant, 0.)];
+    let mut reactant = state(Kind::Reactant, reactant, 0.);
+    let mut product = state(Kind::Product, product, energy);
+    let barrier = barrier.filter(|e| e.is_finite());
+    let mut transition = barrier.map(|energy| state(Kind::TransitionState, "TS‡".into(), energy));
     let mut samples = vec![];
-    if let Some(barrier) = barrier.filter(|e| e.is_finite()) {
-        states.push(state(Kind::TransitionState, "TS‡".into(), barrier));
-        if let Some(reference) = optimized_reactant_energy(result)
-            && let Some(path) = saved_search(result).and_then(|search| search.irc.as_ref())
-        {
-            samples = irc_samples(path, reference, barrier, energy);
-        }
+    if let Some(barrier) = barrier
+        && let Some(reference) = optimized_reactant_energy(result)
+        && let Some(path) = saved_search(result).and_then(|search| search.irc.as_ref())
+    {
+        samples = irc_samples(path, reference, barrier, energy);
     }
-    states.push(state(Kind::Product, product, energy));
+
+    let rotation = geometry::profile_geometry(doc, result).map(|([r, ts, p], rotation)| {
+        reactant.geometry = Some(r);
+        if let Some(transition) = &mut transition {
+            transition.geometry = Some(ts);
+        }
+        product.geometry = Some(p);
+        rotation
+    });
+    let states = [Some(reactant), transition, Some(product)]
+        .into_iter()
+        .flatten()
+        .collect();
     let mut profile = make_energy_profile(
         doc,
         reaction,
@@ -123,15 +142,8 @@ pub fn from_search(
         samples,
         unit,
     );
-    if let Some((models, rotation)) = geometry::profile_geometry(doc, result) {
+    if let Some(rotation) = rotation {
         profile.rotation = rotation;
-        let [r, ts, p] = models;
-        let step = &profile.steps[0];
-        profile.states[step.from].geometry = Some(r);
-        if let Some(transition) = step.transition {
-            profile.states[transition].geometry = Some(ts);
-        }
-        profile.states[step.to].geometry = Some(p);
     }
     profile
 }

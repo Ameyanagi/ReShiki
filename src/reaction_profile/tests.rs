@@ -1,5 +1,4 @@
 use super::*;
-use crate::reaction_energy::reaction_energy_kcal;
 use crate::xtb_data::{arrow::reaction_label, ts::assess_result};
 use serde::Deserialize;
 
@@ -41,10 +40,12 @@ fn saved_search_builders_match_the_desktop() {
         } = replay.recipe;
         let reaction = reactions::preview(doc, arrow).unwrap();
         let result = &doc.science.results[result].result;
-        assert_eq!(assess_result(result, None).refined_kcal, barrier, "{case}");
-        assert_eq!(reaction_energy_kcal(result), Some(energy), "{case}");
+        let assessment = assess_result(result, None);
+        let (refined, delta) = search_energies(result, assessment.refined_kcal).unwrap();
+        assert_eq!(Some(refined), barrier, "{case}");
+        assert_eq!(delta, energy, "{case}");
         let names = reaction_label(doc, Some(&reaction), |_| None).endpoint_names();
-        let actual = from_search(doc, &reaction, result, barrier, energy, names, unit);
+        let actual = from_search(doc, &reaction, result, Some(refined), delta, names, unit);
         assert_eq!(
             serde_json::to_string(&actual).unwrap(),
             serde_json::to_string(&replay.fresh).unwrap(),
