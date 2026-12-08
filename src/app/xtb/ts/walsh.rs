@@ -6,9 +6,10 @@ use iced::{
     widget::{column, row, text},
 };
 use reshiki::qcdata::{
-    CalcResult, Settings,
-    walsh::{IboStatus, OrbitalCache, WalshDiagram},
+    CalcResult,
+    walsh::{OrbitalCache, WalshDiagram},
 };
+use reshiki::ts_search::orbitals::{self, Publication, owns_cache};
 use reshiki_xtb_worker::client::Cancel;
 use std::{collections::VecDeque, sync::Arc};
 
@@ -54,10 +55,6 @@ pub(in crate::app::xtb) struct Jobs {
     error: Option<(OrbitalCache, String)>,
 }
 
-fn owns(result: &CalcResult, cache: &OrbitalCache) -> bool {
-    super::irc::saved(result).is_some_and(|path| path.orbitals.shares(cache))
-}
-
 impl Jobs {
     /// Whether this path's orbitals are being computed or wait in the queue.
     pub(super) fn busy(&self, cache: &OrbitalCache) -> bool {
@@ -96,30 +93,17 @@ impl Jobs {
         science: &reshiki::science::Science,
     ) -> Task<Message> {
         for result in results {
-            let Some(path) = super::irc::saved(&result) else {
+            let Some(path) = orbitals::needs_calculation(&result) else {
                 continue;
             };
-            // Complete full data needs no job; older caches without localized orbitals rerun.
-            if path.orbitals.get().is_some_and(|d| {
-                d.has_coefficients()
-                    && d.ibo_status() != IboStatus::NotRun
-                    && d.symmetry.as_ref().is_none_or(|s| s.has_forming_weights())
-            }) || self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.owner.cache.shares(&path.orbitals))
-                || self
-                    .queue
-                    .iter()
-                    .any(|q| q.owner.cache.shares(&path.orbitals))
-            {
+            if self.busy(&path.orbitals) {
                 continue;
             }
             let owner = Owner {
                 attached: science
                     .results
                     .iter()
-                    .any(|r| owns(&r.result, &path.orbitals)),
+                    .any(|r| owns_cache(&r.result, &path.orbitals)),
                 arrow: arrow.or_else(|| super::saved_search(&result)?.arrow),
                 cache: path.orbitals.clone(),
             };
@@ -156,32 +140,15 @@ impl Jobs {
             let spawned = std::thread::Builder::new()
                 .name("xtb-path-orbitals".into())
                 .spawn(move || {
-                    let calculate = || {
-                        let Settings::Xtb(settings) = &result.settings else {
-                            return Err("This path requires xTB settings".into());
-                        };
-                        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-                        let search = super::saved_search(&result)
-                            .ok_or("Missing transition state details")?;
-                        reshiki_xtb_jobs::walsh::calculate(
-                            &exe,
-                            super::irc::saved(&result).ok_or("This result has no IRC")?,
-                            settings,
-                            &search.forming_bonds,
-                            &search.breaking_bonds,
-                            &cancel,
-                            |done, total| {
-                                if tx
-                                    .unbounded_send(Action::Progress(serial, done, total))
-                                    .is_err()
-                                {
-                                    cancel.cancel();
-                                }
-                            },
-                        )
-                        .map(Arc::new)
-                    };
-                    let _ = tx.unbounded_send(Action::Done(serial, calculate()));
+                    let result = orbitals::calculate(&result, &cancel, |done, total| {
+                        if tx
+                            .unbounded_send(Action::Progress(serial, done, total))
+                            .is_err()
+                        {
+                            cancel.cancel();
+                        }
+                    });
+                    let _ = tx.unbounded_send(Action::Done(serial, result));
                 });
             if let Err(e) = spawned {
                 let _ = failed.unbounded_send(Action::Done(serial, Err(e.to_string())));
@@ -216,7 +183,7 @@ impl App {
                 .science
                 .results
                 .iter()
-                .any(|r| owns(&r.result, &owner.cache))
+                .any(|r| owns_cache(&r.result, &owner.cache))
             {
                 owner.attached = true;
                 return true;
@@ -225,13 +192,13 @@ impl App {
                 return false;
             }
             if let Some(super::super::Outcome::Review(review)) = &xtb.outcome
-                && (owns(&review.pending.result, &owner.cache)
+                && (owns_cache(&review.pending.result, &owner.cache)
                     || review
                         .ts
                         .iter()
                         .flat_map(|s| &s.discovered_path)
                         .flat_map(|p| &p.segments)
-                        .any(|s| owns(&s.ts, &owner.cache)))
+                        .any(|s| owns_cache(&s.ts, &owner.cache)))
             {
                 return true;
             }
@@ -278,40 +245,23 @@ impl App {
                 };
                 if !active.cancel.is_cancelled() {
                     let result = result.and_then(|diagram| {
-                        let science = &self.tab.doc.science;
-                        let copies = science
-                            .results
-                            .iter()
-                            .filter(|r| {
-                                super::irc::saved(&r.result)
-                                    .is_some_and(|p| active.owner.cache.shares(&p.orbitals))
-                            })
-                            .count();
-                        let previous = active.owner.cache.get().map_or(0, |d| d.heap_bytes());
-                        if science
-                            .heap_bytes()
-                            .saturating_sub(previous.saturating_mul(copies))
-                            .saturating_add(diagram.heap_bytes().saturating_mul(copies))
-                            > reshiki::science::MAX_SCIENCE_BYTES
-                        {
-                            return Err(
-                                "Path orbitals exceed the document calculation storage limit"
-                                    .into(),
-                            );
-                        }
-                        active.owner.cache.publish(diagram);
-                        if copies > 0 {
-                            self.tab.doc.science.mark_orbitals_changed();
-                            // An orbital publication changes the saved calculation, while
-                            // in-flight chemistry and scheme reviews keep their revision.
-                            self.tab.autosaved_revision = None;
-                            self.tab.autosave.edited_draft();
-                            self.tab.forget_unsaved();
-                        }
-                        Ok(())
+                        orbitals::publish(
+                            &mut self.tab.doc.science,
+                            &active.owner.cache,
+                            active.owner.attached,
+                            diagram,
+                        )
                     });
                     match result {
-                        Ok(()) => {
+                        Ok(Publication::Stale) => {}
+                        Ok(publication) => {
+                            if publication == Publication::Attached {
+                                // The saved calculation changed. In-flight chemistry
+                                // and scheme reviews keep their revision.
+                                self.tab.autosaved_revision = None;
+                                self.tab.autosave.edited_draft();
+                                self.tab.forget_unsaved();
+                            }
                             let relabel = self.xtb_relabel_shown();
                             return Task::batch([relabel, self.tab.xtb.walsh.next()]);
                         }
