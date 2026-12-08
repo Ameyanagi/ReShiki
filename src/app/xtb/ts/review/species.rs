@@ -2,11 +2,14 @@
 use super::super::scheme::plan::addition_note;
 use reshiki::document::Document;
 use reshiki::reactions::review::HYDROGEN;
-pub(super) use reshiki::reactions::review::species::{Input, inputs, validate};
-use reshiki::reactions::review::{self, condition_parts, counts, hydrogen_token};
-pub(super) use reshiki::reactions::review::{hydrogen_conditions, ts_state};
-use reshiki::reactions::ts_plan::{TsPlan, TsPlanError};
-use reshiki::reactions::{self, Participant, Reaction};
+pub(super) use reshiki::reactions::review::hydrogen_conditions;
+pub(super) use reshiki::reactions::review::species::{
+    added_hydrogen, inputs, review_plan, validate,
+};
+#[cfg(test)]
+pub(super) use reshiki::reactions::review::species::{barrier_note, shape};
+use reshiki::reactions::review::{condition_parts, counts, hydrogen_token};
+use reshiki::reactions::{self, Reaction};
 use std::collections::HashSet;
 
 pub(in crate::app::xtb::ts) use reshiki::xtb_data::species::{Counts, formula, prepared_counts};
@@ -39,63 +42,9 @@ pub(in crate::app::xtb::ts) fn has_drawn_transition_state(
     })
 }
 
-pub(super) fn added_hydrogen(inputs: &[Input]) -> Option<u32> {
-    inputs
-        .iter()
-        .find(|input| input.species().atoms.is_empty())
-        .map(|input| input.species().coefficient)
-}
-
-pub(super) fn review_plan(
-    doc: &Document,
-    arrow: u64,
-    inputs: &[Input],
-) -> Result<TsPlan, TsPlanError> {
-    let reactants = inputs
-        .iter()
-        .filter(|input| !input.species().product)
-        .count();
-    review::plan(
-        doc,
-        arrow,
-        added_hydrogen(inputs),
-        (reactants, inputs.len() - reactants),
-    )
-}
-
 pub(in crate::app::xtb::ts) use reshiki::reactions::review::{
     CATALYST_NOTE, ELEMENTARY_STEPS_NOTE,
 };
-
-pub(super) fn barrier_note(
-    doc: &Document,
-    inputs: &[Input],
-    plan: &Result<TsPlan, TsPlanError>,
-) -> Option<&'static str> {
-    review::barrier_note(
-        doc,
-        inputs.iter().map(|input| (input.counts(), input.species())),
-        plan,
-    )
-}
-
-/// Match the planner's molecular shape without requiring a map or preparing
-/// chemistry. One role participant can contain several disconnected species.
-pub(super) fn shape(doc: &Document, reaction: &Reaction) -> Result<(usize, usize), ()> {
-    let count = |participants: &[Participant]| {
-        let ids: Vec<_> = participants
-            .iter()
-            .flat_map(|participant| participant.atoms.iter().copied())
-            .collect();
-        let selected: HashSet<_> = ids.iter().copied().collect();
-        let molecules = reactions::molecules(doc, &ids);
-        (reactions::whole_molecules(doc, &selected)
-            && molecules.iter().map(Vec::len).sum::<usize>() == ids.len())
-        .then_some(molecules.len())
-        .ok_or(())
-    };
-    Ok((count(&reaction.reactants)?, count(&reaction.products)?))
-}
 
 pub(super) fn ignored(
     doc: &Document,

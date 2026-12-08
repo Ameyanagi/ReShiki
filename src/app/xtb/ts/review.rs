@@ -13,12 +13,12 @@ use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
 pub(super) use reshiki::reactions::review::hydrogen::HydrogenPin;
-use reshiki::reactions::review::hydrogen::{PinProblem, pin_hydrogens, sides, solve_hydrogens};
+use reshiki::reactions::review::hydrogen::{add_pin, sides, solve_hydrogens};
 pub(in crate::app) use reshiki::reactions::review::scheme::reaction_arrow;
 use reshiki::reactions::review::with_roles;
 use reshiki::reactions::{
     self,
-    ts_plan::{self, Ambiguity, MapReview, PinRefusal, Side, TsPlan, TsPlanError},
+    ts_plan::{self, MapReview, Side, TsPlan, TsPlanError},
 };
 use std::sync::{
     Arc,
@@ -42,19 +42,15 @@ pub(in crate::app::xtb) struct EndpointWarning {
     cycle: Option<u64>,
 }
 
-use reshiki::reactions::review::{DEFAULT_PATH_POINTS, hydrogen_note, path_images};
+use reshiki::reactions::review::sheet::{self, Mapping, PinEdit, Sheet};
+use reshiki::reactions::review::{Card, DEFAULT_PATH_POINTS, hydrogen_note};
 pub(super) use reshiki::reactions::review::{NO_CHANGE_NOTE, SHAPE_NOTE};
+pub(super) use sheet::barrier_refusal;
 /// Why "Orbitals along the path" waits when the map forms no bond.
 pub(super) const SCAN_NO_FORMING: &str = "No bond forms in this map, so there is no path to follow";
-const MAP_CHANGED_NOTE: &str = "The atom map changed, so an H pin was removed.";
-const PIN_UNFIT_NOTE: &str = "An H pin no longer fits, so it was removed.";
 static NEXT_SHEET: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
-    TransitionState,
-    Energy,
-}
+pub(crate) use reshiki::reactions::review::sheet::Mode;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -83,23 +79,6 @@ pub(crate) enum Action {
     EditMap,
     SkipBarrier,
     Cancel,
-}
-
-#[derive(Clone)]
-enum Mapping {
-    Drawing,
-    Finding,
-    Proposed(Arc<Proposal>),
-    Failed(String),
-}
-
-impl Mapping {
-    fn proposal(&self) -> Option<&Arc<Proposal>> {
-        match self {
-            Self::Proposed(proposal) => Some(proposal),
-            _ => None,
-        }
-    }
 }
 
 struct Changes {
@@ -510,71 +489,28 @@ enum Notice<'a> {
     Hint(&'static str),
 }
 
-/// Why two clicked atoms cannot be pinned together, shown at the pair.
-fn refusal(doc: &Document, a: u64, b: u64, taken: bool) -> Option<String> {
-    let (x, y) = (doc.atom(a)?, doc.atom(b)?);
-    let name = |atom: &reshiki::document::Atom| match atom.isotope {
-        0 => atom.element.clone(),
-        mass => format!("{mass}{}", atom.element),
-    };
-    if x.element != y.element {
-        Some(format!("{} → {}: different elements", x.element, y.element))
-    } else if x.isotope != y.isotope {
-        Some(format!("{} → {}: different isotopes", name(x), name(y)))
-    } else if taken {
-        Some("Already pinned. Click its chip to unpin.".into())
-    } else {
-        None
-    }
-}
-
-/// Why a hydrogen cannot go from `donor` to `acceptor`, shown at the pair.
-fn transfer_refusal(doc: &Document, donor: u64, acceptor: u64, refusal: PinRefusal) -> String {
-    let label = |id| {
-        doc.atom(id).map_or_else(
-            || "?".into(),
-            |atom| format!("{}{}", atom.element, atom.map_num),
-        )
-    };
-    let (d, a) = (label(donor), label(acceptor));
-    let reason = match (refusal.donor, refusal.pinned) {
-        (true, false) => format!("{d} keeps its H"),
-        (true, true) => format!("{d} has no other H to give"),
-        (false, false) => format!("{a} gains no H"),
-        (false, true) => format!("{a} gains no other H"),
-    };
-    format!("{d} → {a}: {reason}")
-}
-
 pub(in crate::app::xtb) struct Dialog {
+    sheet: Sheet,
     id: u64,
     scheme: Option<(usize, Arc<Document>)>,
     detached_map: bool,
     at: (u64, u64),
     arrow: u64,
-    mode: Mode,
     retry: Option<Retry>,
     explicit: bool,
     endpoint_warning: bool,
-    energy_fallback: bool,
-    barrier_note: Option<&'static str>,
     inferred: bool,
     unmapped_isotope_hydrogen: bool,
     ignored: Option<String>,
     target_stereo_note: Option<&'static str>,
-    inputs: Vec<species::Input>,
     path_points: String,
     edit_species: bool,
     advanced: bool,
     task: CalcTask,
     free_energy: bool,
-    mapping: Mapping,
     pictures: Option<[Picture; 2]>,
     changes: Result<Changes, TsPlanError>,
-    plan: Result<TsPlan, TsPlanError>,
     pins: Pins,
-    /// Different hydrogen transfers fit equally well; Run waits for a pin.
-    hydrogen_choice: Option<Ambiguity>,
     /// "C1 → O4" for each H pin, in pin order, for its unpin button.
     pin_labels: Vec<String>,
     /// While an H choice waits: each (donor, acceptor) reactant pair a pin
@@ -588,6 +524,20 @@ pub(in crate::app::xtb) struct Dialog {
     energy_accepted: bool,
     /// Older files carry map numbers of unknown origin, which pins may re-solve.
     legacy: bool,
+}
+
+impl std::ops::Deref for Dialog {
+    type Target = Sheet;
+
+    fn deref(&self) -> &Sheet {
+        &self.sheet
+    }
+}
+
+impl std::ops::DerefMut for Dialog {
+    fn deref_mut(&mut self) -> &mut Sheet {
+        &mut self.sheet
+    }
 }
 
 struct ReviewOptions {
@@ -651,10 +601,7 @@ impl Dialog {
     /// isomerization or a conformer comparison. Run gives ΔE alone until a
     /// pin sets a reaction.
     fn energy_only(&self) -> bool {
-        self.mode == Mode::TransitionState
-            && self.scheme.is_none()
-            && !matches!(self.mapping, Mapping::Failed(_))
-            && self.plan == Err(TsPlanError::NoChange)
+        self.sheet.energy_only(self.scheme.is_some())
     }
 
     /// A map with no bond changes needs its own energy-only run: a barrier
@@ -810,55 +757,41 @@ impl Dialog {
         }))
     }
 
-    fn images(&self) -> Result<usize, String> {
+    fn image_field(&self) -> &str {
         if self.retry.is_some() {
-            return Ok(20);
+            "20"
+        } else {
+            &self.path_points
         }
-        path_images(&self.path_points)
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+    fn images(&self) -> Result<usize, String> {
+        reshiki::reactions::review::path_images(self.image_field())
     }
 
     fn refresh(&mut self, source: &Document, candidate: &Document) {
-        self.plan = species::review_plan(candidate, self.arrow, &self.inputs);
-        self.barrier_note = species::barrier_note(candidate, &self.inputs, &self.plan);
-        // Once pinning starts, a refused plan is shown rather than switching
-        // the sheet to reaction energy, so the pin can still be removed.
-        let source = if self.energy_fallback
-            && (self.barrier_note.is_some()
-                || self
-                    .plan
-                    .as_ref()
-                    .is_err_and(|error| *error != TsPlanError::NoChange))
-            && self.pins.original.is_none()
-        {
-            self.mode = Mode::Energy;
-            source
-        } else {
-            candidate
-        };
-        self.hydrogen_choice = None;
-        if self.mode == Mode::TransitionState
-            && let Ok(plan) = &mut self.plan
-        {
-            let dropped;
-            (self.hydrogen_choice, dropped) =
-                solve_hydrogens(candidate, self.arrow, plan, &mut self.pins.hydrogens);
-            if let Some(problem) = dropped {
-                self.pins.refused = Some((
-                    Vec::new(),
-                    match problem {
-                        PinProblem::MapChanged => MAP_CHANGED_NOTE,
-                        PinProblem::Fit(_) => PIN_UNFIT_NOTE,
-                    }
-                    .into(),
-                ));
-            }
-        } else if self.mode == Mode::TransitionState
-            && self.plan == Err(TsPlanError::NoChange)
-            && !self.pins.hydrogens.is_empty()
-        {
-            // Nothing moves under the corrected map, so no H pin fits.
-            self.pins.hydrogens.clear();
-            self.pins.refused = Some((Vec::new(), PIN_UNFIT_NOTE.into()));
+        let (fallback, dropped) = self.sheet.recompute(
+            candidate,
+            self.arrow,
+            &mut self.pins.hydrogens,
+            self.pins.original.is_some(),
+        );
+        self.refresh_pictures(
+            if fallback { source } else { candidate },
+            candidate,
+            dropped,
+        );
+    }
+
+    fn refresh_pictures(
+        &mut self,
+        source: &Document,
+        candidate: &Document,
+        dropped: Option<&'static str>,
+    ) {
+        if let Some(reason) = dropped {
+            self.pins.refused = Some((Vec::new(), reason.into()));
         }
         let plan = self
             .plan
@@ -947,49 +880,23 @@ impl Dialog {
         self.hydrogen_choice.map(hydrogen_note)
     }
 
-    fn barrier_refusal(&self) -> Option<String> {
-        if !self.energy_fallback || self.mode != Mode::Energy {
-            return None;
-        }
-        match &self.mapping {
-            Mapping::Failed(error) => Some(error.clone()),
-            _ => self
-                .barrier_note
-                .map(str::to_owned)
-                .or_else(|| self.plan.as_ref().err().map(ToString::to_string)),
+    fn pin_edit(&self) -> PinEdit {
+        if self.pins.busy {
+            PinEdit::Finding
+        } else if self.pins.confirm.is_some() {
+            PinEdit::ConfirmImported
+        } else {
+            PinEdit::Ready
         }
     }
 
     fn can_run(&self, species: &[Species]) -> Result<(), String> {
-        if matches!(self.mapping, Mapping::Finding) || self.pins.busy {
-            return Err("Finding atom correspondence…".into());
-        }
-        if self.pins.confirm.is_some() {
-            return Err("Replace the imported map or cancel the pin.".into());
-        }
-        if self.mode == Mode::TransitionState {
-            if let Some(note) = self.barrier_note {
-                return Err(note.into());
-            }
-            if let Mapping::Failed(error) = &self.mapping {
-                return Err(error.clone());
-            }
-            if self.energy_only() {
-                return Ok(());
-            }
-            let plan = self.plan.as_ref().map_err(|error| match error {
-                TsPlanError::Shape { .. } => SHAPE_NOTE.into(),
-                TsPlanError::NoChange => NO_CHANGE_NOTE.into(),
-                _ => error.to_string(),
-            })?;
-            self.images()?;
-            species::ts_state(species, plan.start)?;
-            // Last, so a scheme step can tell this from reasons to skip it.
-            if let Some(note) = self.hydrogen_note() {
-                return Err(note.into());
-            }
-        }
-        Ok(())
+        self.sheet.can_run(
+            species,
+            self.scheme.is_some(),
+            self.image_field(),
+            self.pin_edit(),
+        )
     }
 
     /// Whether "Orbitals along the path" can run with this map, or the one-line reason.
@@ -1042,9 +949,8 @@ impl Dialog {
     }
 
     fn validate(&self) -> Result<Vec<Species>, String> {
-        let species = species::validate(&self.inputs)?;
-        self.can_run(&species)?;
-        Ok(species)
+        self.sheet
+            .reviewed(self.scheme.is_some(), self.image_field(), self.pin_edit())
     }
 
     fn needs_review(&self) -> bool {
@@ -1087,20 +993,7 @@ impl Dialog {
     /// pins demoted so the re-solve may move them.
     fn detached<'a>(&'a self, doc: &'a Document) -> Result<Cow<'a, Document>, String> {
         let doc = self.scheme.as_ref().map_or(doc, |(_, doc)| doc.as_ref());
-        let mut source = with_roles(doc, self.arrow)?;
-        if !self.pins.released.is_empty() {
-            let [left, right] = sides(&source, self.arrow);
-            let edited = source.to_mut();
-            for id in left.iter().chain(&right) {
-                if let Some(atom) = edited.atom_mut(*id)
-                    && atom.map_origin == MapOrigin::User
-                    && self.pins.released.contains(&atom.map_num)
-                {
-                    atom.map_origin = MapOrigin::Automatic;
-                }
-            }
-        }
-        Ok(source)
+        sheet::detached(doc, self.arrow, &self.pins.released)
     }
 
     /// One pin edit at a time: clicks wait for the pending re-solve, which
@@ -1192,7 +1085,7 @@ impl Dialog {
                 let taken = [a, b]
                     .iter()
                     .any(|&id| pair_of(&self.pins, id).is_some() || user_number(id).is_some());
-                if let Some(reason) = refusal(&source, a, b, taken) {
+                if let Some(reason) = sheet::pair_refusal(&source, a, b, taken) {
                     self.pins.refused = Some((vec![a, b], reason));
                     Task::none()
                 } else {
@@ -1273,34 +1166,17 @@ impl Dialog {
         if let Some((source, candidate)) = self.documents(doc)
             && let Ok(plan) = &self.plan
         {
-            let mut pins = self.pins.hydrogens.clone();
-            let refusal = match HydrogenPin::new(&candidate, self.arrow, donor, acceptor) {
-                Some(pin) => {
-                    pins.push(pin);
-                    pin_hydrogens(&candidate, self.arrow, &mut plan.clone(), &pins).err()
-                }
-                None => Some((
-                    0,
-                    PinProblem::Fit(PinRefusal {
-                        donor: true,
-                        pinned: false,
-                    }),
-                )),
-            };
-            match refusal {
-                None => {
-                    self.pins.hydrogens = pins;
-                    self.refresh(&source, &candidate);
-                }
-                Some((_, problem)) => {
-                    let reason = match problem {
-                        PinProblem::Fit(refusal) => {
-                            transfer_refusal(&candidate, donor, acceptor, refusal)
-                        }
-                        PinProblem::MapChanged => MAP_CHANGED_NOTE.into(),
-                    };
-                    self.pins.refused = Some((vec![donor, acceptor], reason));
-                }
+            let mut plan = plan.clone();
+            match add_pin(
+                &candidate,
+                self.arrow,
+                &mut plan,
+                &mut self.pins.hydrogens,
+                donor,
+                acceptor,
+            ) {
+                Ok(_) => self.refresh(&source, &candidate),
+                Err(reason) => self.pins.refused = Some((vec![donor, acceptor], reason)),
             }
         }
         self.sync_rings();
@@ -1563,17 +1439,6 @@ pub(super) fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanE
     species::review_plan(doc, arrow, &inputs)
 }
 
-pub(super) fn barrier_refusal(plan: &Result<TsPlan, TsPlanError>) -> Option<String> {
-    let error = plan.as_ref().err()?;
-    match error {
-        TsPlanError::NotReaction
-        | TsPlanError::Unmapped { .. }
-        | TsPlanError::UnmappedHydrogen
-        | TsPlanError::UnmappedIsotopeHydrogen => None,
-        _ => Some(error.to_string()),
-    }
-}
-
 pub(super) fn balanced_hydrogen(doc: &Document, reaction: &reactions::Reaction) -> Option<u32> {
     species::hydrogen_conditions(doc, reaction).next()?;
     let (inputs, _) = species::inputs(doc, reaction).ok()?;
@@ -1590,23 +1455,7 @@ pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Messa
 
 impl App {
     pub(in crate::app) fn xtb_reaction_supports_barrier(&self, arrow: u64) -> bool {
-        if !reaction_arrow(&self.tab.doc, arrow) {
-            return false;
-        }
-        let Ok(source) = with_roles(&self.tab.doc, arrow) else {
-            return false;
-        };
-        let Ok(reaction) = reshiki::reaction_mapping::reaction(&source, arrow) else {
-            return false;
-        };
-        reaction.ready()
-            && reaction
-                .reactants
-                .iter()
-                .chain(&reaction.products)
-                .all(|participant| participant.coefficient == 1)
-            && species::shape(&source, reaction)
-                .is_ok_and(|shape| matches!(shape, (1, 1 | 2) | (2, 1)))
+        reshiki::reactions::review::barrier_available(&self.tab.doc, arrow).is_ok()
     }
 
     pub(in crate::app) fn xtb_can_calculate_reaction(&self, arrow: u64) -> bool {
@@ -1630,12 +1479,12 @@ impl App {
             return Task::none();
         }
         let choices = &self.tab.xtb.ts_card;
-        let mode = if choices.barrier {
-            Mode::TransitionState
-        } else {
-            Mode::Energy
-        };
-        let energy_fallback = choices.barrier && (choices.reaction_energy || choices.free_energy);
+        let (mode, energy_fallback) = Card {
+            barrier: choices.barrier,
+            reaction_energy: choices.reaction_energy,
+            free_energy: choices.free_energy,
+        }
+        .mode();
         self.xtb_review_open_inner(mode, Some(arrow), false, None, energy_fallback)
     }
 
@@ -1832,86 +1681,34 @@ impl App {
     ) -> Result<(Dialog, Task<Message>), String> {
         let ReviewOptions {
             mut hydrogens,
-            mut mode,
+            mode,
             explicit,
             retry,
             energy_fallback,
             free_energy,
         } = options;
         let reaction = reactions::preview(doc, arrow)?;
-        if !reaction.ready() {
-            return Err("Assign reactants and products first".into());
-        }
         let source = with_roles(doc, arrow)?;
-        let (inputs, shape) = species::inputs(&source, &reaction)?;
-        let added_hydrogen = species::added_hydrogen(&inputs);
-        let mut plan = species::review_plan(&source, arrow, &inputs);
-        let barrier_note = species::barrier_note(&source, &inputs, &plan);
-        // A map with no bond changes keeps the barrier sheet, where a pin can set the reaction.
-        if energy_fallback
-            && plan != Err(TsPlanError::NoChange)
-            && (barrier_note.is_some() || barrier_refusal(&plan).is_some())
-        {
-            mode = Mode::Energy;
-        }
-        if !explicit
-            && mode == Mode::TransitionState
-            && let Some(note) = barrier_note
-            && species::validate(&inputs).is_ok()
-        {
-            return Err(note.into());
-        }
-        if !explicit
-            && mode == Mode::TransitionState
-            && let Err(
-                error @ (TsPlanError::Shape { .. }
-                | TsPlanError::TooLarge { .. }
-                | TsPlanError::TooManyHydrogens { .. }
-                | TsPlanError::Unsupported(_)),
-            ) = &plan
-            && species::validate(&inputs).is_ok()
-        {
-            return Err(match error {
-                TsPlanError::Shape { .. } => SHAPE_NOTE.into(),
-                _ => error.to_string(),
-            });
-        }
-        let hydrogen_choice = match &mut plan {
-            Ok(plan) if mode == Mode::TransitionState => {
-                solve_hydrogens(&source, arrow, plan, &mut hydrogens).0
-            }
-            _ => None,
-        };
-        let changes = Changes::read(
+        let (sheet, changes) = Sheet::open(
             &source,
-            arrow,
-            plan.as_ref()
-                .ok()
-                .filter(|plan| mode == Mode::TransitionState || plan.dihydrogen.is_some()),
-        );
-        let fallback = energy_fallback && mode == Mode::Energy;
-        let unmapped_isotope_hydrogen =
-            !fallback && matches!(changes, Err(TsPlanError::UnmappedIsotopeHydrogen));
-        let mapping = if fallback {
-            Mapping::Drawing
-        } else if mode == Mode::TransitionState && !matches!(shape, (1, 1 | 2) | (2, 1)) {
-            Mapping::Failed(SHAPE_NOTE.into())
-        } else if reaction
-            .reactants
-            .iter()
-            .chain(&reaction.products)
-            .any(|p| p.coefficient != 1)
-        {
-            Mapping::Failed("Expand coefficients to review a one-to-one atom map".into())
-        } else if matches!(
-            changes,
-            Err(TsPlanError::Unmapped { .. }
-                | TsPlanError::UnmappedHydrogen
-                | TsPlanError::UnmappedIsotopeHydrogen)
-        ) {
-            Mapping::Finding
-        } else {
-            Mapping::Drawing
+            &reaction,
+            mode,
+            energy_fallback,
+            explicit,
+            &mut hydrogens,
+        )?;
+        let mode = sheet.mode;
+        let shape = sheet.shape;
+        let added_hydrogen = species::added_hydrogen(&sheet.inputs);
+        let unmapped_isotope_hydrogen = !(energy_fallback && mode == Mode::Energy)
+            && matches!(changes, Some(Err(TsPlanError::UnmappedIsotopeHydrogen)));
+        let changes = match changes {
+            Some(drawn) => drawn.map(|changes| Changes::new(&source, changes, Side::Reactant)),
+            None => sheet
+                .plan
+                .as_ref()
+                .map(|plan| Changes::from_plan(&source, plan))
+                .map_err(Clone::clone),
         };
         let id = NEXT_SHEET.fetch_add(1, Ordering::Relaxed);
         let task = if free_energy {
@@ -1919,7 +1716,7 @@ impl App {
         } else {
             CalcTask::Optimize
         };
-        let edit_species = species::validate(&inputs).is_err();
+        let edit_species = species::validate(&sheet.inputs).is_err();
         let [left, right] = sides(&source, arrow);
         // A map the user pinned in full needs no review.
         let energy_accepted = self.xtb_map_reviewed(&source, arrow, true, &[]);
@@ -1931,25 +1728,20 @@ impl App {
                     .is_some_and(|a| a.map_num != 0 && a.map_origin == MapOrigin::User)
             });
         let mut dialog = Dialog {
+            sheet,
             id,
             scheme: None,
             detached_map: false,
             at: self.review_stamp(),
             arrow,
-            mode,
             retry,
             explicit,
             endpoint_warning,
-            energy_fallback,
-            barrier_note,
             task,
             free_energy,
-            inputs,
             path_points: DEFAULT_PATH_POINTS.into(),
             edit_species,
             advanced: false,
-            mapping,
-            plan,
             changes,
             inferred: matches!(source, Cow::Owned(_)),
             unmapped_isotope_hydrogen,
@@ -1962,7 +1754,6 @@ impl App {
                 hydrogens,
                 ..Pins::default()
             },
-            hydrogen_choice,
             pin_labels: Vec::new(),
             routes: Vec::new(),
             accepted,
@@ -1974,13 +1765,12 @@ impl App {
                     .is_some_and(|a| a.map_num != 0 && a.map_origin == MapOrigin::Unspecified)
             }),
         };
-        let finding = matches!(dialog.mapping, Mapping::Finding);
         if dialog.needs_review() {
             dialog.pictures = dialog.pictures(&source);
             dialog.pin_labels = dialog.label_pins(&source);
             dialog.routes = dialog.list_routes(&source);
         }
-        let map_task = finding.then(|| {
+        let map_task = dialog.mapping.missing_map(|| {
             Task::perform(calculate(source.into_owned(), arrow), move |result| {
                 send(Action::Ready(id, result))
             })
@@ -2065,38 +1855,32 @@ impl App {
                 if id == dialog.id && matches!(dialog.mapping, Mapping::Finding) =>
             {
                 let scheme_doc = dialog.scheme.as_ref().map(|(_, doc)| Arc::clone(doc));
+                let doc = scheme_doc.as_deref().unwrap_or(&self.tab.doc);
+                let arrow = dialog.arrow;
+                let source = with_roles(doc, arrow);
                 let result = result.and_then(|proposal| {
-                    let source =
-                        with_roles(scheme_doc.as_deref().unwrap_or(&self.tab.doc), dialog.arrow)?;
-                    let candidate = proposal.apply(&source, true)?;
-                    Ok((source, candidate, proposal))
+                    source.as_ref().map(|_| proposal).map_err(|e| e.to_string())
                 });
-                dialog.mapping = match result {
-                    Ok((source, candidate, proposal)) => {
-                        dialog.refresh(&source, &candidate);
-                        let scope = (self.tab.file_epoch, dialog.arrow);
-                        let card = &self.tab.xtb.ts_card;
-                        [dialog.accepted, dialog.energy_accepted] = [false, true].map(|energy| {
-                            let pins: &[_] = if energy { &[] } else { &dialog.pins.hydrogens };
-                            map_key(&candidate, dialog.arrow, pins)
-                                .is_some_and(|key| card.reviewed_map(scope, &key, energy))
-                        });
-                        // A remembered automatic map counts as reviewed, so its
-                        // silent rerun refreshes its place among the recent.
-                        dialog.reviewed = dialog.accepted;
-                        if dialog.energy_fallback && dialog.mode == Mode::Energy {
-                            Mapping::Drawing
-                        } else {
-                            Mapping::Proposed(proposal)
-                        }
-                    }
-                    Err(error) => {
-                        if dialog.energy_fallback {
-                            dialog.mode = Mode::Energy;
-                        }
-                        Mapping::Failed(error)
-                    }
-                };
+                let source = source.as_deref().unwrap_or(doc);
+                if let Some((candidate, fallback, dropped)) =
+                    dialog
+                        .sheet
+                        .proposed(source, arrow, result, &mut dialog.pins.hydrogens)
+                {
+                    dialog.refresh_pictures(
+                        if fallback { source } else { &candidate },
+                        &candidate,
+                        dropped,
+                    );
+                    let scope = (self.tab.file_epoch, arrow);
+                    let card = &self.tab.xtb.ts_card;
+                    [dialog.accepted, dialog.energy_accepted] = [false, true].map(|energy| {
+                        let pins: &[_] = if energy { &[] } else { &dialog.pins.hydrogens };
+                        map_key(&candidate, arrow, pins)
+                            .is_some_and(|key| card.reviewed_map(scope, &key, energy))
+                    });
+                    dialog.reviewed = dialog.accepted;
+                }
                 if let Some((index, _)) = dialog.scheme
                     && let Err(reason) = dialog.validate()
                     && dialog.hydrogen_note() != Some(reason.as_str())
@@ -2210,23 +1994,16 @@ impl App {
     fn xtb_review_scan(&mut self, dialog: Dialog) -> Task<Message> {
         let arrow = dialog.arrow;
         let charges = scan_charges(&dialog);
-        let candidate =
-            dialog
-                .detached(&self.tab.doc)
-                .and_then(|source| match dialog.mapping.proposal() {
-                    Some(proposal) => proposal.apply(&source, true).map(Some),
-                    None => Ok(match source {
-                        Cow::Owned(candidate) => Some(candidate),
-                        Cow::Borrowed(_) => None,
-                    }),
-                });
-        match candidate {
-            Ok(Some(candidate)) => {
+        match dialog
+            .sheet
+            .accepted_document(&self.tab.doc, arrow, false, &dialog.pins.released)
+        {
+            Ok(Cow::Owned(candidate)) => {
                 if let Err(error) = self.try_replace_document(candidate, vec![arrow]) {
                     return self.review_error(error);
                 }
             }
-            Ok(None) => self.tab.selected = vec![arrow],
+            Ok(Cow::Borrowed(_)) => self.tab.selected = vec![arrow],
             Err(error) => return self.review_error(error),
         }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -2240,36 +2017,38 @@ impl App {
 
     /// `shown`: the user ran it from the sheet, rather than it starting directly.
     fn xtb_review_run(&mut self, dialog: Dialog, shown: bool) -> Task<Message> {
-        let species = match dialog.validate() {
-            Ok(species) => species,
+        let arrow = dialog.arrow;
+        let energy_alone = dialog.energy_alone();
+        let reviewed = match dialog.sheet.reviewed_launch(
+            dialog.scheme.is_some(),
+            dialog.image_field(),
+            dialog.pin_edit(),
+            dialog.free_energy,
+            energy_alone,
+        ) {
+            Ok(reviewed) => reviewed,
             Err(error) => return self.review_error(error),
         };
-        let arrow = dialog.arrow;
         if let Some((index, source)) = &dialog.scheme {
             let input = (|| {
-                let images = dialog.images()?;
-                let plan = dialog.plan.as_ref().map_err(ToString::to_string)?;
-                let start = species::ts_state(&species, plan.start)?;
-                let proposal = dialog.mapping.proposal();
-                let document = match proposal {
+                let search = reviewed
+                    .search
+                    .ok_or("A scheme barrier needs a transition-state plan")?;
+                let document = match dialog.mapping.proposal() {
                     Some(proposal) => proposal.apply(&*dialog.detached(source)?, true)?,
                     None => source.as_ref().clone(),
                 };
                 Ok(scheme::run::TsInput {
                     document,
-                    plan: plan.clone(),
-                    images,
-                    charge: start.charge,
-                    multiplicity: start.multiplicity,
-                    automatic: proposal.is_some(),
+                    plan: search.plan,
+                    images: search.images,
+                    charge: search.charge,
+                    multiplicity: search.unpaired + 1,
+                    automatic: reviewed.automatic,
                 })
             })();
             return self.xtb_scheme_reviewed(*index, input);
         }
-        // Energy alone needs no map, so it writes none.
-        let energy_only = dialog.energy_only();
-        let energy_alone = dialog.energy_alone();
-        let proposal = dialog.mapping.proposal().filter(|_| !energy_alone);
         // The map a rerun will rebuild, remembered (or refreshed). A barrier
         // run writes the map it used. Energy alone writes none, so a rerun
         // finds the map the sheet opened with: the drawing's, or the
@@ -2294,35 +2073,22 @@ impl App {
                 map_key(&doc, arrow, pins)
             })
             .flatten();
-        // Energy alone adds only inferred roles, without any pin edits.
-        let source = if energy_alone {
-            with_roles(&self.tab.doc, arrow).map_err(str::to_owned)
-        } else {
-            dialog.detached(&self.tab.doc)
-        };
-        let result = source.and_then(|source| {
-            if let Some(proposal) = proposal {
-                proposal.apply(&source, true).map(Some)
-            } else {
-                Ok(match source {
-                    Cow::Owned(candidate) => Some(candidate),
-                    Cow::Borrowed(_) => None,
-                })
+        match dialog.sheet.accepted_document(
+            &self.tab.doc,
+            arrow,
+            energy_alone,
+            &dialog.pins.released,
+        ) {
+            Ok(Cow::Owned(candidate)) => {
+                if let Err(error) = self.try_replace_document(candidate, vec![arrow]) {
+                    return self.review_error(error);
+                }
             }
-        });
-        let candidate = match result {
-            Ok(candidate) => candidate,
+            Ok(Cow::Borrowed(_)) => self.tab.selected = vec![arrow],
             Err(error) => return self.review_error(error),
-        };
-        if let Some(candidate) = candidate {
-            if let Err(error) = self.try_replace_document(candidate, vec![arrow]) {
-                return self.review_error(error);
-            }
-        } else {
-            self.tab.selected = vec![arrow];
         }
         let scope = (self.tab.file_epoch, arrow);
-        if proposal.is_some()
+        if reviewed.automatic
             && let Ok(plan) = &dialog.plan
         {
             self.tab.xtb.ts_card.accept_automatic_map(scope, plan);
@@ -2339,44 +2105,26 @@ impl App {
                 .ts_card
                 .accept_reviewed_map(scope, key, energy_alone);
         }
-        match dialog.mode {
-            Mode::TransitionState if !energy_only => {
-                // A rerun of this reaction starts from the same hydrogen pins.
-                self.tab
-                    .xtb
-                    .ts_card
-                    .keep_hydrogen_pins(scope, dialog.pins.hydrogens.clone());
-                let Ok(images) = dialog.images() else {
-                    return Task::none();
-                };
-                let Ok(plan) = dialog.plan else {
-                    return Task::none();
-                };
-                let start = match species::ts_state(&species, plan.start) {
-                    Ok(start) => start,
-                    Err(error) => return self.review_error(error),
-                };
-                let unpaired = start.multiplicity - 1;
-                self.xtb_ts_begin(
-                    arrow,
-                    plan,
-                    images,
-                    (start.charge, unpaired),
-                    (
-                        dialog.free_energy,
-                        dialog.energy_fallback.then_some(species),
-                    ),
-                    dialog.retry,
-                )
-            }
-            Mode::TransitionState | Mode::Energy => {
-                let refusal = if energy_only {
-                    dialog.plan.as_ref().err().map(ToString::to_string)
-                } else {
-                    dialog.barrier_refusal()
-                };
-                self.xtb_reaction_energy_begin(arrow, species, dialog.task, refusal)
-            }
+        if let Some(search) = reviewed.search {
+            self.tab
+                .xtb
+                .ts_card
+                .keep_hydrogen_pins(scope, dialog.pins.hydrogens);
+            self.xtb_ts_begin(
+                arrow,
+                search.plan,
+                search.images,
+                (search.charge, search.unpaired),
+                (reviewed.free_energy, search.endpoint_fallback),
+                dialog.retry,
+            )
+        } else {
+            self.xtb_reaction_energy_begin(
+                arrow,
+                reviewed.species,
+                dialog.task,
+                reviewed.barrier_refusal,
+            )
         }
     }
 }

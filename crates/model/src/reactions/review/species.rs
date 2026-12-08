@@ -1,7 +1,10 @@
 //! Editable species inputs and their validation for reaction review.
 use super::{self as review, Counts, Species, difference, imbalance};
 use crate::document::Document;
-use crate::reactions::Reaction;
+use crate::reactions::{
+    Reaction,
+    ts_plan::{TsPlan, TsPlanError, side_molecules},
+};
 
 pub struct Input {
     pub label: String,
@@ -19,6 +22,15 @@ impl Input {
     pub fn species(&self) -> &Species {
         &self.species
     }
+}
+
+/// Number of complete molecules on each side of the drawn arrow, before adding conditions.
+#[doc(hidden)]
+pub fn shape(doc: &Document, reaction: &Reaction) -> Result<(usize, usize), TsPlanError> {
+    Ok((
+        side_molecules(doc, &reaction.reactants)?.len(),
+        side_molecules(doc, &reaction.products)?.len(),
+    ))
 }
 
 pub fn inputs(doc: &Document, reaction: &Reaction) -> Result<(Vec<Input>, (usize, usize)), String> {
@@ -85,4 +97,39 @@ pub fn validate(inputs: &[Input]) -> Result<Vec<Species>, String> {
             .map_err(|error| format!("{} · {error}", input.label))?;
     }
     Ok(species)
+}
+
+#[doc(hidden)]
+pub fn added_hydrogen(inputs: &[Input]) -> Option<u32> {
+    inputs
+        .iter()
+        .find(|input| input.species().atoms.is_empty())
+        .map(|input| input.species().coefficient)
+}
+
+#[doc(hidden)]
+pub fn review_plan(doc: &Document, arrow: u64, inputs: &[Input]) -> Result<TsPlan, TsPlanError> {
+    let reactants = inputs
+        .iter()
+        .filter(|input| !input.species().product)
+        .count();
+    review::plan(
+        doc,
+        arrow,
+        added_hydrogen(inputs),
+        (reactants, inputs.len() - reactants),
+    )
+}
+
+#[doc(hidden)]
+pub fn barrier_note(
+    doc: &Document,
+    inputs: &[Input],
+    plan: &Result<TsPlan, TsPlanError>,
+) -> Option<&'static str> {
+    review::barrier_note(
+        doc,
+        inputs.iter().map(|input| (input.counts(), input.species())),
+        plan,
+    )
 }

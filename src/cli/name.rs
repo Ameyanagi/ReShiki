@@ -12,6 +12,24 @@ pub(crate) async fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), CliError> {
+    let json = name.json || name.locants;
+    let result = write_name(name, out, err).await;
+    if json {
+        let detail = match &result {
+            Err(CliError::Tool { code, message }) => Some((code.as_str(), message)),
+            Err(CliError::Failed(message)) => Some(("failed", message)),
+            _ => None,
+        };
+        if let Some((code, message)) = detail {
+            let error =
+                Map::from_iter([("error".into(), json!({ "code": code, "message": message }))]);
+            writeln!(out, "{}", labelled(error)).map_err(CliError::Stdout)?;
+        }
+    }
+    result
+}
+
+async fn write_name(name: Name, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), CliError> {
     let mut session = Session::new();
     let (text, format) = session.text(name.input)?;
     // Import cleanup can drop stereo classes that naming rejects, such as
