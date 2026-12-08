@@ -401,6 +401,7 @@ explains how the crates and modules fit together.
 - `src/cli/calculate.rs`: `reshiki --cli calculate`
 - `src/cli/commands.rs`: The command grammar and help text for `reshiki --cli`.
 - `src/cli/compose.rs`: `reshiki --cli compose`
+- `src/cli/conformers.rs`: Search and export conformers using the desktop calculation pipeline.
 - `src/cli/convert.rs`: `reshiki --cli convert`
 - `src/cli/cube.rs`: `calc --task orbitals --cube DIR`
 - `src/cli/export_input.rs`: Cartesian XYZ to quantum-chemistry input, without a drawing import.
@@ -1279,11 +1280,13 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/conformers.rs`: Conformer search settings and the desktop and Python pipeline.
 - `crates/xtb-jobs/src/conformers/export.rs`: Conformers in energy order, with thermal populations and XYZ labels.
 - `crates/xtb-jobs/src/conformers/pipeline.rs`: Conformer sampling, clustering and xTB ranking.
+- `crates/xtb-jobs/src/conformers/request.rs`: Run a conformer search from a drawing for blocking clients.
 - `crates/xtb-jobs/src/conformers/rows.rs`: Statistics of the retained, saved ensemble, in trajectory order.
 - `crates/xtb-jobs/src/failure.rs`
 - `crates/xtb-jobs/src/lib.rs`: Shared xTB calculations and conformer searches for desktop and Python clients.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
 - `crates/xtb-jobs/src/orbitals.rs`: Recompute the coefficient rows of a stored xTB result.
+- `crates/xtb-jobs/src/report.rs`: Full-precision JSON data for xTB results and their geometries.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
 - `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.

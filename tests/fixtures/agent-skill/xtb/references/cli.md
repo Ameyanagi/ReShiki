@@ -14,6 +14,7 @@ Commands:
   analyze         Print molecular properties as one JSON line
   predict-nmr     Print predicted NMR shifts as one JSON line
   calculate       Print a compact xTB calculation summary as one JSON line
+  conformers      Search for conformers and write a ranked XYZ ensemble
   read-output     Print quantum chemistry job summaries and calculated values as one JSON line
   export-input    Write a quantum-chemistry input from an XYZ structure
   name            Print the systematic name of a structure
@@ -40,8 +41,8 @@ Examples:
 
 Output:
   stdout carries only the result: a file, a text report, one JSON line, or one receipt
-  line with --receipt. With -o FILE and no --receipt it stays empty, except
-  render-orbital, which prints one JSON line after writing the image.
+  line with --receipt. With -o FILE and no --receipt it usually stays empty.
+  conformers prints a text summary and render-orbital prints one JSON line.
   Warnings and errors go to stderr.
 
 Exit status:
@@ -278,6 +279,44 @@ Options:
   --threads N                Use 1 to 64 worker threads (default available CPUs, at most 8).
   --convergence LEVEL        Optimization convergence: normal (default) or tight.
   --fix N,N,...              Fix unique XYZ atom numbers during optimization, counting from 1.
+```
+
+## reshiki --cli conformers
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli conformers (INPUT | --smiles S) [--object ID]
+    [--minimizer mmff94s|mmff94|uff|gfnff|gfn2] [--method gfn2|gxtb|gfnff]
+    [--alpb NAME | --gbsa NAME] [--charge N] [--uhf N]
+    [--starts N] [--window KCAL] [--representatives N] [--diversity fine|normal|coarse] [--per-cluster 1|3]
+    [--keep N] [--seed N] [--threads N] -o OUT.xyz [--json REPORT.json] [--force]
+
+Search one molecule with the same defaults as Calculate → Conformers.
+Only available in builds with xTB. The input must supply bonds. XYZ input is refused.
+The default is gas phase. XYZ and JSON contain the same ranked conformers,
+lowest energy first. A short summary goes to stdout and notes go to stderr.
+The default ETKDG base seed is 5395275.
+
+Options:
+  --smiles S             Read SMILES text instead of a structure file.
+  --object ID            Select one molecule by atom or molecule group ID.
+  --minimizer METHOD     Minimize starts with mmff94s (default), mmff94, uff, gfnff or gfn2.
+  --method METHOD        Re-rank with gfn2 (default), gxtb or gfnff. An xTB minimizer sets the method for the whole search.
+  --alpb NAME            Use the ALPB solvent model.
+  --gbsa NAME            Use the GBSA solvent model.
+  --charge N             Override the drawn molecular charge.
+  --uhf N                Override the drawn number of unpaired electrons.
+  --starts N             Generate 1 to 300 starts (default 100).
+  --window KCAL          Keep starts within 0.1 to 100 kcal/mol of the lowest minimized start (default 15).
+  --representatives N    Re-rank up to this many representatives (1 to 60, default 20).
+  --diversity LEVEL      Set the clustering threshold to fine, normal (default) or coarse.
+  --per-cluster N        Re-rank the lowest 1 (default) or 3 starts from each cluster.
+  --keep N               Write up to N of the lowest ranked conformers (default 20).
+  --seed N               Set the nonnegative ETKDG base seed. The default is the desktop card's fixed seed.
+  --threads N            Run 1 to 8 xTB jobs concurrently. Auto uses available CPUs, up to 8.
+  -o OUT.xyz             Write the ranked conformers as a multi-frame XYZ file. Required.
+  --json REPORT.json     Write a JSON report with the conformers and search details.
+  --force                Replace existing output files.
 ```
 
 ## reshiki --cli read-output
