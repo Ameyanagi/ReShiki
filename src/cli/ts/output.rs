@@ -603,7 +603,7 @@ mod report {
                         self.report.imaginary,
                     )?;
                     let images = self.command.images;
-                    let finer = (images + 6).min(Ts::MAX_IMAGES);
+                    let finer = crate::qcdata::finer_ts_images(images);
                     if (!self.report.saddle_converged
                         || self.report.saddle_reason != SaddleReason::Stationary)
                         && self.command.refine.is_none()
