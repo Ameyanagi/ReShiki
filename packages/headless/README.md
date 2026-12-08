@@ -192,12 +192,12 @@ figure.innerHTML = await scene.render({ rotation: [w, x, y, z], theme: "dark" })
   ```
 
   `showOrbital` meshes the transition state's sample, which sets the scale,
-  and the sample nearest the frame rendered last. Up to 30 samples past
-  that one are meshed in the background, one per worker job, outward from
-  the frame rendered last, each only 300 ms after the worker's last job, a
-  build included, so drag frames never wait for a build. Moving on to a far
-  frame drops the meshes the new window does not reach, but for the
-  transition state's. Until then a frame shows the nearest sample already
+  and the sample nearest the frame rendered last. Two more, the path's
+  first and last samples when not already built, are meshed in the
+  background, one per worker job, each only 300 ms after the worker's last
+  job, a build included, so drag frames never wait for a build. Rendering
+  another frame meshes its own sample the same way, and moving on drops the
+  meshes the new window does not reach, but for the transition state's. Until then a frame shows the nearest sample already
   meshed, and `built` fires when the frame rendered last has a nearer one:
   render it again then. Several shown orbitals reach each sample together.
   Scrub with `quality: "turning"` and draw `full` once the scrubbing stops,
@@ -253,7 +253,10 @@ reader can turn, zoom and, on a reaction path, scrub or play.
   `0` fits, Home resets, and Page Up and Page Down step a path's frames. Tab
   and Escape are left to the page, so focus never stays in the viewer.
 - On a path, ▶ plays the frames from reactant to product at about 15 a
-  second, and the slider scrubs them. Playback is not offered when the
+  second, and the slider scrubs them. The first time through, a frame whose
+  orbital sample is not meshed yet waits for it; once played, the rest of
+  the path is meshed in the background and kept, so later loops run
+  smoothly. Playback is not offered when the
   reader asks for reduced motion.
 - Attributes: `src` (a `.rsk`, or a URL whose path ends in `.molden`),
   `format` and `result` (an index) as `openScene` takes them; `orbital`, one

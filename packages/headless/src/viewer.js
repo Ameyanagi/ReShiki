@@ -8,6 +8,7 @@
 // Ctrl/⌘ with the wheel, or the buttons zoom; two fingers, or Shift with a
 // drag, pan. A plain wheel scrolls the page. While it turns, the viewer draws
 // the turning mesh, then the full picture once it rests.
+import { PLAYING } from "./api.js";
 import { openScene } from "./index.js";
 
 const CONTROLS = ["frame", "play", "picker", "iso", "zoom", "reset"];
@@ -36,6 +37,24 @@ const TURN = 0.01;
 const STEP = 10;
 
 const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
+// One download per file for every viewer loading it at once, so a page of
+// panels on one file fetches it once. A settled download is forgotten: a
+// later load asks the browser, and its cache, again.
+const downloads = new Map();
+const download = (src) => {
+  const url = new URL(src, document.baseURI).href;
+  let file = downloads.get(url);
+  if (!file) {
+    file = fetch(url)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Could not load ${src}: HTTP ${response.status}`);
+        return new Uint8Array(await response.arrayBuffer());
+      })
+      .finally(() => downloads.delete(url));
+    downloads.set(url, file);
+  }
+  return file;
+};
 // Quaternions are [w, x, y, z], as the scene takes them.
 const compose = ([aw, ax, ay, az], [bw, bx, by, bz]) => [
   aw * bw - ax * bx - ay * by - az * bz,
@@ -175,7 +194,6 @@ export class ReshikiViewer extends HTMLElement {
   #opened = false;
   // Counts loads, so a slow fetch or open never replaces a later one.
   #loads = 0;
-  #fetching;
   // Attributes changed while out of the page, applied when it is back.
   #pending = new Set();
   // Stops the scene's listeners and the page-wide ones.
@@ -306,7 +324,6 @@ export class ReshikiViewer extends HTMLElement {
       this.#$(".stage").classList.remove("moving");
       this.#opened = false;
       this.#loads += 1;
-      this.#fetching?.abort();
       this.#dispose();
     });
   }
@@ -404,8 +421,6 @@ export class ReshikiViewer extends HTMLElement {
     this.#opened = true;
     const load = ++this.#loads;
     const current = () => load === this.#loads && this.isConnected;
-    this.#fetching?.abort();
-    const fetching = (this.#fetching = new AbortController());
     this.#stop();
     this.#dispose();
     this.#$(".picture").textContent = "";
@@ -421,9 +436,7 @@ export class ReshikiViewer extends HTMLElement {
       if (result !== undefined && !/^\d+$/.test(result)) {
         throw invalid(`result must be a calculation result's index, not "${result}"`);
       }
-      const response = await fetch(src, { signal: fetching.signal });
-      if (!response.ok) throw new Error(`Could not load ${src}: HTTP ${response.status}`);
-      const data = new Uint8Array(await response.arrayBuffer());
+      const data = await download(src);
       if (!current()) return;
       const path = new URL(src, document.baseURI).pathname;
       const format =
@@ -772,6 +785,8 @@ export class ReshikiViewer extends HTMLElement {
       this.#syncControls();
       this.#paint();
     }, PLAY);
+    // The whole path is meshed now, each sample in turn with the frames.
+    this.#scene[PLAYING]?.(true);
     const button = this.#$("[data-control=play]");
     button.textContent = "❚❚";
     button.setAttribute("aria-label", "Pause");
@@ -782,6 +797,7 @@ export class ReshikiViewer extends HTMLElement {
     if (!this.#playing) return;
     clearInterval(this.#playing);
     this.#playing = undefined;
+    this.#scene?.[PLAYING]?.(false);
     const button = this.#$("[data-control=play]");
     button.textContent = "▶";
     button.setAttribute("aria-label", "Play");

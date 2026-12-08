@@ -752,6 +752,40 @@ const rest = async (page) => {
   assert.equal(moving, false, "no turning cursor after reattaching");
 };
 
+// Viewers loading one file at once download it once; a later load asks again.
+const shared = async (page) => {
+  const file = "claisen-path.rsk?v=shared";
+  const fetched = [];
+  const count = (request) => request.url().endsWith(file) && fetched.push(request.url());
+  page.on("request", count);
+  const load = (n) =>
+    page.evaluate(
+      async ([file, n]) => {
+        const viewers = Array.from({ length: n }, (_, i) => {
+          const viewer = document.createElement("reshiki-viewer");
+          viewer.setAttribute("src", `../../../crates/io/tests/fixtures/orbital-scene/${file}`);
+          viewer.setAttribute("orbital", ["HOMO", "LUMO", "HOMO-1"][i]);
+          document.body.append(viewer);
+          return viewer;
+        });
+        const scenes = await Promise.all(viewers.map((viewer) => viewer.ready));
+        const shown = scenes.map((scene) => scene.path.frames);
+        for (const viewer of viewers) viewer.remove();
+        return shown;
+      },
+      [file, n],
+    );
+  try {
+    const frames = await load(3);
+    assert.equal(new Set(frames).size, 1, "each viewer opens the whole path");
+    assert.equal(fetched.length, 1, "three viewers download the file once");
+    await load(1);
+    assert.equal(fetched.length, 2, "a later viewer downloads it again");
+  } finally {
+    page.off("request", count);
+  }
+};
+
 const play = async (page) => {
   const viewer = page.locator("#claisen");
   await viewer.locator("[part~=play]").click();
@@ -798,6 +832,7 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await slowPlay(page);
     await selection(page);
     await rest(page);
+    await shared(page);
     await play(page);
     await reattach(page);
     assert.deepEqual(errors, [], "no page errors");

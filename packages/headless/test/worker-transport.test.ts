@@ -1,7 +1,7 @@
 // No generated module is imported: these exercise the public wrapper and real
 // transport/handler with isolated stand-ins, even before a Wasm build.
 import { expect, test } from "bun:test";
-import { createApi } from "../src/api.js";
+import { createApi, PLAYING } from "../src/api.js";
 import { createFigureWorker } from "../src/figure-worker.js";
 import { createWorkerHandler } from "../src/worker-handler.js";
 import type { SceneView } from "../src/index.js";
@@ -22,8 +22,10 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
   // Each path scene call in order, and the progress its builds report.
   const calls: string[] = [];
   const progress: { remaining: number; nearer: boolean }[] = [];
-  // How far each build looked past the frame drawn last, and when it ran.
+  // How far each build looked past the frame drawn last, how many samples it
+  // kept, and when it ran.
   const aheads: number[] = [];
+  const keeps: number[] = [];
   const builtAt: number[] = [];
   // Called while a build runs, to act in the middle of one.
   const hooks: { onBuild?: () => void } = {};
@@ -63,9 +65,10 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
             calls.push(`render ${text}`);
             return text;
           },
-          build: (ahead: number) => {
+          build: (ahead: number, keep: number) => {
             calls.push(`build ${text}`);
             aheads.push(ahead);
+            keeps.push(keep);
             builtAt.push(Date.now());
             hooks.onBuild?.();
             return JSON.stringify(progress.shift() ?? { remaining: 0, nearer: false });
@@ -128,6 +131,7 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
     calls,
     progress,
     aheads,
+    keeps,
     builtAt,
     hooks,
     setOperation: (value: typeof operation) => {
@@ -645,7 +649,46 @@ test("without a worker a path builds only the sample of the frame drawn last", a
   const path = await worker.api.openScene("path");
   await path.showOrbital("HOMO");
   await settled(worker.calls);
-  expect(worker.aheads).toEqual([30]);
+  expect(worker.aheads).toEqual([2]);
+  expect(worker.keeps).toEqual([2]);
+});
+
+test("a played path builds each frame's sample between frames, then the rest", async () => {
+  const run = setup({ idleDelay: 300 });
+  run.progress.push({ remaining: 1, nearer: true }, { remaining: 0, nearer: true });
+  const scene = await run.api.openScene("path");
+  let built = 0;
+  scene.addEventListener("built", () => (built += 1));
+  await scene.showOrbital("HOMO");
+  await settled(run.calls);
+  // Before playback, the neighbours' build waits for a quiet worker.
+  expect(run.calls).toEqual(["show path"]);
+  // A frame drawn during a build goes next; the following build does not
+  // wait for a quiet worker.
+  let frame: Promise<unknown> | undefined;
+  run.hooks.onBuild = () => {
+    run.hooks.onBuild = undefined;
+    frame = scene.render({ frame: 2 });
+  };
+  scene[PLAYING](true);
+  await settled(run.calls);
+  await frame;
+  await settled(run.calls);
+  // The last build looks again at the frame drawn during the first.
+  expect(run.calls).toEqual(["show path", "build path", "render path", "build path", "build path"]);
+  // Each frame's own sample only, keeping every sample built.
+  expect(run.aheads).toEqual([0, 0, 0]);
+  expect(run.keeps).toEqual([30, 30, 30]);
+  expect(built).toBe(2);
+  // Paused, it builds the rest of the path once the worker is quiet again.
+  scene[PLAYING](false);
+  await scene.render({ frame: 3 });
+  await pause(20);
+  expect(run.calls.slice(-1)).toEqual(["render path"]);
+  await pause(400);
+  expect(run.calls.slice(-1)).toEqual(["build path"]);
+  expect([run.aheads.at(-1), run.keeps.at(-1)]).toEqual([30, 30]);
+  await scene.close();
 });
 
 test("an orbital change refused during a build leaves that build's news", async () => {

@@ -8,8 +8,14 @@ const VIEW = ["rotation", "theme", "background", "quality", "idPrefix", "frame"]
 const FRAMES = ["R", "TS", "P"];
 // The calling thread's backend: no worker could start.
 const DIRECT = 0;
-// Orbital samples a path builds in the background past the frame drawn last's.
+// Orbital samples a path builds past the frame drawn last's: a few, or the
+// whole path once it has played.
+const NEAR = 2;
 const AHEAD = 30;
+// The viewer's switch for a scene's playback (not public): while it plays,
+// each frame's own sample is built between frames, as soon as it is reached,
+// and every sample built is kept.
+export const PLAYING = Symbol("playing");
 
 // Dependency injection keeps loader and transport checks independent of Wasm.
 export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
@@ -110,16 +116,21 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
       // A call made while a build ran asks for another look once it settles:
       // the frame drawn last may have moved past the window that build saw.
       let again = false;
+      let ahead = NEAR;
+      let playing = false;
       // Counts selections the scene took, so a build begun before one stays
       // quiet; `showing` settles once the latest orbital change has.
       let selection = 0;
       let showing = Promise.resolve();
-      const builds = new AbortController();
+      // Drops the build waiting for a quiet worker: on close, or to let one
+      // take turns with a playing path's frames instead.
+      let waiting = new AbortController();
       const scene = new EventTarget();
       // A path builds its other samples one per background job, nearest the
       // frame drawn last first, and says when that frame has a nearer one.
-      // Without a worker they would block this thread, so only the frame
-      // drawn last gets its own sample.
+      // While it plays, a frame's own sample is built before the next frame
+      // instead. Without a worker they would block this thread, so only the
+      // frame drawn last gets its own sample.
       const build = () => {
         if (info.kind !== "path" || closed) return;
         if (building) {
@@ -129,10 +140,13 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         building = true;
         again = false;
         let shown;
-        figure("buildScene", [id, pin === DIRECT ? 0 : AHEAD], {
+        waiting = new AbortController();
+        const direct = pin === DIRECT;
+        const [near, keep] = direct ? [0, 0] : playing ? [0, AHEAD] : [ahead, ahead];
+        figure("buildScene", [id, near, keep], {
           pin,
-          background: true,
-          signal: builds.signal,
+          background: direct || !playing,
+          signal: waiting.signal,
           start: () => (shown = selection),
         }).then(
           // An orbital change asked for while this build ran decides
@@ -169,6 +183,14 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         showing = request.catch(() => {});
         return request;
       };
+      scene[PLAYING] = (on) => {
+        playing = on;
+        if (on) {
+          ahead = AHEAD;
+          waiting.abort();
+        }
+        build();
+      };
       return Object.assign(scene, {
         ...info,
         showOrbital: (shown) => show(shown == null ? [] : [spec(shown)]),
@@ -201,7 +223,7 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         // is. A scene whose worker stopped is already gone.
         close: () => {
           closed = true;
-          builds.abort();
+          waiting.abort();
           return (closing ??= figure("closeScene", [id], { pin, reserved: true }).catch((error) => {
             if (error.lost) return;
             closing = undefined;
