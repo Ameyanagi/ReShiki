@@ -9,7 +9,11 @@ use crate::{
     run::{Job, Report},
 };
 use reshiki_io::geometry::{Client, ModelGeneration};
-use reshiki_model::{document::Document, models3d, molecule_names, science};
+use reshiki_model::{
+    document::Document,
+    models3d, molecule_names,
+    science::{self, Launch},
+};
 use reshiki_qcdata::{Frame, Trajectory, XtbMethod};
 use reshiki_xtb_worker::client::Cancel;
 use serde_json::{Map, Value, json};
@@ -27,6 +31,8 @@ pub struct Request {
 
 #[derive(Debug)]
 pub enum RequestError {
+    Selection(String),
+    OpenShell,
     Invalid(String),
     Calculation(Failure),
     Export(String),
@@ -40,7 +46,6 @@ impl From<Failure> for RequestError {
 
 pub struct Ensemble {
     pub path: Trajectory,
-    pub title: String,
     pub method: String,
     pub notes: Vec<String>,
     rows: Vec<Value>,
@@ -69,6 +74,50 @@ impl Ensemble {
 }
 
 impl Request {
+    /// Select a single connected molecule by atom or group ID.
+    pub fn component(&self, doc: &Document) -> Result<(u64, Vec<u64>), RequestError> {
+        let invalid = RequestError::Invalid;
+        let molecule_required =
+            || RequestError::Selection("Conformer search needs one molecule".into());
+        let ids = if let Some(id) = self.object {
+            if let Some(group) = doc.groups.iter().find(|group| group.id == id) {
+                let mut components = molecule_names::components(doc, group.members.iter().copied());
+                if components.len() != 1 {
+                    return Err(molecule_required());
+                }
+                components.pop().unwrap()
+            } else if doc.atom(id).is_some() {
+                molecule_names::component(doc, id)
+            } else {
+                return Err(RequestError::Selection(format!(
+                    "Object {id} does not identify a molecule"
+                )));
+            }
+        } else {
+            let atom = doc
+                .atoms
+                .first()
+                .ok_or_else(|| invalid("Conformer search needs one molecule".into()))?
+                .id;
+            let ids = molecule_names::component(doc, atom);
+            if ids.len() != doc.atoms.len() {
+                return Err(molecule_required());
+            }
+            ids
+        };
+        let &atom = ids.first().ok_or_else(molecule_required)?;
+        Ok((atom, ids))
+    }
+
+    pub fn check_spin(&self, uhf: u32) -> Result<(), RequestError> {
+        let method = self.config.minimizer.effective_method(self.method);
+        if method::accepts_spin(method, uhf) {
+            Ok(())
+        } else {
+            Err(RequestError::OpenShell)
+        }
+    }
+
     /// Use the drawing's current model, or generate one before starting the search.
     pub fn run(
         self,
@@ -78,39 +127,13 @@ impl Request {
         job: impl FnOnce(&Frame, u32, XtbMethod) -> Job,
     ) -> Result<Ensemble, RequestError> {
         let invalid = RequestError::Invalid;
-        let molecule_required = || invalid("Conformer search needs one molecule".into());
-        let ids = if let Some(id) = self.object {
-            if let Some(group) = doc.groups.iter().find(|group| group.id == id) {
-                let mut components =
-                    molecule_names::components(&doc, group.members.iter().copied());
-                if components.len() != 1 {
-                    return Err(molecule_required());
-                }
-                components.pop().unwrap()
-            } else if doc.atom(id).is_some() {
-                molecule_names::component(&doc, id)
-            } else {
-                return Err(invalid(format!("Object {id} does not identify a molecule")));
-            }
-        } else {
-            let atom = doc.atoms.first().ok_or_else(molecule_required)?.id;
-            let ids = molecule_names::component(&doc, atom);
-            if ids.len() != doc.atoms.len() {
-                return Err(molecule_required());
-            }
-            ids
-        };
-        let &atom = ids.first().ok_or_else(molecule_required)?;
+        let (atom, ids) = self.component(&doc)?;
         let method = self.config.minimizer.effective_method(self.method);
         let (charge, multiplicity) = science::drawn_state(&doc, atom);
         let charge = self.charge.unwrap_or(charge);
         let uhf = self.uhf.unwrap_or(multiplicity - 1);
         let multiplicity = uhf.saturating_add(1);
-        if !method::accepts_spin(method, uhf) {
-            return Err(invalid(
-                "GFN-FF calculates closed shells only: set unpaired=0".into(),
-            ));
-        }
+        self.check_spin(uhf)?;
         let client = match &executable {
             Some(path) => Client::new(path.clone(), Default::default())
                 .map_err(|error| Failure::Other(error.to_string()))?,
@@ -140,11 +163,6 @@ impl Request {
         }
         .map_err(|error| invalid(error.to_string()))?;
         check_atoms(launch.frame.numbers.len())?;
-        let title = molecule_names::label(&doc, &ids)
-            .map(|name| name.text.trim())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("Molecule")
-            .to_owned();
         let search = Search::from_launch(
             &doc,
             &ids,
@@ -154,6 +172,18 @@ impl Request {
             client,
             executable,
         )?;
+        self.run_search(&doc, &launch, search, cancel)
+    }
+
+    /// Rank the selected molecule using a launch prepared by the caller.
+    pub fn run_search(
+        self,
+        doc: &Document,
+        launch: &Launch,
+        search: Search,
+        cancel: &Cancel,
+    ) -> Result<Ensemble, RequestError> {
+        let method = self.config.minimizer.effective_method(self.method);
         let mut found = search_conformers(search, cancel, |_| {})?;
         let force_field = self.config.minimizer.xtb().is_none();
         // Report the minimizer that ran, including MMFF-to-UFF fallback.
@@ -172,7 +202,7 @@ impl Request {
             .enumerate()
             .map(|(index, conformer)| {
                 let row = conformer.statistics;
-                let stereo = science::stereo_changes(&doc, &launch.atoms, &conformer.frame)
+                let stereo = science::stereo_changes(doc, &launch.atoms, &conformer.frame)
                     .ok()
                     .map(|changes| changes.is_empty());
                 json!({
@@ -195,7 +225,6 @@ impl Request {
         geometry.positions.clone_from(&found.best.positions);
         Ok(Ensemble {
             path,
-            title,
             method,
             rows,
             geometry,

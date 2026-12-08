@@ -18,8 +18,7 @@ use reshiki_io::{
 };
 use reshiki_xtb_jobs::conformers::{
     BASE_SEED, Config as ConformerConfig, DEFAULT_REPRESENTATIVES, DEFAULT_STARTS,
-    DEFAULT_WINDOW_KCAL, Diversity, MAX_CONCURRENT_JOBS, MAX_REPRESENTATIVES, Minimizer,
-    Request as ConformerRequest,
+    DEFAULT_WINDOW_KCAL, Diversity, MAX_CONCURRENT_JOBS, Minimizer, Request as ConformerRequest,
 };
 use reshiki_xtb_worker::protocol::{
     Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
@@ -960,13 +959,9 @@ fn ts_rsk(options: &Options) -> Result<Command, String> {
 }
 
 fn conformers(options: &Options) -> Result<Command, String> {
-    if let Some(path) = options.input.as_deref()
-        && crate::compatibility::file_format(Path::new(path)) == Some("xyz")
-    {
-        return Err("conformers needs bonds and does not accept XYZ input".into());
-    }
     let mut input = input("conformers", options)?;
-    if let Source::File(path) = &input.source
+    if options.from.is_none()
+        && let Source::File(path) = &input.source
         && ["sdf", "sd"]
             .iter()
             .any(|ext| extension(path).eq_ignore_ascii_case(ext))
@@ -987,6 +982,12 @@ fn conformers(options: &Options) -> Result<Command, String> {
         Some("gfnff") => crate::qcdata::XtbMethod::GfnFf,
         _ => return Err("--method must be gfn2, gxtb or gfnff".into()),
     };
+    let solvent = solvent(options, None)?;
+    if solvent.is_some()
+        && !reshiki_xtb_jobs::method::supports_solvent(minimizer.effective_method(method))
+    {
+        return Err("GFN-FF does not support --alpb or --gbsa".into());
+    }
     let diversity = match option_text("--diversity", options.diversity.as_deref())? {
         None => Diversity::default(),
         Some(label) => Diversity::ALL
@@ -1010,11 +1011,7 @@ fn conformers(options: &Options) -> Result<Command, String> {
         minimizer,
         diversity,
         window,
-        if minimizer.xtb().is_some() {
-            MAX_REPRESENTATIVES
-        } else {
-            representatives
-        },
+        representatives,
         integer("--per-cluster", options.per_cluster.as_deref(), 1)?,
     )?;
     let seed = integer("--seed", options.seed.as_deref(), BASE_SEED)?;
@@ -1054,15 +1051,11 @@ fn conformers(options: &Options) -> Result<Command, String> {
             config,
             method,
             object: optional_integer("--object", options.object.as_deref())?,
-            charge: options
-                .charge
-                .as_deref()
-                .map(|value| charge(Some(value)))
-                .transpose()?,
+            charge: optional_integer("--charge", options.charge.as_deref())?,
             uhf: uhf(options.uhf.as_deref())?,
             keep: Some(keep),
         },
-        solvent: solvent(options, None)?,
+        solvent,
         threads: reshiki_xtb_jobs::threads(threads.unwrap_or_default()),
         output,
         json,

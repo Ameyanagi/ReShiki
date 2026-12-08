@@ -48,7 +48,7 @@ Examples:
 Output:
   stdout carries only the result: a file, a text report, one JSON line, or one receipt
   line with --receipt. With -o FILE and no --receipt it usually stays empty.
-  conformers prints a text summary and render-orbital prints one JSON line.
+  conformers and ts --rsk print text summaries. render-orbital prints one JSON line.
   Warnings and errors go to stderr.
 
 Exit status:
@@ -291,7 +291,7 @@ Options:
 
 ```text
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
-Usage: reshiki --cli conformers (INPUT | --smiles S) [--object ID]
+Usage: reshiki --cli conformers (INPUT | - | --smiles S) [--from FORMAT] [--object ID]
     [--minimizer mmff94s|mmff94|uff|gfnff|gfn2] [--method gfn2|gxtb|gfnff]
     [--alpb NAME | --gbsa NAME] [--charge N] [--uhf N]
     [--starts N] [--window KCAL] [--representatives N] [--diversity fine|normal|coarse] [--per-cluster 1|3]
@@ -299,12 +299,15 @@ Usage: reshiki --cli conformers (INPUT | --smiles S) [--object ID]
 
 Search one molecule with the same defaults as Calculate → Conformers.
 Only available in builds with xTB. The input must supply bonds. XYZ input is refused.
-The default is gas phase. XYZ and JSON contain the same ranked conformers,
-lowest energy first. A short summary goes to stdout and notes go to stderr.
+Read standard input with - and --from FORMAT, as for convert.
+The default is gas phase. GFN-FF requires closed shells and runs in the gas phase.
+XYZ and JSON contain the same ranked conformers, lowest energy first.
+A short summary goes to stdout and notes go to stderr.
 The default ETKDG base seed is 5395275.
 
 Options:
-  --smiles S             Read SMILES text instead of a structure file.
+  --smiles S             Read SMILES text instead of a structure file or standard input.
+  --from FORMAT          Choose the input format.
   --object ID            Select one molecule by atom or molecule group ID.
   --minimizer METHOD     Minimize starts with mmff94s (default), mmff94, uff, gfnff or gfn2.
   --method METHOD        Re-rank with gfn2 (default), gxtb or gfnff. An xTB minimizer sets the method for the whole search.

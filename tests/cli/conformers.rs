@@ -21,26 +21,34 @@ fn search(dir: &Path, molecule: &[&str], options: &[&str]) {
 fn conformers_match_the_desktop_export() {
     use reshiki::qcread;
 
-    // Both fixtures come from the desktop's default Calculate → Conformers
-    // Run action and the saved result's XYZ export on Apple silicon.
+    // Capture the desktop's Calculate → Conformers Run action and XYZ export
+    // on Apple silicon, with default settings except for the 2-butanol minimizer.
     let fixtures = [
         (
             "CCCCC",
-            "C5H12",
+            &[][..],
             1,
             include_str!("../fixtures/xtb/conformers-desktop-pentane-macos-arm64.xyz"),
         ),
         (
             "CCCCCC",
-            "C6H14",
+            &[][..],
             2,
             include_str!("../fixtures/xtb/conformers-desktop-hexane-macos-arm64.xyz"),
         ),
+        (
+            "CCC(C)O",
+            &["--minimizer", "uff"][..],
+            1,
+            include_str!("../fixtures/xtb/conformers-desktop-butanol-uff-macos-arm64.xyz"),
+        ),
     ];
     let read = |xyz: &str| qcread::read("alkane.xyz", xyz.as_bytes()).unwrap();
-    for (smiles, title, frames, expected) in fixtures {
+    for (smiles, minimizer, frames, expected) in fixtures {
         let dir = tempfile::tempdir().unwrap();
-        search(dir.path(), &["--smiles", smiles], &["-o", "alkane.xyz"]);
+        let mut options = vec!["-o", "alkane.xyz"];
+        options.extend(minimizer);
+        search(dir.path(), &["--smiles", smiles], &options);
         let xyz = fs::read_to_string(dir.path().join("alkane.xyz")).unwrap();
         let (actual_frames, expected_frames) = (read(&xyz), read(expected));
         let actual = &actual_frames.jobs[0].steps;
@@ -63,24 +71,7 @@ fn conformers_match_the_desktop_export() {
                     "coordinate {actual} differs from {expected}"
                 );
             }
-            let actual_label = actual
-                .label
-                .as_deref()
-                .unwrap()
-                .split_once(" · E = ")
-                .unwrap()
-                .0;
-            let expected_label = expected
-                .label
-                .as_deref()
-                .unwrap()
-                .split_once(" · E = ")
-                .unwrap()
-                .0;
-            assert_eq!(
-                actual_label.strip_prefix("Molecule").unwrap(),
-                expected_label.strip_prefix(title).unwrap()
-            );
+            assert_eq!(actual.label, expected.label);
         }
     }
 }
@@ -220,7 +211,7 @@ fn conformers_refuse_xyz_and_require_force_for_existing_outputs() {
 
     assert!(
         assert_usage(&dir, &["conformers", "kept.xyz", "-o", "out.xyz"])
-            .contains("does not accept XYZ")
+            .contains("does not support crystal input (xyz)")
     );
     search(
         dir.path(),
@@ -243,8 +234,127 @@ fn conformers_accept_a_single_sdf_record() {
         &["water.sdf"],
         &["--starts", "2", "-o", "water.xyz"],
     );
-    assert!(
-        assert_usage(&dir, &["conformers", "waters.sdf", "-o", "waters.xyz"])
-            .contains("multiple SDF records")
+    let xyz = fs::read_to_string(dir.path().join("water.xyz")).unwrap();
+    assert!(xyz.lines().nth(1).unwrap().starts_with("water conformer 1"));
+    let many = cli(
+        dir.path(),
+        &["conformers", "waters.sdf", "-o", "waters.xyz"],
     );
+    assert_eq!(many.status.code(), Some(1));
+    assert!(text(&many.stderr).contains("multiple SDF records"));
+
+    let stdin = super::headless::run_cli(
+        dir.path(),
+        &[
+            "conformers",
+            "-",
+            "--from",
+            "mol",
+            "--starts",
+            "2",
+            "-o",
+            "from-stdin.xyz",
+        ],
+        sdf.as_bytes(),
+        super::CONVERT,
+    );
+    assert_eq!(stdin.status.code(), Some(0), "{}", text(&stdin.stderr));
+    let xyz = fs::read_to_string(dir.path().join("from-stdin.xyz")).unwrap();
+    assert!(xyz.lines().nth(1).unwrap().starts_with("H2O conformer 1"));
+}
+
+#[test]
+fn conformers_reports_content_errors_and_refuses_gfnff_solvent() {
+    let dir = tempfile::tempdir().unwrap();
+    for (method, solvent) in [("--method", "--gbsa"), ("--minimizer", "--alpb")] {
+        let error = assert_usage(
+            &dir,
+            &[
+                "conformers",
+                "--smiles",
+                "O",
+                method,
+                "gfnff",
+                solvent,
+                "water",
+                "-o",
+                "x.xyz",
+            ],
+        );
+        assert!(
+            error.contains("GFN-FF does not support --alpb or --gbsa"),
+            "{error}"
+        );
+    }
+    let result = cli(
+        dir.path(),
+        &[
+            "conformers",
+            "--smiles",
+            "[CH3]",
+            "--method",
+            "gfnff",
+            "-o",
+            "x.xyz",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(1));
+    assert!(text(&result.stderr).contains("GFN-FF calculates closed shells only. Pass --uhf 0"));
+    assert!(!dir.path().join("x.xyz").exists());
+}
+
+#[test]
+fn conformers_corrects_untyped_spin_when_building_the_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = cli(
+        dir.path(),
+        &[
+            "conformers",
+            "--smiles",
+            "O",
+            "--charge",
+            "1",
+            "--starts",
+            "2",
+            "-o",
+            "ion.xyz",
+            "--json",
+            "ion.json",
+        ],
+    );
+    let stderr = text(&result.stderr);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    let note = "Odd electron count: calculated with 1 unpaired electron";
+    assert!(stderr.contains(note), "{stderr}");
+    let report: Value =
+        serde_json::from_slice(&fs::read(dir.path().join("ion.json")).unwrap()).unwrap();
+    assert!(
+        report["notes"]
+            .as_array()
+            .unwrap()
+            .contains(&Value::from(note))
+    );
+    assert!(
+        fs::read_to_string(dir.path().join("ion.xyz"))
+            .unwrap()
+            .contains("charge=1 mult=2")
+    );
+
+    let typed = cli(
+        dir.path(),
+        &[
+            "conformers",
+            "--smiles",
+            "O",
+            "--charge",
+            "1",
+            "--uhf",
+            "0",
+            "-o",
+            "typed.xyz",
+        ],
+    );
+    assert_eq!(typed.status.code(), Some(1));
+    assert!(text(&typed.stderr).contains("electron count and spin multiplicity disagree"));
+    assert!(!dir.path().join("typed.xyz").exists());
 }

@@ -2,15 +2,13 @@
 
 use super::{
     WARNING_PREFIX,
-    args::Conformers,
+    args::{Conformers, Source},
     host::{CliError, Session},
     io,
 };
 use crate::calculation_result::{CalcTask, JobConfig, job_for_frame};
-use reshiki_xtb_jobs::{
-    conformers::{self, KCAL_PER_HARTREE, RequestError},
-    method,
-};
+use crate::{calculation_model, geometry::Client, science};
+use reshiki_xtb_jobs::conformers::{self, KCAL_PER_HARTREE, RequestError, Search};
 use reshiki_xtb_worker::client::Cancel;
 use serde_json::{Value, json};
 use std::{fs, io::Write, path::Path, sync::Arc};
@@ -53,16 +51,22 @@ pub(super) async fn run(
         previous = Some(destination);
     }
 
+    let stem = match &input.source {
+        Source::File(path) => path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned()),
+        _ => None,
+    };
     let mut session = Session::new();
     let (text, format) = session.text(input)?;
-    if format == "mol"
+    if matches!(format.as_str(), "mol" | "auto")
         && let Some(end) = text.lines().position(|line| line.trim_end() == "$$$$")
         && text
             .lines()
             .skip(end + 1)
             .any(|line| !line.trim().is_empty())
     {
-        return Err(CliError::Usage(
+        return Err(CliError::Failed(
             "Conformer search needs one molecule. The file has multiple SDF records".into(),
         ));
     }
@@ -70,43 +74,71 @@ pub(super) async fn run(
     let doc = session.document(handle)?;
     drop(session);
     let seed = request.config.seed;
-    let ensemble = tokio::task::spawn_blocking(move || {
-        request.run(
-            Arc::unwrap_or_clone(doc),
+    let (ensemble, title) = tokio::task::spawn_blocking(move || {
+        let mut doc = Arc::unwrap_or_clone(doc);
+        let (atom, ids) = request.component(&doc).map_err(request_error)?;
+        let failed = |error: &dyn std::fmt::Display| CliError::Failed(error.to_string());
+        request
+            .config
+            .check_atoms(ids.len())
+            .map_err(|error| failed(&error))?;
+        let (drawn_charge, multiplicity) = science::drawn_state(&doc, atom);
+        let charge = request.charge.unwrap_or(drawn_charge);
+        let unpaired = request.uhf.unwrap_or(multiplicity - 1);
+        request.check_spin(unpaired).map_err(request_error)?;
+        let cancel = Cancel::default();
+        let start =
+            calculation_model::start(&doc, &ids, charge, request.uhf, threads, &cancel, |_| {})
+                .map_err(|error| failed(&error))?;
+        let launch = start.launch;
+        let frame = &launch.frame;
+        request
+            .config
+            .check_atoms(frame.numbers.len())
+            .map_err(|error| failed(&error))?;
+        let uhf = frame.multiplicity - 1;
+        if uhf != unpaired {
+            request.check_spin(uhf).map_err(request_error)?;
+        }
+        if let Some(staged) = start.staged {
+            staged.apply(&mut doc);
+        }
+        let config = JobConfig {
+            task: CalcTask::Conformers,
+            method: request.config.minimizer.effective_method(request.method),
+            charge,
+            unpaired: uhf,
+            solvent: None,
+            xtb68: false,
+            accuracy: None,
+            temperature_k: None,
+            max_iterations: None,
+            threads,
+            tight: false,
+            fixed: Vec::new(),
+        };
+        let mut job = job_for_frame(&config, frame, vec![]);
+        job.solvent = solvent;
+        let search = Search::from_launch(
+            &doc,
+            &ids,
+            &launch,
+            request.config.clone(),
+            job,
+            Client::default(),
             None,
-            &Cancel::default(),
-            |frame, uhf, method| {
-                let config = JobConfig {
-                    task: CalcTask::Conformers,
-                    method,
-                    charge: frame.charge,
-                    unpaired: uhf,
-                    solvent: None,
-                    xtb68: false,
-                    accuracy: None,
-                    temperature_k: None,
-                    max_iterations: None,
-                    threads,
-                    tight: false,
-                    fixed: Vec::new(),
-                };
-                let mut job = job_for_frame(&config, frame, vec![]);
-                job.solvent = solvent.map(|mut solvent| {
-                    solvent.correction = method::solvent_correction(method);
-                    solvent
-                });
-                job
-            },
         )
+        .map_err(|error| failed(&error))?;
+        let (title, _) = conformers::export_name(&doc, &ids, stem, &frame.numbers);
+        let mut ensemble = request
+            .run_search(&doc, &launch, search, &cancel)
+            .map_err(request_error)?;
+        ensemble.notes.extend(start.notes);
+        Ok::<_, CliError>((ensemble, title))
     })
     .await
-    .map_err(|error| CliError::Failed(format!("conformer search failed: {error}")))?
-    .map_err(|error| match error {
-        RequestError::Invalid(message) => CliError::Usage(message),
-        RequestError::Calculation(failure) => CliError::Failed(failure.to_string()),
-        RequestError::Export(message) => CliError::Failed(message),
-    })?;
-    let xyz = conformers::xyz(Some(&ensemble.path), &ensemble.title).map_err(CliError::Failed)?;
+    .map_err(|error| CliError::Failed(format!("conformer search failed: {error}")))??;
+    let xyz = conformers::xyz(Some(&ensemble.path), &title).map_err(CliError::Failed)?;
     let report = json.map(|path| {
         let mut report = ensemble.report(&xyz);
         report.insert("seed".into(), json!(seed));
@@ -136,4 +168,15 @@ pub(super) async fn run(
         ensemble.method,
     )
     .map_err(CliError::Stdout)
+}
+
+fn request_error(error: RequestError) -> CliError {
+    match error {
+        RequestError::Selection(message) => CliError::Usage(message),
+        RequestError::OpenShell => {
+            CliError::Failed(format!("{}. Pass --uhf 0", conformers::CLOSED_SHELL))
+        }
+        RequestError::Calculation(failure) => CliError::Failed(failure.to_string()),
+        RequestError::Invalid(message) | RequestError::Export(message) => CliError::Failed(message),
+    }
 }

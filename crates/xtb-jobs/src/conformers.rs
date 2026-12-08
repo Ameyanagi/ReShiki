@@ -5,7 +5,7 @@ pub use reshiki_qcdata::KCAL_PER_HARTREE;
 use reshiki_qcdata::{MAX_HESSIAN_ATOMS, XtbMethod};
 
 mod export;
-pub use export::{RankedConformer, ranked_trajectory, xyz, xyz_with_relative_energy};
+pub use export::{RankedConformer, export_name, ranked_trajectory, xyz, xyz_with_relative_energy};
 mod rows;
 #[cfg(not(target_arch = "wasm32"))]
 pub use rows::trajectory_alignment;
@@ -19,6 +19,8 @@ pub use pipeline::{Found, Search, generate_model, search_conformers, starting_fo
 mod request;
 #[cfg(not(target_arch = "wasm32"))]
 pub use request::{Ensemble, Request, RequestError};
+
+pub const CLOSED_SHELL: &str = "GFN-FF calculates closed shells only";
 
 pub const DEFAULT_STARTS: u32 = 100;
 pub const DEFAULT_WINDOW_KCAL: f64 = 15.;

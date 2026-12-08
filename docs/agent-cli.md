@@ -55,7 +55,7 @@ has every help text as the program prints it.
 - `--` ends the options. Every argument after it is the input, so a file
   whose name starts with `-` still works: `reshiki --cli analyze -- -sample.mol`.
 - A lone `-` means standard input, or standard output after `-o`.
-- Argument syntax is checked before reading input or writing output.
+- Usage errors are found before anything is read or written.
 
 ## Input
 
@@ -595,7 +595,7 @@ writes `reshiki: xTB is not included in this build` to stderr and exits 1.
 ### conformers
 
 ```text
-reshiki --cli conformers (INPUT | --smiles S) [--object ID]
+reshiki --cli conformers (INPUT | - | --smiles S) [--from FORMAT] [--object ID]
     [--minimizer mmff94s|mmff94|uff|gfnff|gfn2] [--method gfn2|gxtb|gfnff]
     [--alpb NAME | --gbsa NAME] [--charge N] [--uhf N]
     [--starts N] [--window KCAL] [--representatives N] [--diversity fine|normal|coarse] [--per-cluster 1|3]
@@ -604,10 +604,13 @@ reshiki --cli conformers (INPUT | --smiles S) [--object ID]
 
 Search one bonded molecule with the desktop's Calculate → Conformers pipeline
 in a build with xTB. Give SMILES or a structure file such as MOL, single-record
-SDF, CDXML or ReShiki `.rsk`. To search one component of a drawing, pass its
-atom or molecule group ID to `--object`. An existing current 3D model is reused.
-Charge and spin come from the drawing unless overridden. GFN-FF requires a
-closed shell.
+SDF, CDXML or ReShiki `.rsk`. Read standard input with `-` and `--from FORMAT`,
+as for [convert](#convert). To search one component of a drawing, pass its
+atom or molecule group ID to `--object`. The search reuses a current 3D model
+or builds a new model with the desktop's preparation settings.
+Charge and spin come from the drawing unless overridden. When building a new
+model, the search can adjust the drawn spin for an odd electron count.
+GFN-FF runs closed shells in the gas phase.
 
 The defaults are 100 ETKDG starts minimized with MMFF94s, normal diversity
 (0.75 Å heavy-atom RMSD), a 15 kcal/mol window, up to 20 representatives, and
@@ -619,7 +622,8 @@ card's fixed seed (5395275).
 
 | Option                | Command    | Meaning                                                                  |
 | --------------------- | ---------- | ------------------------------------------------------------------------ |
-| `--smiles S`          | conformers | Read a SMILES string instead of a file.                                  |
+| `--smiles S`          | conformers | Read a SMILES string instead of a file or standard input.                |
+| `--from FORMAT`       | conformers | Choose the input format. Required for standard input.                    |
 | `--object ID`         | conformers | Select the molecule identified by an atom or molecule group.             |
 | `--minimizer METHOD`  | conformers | Minimize starts with `mmff94s`, `mmff94`, `uff`, `gfnff` or `gfn2`.      |
 | `--method METHOD`     | conformers | Re-rank with `gfn2`, `gxtb` or `gfnff` when using a classical minimizer. |
@@ -641,13 +645,15 @@ card's fixed seed (5395275).
 
 The XYZ contains the lowest-energy conformer first. Its comments give
 relative energy, population, cluster size, charge, multiplicity and absolute
-energy in Eh. By default the command writes up to 20 ranked conformers.
-`--keep N` limits both outputs to the lowest N, within the desktop's
+energy in Eh. The title comes from the molecule label, input file stem or
+molecular formula, in that order. By default the command writes up to 20 ranked
+conformers. `--keep N` limits both outputs to the lowest N, within the desktop's
 32-conformer export limit. Populations are calculated over the conformers
 written. The JSON report adds the method, start and cluster counts,
 re-ranking counts, notes, best optimization, ranked conformer data,
-base seed and ReShiki version. The command prints a short summary to stdout,
-and notes to stderr. Output paths must be new unless you pass `--force`.
+base seed and ReShiki version. Its `xyz` field contains the exported XYZ. The
+command prints a short summary to stdout and notes to stderr. Output paths
+must be new unless you pass `--force`.
 XYZ input is refused because the search needs bonds.
 
 ```sh

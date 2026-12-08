@@ -97,9 +97,7 @@ impl Search {
             .collect();
         let selected = config.minimizer.effective_method(job.method.xtb_method());
         if !method::accepts_spin(selected, job.uhf) {
-            return Err(Failure::Other(
-                "GFN-FF calculates closed shells only".into(),
-            ));
+            return Err(Failure::Other(super::CLOSED_SHELL.into()));
         }
         job.method = run::worker_method(selected);
         job.scf = method::scf_options(selected, || job.scf).unwrap_or_default();

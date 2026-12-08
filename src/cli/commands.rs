@@ -681,13 +681,14 @@ const CALCULATE: CommandSpec = CommandSpec {
 const CONFORMERS: CommandSpec = CommandSpec {
     name: "conformers",
     summary: "Search for conformers and write a ranked XYZ ensemble",
-    usage: "reshiki --cli conformers (INPUT | --smiles S) [--object ID]
+    usage: "reshiki --cli conformers (INPUT | - | --smiles S) [--from FORMAT] [--object ID]
     [--minimizer mmff94s|mmff94|uff|gfnff|gfn2] [--method gfn2|gxtb|gfnff]
     [--alpb NAME | --gbsa NAME] [--charge N] [--uhf N]
     [--starts N] [--window KCAL] [--representatives N] [--diversity fine|normal|coarse] [--per-cluster 1|3]
     [--keep N] [--seed N] [--threads N] -o OUT.xyz [--json REPORT.json] [--force]",
     options: &[
-        OptionSpec { value: Some("S"), help: "Read SMILES text instead of a structure file.", ..SMILES },
+        OptionSpec { value: Some("S"), help: "Read SMILES text instead of a structure file or standard input.", ..SMILES },
+        FROM,
         OptionSpec { flag: "--object", value: Some("ID"), help: "Select one molecule by atom or molecule group ID.", ..QC_OPTION },
         OptionSpec { flag: "--minimizer", value: Some("METHOD"), help: "Minimize starts with mmff94s (default), mmff94, uff, gfnff or gfn2.", default: Some(|| json!("mmff94s")), ..QC_OPTION },
         OptionSpec { flag: "--method", value: Some("METHOD"), help: "Re-rank with gfn2 (default), gxtb or gfnff. An xTB minimizer sets the method for the whole search.", default: Some(|| json!("gfn2")), ..QC_OPTION },
@@ -708,7 +709,7 @@ const CONFORMERS: CommandSpec = CommandSpec {
         OptionSpec { help: "Replace existing output files.", ..FORCE },
     ],
     tools: &["import"],
-    operand: Some(Operand { help: "Read a bonded structure file using the format indicated by its name.", ..INPUT }),
+    operand: Some(Operand { help: "Read a bonded structure file, or standard input with - and --from.", ..INPUT }),
     body: conformers_help,
 };
 
@@ -1269,10 +1270,6 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
 
 const OVERVIEW_USAGE: &str = "reshiki --cli <command> [options]";
 const XTB_OPTIONS_RULE: &str = "Repeatable options are --scf-retry (calc and ts) and --form and --break (ts). -- ends the options.";
-#[cfg(feature = "xtb")]
-const OPTIONS_RULE: &str = XTB_OPTIONS_RULE;
-#[cfg(not(feature = "xtb"))]
-const OPTIONS_RULE: &str = "-- ends the options.";
 const STDOUT_CONTRACT: &str = "\
 stdout carries only the result: a file, a text report, one JSON line, or one receipt
   line with --receipt. With -o FILE and no --receipt it stays empty, except
@@ -1280,15 +1277,24 @@ stdout carries only the result: a file, a text report, one JSON line, or one rec
 const XTB_STDOUT_CONTRACT: &str = "\
 stdout carries only the result: a file, a text report, one JSON line, or one receipt
   line with --receipt. With -o FILE and no --receipt it usually stays empty.
-  conformers prints a text summary and render-orbital prints one JSON line.";
+  conformers and ts --rsk print text summaries. render-orbital prints one JSON line.";
 const SUCCESS_MEANING: &str = "success";
 const FAILURE_MEANING: &str =
     "the operation failed, or reading the input or writing the output failed";
 const USAGE_MEANING: &str = "usage error";
 const RESOURCE_MEANING: &str = "the memory ceiling was reached";
 
+fn contracts(commands: &[CommandSpec]) -> (&'static str, &'static str) {
+    if commands.contains(&CALC) {
+        (XTB_OPTIONS_RULE, XTB_STDOUT_CONTRACT)
+    } else {
+        ("-- ends the options.", STDOUT_CONTRACT)
+    }
+}
+
 /// Machine-readable help from the same specs the parser and prose help use.
 pub(crate) fn catalog_json(topic: Option<&CommandSpec>) -> Map<String, Value> {
+    let (options_rule, stdout) = contracts(COMMANDS);
     let commands: Vec<_> = COMMANDS
         .iter()
         .filter(|spec| topic.is_none_or(|topic| *spec == topic))
@@ -1321,11 +1327,11 @@ pub(crate) fn catalog_json(topic: Option<&CommandSpec>) -> Map<String, Value> {
         ("guide_url".into(), json!(GUIDE_URL)),
         ("usage".into(), json!(OVERVIEW_USAGE)),
         ("commands".into(), json!(commands)),
-        ("options_rule".into(), json!(OPTIONS_RULE)),
+        ("options_rule".into(), json!(options_rule)),
         (
             "output".into(),
             json!({
-                "stdout": one_line(if cfg!(feature = "xtb") { XTB_STDOUT_CONTRACT } else { STDOUT_CONTRACT }),
+                "stdout": one_line(stdout),
                 "stderr": {"warning": WARNING_PREFIX, "error": ERROR_PREFIX, "usage": USAGE_PREFIX},
             }),
         ),
@@ -1377,16 +1383,7 @@ pub(in crate::cli) fn overview_for(commands: &[CommandSpec]) -> String {
     for spec in commands {
         text.push_str(&format!("  {:width$}  {}\n", spec.name, spec.summary));
     }
-    let options_rule = if commands.iter().any(|spec| spec.name == "calc") {
-        XTB_OPTIONS_RULE
-    } else {
-        "-- ends the options."
-    };
-    let stdout = if commands.iter().any(|spec| spec.name == "conformers") {
-        XTB_STDOUT_CONTRACT
-    } else {
-        STDOUT_CONTRACT
-    };
+    let (options_rule, stdout) = contracts(commands);
     let end = format!(
         "\n\
 {options_rule}
@@ -1699,8 +1696,10 @@ fn conformers_help() -> String {
 
 Search one molecule with the same defaults as Calculate → Conformers.
 Only available in builds with xTB. The input must supply bonds. XYZ input is refused.
-The default is gas phase. XYZ and JSON contain the same ranked conformers,
-lowest energy first. A short summary goes to stdout and notes go to stderr.
+Read standard input with - and --from FORMAT, as for convert.
+The default is gas phase. GFN-FF requires closed shells and runs in the gas phase.
+XYZ and JSON contain the same ranked conformers, lowest energy first.
+A short summary goes to stdout and notes go to stderr.
 The default ETKDG base seed is {BASE_SEED}.
 
 {}",

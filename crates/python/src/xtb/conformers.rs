@@ -99,7 +99,12 @@ pub fn xtb_conformers(
         Ok(serde_json::Value::Object(ensemble.report(&xyz)).to_string())
     })?
     .map_err(|error| match error {
-        RequestError::Invalid(message) => crate::invalid(py)(message),
+        RequestError::Invalid(message) | RequestError::Selection(message) => {
+            crate::invalid(py)(message)
+        }
+        RequestError::OpenShell => {
+            crate::invalid(py)(format!("{}: set unpaired=0", conformers::CLOSED_SHELL))
+        }
         RequestError::Calculation(failure) => crate::failed(py)(failure_message(&failure)),
         RequestError::Export(message) => crate::failed(py)(message),
     })

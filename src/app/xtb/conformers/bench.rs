@@ -206,7 +206,7 @@ fn benchmark(args: Args) -> Result<Value, String> {
         // Embedding only, in a run of its own so it never warms the machine
         // before a timed search: the same starts without minimization.
         let began = Instant::now();
-        // The pipeline's private BASE_SEED has the same value as DEFAULT_SEED.
+        // The pipeline's BASE_SEED has the same value as DEFAULT_SEED.
         let embedded = runtime
             .block_on(Client::default().conformer_starts_with(
                 search.prepared(),
