@@ -153,6 +153,19 @@ impl StoreDetails {
     }
 }
 
+/// Whether a staged store can proceed or needs stereo review.
+#[derive(Debug)]
+pub enum StoreDecision {
+    /// The document and geometry allow the store to proceed.
+    Proceed,
+    /// The caller approved proceeding past a review.
+    ProceedForced,
+    /// Keep the result without moving the model and explain why.
+    ProceedWithNote(&'static str),
+    /// Stereo changed, or the check failed. Wait for approval.
+    PauseForStereoReview(Result<Vec<science::StereoChange>, ScienceError>),
+}
+
 /// The staged drawing, tied to the document it was prepared against.
 pub struct PreparedStore<'a> {
     before: &'a Document,
@@ -163,6 +176,30 @@ pub struct PreparedStore<'a> {
 impl PreparedStore<'_> {
     pub fn details(&self) -> &StoreDetails {
         &self.details
+    }
+
+    /// Decide whether to save a staged result, with the same precedence as the desktop.
+    pub fn decision(&self, launch: &Launch, frames: &[Frame], forced: bool) -> StoreDecision {
+        if self.details.attached.freshness == Freshness::Stale {
+            return StoreDecision::ProceedWithNote(
+                "The molecule changed during the calculation: the result is kept, the 3D model is unchanged.",
+            );
+        }
+        if self.details.model_moved {
+            return StoreDecision::ProceedWithNote(
+                "The 3D model changed during the calculation: the result is kept, the model is not moved.",
+            );
+        }
+        if forced {
+            return StoreDecision::ProceedForced;
+        }
+        let Some(frame) = frames.first().filter(|_| self.details.optimizes_geometry) else {
+            return StoreDecision::Proceed;
+        };
+        match science::stereo_changes(self.before, &launch.atoms, frame) {
+            Ok(changes) if changes.is_empty() => StoreDecision::Proceed,
+            review => StoreDecision::PauseForStereoReview(review),
+        }
     }
 
     /// Existing linked figures can join the same edit before reconciliation.

@@ -1015,20 +1015,13 @@ impl App {
         mut candidate: Document,
         selected: Vec<u64>,
     ) -> Result<(), String> {
-        if candidate == self.tab.doc {
+        let Some((reconciled, changed)) =
+            reshiki::transaction::reconcile_replacement(&mut candidate, &self.tab.doc)
+                .map_err(|error| error.message().to_owned())?
+        else {
             self.tab.selected = selected;
             return Ok(());
-        }
-        let before = self.tab.doc.clone();
-        use reshiki::transaction;
-        let reconciled = transaction::prepare_edit(&mut candidate, before, transaction::reconcile)
-            .map_err(|error| error.message().to_owned())?;
-        let changed = candidate != *reconciled.before();
-        // Reference edits used to reconcile twice (a preflight, then changed).
-        // Only the caption pass is not idempotent: run again, it detaches a
-        // linked caption that the first pass moved while its molecule stayed.
-        // Keep that pass so caption links come out as before.
-        reshiki::molecule_names::reconcile(&mut candidate, reconciled.before());
+        };
         if changed {
             self.tab.erase_stroke = false;
         }

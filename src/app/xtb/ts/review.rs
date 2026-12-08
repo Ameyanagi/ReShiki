@@ -48,7 +48,7 @@ pub(in crate::app::xtb) struct EndpointWarning {
 }
 
 use reshiki::reactions::review::sheet::{self, Mapping, PinEdit, Sheet};
-use reshiki::reactions::review::{Card, DEFAULT_PATH_POINTS, hydrogen_note};
+use reshiki::reactions::review::{Card, DEFAULT_PATH_POINTS, hydrogen_note, proposal_needs_review};
 pub(super) use reshiki::reactions::review::{NO_CHANGE_NOTE, SHAPE_NOTE};
 pub(super) use sheet::barrier_refusal;
 /// Why "Orbitals along the path" waits when the map forms no bond.
@@ -957,16 +957,7 @@ impl Dialog {
         if self.energy_fallback && self.mode == Mode::Energy {
             return self.validate().is_err();
         }
-        let unsure = match &self.mapping {
-            Mapping::Drawing => false,
-            Mapping::Proposed(proposal) => {
-                !proposal.complete
-                    || proposal.multiple_best
-                    || proposal.unmatched_reactants != 0
-                    || proposal.unmatched_products != 0
-            }
-            Mapping::Finding | Mapping::Failed(_) => true,
-        };
+        let unsure = proposal_needs_review(&self.mapping);
         let dihydrogen = self
             .plan
             .as_ref()

@@ -31,14 +31,6 @@ const BUILTINS: &[Builtin] = &[
     DIHYDROGEN,
 ];
 
-pub fn addition_note(label: &str, coefficient: u32) -> String {
-    if coefficient == 1 {
-        format!("Balanced by adding {label}")
-    } else {
-        format!("Balanced by adding {coefficient} {label}")
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Composition {
     atoms: composition::Counts,

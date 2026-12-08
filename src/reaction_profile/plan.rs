@@ -15,7 +15,7 @@ mod chemistry;
 #[cfg(test)]
 mod tests;
 
-pub use chemistry::addition_note;
+pub use crate::reactions::review::addition_note;
 use chemistry::{Composition, molecule};
 
 #[derive(Clone, Debug)]

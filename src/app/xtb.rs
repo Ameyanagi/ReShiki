@@ -17,10 +17,10 @@ use reshiki::calculation_model::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use reshiki::calculation_result::job_for_frame as job;
-use reshiki::calculation_result::{self, StoreInput};
+use reshiki::calculation_result::{self, StoreDecision, StoreInput};
 use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
-use reshiki::science::{self, Freshness, Launch};
+use reshiki::science::{self, Launch};
 use results::RunInfo;
 use state::{FailureDetails, Progress, Settings};
 use std::rc::Rc;
@@ -1490,34 +1490,26 @@ impl App {
                 .iter()
                 .map(|reason| format!("Could not save a path step: {reason}")),
         );
-        if details.attached.freshness == Freshness::Stale {
-            notes.push(
-                "The molecule changed during the calculation: the result is kept, the 3D model is unchanged."
-                    .into(),
-            );
-        } else if details.model_moved {
-            notes.push(
-                "The 3D model changed during the calculation: the result is kept, the model is not moved."
-                    .into(),
-            );
-        } else if !forced {
-            let mut reasons = Vec::new();
-            if details.optimizes_geometry
-                && let Some(frame) = pending.frames.first()
-            {
-                reasons = match science::stereo_changes(&self.tab.doc, &pending.launch.atoms, frame)
-                {
-                    Ok(changes) => changes
-                        .iter()
-                        .map(|change| {
-                            state::describe(change, |id| {
-                                self.xtb_atom_name(&pending.launch.atoms, id)
-                            })
-                        })
-                        .collect(),
-                    Err(error) => vec![format!("The stereo check could not run: {error}.")],
-                };
+        let reasons = match prepared.decision(&pending.launch, &pending.frames, forced) {
+            StoreDecision::Proceed => Some(Vec::new()),
+            StoreDecision::ProceedForced => None,
+            StoreDecision::ProceedWithNote(note) => {
+                notes.push(note.into());
+                None
             }
+            StoreDecision::PauseForStereoReview(Ok(changes)) => Some(
+                changes
+                    .iter()
+                    .map(|change| {
+                        state::describe(change, |id| self.xtb_atom_name(&pending.launch.atoms, id))
+                    })
+                    .collect(),
+            ),
+            StoreDecision::PauseForStereoReview(Err(error)) => {
+                Some(vec![format!("The stereo check could not run: {error}.")])
+            }
+        };
+        if let Some(mut reasons) = reasons {
             if self.tab.drawing_edit_active() {
                 reasons.push("An edit was open when the calculation finished.".into());
             }
