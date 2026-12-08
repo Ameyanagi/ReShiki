@@ -1,4 +1,9 @@
 # Native Document JSON captured on 2adea9020f00cfe4314719f4f599e4b0d02bcb66 (macOS).
+# Refactor guards for native file versions 47–51. The IRC sample also covers version 43.
+# To re-record, recreate the scratch tests below on the base above using the nearby
+# desktop tests and their fixture worker reports. Save the resulting Document::file_json
+# as compact JSON and record the before and staged documents plus the builder inputs
+# in desktop-profile-inputs.jsonl for replay.
 # Removed scratch tests:
 # app::xtb::ts::tests::placed_profile::capture_original_arrow_profiles
 # app::xtb::ts::energy::tests::execution::capture_original_endpoint_batch_profile

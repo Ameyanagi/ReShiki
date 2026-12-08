@@ -6,7 +6,7 @@ use crate::graphics::{
     EnergyProfileStep, EnergyUnit,
 };
 use crate::qcdata::{CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
-use crate::reactions::{self, Reaction, Role};
+use crate::reactions::{self, Reaction, Role, review::balanced_hydrogen};
 use crate::xtb_data::ts::{method_name, optimized_reactant_energy, saved_search};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -94,17 +94,6 @@ pub fn reaction_key(doc: &Document, reaction: &Reaction, legacy_resting: bool) -
     format!("{:x}", hash.finalize())
 }
 
-/// The coefficient of calculation-only H₂ when it balances the drawn reaction.
-pub fn balanced_hydrogen(doc: &Document, reaction: &Reaction) -> Option<u32> {
-    use crate::reactions::review;
-    review::hydrogen_conditions(doc, reaction).next()?;
-    let (inputs, _) = review::inputs(doc, reaction).ok()?;
-    inputs
-        .into_iter()
-        .find(|input| input.species.atoms.is_empty())
-        .map(|input| input.species.coefficient)
-}
-
 /// Build an arrow profile from the resolved energies and saved geometry of a search.
 pub fn from_search(
     doc: &Document,
@@ -114,7 +103,7 @@ pub fn from_search(
     energy: f64,
     [reactant, product]: [String; 2],
     unit: EnergyUnit,
-) -> Option<EnergyProfile> {
+) -> EnergyProfile {
     let mut states = vec![state(Kind::Reactant, reactant, 0.)];
     let mut samples = vec![];
     if let Some(barrier) = barrier.filter(|e| e.is_finite()) {
@@ -137,16 +126,14 @@ pub fn from_search(
     if let Some((models, rotation)) = geometry::profile_geometry(doc, result) {
         profile.rotation = rotation;
         let [r, ts, p] = models;
-        let [reactant, middle @ .., product] = profile.states.as_mut_slice() else {
-            return None;
-        };
-        reactant.geometry = Some(r);
-        if let [transition] = middle {
-            transition.geometry = Some(ts);
+        let step = &profile.steps[0];
+        profile.states[step.from].geometry = Some(r);
+        if let Some(transition) = step.transition {
+            profile.states[transition].geometry = Some(ts);
         }
-        product.geometry = Some(p);
+        profile.states[step.to].geometry = Some(p);
     }
-    Some(profile)
+    profile
 }
 
 #[doc(hidden)]

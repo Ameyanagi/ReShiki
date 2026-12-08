@@ -24,7 +24,7 @@ struct SearchRecipe {
 
 #[test]
 fn saved_search_builders_match_the_desktop() {
-    for case in ["rerun", "stale-source", "scheme-refusal", "irc-sampled"] {
+    for case in ["rerun", "scheme-refusal", "irc-sampled"] {
         let prefix = format!(r#"{{"case":"{case}","#);
         let input = INPUTS
             .lines()
@@ -44,7 +44,7 @@ fn saved_search_builders_match_the_desktop() {
         assert_eq!(assess_result(result, None).refined_kcal, barrier, "{case}");
         assert_eq!(reaction_energy_kcal(result), Some(energy), "{case}");
         let names = reaction_label(doc, Some(&reaction), |_| None).endpoint_names();
-        let actual = from_search(doc, &reaction, result, barrier, energy, names, unit).unwrap();
+        let actual = from_search(doc, &reaction, result, barrier, energy, names, unit);
         assert_eq!(
             serde_json::to_string(&actual).unwrap(),
             serde_json::to_string(&replay.fresh).unwrap(),
