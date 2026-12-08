@@ -69,10 +69,10 @@ pub enum Publication {
     Stale,
 }
 
-/// Publish a current job's diagram to its shared cache. Pass `was_attached`
-/// for a job whose path has belonged to the document, including any headless
-/// job started from a stored result. The caller checks job cancellation and
-/// rejects superseded jobs before calling this function.
+/// Publish a finished job's diagram to its shared cache. Pass `was_attached`
+/// when the path has belonged to the document, including for headless jobs
+/// started from stored results. If that path was replaced or removed, return
+/// [`Publication::Stale`]. The app also cancels those jobs during reconciliation.
 pub fn publish(
     science: &mut Science,
     cache: &OrbitalCache,

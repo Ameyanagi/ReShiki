@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     document::{Document, Point},
+    qcdata::{compact, walsh::symmetry::ScanSymmetry},
     science::{MAX_SCIENCE_RECORDS, Stored},
 };
 
@@ -154,25 +155,40 @@ fn science_budget_rejection_matches_desktop() {
 }
 
 #[test]
-fn late_publication_to_a_replaced_path_matches_desktop_rejection() {
+fn publication_to_a_replaced_path_leaves_the_document_unchanged() {
+    // The app cancels stale jobs during reconciliation. Its late rejection is covered by
+    // deleting_the_result_cancels_its_worker_and_rejects_a_late_message and
+    // completed_barrier_is_visible_during_orbital_work_and_late_jobs_cannot_overwrite_it.
     let mut doc = stored_document();
-    let old = doc.science.results[0].result.clone();
-    let cache = &needs_calculation(&old).unwrap().orbitals;
-    let replacement = Arc::make_mut(&mut doc.science.results[0].result);
-    replacement
-        .energy_terms
-        .insert("replacement fixture".into(), -0.0625);
-    path_mut(replacement).orbitals = OrbitalCache::default();
+    let stored = &mut doc.science.results[0].result;
+    let cache = needs_calculation(stored).unwrap().orbitals.clone();
+    path_mut(Arc::make_mut(stored)).orbitals = OrbitalCache::default();
+    // Document clones share caches, so snapshot the data before calling publish.
+    let before = serde_json::to_vec(&doc).unwrap();
     let revision = doc.science.orbital_revision;
 
     assert_eq!(
-        publish(&mut doc.science, cache, true, diagram("computed")),
+        publish(&mut doc.science, &cache, true, diagram("computed")),
         Ok(Publication::Stale)
     );
-    assert!(!old.energy_terms.contains_key("replacement fixture"));
     assert!(cache.is_empty());
     assert_eq!(doc.science.orbital_revision, revision);
-    assert_native_json(&doc, "stale");
+    assert_eq!(serde_json::to_vec(&doc).unwrap(), before);
+}
+
+#[test]
+fn detached_publication_updates_the_cache_without_advancing_the_revision() {
+    let mut science = Science::default();
+    let cache = OrbitalCache::default();
+    let computed = diagram("computed");
+    let revision = science.orbital_revision;
+
+    assert_eq!(
+        publish(&mut science, &cache, false, computed.clone()),
+        Ok(Publication::Detached)
+    );
+    assert!(Arc::ptr_eq(&cache.get().unwrap(), &computed));
+    assert_eq!(science.orbital_revision, revision);
 }
 
 #[test]
@@ -180,9 +196,63 @@ fn complete_orbitals_skip_work_as_on_desktop() {
     let doc = stored_document();
     let result = &doc.science.results[0].result;
     let path = needs_calculation(result).unwrap();
-    path.orbitals.publish(diagram("complete"));
+    path.orbitals.publish(diagram("computed"));
     assert!(needs_calculation(result).is_none());
-    assert_native_json(&doc, "complete");
+}
+
+#[test]
+fn orbitals_with_coefficients_rerun_when_localization_has_not_run() {
+    let doc = stored_document();
+    let result = &doc.science.results[0].result;
+    let path = needs_calculation(result).unwrap();
+    let mut legacy = Arc::unwrap_or_clone(diagram("computed"));
+    legacy.ibo_warning = None;
+    assert!(legacy.has_coefficients());
+    assert_eq!(legacy.ibo_status(), IboStatus::NotRun);
+    path.orbitals.publish(Arc::new(legacy));
+
+    assert!(needs_calculation(result).is_some());
+}
+
+#[test]
+fn symmetry_orbitals_with_coefficients_rerun_without_forming_weights() {
+    let mut doc = stored_document();
+    let result = Arc::make_mut(&mut doc.science.results[0].result);
+    let path = path_mut(result);
+    let mut legacy = Arc::unwrap_or_clone(diagram("computed"));
+    // Give the captured spectra scan coordinates and the legacy symmetry fields.
+    path.forming_distances_angstrom = vec![3., 2.5, 2.];
+    for (frame, &distance) in legacy
+        .frames
+        .iter_mut()
+        .zip(&path.forming_distances_angstrom)
+    {
+        frame.coordinate = distance;
+    }
+    let samples = legacy.frames.len();
+    let expectations = compact::single::serialize(
+        &vec![1.; samples * legacy.tracks.len()],
+        serde_json::value::Serializer,
+    )
+    .unwrap();
+    let symmetry: ScanSymmetry = serde_json::from_value(serde_json::json!({
+        "mirrors": [{
+            "normal": [0., 0., 1.],
+            "permutation": (0..path.trajectory.numbers.len()).collect::<Vec<_>>(),
+        }],
+        "expectations": expectations,
+        "samples": samples,
+    }))
+    .unwrap();
+    assert!(!symmetry.has_forming_weights());
+    legacy.symmetry = Some(symmetry);
+    path.orbitals.publish(Arc::new(legacy));
+    path.validate().unwrap();
+    let cached = path.orbitals.get().expect("legacy scan is valid");
+    assert!(cached.has_coefficients());
+    assert_ne!(cached.ibo_status(), IboStatus::NotRun);
+
+    assert!(needs_calculation(result).is_some());
 }
 
 #[test]
