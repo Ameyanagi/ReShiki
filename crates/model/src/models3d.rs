@@ -166,7 +166,8 @@ pub struct Hydrogen {
 }
 
 /// The route and level a 2→2 search's encounter complex was placed for. A
-/// search reuses the complex only when both match.
+/// search reuses the complex only when both match; an empty route, once its
+/// geometry has no known level, matches none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncounterComplex {
     /// Bonds formed and broken, as sorted pairs of frame atom indices.

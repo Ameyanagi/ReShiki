@@ -125,7 +125,7 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
         },
     )
     .unwrap_err();
-    let CliError::Failed(reason) = partial.search_error(error) else {
+    let CliError::Failed(reason) = partial.search_error(&command, error) else {
         panic!("expected a nonzero CLI result");
     };
     partial.write_failure(&command, &reason).unwrap();
@@ -179,6 +179,73 @@ fn failed_neb_writes_the_interrupted_band_and_report() {
         Some("image 2 method=gfn2 verification=failed")
     );
     assert!(!out.join("ts.xyz").exists());
+}
+
+#[test]
+fn collapsed_endpoints_write_both_geometries_and_the_cli_hint() {
+    use crate::cli::host::CliError;
+    use reshiki_optimize::{Accuracy, EvalError, Potential, ts};
+    use std::ops::ControlFlow;
+
+    struct Well;
+
+    impl Potential for Well {
+        fn evaluate(
+            &mut self,
+            positions: &[f64],
+            gradient: &mut [f64],
+            _: Accuracy,
+        ) -> Result<f64, EvalError> {
+            // The two atoms remain on the z axis and relax to the same bond length.
+            let displacement = positions[5] - positions[2] - 1.2;
+            gradient.fill(0.);
+            gradient[2] = -displacement;
+            gradient[5] = displacement;
+            Ok(0.5 * displacement * displacement)
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut command = command(directory.path());
+    let mut partial = super::output::PartialRun::default();
+    partial.numbers = vec![1, 1];
+    let error = ts::search(
+        &mut [Well],
+        &ts::Search {
+            numbers: &[1, 1],
+            masses_amu: &[1., 1.],
+            reactant: &[0., 0., 0., 0., 0., 1.9],
+            product: &[0., 0., 0., 0., 0., 1.2],
+            options: &ts::TsOptions::default(),
+        },
+        |event| {
+            partial.observe(event, true);
+            ControlFlow::Continue(())
+        },
+    )
+    .unwrap_err();
+    let CliError::Failed(reason) = partial.search_error(&command, error.clone()) else {
+        panic!("expected a nonzero CLI result");
+    };
+    partial.write_failure(&command, &reason).unwrap();
+
+    let out = command.out_dir.as_ref().unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["stage"], "endpoints");
+    assert_eq!(report["failure_reason"], reason);
+    assert!(reason.contains("Reactant relaxation formed bond 1-2"));
+    assert!(reason.contains("Try --keep-endpoints"));
+    assert!(!out.join("path.xyz").exists());
+    assert!(out.join("reactant.xyz").is_file());
+    assert!(out.join("product.xyz").is_file());
+
+    command.method = Method::Gxtb;
+    let CliError::Failed(reason) = partial.search_error(&command, error) else {
+        panic!("expected a nonzero CLI result");
+    };
+    assert!(reason.contains("Try a different starting complex"));
+    assert!(!reason.contains("--keep-endpoints"));
 }
 
 #[test]
@@ -527,8 +594,9 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
             "irc" => summary.report.connects = false,
             _ => unreachable!(),
         }
-        let (success, table, _, json) = finish_report(&summary);
+        let (success, table, stderr, json) = finish_report(&summary);
         assert!(!success, "{failure}");
+        assert!(!stderr.contains("--images"), "{stderr}");
         let barrier = table
             .lines()
             .find(|line| line.starts_with("Barrier"))
@@ -558,6 +626,56 @@ fn unverified_gxtb_candidates_never_report_or_export_a_barrier() {
             );
             assert!(!text.contains("Barrier"));
         }
+    }
+}
+
+#[test]
+fn failed_saddle_hides_the_barrier_and_suggests_a_finer_band() {
+    for (method, label, images, converged, worker_failed, hint) in [
+        (Method::Gfn2, "GFN2-xTB", 15, true, false, Some(21)),
+        (Method::Gxtb, "g-xTB", 15, true, false, Some(21)),
+        (Method::Gfn2, "GFN2-xTB", 22, true, false, Some(24)),
+        (Method::Gfn2, "GFN2-xTB", 24, true, false, None),
+        (Method::Gfn2, "GFN2-xTB", 15, false, false, None),
+        (Method::Gfn2, "GFN2-xTB", 15, true, true, None),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut command = command(directory.path());
+        command.method = method;
+        command.images = images;
+        let mut summary = summary(&command);
+        summary.report.neb_converged = converged;
+        summary.report.saddle_converged = false;
+        summary.report.saddle_reason = reshiki_optimize::ts::SaddleReason::HessianBudgetExhausted;
+        summary.report.irc = None;
+        summary.report.connects = false;
+        if worker_failed {
+            summary.worker_check = Err("SCF failed".into());
+        }
+
+        let (success, table, stderr, json) = finish_report(&summary);
+        assert!(!success);
+        assert!(
+            table.contains(&format!(
+                "Barrier       unavailable · {label} candidate is unverified"
+            )),
+            "{table}"
+        );
+        assert_eq!(json["barriers"]["verified"], false);
+        assert!(json["barriers"]["forward"].is_null());
+        assert!(json["barriers"]["reverse"].is_null());
+        let mut reason = if worker_failed {
+            "worker check failed: SCF failed".to_owned()
+        } else {
+            "saddle refinement did not converge (recovery Hessian budget exhausted)".to_owned()
+        };
+        if let Some(finer) = hint {
+            use std::fmt::Write as _;
+            write!(reason, " · try a finer band with --images {finer}").unwrap();
+        }
+        assert_eq!(json["failure_reason"], reason);
+        assert_eq!(json["barriers"]["reason"], reason);
+        assert_eq!(stderr, format!("reshiki: {reason}\n"));
     }
 }
 
@@ -1092,7 +1210,7 @@ fn ceiling_reason_and_optional_probe_failure_reach_cli_report() {
     );
     assert_eq!(
         json["failure_reason"],
-        "saddle refinement did not converge (energy ceiling exhausted)"
+        "saddle refinement did not converge (energy ceiling exhausted) · try a finer band with --images 11"
     );
 }
 

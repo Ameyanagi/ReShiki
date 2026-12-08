@@ -62,8 +62,9 @@ pub(super) use job::Event;
 /// After new coordinates from a calculation at `settings` are committed to
 /// `atoms`: each encounter complex they moved holds that level's geometry
 /// now. Every coordinate commit calls this. Coordinates no stored result
-/// made (`None`), such as a complex's placement, have no known level, so
-/// the complex is no longer reused for a search.
+/// made (`None`), such as a complex's placement, have no known level: the
+/// complex forgets its route, so no search reuses it, but its reactants
+/// still get models of their own.
 pub(super) fn retag(
     doc: &mut Document,
     atoms: &[Option<u64>],
@@ -82,7 +83,12 @@ pub(super) fn retag(
                 complex.method = level.method;
                 complex.solvent = level.solvent.map(str::to_owned);
             }
-            _ => model.encounter = None,
+            (None, Some(complex)) => {
+                complex.form.clear();
+                complex.break_.clear();
+                complex.hydrogen_moves.clear();
+            }
+            (_, None) => {}
         }
     }
 }

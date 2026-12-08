@@ -225,7 +225,8 @@ fn run_search(
                 verify,
             )
         };
-        let (report, worker_check) = result.map_err(|error| partial.search_error(error))?;
+        let (report, worker_check) =
+            result.map_err(|error| partial.search_error(command, error))?;
         let path_temperatures_k = partial.path_temperatures(report.path.len());
         Ok::<_, CliError>(output::Summary {
             command,
