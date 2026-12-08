@@ -268,9 +268,15 @@ fn surface<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Look>, D
     let Some(value) = Option::<serde_json::Value>::deserialize(input)? else {
         return Ok(None);
     };
-    if !value.is_object() {
+    let Some(object) = value.as_object() else {
         return Err(D::Error::custom(format!(
             "surface must be an object with fill, mesh and opacity, not {value}"
+        )));
+    };
+    // JSON writes NaN and infinities as null: a key given must have a value.
+    if let Some((key, _)) = object.iter().find(|(_, value)| value.is_null()) {
+        return Err(D::Error::custom(format!(
+            "surface {key} must be a value, not null (as NaN and Infinity are sent)"
         )));
     }
     let keys: Keys =

@@ -950,13 +950,9 @@ fn parity_references() {
     }
 }
 
-/// How much surface line a picture strokes: rims and mesh lines.
-fn stroked(svg: &str) -> usize {
-    (svg.split("<path d=\"").skip(1))
-        .filter_map(|path| path.split_once('"'))
-        .filter(|(_, rest)| rest.starts_with(" fill=\"none\" stroke-linejoin"))
-        .map(|(d, _)| d.len())
-        .sum()
+/// Mesh lines: the only strokes drawn at 0.9 opacity.
+fn mesh_lines(svg: &str) -> usize {
+    svg.matches("stroke-opacity=\"0.9\"").count()
 }
 
 /// Surface fills painted in `[r, g, b]`.
@@ -976,7 +972,8 @@ fn assert_looks(scene: &mut Scene) {
     let meshed = scene
         .render(&view(r#"{"surface":{"fill":"outline","mesh":true}}"#))
         .unwrap();
-    assert!(stroked(&meshed) > stroked(&outline) + stroked(&outline) / 2);
+    assert_eq!(mesh_lines(&outline), 0);
+    assert!(mesh_lines(&meshed) > 0);
     let half = scene
         .render(&view(r#"{"surface":{"opacity":50}}"#))
         .unwrap();
@@ -1025,6 +1022,11 @@ fn a_surface_look_applies_to_every_shown_orbital_and_is_validated() {
         (r#"{"surface":{"Opacity":50}}"#, "unknown field `Opacity`"),
         (r#"{"surface":["solid",true,50]}"#, "must be an object"),
         (r#"{"surface":"outline"}"#, "must be an object"),
+        (r#"{"surface":{"opacity":null}}"#, "opacity must be a value"),
+        (
+            r#"{"surface":{"fill":"outline","mesh":null}}"#,
+            "mesh must be a value",
+        ),
     ] {
         let error = view(json).unwrap_err().to_string();
         assert!(error.contains(message), "{json}: {error}");

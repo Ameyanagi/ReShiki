@@ -190,7 +190,9 @@ export interface SceneView {
    * look: `fill` (`shaded` by default, or `solid`, `outline` or `none`),
    * `mesh` lines (off by default; `fill: "none"` needs them) and `opacity`
    * (20 to 100; 100 by default). Shaded and opaque when not given. */
-  surface?: SurfaceLook;
+  /** The desktop's surface look for every shown orbital; `null` or omitted
+   * is the default, shaded and opaque. */
+  surface?: SurfaceLook | null;
 }
 
 export interface SurfaceLook {

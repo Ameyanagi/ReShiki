@@ -60,11 +60,17 @@ describe("orbital scenes", () => {
       expect(fixed).toContain(' id="homo-');
       // A surface look reaches the renderer; the default look is today's picture.
       expect(await scene.render({ idPrefix: "homo", surface: {} })).toBe(fixed);
+      expect(await scene.render({ idPrefix: "homo", surface: null })).toBe(fixed);
       const see = await scene.render({ idPrefix: "homo", surface: { fill: "none", mesh: true } });
       expect(see).not.toBe(fixed);
       expect(viewBox(see)).toBe(viewBox(fixed));
       await expect(scene.render({ surface: { fill: "none" } })).rejects.toMatchObject({
         code: "invalid_arguments",
+      });
+      // JSON sends NaN as null, which is refused rather than read as 100%.
+      await expect(scene.render({ surface: { opacity: NaN } })).rejects.toMatchObject({
+        code: "invalid_arguments",
+        message: expect.stringContaining("opacity must be a value"),
       });
       await scene.close();
       await expect(scene.render()).rejects.toMatchObject({ code: "invalid_arguments" });

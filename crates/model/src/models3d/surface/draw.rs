@@ -1016,6 +1016,15 @@ pub(in crate::models3d) fn live(
         let (prepared, primitive) = prepare(meshes, model, view, look, &paint);
         return Some((Rc::new(prepared), primitive));
     }
+    // Only an outline or empty fill paints the page colour: other looks
+    // share their picture across page colours.
+    let paint = match look.fill {
+        Fill::Outline | Fill::None => paint,
+        Fill::Solid | Fill::Shaded => SurfacePaint {
+            page: paint.backdrop,
+            ..paint
+        },
+    };
     let key = LiveKey {
         signature: view_signature(doc, model),
         turning: model.turning,
