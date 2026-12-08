@@ -2144,12 +2144,12 @@ fn explicit_review_waits_even_with_a_complete_sure_map() {
     assert!(app.tab.selected.is_empty(), "Run selects the reaction");
     assert_eq!(app.inspector_tab, InspectorTab::Predict);
     assert!(app.tab.xtb.ts_review.as_ref().unwrap().validate().is_ok());
-    let _ = app.update(send(Action::PathPoints("21".into())));
+    let _ = app.update(send(Action::PathPoints("25".into())));
     assert!(app.tab.xtb.ts_review.as_ref().unwrap().validate().is_err());
-    let _ = app.update(send(Action::PathPoints("18".into())));
+    let _ = app.update(send(Action::PathPoints("24".into())));
     assert_eq!(
         app.tab.xtb.ts_review.as_ref().unwrap().images().unwrap(),
-        18
+        24
     );
     let _ = app.update(send(Action::Cancel));
     assert_eq!(app.tab.doc, before);

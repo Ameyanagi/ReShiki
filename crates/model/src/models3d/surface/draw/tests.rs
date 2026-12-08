@@ -212,6 +212,7 @@ fn cached_surface_matches_fresh_surface_translated_to_a_new_origin() {
     let inputs = SurfacePaint {
         colors: vec![phase_colors(model, paint.dark)],
         backdrop: float(paint.backdrop),
+        page: float(paint.backdrop),
         fade: paint.fade(view.reach, 0.),
         painted: paint.line,
         outline: paint.outline(paint.line),
@@ -652,9 +653,14 @@ fn mesh_strokes_keep_subunit_runs() {
         alpha: 1.,
         width: 1.,
     };
-    let Some(Primitive::Surface { groups }) =
-        prepared.paint(&[demo_colors(false)], [255.; 3], 0., Some(outline), 1.)
-    else {
+    let Some(Primitive::Surface { groups }) = prepared.paint(
+        &[demo_colors(false)],
+        [255.; 3],
+        [255.; 3],
+        0.,
+        Some(outline),
+        1.,
+    ) else {
         panic!("the 0.3-unit mesh line should be painted");
     };
     assert_eq!(groups.len(), 1);
@@ -783,6 +789,7 @@ fn finishing_a_turn_restores_the_same_surface_primitives() {
         let inputs = SurfacePaint {
             colors: vec![phase_colors(model, paint.dark)],
             backdrop: float(paint.backdrop),
+            page: float(paint.backdrop),
             fade: paint.fade(view.reach, 0.),
             painted: paint.line,
             outline: paint.outline(paint.line),
