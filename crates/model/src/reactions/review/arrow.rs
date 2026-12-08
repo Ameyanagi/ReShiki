@@ -88,6 +88,7 @@ pub struct Candidate<'a> {
     document: Cow<'a, Document>,
     run: Result<ReviewedArrow, String>,
     mapping_uncertain: bool,
+    mode: Mode,
 }
 
 impl Candidate<'_> {
@@ -99,6 +100,13 @@ impl Candidate<'_> {
     #[doc(hidden)]
     pub fn run(&self) -> Result<&ReviewedArrow, &str> {
         self.run.as_ref().map_err(String::as_str)
+    }
+
+    /// Whether Calculate fell back to the energy review. A transition-state
+    /// sheet with a valid map and no bond changes still allows map edits.
+    #[doc(hidden)]
+    pub fn is_energy_mode(&self) -> bool {
+        self.mode == Mode::Energy
     }
 
     /// Whether the atom mapping is uncertain or failed.
@@ -256,6 +264,7 @@ fn review_arrow(doc: &Document, arrow: u64, choices: Choices) -> Result<Candidat
         document,
         run,
         mapping_uncertain: proposal_needs_review(&sheet.mapping),
+        mode: sheet.mode,
     })
 }
 

@@ -5,13 +5,13 @@ use crate::{
     calculation_result::{self, CalcTask, StoreDecision, StoreInput},
     document::{Document, History, View},
     graphics::EnergyUnit,
+    naming,
     qcdata::{CalcResult, XtbMethod},
     reaction_energy::{self, Batch, EndpointResult, StartError, Step, StopReason},
     reaction_profile::{self as profile, path},
     reactions::{
         self, Reaction,
         review::{self, Choices, Review, ReviewedArrow, species},
-        ts_plan::TsPlanError,
     },
     science::Freshness,
     transaction,
@@ -20,7 +20,7 @@ use crate::{
 };
 use reshiki_xtb_jobs::Failure;
 use reshiki_xtb_worker::client::Cancel;
-use std::{io::Write, ops::ControlFlow, sync::Arc, time::Instant};
+use std::{collections::HashMap, io::Write, ops::ControlFlow, sync::Arc, time::Instant};
 
 pub(super) async fn run(
     command: TsRsk,
@@ -88,7 +88,7 @@ fn calculate(
     let reaction = select_arrow(&original, command.arrow)?;
     let arrow_id = reaction.arrow;
     if !command.force && command.output.symlink_metadata().is_ok() {
-        return Err(CliError::Failed(format!(
+        return Err(CliError::Usage(format!(
             "{} exists; pass --force to replace",
             command.output.display()
         )));
@@ -113,6 +113,24 @@ fn calculate(
         doc.calc_level = Some(level.to_doc());
     }
 
+    let labels = ProfileLabels {
+        names: SpeciesNames::collect(&doc, [&reaction]),
+        unit: command.unit,
+    };
+    if crate::reaction_mapping::reaction(&original, arrow_id).is_err() {
+        let inferred = arrow::reaction_label(&doc, Some(&reaction), |atoms| {
+            labels.names.for_atoms(&doc, atoms)
+        });
+        warn(
+            diagnostics,
+            format!("Arrow {arrow_id}: inferred roles · {}", inferred.title()),
+        );
+    }
+    let endpoint_task = if reviewed.free_energy {
+        CalcTask::OptFreq
+    } else {
+        CalcTask::Optimize
+    };
     let initial_results = doc.science.results.len();
     let cancel = Cancel::default();
     let threads = reshiki_xtb_jobs::threads(0);
@@ -141,7 +159,7 @@ fn calculate(
                 charge: search.charge,
                 unpaired: search.unpaired,
             },
-            |_| None,
+            |atoms| labels.names.for_atoms(&doc, atoms),
         )
         .map_err(CliError::Failed)?;
         let start = build(
@@ -164,7 +182,7 @@ fn calculate(
             ThermoScope::Endpoints,
         ) {
             Ok(report) => {
-                let mut finished = ts_search::finish_report(
+                let finished = ts_search::finish_report(
                     report,
                     ts_search::ReportMetadata {
                         method: level.method,
@@ -176,13 +194,6 @@ fn calculate(
                     },
                     command.keep_full,
                 );
-                if command.keep_full
-                    && let Some(path) = &mut finished.discovered
-                {
-                    for segment in &mut path.segments {
-                        Arc::make_mut(&mut segment.ts).keep_full = true;
-                    }
-                }
                 let assessment = assess_result(&finished.result, Some(&finished.extras));
                 let discovered = finished.discovered.as_ref();
                 let segments = discovered.map_or(&[][..], |path| path.segments.as_slice());
@@ -202,56 +213,44 @@ fn calculate(
                     command.keep_stereo_change,
                     diagnostics,
                     |before, doc, details| {
-                        refresh_search(
+                        labels.refresh_search(
                             before,
                             doc,
                             details,
                             &start.launch.atoms,
                             assessment.refined_kcal,
                             discovered,
-                            command.unit,
                         )
                     },
                 )
                 .map_err(CliError::Failed)?;
-                if let Some(stored) = stored {
-                    let verified_path = discovered.is_some_and(|path| {
-                        path.order.len() > 2
-                            && path.gaps.is_empty()
-                            && path.order.windows(2).all(|edge| {
-                                path.segments
-                                    .iter()
-                                    .any(|s| edge == [s.reactant, s.product].as_slice())
-                            })
-                    });
+                if let Some(result) = &stored {
                     summary.barrier = assessment.refined_kcal;
-                    summary.verified = summary.barrier.is_some() || verified_path;
-                    summary.verdict = if verified_path {
-                        "Verified discovered route"
-                    } else if summary.verified {
-                        "Verified transition state"
-                    } else if discovered.is_some() {
-                        "Incomplete discovered route"
-                    } else {
-                        "Unverified transition-state candidate"
+                    summary.verified = discovered.map_or_else(
+                        || summary.barrier.is_some(),
+                        |path| !path.segments.is_empty() && path.gaps.is_empty(),
+                    );
+                    summary.verdict = match (discovered.is_some(), summary.verified) {
+                        (true, true) => "Verified discovered route",
+                        (true, false) => "Incomplete discovered route",
+                        (false, true) => "Verified transition state",
+                        (false, false) => "Unverified transition-state candidate",
                     };
                     if summary.verified || discovered.is_some() {
-                        summary.energy = reaction_energy::reaction_energy_kcal(&stored);
+                        summary.energy = reaction_energy::reaction_energy_kcal(result);
                     }
-                    orbital_results.push(Arc::clone(&stored));
+                    orbital_results.push(Arc::clone(result));
                     orbital_results.extend(segments.iter().map(|segment| Arc::clone(&segment.ts)));
-                    if let Some(path) = discovered {
-                        for gap in &path.gaps {
-                            warn(diagnostics, &gap.reason);
-                        }
-                        None
-                    } else if let Some(reason) = assessment.fallback_reason {
-                        warn(diagnostics, reason);
-                        unverified = Some(stored);
-                        frozen.endpoint_fallback
-                    } else {
-                        None
+                }
+                if let Some(path) = discovered {
+                    for gap in &path.gaps {
+                        warn(diagnostics, &gap.reason);
                     }
+                    None
+                } else if let Some(reason) = assessment.fallback_reason {
+                    warn(diagnostics, reason);
+                    unverified = stored;
+                    frozen.endpoint_fallback
                 } else {
                     None
                 }
@@ -272,15 +271,23 @@ fn calculate(
     };
     let mut refreshed_profile = false;
     if let Some(species) = fallback {
-        let endpoints = Batch::new(&doc, arrow_id, species, CalcTask::Optimize, level)
+        let endpoints = Batch::new(&doc, arrow_id, species, endpoint_task, level)
             .map_err(|error| match error {
                 StartError::InvalidTerms => {
                     "Review the reaction species before calculating its energy".into()
                 }
-                StartError::MissingReaction => batch_error(StopReason::ReactionChanged),
+                StartError::MissingReaction => StopReason::ReactionChanged.to_string(),
             })
             .and_then(|mut batch| {
-                run_batch(&mut doc, &mut batch, command, threads, &cancel, diagnostics)
+                run_batch(
+                    &mut doc,
+                    &mut batch,
+                    command,
+                    &labels,
+                    threads,
+                    &cancel,
+                    diagnostics,
+                )
             });
         match endpoints {
             Ok(endpoints) => {
@@ -293,13 +300,7 @@ fn calculate(
                     summary.verdict = "Endpoint energy only";
                 }
                 let mut refreshed = doc.clone();
-                if refresh_arrow(
-                    &mut refreshed,
-                    arrow_id,
-                    None,
-                    Some(&endpoints),
-                    command.unit,
-                ) {
+                if labels.refresh_arrow(&mut refreshed, arrow_id, None, Some(&endpoints)) {
                     warn(diagnostics, "The profile energy zero was reset.");
                 }
                 if refreshed != doc {
@@ -344,11 +345,6 @@ fn calculate(
 fn select_arrow(doc: &Document, requested: Option<u64>) -> Result<Reaction, CliError> {
     let previews = reactions::Previews::new(doc);
     if let Some(id) = requested {
-        if arrow::arrow_has_resting_state(doc, id) {
-            return Err(CliError::Usage(format!(
-                "Arrow {id} uses a resting-state scheme."
-            )));
-        }
         return previews
             .preview(id)
             .map_err(|reason| CliError::Usage(format!("Arrow {id}: {reason}")));
@@ -370,9 +366,15 @@ fn select_arrow(doc: &Document, requested: Option<u64>) -> Result<Reaction, CliE
     if candidates.is_empty() {
         lines.push("The drawing has no arrows.".into());
     }
+    let names = SpeciesNames::collect(
+        doc,
+        candidates
+            .iter()
+            .filter_map(|(_, result)| result.as_ref().ok()),
+    );
     for (item, result) in candidates {
         let description = result.map_or_else(str::to_owned, |reaction| {
-            arrow::reaction_label(doc, Some(&reaction), |_| None).title()
+            arrow::reaction_label(doc, Some(&reaction), |atoms| names.for_atoms(doc, atoms)).title()
         });
         lines.push(format!("  {} ({}) · {description}", item.id, item.kind));
     }
@@ -386,13 +388,6 @@ fn review_arrow(
     diagnostics: &mut dyn FnMut(String),
 ) -> Result<(Document, ReviewedArrow), CliError> {
     let id = reaction.arrow;
-    if crate::reaction_mapping::reaction(doc, id).is_err() {
-        let inferred = arrow::reaction_label(doc, Some(reaction), |_| None).title();
-        warn(
-            diagnostics,
-            format!("Arrow {id}: inferred roles · {inferred}"),
-        );
-    }
     let drawn_ts = species::has_drawn_transition_state(doc, reaction);
     if drawn_ts {
         warn(
@@ -411,24 +406,16 @@ fn review_arrow(
     let usage = |reason: &str| CliError::Usage(reason.to_owned());
     let reviewed = match &candidate {
         Review::Scheme => return Err(usage(&format!("Arrow {id} uses a resting-state scheme."))),
+        _ if drawn_ts && !command.accept_proposed => {
+            return Err(usage(
+                "Review the drawn endpoint or pass --accept-proposed to run.",
+            ));
+        }
         Review::Refused(reason) => return Err(usage(reason)),
         Review::Arrow(reviewed) => reviewed,
     };
     let run = reviewed.run().map_err(usage)?;
-    // Energy alone is available for a valid map with no change. A failed
-    // or unresolvable isotope map has no proposal to accept.
-    if let Some(reason) = &run.barrier_refusal
-        && (reason == &TsPlanError::UnmappedIsotopeHydrogen.to_string()
-            || (reviewed.mapping_uncertain() && reason != &TsPlanError::NoChange.to_string()))
-    {
-        return Err(usage(reason));
-    }
-    if drawn_ts && !command.accept_proposed {
-        return Err(usage(
-            "Review the drawn endpoint or pass --accept-proposed to run.",
-        ));
-    }
-    if reviewed.mapping_uncertain() && !command.accept_proposed {
+    if !reviewed.is_energy_mode() && reviewed.mapping_uncertain() && !command.accept_proposed {
         return Err(usage(
             "The proposed atom map is ambiguous. Use --pin A:B or --accept-proposed.",
         ));
@@ -474,24 +461,19 @@ fn build(
     cancel: &Cancel,
     diagnostics: &mut dyn FnMut(String),
 ) -> Result<Start, String> {
-    atom_limit(atoms.len(), task)?;
     let start = calculation_model::start(doc, atoms, charge, unpaired, threads, cancel, |_| {})
         .map_err(|error| error.to_string())?;
-    atom_limit(start.launch.frame.numbers.len(), task)?;
-    for note in &start.notes {
-        warn(diagnostics, note);
-    }
-    Ok(start)
-}
-
-fn atom_limit(count: usize, task: CalcTask) -> Result<(), String> {
+    let count = start.launch.frame.numbers.len();
     let limit = task.limit();
     if count > limit {
         return Err(format!(
             "xTB allows {limit} atoms for this calculation; the structure has {count}."
         ));
     }
-    Ok(())
+    for note in &start.notes {
+        warn(diagnostics, note);
+    }
+    Ok(start)
 }
 
 fn store(
@@ -552,76 +534,135 @@ fn store(
     Ok(committed.details.stored(doc).map(|r| Arc::clone(&r.result)))
 }
 
-fn refresh_search(
-    before: &Document,
-    doc: &mut Document,
-    details: &calculation_result::StoreDetails,
-    atoms: &[Option<u64>],
-    barrier: Option<f64>,
-    discovered: Option<&DiscoveredPath>,
-    unit: EnergyUnit,
-) -> bool {
-    let Some(arrow_id) = details.reaction_arrow else {
-        return false;
-    };
-    let Some(stored) = details.stored(doc) else {
-        return false;
-    };
-    let result = Arc::clone(&stored.result);
-    let current = details.attached.freshness == Freshness::Current;
-    let mut reset = current && refresh_arrow(doc, arrow_id, Some((&result, barrier)), None, unit);
-    if let Some(discovered) = discovered
-        && arrow::bound_arrow(before, arrow_id, atoms).is_some()
-        && let Some((plan, value, _)) =
-            path::from_search(doc, arrow_id, &result, discovered, |_| None)
-    {
-        let report = path::Report {
-            steps: vec![Some(value)],
-            ..Default::default()
-        };
-        reset |= path::refresh_linked(doc, before, &plan, &report, unit, |_| {});
+// The desktop caption queue names identities once and remembers failed requests.
+struct SpeciesNames(HashMap<String, Option<String>>);
+
+impl SpeciesNames {
+    fn collect<'a>(doc: &Document, reactions: impl IntoIterator<Item = &'a Reaction>) -> Self {
+        let mut names = HashMap::new();
+        let runtime = tokio::runtime::Handle::current();
+        for reaction in reactions {
+            let molecules = reaction
+                .reactants
+                .iter()
+                .chain(&reaction.products)
+                .flat_map(|term| reactions::molecules(doc, &term.atoms));
+            for atoms in molecules {
+                if crate::xtb_data::species::drawn_name(doc, &atoms).is_some()
+                    || reactions::legacy_species_caption(doc, reaction, &atoms).is_some()
+                {
+                    continue;
+                }
+                let Ok(identity) = naming::selected_identity(doc, &atoms) else {
+                    continue;
+                };
+                names.entry(identity.smiles.clone()).or_insert_with(|| {
+                    runtime
+                        .block_on(naming::generate_name(&identity, naming::Cancel::default()))
+                        .ok()?
+                        .systematic_name
+                        .filter(|name| !name.trim().is_empty())
+                });
+            }
+        }
+        Self(names)
     }
-    reset
+
+    fn for_atoms(&self, doc: &Document, atoms: &[u64]) -> Option<String> {
+        let identity = naming::selected_identity(doc, atoms).ok()?;
+        self.0.get(&identity.smiles)?.clone()
+    }
 }
 
-fn refresh_arrow(
-    doc: &mut Document,
-    arrow_id: u64,
-    search: Option<(&Arc<CalcResult>, Option<f64>)>,
-    batch: Option<&EndpointResult>,
+struct ProfileLabels {
+    names: SpeciesNames,
     unit: EnergyUnit,
-) -> bool {
-    let Some(reaction) = profile::linked_reaction(doc, arrow_id) else {
-        return false;
-    };
-    if !profile::is_new_arrow_answer(doc, search.map(|(r, _)| r), batch.is_some(), batch) {
-        return false;
+}
+
+impl ProfileLabels {
+    fn refresh_search(
+        &self,
+        before: &Document,
+        doc: &mut Document,
+        details: &calculation_result::StoreDetails,
+        atoms: &[Option<u64>],
+        barrier: Option<f64>,
+        discovered: Option<&DiscoveredPath>,
+    ) -> bool {
+        let Some(arrow_id) = details.reaction_arrow else {
+            return false;
+        };
+        let Some(stored) = details.stored(doc) else {
+            return false;
+        };
+        let result = Arc::clone(&stored.result);
+        let current = details.attached.freshness == Freshness::Current;
+        let mut reset =
+            current && self.refresh_arrow(doc, arrow_id, Some((&result, barrier)), None);
+        if let Some(discovered) = discovered
+            && arrow::bound_arrow(before, arrow_id, atoms).is_some()
+            && let Some((plan, value, _)) =
+                path::from_search(doc, arrow_id, &result, discovered, |atoms| {
+                    self.names.for_atoms(doc, atoms)
+                })
+        {
+            let report = path::Report {
+                steps: vec![Some(value)],
+                ..Default::default()
+            };
+            reset |= path::refresh_linked(doc, before, &plan, &report, self.unit, |_| {});
+        }
+        reset
     }
-    let energies =
-        search.and_then(|(r, barrier)| Some((r.as_ref(), profile::search_energies(r, barrier)?)));
-    profile::resolved_profile(
-        doc,
-        &reaction,
-        energies,
-        false,
-        batch,
-        || arrow::reaction_label(doc, Some(&reaction), |_| None).endpoint_names(),
-        unit,
-    )
-    .is_some_and(|fresh| profile::refresh_arrow(doc, fresh))
+
+    fn refresh_arrow(
+        &self,
+        doc: &mut Document,
+        arrow_id: u64,
+        search: Option<(&Arc<CalcResult>, Option<f64>)>,
+        batch: Option<&EndpointResult>,
+    ) -> bool {
+        let Some(reaction) = profile::linked_reaction(doc, arrow_id) else {
+            return false;
+        };
+        if !profile::is_new_arrow_answer(doc, search.map(|(r, _)| r), batch.is_some(), batch) {
+            return false;
+        }
+        let energies = search
+            .and_then(|(r, barrier)| Some((r.as_ref(), profile::search_energies(r, barrier)?)));
+        profile::resolved_profile(
+            doc,
+            &reaction,
+            energies,
+            false,
+            batch,
+            || {
+                arrow::reaction_label(doc, Some(&reaction), |atoms| {
+                    self.names.for_atoms(doc, atoms)
+                })
+                .endpoint_names()
+            },
+            self.unit,
+        )
+        .is_some_and(|fresh| profile::refresh_arrow(doc, fresh))
+    }
 }
 
 fn run_batch(
     doc: &mut Document,
     batch: &mut Batch,
     command: &TsRsk,
+    labels: &ProfileLabels,
     threads: u32,
     cancel: &Cancel,
     diagnostics: &mut dyn FnMut(String),
 ) -> Result<EndpointResult, String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     loop {
-        let (atoms, config, launch) = match batch.step(doc, threads).map_err(batch_error)? {
+        let (atoms, config, launch) = match batch
+            .step(doc, threads)
+            .map_err(|reason| reason.to_string())?
+        {
             Step::Reused => continue,
             Step::Complete(endpoints) => return Ok(endpoints),
             Step::Run {
@@ -668,7 +709,7 @@ fn run_batch(
         if atoms.is_empty() {
             batch
                 .accept_hydrogen(doc, converted.result, converted.frames.into_iter().next())
-                .map_err(batch_error)?;
+                .map_err(|reason| reason.to_string())?;
             continue;
         }
         let arrow_id = batch.arrow();
@@ -689,24 +730,16 @@ fn run_batch(
             diagnostics,
             |_, staged, _| {
                 let endpoints = batch.finishing_result(staged);
-                refresh_arrow(staged, arrow_id, None, endpoints.as_ref(), command.unit)
+                labels.refresh_arrow(staged, arrow_id, None, endpoints.as_ref())
             },
         )?;
         if saved.is_none() {
             return Err("Reaction energy stopped after the stereo check.".into());
         }
-        batch.accept_stored(doc).map_err(batch_error)?;
+        batch
+            .accept_stored(doc)
+            .map_err(|reason| reason.to_string())?;
     }
-}
-
-fn batch_error(reason: StopReason) -> String {
-    let reason = match reason {
-        StopReason::ReactionChanged => "the reaction changed",
-        StopReason::StaleResult => "a species result is stale",
-        StopReason::SpeciesNotConverged => "the species optimization did not converge",
-        StopReason::HydrogenNotConverged => "the H₂ optimization did not converge",
-    };
-    format!("Reaction energy stopped: {reason}")
 }
 
 fn worker_error(failure: &Failure) -> String {

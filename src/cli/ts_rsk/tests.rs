@@ -1,12 +1,17 @@
 use super::*;
 use crate::cli::{
-    FAILURE, USAGE,
+    USAGE,
     args::{self, Command},
     run_with,
 };
 use std::{ffi::OsString, fs, path::Path};
 
 const DRAWING: &[u8] = include_bytes!("../../../tests/fixtures/octatriene-energy-profile.rsk");
+const CLAISEN: &[u8] = include_bytes!(
+    "../../../tests/fixtures/transition-state-endpoints/claisen-allyl-vinyl-ether.rsk"
+);
+const ETHANE: &[u8] =
+    include_bytes!("../../../tests/fixtures/transition-state-endpoints/ethane-linked-profile.rsk");
 
 async fn cli(args: &[&str]) -> (i32, String, String) {
     let mut out = Vec::new();
@@ -117,7 +122,7 @@ async fn arrow_selection_reports_candidates_and_uses_a_stable_id() {
         )),
         "{err}"
     );
-    assert!(err.contains("C₈H₁₂"), "{err}");
+    assert!(err.contains(" → "), "{err}");
 }
 
 #[tokio::test]
@@ -131,7 +136,7 @@ async fn a_refused_review_leaves_both_destinations_untouched() {
     let output_path = output.to_str().unwrap();
 
     let (code, _, err) = cli(&["ts", "--rsk", input_path, "-o", output_path]).await;
-    assert_eq!(code, FAILURE, "{err}");
+    assert_eq!(code, USAGE, "{err}");
     assert!(err.contains("exists; pass --force"));
 
     // Unknown atom IDs pass syntax parsing, then fail the arrow review.
@@ -195,60 +200,210 @@ fn an_optimization_that_changes_stereo_is_discarded_by_default() {
     }
 }
 
-/// Run the workers for the desktop capture’s build target. Frame hashes
-/// include every floating-point coordinate. The desktop ran before the
-/// automatic names were available in its session.
+#[test]
+fn failed_automatic_mapping_allows_an_energy_run() {
+    use crate::document::MapOrigin;
+    let mut doc = Document::from_native_file(CLAISEN).unwrap();
+    let reaction = select_arrow(&doc, Some(19)).unwrap();
+    let reactant_carbon = reaction.reactants[0]
+        .atoms
+        .iter()
+        .copied()
+        .find(|id| doc.atom(*id).unwrap().element == "C")
+        .unwrap();
+    let product_oxygen = reaction.products[0]
+        .atoms
+        .iter()
+        .copied()
+        .find(|id| doc.atom(*id).unwrap().element == "O")
+        .unwrap();
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+        atom.map_origin = MapOrigin::default();
+    }
+    for id in [reactant_carbon, product_oxygen] {
+        let atom = doc.atom_mut(id).unwrap();
+        atom.map_num = 1;
+        atom.map_origin = MapOrigin::User;
+    }
+    let reason =
+        crate::reaction_mapping::propose(&doc, reaction.arrow, Default::default()).unwrap_err();
+    assert!(reason.contains("different elements"), "{reason}");
+    let Command::TsRsk(command) = parsed(&["--rsk", "drawing.rsk", "--force"]).unwrap() else {
+        panic!("expected drawing mode")
+    };
+    let (_, reviewed) = review_arrow(&doc, &reaction, &command, &mut |_| {}).unwrap();
+    assert!(reviewed.search.is_none());
+    assert_eq!(reviewed.barrier_refusal.as_deref(), Some(reason.as_str()));
+}
+
+#[tokio::test]
+async fn an_ambiguous_no_change_map_requires_consent() {
+    let mut doc = Document::from_native_file(ETHANE).unwrap();
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+        atom.map_origin = Default::default();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.rsk");
+    let output = dir.path().join("output.rsk");
+    fs::write(&input, doc.file_json().unwrap()).unwrap();
+    fs::write(&output, b"original output").unwrap();
+    let (code, _, err) = cli(&[
+        "ts",
+        "--rsk",
+        input.to_str().unwrap(),
+        "-o",
+        output.to_str().unwrap(),
+        "--force",
+    ])
+    .await;
+    assert_eq!(code, USAGE, "{err}");
+    assert!(err.contains("proposed atom map is ambiguous"), "{err}");
+    assert_eq!(fs::read(output).unwrap(), b"original output");
+}
+
+#[tokio::test]
+async fn a_drawn_transition_state_requires_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("claisen.rsk");
+    fs::write(&input, CLAISEN).unwrap();
+    let mut args = vec![
+        "ts",
+        "--rsk",
+        input.to_str().unwrap(),
+        "--arrow",
+        "20",
+        "--force",
+    ];
+    let (code, _, err) = cli(&args).await;
+    assert_eq!(code, USAGE, "{err}");
+    assert!(
+        err.contains("Review the drawn endpoint or pass --accept-proposed"),
+        "{err}"
+    );
+    args.push("--accept-proposed");
+    let (code, _, err) = cli(&args).await;
+    assert_eq!(code, USAGE, "{err}");
+    assert!(err.contains("Explicit valence"), "{err}");
+    assert_eq!(fs::read(input).unwrap(), CLAISEN);
+}
+
+#[tokio::test]
+async fn an_explicit_resting_state_arrow_requires_the_scheme() {
+    let mut doc = Document::from_native_file(ETHANE).unwrap();
+    let atoms = doc.reactions[0].reactants[0].atoms.clone();
+    reactions::set_resting_state(&mut doc, &atoms, true);
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("resting-state.rsk");
+    let bytes = doc.file_json().unwrap();
+    fs::write(&input, &bytes).unwrap();
+    let arrow = doc.arrows[0].id.to_string();
+    let (code, _, err) = cli(&[
+        "ts",
+        "--rsk",
+        input.to_str().unwrap(),
+        "--arrow",
+        &arrow,
+        "--force",
+    ])
+    .await;
+    assert_eq!(code, USAGE, "{err}");
+    assert!(err.contains("uses a resting-state scheme"), "{err}");
+    assert_eq!(fs::read(input).unwrap(), bytes);
+}
+
+/// The same native workers run on the capture's build target because frame
+/// hashes include every coordinate. The capture waited for desktop names.
+/// `--method gfn2` saves the level the desktop set, and `--accept-proposed`
+/// agrees to the correspondence accepted by Run.
 #[cfg(all(
     feature = "test-fixtures",
     target_os = "macos",
     target_arch = "aarch64"
 ))]
 #[test]
-fn native_output_matches_the_desktop_claisen_save() {
-    use crate::calculation_result::tests::assert_native_json;
-    const INPUT: &[u8] = include_bytes!(
-        "../../../tests/fixtures/transition-state-endpoints/claisen-allyl-vinyl-ether.rsk"
-    );
+fn native_output_matches_the_named_desktop_claisen_save() {
     const CAPTURE: &[u8] = include_bytes!(
         "../../../tests/fixtures/transition-state-endpoints/claisen-desktop-save.rsk"
     );
-    let directory = tempfile::tempdir().unwrap();
-    let input = directory.path().join("claisen.rsk");
-    let output = directory.path().join("output.rsk");
-    let mut drawing: serde_json::Value = serde_json::from_slice(INPUT).unwrap();
+    let mut drawing: serde_json::Value = serde_json::from_slice(CLAISEN).unwrap();
     drawing["view"] = serde_json::to_value(View::read(CAPTURE).unwrap()).unwrap();
-    let bytes = serde_json::to_vec(&drawing).unwrap();
-    fs::write(&input, &bytes).unwrap();
+    let actual = saved_by_cli(
+        &serde_json::to_vec(&drawing).unwrap(),
+        &["--arrow", "19", "--accept-proposed"],
+        crate::cli::SUCCESS,
+    );
+    assert_native_output(&actual, CAPTURE);
+}
 
+/// `--method gfn2` saves the same level as the desktop. The ethane map is
+/// complete and Calculate runs the endpoint batch without mapping consent.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn endpoint_only_exit_one_saves_two_minima_and_refreshes_the_linked_profile() {
+    let actual = saved_by_cli(ETHANE, &[], crate::cli::FAILURE);
+    let doc: Document = serde_json::from_slice(&actual).unwrap();
+    assert_eq!(doc.science.results.len(), 2);
+    assert!(doc.science.results.iter().all(|stored| {
+        stored.result.task == crate::qcdata::Task::Optimize
+            && stored.result.status == crate::qcdata::Status::Converged
+    }));
+    let profile = doc.graphics[0].energy_profile.as_ref().unwrap();
+    assert_eq!(profile.states[0].label, "ethane");
+    assert_eq!(profile.states[1].label, "ethane");
+    assert!(profile.states[1].energy_kcal.abs() < 1e-6);
+    assert!(profile.states.iter().all(|state| state.geometry.is_some()));
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    assert_native_output(
+        &actual,
+        include_bytes!(
+            "../../../tests/fixtures/transition-state-endpoints/ethane-desktop-save.rsk"
+        ),
+    );
+}
+
+#[cfg(feature = "test-fixtures")]
+fn saved_by_cli(bytes: &[u8], flags: &[&str], expected_code: i32) -> Vec<u8> {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("input.rsk");
+    let output = directory.path().join("output.rsk");
+    fs::write(&input, bytes).unwrap();
     let executable = std::env::var_os("RESHIKI_NAMING_HELPER")
         .expect("set RESHIKI_NAMING_HELPER to the built reshiki binary");
     let process = std::process::Command::new(executable)
         .args(["--cli", "ts", "--rsk"])
         .arg(&input)
-        .args([
-            "--arrow",
-            "19",
-            "--method",
-            "gfn2",
-            "--accept-proposed",
-            "-o",
-        ])
+        .args(["--method", "gfn2"])
+        .args(flags)
+        .arg("-o")
         .arg(&output)
         .output()
         .unwrap();
     assert_eq!(
         process.status.code(),
-        Some(crate::cli::SUCCESS),
+        Some(expected_code),
         "{}\n{}",
         String::from_utf8_lossy(&process.stdout),
         String::from_utf8_lossy(&process.stderr),
     );
     let written = fs::read(&output).unwrap();
-    assert_eq!(View::read(&written), View::read(CAPTURE));
+    assert_eq!(View::read(&written), View::read(bytes));
     assert_eq!(fs::read(input).unwrap(), bytes);
+    written
+}
 
-    let mut actual: Document = serde_json::from_slice(&written).unwrap();
-    let mut desktop: Document = serde_json::from_slice(CAPTURE).unwrap();
+#[cfg(all(
+    feature = "test-fixtures",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+fn assert_native_output(written: &[u8], capture: &[u8]) {
+    use crate::calculation_result::tests::assert_native_json;
+    assert_eq!(View::read(written), View::read(capture));
+    let mut actual: Document = serde_json::from_slice(written).unwrap();
+    let mut desktop: Document = serde_json::from_slice(capture).unwrap();
     // The native calculation's diagnostics carry each stage's elapsed time.
     for doc in [&mut actual, &mut desktop] {
         for stored in &mut doc.science.results {

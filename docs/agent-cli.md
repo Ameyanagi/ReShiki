@@ -1276,8 +1276,10 @@ require the desktop app.
 
 Use `--pin A:B` for each reactant/product atom pair to fix, using drawing atom
 IDs. `--accept-proposed` confirms an ambiguous mapping or a drawn endpoint
-marked as a transition state. If an independent endpoint optimization changes
-stereochemistry, its result is discarded unless `--keep-stereo-change` is set.
+marked as a transition state. If Calculate switches to endpoint energy because
+the automatic map cannot support a barrier, the command warns and runs the
+endpoint jobs. If an endpoint optimization changes stereochemistry, its result
+is discarded unless `--keep-stereo-change` is set.
 The command prints review warnings and calculation diagnostics on stderr.
 
 The saved level supplies the method and solvent, with GFN2-xTB in the gas
@@ -1286,10 +1288,11 @@ Use `--solvent gas` to clear the saved solvent. A barrier requires GFN2-xTB or
 g-xTB. `--unit` applies to the summary and any refreshed reaction profiles.
 The default is kcal/mol.
 
-Use `-o OUT.rsk` for a new file. `--force` allows replacing that destination
-or saves in place when `-o` is omitted. The drawing is saved once after
+Use `-o OUT.rsk` for a new file. An existing output requires `--force`.
+With only `--force`, the command saves in place. The drawing is saved once after
 calculation, including available path orbitals. New calculation results use
-the desktop's light save format unless `--keep-full` is set.
+the desktop's light save format unless `--keep-full` is set. Discovered-route
+segments use the desktop's light format.
 
 Exit 0 means the search verified a transition state or a discovered route.
 Exit 1 includes unverified searches, endpoint-only calculations and failures.
