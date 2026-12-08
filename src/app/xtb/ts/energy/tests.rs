@@ -419,7 +419,7 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
     let mut labelled_frame = frame.clone();
     labelled_frame.isotopes = vec![0, 2, 0];
     isotopologue.vibrations.as_mut().unwrap().masses_amu =
-        xtb::isotope_masses(&labelled_frame).unwrap();
+        reshiki::science::isotope_masses(&labelled_frame).unwrap();
     assert!(!matching(
         &isotopologue,
         &labelled_frame,
