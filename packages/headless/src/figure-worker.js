@@ -280,6 +280,7 @@ export function createFigureWorker({
             const index = queue.indexOf(job);
             if (index >= 0) {
               queue.splice(index, 1);
+              signal?.removeEventListener("abort", abort);
               reject(failed("Rendering waited too long in the queue"));
             }
           }, queueTimeout);

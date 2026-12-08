@@ -694,41 +694,70 @@ const slowPlay = async (page) => {
 };
 
 // Playback holds a frame while its sample builds, so the build's picture
-// lands on the frame it was built for.
+// lands on the frame it was built for: each build answers on the frame it
+// was sent from.
 const slowBuild = async (page) => {
   const outcome = await page.evaluate(async () => {
     const viewer = document.getElementById("claisen");
     const post = Worker.prototype.postMessage;
-    let building = 0;
-    let moved = 0;
+    const moved = [];
     const frames = new Set();
     Worker.prototype.postMessage = function (message, ...rest) {
       if (message?.operation !== "buildScene") return post.call(this, message, ...rest);
-      building += 1;
+      const from = viewer.frame;
       const done = ({ data }) => {
         if (data?.id !== message.id) return;
         this.removeEventListener("message", done);
-        building -= 1;
+        if (viewer.frame !== from) moved.push(`${from}→${viewer.frame}`);
       };
       this.addEventListener("message", done);
       setTimeout(() => post.call(this, message, ...rest), 400);
     };
     const play = viewer.shadowRoot.querySelector("[part~=play]");
     play.click();
-    let last = viewer.frame;
     const start = performance.now();
     while (performance.now() - start < 3000) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      if (viewer.frame !== last && building > 0) moved += 1;
-      last = viewer.frame;
-      frames.add(last);
+      frames.add(viewer.frame);
+      await new Promise((resolve) => setTimeout(resolve, 50));
     }
     play.click();
     Worker.prototype.postMessage = post;
     return { moved, frames: frames.size };
   });
-  assert.equal(outcome.moved, 0, "no frame moves on while its sample builds");
+  assert.deepEqual(outcome.moved, [], "no frame moves on while its sample builds");
   assert.ok(outcome.frames >= 2, `frames still play: ${outcome.frames}`);
+};
+
+// Play from the product starts over at the reactant: the reactant's
+// picture comes first.
+const restart = async (page) => {
+  const first = await page.evaluate(async () => {
+    const viewer = document.getElementById("claisen");
+    const scene = viewer.scene;
+    const path = scene.path;
+    const last = path.frames - 1;
+    scene.path = { ...path, reactant: 0, product: last };
+    viewer.frame = last;
+    // The product's builds finish first, so no late picture starts the play.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const render = scene.render;
+    const asked = [];
+    scene.render = (view) => {
+      asked.push(view.frame);
+      return render(view);
+    };
+    const play = viewer.shadowRoot.querySelector("[part~=play]");
+    play.click();
+    const start = performance.now();
+    while (asked.length < 4 && performance.now() - start < 10000) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    play.click();
+    scene.render = render;
+    scene.path = path;
+    return asked;
+  });
+  assert.equal(first[0], 0, `play from the product draws the reactant first: ${first.join(" ")}`);
 };
 
 // A selection replaced while its picture renders leaves the newer error.
@@ -898,6 +927,7 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await reversed(page);
     await slowPlay(page);
     await slowBuild(page);
+    await restart(page);
     await selection(page);
     await rest(page);
     await shared(page);

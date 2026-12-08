@@ -782,13 +782,19 @@ export class ReshikiViewer extends HTMLElement {
     const start = path.reactant ?? (path.product === 0 ? last : 0);
     const end = path.product ?? (start === last ? 0 : last);
     const step = Math.sign(end - start) || 1;
-    if ((end - this.#frame) * step <= 0 || (this.#frame - start) * step < 0) this.#frame = start;
+    const over = (end - this.#frame) * step <= 0 || (this.#frame - start) * step < 0;
     this.#playing = setInterval(() => {
       if (this.#painting || this.#scene?.[BUILDING]?.()) return;
       this.#frame = this.#frame === end ? start : this.#frame + step;
       this.#syncControls();
       this.#paint();
     }, PLAY);
+    // Starting over draws the reactant first, and builds its sample.
+    if (over) {
+      this.#frame = start;
+      this.#syncControls();
+      this.#paint();
+    }
     // The whole path is meshed now, each sample in turn with the frames.
     this.#scene[PLAYING]?.(true);
     const button = this.#$("[data-control=play]");

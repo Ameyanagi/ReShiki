@@ -795,6 +795,34 @@ test("background jobs leave no abort listener behind", async () => {
   expect(listeners.size).toBe(0);
 });
 
+test("queued jobs leave no abort listener behind, timed out or run", async () => {
+  const listeners = new Set<unknown>();
+  const signal = {
+    addEventListener: (_: string, listener: unknown) => listeners.add(listener),
+    removeEventListener: (_: string, listener: unknown) => listeners.delete(listener),
+  };
+  let release: (() => void) | undefined;
+  const renderer = createFigureWorker({
+    module: () => ({}),
+    direct: (operation: string) =>
+      operation === "slow" ? new Promise<number>((resolve) => (release = () => resolve(1))) : 1,
+    fonts: [],
+    createWorker: () => {
+      throw new Error("unused");
+    },
+    available: () => false,
+    queueTimeout: 50,
+  });
+  const slow = renderer.run("slow", [], { pin: 0, signal });
+  while (!release) await pause();
+  const waiting = [1, 2, 3].map(() => renderer.run("buildScene", [1], { pin: 0, signal }));
+  const outcomes = await Promise.allSettled(waiting);
+  expect(outcomes.map((outcome) => outcome.status)).toEqual(["rejected", "rejected", "rejected"]);
+  release!();
+  await slow;
+  expect(listeners.size).toBe(0);
+});
+
 test("a frame that is not an index or a named frame is refused before it is sent", async () => {
   const run = setup();
   for (const text of ["path", "single"]) {
