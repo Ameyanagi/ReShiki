@@ -17,6 +17,7 @@ use reshiki::reactions::{
     ts_plan::{self, Ambiguity, MapReview, PinRefusal, Side, TsPlan, TsPlanError},
 };
 pub(super) use reshiki::xtb_data::arrow::current_plan;
+pub(in crate::app) use reshiki::xtb_data::arrow::is_reaction_arrow as reaction_arrow;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -1639,16 +1640,6 @@ fn hydrogen_chips(
         }
     }
     chips
-}
-
-pub(in crate::app) fn reaction_arrow(doc: &Document, id: u64) -> bool {
-    doc.arrows.iter().any(|arrow| {
-        arrow.id == id
-            && arrow.purpose.is_chemistry()
-            && reshiki::arrows::Preset::from_kind(&arrow.kind)
-                .reaction_role_refusal()
-                .is_none()
-    })
 }
 
 fn send(action: Action) -> Message {
