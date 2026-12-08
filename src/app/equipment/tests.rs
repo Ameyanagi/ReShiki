@@ -1364,3 +1364,152 @@ fn add_clips_clips_the_selected_assembly_in_one_undo_step() {
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, before);
 }
+
+#[test]
+fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out() {
+    let gas = |id: &str| gas_line(&builtin::find(id).unwrap());
+    for id in [
+        "reshiki/compression-union-1-4",
+        "reshiki/gas-needle-valve-1-4",
+        "reshiki/gas-pressure-gauge-1-4-npt",
+        "reshiki/mass-flow-controller",
+        "reshiki/quartz-work-tube-600-32",
+        "reshiki/tube-furnace-32",
+    ] {
+        assert!(gas(id), "{id}");
+    }
+    for id in [
+        "reshiki/rbf-100-15",
+        "reshiki/liebig-29",
+        "reshiki/hose-7",
+        "reshiki/stir-bar",
+        "reshiki/jy-storage-flask-25",
+    ] {
+        assert!(!gas(id), "{id}");
+    }
+}
+
+#[test]
+fn a_family_offers_one_control_per_variant_field_and_keeps_the_other_values() {
+    let (app, _) = App::new();
+    let sizes: Vec<&Entry> = (app.equipment.libraries.entries.iter())
+        .filter(|e| e.definition.family == "jy-storage-flask")
+        .collect();
+    let choices = options(&sizes);
+    let keys: Vec<&str> = choices.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["volume_ml", "outlet"]);
+    assert_eq!(choices[0].1, ["25", "50", "100", "250"]);
+    assert!(choices[1].1.contains(&String::new()), "the standard outlet");
+    assert_eq!(option_name("volume_ml"), "Volume");
+    assert_eq!(option_name("filter_diameter"), "Filter diameter");
+    assert_eq!(option_value("volume_ml", "50"), "50 mL");
+    assert_eq!(option_value("outlet", ""), "Standard");
+    // Changing the volume keeps the outlet.
+    let rising = (sizes.iter())
+        .find(|e| {
+            e.definition.variant.get("volume_ml").map(String::as_str) == Some("25")
+                && e.definition.variant.get("outlet").map(String::as_str)
+                    == Some("Rising hose barb")
+        })
+        .unwrap();
+    let bigger = with_value(&sizes, &rising.definition.variant, "volume_ml", "100").unwrap();
+    assert_eq!(
+        bigger.definition.variant.get("outlet"),
+        rising.definition.variant.get("outlet")
+    );
+    assert_eq!(bigger.definition.variant["volume_ml"], "100");
+    // A card shows the size closest to the armed one: the same joint.
+    let liebigs: Vec<&Entry> = (app.equipment.libraries.entries.iter())
+        .filter(|e| e.definition.family == "liebig")
+        .collect();
+    let wanted = [("joint".to_owned(), "29/42".to_owned())].into();
+    assert_eq!(
+        closest(&liebigs, &wanted).unwrap().definition.id,
+        "reshiki/liebig-29"
+    );
+    assert_eq!(
+        closest(&liebigs, &BTreeMap::new()).unwrap().key,
+        liebigs[0].key
+    );
+}
+
+#[test]
+fn switching_shelves_resets_the_category_and_arming_by_option_keeps_the_family() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::Equipment(Action::Category(Filter(Some(
+        Category::Condenser,
+    )))));
+    let _ = app.update(Message::Equipment(Action::GasLine(true)));
+    assert!(app.equipment.gas_line);
+    assert_eq!(app.equipment.category, Filter::default());
+    let _ = app.update(Message::Equipment(Action::GasLine(false)));
+    let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/liebig-15"))));
+    let _ = app.equipment_panel();
+    let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/liebig-29"))));
+    assert_eq!(
+        app.equipment.armed.as_ref().unwrap().id,
+        "reshiki/liebig-29"
+    );
+}
+
+/// Opt-in real-renderer captures of the Equipment browser for review evidence.
+#[tokio::test]
+#[ignore = "Capture under isolated RESHIKI_DATA_DIR with RESHIKI_EQUIPMENT_QA_DIR set"]
+async fn manual_equipment_browser_renderer_evidence() {
+    use iced::advanced::{renderer::Headless, widget::Tree};
+    let output =
+        PathBuf::from(std::env::var_os("RESHIKI_EQUIPMENT_QA_DIR").expect("Capture folder"));
+    std::env::var_os("RESHIKI_DATA_DIR").expect("Isolated application data folder");
+    std::fs::create_dir_all(&output).unwrap();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Renderer");
+    let snapshot = |app: &mut App, renderer: &mut iced::Renderer, name: &str| {
+        let size = iced::Size::new(1280., 900.);
+        let mut tree = Tree::empty();
+        for _ in 0..3 {
+            let messages =
+                crate::app::workspace::layout_snapshots::pass(app, renderer, &mut tree, size, None);
+            if messages.is_empty() {
+                break;
+            }
+            for message in messages {
+                let _ = app.update(message);
+            }
+        }
+        let path = output.join(name);
+        let _ = crate::app::workspace::layout_snapshots::pass(
+            app,
+            renderer,
+            &mut tree,
+            size,
+            Some(&path),
+        );
+    };
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.inspector_open = true;
+    let _ = app.update(Message::Tool(Tool::Equipment));
+    snapshot(&mut app, &mut renderer, "01-browse.png");
+    let _ = app.update(Message::Equipment(Action::Category(Filter(Some(
+        Category::Condenser,
+    )))));
+    let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/allihn-29"))));
+    snapshot(&mut app, &mut renderer, "02-condensers-armed.png");
+    let _ = app.update(Message::Equipment(Action::Category(Filter(Some(
+        Category::Schlenk,
+    )))));
+    let _ = app.update(Message::Equipment(Action::Arm(k(
+        "reshiki/jy-storage-flask-50-rising",
+    ))));
+    snapshot(&mut app, &mut renderer, "03-jy-flask-options.png");
+    app.equipment.armed = None;
+    app.status.clear();
+    let _ = app.update(Message::Equipment(Action::GasLine(true)));
+    snapshot(&mut app, &mut renderer, "04-gas-line.png");
+}
