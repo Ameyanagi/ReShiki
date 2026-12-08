@@ -797,16 +797,7 @@ impl App {
                     .iter()
                     .find(|stored| super::super::is(search, &stored.result))
             })
-            .and_then(|stored| {
-                next.science
-                    .record_independent_endpoints(
-                        &stored.result,
-                        batch.totals.energy,
-                        batch.totals.gibbs,
-                        batch.frames.clone(),
-                    )
-                    .err()
-            });
+            .and_then(|stored| batch.record(&mut next.science, &stored.result).err());
         let reset = linked_reaction(doc, arrow).is_some_and(|reaction| {
             refresh(
                 &mut next,

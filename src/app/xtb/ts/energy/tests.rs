@@ -1,5 +1,8 @@
 use super::*;
 use crate::app::xtb::level::Level;
+use reshiki::qcdata;
+#[cfg(not(target_arch = "wasm32"))]
+use reshiki::qcdata::KCAL_PER_HARTREE;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn result(energy: f64) -> (Frame, CalcResult) {
