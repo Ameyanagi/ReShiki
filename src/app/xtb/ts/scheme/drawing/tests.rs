@@ -525,9 +525,14 @@ fn single_arrow_path_plots_its_complexes_and_keeps_a_gap_without_placing_anythin
         reason: "No further step found within the search limit".into(),
     });
     let original = doc.clone();
-    let profile =
-        super::super::profile::build(&doc, &plan, &report(path, arrow), false, Default::default())
-            .unwrap();
+    let profile = reshiki::reaction_profile::path::build(
+        &doc,
+        &plan,
+        &report(path, arrow),
+        false,
+        Default::default(),
+    )
+    .unwrap();
     assert_eq!(profile.steps.len(), 2);
     assert!(profile.steps[0].transition.is_some());
     assert!(profile.steps[1].unresolved && profile.steps[1].transition.is_none());

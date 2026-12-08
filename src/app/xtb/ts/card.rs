@@ -156,7 +156,6 @@ fn send(action: Action) -> Message {
     Message::Xtb(XtbAction::Ts(TsAction::Card(action)))
 }
 
-pub(super) use reshiki::xtb_data::species::compound_label;
 use reshiki::xtb_data::species::drawn_name;
 pub(in crate::app::xtb) use reshiki::xtb_data::species::molecule_name;
 

@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 mod geometry;
 #[doc(hidden)]
+pub mod path;
+#[doc(hidden)]
 pub mod plan;
 mod source;
 #[doc(hidden)]

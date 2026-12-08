@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) use reshiki::reaction_profile::plan::Species;
-pub(super) use reshiki::reaction_profile::plan::{Level, RestingState, Step, Term, sum_energy};
 pub(in crate::app::xtb::ts) use reshiki::reaction_profile::plan::{Plan, addition_note};
+pub(super) use reshiki::reaction_profile::plan::{RestingState, Step, Term, sum_energy};
 pub(in crate::app::xtb::ts) use reshiki::xtb_data::arrow::scheme_preview as preview;
 
 #[cfg(test)]

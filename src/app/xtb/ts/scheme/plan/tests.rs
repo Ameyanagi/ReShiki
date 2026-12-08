@@ -1,6 +1,7 @@
 use super::*;
 use reshiki::arrows::{ArrowStyle, Preset};
 use reshiki::document::Arrow;
+use reshiki::reaction_profile::plan::Level;
 use reshiki::reactions;
 
 #[path = "naming_tests.rs"]

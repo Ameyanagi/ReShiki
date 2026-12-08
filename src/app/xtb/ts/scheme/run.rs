@@ -96,110 +96,17 @@ pub(in crate::app) struct TsInput {
     pub automatic: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(in crate::app) struct SpeciesValue {
-    pub species: usize,
-    pub level: Level,
-    pub frame: Arc<Frame>,
-    pub result: Arc<CalcResult>,
-    pub launch: Option<reshiki::science::Launch>,
-}
-
+pub(in crate::app) use reshiki::reaction_profile::path::{Report, SpeciesValue, StepValue};
+pub(super) use reshiki::reaction_profile::path::{
+    minimum_label, species_energy, transition_thermo,
+};
+#[cfg(test)]
+pub(in crate::app) use reshiki::xtb_data::ts::DiscoveredMinimum;
+pub(in crate::app) use reshiki::xtb_data::ts::DiscoveredPath;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 pub(in crate::app) use reshiki::xtb_data::ts::DrawnSpecies;
 #[cfg(test)]
 pub(in crate::app) use reshiki::xtb_data::ts::{DiscoveredGap, DiscoveredSegment};
-pub(in crate::app) use reshiki::xtb_data::ts::{DiscoveredMinimum, DiscoveredPath};
-
-pub(super) fn minimum_label(
-    minimum: &DiscoveredMinimum,
-    doc: &Document,
-    step: usize,
-    position: usize,
-) -> String {
-    if let Some(source) = &minimum.drawn
-        && reshiki::science::baseline(doc, &source.atoms) == source.baseline
-    {
-        return crate::app::xtb::ts::card::compound_label(doc, &source.atoms)
-            .or_else(|| crate::app::xtb::ts::card::molecule_name(doc, &source.atoms))
-            .unwrap_or(&source.label)
-            .to_owned();
-    }
-    format!("I{}.{position}", step + 1)
-}
-
-#[derive(Clone, Debug)]
-pub(in crate::app) struct StepValue {
-    pub arrow: u64,
-    pub level: Level,
-    /// Captured request provenance: a missing TS may be a failed search,
-    /// whereas ordinary energy-only steps never requested a connection check.
-    pub transition_state_requested: bool,
-    pub ts: Option<Arc<CalcResult>>,
-    pub discovered: Option<DiscoveredPath>,
-    pub frames: Vec<Arc<Frame>>,
-    pub launch: Option<reshiki::science::Launch>,
-    /// All displayed quantities use kcal/mol. Missing values are never zero.
-    pub energy: Option<f64>,
-    pub gibbs: Option<f64>,
-    pub barrier: Option<f64>,
-    pub free_barrier: Option<f64>,
-    pub error: Option<String>,
-}
-
-impl StepValue {
-    pub(super) fn empty(arrow: u64, level: Level) -> Self {
-        Self {
-            arrow,
-            level,
-            transition_state_requested: false,
-            ts: None,
-            discovered: None,
-            frames: Vec::new(),
-            launch: None,
-            energy: None,
-            gibbs: None,
-            barrier: None,
-            free_barrier: None,
-            error: None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub(in crate::app) struct Report {
-    pub species: Vec<SpeciesValue>,
-    pub steps: Vec<Option<StepValue>>,
-}
-
-impl Report {
-    pub fn species(&self, index: usize) -> Option<&SpeciesValue> {
-        self.species.iter().find(|value| value.species == index)
-    }
-
-    pub(super) fn plotted_level(
-        &self,
-        figure: &reshiki::graphics::EnergyProfile,
-        level: usize,
-    ) -> Option<usize> {
-        if level == 0 {
-            return figure.steps.first().map(|step| step.from);
-        }
-        let legs = self
-            .steps
-            .get(..level)?
-            .iter()
-            .try_fold(0usize, |legs, step| {
-                let count = step
-                    .as_ref()?
-                    .discovered
-                    .as_ref()
-                    .map_or(1, |path| path.order.len().saturating_sub(1));
-                legs.checked_add(count)
-            })?;
-        figure.steps.get(legs.checked_sub(1)?).map(|step| step.to)
-    }
-}
 
 #[derive(Clone)]
 pub(super) struct ZeroChoice {
@@ -638,30 +545,4 @@ fn check_species_stereo(
         })
         .collect::<Vec<_>>()
         .join(" "))
-}
-
-pub(super) fn species_energy(value: &SpeciesValue, free: bool) -> Option<f64> {
-    let energy = value
-        .result
-        .energy_hartree
-        .filter(|energy| energy.is_finite())?;
-    let correction = if free {
-        if !transition_thermo(&value.result, &value.frame) {
-            return None;
-        }
-        value.result.thermo.as_ref()?.gibbs_correction_hartree
-    } else {
-        0.
-    };
-    let energy = energy + correction;
-    energy.is_finite().then_some(energy)
-}
-
-fn transition_thermo(result: &CalcResult, frame: &Frame) -> bool {
-    crate::app::xtb::ts::energy::matching_thermo(result, frame)
-        && result.vibrations.as_ref().is_some_and(|v| {
-            v.frequencies_cm1
-                .iter()
-                .all(|f| f.is_finite() && *f >= -20.)
-        })
 }

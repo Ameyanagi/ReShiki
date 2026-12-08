@@ -12,7 +12,7 @@ use reshiki::document::Document;
 use reshiki::qcdata::CalcResult;
 pub(super) use reshiki::reaction_energy::EndpointResult;
 use reshiki::reaction_energy::{Batch, StartError, Step, StopReason, Totals};
-pub(in crate::app::xtb) use reshiki::reaction_energy::{Input, matching_thermo, scheme_reusable};
+pub(in crate::app::xtb) use reshiki::reaction_energy::{Input, scheme_reusable};
 use reshiki::science;
 pub(in crate::app::xtb) use reshiki::xtb_data::species::Species;
 use std::sync::{Arc, Weak};
