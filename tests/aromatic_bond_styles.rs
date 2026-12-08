@@ -23,15 +23,16 @@ fn ring(size: u8, tilt: f32) -> Document {
     doc
 }
 
-fn curves(doc: &Document) -> Vec<Vec<PathCommand>> {
+fn ring_curves(doc: &Document) -> Vec<Vec<PathCommand>> {
     scene::primitives(doc)
         .into_iter()
         .filter_map(|p| match p {
-            Primitive::Path { commands, .. }
-                if commands.iter().any(|c| matches!(c, PathCommand::Cubic(..))) =>
-            {
-                Some(commands)
-            }
+            // Aromatic circles and ring arcs are stroked. Rounded bond cuts are filled.
+            Primitive::Path {
+                commands,
+                filled: false,
+                ..
+            } if commands.iter().any(|c| matches!(c, PathCommand::Cubic(..))) => Some(commands),
             _ => None,
         })
         .collect()
@@ -42,14 +43,14 @@ fn aromatic_ring_appearance_keeps_bond_orders_and_its_projected_circle() -> anyh
     for size in [5, 6] {
         for tilt in [0., 70.] {
             let source = ring(size, tilt);
-            let circle = curves(&source);
+            let circle = ring_curves(&source);
             assert_eq!(circle.len(), 1);
             for preset in APPEARANCES {
                 let mut doc = source.clone();
                 preset.apply(doc.bonds.first_mut().context("Missing ring bond")?);
                 assert!(doc.bonds.iter().all(|b| b.order == 4), "{preset:?}");
                 assert_eq!(doc.atoms, source.atoms, "{preset:?}");
-                assert!(curves(&doc).contains(&circle[0]), "{preset:?}");
+                assert!(ring_curves(&doc).contains(&circle[0]), "{preset:?}");
                 doc.validate().map_err(anyhow::Error::msg)?;
                 if preset != BondPreset::Single {
                     assert_eq!(BondPreset::of(&doc.bonds[0]), Some(preset));
@@ -121,7 +122,7 @@ fn partial_ring_curves_survive_projected_wedge_styles() -> anyhow::Result<()> {
     let mut source = ring(6, 70.);
     let ids: Vec<_> = source.atoms.iter().take(3).map(|a| a.id).collect();
     reshiki::ring_arcs::toggle(&mut source, &ids).map_err(anyhow::Error::msg)?;
-    let curve = curves(&source);
+    let curve = ring_curves(&source);
     assert_eq!(curve.len(), 1);
     for preset in APPEARANCES {
         let mut doc = source.clone();
@@ -129,7 +130,7 @@ fn partial_ring_curves_survive_projected_wedge_styles() -> anyhow::Result<()> {
             preset.apply(bond);
         }
         assert_eq!(doc.bonds.iter().filter(|b| b.ring_arc).count(), 2);
-        assert!(curves(&doc).contains(&curve[0]), "{preset:?}");
+        assert!(ring_curves(&doc).contains(&curve[0]), "{preset:?}");
         assert!(doc.bonds.iter().all(|b| b.order == 4));
     }
     Ok(())
@@ -144,7 +145,7 @@ fn cp_star_dimer_wedges_keep_both_ellipses_ligands_and_contacts() -> anyhow::Res
         .render(&Default::default())
         .map_err(anyhow::Error::msg)?;
     let source = doc.clone();
-    let circles = curves(&source);
+    let circles = ring_curves(&source);
     assert_eq!(circles.len(), 2);
     for bond in &mut doc.bonds {
         if bond.order == 4 {
@@ -152,7 +153,7 @@ fn cp_star_dimer_wedges_keep_both_ellipses_ligands_and_contacts() -> anyhow::Res
             bond.reverse();
         }
     }
-    assert_eq!(curves(&doc), circles);
+    assert_eq!(ring_curves(&doc), circles);
     assert_eq!(doc.atoms, source.atoms);
     assert_eq!(doc.bonds.iter().filter(|b| b.order == 4).count(), 10);
     assert_eq!(
@@ -241,7 +242,7 @@ fn explicit_order_changes_and_new_stereo_bonds_still_work() -> anyhow::Result<()
         preset.apply(bond);
         assert_eq!(bond.order, preset.parts().0);
         assert!(!bond.projection);
-        assert!(curves(&doc).is_empty());
+        assert!(ring_curves(&doc).is_empty());
     }
     for preset in APPEARANCES {
         let mut doc = Document::default();
