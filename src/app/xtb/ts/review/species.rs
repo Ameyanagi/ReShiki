@@ -11,7 +11,7 @@ use reshiki::reactions::review::{condition_parts, counts, hydrogen_token};
 use reshiki::reactions::{self, Reaction};
 use std::collections::HashSet;
 
-pub(in crate::app::xtb::ts) use reshiki::xtb_data::species::{Counts, formula};
+pub(in crate::app::xtb::ts) use reshiki::xtb_data::species::formula;
 
 pub(in crate::app::xtb::ts) fn has_drawn_transition_state(
     doc: &Document,
