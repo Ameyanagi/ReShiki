@@ -1711,7 +1711,11 @@ mod execution {
             review["progress"].as_str()
         );
         send(&mut app, xtb::Action::Discard);
-        assert!(app.tab.doc.science.results.is_empty());
+        let native: serde_json::Value =
+            serde_json::from_slice(&app.tab.doc.file_json().unwrap()).unwrap();
+        let expected = batch_capture("stereo", "final", 0);
+        assert_eq!(native["science"], expected["native"]["science"]);
+        assert_eq!(native["version"], expected["native"]["version"]);
         assert_captured_end(&app, "stereo");
     }
 
@@ -1850,7 +1854,7 @@ mod execution {
             "{}",
             app.status
         );
-        let original = Arc::clone(&app.tab.xtb.energy_state.summaries[0].terms.inputs()[1].result);
+        let original = Arc::clone(app.tab.xtb.energy_state.summaries[0].terms.inputs()[1].result());
 
         // An ordinary optimization starts from a different conformer with the same settings.
         app.tab.doc.models[1].atoms[0].xyz[2] += 0.1;
@@ -1896,7 +1900,7 @@ mod execution {
         assert_eq!(summary_totals(&app), Some(original_total));
         assert_eq!(app.tab.xtb.energy_state.summaries[0].terms.reused(), 2);
         assert!(Arc::ptr_eq(
-            &app.tab.xtb.energy_state.summaries[0].terms.inputs()[1].result,
+            app.tab.xtb.energy_state.summaries[0].terms.inputs()[1].result(),
             &original,
         ));
 
@@ -1909,6 +1913,11 @@ mod execution {
             .science
             .results
             .retain(|stored| !Arc::ptr_eq(&stored.result, &original));
+        assert!(
+            app.tab.xtb.energy_state.summaries[0]
+                .terms
+                .is_current(&app.tab.doc)
+        );
         assert!(
             reusable(
                 &app.tab.doc,
@@ -1984,7 +1993,7 @@ mod execution {
             assert!(!Arc::ptr_eq(&stored.result, &full[index]));
             assert!(stored.result.gradient_hartree_per_bohr.is_empty());
             assert!(Arc::ptr_eq(
-                &app.tab.xtb.energy_state.summaries[0].terms.inputs()[index].result,
+                app.tab.xtb.energy_state.summaries[0].terms.inputs()[index].result(),
                 &stored.result,
             ));
         }

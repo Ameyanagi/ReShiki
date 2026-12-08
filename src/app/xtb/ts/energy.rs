@@ -475,7 +475,7 @@ impl App {
             .results
             .iter()
             .find(|stored| {
-                input.attachment == Some(stored.attachment) && input.matches(&stored.result)
+                input.attachment() == Some(stored.attachment) && input.matches(&stored.result)
             })
             .map(|stored| Arc::clone(&stored.result))
     }
