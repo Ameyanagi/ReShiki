@@ -52,3 +52,30 @@ Examples:
   reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
   reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
   reshiki --cli ts --refine gxtb --from results --out-dir refined
+
+Drawing mode
+
+Usage: reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
+    [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+
+Run one arrow as the desktop Calculate card does. The drawing's saved method
+and solvent are used, with GFN2-xTB in the gas phase as the initial level.
+Resting-state schemes require the desktop app. Warnings go to stderr.
+
+Options:
+  --rsk SCHEME.rsk             Run a drawing.
+  --arrow ID                   Select an arrow ID.
+  -o OUT.rsk                   Save to this file.
+  --force                      Replace an existing output. Without -o, save in place.
+  --accept-proposed            Accept an ambiguous proposed map or a drawn transition-state endpoint.
+  --pin A:B                    Pin drawing atom IDs.
+  --keep-stereo-change         Allow stereo changes.
+  --keep-full                  Save full results.
+  --method METHOD              Override the method.
+  --solvent NAME               Override the solvent.
+  --unit UNIT                  Choose the energy unit.
+
+Exit 0 for a verified transition state or discovered route, 1 for a calculation
+failure, unverified candidate or endpoint-only result, and 2 for usage or
+review errors. The drawing is saved only when there is a result to store.

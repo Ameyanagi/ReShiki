@@ -1260,6 +1260,43 @@ reshiki --cli ts --refine gxtb --from results --out-dir refined
 reshiki --cli ts --refine gxtb --ts TS.xyz --reactant hcn.xyz --product hnc.xyz --out-dir refined
 ```
 
+### Search a drawing
+
+```text
+reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
+    [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+```
+
+Drawing mode runs one arrow using the desktop Calculate card's defaults. The
+arrow must be forward, equilibrium or bent and have a valid reaction preview.
+Omit `--arrow` when exactly one arrow qualifies. Otherwise the command lists
+the arrows with their stable IDs and reaction previews. Resting-state schemes
+require the desktop app.
+
+Use `--pin A:B` for each reactant/product atom pair to fix, using drawing atom
+IDs. `--accept-proposed` confirms an ambiguous mapping or a drawn endpoint
+marked as a transition state. If an independent endpoint optimization changes
+stereochemistry, its result is discarded unless `--keep-stereo-change` is set.
+The command prints review warnings and calculation diagnostics on stderr.
+
+The saved level supplies the method and solvent, with GFN2-xTB in the gas
+phase as the default. `--method` and `--solvent` save overrides to the drawing.
+Use `--solvent gas` to clear the saved solvent. A barrier requires GFN2-xTB or
+g-xTB. `--unit` applies to the summary and any refreshed reaction profiles.
+The default is kcal/mol.
+
+Use `-o OUT.rsk` for a new file. `--force` allows replacing that destination
+or saves in place when `-o` is omitted. The drawing is saved once after
+calculation, including available path orbitals. New calculation results use
+the desktop's light save format unless `--keep-full` is set.
+
+Exit 0 means the search verified a transition state or a discovered route.
+Exit 1 includes unverified searches, endpoint-only calculations and failures.
+An unverified search can still be saved along with independently optimized
+endpoints. Exit 2 means a usage, arrow selection or review error. If nothing
+was stored, the destination is left untouched.
+
 ## path-orbitals
 
 ```text

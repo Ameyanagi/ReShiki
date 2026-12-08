@@ -336,4 +336,4 @@ pub fn commit_store(prepared: PreparedStore<'_>) -> Result<CommittedStore, trans
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
