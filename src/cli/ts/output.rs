@@ -102,7 +102,7 @@ mod report {
     use reshiki_optimize::ts::{
         Event, IMAGINARY_CM1, ReactiveStart, SaddleReason, TsError, TsReport,
     };
-    use reshiki_xtb_worker::protocol::Engine;
+    use reshiki_xtb_worker::protocol::{Engine, Method};
     use serde_json::json;
     use std::{
         fs,
