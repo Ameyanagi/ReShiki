@@ -4,7 +4,7 @@ import { createScenes, sceneOperations } from "./scenes.js";
 const invalid = (message) => Object.assign(new Error(message), { code: "invalid_arguments" });
 // The rule the renderer checks, so a bad prefix fails here, before it is sent.
 const PREFIX = /^[A-Za-z][\w-]{0,63}$/;
-const VIEW = ["rotation", "theme", "background", "quality", "idPrefix", "frame"];
+const VIEW = ["rotation", "theme", "background", "quality", "idPrefix", "frame", "surface"];
 const FRAMES = ["R", "TS", "P"];
 // The calling thread's backend: no worker could start.
 const DIRECT = 0;
@@ -194,6 +194,7 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
               quality: view.quality,
               idPrefix: idPrefix(view.idPrefix),
               frame: view.frame,
+              surface: view.surface,
             }),
           );
         },
