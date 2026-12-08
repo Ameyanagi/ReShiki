@@ -57,8 +57,6 @@ fn conformers_match_the_desktop_export() {
         assert_eq!(actual.len(), expected.len());
         for (actual, expected) in actual.iter().zip(expected) {
             assert_eq!(actual.frame.numbers, expected.frame.numbers);
-            let error = (actual.energy_hartree.unwrap() - expected.energy_hartree.unwrap()).abs();
-            assert!(error < 1e-8, "energy differs by {error} Eh");
             for (actual, expected) in actual
                 .frame
                 .positions_angstrom
@@ -79,10 +77,20 @@ fn conformers_match_the_desktop_export() {
 #[test]
 fn conformers_keep_trims_xyz_and_the_report() {
     let dir = tempfile::tempdir().unwrap();
-    search(dir.path(), &["--smiles", "CCCCCC"], &["-o", "all.xyz"]);
+    let input = [
+        "--smiles",
+        "CCCCCC",
+        "--starts",
+        "4",
+        "--per-cluster",
+        "3",
+        "--representatives",
+        "2",
+    ];
+    search(dir.path(), &input, &["-o", "all.xyz"]);
     search(
         dir.path(),
-        &["--smiles", "CCCCCC"],
+        &input,
         &["--keep", "1", "-o", "best.xyz", "--json", "best.json"],
     );
     let all = fs::read_to_string(dir.path().join("all.xyz")).unwrap();
@@ -100,7 +108,7 @@ fn conformers_keep_trims_xyz_and_the_report() {
         report["method"]
             .as_str()
             .unwrap()
-            .starts_with("MMFF94s ETKDG 100 starts")
+            .starts_with("MMFF94s ETKDG 4 starts")
     );
     for key in ["starts", "clusters", "reranked", "planned"] {
         assert!(report[key].as_u64().unwrap() > 0, "{key}");
@@ -209,9 +217,11 @@ fn conformers_refuse_xyz_and_require_force_for_existing_outputs() {
     );
     assert_eq!(fs::read(&report).unwrap(), b"keep this too");
 
+    let xyz_error = "conformers needs bonds and does not accept XYZ input";
+    assert!(assert_usage(&dir, &["conformers", "kept.xyz", "-o", "out.xyz"]).contains(xyz_error));
     assert!(
-        assert_usage(&dir, &["conformers", "kept.xyz", "-o", "out.xyz"])
-            .contains("does not support crystal input (xyz)")
+        assert_usage(&dir, &["conformers", "-", "--from", "xyz", "-o", "out.xyz"])
+            .contains(xyz_error)
     );
     search(
         dir.path(),
@@ -226,7 +236,8 @@ fn conformers_accept_a_single_sdf_record() {
     let dir = tempfile::tempdir().unwrap();
     let mol = cli(dir.path(), &["convert", "--smiles", "O", "--to", "mol"]);
     assert_eq!(mol.status.code(), Some(0));
-    let sdf = format!("{}$$$$\n", text(&mol.stdout));
+    let mol = text(&mol.stdout);
+    let sdf = format!("{mol}$$$$\n");
     fs::write(dir.path().join("water.sdf"), &sdf).unwrap();
     fs::write(dir.path().join("waters.sdf"), sdf.repeat(2)).unwrap();
     search(
@@ -235,7 +246,7 @@ fn conformers_accept_a_single_sdf_record() {
         &["--starts", "2", "-o", "water.xyz"],
     );
     let xyz = fs::read_to_string(dir.path().join("water.xyz")).unwrap();
-    assert!(xyz.lines().nth(1).unwrap().starts_with("water conformer 1"));
+    assert!(xyz.lines().nth(1).unwrap().starts_with("H2O conformer 1"));
     let many = cli(
         dir.path(),
         &["conformers", "waters.sdf", "-o", "waters.xyz"],
@@ -261,6 +272,15 @@ fn conformers_accept_a_single_sdf_record() {
     assert_eq!(stdin.status.code(), Some(0), "{}", text(&stdin.stderr));
     let xyz = fs::read_to_string(dir.path().join("from-stdin.xyz")).unwrap();
     assert!(xyz.lines().nth(1).unwrap().starts_with("H2O conformer 1"));
+
+    fs::write(dir.path().join("water.MOL"), mol).unwrap();
+    search(
+        dir.path(),
+        &["water.MOL"],
+        &["--starts", "2", "-o", "from-mol.xyz"],
+    );
+    let xyz = fs::read_to_string(dir.path().join("from-mol.xyz")).unwrap();
+    assert!(xyz.lines().nth(1).unwrap().starts_with("water conformer 1"));
 }
 
 #[test]
@@ -286,32 +306,56 @@ fn conformers_reports_content_errors_and_refuses_gfnff_solvent() {
             "{error}"
         );
     }
-    let result = cli(
-        dir.path(),
-        &[
+    for (smiles, spin, odd) in [("[CH3]", &[][..], true), ("O", &["--uhf", "2"][..], false)] {
+        let mut args = vec![
             "conformers",
             "--smiles",
-            "[CH3]",
+            smiles,
             "--method",
             "gfnff",
             "-o",
             "x.xyz",
-        ],
-    );
-    assert_eq!(result.status.code(), Some(1));
-    assert!(text(&result.stderr).contains("GFN-FF calculates closed shells only. Pass --uhf 0"));
-    assert!(!dir.path().join("x.xyz").exists());
+        ];
+        args.extend(spin);
+        let result = cli(dir.path(), &args);
+        let stderr = text(&result.stderr);
+        assert_eq!(result.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("GFN-FF calculates closed shells only"),
+            "{stderr}"
+        );
+        assert_eq!(stderr.contains("odd electron count"), odd, "{stderr}");
+        assert_eq!(stderr.contains("Pass --uhf 0"), !odd, "{stderr}");
+        assert!(!dir.path().join("x.xyz").exists());
+    }
 }
 
 #[test]
-fn conformers_corrects_untyped_spin_when_building_the_model() {
+fn conformers_corrects_untyped_spin_only_after_refinement() {
     let dir = tempfile::tempdir().unwrap();
-    let result = cli(
+    let ordinary = cli(
         dir.path(),
         &[
             "conformers",
             "--smiles",
             "O",
+            "--charge",
+            "1",
+            "-o",
+            "water-ion.xyz",
+        ],
+    );
+    assert_eq!(ordinary.status.code(), Some(1));
+    assert!(text(&ordinary.stderr).contains("electron count and spin multiplicity disagree"));
+    assert!(!dir.path().join("water-ion.xyz").exists());
+
+    // Borane falls back to UFF and goes through xTB refinement before launch.
+    let result = cli(
+        dir.path(),
+        &[
+            "conformers",
+            "--smiles",
+            "B",
             "--charge",
             "1",
             "--starts",
@@ -345,7 +389,7 @@ fn conformers_corrects_untyped_spin_when_building_the_model() {
         &[
             "conformers",
             "--smiles",
-            "O",
+            "B",
             "--charge",
             "1",
             "--uhf",

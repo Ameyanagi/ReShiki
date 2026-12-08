@@ -8,7 +8,10 @@ use super::{
 };
 use crate::calculation_result::{CalcTask, JobConfig, job_for_frame};
 use crate::{calculation_model, geometry::Client, science};
-use reshiki_xtb_jobs::conformers::{self, KCAL_PER_HARTREE, RequestError, Search};
+use reshiki_xtb_jobs::{
+    Failure,
+    conformers::{self, KCAL_PER_HARTREE, RequestError, Search},
+};
 use reshiki_xtb_worker::client::Cancel;
 use serde_json::{Value, json};
 use std::{fs, io::Write, path::Path, sync::Arc};
@@ -53,7 +56,14 @@ pub(super) async fn run(
 
     let stem = match &input.source {
         Source::File(path) => path
-            .file_stem()
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .filter(|ext| {
+                ["rsk", "cdxml", "cdx", "mol"]
+                    .iter()
+                    .any(|kept| ext.eq_ignore_ascii_case(kept))
+            })
+            .and_then(|_| path.file_stem())
             .map(|stem| stem.to_string_lossy().into_owned()),
         _ => None,
     };
@@ -82,10 +92,8 @@ pub(super) async fn run(
             .config
             .check_atoms(ids.len())
             .map_err(|error| failed(&error))?;
-        let (drawn_charge, multiplicity) = science::drawn_state(&doc, atom);
+        let (drawn_charge, _) = science::drawn_state(&doc, atom);
         let charge = request.charge.unwrap_or(drawn_charge);
-        let unpaired = request.uhf.unwrap_or(multiplicity - 1);
-        request.check_spin(unpaired).map_err(request_error)?;
         let cancel = Cancel::default();
         let start =
             calculation_model::start(&doc, &ids, charge, request.uhf, threads, &cancel, |_| {})
@@ -96,10 +104,6 @@ pub(super) async fn run(
             .config
             .check_atoms(frame.numbers.len())
             .map_err(|error| failed(&error))?;
-        let uhf = frame.multiplicity - 1;
-        if uhf != unpaired {
-            request.check_spin(uhf).map_err(request_error)?;
-        }
         if let Some(staged) = start.staged {
             staged.apply(&mut doc);
         }
@@ -107,7 +111,7 @@ pub(super) async fn run(
             task: CalcTask::Conformers,
             method: request.config.minimizer.effective_method(request.method),
             charge,
-            unpaired: uhf,
+            unpaired: frame.multiplicity - 1,
             solvent: None,
             xtb68: false,
             accuracy: None,
@@ -128,7 +132,18 @@ pub(super) async fn run(
             Client::default(),
             None,
         )
-        .map_err(|error| failed(&error))?;
+        .map_err(|error| match error {
+            Failure::Other(message) if message == conformers::CLOSED_SHELL => {
+                // Launch already checked that multiplicity agrees with the electron count.
+                let detail = if frame.multiplicity.is_multiple_of(2) {
+                    "The molecule has an odd electron count, so GFN-FF cannot run it"
+                } else {
+                    "Pass --uhf 0"
+                };
+                CliError::Failed(format!("{message}. {detail}"))
+            }
+            error => failed(&error),
+        })?;
         let (title, _) = conformers::export_name(&doc, &ids, stem, &frame.numbers);
         let mut ensemble = request
             .run_search(&doc, &launch, search, &cancel)
@@ -173,9 +188,7 @@ pub(super) async fn run(
 fn request_error(error: RequestError) -> CliError {
     match error {
         RequestError::Selection(message) => CliError::Usage(message),
-        RequestError::OpenShell => {
-            CliError::Failed(format!("{}. Pass --uhf 0", conformers::CLOSED_SHELL))
-        }
+        RequestError::OpenShell => CliError::Failed(conformers::CLOSED_SHELL.into()),
         RequestError::Calculation(failure) => CliError::Failed(failure.to_string()),
         RequestError::Invalid(message) | RequestError::Export(message) => CliError::Failed(message),
     }

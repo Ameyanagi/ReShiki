@@ -55,7 +55,7 @@ has every help text as the program prints it.
 - `--` ends the options. Every argument after it is the input, so a file
   whose name starts with `-` still works: `reshiki --cli analyze -- -sample.mol`.
 - A lone `-` means standard input, or standard output after `-o`.
-- Usage errors are found before anything is read or written.
+- Exit 2 means the command line, including the selected object, needs to change.
 
 ## Input
 
@@ -608,8 +608,8 @@ SDF, CDXML or ReShiki `.rsk`. Read standard input with `-` and `--from FORMAT`,
 as for [convert](#convert). To search one component of a drawing, pass its
 atom or molecule group ID to `--object`. The search reuses a current 3D model
 or builds a new model with the desktop's preparation settings.
-Charge and spin come from the drawing unless overridden. When building a new
-model, the search can adjust the drawn spin for an odd electron count.
+Charge and spin come from the drawing unless overridden. If xTB refines a new
+starting model, the search can adjust the drawn spin to match the electron count.
 GFN-FF runs closed shells in the gas phase.
 
 The defaults are 100 ETKDG starts minimized with MMFF94s, normal diversity
@@ -645,9 +645,10 @@ card's fixed seed (5395275).
 
 The XYZ contains the lowest-energy conformer first. Its comments give
 relative energy, population, cluster size, charge, multiplicity and absolute
-energy in Eh. The title comes from the molecule label, input file stem or
-molecular formula, in that order. By default the command writes up to 20 ranked
-conformers. `--keep N` limits both outputs to the lowest N, within the desktop's
+energy in Eh. The title comes from the molecule label, the file stem for
+`.rsk`, `.cdxml`, `.cdx` and `.mol` files, or the molecular formula, in that order.
+By default the command writes up to 20 ranked conformers. `--keep N` limits
+both outputs to the lowest N, within the desktop's
 32-conformer export limit. Populations are calculated over the conformers
 written. The JSON report adds the method, start and cluster counts,
 re-ranking counts, notes, best optimization, ranked conformer data,

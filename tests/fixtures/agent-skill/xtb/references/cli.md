@@ -292,7 +292,7 @@ Usage: reshiki --cli conformers (INPUT | - | --smiles S) [--from FORMAT] [--obje
     [--keep N] [--seed N] [--threads N] -o OUT.xyz [--json REPORT.json] [--force]
 
 Search one molecule with the same defaults as Calculate → Conformers.
-Only available in builds with xTB. The input must supply bonds. XYZ input is refused.
+Only available in builds with xTB. The search needs bonds and does not accept XYZ input.
 Read standard input with - and --from FORMAT, as for convert.
 The default is gas phase. GFN-FF requires closed shells and runs in the gas phase.
 XYZ and JSON contain the same ranked conformers, lowest energy first.

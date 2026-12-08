@@ -82,7 +82,7 @@ fn generate(build: &Build, client: &Client, cancel: &Cancel) -> Result<Optimized
 /// Run on a blocking thread. Dropping a pending geometry request stops its worker.
 ///
 /// An explicit spin is used as supplied. Otherwise, start from the drawing's
-/// spin and correct its parity against the newly built model.
+/// spin and correct its parity after xTB refinement of the starting model.
 pub fn start(
     doc: &Document,
     atoms: &[u64],
@@ -96,25 +96,10 @@ pub fn start(
         .first()
         .ok_or(LaunchError::Science(ScienceError::Gone))?;
     let initial_spin = spin.unwrap_or_else(|| science::drawn_state(doc, atom).1 - 1);
-    let mut staged: Option<CalculationModel> = None;
+    let mut unpaired = initial_spin;
+    let mut staged = None;
     loop {
         check_cancel(cancel)?;
-        let unpaired = if spin.is_none()
-            && let Some(points) = staged.as_ref().and_then(|staged| staged.model.points(doc))
-        {
-            let numbers: Vec<_> = points
-                .into_iter()
-                .filter_map(|(symbol, _)| {
-                    crate::chemistry::ELEMENTS
-                        .iter()
-                        .position(|element| element.symbol == symbol)
-                        .and_then(|index| u8::try_from(index).ok())
-                })
-                .collect();
-            refine::unpaired_electrons(&numbers, charge, initial_spin)
-        } else {
-            initial_spin
-        };
         match stages::decide(doc, atoms, charge, unpaired, false, staged.as_ref(), false)? {
             Decision::Ready(launch) => {
                 let mut notes = stages::build_notes(doc, &launch, staged.as_ref()).to_vec();
@@ -164,6 +149,10 @@ pub fn start(
                                 atom: Some(rejected.atom),
                                 message: rejected.message,
                             })?;
+                        if spin.is_none() {
+                            unpaired =
+                                refine::unpaired_electrons(&refined.numbers, charge, initial_spin);
+                        }
                         (refined.model, Some(refined.note))
                     }
                 };

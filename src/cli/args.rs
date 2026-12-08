@@ -1884,6 +1884,9 @@ fn input(command: &str, options: &Options) -> Result<Input, String> {
 }
 
 fn unsupported_crystal_input(command: &str, format: &str) -> String {
+    if (command, format) == ("conformers", "xyz") {
+        return "conformers needs bonds and does not accept XYZ input".into();
+    }
     format!(
         "{command} does not support crystal input ({format}); supported input formats: {}",
         input_formats().join(", ")

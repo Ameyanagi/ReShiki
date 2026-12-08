@@ -109,15 +109,6 @@ impl Request {
         Ok((atom, ids))
     }
 
-    pub fn check_spin(&self, uhf: u32) -> Result<(), RequestError> {
-        let method = self.config.minimizer.effective_method(self.method);
-        if method::accepts_spin(method, uhf) {
-            Ok(())
-        } else {
-            Err(RequestError::OpenShell)
-        }
-    }
-
     /// Use the drawing's current model, or generate one before starting the search.
     pub fn run(
         self,
@@ -133,7 +124,9 @@ impl Request {
         let charge = self.charge.unwrap_or(charge);
         let uhf = self.uhf.unwrap_or(multiplicity - 1);
         let multiplicity = uhf.saturating_add(1);
-        self.check_spin(uhf)?;
+        if !method::accepts_spin(method, uhf) {
+            return Err(RequestError::OpenShell);
+        }
         let client = match &executable {
             Some(path) => Client::new(path.clone(), Default::default())
                 .map_err(|error| Failure::Other(error.to_string()))?,

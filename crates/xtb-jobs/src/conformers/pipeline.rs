@@ -68,6 +68,11 @@ impl Search {
         geometry: Client,
         executable: Option<PathBuf>,
     ) -> Result<Self, Failure> {
+        // Report the method's spin restriction before preparing the drawing.
+        let selected = config.minimizer.effective_method(job.method.xtb_method());
+        if !method::accepts_spin(selected, job.uhf) {
+            return Err(Failure::Other(super::CLOSED_SHELL.into()));
+        }
         let mut prepared =
             Prepared::new(doc, ids).map_err(|error| Failure::Other(error.to_string()))?;
         let positions = launch
@@ -95,10 +100,6 @@ impl Search {
             .into_iter()
             .map(|(a, b, _)| [a, b])
             .collect();
-        let selected = config.minimizer.effective_method(job.method.xtb_method());
-        if !method::accepts_spin(selected, job.uhf) {
-            return Err(Failure::Other(super::CLOSED_SHELL.into()));
-        }
         job.method = run::worker_method(selected);
         job.scf = method::scf_options(selected, || job.scf).unwrap_or_default();
         job.solvent = job.solvent.filter(|_| method::supports_solvent(selected));
