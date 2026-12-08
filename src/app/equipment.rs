@@ -611,18 +611,21 @@ fn with_value<'a>(
     closest(&fits, &wanted)
 }
 
-/// The size differing least from `wanted`, a missing field counting as
-/// Standard, the first on a tie.
+/// The size keeping most of `wanted`, then with fewest fields beyond it (a
+/// missing field reads Standard), the first on a tie.
 fn closest<'a>(sizes: &[&'a Entry], wanted: &BTreeMap<String, String>) -> Option<&'a Entry> {
-    let misses = |e: &Entry| {
+    let distance = |e: &Entry| {
         let variant = &e.definition.variant;
-        (wanted
-            .keys()
-            .filter(|k| variant.get(*k) != wanted.get(*k))
-            .count())
-            + (variant.keys().filter(|k| !wanted.contains_key(*k)).count())
+        (
+            (wanted.iter())
+                .filter(|(k, v)| variant.get(*k) != Some(*v))
+                .count(),
+            (variant.keys())
+                .filter(|k| !wanted.contains_key(*k))
+                .count(),
+        )
     };
-    sizes.iter().copied().min_by_key(|e| misses(e))
+    sizes.iter().copied().min_by_key(|e| distance(e))
 }
 
 impl App {
@@ -691,8 +694,8 @@ impl App {
                 self.error = false;
                 self.tab.connect = None;
                 // A new family's options sit above the cards: bring them into view.
-                let new_family =
-                    (self.equipment.armed.as_ref()).is_none_or(|a| a.family != definition.family);
+                let new_family = self.inspector_tab == InspectorTab::Equipment
+                    && (self.armed_piece()).is_none_or(|a| a.family != definition.family);
                 self.equipment.armed = Some(definition);
                 self.tool = Tool::Equipment;
                 if new_family {

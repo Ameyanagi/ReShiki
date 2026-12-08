@@ -1435,7 +1435,7 @@ fn a_family_offers_one_control_per_variant_field_and_keeps_the_other_values() {
 }
 
 #[test]
-fn standard_reaches_the_plain_size_when_other_sizes_add_different_fields() {
+fn every_size_is_reachable_when_sizes_add_different_fields() {
     let (mut app, _) = App::new();
     let size = |id: &str, fields: &[(&str, &str)]| {
         let mut d = (*builtin::find("reshiki/rbf-100-15").unwrap()).clone();
@@ -1451,6 +1451,7 @@ fn standard_reaches_the_plain_size_when_other_sizes_add_different_fields() {
         size("lab/barb", &[("outlet", "Hose barb")]),
         size("lab/jacket", &[("jacket", "Water")]),
         size("lab/plain", &[]),
+        size("lab/both", &[("outlet", "Hose barb"), ("jacket", "Water")]),
     ];
     libraries.index();
     let sizes: Vec<&Entry> = (libraries.entries.iter())
@@ -1460,6 +1461,9 @@ fn standard_reaches_the_plain_size_when_other_sizes_add_different_fields() {
         let plain = with_value(&sizes, &sizes[from].definition.variant, key, "").unwrap();
         assert_eq!(plain.definition.id, "lab/plain", "from {key}");
     }
+    // Adding a jacket keeps the barb: the size with both is reachable.
+    let both = with_value(&sizes, &sizes[0].definition.variant, "jacket", "Water").unwrap();
+    assert_eq!(both.definition.id, "lab/both");
 }
 
 #[test]
