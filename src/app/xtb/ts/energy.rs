@@ -9,8 +9,6 @@ use crate::app::{App, Message};
 use iced::widget::column;
 use iced::{Element, Task};
 use reshiki::document::Document;
-#[cfg(test)]
-use reshiki::qcdata;
 use reshiki::qcdata::{CalcResult, Frame};
 pub(super) use reshiki::reaction_energy::EndpointResult;
 #[cfg(not(target_arch = "wasm32"))]
@@ -20,9 +18,6 @@ pub(in crate::app::xtb) use reshiki::reaction_energy::{matching_thermo, scheme_r
 use reshiki::science::{self, Freshness};
 pub(in crate::app::xtb) use reshiki::xtb_data::species::Species;
 use std::sync::{Arc, Weak};
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-use reshiki::qcdata::KCAL_PER_HARTREE;
 
 #[derive(Default)]
 pub(in crate::app::xtb) struct State {
