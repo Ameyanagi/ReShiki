@@ -3653,44 +3653,67 @@ fn using_a_step_retags_the_complex_with_that_steps_level() {
 }
 
 /// Step 0 of the complex's first whole optimization is its placement, which
-/// no stored optimization produced: its level is unknown, so the complex is
-/// no longer tagged for reuse, instead of keeping the water tag on gas
-/// coordinates.
+/// no other stored optimization produced, even when the optimization barely
+/// moved it: its level is unknown, so the complex forgets its route instead
+/// of keeping the water tag on gas coordinates. The next water search then
+/// optimizes each reactant in a model of its own and builds a fresh complex.
 #[test]
-fn step_zero_of_a_first_optimization_drops_the_complex_tag() {
-    let (mut app, _, [cl, ..], _) = two_to_two_search();
-    app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
-    app.tab.selected = vec![cl];
-    app.xtb_set_level(crate::app::xtb::level::Level {
-        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
-        solvent: Some("water"),
-    });
-    send(&mut app, XtbAction::Run);
-    let start = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
-    let start = start.frame.positions_angstrom.clone();
-    let end: Vec<_> = start.iter().map(|&[x, y, z]| [x + 0.05, y, z]).collect();
-    app.xtb_test_finish_optimization(&start, &end);
-    if matches!(
-        app.tab.xtb.outcome,
-        Some(crate::app::xtb::Outcome::Review(_))
-    ) {
-        send(&mut app, XtbAction::ApplyAnyway);
+fn step_zero_of_a_first_optimization_forgets_the_complex_route() {
+    for shift in [0.05, 0.0005] {
+        let (mut app, arrow, [cl, ..], _) = two_to_two_search();
+        let water = crate::app::xtb::level::Level {
+            method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+            solvent: Some("water"),
+        };
+        app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
+        app.tab.selected = vec![cl];
+        app.xtb_set_level(water);
+        send(&mut app, XtbAction::Run);
+        let start = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
+        let start = start.frame.positions_angstrom.clone();
+        let end: Vec<_> = start.iter().map(|&[x, y, z]| [x + shift, y, z]).collect();
+        app.xtb_test_finish_optimization(&start, &end);
+        if matches!(
+            app.tab.xtb.outcome,
+            Some(crate::app::xtb::Outcome::Review(_))
+        ) {
+            send(&mut app, XtbAction::ApplyAnyway);
+        }
+        let optimized = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+        let complex = |app: &App| {
+            app.tab
+                .doc
+                .models
+                .iter()
+                .find_map(|m| m.encounter.clone())
+                .expect("the complex stays marked")
+        };
+        assert_eq!(complex(&app).solvent.as_deref(), Some("water"));
+        app.xtb_show_result(&optimized);
+        send(&mut app, XtbAction::Palette(palette::Action::Step(0)));
+        send(&mut app, XtbAction::Palette(palette::Action::UseStep));
+        assert!(app.status.contains("step 0"), "{shift}: {}", app.status);
+        assert!(
+            complex(&app).form.is_empty(),
+            "{shift}: {:?}",
+            complex(&app)
+        );
+        calculate(&mut app, arrow);
+        for _ in 0..4 {
+            assert!(
+                app.tab.xtb.energy_state.in_progress(),
+                "{shift}: {}",
+                app.status
+            );
+            optimize_species(&mut app);
+        }
+        let run = app.tab.xtb.run.as_ref().expect("the search starts");
+        assert!(run.ts.is_some(), "{shift}: {}", app.status);
+        assert!(
+            run.generated.is_some(),
+            "{shift}: a fresh complex is staged"
+        );
     }
-    let water = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
-    let tag = |app: &App| {
-        app.tab
-            .doc
-            .models
-            .iter()
-            .find_map(|m| m.encounter.as_ref())
-            .map(|complex| complex.solvent.clone())
-    };
-    assert_eq!(tag(&app), Some(Some("water".into())), "{}", app.status);
-    app.xtb_show_result(&water);
-    send(&mut app, XtbAction::Palette(palette::Action::Step(0)));
-    send(&mut app, XtbAction::Palette(palette::Action::UseStep));
-    assert!(app.status.contains("step 0"), "{}", app.status);
-    assert_eq!(tag(&app), None);
 }
 
 /// Cancelling a re-run partway leaves the drawing's complex in place: the
