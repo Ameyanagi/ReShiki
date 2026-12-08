@@ -346,3 +346,91 @@ fn stroked_bounds_match_the_filled_outlines() {
         }
     }
 }
+
+#[test]
+fn crossing_caps_match_isolated_bonds_in_a_chain() {
+    let doc = drawing(
+        &[(-21., 0.), (21., 0.), (42., 36.373066)],
+        &[(0, 1, 1, "plain"), (1, 2, 1, "plain")],
+    );
+    check_crossing_caps(doc);
+}
+
+#[test]
+fn crossing_caps_match_isolated_bonds_in_a_ring() {
+    for order in [1, 2] {
+        let doc = drawing(
+            &[
+                (-21., 0.),
+                (21., 0.),
+                (42., 36.373066),
+                (21., 72.74613),
+                (-21., 72.74613),
+                (-42., 36.373066),
+            ],
+            &[
+                (0, 1, order, "plain"),
+                (1, 2, 1, "plain"),
+                (2, 3, 1, "plain"),
+                (3, 4, 1, "plain"),
+                (4, 5, 1, "plain"),
+                (5, 0, 1, "plain"),
+            ],
+        );
+        check_crossing_caps(doc);
+    }
+}
+
+fn check_crossing_caps(mut doc: Document) {
+    // Sample both sides of the crossing at high resolution. The atom ends
+    // are outside the crop where the joined and isolated bonds can differ.
+    use resvg::{tiny_skia, usvg};
+    let add_crossing = |doc: &mut Document| {
+        let a = doc.add_atom("C", Point::new(0., -21.));
+        let b = doc.add_atom("C", Point::new(0., 21.));
+        doc.add_bond(a, b, 1, "plain");
+    };
+    let order = doc.bonds[0].order;
+    let mut isolated = drawing(&[(-21., 0.), (21., 0.)], &[(0, 1, order, "plain")]);
+    // A ring double bond has its second rail on the inside.
+    if order == 2 {
+        isolated.bonds[0].double_position = crate::bonds::DoublePosition::Right;
+    }
+    add_crossing(&mut isolated);
+    add_crossing(&mut doc);
+
+    let raster = |parts| {
+        let lo = Point::new(-10., -4.);
+        let hi = Point::new(10., 12.);
+        let svg = super::svg::render_part(parts, lo, hi);
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+        let mut pixels = tiny_skia::Pixmap::new(640, 512).unwrap();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(32., 32.),
+            &mut pixels.as_mut(),
+        );
+        pixels
+    };
+    for (pass, parts) in [
+        ("canvas", primitives as fn(&Document) -> _),
+        ("SVG", vector_primitives),
+    ] {
+        let expected = raster(parts(&isolated));
+        let joined = parts(&doc);
+        if pass == "SVG" {
+            assert!(lines(&joined).iter().any(|(points, ..)| points.len() > 2));
+        }
+        let actual = raster(joined);
+        let different = expected
+            .pixels()
+            .iter()
+            .zip(actual.pixels())
+            .filter(|(a, b)| a.alpha().abs_diff(b.alpha()) > 100)
+            .count();
+        assert!(
+            different < 35,
+            "{pass}, order {order}: {different} pixels differ near the caps",
+        );
+    }
+}

@@ -120,10 +120,10 @@ fn inks(primitives: &[Primitive]) -> Vec<Ink> {
                 style,
                 filled,
             } => {
-                // Ring circles and arcs are curves that take their ring's
-                // bond color; only straight bond ink identifies a bond.
+                // Curved ring strokes can borrow a bond color. A filled
+                // outline with curved crossing caps is still bond ink.
                 let curve = commands.iter().any(|c| matches!(c, PathCommand::Cubic(..)));
-                let owner = owner(style.stroke).filter(|_| !curve);
+                let owner = owner(style.stroke).filter(|_| *filled || !curve);
                 for path in flattened(commands) {
                     if *filled {
                         out.push(Ink {

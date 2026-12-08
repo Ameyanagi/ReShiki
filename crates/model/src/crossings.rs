@@ -1,6 +1,7 @@
 //! Drawing depth at crossings; never changes chemical connectivity.
 use crate::{
     document::{Document, Point},
+    graphics::{GraphicStyle, PathCommand},
     scene::Primitive,
 };
 mod depth;
@@ -1109,6 +1110,165 @@ pub fn cut(mut primitives: Vec<Primitive>, gaps: &[Gap]) -> Vec<Primitive> {
             .collect();
     }
     primitives
+}
+
+/// Straight bond bodies can be filled outlines or mitred vector strokes.
+/// Round just their new clearance edges after all gaps have been applied.
+/// Ordinary stroked lines already have round caps.
+pub(crate) fn cut_bond(primitives: Vec<Primitive>, gaps: &[Gap]) -> Vec<Primitive> {
+    if gaps.is_empty() {
+        return primitives;
+    }
+    let mut out = Vec::new();
+    for primitive in primitives {
+        let ends = match &primitive {
+            Primitive::Polygon(points) | Primitive::Polyline { points, .. } => {
+                cut_ends(&primitive, points, gaps)
+            }
+            _ => Vec::new(),
+        };
+        for part in cut(vec![primitive], gaps) {
+            match part {
+                Primitive::Polygon(points) if !ends.is_empty() => {
+                    out.push(round_outline(points, &ends));
+                }
+                Primitive::Polyline {
+                    ref points, width, ..
+                } if !ends.is_empty() => {
+                    let mut commands = Vec::new();
+                    for &point in points {
+                        if let Some(end) = ends.iter().find(|end| end.contains(point)) {
+                            let outward = end.outward();
+                            let radius = width * 0.5;
+                            let a = point.offset(-outward.y * radius, outward.x * radius);
+                            let b = point.offset(outward.y * radius, -outward.x * radius);
+                            // Extend into the stroke to avoid an antialiased seam
+                            // without changing its editable mitred joins.
+                            let overlap = radius * 0.5;
+                            commands.extend([
+                                PathCommand::Move(
+                                    a.offset(-outward.x * overlap, -outward.y * overlap),
+                                ),
+                                PathCommand::Line(a),
+                            ]);
+                            commands.extend(cap(a, b, outward, radius));
+                            commands.extend([
+                                PathCommand::Line(
+                                    b.offset(-outward.x * overlap, -outward.y * overlap),
+                                ),
+                                PathCommand::Close,
+                            ]);
+                        }
+                    }
+                    out.push(part);
+                    if !commands.is_empty() {
+                        out.push(filled_cap(commands));
+                    }
+                }
+                _ => out.push(part),
+            }
+        }
+    }
+    out
+}
+
+struct CutEnd {
+    gap: Gap,
+    bound: f32,
+    direction: f32,
+}
+
+impl CutEnd {
+    fn contains(&self, point: Point) -> bool {
+        (projection(point, self.gap) - self.bound).abs() < 0.001
+    }
+
+    fn outward(&self) -> Point {
+        Point::new(
+            self.gap.axis.x * self.direction,
+            self.gap.axis.y * self.direction,
+        )
+    }
+}
+
+fn cut_ends(primitive: &Primitive, points: &[Point], gaps: &[Gap]) -> Vec<CutEnd> {
+    gaps.iter()
+        .filter(|gap| on_rail(primitive, gap))
+        .flat_map(|&gap| {
+            let (lo, hi) = points
+                .iter()
+                .map(|p| projection(*p, gap))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), s| {
+                    (lo.min(s), hi.max(s))
+                });
+            [(gap.low, 1.), (gap.high, -1.)]
+                .into_iter()
+                .filter(move |(bound, _)| lo < *bound && *bound < hi)
+                .map(move |(bound, direction)| CutEnd {
+                    gap,
+                    bound,
+                    direction,
+                })
+        })
+        .collect()
+}
+
+fn round_outline(points: Vec<Point>, ends: &[CutEnd]) -> Primitive {
+    let mut commands = vec![PathCommand::Move(points[0])];
+    let mut rounded = false;
+    for (a, b) in crate::polygon::closed_edges(&points) {
+        if let Some(end) = ends.iter().find(|end| end.contains(a) && end.contains(b)) {
+            let reach = a.distance(b).min(end.gap.min) * 0.5;
+            commands.extend(cap(a, b, end.outward(), reach));
+            rounded = true;
+        } else {
+            commands.push(PathCommand::Line(b));
+        }
+    }
+    if rounded {
+        commands.push(PathCommand::Close);
+        filled_cap(commands)
+    } else {
+        Primitive::Polygon(points)
+    }
+}
+
+/// Two quarter arcs. Clearance already budgets the rear stroke's radius.
+fn cap(a: Point, b: Point, outward: Point, reach: f32) -> [PathCommand; 2] {
+    const CUBIC_QUARTER: f32 = 0.552_284_8;
+    let middle = a.lerp(b, 0.5);
+    let (x, y) = (outward.x * reach, outward.y * reach);
+    let tip = middle.offset(x, y);
+    let tangent = |p: Point| {
+        tip.offset(
+            (p.x - middle.x) * CUBIC_QUARTER,
+            (p.y - middle.y) * CUBIC_QUARTER,
+        )
+    };
+    [
+        PathCommand::Cubic(
+            a.offset(x * CUBIC_QUARTER, y * CUBIC_QUARTER),
+            tangent(a),
+            tip,
+        ),
+        PathCommand::Cubic(
+            tangent(b),
+            b.offset(x * CUBIC_QUARTER, y * CUBIC_QUARTER),
+            b,
+        ),
+    ]
+}
+
+fn filled_cap(commands: Vec<PathCommand>) -> Primitive {
+    Primitive::Path {
+        commands,
+        style: GraphicStyle {
+            width_pt: 0.,
+            fill: Some(crate::palette::Color::Ink),
+            ..Default::default()
+        },
+        filled: true,
+    }
 }
 #[cfg(test)]
 mod cage_tests;

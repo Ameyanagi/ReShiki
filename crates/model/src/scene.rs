@@ -3990,7 +3990,7 @@ fn push_bond(
     if let Some(length) = frame.head {
         head(&mut pieces, tip, ux, uy, length);
     }
-    finish_bond_paint(scene, out, b, bond_index, bond_start, pieces, ink_sources);
+    finish_bond_paint(scene, out, b, bond_index, pieces, ink_sources);
     collect_joined_outlines(scene, out, joined, bond_start, b);
     recolor_bond(out, bond_start, b);
 }
@@ -4002,7 +4002,6 @@ fn finish_bond_paint(
     out: &mut Vec<Primitive>,
     b: &Bond,
     bond_index: usize,
-    bond_start: usize,
     pieces: Vec<BondPiece>,
     ink_sources: Option<&mut Vec<(DepthField, Vec<Primitive>)>>,
 ) {
@@ -4016,19 +4015,21 @@ fn finish_bond_paint(
             sources.push((field, vec![piece.primitive.clone()]));
         }
     }
+    let gaps = scene
+        .crossing_gaps
+        .get(bond_index)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     if !scene.opacity.has_visibility() {
-        out.extend(pieces.into_iter().map(|piece| piece.primitive));
-        cut_bond_crossings(scene, out, bond_index, bond_start);
+        let primitives = pieces.into_iter().map(|piece| piece.primitive);
+        if gaps.is_empty() {
+            out.extend(primitives);
+        } else {
+            out.extend(crate::crossings::cut_bond(primitives.collect(), gaps));
+        }
     } else {
         for BondPiece { primitive, depth } in pieces {
-            let cut = crate::crossings::cut(
-                vec![primitive],
-                scene
-                    .crossing_gaps
-                    .get(bond_index)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-            );
+            let cut = crate::crossings::cut_bond(vec![primitive], gaps);
             if let Some(rail) = depth {
                 out.extend(scene.opacity.rail_parts(scene.doc, b, &rail, cut));
             } else {
@@ -4451,18 +4452,6 @@ fn stroked_outline(
     }
     parts
 }
-fn cut_bond_crossings(
-    scene: BondScene<'_, '_>,
-    out: &mut Vec<Primitive>,
-    bond_index: usize,
-    bond_start: usize,
-) {
-    let BondScene { crossing_gaps, .. } = scene;
-    if let Some(gaps) = crossing_gaps.get(bond_index).filter(|g| !g.is_empty()) {
-        let bond_primitives = out.drain(bond_start..).collect();
-        out.extend(crate::crossings::cut(bond_primitives, gaps));
-    }
-}
 fn collect_joined_outlines(
     scene: BondScene<'_, '_>,
     out: &mut Vec<Primitive>,
@@ -4475,7 +4464,7 @@ fn collect_joined_outlines(
         use crate::graphics::PathCommand;
         let mut secondary = Vec::new();
         for primitive in out.drain(bond_start..) {
-            let (alpha, primitive) = take_opacity(primitive);
+            let (alpha, mut primitive) = take_opacity(primitive);
             if let Primitive::Polygon(points) = primitive {
                 if let Some(first) = points.first() {
                     let commands = joined.fills.entry((b.color, alpha.to_bits())).or_default();
@@ -4483,6 +4472,19 @@ fn collect_joined_outlines(
                     commands.extend(points.iter().skip(1).copied().map(PathCommand::Line));
                     commands.push(PathCommand::Close);
                 }
+            } else if let Primitive::Path {
+                commands,
+                style,
+                filled: true,
+            } = &mut primitive
+                && style.width_pt == 0.
+            {
+                // Cap contours and adjoining outlines share one fill.
+                joined
+                    .fills
+                    .entry((b.color, alpha.to_bits()))
+                    .or_default()
+                    .append(commands);
             } else if let Primitive::Polyline { points, width, .. } = &primitive
                 && let &[first, last] = points.as_slice()
             {
