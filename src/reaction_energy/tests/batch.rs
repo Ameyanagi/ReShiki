@@ -236,7 +236,7 @@ fn stage<'a>(
 }
 
 fn capture_events(case: &str) -> impl Iterator<Item = Value> + '_ {
-    CAPTURE.lines().filter_map(|line| {
+    CAPTURE.lines().filter_map(move |line| {
         let (label, json) = line.split_once('\t')?;
         (label == case).then(|| serde_json::from_str(json).unwrap())
     })
