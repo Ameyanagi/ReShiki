@@ -621,7 +621,7 @@ async fn placing_an_mo_diagram_reveals_it_beside_compact_properties() {
         let viewport = iced::Size::new(app.canvas_column_width(), height);
         let _ = app.update(Message::Viewport(viewport));
         let (lo, hi) = scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
-        app.tab.camera.center = Point::new(hi.x + 480., lo.y + 150.);
+        app.tab.camera.center = Point::new(hi.x + 320., lo.y + 150.);
         app.tab.camera.zoom = 0.55;
         let before = app.tab.camera;
 
@@ -1492,6 +1492,48 @@ fn a_pending_mo_picture_retires_when_its_source_geometry_changes() {
     assert!(app.tab.xtb.orbitals.pending_pictures.is_empty());
     assert_eq!(app.status, "The orbital no longer matches this molecule");
     assert!(app.status.chars().count() <= 60);
+}
+
+#[test]
+fn restyling_an_old_diagram_is_one_edit_and_preserves_its_affine_scale() {
+    use reshiki::{document::Point, graphics::MoLayout};
+
+    let mut app = tab();
+    app.tab.doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk"
+    ))
+    .unwrap();
+    let g = &mut app.tab.doc.graphics[0];
+    g.axis_x = Point::new(g.axis_x.x, 25.);
+    g.axis_y = Point::new(-38., g.axis_y.y);
+    let id = g.id;
+    let before = app.tab.doc.clone();
+    let style = &before.drawing_style;
+    let old = &before.graphics[0];
+    let (w, h) = old.mo.as_ref().unwrap().natural_size(style);
+    let frames = app.tab.history.frames();
+    act(
+        &mut app,
+        Action::EditDiagram(id, DiagramEdit::Restyle(MoLayout::Aligned)),
+    );
+    let restyled = &app.tab.doc.graphics[0];
+    let mo = restyled.mo.as_ref().unwrap();
+    assert_eq!(mo.layout, MoLayout::Aligned);
+    let (new_w, new_h) = mo.natural_size(style);
+    assert_eq!(restyled.origin, old.origin);
+    assert_eq!(
+        restyled.axis_x,
+        Point::new(old.axis_x.x * (new_w / w), old.axis_x.y * (new_w / w))
+    );
+    assert_eq!(
+        restyled.axis_y,
+        Point::new(old.axis_y.x * (new_h / h), old.axis_y.y * (new_h / h))
+    );
+    assert_eq!(app.tab.history.frames(), frames + 1);
+    let reopened = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(reopened.graphics[0], *restyled);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
 }
 
 #[test]

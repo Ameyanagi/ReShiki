@@ -3166,34 +3166,36 @@ impl App {
         } else {
             row![text("Not linked: reruns leave it unchanged").size(11)]
         };
-        Some(
-            column![
-                section("MO diagram"),
-                stepper(
-                    "Levels below HOMO",
-                    ["mo-diagram-below-less", "mo-diagram-below-more"],
-                    mo.below,
-                    DiagramEdit::Below
+        let mut body = column![
+            section("MO diagram"),
+            stepper(
+                "Levels below HOMO",
+                ["mo-diagram-below-less", "mo-diagram-below-more"],
+                mo.below,
+                DiagramEdit::Below
+            ),
+            stepper(
+                "Levels above LUMO",
+                ["mo-diagram-above-less", "mo-diagram-above-more"],
+                mo.above,
+                DiagramEdit::Above
+            ),
+            link,
+            accessible_command(
+                "mo-diagram-remove-pictures",
+                "Remove pictures",
+                "Remove pictures"
+            )
+            .on_press_maybe((!mo.pictures.is_empty()).then(|| send(DiagramEdit::RemovePictures))),
+        ];
+        if mo.layout == reshiki::graphics::MoLayout::Legacy {
+            body = body.push(
+                accessible_command("mo-diagram-restyle", "Restyle MO diagram", "Restyle").on_press(
+                    send(DiagramEdit::Restyle(reshiki::graphics::MoLayout::Aligned)),
                 ),
-                stepper(
-                    "Levels above LUMO",
-                    ["mo-diagram-above-less", "mo-diagram-above-more"],
-                    mo.above,
-                    DiagramEdit::Above
-                ),
-                link,
-                accessible_command(
-                    "mo-diagram-remove-pictures",
-                    "Remove pictures",
-                    "Remove pictures"
-                )
-                .on_press_maybe(
-                    (!mo.pictures.is_empty()).then(|| send(DiagramEdit::RemovePictures))
-                ),
-            ]
-            .spacing(8)
-            .into(),
-        )
+            );
+        }
+        Some(body.spacing(8).into())
     }
 
     /// Returns the Import tab's focus task. `None` lets update_inner's

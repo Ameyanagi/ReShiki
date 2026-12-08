@@ -2,7 +2,7 @@
 use super::{App, Choice, Figure, OrbitalRef, Settings, Stored, View, levels, science};
 use crate::app::shortcuts::undo_key;
 use reshiki::document::{Document, Point};
-use reshiki::graphics::{Graphic, GraphicStyle, MoDiagram, MoPicture};
+use reshiki::graphics::{Graphic, GraphicStyle, MoDiagram, MoLayout, MoPicture};
 use reshiki::scene;
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub(crate) enum DiagramEdit {
     Below(u8),
     Above(u8),
+    Restyle(MoLayout),
     Unlink,
     RemovePictures,
     Remove,
@@ -472,6 +473,9 @@ impl App {
             }
             DiagramEdit::Above(value) => {
                 edit_layout(&mut self.tab.doc, id, |mo| mo.above = value.min(8))
+            }
+            DiagramEdit::Restyle(layout) => {
+                edit_layout(&mut self.tab.doc, id, |mo| mo.layout = layout)
             }
             DiagramEdit::Unlink => edit_layout(&mut self.tab.doc, id, |mo| mo.linked = false),
             DiagramEdit::RemovePictures => {

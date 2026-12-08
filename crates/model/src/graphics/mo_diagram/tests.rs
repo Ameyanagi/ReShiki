@@ -51,6 +51,7 @@ fn wide_water() -> MoDiagram {
         )],
     );
     mo.below = 4;
+    mo.layout = MoLayout::Legacy;
     mo
 }
 
@@ -100,7 +101,8 @@ fn picture(result: &str, column: u8, spin: Spin, index: u32) -> MoPicture {
 
 #[test]
 fn closed_shell_labels_and_orders_degenerate_bars() {
-    let mo = benzene();
+    let mut mo = benzene();
+    mo.layout = MoLayout::Legacy;
     let layout = Layout::new(&mo, &style::DEFAULT);
     let c = &layout.columns[0];
     assert_eq!(
@@ -182,8 +184,8 @@ fn default_diagram_places_each_bar_at_its_energy_on_the_ev_axis() {
         );
     }
     assert!(
-        bars[3].1.x <= bars[4].0.x || bars[4].1.x <= bars[3].0.x,
-        "the two close occupied bars need separate horizontal slots"
+        bars[3].0.x == bars[4].0.x && bars[3].1.x == bars[4].1.x,
+        "close occupied bars align at distinct heights"
     );
 }
 
@@ -266,7 +268,9 @@ fn a_break_just_below_the_homo_keeps_the_frontier_gap_continuous() {
 
 #[test]
 fn reopening_an_unbroken_version_50_diagram_leaves_its_frame_and_version_unchanged() {
-    let graphic = placed(diels_alder(), &style::DEFAULT);
+    let mut mo = diels_alder();
+    mo.layout = MoLayout::Legacy;
+    let graphic = placed(mo, &style::DEFAULT);
     let opened = read_native(graphic.clone()).unwrap();
     assert_eq!(opened.graphics[0], graphic);
     let saved = Document::from_json(&opened.file_json().unwrap()).unwrap();
@@ -310,7 +314,7 @@ fn reopening_a_linear_wide_diagram_refits_the_frame_once() {
 fn crowded_diels_alder_levels_have_separate_label_leaders() {
     let mo = diels_alder();
     let layout = Layout::new(&mo, &style::DEFAULT);
-    assert!(layout.label_leaders.len() >= 3);
+    assert!(layout.label_leaders.len() >= 2);
     assert_separate_label_leaders(&layout);
 }
 
@@ -326,16 +330,21 @@ fn near_degenerate_benzene_levels_have_separate_label_leaders() {
 }
 
 fn assert_separate_label_leaders(layout: &Layout) {
-    use crate::atom_labels::segment_hits_rect;
-
+    let cross =
+        |a: Point, b: Point, c: Point| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
     for (i, first) in layout.label_leaders.iter().enumerate() {
         for second in layout.label_leaders.iter().skip(i + 1) {
             for a in first.windows(2) {
                 for b in second.windows(2) {
-                    let lo = Point::new(b[0].x.min(b[1].x), b[0].y.min(b[1].y));
-                    let hi = Point::new(b[0].x.max(b[1].x), b[0].y.max(b[1].y));
+                    let intersects = cross(a[0], a[1], b[0]) * cross(a[0], a[1], b[1]) < 0.
+                        && cross(b[0], b[1], a[0]) * cross(b[0], b[1], a[1]) < 0.;
+                    let endpoint_hits = |p: Point, q: &[Point]| {
+                        crate::graphics::segment_distance(p, q[0], q[1]) < 1e-4
+                    };
                     assert!(
-                        !segment_hits_rect(a[0], a[1], lo, hi),
+                        !intersects
+                            && !a.iter().any(|&p| endpoint_hits(p, b))
+                            && !b.iter().any(|&p| endpoint_hits(p, a)),
                         "leaders cross between {a:?} and {b:?}"
                     );
                 }
@@ -354,7 +363,8 @@ fn opening_a_legacy_mo_diagram_preserves_its_label_size_and_affine_scale() {
             font_family: "Liberation Sans".into(),
             ..style::DEFAULT.clone()
         };
-        let mo = diels_alder();
+        let mut mo = diels_alder();
+        mo.layout = MoLayout::Legacy;
         let layout = Layout::new(&mo, doc_style);
         assert!(layout.width > LEGACY_WIDTH);
         let mut graphic = placed(mo, doc_style);
@@ -440,7 +450,7 @@ fn range_includes_whole_groups_and_separates_close_levels() {
     assert!(
         groups
             .windows(2)
-            .all(|pair| pair[1].label_y - pair[0].label_y >= 1.45 * em - 0.001)
+            .all(|pair| pair[1].label_y - pair[0].label_y >= 1.28 * em - 0.001)
     );
     mo.columns[0].occupied = None;
     let layout = Layout::new(&mo, &style::DEFAULT);
@@ -448,8 +458,8 @@ fn range_includes_whole_groups_and_separates_close_levels() {
 }
 
 #[test]
-fn open_shell_draws_two_columns_with_only_frontier_labels() {
-    let mo = MoDiagram::new(
+fn the_saved_open_shell_layout_draws_only_frontier_labels() {
+    let mut mo = MoDiagram::new(
         1,
         "old".into(),
         vec![
@@ -457,6 +467,7 @@ fn open_shell_draws_two_columns_with_only_frontier_labels() {
             column(Spin::Beta, "β", &[-13., -9., -4., -2.], 1),
         ],
     );
+    mo.layout = MoLayout::Legacy;
     let layout = Layout::new(&mo, &style::DEFAULT);
     assert!(layout.columns[0].left < layout.columns[1].left);
     let g = placed(mo, &style::DEFAULT);
@@ -509,7 +520,7 @@ fn open_shell_rows_keep_the_gap_and_both_columns_in_energy_order() {
             .windows(2)
             .all(|pair| pair[0].label_y < pair[1].label_y)
     );
-    let spacing = 1.45 * layout.font.size();
+    let spacing = 1.28 * layout.font.size();
     for c in &layout.columns {
         assert!(
             c.groups
@@ -527,7 +538,7 @@ fn open_shell_rows_keep_the_gap_and_both_columns_in_energy_order() {
         layout
             .labels
             .iter()
-            .any(|label| label.text == "gap 0.50 eV")
+            .any(|label| label.text == "ΔE = 0.50 eV")
     );
 }
 
@@ -594,7 +605,7 @@ fn beta_without_occupations_keeps_the_alpha_frontier_rows_apart() {
         !layout
             .labels
             .iter()
-            .any(|label| label.text.starts_with("gap"))
+            .any(|label| label.text.starts_with("ΔE"))
     );
     assert!(
         !layout
@@ -891,7 +902,7 @@ fn native_version_and_validation_cover_mo_diagram_data() {
         graphics: vec![g.clone()],
         ..Document::default()
     };
-    assert_eq!(doc.file_version(), MO_ENERGY_AXES);
+    assert_eq!(doc.file_version(), MO_LAYOUT_STYLES);
     assert!(doc.validate().is_ok());
     let variants: [fn(&mut MoDiagram); 10] = [
         |mo| mo.columns.clear(),
@@ -1058,7 +1069,7 @@ fn a_group_below_the_homo_is_named_by_its_level_nearest_the_gap() {
     );
     let (_, labels) = placed(mo, &style::DEFAULT).mo_parts(&style::DEFAULT);
     let texts: Vec<_> = labels.iter().map(|a| a.text.as_str()).collect();
-    assert!(texts.contains(&"HOMO−2  −11.47 eV · 2-fold"), "{texts:?}");
+    assert!(texts.contains(&"HOMO−2  −11.47 · 2-fold"), "{texts:?}");
     assert!(!texts.iter().any(|t| t.starts_with("HOMO−3")));
 }
 
@@ -1076,7 +1087,7 @@ fn shared_open_shell_orbitals_take_the_alpha_gap() {
     );
     let (_, labels) = placed(mo, &style::DEFAULT).mo_parts(&style::DEFAULT);
     let texts: Vec<_> = labels.iter().map(|a| a.text.as_str()).collect();
-    assert!(texts.contains(&"gap 15.41 eV"), "{texts:?}");
+    assert!(texts.contains(&"ΔE = 15.41 eV"), "{texts:?}");
     assert!(!texts.iter().any(|t| t.contains("−0.00")));
 }
 
@@ -1086,7 +1097,7 @@ fn the_gap_follows_the_summary_rule_for_separate_spins() {
         let (_, labels) = placed(mo, &style::DEFAULT).mo_parts(&style::DEFAULT);
         labels
             .into_iter()
-            .find(|a| a.text.starts_with("gap"))
+            .find(|a| a.text.starts_with("ΔE"))
             .map(|a| a.text)
     };
     let ev = [-16.33, -10.88, 5.44];
@@ -1102,12 +1113,12 @@ fn the_gap_follows_the_summary_rule_for_separate_spins() {
     // Equal energies but separate spins: the extremes of both.
     assert_eq!(
         gap(unrestricted(2, Some(1))).as_deref(),
-        Some("gap 0.00 eV")
+        Some("ΔE = 0.00 eV")
     );
     // xtb68 conventions take the α frontier.
     let mut mo = unrestricted(2, Some(1));
     mo.alpha_gap = true;
-    assert_eq!(gap(mo).as_deref(), Some("gap 16.32 eV"));
+    assert_eq!(gap(mo).as_deref(), Some("ΔE = 16.32 eV"));
     // A spin without occupations: no gap, as the Summary omits it.
     assert_eq!(gap(unrestricted(2, None)), None);
     // An H atom: α's only level filled, β's empty; neither spin has a whole frontier.
@@ -1296,4 +1307,80 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
             }
         }
     }
+}
+
+#[test]
+fn new_diagrams_align_crowded_levels_and_use_a_tighter_axis() {
+    // Teaching-site 1-ethylcyclopentene, matching the seven displayed levels
+    // in the version-50 fixture.
+    let mut mo = MoDiagram::new(
+        1,
+        "ethylcyclopentene".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-10.8992, -10.7039, -10.353, -8.9093, 1.6281, 7.3399, 7.7837],
+            4,
+        )],
+    );
+    mo.below = 3;
+    let style = &style::DEFAULT;
+    let layout = Layout::new(&mo, style);
+    let column = &layout.columns[0];
+    let bars: Vec<_> = column
+        .groups
+        .iter()
+        .flat_map(|g| column.bars(g, layout.font.size()))
+        .collect();
+    assert_eq!(bars.len(), 7);
+    assert!(
+        bars.iter()
+            .all(|&(_, left, right)| (left, right) == (bars[0].1, bars[0].2)),
+        "nearby distinct energies share the same bar column"
+    );
+    assert!(
+        layout
+            .labels
+            .iter()
+            .any(|label| label.text == "Energy (eV)")
+    );
+    assert!(
+        layout.labels.iter().any(|label| label.text == "−12")
+            && layout.labels.iter().any(|label| label.text == "8")
+            && !layout.labels.iter().any(|label| label.text == "−20")
+    );
+    assert!(
+        layout
+            .labels
+            .iter()
+            .filter(|label| label.orbital.is_some())
+            .all(|label| !label.text.contains("eV"))
+    );
+    let graphic = placed(mo.clone(), style);
+    for group in &column.groups {
+        for (index, left, right) in column.bars(group, layout.font.size()) {
+            let point = layout.world(
+                &graphic,
+                Point::new((left + right) / 2., group.bar_y(index)),
+            );
+            assert_eq!(
+                mo.level_at_with_style(&graphic, point, style),
+                Some((0, index))
+            );
+        }
+    }
+}
+
+#[test]
+fn changing_the_saved_style_rebuilds_the_cached_plot() {
+    let doc = Document::default();
+    let mut mo = diels_alder();
+    mo.layout = MoLayout::Legacy;
+    let graphic = placed(mo.clone(), &doc.drawing_style);
+    let mut entries = Default::default();
+    let (_, labels, _) = CachedLayout::draw(&mut entries, &mo, &graphic, &doc.drawing_style, &doc);
+    assert_eq!(labels[0].text, "eV");
+    mo.layout = MoLayout::Aligned;
+    let (_, labels, _) = CachedLayout::draw(&mut entries, &mo, &graphic, &doc.drawing_style, &doc);
+    assert_eq!(labels[0].text, "Energy (eV)");
 }

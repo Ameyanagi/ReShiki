@@ -64,6 +64,32 @@ fn left_midpoint(a: &Annotation) -> Point {
 }
 
 #[test]
+fn a_saved_mo_diagram_keeps_its_svg_and_cdxml_bytes() {
+    use crate::graphics::MoLayout;
+
+    // Version-50 teaching drawing published with the original placed layout.
+    let bytes = include_bytes!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk");
+    let original: Document = serde_json::from_slice(bytes).unwrap();
+    let opened = Document::from_json(bytes).unwrap();
+    let saved = Document::from_json(&opened.file_json().unwrap()).unwrap();
+    for reopened in [&opened, &saved] {
+        assert_eq!(reopened.version, original.version);
+        assert_eq!(
+            reopened.graphics[0].mo.as_ref().unwrap().layout,
+            MoLayout::Legacy
+        );
+        assert_eq!(
+            crate::export::drawing(reopened, "svg").unwrap(),
+            crate::export::drawing(&original, "svg").unwrap()
+        );
+        assert_eq!(
+            write(reopened, Options::default()).unwrap(),
+            write(&original, Options::default()).unwrap()
+        );
+    }
+}
+
+#[test]
 fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
     let doc = diagram();
     doc.validate().unwrap();
@@ -74,7 +100,8 @@ fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
         .map(|a| a.text)
         .collect();
     assert!(expected.iter().any(|text| text.contains("HOMO")));
-    assert!(expected.iter().any(|text| text.contains("gap 4.93 eV")));
+    assert!(expected.iter().any(|text| text.contains("ΔE = 4.93 eV")));
+    assert!(expected.iter().any(|text| text == "Energy (eV)"));
     // No caller-supplied vector geometry is needed for the diagram.
     let xml = write(&doc, Options::default()).unwrap();
     let decoded = crate::exchange::from_cdx(&crate::exchange::to_cdx(&xml).unwrap()).unwrap();
@@ -108,6 +135,7 @@ fn wide_diagram_exports_the_axis_break_and_both_energy_bands() {
     let mut doc = diagram();
     let graphic = &mut doc.graphics[0];
     let mo = graphic.mo.as_mut().unwrap();
+    mo.layout = crate::graphics::MoLayout::Legacy;
     mo.pictures.clear();
     mo.columns[0].energies_ev[0] = -560.;
     let (w, h) = mo.natural_size(&doc.drawing_style);
