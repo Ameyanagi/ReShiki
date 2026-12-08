@@ -320,8 +320,37 @@ pub(super) struct ReactionAnswer<'a> {
     /// and for each of the linked pair, as the card shows them.
     pub(super) separated: Separated,
     pub(super) linked_separated: Option<[Separated; 2]>,
+    /// The reaction energy from the same separated species as `separated`.
+    separated_reaction: Option<f64>,
     /// Levels with energies the card can show instead, after the same checks.
     other_levels: Vec<crate::app::xtb::level::Level>,
+}
+
+/// The card's energy diagram: the barrier it plots and the product, from
+/// one zero. `barrier` is the one the card shows, from the encounter
+/// complex for 2→2.
+pub(super) fn diagram(
+    answer: &ReactionAnswer<'_>,
+    barrier: Option<f64>,
+) -> (Option<f64>, Option<f64>) {
+    let batch = answer.batch.as_ref().map(|batch| &batch.totals);
+    let reaction = batch.map(|totals| totals.energy).or(answer.endpoint_energy);
+    // The two methods can optimize different endpoint geometries.
+    // A 2→2 saddle is plotted from its separated species, as in the
+    // headline and the placed profile: beside the product from those same
+    // species, or, without them, with the path's product moved by the gap.
+    match (answer.separated, barrier) {
+        (Some((separated, _)), Some(complex)) => match answer.separated_reaction {
+            Some(product) => (Some(separated), Some(product)),
+            None if batch.is_none() => (
+                Some(separated),
+                reaction.map(|energy| energy + separated - complex),
+            ),
+            None => (None, reaction),
+        },
+        _ if batch.is_none() => (barrier, reaction),
+        _ => (None, reaction),
+    }
 }
 
 impl App {
@@ -613,6 +642,16 @@ impl App {
             }
         };
         let separated = result.and_then(separated_of);
+        let separated_reaction = result
+            .filter(|_| encounter)
+            .and_then(|result| {
+                if stale {
+                    super::energy::EndpointResult::saved_separated(doc, result)
+                } else {
+                    self.xtb_separated_reference(doc, arrow, result)
+                }
+            })
+            .map(|reference| reference.totals.energy);
         let linked_separated = linked.map(|pair| pair.map(separated_of));
         ReactionAnswer {
             result,
@@ -624,6 +663,7 @@ impl App {
             linked,
             separated,
             linked_separated,
+            separated_reaction,
             other_levels,
         }
     }
@@ -751,19 +791,21 @@ impl App {
         let preview = reshiki::reactions::preview(doc, arrow).ok();
         let label = self.xtb_label_for_reaction(preview.as_ref());
         let plan = review::scheme_plan(doc, arrow);
+        let answer = self.xtb_resolve_reaction(doc, arrow, None);
         let ReactionAnswer {
             result,
             stale,
-            presentation,
+            ref presentation,
             endpoint_energy,
-            batch,
+            ref batch,
             batch_refusal,
             linked,
             separated,
             linked_separated,
-            other_levels,
-        } = self.xtb_resolve_reaction(doc, arrow, None);
-        let batch = batch.map(|batch| batch.totals);
+            ref other_levels,
+            ..
+        } = answer;
+        let batch = batch.as_ref().map(|batch| &batch.totals);
         let barrier_refusal = state
             .barrier
             .then(|| {
@@ -1077,23 +1119,7 @@ impl App {
             content = content.push(line(warning.clone(), Tone::Warning));
         }
         if barrier.is_some() || reaction.is_some() {
-            // The two methods can optimize different endpoint geometries.
-            // A 2→2 saddle is plotted from its separated species, as in the
-            // headline: beside species energies at its own level, or, without
-            // them, with the path's product moved by the same gap.
-            let same_level = batch.as_ref().zip(result).is_some_and(|(totals, result)| {
-                matches!(&result.settings, reshiki::qcdata::Settings::Xtb(settings)
-                    if totals.level.matches(settings))
-            });
-            let (plotted, product) = match (batch.is_none(), separated, barrier) {
-                (true, Some((separated, _)), Some(complex)) => (
-                    Some(separated),
-                    reaction.map(|energy| energy + separated - complex),
-                ),
-                (true, ..) => (barrier, reaction),
-                (false, Some((separated, _)), _) if same_level => (Some(separated), reaction),
-                (false, ..) => (None, reaction),
-            };
+            let (plotted, product) = diagram(&answer, barrier);
             content = content.push(
                 canvas(EnergyDiagram {
                     unit,
@@ -1250,7 +1276,7 @@ impl App {
         }
         content = content
             .push(self.xtb_scheme_ignored(arrow))
-            .push(self.xtb_energy_feedback(arrow, batch.is_some(), other_levels))
+            .push(self.xtb_energy_feedback(arrow, batch.is_some(), other_levels.clone()))
             .push(horizontal_line());
         let tick = |id, label, checked, action| {
             accessible_checkbox(id, label, checked, idle.then(|| send(action)))

@@ -777,10 +777,10 @@ impl App {
             .filter(|_| super::review::two_to_two(doc, reaction.arrow));
         // A 2→2 saddle is measured from its separated species, and its
         // product comes from those same species: the newest batch that is
-        // that reference, else the saddle's own energies, so the saddle and
-        // the product share one zero.
+        // that reference, else those saved with it, else the saddle's own
+        // energies, so the saddle and the product share one zero.
         let batch = match saddle {
-            Some((result, _)) => self.xtb_separated_batch(doc, reaction.arrow, result),
+            Some((result, _)) => self.xtb_separated_reference(doc, reaction.arrow, result),
             None => answer.batch,
         };
         if let Some(batch) = batch {
@@ -873,9 +873,20 @@ impl App {
                     && !self.xtb_ts_result_stale_in(doc, &stored.result)
             })
             .filter_map(|stored| {
-                let saved = super::saved_search(&stored.result)?.separated_reactants_hartree;
+                let saved = super::saved_search(&stored.result)?;
                 let batch = self.xtb_separated_batch(doc, arrow, &stored.result)?;
-                (saved != batch.totals.reactants).then_some((&stored.result, batch))
+                // Every species feeds the saved ΔE, a product alone too.
+                let energies = saved
+                    .independent_endpoints
+                    .as_ref()
+                    .map(|saved| (saved.energy_kcal, saved.gibbs_kcal));
+                let fresh = (
+                    batch.totals.energy,
+                    batch.totals.gibbs.filter(|_| saved.free_energy),
+                );
+                (saved.separated_reactants_hartree != batch.totals.reactants
+                    || energies != Some(fresh))
+                .then_some((&stored.result, batch))
             })
         {
             if let Err(reason) = super::energy::save_separated(&mut next.science, search, batch) {

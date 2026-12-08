@@ -4188,6 +4188,149 @@ fn an_applied_two_to_two_search_links_its_separated_species() {
     );
 }
 
+/// The SN2 species with halide anions, or with neutral doublet halogens.
+fn sn2_species(app: &App, ions: bool) -> Vec<energy::Species> {
+    let reaction = &app.tab.doc.reactions[0];
+    let sides = [(&reaction.reactants, false), (&reaction.products, true)];
+    sides
+        .into_iter()
+        .flat_map(|(side, product)| side.iter().map(move |p| (p, product)))
+        .map(|(participant, product)| {
+            let halogen = participant.atoms.len() == 1;
+            energy::Species {
+                atoms: participant.atoms.clone(),
+                coefficient: u32::from(participant.coefficient),
+                product,
+                charge: if halogen && ions { -1 } else { 0 },
+                multiplicity: if halogen && !ions { 2 } else { 1 },
+            }
+        })
+        .collect()
+}
+
+/// Answer one species' optimization, `lower` hartree below the usual energy.
+fn optimize_species_lower(app: &mut App, lower: f64) {
+    answer_species_model(app);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let launch = run.launch.as_ref().expect("the species starts");
+    let positions = launch.frame.positions_angstrom.clone();
+    let mut report = crate::app::xtb::tests::optimization(&positions, &positions);
+    report.energy -= lower;
+    report.computed.energy -= lower;
+    report.computed.settings.charge = run.config.charge;
+    report.computed.settings.uhf = run.config.unpaired;
+    crate::app::xtb::tests::event(app, crate::app::xtb::run::Event::Done(Ok(Arc::new(report))));
+}
+
+/// After an anionic 2→2 search, species run alone as neutral doublets at the
+/// same level are another electronic state: the card's diagram plots the
+/// saddle beside the anions' product, as the placed profile does.
+#[test]
+fn the_card_diagram_keeps_the_saddles_electronic_state() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let batch = sn2_species(&app, false);
+    let _ = app.xtb_reaction_energy_begin(arrow, batch, state::Task::Optimize, None);
+    // Only the doublet halogens run; the methyl halides are reused. The
+    // bromine atom lies lower, so this batch has its own ΔE.
+    let mut runs = 0;
+    while app.tab.xtb.energy_state.in_progress() {
+        answer_species_model(&mut app);
+        let launch = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
+        let bromine = launch.frame.numbers == [35];
+        optimize_species_lower(&mut app, if bromine { 0.01 } else { 0. });
+        runs += 1;
+    }
+    assert_eq!(runs, 2, "{}", app.status);
+    let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
+    let barrier = answer
+        .presentation
+        .as_ref()
+        .and_then(|view| view.refined_kcal);
+    let (plotted, product) = card::diagram(&answer, barrier);
+    send(
+        &mut app,
+        XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
+    );
+    let profile = app.tab.doc.graphics.last().unwrap();
+    let profile = profile.energy_profile.as_ref().unwrap();
+    let placed: Vec<_> = profile.states.iter().map(|s| s.energy_kcal).collect();
+    assert_eq!(placed.len(), 3, "{}", profile.method);
+    let card = [plotted.unwrap_or(f64::NAN), product.unwrap_or(f64::NAN)];
+    assert!(
+        (card[0] - placed[1]).abs() < 1e-6 && (card[1] - placed[2]).abs() < 1e-6,
+        "card {card:?}, profile {placed:?}"
+    );
+}
+
+/// Reusing both reactants and recalculating only a product at the same
+/// level changes the reaction energy; the search saves it, so the reopened
+/// card shows the same ΔE.
+#[test]
+fn a_product_only_change_is_saved_with_the_search() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let reaction = |app: &App| {
+        app.xtb_resolve_reaction(&app.tab.doc, arrow, None)
+            .batch
+            .map(|batch| batch.totals.energy)
+    };
+    let before = reaction(&app).unwrap();
+    let atom = app.tab.doc.reactions[0].products[0].atoms[0];
+    let science = &mut app.tab.doc.science;
+    let product: Vec<_> = science
+        .results
+        .iter()
+        .filter(|stored| {
+            saved_search(&stored.result).is_none()
+                && science
+                    .attachment(stored.attachment)
+                    .is_some_and(|link| link.atoms.contains(&Some(atom)))
+        })
+        .map(|stored| Arc::clone(&stored.result))
+        .collect();
+    assert!(!product.is_empty());
+    science.results.retain(|stored| {
+        !product
+            .iter()
+            .any(|result| Arc::ptr_eq(result, &stored.result))
+    });
+    app.tab.xtb.ts_card.barrier = false;
+    calculate(&mut app, arrow);
+    let mut runs = 0;
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species_lower(&mut app, 0.01);
+        runs += 1;
+    }
+    assert_eq!(runs, 1, "only the product runs: {}", app.status);
+    let live = reaction(&app).unwrap();
+    assert!((live - before).abs() > 1., "{before} → {live}");
+    let file = app.tab.doc.file_json().unwrap();
+    let reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+    let saved = reaction(&reopened).unwrap();
+    assert!((saved - live).abs() < 1e-6, "live {live}, reopened {saved}");
+}
+
+/// Placed after reopening, with no species in memory, a 2→2 profile takes
+/// the reaction energy saved with the search, as the card does.
+#[test]
+fn a_profile_placed_after_reopening_matches_the_card() {
+    let (app, arrow, ..) = two_to_two_search();
+    let file = app.tab.doc.file_json().unwrap();
+    let mut reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+    let answer = reopened.xtb_resolve_reaction(&reopened.tab.doc, arrow, None);
+    let card = answer.batch.unwrap().totals.energy;
+    send(
+        &mut reopened,
+        XtbAction::Ts(Action::PlaceEnergyProfile(Some(arrow))),
+    );
+    let profile = reopened.tab.doc.graphics.last().unwrap();
+    let profile = profile.energy_profile.as_ref().unwrap();
+    let product = profile.states.last().unwrap().energy_kcal;
+    assert!(
+        (product - card).abs() < 1e-6,
+        "card {card}, profile {product}"
+    );
+}
+
 /// A reopened SN2 search saved with no separated reference, as an older
 /// build saves it: a species-only batch with neutral doublet halogens is in
 /// another electronic state than the anionic saddle and is not its
@@ -4207,26 +4350,8 @@ fn species_in_another_electronic_state_are_not_the_saddles_reference() {
     stored.result = Arc::new(search);
     let search = Arc::clone(&stored.result);
     select(&mut app, arrow);
-    let species = |app: &App, ions: bool| {
-        let reaction = &app.tab.doc.reactions[0];
-        let sides = [(&reaction.reactants, false), (&reaction.products, true)];
-        sides
-            .into_iter()
-            .flat_map(|(side, product)| side.iter().map(move |p| (p, product)))
-            .map(|(participant, product)| {
-                let halogen = participant.atoms.len() == 1;
-                energy::Species {
-                    atoms: participant.atoms.clone(),
-                    coefficient: u32::from(participant.coefficient),
-                    product,
-                    charge: if halogen && ions { -1 } else { 0 },
-                    multiplicity: if halogen && !ions { 2 } else { 1 },
-                }
-            })
-            .collect()
-    };
     for (ions, reference) in [(false, false), (true, true), (false, true)] {
-        let batch = species(&app, ions);
+        let batch = sn2_species(&app, ions);
         let _ = app.xtb_reaction_energy_begin(arrow, batch, state::Task::Optimize, None);
         while app.tab.xtb.energy_state.in_progress() {
             optimize_species(&mut app);
@@ -4288,10 +4413,23 @@ fn a_later_reference_is_saved_and_undone_with_its_last_species() {
         (card - after[1]).abs() < 1e-6,
         "card {card}, profile {after:?}"
     );
+    let saved = reopened
+        .xtb_resolve_reaction(&reopened.tab.doc, arrow, None)
+        .batch
+        .unwrap()
+        .totals
+        .energy;
+    assert!(
+        (saved - after[2]).abs() < 1e-6,
+        "saved ΔE {saved}, profile {after:?}"
+    );
     let results = app.tab.doc.science.results.len();
+    let latest = app.tab.doc.clone();
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc.science.results.len(), results - 1);
     assert_eq!(placed(&app), before, "{}", app.status);
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, latest, "Redo restores the saved reference");
 }
 
 /// After an electronic 2→2 search, a same-level Opt+Freq species batch whose

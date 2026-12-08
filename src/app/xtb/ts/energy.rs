@@ -142,6 +142,16 @@ impl EndpointResult {
     }
 }
 
+impl EndpointResult {
+    /// The separated species saved with a 2→2 search.
+    pub(super) fn saved_separated(doc: &Document, search: &CalcResult) -> Option<Self> {
+        let reactants = saved_reactants(search)?;
+        let mut saved = Self::from_search(doc, search)?;
+        saved.totals.reactants = Some(reactants);
+        Some(saved)
+    }
+}
+
 impl Totals {
     /// A 2→2 search's barrier from these separated reactants, ΔE‡ and ΔG‡
     /// in kcal/mol; none when the saddle is at another method or solvent.
@@ -1176,6 +1186,18 @@ impl App {
                         == state
             })
             .map(|(_, result)| result)
+    }
+
+    /// The species a 2→2 search is measured from: this session's in the
+    /// saddle's state, else those saved with it.
+    pub(super) fn xtb_separated_reference(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        search: &CalcResult,
+    ) -> Option<EndpointResult> {
+        self.xtb_separated_batch(doc, arrow, search)
+            .or_else(|| EndpointResult::saved_separated(doc, search))
     }
 
     /// The separated reactants of a 2→2 search on `arrow`, at the search's
