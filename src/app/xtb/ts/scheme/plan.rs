@@ -467,10 +467,6 @@ impl Plan {
         }
     }
 
-    pub(in crate::app::xtb::ts) fn arrow_has_resting_state(doc: &Document, arrow: u64) -> bool {
-        reshiki::xtb_data::arrow::arrow_has_resting_state(doc, arrow)
-    }
-
     pub fn current(&self, doc: &Document) -> bool {
         if let Some(id) = self.cycle {
             reshiki::cycles::steps::calculation_reactions(doc, id)

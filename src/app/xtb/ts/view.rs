@@ -380,10 +380,8 @@ pub(in crate::app::xtb) fn path_endpoint_energy(
     result: &CalcResult,
     presentation: &Presentation,
 ) -> Option<f64> {
-    presentation
-        .reliable()
-        .then(|| reaction_energy_kcal(result))
-        .flatten()
+    reshiki::reaction_profile::search_energies(result, presentation.refined_kcal)
+        .map(|(_, energy)| energy)
 }
 
 pub(in crate::app::xtb) fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {

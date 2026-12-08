@@ -654,7 +654,7 @@ impl App {
         &mut self,
         arrow: u64,
     ) -> Option<Task<Message>> {
-        if !Plan::arrow_has_resting_state(&self.tab.doc, arrow) {
+        if !reshiki::xtb_data::arrow::arrow_has_resting_state(&self.tab.doc, arrow) {
             return None;
         }
         if !self.xtb_can_calculate_reaction(arrow) || self.scheme_sheet_visible() {

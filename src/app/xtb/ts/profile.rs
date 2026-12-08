@@ -409,12 +409,13 @@ impl App {
             ));
         }
         let result = answer.result.filter(|_| !answer.stale)?;
+        let (barrier, energy) = answer.search_energies?;
         Some(reaction_profile::from_search(
             doc,
             reaction,
             result,
-            answer.presentation?.refined_kcal,
-            answer.endpoint_energy?,
+            Some(barrier),
+            energy,
             self.xtb_reaction_label(reaction.arrow).endpoint_names(),
             self.appearance.energy_unit,
         ))

@@ -1,10 +1,10 @@
 use super::*;
 use crate::calculation_result::OrbitalRefresh;
 use crate::document::{History, Point};
-use crate::graphics::Graphic;
+use crate::graphics::{EnergyProfileGeometry, Graphic};
 use crate::orbital_levels::Column;
-use crate::qcdata::Frame;
-use crate::reaction_energy::{Totals, reaction_energy_kcal};
+use crate::qcdata::{Frame, Status};
+use crate::reaction_energy::Totals;
 use crate::transaction;
 use crate::xtb_data::{Level, arrow::reaction_label, ts::assess_result};
 use serde::Deserialize;
@@ -88,10 +88,11 @@ impl Replay {
         let actual = match source {
             Source::Search { result, barrier } => {
                 let result = &doc.science.results[*result].result;
-                let assessed = assess_result(result, None).refined_kcal;
-                assert_eq!(assessed, *barrier);
-                assert_eq!(reaction_energy_kcal(result), Some(*energy));
-                from_search(doc, &reaction, result, assessed, *energy, names, *unit)
+                let assessment = assess_result(result, None);
+                let (refined, delta) = search_energies(result, assessment.refined_kcal).unwrap();
+                assert_eq!(Some(refined), *barrier);
+                assert_eq!(delta, *energy);
+                from_search(doc, &reaction, result, Some(refined), delta, names, *unit)
             }
             Source::Endpoints {
                 level,
@@ -149,12 +150,21 @@ fn assert_native_json(doc: &Document, expected: &str) {
     let mut native = doc.current();
     let captured: Document = serde_json::from_str(expected).unwrap();
     // macOS and Linux text measurement can shift captions and labels by
-    // about 0.4 units. Only their positions may differ by up to one unit.
+    // about 0.4 units. The 3D model placed below a caption moves with it.
+    // Only these positions may differ by up to one unit per coordinate.
+    let near = |a: Point, b: Point| (a.x - b.x).abs() <= 1. && (a.y - b.y).abs() <= 1.;
     for (text, expected) in native.annotations.iter_mut().zip(&captured.annotations) {
         assert_eq!(text.id, expected.id);
-        assert!((text.position.x - expected.position.x).abs() <= 1.);
-        assert!((text.position.y - expected.position.y).abs() <= 1.);
+        assert!(
+            near(text.position, expected.position),
+            "caption {} moved",
+            text.id
+        );
         text.position = expected.position;
+    }
+    for (model, expected) in native.models.iter_mut().zip(&captured.models) {
+        assert!(near(model.offset, expected.offset), "3D model offset moved");
+        model.offset = expected.offset;
     }
     let actual = serde_json::to_string(&native).unwrap();
     assert!(
@@ -191,6 +201,90 @@ fn profile_follows_the_endpoint_energy_batch() {
 }
 
 #[test]
+fn endpoint_profile_keeps_each_sides_geometry_and_the_energy_difference() {
+    let doc = Document::default();
+    let reaction = Reaction::new(7);
+    let level = Level::gas(crate::qcdata::XtbMethod::Gfn2Xtb);
+    let frame = |positions_angstrom| Frame {
+        numbers: vec![1, 1],
+        positions_angstrom,
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: vec![],
+    };
+    let frames = [
+        frame(vec![[3., 2., -4.], [3.75, 2., -4.]]),
+        frame(vec![[-2., 1., 2.], [-1.5, 1., 2.]]),
+    ];
+    let delta = -6.25;
+    let batch = EndpointResult {
+        totals: Totals {
+            level,
+            energy: delta,
+            gibbs: None,
+        },
+        frames: frames.map(|frame| vec![Arc::new(frame)]),
+    };
+    let names = ["Reactant".into(), "Product".into()];
+    let unit = EnergyUnit::KjPerMol;
+    let profile = from_endpoints(&doc, &reaction, &batch, names, unit);
+
+    // The original xtb_endpoint_energy_profile gives R zero and P the
+    // batch total. Its profile_side shifts each frame to x=0 and centers y/z.
+    assert_eq!(profile.unit, unit);
+    assert_eq!(profile.method, "GFN2-xTB");
+    let [reactant, product] = profile.states.as_slice() else {
+        panic!("expected two endpoints")
+    };
+    for (state, kind, label, energy, length) in [
+        (reactant, Kind::Reactant, "Reactant", 0., 0.75),
+        (product, Kind::Product, "Product", delta, 0.5),
+    ] {
+        assert_eq!(state.kind, kind);
+        assert_eq!(state.label, label);
+        assert_eq!(state.energy_kcal, energy);
+        assert_eq!(
+            state.geometry,
+            Some(EnergyProfileGeometry {
+                frame: frame(vec![[0., 0., 0.], [length, 0., 0.]]),
+                bonds: vec![[0, 1]],
+                forming: vec![],
+                breaking: vec![],
+            })
+        );
+    }
+    assert_eq!(
+        profile.steps,
+        [EnergyProfileStep {
+            unresolved: false,
+            from: 0,
+            to: 1,
+            transition: None,
+            source: None,
+            source_key: None,
+            irc: vec![],
+        }]
+    );
+}
+
+#[test]
+fn unreliable_search_with_endpoint_energy_supplies_no_refresh_energies() {
+    let replay = Replay::read("rerun");
+    let mut result =
+        Arc::unwrap_or_clone(replay.staged.unwrap().science.results.pop().unwrap().result);
+    result.status = Status::NotConverged {
+        reason: "saddle refinement did not converge".into(),
+    };
+    // The original desktop's path_endpoint_energy returned None before
+    // looking up the endpoints when the presentation held no verified barrier.
+    assert!(reaction_energy_kcal(&result).is_some());
+    let assessment = assess_result(&result, None);
+    assert_eq!(search_energies(&result, assessment.refined_kcal), None);
+}
+
+#[test]
 fn refresh_skips_a_stale_profile_source() {
     replay_refresh("stale-source");
 }
@@ -222,13 +316,21 @@ fn result_replacement_relinks_only_the_linked_mo_diagram() {
     let mo = replay.mo.as_ref().unwrap();
     let result_key = crate::science::result_key(&doc.science.results.last().unwrap().result);
     assert_eq!(result_key, mo.result_key);
+    let mut orphan = doc.graphics[0].clone();
+    orphan.id = doc.next_id();
+    let diagram = orphan.mo.as_deref_mut().unwrap();
+    assert!(diagram.linked && mo.atoms.contains(&None));
+    diagram.molecule = None;
+    doc.graphics.push(orphan.clone());
     OrbitalRefresh {
         columns: mo.columns.clone(),
         alpha_gap: mo.alpha_gap,
     }
     .relink(&mut doc, &mo.atoms, &result_key);
+    assert_eq!(doc.graphics.pop(), Some(orphan));
     replay.commit(doc, case);
 }
+
 fn figure(steps: usize, energy: f64) -> EnergyProfile {
     let mut states = vec![state(Kind::Reactant, "R".into(), 0.)];
     let mut path = Vec::new();

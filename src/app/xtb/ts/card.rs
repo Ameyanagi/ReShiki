@@ -17,6 +17,7 @@ use reshiki::palette::{Color, Palette};
 use reshiki::qcdata::{
     CalcResult, MappedAtom, TransitionStateMapping, TransitionStateRun, XtbMethod,
 };
+use reshiki::reaction_profile::search_energies;
 use reshiki::reactions::Reaction;
 use reshiki::reactions::ts_plan::{Side, TsPlan, TsPlanError};
 pub(super) use reshiki::xtb_data::arrow::mapped_atom;
@@ -308,7 +309,7 @@ pub(super) struct ReactionAnswer<'a> {
     pub(super) result: Option<&'a Arc<CalcResult>>,
     pub(super) stale: bool,
     pub(super) presentation: Option<view::Presentation>,
-    pub(super) endpoint_energy: Option<f64>,
+    pub(super) search_energies: Option<(f64, f64)>,
     pub(super) batch: Option<EndpointResult>,
     batch_refusal: Option<&'a str>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
@@ -580,9 +581,8 @@ impl App {
         let stale = result.is_some_and(|result| self.xtb_ts_result_stale_in(doc, result));
         let presentation =
             result.map(|result| view::presentation(result, self.xtb_ts_refinement_session(result)));
-        let endpoint_energy = result
-            .zip(presentation.as_ref())
-            .and_then(|(result, view)| view::path_endpoint_energy(result, view));
+        let search_energies =
+            result.and_then(|result| search_energies(result, presentation.as_ref()?.refined_kcal));
         let (batch, batch_refusal, other_levels) =
             self.xtb_endpoint_result(doc, arrow, result, finishing_serial);
         let batch = batch.or_else(|| {
@@ -595,7 +595,7 @@ impl App {
             result,
             stale,
             presentation,
-            endpoint_energy,
+            search_energies,
             batch,
             batch_refusal,
             linked,
@@ -730,7 +730,7 @@ impl App {
             result,
             stale,
             presentation,
-            endpoint_energy,
+            search_energies,
             batch,
             batch_refusal,
             linked,
@@ -824,6 +824,7 @@ impl App {
                     .on_press(send(Action::ShowPath)),
                 );
         }
+        let endpoint_energy = search_energies.map(|(_, energy)| energy);
         let barrier = presentation
             .as_ref()
             .and_then(|view| view.refined_kcal)

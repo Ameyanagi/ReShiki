@@ -1288,7 +1288,10 @@ fn a_mark_in_another_reaction_leaves_this_path_current() {
     reshiki::reactions::set_resting_state(&mut doc, &[unrelated], true);
     assert!(path.current(&doc));
     assert!(profile::source_current(&doc, &profile));
-    assert!(!Plan::arrow_has_resting_state(&doc, path.arrows[0]));
+    assert!(!reshiki::xtb_data::arrow::arrow_has_resting_state(
+        &doc,
+        path.arrows[0]
+    ));
     assert!(
         Plan::single(&doc, path.arrows[0])
             .unwrap()

@@ -220,7 +220,7 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
     let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
     assert!(!answer.presentation.as_ref().unwrap().reliable());
     assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
-    let pending_search_energy = answer.endpoint_energy;
+    let pending_search_energy = answer.search_energies.map(|(_, energy)| energy);
     let search_energy = view::reaction_energy_kcal(answer.result.unwrap()).unwrap();
     let refusal = Some("The transition-state refinement did not converge.");
     assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
@@ -295,7 +295,7 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
     let reopened_energy = answer
         .batch
         .map(|batch| batch.totals.energy)
-        .or(answer.endpoint_energy);
+        .or(answer.search_energies.map(|(_, energy)| energy));
     assert_eq!(reopened_energy, Some(independent_energy));
 
     // Remove the existing figure so placement must read the saved result.
@@ -363,10 +363,10 @@ fn verified_combined_search_keeps_its_path_energy_without_an_endpoint_batch() {
     assert!(answer.presentation.unwrap().reliable());
     assert!(answer.batch.is_none());
     assert_eq!(
-        answer.endpoint_energy,
+        answer.search_energies.map(|(_, energy)| energy),
         view::reaction_energy_kcal(answer.result.unwrap())
     );
-    assert!(answer.endpoint_energy.is_some());
+    assert!(answer.search_energies.map(|(_, energy)| energy).is_some());
 }
 
 #[test]
