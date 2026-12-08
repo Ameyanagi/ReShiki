@@ -48,12 +48,8 @@ pub fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     if review::hydrogen_conditions(doc, &reaction).next().is_none() {
         return drawn;
     }
-    let (inputs, shape) = review::inputs(doc, &reaction).map_err(TsPlanError::Unsupported)?;
-    let hydrogen = inputs
-        .iter()
-        .find(|input| input.species.atoms.is_empty())
-        .map(|input| input.species.coefficient);
-    review::plan(doc, arrow, hydrogen, shape)
+    let (inputs, _) = review::species::inputs(doc, &reaction).map_err(TsPlanError::Unsupported)?;
+    review::species::review_plan(doc, arrow, &inputs)
 }
 
 /// Whether the recorded search still describes the arrow and both drawn endpoints.
