@@ -170,7 +170,14 @@ pub struct Record {
     pub warnings: Vec<String>,
     pub provenance: Provenance,
 }
+pub const RETAINED_NAME_DETAIL: &str =
+    "This retained name reconstructs the exact structure. Its IUPAC preference is unaudited.";
+
 impl Record {
+    pub fn is_retained_name(&self) -> bool {
+        matches!(self.provenance, Provenance::OpsinRustRetainedName { .. })
+    }
+
     /// The expanded input read by OPSIN, separate from a generated name.
     pub fn interpreted_name(&self) -> Option<&str> {
         match &self.provenance {

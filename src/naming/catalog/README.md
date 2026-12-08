@@ -1,7 +1,7 @@
 # Offline retained-name catalog
 
-`ReShiki retained aliases 1` is a finite local index: 85 chemical identities and
-97 curated names. It supplements the existing systematic-name generator;
+`ReShiki retained aliases 1` is a finite local index: 87 chemical identities and
+99 curated names. It supplements the existing systematic-name generator;
 it is not a general synonym database or a preferred-name authority.
 
 The application matches canonical isomeric graph identity, including specified
@@ -10,7 +10,9 @@ not change that identity. A stereochemically unspecified graph is a distinct
 entry from either absolute enantiomer; unspecified lactic acid is not labelled
 as racemic. No tautomer, salt, protonation or optical-sign relaxation is used.
 No entry means an empty alias list, never a guessed name. An unsupported or
-invalid molecular identity remains an error.
+invalid molecular identity remains an error. The ozone and hydrazoic acid
+records opt into generation fallback. If the systematic generator rejects their
+exact graph, the local parser must reproduce that graph from the retained name.
 
 ## Sources and adaptation
 
@@ -167,6 +169,8 @@ labels describe distinct graph identities, rather than display-only qualifiers.
 | n-acetyl-beta-d-galactosamine  | `N-acetyl-β-D-galactosamine`            | `CC(=O)N[C@@H]1[C@H]([C@H]([C@H](O[C@H]1O)CO)O)O`    |
 | alpha-d-glucopyranuronic-acid  | `α-D-glucopyranuronic acid`             | `[C@@H]1([C@@H]([C@H](O[C@@H]([C@@H]1O)O)C(=O)O)O)O` |
 | beta-d-glucopyranuronic-acid   | `β-D-glucopyranuronic acid`             | `[C@@H]1([C@@H]([C@H](O[C@H]([C@@H]1O)O)C(=O)O)O)O`  |
+| ozone                          | `ozone`                                 | `[O-][O+]=O`                                         |
+| hydrazoic-acid                 | `hydrazoic acid`                        | `[N-]=[N+]=N`                                        |
 
 ## Validation
 
