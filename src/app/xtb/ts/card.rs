@@ -51,10 +51,11 @@ pub(in crate::app::xtb) enum Status {
 
 impl Default for State {
     fn default() -> Self {
+        let card = reshiki::reactions::review::Card::default();
         Self {
-            reaction_energy: true,
-            barrier: true,
-            free_energy: false,
+            reaction_energy: card.reaction_energy,
+            barrier: card.barrier,
+            free_energy: card.free_energy,
             status: None,
             automatic_maps: Vec::new(),
             reviewed_maps: Vec::new(),

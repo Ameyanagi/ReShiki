@@ -110,7 +110,7 @@ _Plotted from the JSON reports of four runs. The Claisen run started from a stre
 
 ## What it writes
 
-The output directory contains `reactant.xyz`, `product.xyz`, `ts.xyz`, `path.xyz`, `irc.xyz`, the ORCA-format Hessian `ts.hess`, and `report.json`. The report records the method for the endpoint energies, verified barriers, frequencies and IRC. Use `--json` to choose a separate report path.
+The output directory contains the available endpoints and path in `reactant.xyz`, `product.xyz` and `path.xyz`, plus `report.json`. A verified saddle adds `ts.xyz`, `irc.xyz` and the ORCA-format Hessian `ts.hess`. An unverified saddle uses `candidate.xyz` and `candidate.hess`, with `candidate-irc.xyz` when branches are available. When the refinement geometry is unphysical, `candidate.xyz` contains the highest interior NEB image if one was evaluated. The report records the method for the endpoint energies, verified barriers, frequencies and IRC. Use `--json` to choose a separate report path.
 
 ## Export to Gaussian, ORCA and GAMESS
 

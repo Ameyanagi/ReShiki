@@ -72,8 +72,8 @@ async fn generate_from(
 ) -> Result<Record, Error> {
     let request = reverse::generate_request_with_style(input, style)?;
     let output = exchange(&request, cancel, GENERATE_CANCELLED).await?;
-    let candidate = reverse::parse_response(&output, input)?;
-    reverse::reconstruct(identity, expected.to_owned(), candidate, cancel).await
+    let candidate = reverse::parse_response(&output, input);
+    reverse::finish_generation(identity, expected, candidate, cancel).await
 }
 
 async fn exchange(request: &[u8], cancel: &Cancel, cancelled: &str) -> Result<Vec<u8>, Error> {
