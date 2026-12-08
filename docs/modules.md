@@ -423,6 +423,7 @@ explains how the crates and modules fit together.
 - `src/cli/ts/output.rs`: Transition-state table and optional machine-readable outputs.
 - `src/cli/ts/source.rs`: Admit a previous, verified GFN2 result without guessing legacy provenance.
 - `src/cli/ts/worker.rs`: Shared thread-affine workers used by CLI and desktop TS searches.
+- `src/cli/ts_rsk.rs`: Run a drawing's reaction using the desktop calculation and storage pipeline.
 - `src/clipboard.rs`: Explicit native Copy/Paste with editable and image representations.
 - `src/clipboard/browser.rs`: The browser's clipboard.
 - `src/clipboard/copy_as.rs`: Format-specific copy.

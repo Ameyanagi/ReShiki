@@ -8,7 +8,10 @@ use super::{
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
-use crate::qcdata::Spin;
+use crate::{
+    graphics::EnergyUnit,
+    qcdata::{Spin, XtbMethod},
+};
 use reshiki_io::{
     orbital_scene::{DEFAULT_ISO, ISO_RANGE, Pick, Shown, Theme, View},
     qc_input::{Job, Program, Refinement, builtin_templates, recommended_templates},
@@ -33,6 +36,7 @@ pub(crate) enum Command {
     Version,
     Calc(Calc),
     Ts(Ts),
+    TsRsk(TsRsk),
     PathOrbitals(PathOrbitals),
     Calculate(Calculate),
     ReadOutput(ReadOutput),
@@ -123,6 +127,23 @@ pub(crate) struct Ts {
     pub(crate) keep_endpoints: bool,
     pub(crate) out_dir: Option<PathBuf>,
     pub(crate) json: Option<PathBuf>,
+}
+
+/// `ts --rsk`: one native drawing and the choices for saving its search.
+#[derive(Debug, PartialEq)]
+pub(crate) struct TsRsk {
+    pub(crate) input: PathBuf,
+    pub(crate) output: PathBuf,
+    pub(crate) force: bool,
+    pub(crate) arrow: Option<u64>,
+    pub(crate) method: Option<XtbMethod>,
+    /// Some(None) selects the gas phase instead of the saved solvent.
+    pub(crate) solvent: Option<Option<&'static str>>,
+    pub(crate) unit: EnergyUnit,
+    pub(crate) accept_proposed: bool,
+    pub(crate) pins: Vec<(u64, u64)>,
+    pub(crate) keep_stereo_change: bool,
+    pub(crate) keep_full: bool,
 }
 
 impl Ts {
@@ -372,6 +393,7 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "skill" => skill(&options(spec, rest)?),
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
+        "ts" if has_rsk_option(spec, rest) => ts_rsk(&options(&commands::TS_RSK, rest)?),
         "ts" => ts(&options(spec, rest)?),
         "path-orbitals" => path_orbitals(&options(spec, rest)?),
         "calculate" => calculate(&options(spec, rest)?),
@@ -800,6 +822,116 @@ fn charge(value: Option<&OsStr>) -> Result<i32, &'static str> {
 fn uhf(value: Option<&OsStr>) -> Result<Option<u32>, &'static str> {
     optional_integer("--uhf", value)
         .map_err(|_| "--uhf must be a nonnegative whole number in the unsigned 32-bit range")
+}
+
+/// Find the mode switch without interpreting XYZ option values as flags.
+fn has_rsk_option(spec: &CommandSpec, tokens: &[OsString]) -> bool {
+    let mut tokens = tokens.iter();
+    while let Some(token) = tokens.next() {
+        if token == "--" {
+            break;
+        }
+        if token == "--rsk" {
+            return true;
+        }
+        if spec
+            .options
+            .iter()
+            .any(|option| token == option.flag && option.value.is_some())
+        {
+            tokens.next();
+        }
+    }
+    false
+}
+
+fn ts_rsk(options: &Options) -> Result<Command, String> {
+    if options.input.is_some() {
+        return Err("ts --rsk takes one drawing, supplied after --rsk".into());
+    }
+    let file_path = |value: &OsStr| {
+        let path = Path::new(value);
+        path.extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(crate::compatibility::is_native_extension)
+            .then(|| path.to_owned())
+    };
+    let input = options
+        .rsk
+        .as_deref()
+        .and_then(file_path)
+        .ok_or("ts --rsk needs a drawing file (.rsk)")?;
+    let output = match options.output.as_deref() {
+        Some(path) => file_path(path).ok_or("-o needs a drawing file (.rsk)")?,
+        None if options.force => input.clone(),
+        None => return Err("ts --rsk needs -o OUT.rsk or --force to save in place".into()),
+    };
+    let id = |text: &str| text.parse::<u64>().ok().filter(|&id| id > 0);
+    let arrow = option_text("--arrow", options.arrow.as_deref())?
+        .map(|text| id(text).ok_or("--arrow needs a positive drawing arrow ID"))
+        .transpose()?;
+    let pins = options
+        .pins
+        .iter()
+        .map(|pin| {
+            pin.to_str()
+                .and_then(|text| text.split_once(':'))
+                .and_then(|(a, b)| Some((id(a)?, id(b)?)))
+                .filter(|(a, b)| a != b)
+                .ok_or_else(|| {
+                    format!(
+                        "--pin needs two distinct positive drawing atom IDs as A:B, got `{}`",
+                        pin.to_string_lossy()
+                    )
+                })
+        })
+        .collect::<Result<_, _>>()?;
+    let method = match option_text("--method", options.method.as_deref())? {
+        None => None,
+        Some("gfn2") => Some(XtbMethod::Gfn2Xtb),
+        Some("gxtb") => Some(XtbMethod::GXtb),
+        Some("gfnff") => Some(XtbMethod::GfnFf),
+        _ => return Err("--method must be gfn2, gxtb or gfnff".into()),
+    };
+    let solvent = option_text("--solvent", options.solvent.as_deref())?
+        .map(|name| {
+            if name.eq_ignore_ascii_case("gas") {
+                return Ok(None);
+            }
+            crate::science::SOLVENTS
+                .into_iter()
+                .find(|solvent| solvent.eq_ignore_ascii_case(name))
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "--solvent must be gas or one of {}",
+                        crate::science::SOLVENTS.join(", ")
+                    )
+                })
+        })
+        .transpose()?;
+    let unit = option_text("--unit", options.unit.as_deref())?
+        .map(|name| {
+            EnergyUnit::ALL
+                .into_iter()
+                .find(|unit| unit.label().eq_ignore_ascii_case(name))
+                .ok_or("--unit must be kcal/mol, kJ/mol or eV")
+        })
+        .transpose()?
+        .unwrap_or_default();
+    Ok(Command::TsRsk(TsRsk {
+        input,
+        output,
+        force: options.force,
+        arrow,
+        method,
+        solvent,
+        unit,
+        accept_proposed: options.accept_proposed,
+        pins,
+        keep_stereo_change: options.keep_stereo_change,
+        keep_full: options.keep_full,
+    }))
 }
 
 fn ts(options: &Options) -> Result<Command, String> {
@@ -1311,6 +1443,13 @@ struct Options {
     workers: Option<OsString>,
     remap_hydrogens: bool,
     keep_endpoints: bool,
+    rsk: Option<OsString>,
+    arrow: Option<OsString>,
+    pins: Vec<OsString>,
+    unit: Option<OsString>,
+    accept_proposed: bool,
+    keep_stereo_change: bool,
+    keep_full: bool,
     out_dir: Option<OsString>,
     cube: Option<OsString>,
     orbitals: Option<OsString>,
@@ -1367,7 +1506,7 @@ fn parse_options(
             return Err(foreign_option(command, token));
         };
         let name = option.flag;
-        if !matches!(name, "--scf-retry" | "--form" | "--break") && seen.contains(&name) {
+        if !matches!(name, "--scf-retry" | "--form" | "--break" | "--pin") && seen.contains(&name) {
             return Err(format!("{name} given more than once"));
         }
         seen.push(name);
@@ -1424,6 +1563,10 @@ fn parse_options(
                 "--max-iter" => options.max_iter = Some(value),
                 "--scf-retry" => options.scf_retry.push(value),
                 "--threads" => options.threads = Some(value),
+                "--rsk" => options.rsk = Some(value),
+                "--arrow" => options.arrow = Some(value),
+                "--pin" => options.pins.push(value),
+                "--unit" => options.unit = Some(value),
                 "--reactant" => options.reactant = Some(value),
                 "--product" => options.product = Some(value),
                 "--hessian" => options.hessian = Some(value),
@@ -1462,6 +1605,9 @@ fn parse_options(
                 "--wbo" => options.wbo = true,
                 "--remap-hydrogens" => options.remap_hydrogens = true,
                 "--keep-endpoints" => options.keep_endpoints = true,
+                "--accept-proposed" => options.accept_proposed = true,
+                "--keep-stereo-change" => options.keep_stereo_change = true,
+                "--keep-full" => options.keep_full = true,
                 "--light" => options.light = true,
                 "--coefficients" => options.coefficients = true,
                 _ => {}

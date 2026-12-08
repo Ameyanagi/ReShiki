@@ -7,7 +7,7 @@ use std::sync::Arc;
 const CAPTURE: &str = include_str!("tests/desktop-store-capture.txt");
 const INPUTS: &str = include_str!("tests/desktop-store-inputs.jsonl");
 
-fn stereogenic_optimization() -> (Document, Launch, Frame, CalcResult, u64) {
+pub(crate) fn stereogenic_optimization() -> (Document, Launch, Frame, CalcResult, u64) {
     use crate::document::Point;
     use crate::models3d::{ForceField, Hydrogen, Placed};
     use crate::qcdata::{Provenance, Settings, Source};
@@ -255,7 +255,7 @@ impl Replay {
     }
 }
 
-fn assert_native_json(doc: &Document, expected: &str) {
+pub(crate) fn assert_native_json(doc: &Document, expected: &str) {
     let mut normalized = doc.clone();
     for stored in &mut normalized.science.results {
         if let Some(run) = &mut Arc::make_mut(&mut stored.result).run {
