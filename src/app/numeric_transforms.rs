@@ -799,50 +799,49 @@ impl App {
             ),
         ]
         .spacing(8);
-        if state.more {
-            body = body.push(pair(Field::TiltX, label(Field::TiltY).into(), Field::TiltY));
-        }
         let pending = state.to_apply(&self.tab.doc, &self.tab.selected);
         let edited = selected && !pending.is_empty();
         let hidden_tilt = !state.more
             && pending
                 .iter()
                 .any(|f| matches!(f, Field::TiltX | Field::TiltY));
-        body = body.push(
-            row![
-                crate::app::workspace::disclosure(
-                    "transform-more",
-                    if hidden_tilt {
-                        "More · edited"
-                    } else {
-                        "More"
-                    },
-                    state.more,
+        let more = crate::app::workspace::disclosure(
+            "transform-more",
+            if hidden_tilt {
+                "More · edited"
+            } else {
+                "More"
+            },
+            state.more,
+        )
+        .on_press(Message::NumericTransform(Action::More(!state.more)));
+        let apply = hover_hint(
+            reshiki::accessibility::button(
+                "transform-apply",
+                "Apply numeric transforms",
+                text("Apply").size(12),
+            )
+            .padding([6, 14])
+            .style(crate::appearance::primary)
+            .on_press_maybe(edited.then_some(Message::NumericTransform(Action::ApplyAll))),
+            if edited {
+                let names: Vec<_> = pending.iter().map(|f| f.name()).collect();
+                format!(
+                    "Apply {} as one Undo step · Enter applies only its field",
+                    names.join(", ")
                 )
-                .on_press(Message::NumericTransform(Action::More(!state.more))),
-                hover_hint(
-                    reshiki::accessibility::button(
-                        "transform-apply",
-                        "Apply numeric transforms",
-                        text("Apply").size(12)
-                    )
-                    .padding([6, 14])
-                    .style(crate::appearance::primary)
-                    .on_press_maybe(edited.then_some(Message::NumericTransform(Action::ApplyAll))),
-                    if edited {
-                        let names: Vec<_> = pending.iter().map(|f| f.name()).collect();
-                        format!(
-                            "Apply {} as one Undo step · Enter applies only its field",
-                            names.join(", ")
-                        )
-                    } else {
-                        "Edit a value first · Enter applies only its field".to_owned()
-                    },
-                    tooltip::Position::Top,
-                ),
-            ]
-            .align_y(Alignment::Center),
+            } else {
+                "Edit a value first · Enter applies only its field".to_owned()
+            },
+            tooltip::Position::Top,
         );
+        body = if state.more {
+            body.push(more)
+                .push(pair(Field::TiltX, label(Field::TiltY).into(), Field::TiltY))
+                .push(container(apply).align_right(Length::Fill))
+        } else {
+            body.push(row![more, apply].align_y(Alignment::Center))
+        };
         if let Some(error) = &state.error {
             body = body.push(text(error).size(12).style(text::danger));
         }

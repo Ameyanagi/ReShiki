@@ -835,9 +835,64 @@ async fn exact_numeric_transforms_keep_tetrahedral_and_double_bond_identity() {
 }
 
 #[tokio::test]
+async fn expanded_tilt_fields_follow_more_and_precede_apply() {
+    use crate::app::drawing_polish_qa::Ui;
+
+    let mut app = fixture();
+    for width in [227., 268.] {
+        let mut ui = Ui::with_backend(iced::Size::new(width, 460.), true, Some("tiny-skia")).await;
+        app.tab.numeric_transforms.more = false;
+        let collapsed = ui.semantics(&app);
+        let (more, apply) = (
+            control_bounds(&collapsed, "transform-more"),
+            control_bounds(&collapsed, "transform-apply"),
+        );
+        assert!((more.center_y() - apply.center_y()).abs() <= 1.);
+        assert!(
+            !collapsed
+                .nodes
+                .iter()
+                .any(|node| node.id == Field::TiltX.id())
+        );
+
+        ui.activate(&mut app, "transform-more");
+        let expanded = ui.semantics(&app);
+        let tilt = assert_expanded_tilt_order(&expanded);
+        assert_eq!(tilt.y, control_bounds(&expanded, Field::TiltY.id()).y);
+        let expanded_apply = control_bounds(&expanded, "transform-apply");
+        assert!(((expanded_apply.x + expanded_apply.width) - (apply.x + apply.width)).abs() <= 1.);
+    }
+}
+
+fn control_bounds(snapshot: &reshiki::accessibility::Snapshot, id: &str) -> iced::Rectangle {
+    snapshot
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("Missing {id}"))
+        .bounds
+}
+
+fn assert_expanded_tilt_order(snapshot: &reshiki::accessibility::Snapshot) -> iced::Rectangle {
+    let more = control_bounds(snapshot, "transform-more");
+    let tilt = control_bounds(snapshot, Field::TiltX.id());
+    let apply = control_bounds(snapshot, "transform-apply");
+    assert!(more.y + more.height <= tilt.y, "More must be above Tilt X");
+    assert!(
+        tilt.y + tilt.height <= apply.y,
+        "Apply must be below Tilt X"
+    );
+    tilt
+}
+
+#[tokio::test]
 #[ignore = "Manual GPU input and layout check; writes actual renderer evidence"]
 async fn manual_numeric_panel_layout_input_and_renderer_evidence() {
-    use iced::advanced::{layout, mouse, renderer::Headless, widget::Tree};
+    use iced::advanced::{
+        layout, mouse,
+        renderer::Headless,
+        widget::{Tree, operation},
+    };
     use iced::keyboard::{self, Key, key};
     let directory = std::env::temp_dir().join("reshiki-numeric-transforms-qa");
     std::fs::create_dir_all(&directory).unwrap();
@@ -875,28 +930,20 @@ async fn manual_numeric_panel_layout_input_and_renderer_evidence() {
             layout.children().for_each(|child| inside(child, width));
         }
         inside(layout, width as f32);
-        // Rotate | Scale, W | 🔒 H, Tilt X | Tilt Y, then More … Apply.
-        let rows: Vec<_> = layout.children().collect();
-        let input = |row: usize, column: usize| {
-            let cell = rows[row].children().nth(column).unwrap();
-            let stack = cell.children().nth(1).unwrap();
-            stack.children().next().unwrap().bounds()
-        };
-        let fields = [
-            (Field::Rotation, input(0, 0)),
-            (Field::Scale, input(0, 1)),
-            (Field::Width, input(1, 0)),
-            (Field::Height, input(1, 1)),
-            (Field::TiltX, input(2, 0)),
-            (Field::TiltY, input(2, 1)),
-        ];
-        fn first(layout: iced::advanced::Layout<'_>) -> iced::advanced::Layout<'_> {
-            layout.children().next().unwrap()
-        }
-        // The lock leads the H label: cell → label container → row → button.
-        let lock = first(first(first(rows[1].children().nth(1).unwrap()))).bounds();
-        let more = rows[3].children().next().unwrap().bounds();
-        let apply_all = rows[3].children().nth(2).unwrap().bounds();
+        let mut collect = reshiki::accessibility::Collect::new(iced::Rectangle::with_size(size));
+        view.as_widget_mut().operate(
+            &mut tree,
+            layout,
+            &renderer,
+            &mut operation::black_box(&mut collect),
+        );
+        let snapshot = collect.snapshot();
+        // Rotate | Scale, W | 🔒 H, More, Tilt X | Tilt Y, then Apply.
+        assert_expanded_tilt_order(snapshot);
+        let fields = Field::ALL.map(|field| (field, control_bounds(snapshot, field.id())));
+        let lock = control_bounds(snapshot, "transform-proportions");
+        let more = control_bounds(snapshot, "transform-more");
+        let apply_all = control_bounds(snapshot, "transform-apply");
         let mut messages = Vec::new();
         let mut event = |event, cursor| {
             view.as_widget_mut().update(

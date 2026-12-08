@@ -378,6 +378,60 @@ impl Potential for TargetTriangle {
 }
 
 #[test]
+fn explicit_ts_guess_is_checked_against_endpoint_energies() {
+    struct ElevatedTriangle(Triangle);
+
+    impl Potential for ElevatedTriangle {
+        fn evaluate(
+            &mut self,
+            x: &[f64],
+            g: &mut [f64],
+            accuracy: Accuracy,
+        ) -> Result<f64, EvalError> {
+            let energy = self.0.evaluate(x, g, accuracy)?;
+            // Offset the whole neighbourhood of the saddle while leaving its
+            // gradient and Hessian unchanged and both endpoints at zero.
+            let raised = (1.5..1.9).contains(&endpoint::distance(x, 0, 1));
+            Ok(if raised { energy + 60. } else { energy })
+        }
+
+        fn hessian(&mut self, x: &[f64], h: &mut [f64]) -> Option<Result<(), EvalError>> {
+            self.0.hessian(x, h)
+        }
+    }
+
+    let search = Search {
+        numbers: &[1; 3],
+        masses_amu: &[1., 2., 4.],
+        reactant: &triangle(1.1),
+        product: &triangle(2.3),
+        options: &TsOptions::default(),
+    };
+    let mut potential = ElevatedTriangle(Triangle {
+        analytic: true,
+        ..Default::default()
+    });
+    let error = refine_with_verification(
+        &mut potential,
+        &search,
+        &triangle(1.7),
+        |event| {
+            if matches!(event, Event::Stage(Stage::Frequencies)) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+        |_, _, _| Ok((false, ())),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, TsError::InvalidSaddle(reason) if reason.contains("above the higher endpoint")),
+        "{error}"
+    );
+}
+
+#[test]
 fn geometry_refinement_reoptimizes_on_target_and_verifies_its_own_barrier() {
     let reactant = triangle(1.1);
     let product = triangle(2.3);
@@ -543,13 +597,15 @@ fn geometry_refinement_rejects_target_endpoint_collapse_before_saddle_work() {
         &[0., 0., 0., 1.7, 0., 0.],
         proceed,
     );
-    assert!(
-        matches!(result, Err(TsError::Failed(message)) if message.contains("source reaction endpoint"))
-    );
+    assert!(matches!(
+        result,
+        Err(TsError::CollapsedEndpoints { detail, moved: Some(Endpoint::Product) })
+            if detail.contains("Product relaxation formed bond 1-2")
+    ));
 }
 
 #[test]
-fn selected_search_preserves_endpoint_identity_before_interpolation_or_neb() {
+fn endpoint_relaxation_must_leave_a_distinct_pair_before_interpolation() {
     fn prepared(
         potential: &mut (impl Potential + Send),
         distances: [f64; 2],
@@ -586,10 +642,15 @@ fn selected_search_preserves_endpoint_identity_before_interpolation_or_neb() {
     }
 
     // Both input and target graphs are unbonded. The geometry guard must catch
-    // their collapse without depending on a changed graph or an IRC result.
-    let (collapsed, stages) = prepared(&mut TargetSingleWell(5.5), [5.0, 6.0], true);
-    assert_eq!(stages, [Stage::Endpoints]);
-    assert!(matches!(collapsed, Err(TsError::Failed(message)) if message.contains("collapsed")));
+    // their collapse even when the search allows connectivity changes.
+    for preserve in [true, false] {
+        let (collapsed, stages) = prepared(&mut TargetSingleWell(5.5), [5.0, 6.0], preserve);
+        assert_eq!(stages, [Stage::Endpoints]);
+        assert!(matches!(
+            collapsed,
+            Err(TsError::CollapsedEndpoints { detail, moved: None }) if detail.is_empty()
+        ));
+    }
 
     // These unbonded seeds relax into distinct 1- and 3-bohr wells, changing
     // the mapped reactant bond graph while retaining two distinct minima.
@@ -599,11 +660,122 @@ fn selected_search_preserves_endpoint_identity_before_interpolation_or_neb() {
         matches!(changed, Err(TsError::Failed(message)) if message.contains("reactant relaxation"))
     );
 
-    // Existing callers preserve their behavior until they opt into the guard.
-    assert!(!TsOptions::default().preserve_endpoint_identity);
-    let (unguarded, stages) = prepared(&mut TargetSingleWell(5.5), [5.0, 6.0], false);
+    // A change of connectivity alone is still allowed for distinct endpoints.
+    let (unguarded, stages) = prepared(&mut CarbonStretch(0.02), [1.8, 3.1], false);
     assert_eq!(stages, [Stage::Endpoints, Stage::Interpolation]);
     assert_eq!(unguarded, Err(TsError::Cancelled));
+}
+
+#[test]
+fn matching_relaxed_bond_graphs_stop_a_reaction_with_distinct_geometries() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct TwoWells<'a>(&'a AtomicBool);
+
+    impl Potential for TwoWells<'_> {
+        fn evaluate(
+            &mut self,
+            x: &[f64],
+            gradient: &mut [f64],
+            accuracy: Accuracy,
+        ) -> Result<f64, EvalError> {
+            let bond = if self.0.load(Ordering::Relaxed) {
+                1.4
+            } else {
+                1.2
+            };
+            TargetSingleWell(bond).evaluate(x, gradient, accuracy)
+        }
+    }
+
+    let product = AtomicBool::new(false);
+    let mut prepared_distances = Vec::new();
+    let result = search(
+        &mut [TwoWells(&product)],
+        &Search {
+            numbers: &[1; 2],
+            masses_amu: &[1.; 2],
+            reactant: &[0., 0., 0., 1.9, 0., 0.],
+            product: &[0., 0., 0., 1.4, 0., 0.],
+            options: &TsOptions::default(),
+        },
+        |event| match event {
+            Event::PreparedEndpoint { minimum, .. } => {
+                prepared_distances.push(endpoint::distance(&minimum.positions, 0, 1));
+                product.store(true, Ordering::Relaxed);
+                ControlFlow::Continue(())
+            }
+            Event::Stage(Stage::Interpolation) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        },
+    );
+    assert_eq!(prepared_distances.len(), 2);
+    assert!(prepared_distances[1] - prepared_distances[0] > 0.1);
+    let message = result.unwrap_err().to_string();
+    assert!(
+        message.contains("Reactant relaxation formed bond 1-2"),
+        "{message}"
+    );
+}
+
+#[test]
+fn elongated_dihydrogen_still_reaches_interpolation() {
+    struct DihydrogenWells;
+
+    impl Potential for DihydrogenWells {
+        fn evaluate(
+            &mut self,
+            positions: &[f64],
+            gradient: &mut [f64],
+            accuracy: Accuracy,
+        ) -> Result<f64, EvalError> {
+            let hh_angstrom = endpoint::distance(positions, 0, 1) * crate::ANGSTROM_PER_BOHR;
+            let well = if hh_angstrom < 1.1 { 0.84 } else { 1.8 };
+            gradient.fill(0.);
+            TargetSingleWell(well / crate::ANGSTROM_PER_BOHR)
+                .evaluate(positions, gradient, accuracy)
+        }
+    }
+
+    let positions = |hh: f64| {
+        [-hh / 2., 1.4, 0., hh / 2., 1.4, 0., 0., 0., 0.]
+            .map(|angstrom| angstrom / crate::ANGSTROM_PER_BOHR)
+    };
+    let numbers = [1, 1, 78];
+    let reactant = positions(0.74);
+    let product = positions(1.8);
+    let product_bonds = bonds(&numbers, &product).unwrap();
+    assert_eq!(product_bonds, [(0, 2), (1, 2)]);
+    assert!(bonds(&numbers, &reactant).unwrap().contains(&(0, 1)));
+
+    let mut relaxed_reactant = None;
+    let result = search(
+        &mut [DihydrogenWells],
+        &Search {
+            numbers: &numbers,
+            masses_amu: &[1., 1., 195.],
+            reactant: &reactant,
+            product: &product,
+            options: &TsOptions::default(),
+        },
+        |event| match event {
+            Event::PreparedEndpoint {
+                product: false,
+                minimum,
+                ..
+            } => {
+                relaxed_reactant = Some(minimum.positions.clone());
+                ControlFlow::Continue(())
+            }
+            Event::Stage(Stage::Interpolation) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        },
+    );
+    let relaxed = relaxed_reactant.unwrap();
+    assert_eq!(bonds(&numbers, &relaxed).unwrap(), product_bonds);
+    let hh_angstrom = endpoint::distance(&relaxed, 0, 1) * crate::ANGSTROM_PER_BOHR;
+    assert!((0.83..0.85).contains(&hh_angstrom), "{hh_angstrom}");
+    assert_eq!(result, Err(TsError::Cancelled));
 }
 
 #[test]
@@ -691,6 +863,159 @@ fn saved_band_refines_directly_and_verifies_both_irc_destinations() {
         assert_eq!(report.evaluations, potential.evaluations);
         assert_eq!(report.hessians, potential.hessians);
     }
+}
+
+#[test]
+fn saved_band_checks_its_climbing_image_before_saddle_work() {
+    let mut path = saved_triangle_band();
+    let options = TsOptions {
+        images: path.len(),
+        ..Default::default()
+    };
+    for (energies, converged, endpoint) in [
+        (
+            [0.04, 0.03, 0.02, 0.01, 0.0],
+            true,
+            Some(Endpoint::Reactant),
+        ),
+        ([0.0, 0.01, 0.02, 0.03, 0.04], true, Some(Endpoint::Product)),
+        ([0.04, 0.0, 0.03, 0.0, -0.05], true, None),
+        ([0.04, 0.03, 0.02, 0.01, 0.0], false, None),
+    ] {
+        for (point, energy) in path.iter_mut().zip(energies) {
+            point.energy = energy;
+        }
+        let search = Search {
+            numbers: &[1; 3],
+            masses_amu: &[1., 2., 4.],
+            reactant: &path[0].positions,
+            product: &path.last().unwrap().positions,
+            options: &options,
+        };
+        let mut potential = Triangle::default();
+        let result = refine_from_band(&mut potential, &search, &path, converged, |event| {
+            assert!(matches!(event, Event::Stage(Stage::Saddle)));
+            ControlFlow::Break(())
+        });
+        let expected = endpoint.map_or(TsError::Cancelled, |endpoint| TsError::NoBarrier {
+            endpoint,
+        });
+        assert_eq!(result, Err(expected));
+        assert_eq!(potential.evaluations, 0);
+        assert_eq!(potential.hessians, 0);
+    }
+}
+
+#[test]
+fn unphysical_refinement_is_rejected_before_frequency_analysis() {
+    let path = saved_triangle_band();
+    let search = Search {
+        numbers: &[1; 3],
+        masses_amu: &[1., 2., 4.],
+        reactant: &path[0].positions,
+        product: &path[4].positions,
+        options: &TsOptions::default(),
+    };
+    let band = neb::Band::from_saved(&path, search.masses_amu, true);
+    let peak = &band.path[band.climbing];
+    let mut collapsed = peak.clone();
+    collapsed.positions[0..6].copy_from_slice(&[0., 0., 0., 0., 0., 0.31]);
+    let mut compressed = collapsed.clone();
+    compressed.positions[5] = 0.4 / crate::ANGSTROM_PER_BOHR;
+    let mut too_high = peak.clone();
+    too_high.energy += 60.;
+    for (point, reason, detail) in [
+        (collapsed, SaddleReason::EnergyCeiling, "atoms 1 and 2"),
+        (
+            compressed,
+            SaddleReason::MinimumRadiusExhausted,
+            "0.400 Å apart",
+        ),
+        (
+            too_high,
+            SaddleReason::HessianBudgetExhausted,
+            "above the path",
+        ),
+    ] {
+        let mut potential = Counted {
+            potential: &mut Triangle::default(),
+            evaluations: 0,
+            hessians: 0,
+        };
+        let refinement = saddle::Refinement {
+            point,
+            converged: false,
+            reason,
+            diagnostics: vec![],
+            hessian: None,
+        };
+        let mut stages = Vec::new();
+        let error = characterize(
+            &mut potential,
+            &search,
+            &band,
+            [path[0].clone(), path[4].clone()],
+            SaddleReference::band(&band),
+            refinement,
+            &mut |event| {
+                if let Event::Stage(stage) = event {
+                    stages.push(stage);
+                }
+                ControlFlow::Break(())
+            },
+            &mut |_, _, _| -> Result<(bool, ()), TsError> {
+                unreachable!("invalid saddles cannot reach the worker check")
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains(detail), "{error}");
+        assert!(stages.is_empty());
+        assert_eq!(potential.hessians, 0);
+    }
+}
+
+#[test]
+fn higher_midpoint_within_a_plausible_range_remains_an_unverified_candidate() {
+    let path = saved_triangle_band();
+    let search = Search {
+        numbers: &[1; 3],
+        masses_amu: &[1., 2., 4.],
+        reactant: &path[0].positions,
+        product: &path[4].positions,
+        options: &TsOptions::default(),
+    };
+    let band = neb::Band::from_saved(&path, search.masses_amu, true);
+    let mut point = band.path[band.climbing].clone();
+    point.energy += 12. / KCAL_PER_HARTREE;
+    let mut potential = Counted {
+        potential: &mut Triangle {
+            analytic: true,
+            ..Default::default()
+        },
+        evaluations: 0,
+        hessians: 0,
+    };
+    let (report, ()) = characterize(
+        &mut potential,
+        &search,
+        &band,
+        [path[0].clone(), path[4].clone()],
+        SaddleReference::band(&band),
+        saddle::Refinement {
+            point,
+            converged: false,
+            reason: SaddleReason::EnergyCeiling,
+            diagnostics: vec![],
+            hessian: None,
+        },
+        &mut proceed,
+        &mut |_, _, _| Ok((false, ())),
+    )
+    .unwrap();
+    assert_eq!(report.saddle_reason, SaddleReason::EnergyCeiling);
+    assert!(!report.saddle_converged);
+    assert!(!report.frequencies_cm1.is_empty());
+    assert!(report.irc.is_none());
 }
 
 #[test]
@@ -1299,7 +1624,11 @@ fn stationary_minimum_is_reported_without_irc() {
         masses_amu: &[1.; 3],
         reactant: &x,
         product: &x,
-        options: &TsOptions::default(),
+        // Keep the deliberately identical inputs to exercise characterization.
+        options: &TsOptions {
+            optimize_endpoints: false,
+            ..Default::default()
+        },
     };
     let report = search(&mut [Triangle::default()], &input, proceed).unwrap();
     assert_eq!(report.imaginary, 0);
