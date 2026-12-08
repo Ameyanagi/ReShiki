@@ -3,9 +3,28 @@ use super::ts_plan::{self, Ambiguity, Side, TsPlan, TsPlanError};
 use super::{Participant, Reaction, Role, molecules, whole_molecules};
 use crate::chemistry::{ELEMENTS, document as chemistry};
 use crate::document::{Document, Point};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
+mod arrow;
+#[doc(hidden)]
+pub mod hydrogen;
+#[doc(hidden)]
+pub mod scheme;
+#[doc(hidden)]
+pub mod sheet;
+#[doc(hidden)]
+pub mod species;
+#[doc(hidden)]
+pub use arrow::{
+    Candidate, Card, Choices, Review, ReviewedArrow, Search, accept, barrier_available, review,
+};
+
+#[cfg(test)]
+mod tests;
+
 pub const HYDROGEN: &str = "H₂";
+const COEFFICIENT_NOTE: &str = "Expand coefficients to review a one-to-one atom map";
 pub const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
 pub const NO_CHANGE_NOTE: &str = "No bond changes. Pick one pair. ReShiki matches the rest.";
 pub const DEFAULT_PATH_POINTS: &str = "15";
@@ -26,6 +45,18 @@ pub fn hydrogen_note(ambiguity: Ambiguity) -> &'static str {
         Ambiguity::NearTie => HYDROGEN_CHOICE_NOTE,
         Ambiguity::TooMany => "Too many ways to check. Pin the H that moves.",
     }
+}
+
+/// Supply inferred roles on a copy so the mapper and planner can use their
+/// ordinary input. Only an accepted edit installs the copy in the document.
+pub fn with_roles(doc: &Document, arrow: u64) -> Result<Cow<'_, Document>, &'static str> {
+    if crate::reaction_mapping::reaction(doc, arrow).is_ok() {
+        return Ok(Cow::Borrowed(doc));
+    }
+    let reaction = super::preview(doc, arrow)?;
+    let mut candidate = doc.clone();
+    candidate.reactions.push(reaction);
+    Ok(Cow::Owned(candidate))
 }
 
 pub type Counts = BTreeMap<(u8, u16), i64>;
