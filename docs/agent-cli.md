@@ -31,6 +31,7 @@ has every help text as the program prints it.
 | [analyze](#analyze)               | Print molecular properties as one JSON line                       |
 | [predict-nmr](#predict-nmr)       | Print predicted NMR shifts as one JSON line                       |
 | [calculate](#calculate)           | Print a compact xTB calculation summary as one JSON line          |
+| [conformers](#conformers)         | Search one molecule and write ranked conformers as XYZ            |
 | [read-output](#read-output)       | Print quantum-chemistry job summaries as one JSON line            |
 | [export-input](#export-input)     | Write a quantum-chemistry input from an XYZ structure             |
 | [name](#name)                     | Print the systematic name of a structure                          |
@@ -54,7 +55,7 @@ has every help text as the program prints it.
 - `--` ends the options. Every argument after it is the input, so a file
   whose name starts with `-` still works: `reshiki --cli analyze -- -sample.mol`.
 - A lone `-` means standard input, or standard output after `-o`.
-- Usage errors are found before anything is read or written.
+- Argument syntax is checked before reading input or writing output.
 
 ## Input
 
@@ -590,6 +591,71 @@ The input limit is `max_text_bytes` (16 MiB by default), with at most 500
 atoms or 200 for a task that computes frequencies. The calculation deadline
 is 30 minutes. This command requires a build with xTB. A build without it
 writes `reshiki: xTB is not included in this build` to stderr and exits 1.
+
+### conformers
+
+```text
+reshiki --cli conformers (INPUT | --smiles S) [--object ID]
+    [--minimizer mmff94s|mmff94|uff|gfnff|gfn2] [--method gfn2|gxtb|gfnff]
+    [--alpb NAME | --gbsa NAME] [--charge N] [--uhf N]
+    [--starts N] [--window KCAL] [--representatives N] [--diversity fine|normal|coarse] [--per-cluster 1|3]
+    [--keep N] [--seed N] [--threads N] -o OUT.xyz [--json REPORT.json] [--force]
+```
+
+Search one bonded molecule with the desktop's Calculate → Conformers pipeline
+in a build with xTB. Give SMILES or a structure file such as MOL, single-record
+SDF, CDXML or ReShiki `.rsk`. To search one component of a drawing, pass its
+atom or molecule group ID to `--object`. An existing current 3D model is reused.
+Charge and spin come from the drawing unless overridden. GFN-FF requires a
+closed shell.
+
+The defaults are 100 ETKDG starts minimized with MMFF94s, normal diversity
+(0.75 Å heavy-atom RMSD), a 15 kcal/mol window, up to 20 representatives, and
+one start per cluster. GFN2-xTB in the gas phase re-ranks the representatives.
+An xTB minimizer sets the method for the whole search and keeps the lowest
+member of each cluster before ranking. Auto threads use the available CPUs up
+to eight. `--seed` sets the ETKDG base seed, which defaults to the desktop
+card's fixed seed (5395275).
+
+| Option                | Command    | Meaning                                                                  |
+| --------------------- | ---------- | ------------------------------------------------------------------------ |
+| `--smiles S`          | conformers | Read a SMILES string instead of a file.                                  |
+| `--object ID`         | conformers | Select the molecule identified by an atom or molecule group.             |
+| `--minimizer METHOD`  | conformers | Minimize starts with `mmff94s`, `mmff94`, `uff`, `gfnff` or `gfn2`.      |
+| `--method METHOD`     | conformers | Re-rank with `gfn2`, `gxtb` or `gfnff` when using a classical minimizer. |
+| `--alpb NAME`         | conformers | Use the named ALPB solvent.                                              |
+| `--gbsa NAME`         | conformers | Use the named GBSA solvent.                                              |
+| `--charge N`          | conformers | Override the drawn charge.                                               |
+| `--uhf N`             | conformers | Override the drawn number of unpaired electrons.                         |
+| `--starts N`          | conformers | Generate 1 to 300 starts.                                                |
+| `--window KCAL`       | conformers | Keep starts within 0.1 to 100 kcal/mol of the lowest minimized start.    |
+| `--representatives N` | conformers | Re-rank up to 60 representatives.                                        |
+| `--diversity LEVEL`   | conformers | Use `fine` (0.5 Å), `normal` (0.75 Å) or `coarse` (1.25 Å).              |
+| `--per-cluster N`     | conformers | Re-rank the lowest 1 or 3 starts per cluster.                            |
+| `--keep N`            | conformers | Write up to N ranked conformers.                                         |
+| `--seed N`            | conformers | Use a nonnegative ETKDG base seed.                                       |
+| `--threads N`         | conformers | Run 1 to 8 xTB jobs concurrently.                                        |
+| `-o OUT.xyz`          | conformers | Write a multi-frame XYZ. Required.                                       |
+| `--json REPORT.json`  | conformers | Write a JSON report for the same conformers.                             |
+| `--force`             | conformers | Replace existing output files.                                           |
+
+The XYZ contains the lowest-energy conformer first. Its comments give
+relative energy, population, cluster size, charge, multiplicity and absolute
+energy in Eh. By default the command writes up to 20 ranked conformers.
+`--keep N` limits both outputs to the lowest N, within the desktop's
+32-conformer export limit. Populations are calculated over the conformers
+written. The JSON report adds the method, start and cluster counts,
+re-ranking counts, notes, best optimization, ranked conformer data,
+base seed and ReShiki version. The command prints a short summary to stdout,
+and notes to stderr. Output paths must be new unless you pass `--force`.
+XYZ input is refused because the search needs bonds.
+
+```sh
+reshiki --cli conformers --smiles 'CCCCC' -o pentane.xyz
+reshiki --cli conformers mixture.rsk --object 12 --keep 1 -o lowest.xyz --json conformers.json
+```
+
+See the [full command help](agent-reference.md#reshiki---cli-conformers).
 
 ## read-output
 
@@ -1415,7 +1481,7 @@ Messages go to standard error, one per line:
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0    | Success                                                                                                                                            |
 | 1    | The operation failed, the input could not be read, the output could not be written (or exists, without `--force`), or standard output closed early |
-| 2    | A usage error, including an invalid `RESHIKI_AGENT_HEAP_MB`. Nothing was read or written.                                                          |
+| 2    | A usage error, including an invalid `RESHIKI_AGENT_HEAP_MB` or an existing conformer output without `--force`.                                     |
 | 75   | The memory ceiling was reached. Standard error has a `RESHIKI_HEAP_LIMIT <budget> <used> <requested>` line.                                        |
 
 ## Memory ceiling

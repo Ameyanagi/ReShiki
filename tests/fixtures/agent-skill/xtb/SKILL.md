@@ -61,6 +61,7 @@ compose         Lay out an assistant Proposal (JSON) and write it as a file
 analyze         Print molecular properties as one JSON line
 predict-nmr     Print predicted NMR shifts as one JSON line
 calculate       Print a compact xTB calculation summary as one JSON line
+conformers      Search for conformers and write a ranked XYZ ensemble
 read-output     Print quantum chemistry job summaries and calculated values as one JSON line
 export-input    Write a quantum-chemistry input from an XYZ structure
 name            Print the systematic name of a structure
@@ -145,7 +146,7 @@ A Proposal is the JSON that `compose` lays out. [assets/proposal-schema.json](as
 | 2 | usage error |
 | 75 | the memory ceiling was reached (see RESHIKI_AGENT_HEAP_MB) |
 
-- stdout carries only the result: a file, a text report, one JSON line, or one receipt line with --receipt. With -o FILE and no --receipt it stays empty, except render-orbital, which prints one JSON line after writing the image. Every JSON line except the raw schema, the `calc` worker result and the `render-orbital` result carries `"experimental": true`.
+- stdout carries only the result: a file, a text report, one JSON line, or one receipt line with --receipt. With -o FILE and no --receipt it usually stays empty. conformers prints a text summary and render-orbital prints one JSON line. Every JSON line except the raw schema, the `calc` worker result and the `render-orbital` result carries `"experimental": true`.
 - Errors go to stderr as `reshiki: error: MESSAGE`, or `reshiki: error[CODE]: MESSAGE` when an operation failed, with its error code; usage errors as `reshiki: MESSAGE` and warnings as `reshiki: warning: MESSAGE`. A warning, such as an export's PNG size, does not mean the command failed.
 - After exit 2, fix the command line: `'/opt/reshiki/reshiki' --cli help COMMAND` shows each command's options. After exit 1, read the error line before you change the input or retry.
 - After exit 75, try a smaller input. `RESHIKI_AGENT_HEAP_MB` sets the ceiling in MiB, 256 to 16384 (default 2048); raise it only when the user agrees.

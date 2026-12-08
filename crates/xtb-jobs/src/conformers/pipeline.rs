@@ -30,7 +30,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BASE_SEED: i32 = 0x52534b;
 const CANCELED: &str = "Calculation canceled";
 const FRAME_MISMATCH: &str =
     "The 3D model does not match the generated conformers. Update the 3D model and run again.";
@@ -426,7 +425,7 @@ fn sample(
             &search.prepared,
             field,
             search.config.starts,
-            BASE_SEED,
+            search.config.seed,
             mode,
             Instant::now() + Duration::from_secs(600),
             |done| on_event(Phase::Sampled { done, total }),
@@ -1007,7 +1006,7 @@ mod tests {
             );
             let request = search
                 .prepared()
-                .ensemble_request(ForceField::Uff, BASE_SEED, 8, Ensemble::Embedded)
+                .ensemble_request(ForceField::Uff, search.config.seed, 8, Ensemble::Embedded)
                 .unwrap();
             assert_eq!(request.atoms[0].chiral_tag, if invert { 1 } else { 2 });
             assert!(request.atoms[1..].iter().all(|atom| atom.chiral_tag == 0));
