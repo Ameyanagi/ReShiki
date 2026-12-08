@@ -220,8 +220,8 @@ impl Batch {
 
 /// The exact stored calculation used for a term, including an unattached H₂ result.
 pub struct Input {
-    pub attachment: Option<u64>,
-    pub result: Arc<CalcResult>,
+    attachment: Option<u64>,
+    result: Arc<CalcResult>,
     previous: Vec<Weak<CalcResult>>,
     calculation_frame: Option<Arc<Frame>>,
 }
@@ -234,6 +234,14 @@ impl Input {
             previous: Vec::new(),
             calculation_frame: None,
         }
+    }
+
+    pub fn attachment(&self) -> Option<u64> {
+        self.attachment
+    }
+
+    pub fn result(&self) -> &Arc<CalcResult> {
+        &self.result
     }
 
     pub fn matches(&self, result: &Arc<CalcResult>) -> bool {
