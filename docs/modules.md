@@ -498,6 +498,7 @@ explains how the crates and modules fit together.
 - `src/platform.rs`: The keyboard conventions of the system the editor runs on.
 - `src/printing.rs`: Snapshot-based printing.
 - `src/reaction_energy.rs`: Select independent endpoint minima and calculate a reaction's energy.
+- `src/reaction_energy/batch.rs`: Sequence independent endpoint calculations against a single reaction.
 - `src/rendering.rs`: Prefer Windows' native DX12 backend before considering software rendering.
 - `src/session.rs`: GUI-free startup arguments and host edit-session ownership.
 - `src/ts_search.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.

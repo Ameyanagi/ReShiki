@@ -313,3 +313,5 @@ fn desktop_calculation_only_hydrogen_enters_totals_without_an_attachment() {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod jobs;
+
+mod batch;

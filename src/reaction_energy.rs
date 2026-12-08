@@ -5,7 +5,10 @@ use crate::document::Document;
 use crate::qcdata::{self, CalcResult, Frame, KCAL_PER_HARTREE};
 use crate::science::{self, Freshness};
 use crate::xtb_data::{Level, species::Species, ts::saved_search};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+mod batch;
+pub use batch::{Batch, Input, StartError, Step, StopReason};
 
 const TEMPERATURE_K: f64 = 298.15;
 
@@ -57,6 +60,25 @@ impl EndpointResult {
                 .push(Arc::clone(frame?));
         }
         Some(Self { totals, frames })
+    }
+
+    /// Record against the first source search still present in the drawing.
+    /// The caller can supply earlier identities when the result has been copied.
+    pub fn record_for_searches(
+        &self,
+        science: &mut science::Science,
+        searches: &[Weak<CalcResult>],
+    ) -> Result<(), String> {
+        for source in searches.iter().filter_map(Weak::upgrade) {
+            if science
+                .results
+                .iter()
+                .any(|stored| Arc::ptr_eq(&source, &stored.result))
+            {
+                return self.record(science, &source);
+            }
+        }
+        Ok(())
     }
 
     /// Save these energies and frame references alongside their source search.

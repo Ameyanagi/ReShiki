@@ -13,6 +13,9 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+/// Whether the arrow can take reaction roles.
+pub use crate::reactions::review::scheme::reaction_arrow as is_reaction_arrow;
+
 /// The arrow's review plan, including hydrogen supplied by the drawn conditions.
 pub fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     let drawn = ts_plan::plan_for_review(doc, arrow);
