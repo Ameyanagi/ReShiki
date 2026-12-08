@@ -1,0 +1,424 @@
+use super::*;
+use crate::cli::{
+    USAGE,
+    args::{self, Command},
+    run_with,
+};
+use std::{ffi::OsString, fs, path::Path};
+
+const DRAWING: &[u8] = include_bytes!("../../../tests/fixtures/octatriene-energy-profile.rsk");
+const CLAISEN: &[u8] = include_bytes!(
+    "../../../tests/fixtures/transition-state-endpoints/claisen-allyl-vinyl-ether.rsk"
+);
+const ETHANE: &[u8] =
+    include_bytes!("../../../tests/fixtures/transition-state-endpoints/ethane-linked-profile.rsk");
+
+async fn cli(args: &[&str]) -> (i32, String, String) {
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run_with(
+        args.iter().map(OsString::from).collect(),
+        &mut out,
+        &mut err,
+    )
+    .await;
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+fn parsed(args: &[&str]) -> Result<Command, String> {
+    args::parse(
+        "ts".as_ref(),
+        &args.iter().map(OsString::from).collect::<Vec<_>>(),
+    )
+}
+
+#[test]
+fn drawing_options_select_the_destination_and_keep_xyz_parsing() {
+    let Command::TsRsk(command) = parsed(&[
+        "-o",
+        "output.rsk",
+        "--rsk",
+        "drawing.rsk",
+        "--pin",
+        "1:2",
+        "--pin",
+        "3:4",
+        "--arrow",
+        "17",
+        "--unit",
+        "kJ/mol",
+        "--solvent",
+        "gas",
+    ])
+    .unwrap() else {
+        panic!("expected drawing mode")
+    };
+    assert_eq!(command.input, Path::new("drawing.rsk"));
+    assert_eq!(command.output, Path::new("output.rsk"));
+    assert!(!command.force);
+    assert_eq!(command.arrow, Some(17));
+    assert_eq!(command.unit, EnergyUnit::KjPerMol);
+    assert_eq!(command.solvent, Some(None));
+    assert_eq!(command.pins, [(1, 2), (3, 4)]);
+
+    let Command::TsRsk(command) = parsed(&["--rsk", "drawing.rsk", "--force"]).unwrap() else {
+        panic!("expected drawing mode")
+    };
+    assert_eq!(command.output, command.input);
+    assert!(command.force);
+    assert_eq!(
+        parsed(&["--rsk", "drawing.rsk"]).unwrap_err(),
+        "ts --rsk needs -o OUT.rsk or --force to save in place",
+    );
+
+    let Command::Ts(xyz) = parsed(&["--reactant", "--rsk", "--product", "p.xyz"]).unwrap() else {
+        panic!("--rsk is an XYZ filename here")
+    };
+    assert_eq!(xyz.reactant.as_deref(), Some(Path::new("--rsk")));
+    assert_eq!(xyz.product.as_deref(), Some(Path::new("p.xyz")));
+    assert_eq!(
+        parsed(&["--gbsa", "water"]).unwrap_err(),
+        "ts uses ALPB, as the app's calculation level does; use --alpb NAME instead of --gbsa"
+    );
+    assert!(parsed(&["--rsk", "drawing.rsk", "--force", "--reactant", "r.xyz"]).is_err());
+}
+
+#[tokio::test]
+async fn arrow_selection_reports_candidates_and_uses_a_stable_id() {
+    let mut doc = Document::from_native_file(DRAWING).unwrap();
+    let first = doc.arrows[0].id;
+    let mut roles = select_arrow(&doc, None).unwrap();
+    assert_eq!(roles.arrow, first);
+    doc.reactions.push(roles.clone());
+    let mut other = doc.arrows[0].clone();
+    other.id = doc.next_id();
+    other.kind = "equilibrium".into();
+    let second = other.id;
+    doc.arrows.push(other);
+    roles.arrow = second;
+    doc.reactions.push(roles);
+    let mut invalid = doc.arrows[0].clone();
+    invalid.id = doc.next_id();
+    invalid.kind = "resonance".into();
+    let invalid_id = invalid.id;
+    doc.arrows.push(invalid);
+    assert_eq!(select_arrow(&doc, Some(second)).unwrap().arrow, second);
+
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("scheme.rsk");
+    fs::write(&input, doc.file_json().unwrap()).unwrap();
+    let (code, out, err) = cli(&["ts", "--rsk", input.to_str().unwrap(), "--force"]).await;
+    assert_eq!(code, USAGE, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains(&format!("{first} (forward) · ")), "{err}");
+    assert!(err.contains(&format!("{second} (equilibrium) · ")), "{err}");
+    assert!(
+        err.contains(&format!(
+            "{invalid_id} (resonance) · This kind of arrow has no reaction roles."
+        )),
+        "{err}"
+    );
+    assert!(err.contains("C₈H₁₂"), "{err}");
+}
+
+#[tokio::test]
+async fn a_refused_review_leaves_both_destinations_untouched() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("scheme.rsk");
+    let output = directory.path().join("output.rsk");
+    fs::write(&input, DRAWING).unwrap();
+    fs::write(&output, b"previous output").unwrap();
+    let input_path = input.to_str().unwrap();
+    let output_path = output.to_str().unwrap();
+
+    let (code, _, err) = cli(&["ts", "--rsk", input_path, "-o", output_path]).await;
+    assert_eq!(code, USAGE, "{err}");
+    assert!(err.contains("exists; pass --force"));
+
+    // Unknown atom IDs pass syntax parsing, then fail the arrow review.
+    let invalid = "1:999999";
+    for arguments in [
+        vec!["ts", "--rsk", input_path, "--force", "--pin", invalid],
+        vec![
+            "ts",
+            "--rsk",
+            input_path,
+            "-o",
+            output_path,
+            "--force",
+            "--pin",
+            invalid,
+        ],
+    ] {
+        let (code, _, err) = cli(&arguments).await;
+        assert_eq!(code, USAGE, "{err}");
+    }
+    assert_eq!(fs::read(input).unwrap(), DRAWING);
+    assert_eq!(fs::read(output).unwrap(), b"previous output");
+}
+
+#[test]
+fn an_optimization_that_changes_stereo_is_discarded_by_default() {
+    let (mut doc, launch, frame, result, _) =
+        crate::calculation_result::tests::stereogenic_optimization();
+    let original = doc.clone();
+    let mut diagnostics = Vec::new();
+    for force in [false, true] {
+        let stored = store(
+            &mut doc,
+            StoreInput {
+                launch: &launch,
+                frames: std::slice::from_ref(&frame),
+                result: &result,
+                generated: None,
+                accepted: None,
+                pushed: false,
+                same_source: true,
+                segments: &[],
+                energy_arrow: None,
+            },
+            force,
+            &mut |line| diagnostics.push(line),
+            |_, _, _| false,
+        )
+        .unwrap();
+        assert_eq!(stored.is_some(), force);
+        if !force {
+            assert_eq!(doc, original);
+            assert!(
+                diagnostics
+                    .iter()
+                    .any(|line| line.contains("Result discarded"))
+            );
+        } else {
+            assert_eq!(doc.science.results.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn failed_automatic_mapping_allows_an_energy_run() {
+    use crate::document::MapOrigin;
+    let mut doc = Document::from_native_file(CLAISEN).unwrap();
+    let reaction = select_arrow(&doc, Some(19)).unwrap();
+    let reactant_carbon = reaction.reactants[0]
+        .atoms
+        .iter()
+        .copied()
+        .find(|id| doc.atom(*id).unwrap().element == "C")
+        .unwrap();
+    let product_oxygen = reaction.products[0]
+        .atoms
+        .iter()
+        .copied()
+        .find(|id| doc.atom(*id).unwrap().element == "O")
+        .unwrap();
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+        atom.map_origin = MapOrigin::default();
+    }
+    for id in [reactant_carbon, product_oxygen] {
+        let atom = doc.atom_mut(id).unwrap();
+        atom.map_num = 1;
+        atom.map_origin = MapOrigin::User;
+    }
+    let reason =
+        crate::reaction_mapping::propose(&doc, reaction.arrow, Default::default()).unwrap_err();
+    assert!(reason.contains("different elements"), "{reason}");
+    let Command::TsRsk(command) = parsed(&["--rsk", "drawing.rsk", "--force"]).unwrap() else {
+        panic!("expected drawing mode")
+    };
+    let (_, reviewed) = review_arrow(&doc, &reaction, &command, &mut |_| {}).unwrap();
+    assert!(reviewed.search.is_none());
+    assert_eq!(reviewed.barrier_refusal.as_deref(), Some(reason.as_str()));
+}
+
+#[tokio::test]
+async fn an_ambiguous_no_change_map_requires_consent() {
+    let mut doc = Document::from_native_file(ETHANE).unwrap();
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+        atom.map_origin = Default::default();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.rsk");
+    let output = dir.path().join("output.rsk");
+    fs::write(&input, doc.file_json().unwrap()).unwrap();
+    fs::write(&output, b"original output").unwrap();
+    let (code, _, err) = cli(&[
+        "ts",
+        "--rsk",
+        input.to_str().unwrap(),
+        "-o",
+        output.to_str().unwrap(),
+        "--force",
+    ])
+    .await;
+    assert_eq!(code, USAGE, "{err}");
+    assert!(err.contains("proposed atom map is ambiguous"), "{err}");
+    assert_eq!(fs::read(output).unwrap(), b"original output");
+}
+
+#[tokio::test]
+async fn a_drawn_transition_state_is_warned_before_the_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("claisen.rsk");
+    fs::write(&input, CLAISEN).unwrap();
+    let args = [
+        "ts",
+        "--rsk",
+        input.to_str().unwrap(),
+        "--arrow",
+        "20",
+        "--force",
+    ];
+    // The desktop warns about the drawn endpoint and shows the refusal at once.
+    let (code, _, err) = cli(&args).await;
+    assert_eq!(code, USAGE, "{err}");
+    assert!(
+        err.contains("A drawn endpoint is marked as a transition state."),
+        "{err}"
+    );
+    assert!(err.contains("Explicit valence"), "{err}");
+    assert_eq!(fs::read(input).unwrap(), CLAISEN);
+}
+
+#[tokio::test]
+async fn an_explicit_resting_state_arrow_requires_the_scheme() {
+    let mut doc = Document::from_native_file(ETHANE).unwrap();
+    let atoms = doc.reactions[0].reactants[0].atoms.clone();
+    reactions::set_resting_state(&mut doc, &atoms, true);
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("resting-state.rsk");
+    let bytes = doc.file_json().unwrap();
+    fs::write(&input, &bytes).unwrap();
+    let arrow = doc.arrows[0].id.to_string();
+    let (code, _, err) = cli(&[
+        "ts",
+        "--rsk",
+        input.to_str().unwrap(),
+        "--arrow",
+        &arrow,
+        "--force",
+    ])
+    .await;
+    assert_eq!(code, USAGE, "{err}");
+    assert!(err.contains("uses a resting-state scheme"), "{err}");
+    assert_eq!(fs::read(input).unwrap(), bytes);
+}
+
+/// The same native workers run on the capture's build target because frame
+/// hashes include every coordinate. The capture waited for desktop names.
+/// `--method gfn2` saves the level the desktop set, and `--accept-proposed`
+/// agrees to the correspondence accepted by Run.
+#[cfg(all(
+    feature = "test-fixtures",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+#[test]
+fn native_output_matches_the_named_desktop_claisen_save() {
+    const CAPTURE: &[u8] = include_bytes!(
+        "../../../tests/fixtures/transition-state-endpoints/claisen-desktop-save.rsk"
+    );
+    let mut drawing: serde_json::Value = serde_json::from_slice(CLAISEN).unwrap();
+    drawing["view"] = serde_json::to_value(View::read(CAPTURE).unwrap()).unwrap();
+    let actual = saved_by_cli(
+        &serde_json::to_vec(&drawing).unwrap(),
+        &["--arrow", "19", "--accept-proposed"],
+        crate::cli::SUCCESS,
+    );
+    assert_native_output(&actual, CAPTURE);
+}
+
+/// `--method gfn2` saves the same level as the desktop. The ethane map is
+/// complete and unambiguous, so the run proceeds without consent (D1).
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn endpoint_only_exit_one_saves_two_minima_and_refreshes_the_linked_profile() {
+    let actual = saved_by_cli(ETHANE, &[], crate::cli::FAILURE);
+    let doc: Document = serde_json::from_slice(&actual).unwrap();
+    assert_eq!(doc.science.results.len(), 2);
+    assert!(doc.science.results.iter().all(|stored| {
+        stored.result.task == crate::qcdata::Task::Optimize
+            && stored.result.status == crate::qcdata::Status::Converged
+    }));
+    let profile = doc.graphics[0].energy_profile.as_ref().unwrap();
+    assert_eq!(profile.states[0].label, "ethane");
+    assert_eq!(profile.states[1].label, "ethane");
+    assert!(profile.states[1].energy_kcal.abs() < 1e-6);
+    assert!(profile.states.iter().all(|state| state.geometry.is_some()));
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    assert_native_output(
+        &actual,
+        include_bytes!(
+            "../../../tests/fixtures/transition-state-endpoints/ethane-desktop-save.rsk"
+        ),
+    );
+}
+
+#[cfg(feature = "test-fixtures")]
+fn saved_by_cli(bytes: &[u8], flags: &[&str], expected_code: i32) -> Vec<u8> {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("input.rsk");
+    let output = directory.path().join("output.rsk");
+    fs::write(&input, bytes).unwrap();
+    let executable = std::env::var_os("RESHIKI_NAMING_HELPER")
+        .expect("set RESHIKI_NAMING_HELPER to the built reshiki binary");
+    let process = std::process::Command::new(executable)
+        .args(["--cli", "ts", "--rsk"])
+        .arg(&input)
+        .args(["--method", "gfn2"])
+        .args(flags)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_eq!(
+        process.status.code(),
+        Some(expected_code),
+        "{}\n{}",
+        String::from_utf8_lossy(&process.stdout),
+        String::from_utf8_lossy(&process.stderr),
+    );
+    let written = fs::read(&output).unwrap();
+    assert_eq!(View::read(&written), View::read(bytes));
+    assert_eq!(fs::read(input).unwrap(), bytes);
+    written
+}
+
+#[cfg(all(
+    feature = "test-fixtures",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+fn assert_native_output(written: &[u8], capture: &[u8]) {
+    use crate::calculation_result::tests::assert_native_json;
+    assert_eq!(View::read(written), View::read(capture));
+    let mut actual: Document = serde_json::from_slice(written).unwrap();
+    let mut desktop: Document = serde_json::from_slice(capture).unwrap();
+    // The native calculation's diagnostics carry each stage's elapsed time.
+    for doc in [&mut actual, &mut desktop] {
+        for stored in &mut doc.science.results {
+            let Some(run) = &mut Arc::make_mut(&mut stored.result).run else {
+                continue;
+            };
+            run.seconds = 0.;
+            run.finished = None;
+            if let Some(search) = &mut run.transition_state {
+                for (label, value) in &mut search.diagnostics {
+                    if label.starts_with("Time · ") {
+                        assert!(value.strip_suffix(" s").unwrap().parse::<f64>().is_ok());
+                        value.clear();
+                    }
+                }
+            }
+        }
+    }
+    assert_native_json(&actual, &serde_json::to_string(&desktop).unwrap());
+}

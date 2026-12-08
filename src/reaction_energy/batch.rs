@@ -25,6 +25,21 @@ pub enum StopReason {
     HydrogenNotConverged,
 }
 
+impl std::fmt::Display for StopReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ReactionChanged => "Reaction energy stopped: the reaction changed",
+            Self::StaleResult => "Reaction energy stopped: a species result is stale",
+            Self::SpeciesNotConverged => {
+                "Reaction energy stopped: the species optimization did not converge"
+            }
+            Self::HydrogenNotConverged => {
+                "Reaction energy stopped: the H₂ optimization did not converge"
+            }
+        })
+    }
+}
+
 pub enum Step {
     /// The batch has already accepted the stored minimum as an input.
     Reused,
