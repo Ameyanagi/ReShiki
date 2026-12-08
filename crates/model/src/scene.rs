@@ -3415,11 +3415,13 @@ fn push_junctions(
                 .get(bond_index)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let outline = vec![Primitive::Polygon(points)];
+            let outline = Primitive::Polygon(points);
             let parts = if let Some(bond) = doc.bonds.get(bond_index) {
-                opacity.bond_parts(doc, bond, crate::crossings::cut_bond(bond, outline, gaps))
+                let rounded_cut = !gaps.is_empty() && bond.display == "plain";
+                let cut = crate::crossings::cut_bond(outline, gaps, rounded_cut);
+                opacity.bond_parts(doc, bond, cut, rounded_cut)
             } else {
-                crate::crossings::cut(outline, gaps)
+                crate::crossings::cut(vec![outline], gaps)
             };
             for part in parts {
                 let (alpha, part) = take_opacity(part);
@@ -3904,6 +3906,7 @@ fn bond_frame<'a>(scene: BondScene<'a, '_>, b: &Bond) -> Option<BondFrame<'a>> {
 struct BondPiece {
     primitive: Primitive,
     depth: Option<projected_bonds::RailDepth>,
+    flat_cut: bool,
 }
 impl BondPiece {
     /// A non-rail piece, painted with the bond's own depth.
@@ -3911,6 +3914,7 @@ impl BondPiece {
         Self {
             primitive,
             depth: None,
+            flat_cut: false,
         }
     }
 }
@@ -4025,21 +4029,30 @@ fn finish_bond_paint(
         .get(bond_index)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    if !scene.opacity.has_visibility() {
-        let primitives = pieces.into_iter().map(|piece| piece.primitive);
-        if gaps.is_empty() {
-            out.extend(primitives);
+    let has_visibility = scene.opacity.has_visibility();
+    if gaps.is_empty() && !has_visibility {
+        out.extend(pieces.into_iter().map(|piece| piece.primitive));
+        return;
+    }
+    let round_cuts = !gaps.is_empty() && b.display == "plain";
+    for BondPiece {
+        primitive,
+        depth,
+        flat_cut,
+    } in pieces
+    {
+        let rounded_cut = round_cuts && !flat_cut;
+        let cut = crate::crossings::cut_bond(primitive, gaps, rounded_cut);
+        if !has_visibility {
+            out.extend(cut);
+        } else if let Some(rail) = depth {
+            out.extend(
+                scene
+                    .opacity
+                    .rail_parts(scene.doc, b, &rail, cut, rounded_cut),
+            );
         } else {
-            out.extend(crate::crossings::cut_bond(b, primitives.collect(), gaps));
-        }
-    } else {
-        for BondPiece { primitive, depth } in pieces {
-            let cut = crate::crossings::cut_bond(b, vec![primitive], gaps);
-            if let Some(rail) = depth {
-                out.extend(scene.opacity.rail_parts(scene.doc, b, &rail, cut));
-            } else {
-                out.extend(scene.opacity.bond_parts(scene.doc, b, cut));
-            }
+            out.extend(scene.opacity.bond_parts(scene.doc, b, cut, rounded_cut));
         }
     }
 }
@@ -4348,7 +4361,11 @@ fn push_bond_rails(
                 },
             )
         };
-        pieces.push(BondPiece { primitive, depth });
+        pieces.push(BondPiece {
+            primitive,
+            depth,
+            flat_cut: false,
+        });
     }
     if b.order == 4
         && !arcs.contains(b.a, b.b)
@@ -4579,11 +4596,14 @@ pub(crate) fn dative_head_length(span: f32) -> f32 {
 fn head(pieces: &mut Vec<BondPiece>, tip: Point, ux: f32, uy: f32, length: f32) {
     let half = length * DATIVE_HEAD_HALF_WIDTH / DATIVE_HEAD_LENGTH;
     let base = tip.offset(-ux * length, -uy * length);
-    pieces.push(BondPiece::plain(Primitive::Polygon(vec![
-        tip,
-        base.offset(-uy * half, ux * half),
-        base.offset(uy * half, -ux * half),
-    ])));
+    pieces.push(BondPiece {
+        flat_cut: true,
+        ..BondPiece::plain(Primitive::Polygon(vec![
+            tip,
+            base.offset(-uy * half, ux * half),
+            base.offset(uy * half, -ux * half),
+        ]))
+    });
 }
 /// The corners of a [`Primitive::Polyline`]'s ink: its butt ends and the
 /// tips of the mitres within the limit, where the bond outlines had theirs.

@@ -179,6 +179,7 @@ impl Paint {
         doc: &Document,
         bond: &Bond,
         parts: Vec<Primitive>,
+        rounded_cut: bool,
     ) -> Vec<Primitive> {
         let alpha = self.bond_alpha(bond);
         let (Some(v), Some(a), Some(b)) = (&self.visibility, doc.atom(bond.a), doc.atom(bond.b))
@@ -203,7 +204,7 @@ impl Paint {
             };
             let hidden = v.hidden(first, last, field, &[bond.a, bond.b], bond.z_order);
             if !hidden.is_empty() {
-                out.extend(self.exposed_caps(doc, bond, &part));
+                out.extend(self.exposed_caps(doc, bond, &part, rounded_cut));
             }
             out.extend(split_intervals(part, first, last, &hidden, alpha));
         }
@@ -218,6 +219,7 @@ impl Paint {
         bond: &Bond,
         rail: &crate::scene::projected_bonds::RailDepth,
         parts: Vec<Primitive>,
+        rounded_cut: bool,
     ) -> Vec<Primitive> {
         let alpha = self.bond_alpha(bond);
         let Some(v) = &self.visibility else {
@@ -233,19 +235,29 @@ impl Paint {
         let mut out = vec![];
         for part in parts {
             if support.is_none() && !hidden.is_empty() {
-                out.extend(self.exposed_caps(doc, bond, &part));
+                out.extend(self.exposed_caps(doc, bond, &part, rounded_cut));
             }
             out.extend(split_intervals(part, a, b, &hidden, alpha));
         }
         out
     }
-    fn exposed_caps(&self, doc: &Document, bond: &Bond, part: &Primitive) -> Vec<Primitive> {
+    fn exposed_caps(
+        &self,
+        doc: &Document,
+        bond: &Bond,
+        part: &Primitive,
+        rounded_cut: bool,
+    ) -> Vec<Primitive> {
         let Some(v) = &self.visibility else {
             return vec![];
         };
         let original = match part {
             Primitive::Line(a, b, w) => vec![capsule(*a, *b, *w)],
-            _ => clip::contours(part),
+            Primitive::Polygon(points) => vec![points.clone()],
+            // A rounded clearance cut converts the bond outline to a path.
+            // Other filled paths include the separate highlight paint.
+            Primitive::Path { filled: true, .. } if rounded_cut => clip::contours(part),
+            _ => return vec![],
         };
         if original.is_empty() {
             return vec![];

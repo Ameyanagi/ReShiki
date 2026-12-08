@@ -177,6 +177,7 @@ fn exposed_bond_crossing_the_midplane_keeps_full_stroke_and_end_caps() {
             Point::new(110., 0.),
             2.,
         )],
+        false,
     );
     assert!(
         matches!(clipped.as_slice(),[Primitive::Line(a,b,w)] if *a==Point::new(-10.,0.)&&*b==Point::new(110.,0.)&&*w==2.)
@@ -192,6 +193,7 @@ fn exposed_bond_crossing_the_midplane_keeps_full_stroke_and_end_caps() {
             Point::new(110., 0.),
             2.,
         )],
+        false,
     );
     assert!(
         matches!(clipped.as_slice(),[Primitive::Line(a,b,w)] if *a==Point::new(-10.,0.)&&*b==Point::new(110.,0.)&&*w==2.)
@@ -789,13 +791,13 @@ fn opaque_paint_avoids_maps_and_preserves_every_ink_query() {
     };
     for result in [
         paint.atom_parts(bond.a, parts.clone()),
-        paint.bond_parts(&doc, bond, parts.clone()),
-        paint.rail_parts(&doc, bond, &rail, parts.clone()),
+        paint.bond_parts(&doc, bond, parts.clone(), false),
+        paint.rail_parts(&doc, bond, &rail, parts.clone(), false),
         paint.owned_parts(&doc, &[bond.a, bond.b], parts.clone()),
     ] {
         assert_eq!(format!("{result:?}"), format!("{parts:?}"));
     }
-    assert!(paint.exposed_caps(&doc, bond, &parts[0]).is_empty());
+    assert!(paint.exposed_caps(&doc, bond, &parts[0], false).is_empty());
 }
 
 #[test]
@@ -933,6 +935,51 @@ fn dative_projection_end_occlusion_matches_drawn_geometry() {
 }
 
 #[test]
+fn a_faded_bond_highlight_uses_only_its_visibility_intervals() {
+    use crate::{highlights, palette::Color};
+
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/rear-opacity/c60-rear-opacity-25.rsk"
+    ))
+    .unwrap();
+    let index = doc
+        .bonds
+        .iter()
+        .position(|b| (b.a, b.b) == (13, 23))
+        .unwrap();
+    let color = Color::Custom([32, 80, 145]);
+    doc.bonds[index].highlight = Some(color);
+    let bond = &doc.bonds[index];
+    let paint = Paint::new(&doc);
+    assert!(paint.manages_bond(bond));
+    assert!(
+        doc.atoms
+            .iter()
+            .all(|atom| atom.display.highlight.is_none())
+    );
+    let a = doc.atom(bond.a).unwrap().position;
+    let b = doc.atom(bond.b).unwrap().position;
+    let parts = highlights::primitives_with_opacity(&doc, &Paint::new(&Document::default()));
+    assert!(matches!(
+        parts.as_slice(),
+        [Primitive::Path { filled: true, .. }]
+    ));
+    let hidden = paint.visibility.as_ref().unwrap().hidden(
+        a,
+        b,
+        bond_depth_field(&doc, bond),
+        &[bond.a, bond.b],
+        bond.z_order,
+    );
+    assert!(!hidden.is_empty());
+
+    // The highlight is split by depth only, with no extra ink at the atom rim.
+    let expected = split_intervals(parts[0].clone(), a, b, &hidden, paint.bond_alpha(bond));
+    assert_eq!(paint.bond_parts(&doc, bond, parts, false), expected);
+    assert_eq!(highlights::primitives_with_opacity(&doc, &paint), expected);
+}
+
+#[test]
 fn crossings_keep_the_opaque_corner_of_a_faded_bond() {
     use crate::{bond_joins::Joins, crossings};
 
@@ -964,22 +1011,22 @@ fn crossings_keep_the_opaque_corner_of_a_faded_bond() {
     let flat = crossings::cut(vec![outline.clone()], &gaps[0]);
     let expected: Vec<_> = flat
         .iter()
-        .flat_map(|part| paint.exposed_caps(&doc, bond, part))
+        .flat_map(|part| paint.exposed_caps(&doc, bond, part, false))
         .collect();
     assert!(!expected.is_empty(), "The faded bond has a rim corner");
-    let flat_parts = paint.bond_parts(&doc, bond, flat);
+    let flat_parts = paint.bond_parts(&doc, bond, flat, false);
     assert!(
         expected.iter().all(|cap| flat_parts.contains(cap)),
         "The flat outline repaints the corner at full opacity"
     );
 
-    let rounded = crossings::cut_bond(bond, vec![outline], &gaps[0]);
+    let rounded = crossings::cut_bond(outline, &gaps[0], true);
     assert!(
         rounded
             .iter()
             .all(|part| matches!(part, Primitive::Path { filled: true, .. }))
     );
-    let parts = paint.bond_parts(&doc, bond, rounded);
+    let parts = paint.bond_parts(&doc, bond, rounded, true);
     let near_edges = |points: &[Point], outline: &[Point]| {
         points.iter().all(|&p| {
             crate::polygon::closed_edges(outline)

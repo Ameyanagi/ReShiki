@@ -1,6 +1,6 @@
 //! Drawing depth at crossings; never changes chemical connectivity.
 use crate::{
-    document::{Bond, Document, Point},
+    document::{Document, Point},
     graphics::{GraphicStyle, PathCommand},
     scene::Primitive,
 };
@@ -1114,58 +1114,52 @@ pub fn cut(mut primitives: Vec<Primitive>, gaps: &[Gap]) -> Vec<Primitive> {
 
 /// Plain bond bodies can be filled outlines or mitred vector strokes.
 /// Round their new clearance edges after all gaps have been applied.
-pub(crate) fn cut_bond(bond: &Bond, primitives: Vec<Primitive>, gaps: &[Gap]) -> Vec<Primitive> {
-    if gaps.is_empty() || bond.display != "plain" || bond.is_dative() {
-        return cut(primitives, gaps);
+pub(crate) fn cut_bond(primitive: Primitive, gaps: &[Gap], round: bool) -> Vec<Primitive> {
+    if !round {
+        return cut(vec![primitive], gaps);
     }
     let mut out = Vec::new();
-    for primitive in primitives {
-        let ends = match &primitive {
-            Primitive::Polygon(points) | Primitive::Polyline { points, .. } => {
-                cut_ends(&primitive, points, gaps)
+    let ends = match &primitive {
+        Primitive::Polygon(points) | Primitive::Polyline { points, .. } => {
+            cut_ends(&primitive, points, gaps)
+        }
+        _ => Vec::new(),
+    };
+    for part in cut(vec![primitive], gaps) {
+        match part {
+            Primitive::Polygon(points) if !ends.is_empty() => {
+                out.push(round_outline(points, &ends));
             }
-            _ => Vec::new(),
-        };
-        for part in cut(vec![primitive], gaps) {
-            match part {
-                Primitive::Polygon(points) if !ends.is_empty() => {
-                    out.push(round_outline(points, &ends));
-                }
-                Primitive::Polyline {
-                    ref points, width, ..
-                } if !ends.is_empty() => {
-                    let mut commands = Vec::new();
-                    for &point in points {
-                        if let Some(end) = ends.iter().find(|end| end.contains(point)) {
-                            let outward = end.outward();
-                            let radius = width * 0.5;
-                            let a = point.offset(-outward.y * radius, outward.x * radius);
-                            let b = point.offset(outward.y * radius, -outward.x * radius);
-                            // Extend into the stroke to avoid an antialiased seam
-                            // without changing its editable mitred joins.
-                            let overlap = radius * 0.5;
-                            commands.extend([
-                                PathCommand::Move(
-                                    a.offset(-outward.x * overlap, -outward.y * overlap),
-                                ),
-                                PathCommand::Line(a),
-                            ]);
-                            commands.extend(cap(a, b, outward, radius));
-                            commands.extend([
-                                PathCommand::Line(
-                                    b.offset(-outward.x * overlap, -outward.y * overlap),
-                                ),
-                                PathCommand::Close,
-                            ]);
-                        }
-                    }
-                    out.push(part);
-                    if !commands.is_empty() {
-                        out.push(filled_cap(commands));
+            Primitive::Polyline {
+                ref points, width, ..
+            } if !ends.is_empty() => {
+                let mut commands = Vec::new();
+                for &point in points {
+                    if let Some(end) = ends.iter().find(|end| end.contains(point)) {
+                        let outward = end.outward();
+                        let radius = width * 0.5;
+                        let a = point.offset(-outward.y * radius, outward.x * radius);
+                        let b = point.offset(outward.y * radius, -outward.x * radius);
+                        // Extend into the stroke to avoid an antialiased seam
+                        // without changing its editable mitred joins.
+                        let overlap = radius * 0.5;
+                        commands.extend([
+                            PathCommand::Move(a.offset(-outward.x * overlap, -outward.y * overlap)),
+                            PathCommand::Line(a),
+                        ]);
+                        commands.extend(cap(a, b, outward, radius));
+                        commands.extend([
+                            PathCommand::Line(b.offset(-outward.x * overlap, -outward.y * overlap)),
+                            PathCommand::Close,
+                        ]);
                     }
                 }
-                _ => out.push(part),
+                out.push(part);
+                if !commands.is_empty() {
+                    out.push(filled_cap(commands));
+                }
             }
+            _ => out.push(part),
         }
     }
     out

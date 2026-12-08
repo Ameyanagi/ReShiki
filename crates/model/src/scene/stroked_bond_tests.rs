@@ -541,6 +541,51 @@ fn crossings_round_the_plain_junction_underlay() {
 }
 
 #[test]
+fn crossings_round_the_joined_dative_shaft() {
+    use crate::{bond_joins::Joins, bonds::DATIVE, crossings, palette::Color};
+
+    let mut doc = drawing(
+        &[
+            (-21., 0.),
+            (21., 0.),
+            (-42., 36.373066),
+            (0., -21.),
+            (0., 21.),
+        ],
+        &[
+            (0, 1, DATIVE, "plain"),
+            (0, 2, 1, "plain"),
+            (3, 4, 1, "plain"),
+        ],
+    );
+    let color = Color::Custom([32, 80, 145]);
+    doc.bonds[0].color = color;
+    doc.bonds[0].projection = true;
+    assert!(Joins::new(&doc).needed(&doc.bonds[0]));
+    assert_eq!(crossings::gaps(&doc)[0].len(), 1);
+
+    for (pass, parts) in [
+        ("canvas", primitives(&doc)),
+        ("SVG", vector_primitives(&doc)),
+    ] {
+        let curves = parts
+            .iter()
+            .filter_map(|part| match part {
+                Primitive::Path {
+                    commands,
+                    style,
+                    filled: true,
+                } if style.fill == Some(color) => Some(commands),
+                _ => None,
+            })
+            .flatten()
+            .filter(|command| matches!(command, crate::graphics::PathCommand::Cubic(..)))
+            .count();
+        assert_eq!(curves, 4, "{pass} must round both cut ends of the shaft");
+    }
+}
+
+#[test]
 fn crossings_preserve_the_flat_dative_head() {
     use crate::{bonds::DATIVE, crossings};
 
