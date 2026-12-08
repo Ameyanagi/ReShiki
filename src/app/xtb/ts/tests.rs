@@ -771,6 +771,47 @@ fn saved_arrow_with_an_unrelated_attachment_stays_unbound() {
 }
 
 #[tokio::test]
+#[ignore = "Opt-in desktop capture with a replayed geometry failure"]
+async fn capture_invalid_saddle_geometry_failure() {
+    let (mut app, arrow) = start();
+    finish_model(&mut app);
+    let serial = app.tab.xtb.run.as_ref().unwrap().serial;
+    let reason = "Saddle refinement produced an unphysical geometry: atoms 5 and 6 are 0.164 Å apart. Try a finer path with more images.";
+    send(
+        &mut app,
+        XtbAction::TsEvent(
+            serial,
+            Event::Done(Err(state::Failure::Other(reason.into()))),
+        ),
+    );
+    assert!(app.tab.doc.science.results.is_empty());
+    let ui = card::tests::ViewHarness::new().await;
+    let texts = ui.inspect(app.xtb_reaction_card(arrow)).texts;
+    assert!(
+        texts
+            .iter()
+            .any(|line| line == "No reliable transition state found.")
+    );
+    assert!(texts.iter().any(|line| line == reason));
+    assert!(texts.iter().all(|line| line != "Transition state found"));
+
+    if let Some(output) = std::env::var_os("RESHIKI_INVALID_SADDLE_CAPTURE") {
+        use crate::app::InspectorTab;
+        use crate::appearance::Mode;
+        let size = iced::Size::new(1280., 820.);
+        let _ = app.update(Message::WindowSize(size));
+        let _ = app.show_inspector_tab(InspectorTab::Predict);
+        app.xtb.page = super::super::Page::Xtb;
+        for (theme, mode) in [("light", Mode::Light), ("dark", Mode::Dark)] {
+            app.appearance.mode = mode;
+            let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+            let file = std::path::Path::new(&output).join(format!("invalid-saddle-{theme}.png"));
+            ui.capture(&app, Some(&file));
+        }
+    }
+}
+
+#[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
 async fn worker_and_storage_failures_show_before_the_previous_reaction_result() {
     let ui = card::tests::ViewHarness::new().await;

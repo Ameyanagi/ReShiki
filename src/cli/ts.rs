@@ -35,15 +35,22 @@ pub(super) fn run(
 ) -> Result<bool, CliError> {
     output::check_destinations(&command).map_err(CliError::Failed)?;
     let mut partial = output::PartialRun::default();
-    let result = run_search(&mut command, &mut partial, out, err);
-    if let Some(warning) = partial.scf.summary().temperature_warning() {
-        let _ = writeln!(err, "reshiki: {warning}");
-    }
-    if let Err(CliError::Failed(reason)) = &result
-        && !partial.exporting
-        && let Err(error) = partial.write_failure(&command, reason)
+    let result = match run_search(&mut command, &mut partial, out, err) {
+        Err(CliError::Failed(reason)) => {
+            let _ = writeln!(err, "{}{reason}", super::ERROR_PREFIX);
+            if !partial.exporting
+                && let Err(error) = partial.write_failure(&command, &reason)
+            {
+                let _ = writeln!(err, "reshiki: could not save the failed search: {error}");
+            }
+            Ok(false)
+        }
+        result => result,
+    };
+    if result.is_ok()
+        && let Some(warning) = partial.scf.summary().temperature_warning()
     {
-        let _ = writeln!(err, "reshiki: could not save the failed search: {error}");
+        let _ = writeln!(err, "reshiki: {warning}");
     }
     result
 }
@@ -274,20 +281,20 @@ fn finish(
 ) -> Result<bool, CliError> {
     summary.write_table(out)?;
     summary.write_files().map_err(CliError::Failed)?;
-    for diagnostic in &summary.report.saddle_diagnostics {
-        let _ = writeln!(err, "Saddle refinement: {diagnostic}");
-    }
-    if let Some(reason) = summary.failure_reason() {
+    let failure = summary.failure_reason();
+    if let Some(reason) = &failure {
+        out.flush().map_err(CliError::Stdout)?;
+        let _ = writeln!(err, "reshiki: {reason}");
         if let Some(warning) = summary.scf.verification_warning()
-            && warning != reason
+            && warning != *reason
         {
             let _ = writeln!(err, "reshiki: {warning}");
         }
-        out.flush().map_err(CliError::Stdout)?;
-        let _ = writeln!(err, "reshiki: {reason}");
-        return Ok(false);
     }
-    Ok(true)
+    for diagnostic in &summary.report.saddle_diagnostics {
+        let _ = writeln!(err, "Saddle refinement: {diagnostic}");
+    }
+    Ok(failure.is_none())
 }
 
 #[cfg(feature = "xtb")]

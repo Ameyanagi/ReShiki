@@ -3,7 +3,7 @@ use super::{self as review, Counts, Species, difference, imbalance};
 use crate::document::Document;
 use crate::reactions::{
     Reaction,
-    ts_plan::{TsPlan, TsPlanError},
+    ts_plan::{TsPlan, TsPlanError, side_molecules},
 };
 
 pub struct Input {
@@ -22,6 +22,15 @@ impl Input {
     pub fn species(&self) -> &Species {
         &self.species
     }
+}
+
+/// Number of complete molecules on each side of the drawn arrow, before adding conditions.
+#[doc(hidden)]
+pub fn shape(doc: &Document, reaction: &Reaction) -> Result<(usize, usize), TsPlanError> {
+    Ok((
+        side_molecules(doc, &reaction.reactants)?.len(),
+        side_molecules(doc, &reaction.products)?.len(),
+    ))
 }
 
 pub fn inputs(doc: &Document, reaction: &Reaction) -> Result<(Vec<Input>, (usize, usize)), String> {
