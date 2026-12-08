@@ -1214,7 +1214,8 @@ fn cut_ends(primitive: &Primitive, points: &[Point], gaps: &[Gap]) -> Vec<CutEnd
 }
 
 fn round_outline(points: Vec<Point>, ends: &[CutEnd]) -> Primitive {
-    let mut commands = vec![PathCommand::Move(points[0])];
+    let mut commands = Vec::new();
+    commands.extend(points.first().copied().map(PathCommand::Move));
     let mut rounded = false;
     for (a, b) in crate::polygon::closed_edges(&points) {
         if let Some(end) = ends.iter().find(|end| end.contains(a) && end.contains(b)) {
