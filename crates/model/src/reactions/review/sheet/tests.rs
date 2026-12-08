@@ -10,6 +10,17 @@ use crate::reactions::{Participant, Role, review::DEFAULT_PATH_POINTS};
 mod drawings;
 use drawings::{assign, claisen, diels_alder, molecule};
 
+mod decisions;
+mod launch;
+
+const CAPTURE: &str = include_str!("tests/desktop-capture.txt");
+fn captured(case: &str) -> impl Iterator<Item = &'static str> {
+    let (_, section) = CAPTURE.split_once(&format!("\nCASE {case}\n")).unwrap();
+    section
+        .lines()
+        .take_while(|line| !line.starts_with("CASE "))
+}
+
 fn open(doc: &Document, arrow: u64) -> Sheet {
     let reaction = crate::reactions::preview(doc, arrow).unwrap();
     Sheet::open(
@@ -24,7 +35,8 @@ fn open(doc: &Document, arrow: u64) -> Sheet {
     .0
 }
 
-fn accepted(sheet: &Sheet, plan: &str, species: &str) {
+fn accepted(sheet: &Sheet, case: &str) {
+    let mut expected = captured(case);
     assert_eq!(sheet.mode, Mode::TransitionState);
     let checked = sheet
         .reviewed(false, DEFAULT_PATH_POINTS, PinEdit::Ready)
@@ -33,8 +45,11 @@ fn accepted(sheet: &Sheet, plan: &str, species: &str) {
         sheet.can_run(&checked, false, DEFAULT_PATH_POINTS, PinEdit::Ready),
         Ok(())
     );
-    assert_eq!(format!("PLAN {:?}", sheet.plan.as_ref().unwrap()), plan);
-    assert_eq!(format!("SPECIES {checked:?}"), species);
+    assert_eq!(
+        format!("PLAN {:?}", sheet.plan.as_ref().unwrap()),
+        expected.next().unwrap()
+    );
+    assert_eq!(format!("SPECIES {checked:?}"), expected.next().unwrap());
 }
 
 fn refused(sheet: &Sheet, label: &str, expected: &str) {
@@ -48,14 +63,6 @@ fn refused(sheet: &Sheet, label: &str, expected: &str) {
         Err(reason)
     );
 }
-
-const CLAISEN_PLAN: &str = "PLAN TsPlan { start: Reactant, start_atoms: [1, 2, 3, 4, 5, 6], mapped: [1, 2, 3, 4, 5, 6], mapped_hydrogens: [], dihydrogen: None, form: [(1, 6)], break_: [(3, 4)], hydrogen_moves: [], shape: (1, 1), drawn_charges: (0, 0), atoms: 14 }";
-const NEUTRAL_SPECIES: &str = "SPECIES [Species { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: 0, multiplicity: 1 }]";
-const DIELS_PLAN: &str = "PLAN TsPlan { start: Product, start_atoms: [7, 8, 9, 10, 11, 12], mapped: [1, 2, 3, 4, 5, 6], mapped_hydrogens: [], dihydrogen: None, form: [], break_: [(7, 12), (10, 11)], hydrogen_moves: [], shape: (2, 1), drawn_charges: (0, 0), atoms: 16 }";
-const DIELS_SPECIES: &str = "SPECIES [Species { atoms: [1, 2, 3, 4], coefficient: 1, product: false, charge: -2, multiplicity: 3 }, Species { atoms: [5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: -2, multiplicity: 3 }]";
-const DONORS_PLAN: &str = "PLAN TsPlan { start: Reactant, start_atoms: [1, 2, 3, 4, 5, 6], mapped: [1, 2, 3, 4, 5, 6], mapped_hydrogens: [], dihydrogen: None, form: [], break_: [], hydrogen_moves: [(1, 4), (2, 3)], shape: (1, 1), drawn_charges: (0, 0), atoms: 12 }";
-const CONDITIONS_PLAN: &str = "PLAN TsPlan { start: Product, start_atoms: [6, 7, 8, 9], mapped: [1, 2, 3, 4, 5, 6], mapped_hydrogens: [13, 14], dihydrogen: Some(DihydrogenMapping { assignments: [HydrogenAssignment { reactant_atom: 11, product_atom: 13, product_site: 6, map: 5, implicit_product: true }, HydrogenAssignment { reactant_atom: 12, product_atom: 14, product_site: 7, map: 6, implicit_product: true }], ambiguous: false }), form: [(13, 14)], break_: [(6, 13), (7, 14)], hydrogen_moves: [], shape: (2, 1), drawn_charges: (0, 0), atoms: 13 }";
-const CONDITIONS_SPECIES: &str = "SPECIES [Species { atoms: [2, 3, 4, 5], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [6, 7, 8, 9], coefficient: 1, product: true, charge: 0, multiplicity: 1 }]";
 
 // The desktop-only drawn_claisen fixture removes the roles and map from the shared drawing.
 fn drawn_claisen() -> (Document, u64) {
@@ -86,27 +93,31 @@ fn automatic_claisen_finishes_the_missing_map_worker() {
     sheet
         .proposed(&source, arrow, proposal, &mut vec![])
         .unwrap();
-    accepted(&sheet, CLAISEN_PLAN, NEUTRAL_SPECIES);
+    accepted(&sheet, "auto");
 }
 
-#[test]
-fn claisen_with_a_corrected_c1_pair() {
-    // Rebuild the desktop-only wrong_claisen(Automatic) fixture from the same Claisen drawing.
+// Rebuild the desktop-only wrong_claisen fixture from the same Claisen drawing.
+fn wrong_claisen(origin: MapOrigin) -> (Document, u64, (u64, u64)) {
     let (mut doc, arrow) = claisen();
     let [left, right] = sides(&doc, arrow);
     for (&id, number) in right.iter().zip([5, 4, 3, 1, 2, 6]) {
         doc.atom_mut(id).unwrap().map_num = number;
     }
     for atom in &mut doc.atoms {
-        atom.map_origin = MapOrigin::Automatic;
+        atom.map_origin = origin;
     }
+    (doc, arrow, (left[0], right[0]))
+}
 
+#[test]
+fn claisen_with_a_corrected_c1_pair() {
+    let (doc, arrow, pair) = wrong_claisen(MapOrigin::Automatic);
     let mut sheet = open(&doc, arrow);
-    let proposal = remap(&doc, arrow, &[(left[0], right[0])], Default::default()).unwrap();
+    let proposal = remap(&doc, arrow, &[pair], Default::default()).unwrap();
     sheet.mapping = Mapping::Proposed(Arc::new(proposal));
     let candidate = sheet.mapping.candidate(Cow::Borrowed(&doc)).unwrap();
     sheet.recompute(&candidate, arrow, &mut vec![], true);
-    accepted(&sheet, CLAISEN_PLAN, NEUTRAL_SPECIES);
+    accepted(&sheet, "pinned");
 }
 
 #[test]
@@ -122,12 +133,11 @@ fn diels_alder_checks_spin_after_charge_edits() {
         "SPIN \"The reviewed unpaired electron counts cannot share one spin state along the reaction path\"",
     );
     sheet.inputs[0].unpaired = "2".into();
-    accepted(&sheet, DIELS_PLAN, DIELS_SPECIES);
+    accepted(&sheet, "diels");
 }
 
-#[test]
-fn two_donors_require_a_hydrogen_pin() {
-    // Rebuild the desktop-only two_donors(false) with its tied donor/acceptor positions.
+// The desktop-only two_donors fixture can give tied or distinct donor/acceptor distances.
+fn two_donors(clear: bool) -> (Document, u64, [std::collections::BTreeMap<u32, u64>; 2]) {
     let mut doc = Document::default();
     let atoms = [("C", 1), ("C", 2), ("O", 3), ("O", 4), ("C", 5), ("C", 6)];
     let left = molecule(
@@ -141,15 +151,16 @@ fn two_donors_require_a_hydrogen_pin() {
         &[(1, 5, 2), (5, 3, 1), (5, 6, 1), (6, 4, 1), (6, 2, 2)],
     );
     let arrow = assign(&mut doc, &[&left], &[&right]);
-    for (map, (x, y)) in [
-        (1, (0., 0.)),
-        (2, (60., 0.)),
-        (3, (0., 30.)),
-        (4, (0., -30.)),
-    ] {
+    let o3 = if clear { (60., 30.) } else { (0., 30.) };
+    for (map, (x, y)) in [(1, (0., 0.)), (2, (60., 0.)), (3, o3), (4, (0., -30.))] {
         doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
     }
+    (doc, arrow, [left, right])
+}
 
+#[test]
+fn two_donors_require_a_hydrogen_pin() {
+    let (doc, arrow, [left, right]) = two_donors(false);
     let mut sheet = open(&doc, arrow);
     refused(
         &sheet,
@@ -161,17 +172,16 @@ fn two_donors_require_a_hydrogen_pin() {
         sheet.recompute(&doc, arrow, &mut vec![pin], false),
         (false, None)
     );
-    accepted(&sheet, DONORS_PLAN, NEUTRAL_SPECIES);
+    accepted(&sheet, "donors");
 }
 
-#[test]
-fn dihydrogen_from_conditions_keeps_the_product_start() {
-    // Rebuild the desktop-only hydrogenation(true, Some("H₂"), false) with both map-2 atoms changed to N.
+// Rebuild the desktop-only hydrogenation drawing, including the order of its calculation IDs.
+fn hydrogenation(oxygen: bool, condition: Option<&str>, drawn_hydrogen: bool) -> (Document, u64) {
     let mut doc = Document::default();
     let arrow = doc.next_id();
     doc.arrows.push(Arrow::new(
         arrow,
-        Point::default(),
+        Point::new(0., 0.),
         Point::new(100., 0.),
         Default::default(),
         Default::default(),
@@ -180,37 +190,70 @@ fn dihydrogen_from_conditions_keeps_the_product_start() {
     for product in [false, true] {
         let x = if product { 150. } else { -150. };
         let carbon = doc.add_atom("C", Point::new(x, 0.));
-        let nitrogen = doc.add_atom("N", Point::new(x + 40., 0.));
+        let other = doc.add_atom(if oxygen { "O" } else { "C" }, Point::new(x + 40., 0.));
         doc.atom_mut(carbon).unwrap().map_num = 1;
-        doc.atom_mut(nitrogen).unwrap().map_num = 2;
-        doc.add_bond(carbon, nitrogen, if product { 1 } else { 2 }, "plain");
-        let mut atoms = vec![carbon, nitrogen];
-        for (i, y) in [-40., 40.].into_iter().enumerate() {
-            let methyl = doc.add_atom("C", Point::new(x - 30., y));
-            doc.atom_mut(methyl).unwrap().map_num = 3 + i as u32;
-            doc.add_bond(carbon, methyl, 1, "plain");
-            atoms.push(methyl);
+        doc.atom_mut(other).unwrap().map_num = 2;
+        doc.add_bond(carbon, other, if product { 1 } else { 2 }, "plain");
+        let mut atoms = vec![carbon, other];
+        if oxygen {
+            for (i, y) in [-40., 40.].into_iter().enumerate() {
+                let methyl = doc.add_atom("C", Point::new(x - 30., y));
+                doc.atom_mut(methyl).unwrap().map_num = 3 + i as u32;
+                doc.add_bond(carbon, methyl, 1, "plain");
+                atoms.push(methyl);
+            }
         }
-        let role = if product {
-            Role::Product
-        } else {
-            Role::Reactant
-        };
-        reaction.participants_mut(role).push(Participant {
-            atoms,
+        reaction
+            .participants_mut(if product {
+                Role::Product
+            } else {
+                Role::Reactant
+            })
+            .push(Participant {
+                atoms,
+                coefficient: 1,
+            });
+    }
+    if drawn_hydrogen {
+        let a = doc.add_atom("H", Point::new(-100., 80.));
+        let b = doc.add_atom("H", Point::new(-60., 80.));
+        doc.add_bond(a, b, 1, "plain");
+        reaction.reactants.push(Participant {
+            atoms: vec![a, b],
             coefficient: 1,
         });
     }
+    if let Some(condition) = condition {
+        reaction
+            .annotations
+            .push(condition_text(&mut doc, condition));
+    }
+    doc.reactions.push(reaction);
+    (doc, arrow)
+}
+
+fn condition_text(doc: &mut Document, text: &str) -> u64 {
     let id = doc.next_id();
     doc.annotations.push(Annotation {
         id,
         position: Point::new(35., -20.),
-        text: "H₂".into(),
+        text: text.into(),
         format: Default::default(),
         angle: 0.,
     });
-    reaction.annotations.push(id);
-    doc.reactions.push(reaction);
+    id
+}
 
-    accepted(&open(&doc, arrow), CONDITIONS_PLAN, CONDITIONS_SPECIES);
+fn nitrogen_hydrogenation() -> (Document, u64) {
+    let (mut doc, arrow) = hydrogenation(true, Some("H₂"), false);
+    for atom in doc.atoms.iter_mut().filter(|atom| atom.map_num == 2) {
+        atom.element = "N".into();
+    }
+    (doc, arrow)
+}
+
+#[test]
+fn dihydrogen_from_conditions_keeps_the_product_start() {
+    let (doc, arrow) = nitrogen_hydrogenation();
+    accepted(&open(&doc, arrow), "conditions");
 }

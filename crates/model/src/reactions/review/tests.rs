@@ -2,7 +2,7 @@ use super::{hydrogen, scheme, species, with_roles};
 use crate as fixture_crate;
 use crate::document::{Arrow, Document, Point};
 use crate::reactions::{self, ts_plan};
-use fixtures::ions;
+pub(super) use fixtures::ions;
 use std::borrow::Cow;
 
 mod fixtures;
