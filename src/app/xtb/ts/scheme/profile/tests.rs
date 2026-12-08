@@ -1,10 +1,14 @@
+use super::super::plan::{RestingState, sum_energy};
 use super::*;
 use crate::app::xtb::ts::scheme::{
     self as scheme, State,
     run::{SpeciesValue, StepOptions, StepValue},
 };
 use reshiki::graphics::{BracketSides, EnergyProfileModels, GraphicKind};
+use reshiki::graphics::{EnergyProfileStateKind as Kind, EnergyProfileStep};
+use reshiki::qcdata::{Frame, KCAL_PER_HARTREE};
 use reshiki::qcdata::{Task, Thermo, Vibrations};
+use reshiki::reaction_profile::profile_geometry_from_frames;
 use std::cell::Cell;
 
 fn report(plan: &Plan) -> Report {
@@ -423,14 +427,13 @@ fn saddle_models_include_inventory_spectators_and_keep_changing_bonds() {
         product: product.hash(),
     });
     let ([_, original, _], _) =
-        thumbnails::profile_geometry_from_frames(&result, &reactant, &saddle, &product).unwrap();
-    assert_eq!(
-        side_geometry(&plan, &report, [], Some(original.clone())),
-        Some(original.clone())
-    );
+        profile_geometry_from_frames(&result, &reactant, &saddle, &product).unwrap();
     let value = report.steps[0].as_mut().unwrap();
     value.ts = Some(Arc::new(result));
     value.frames = vec![Arc::new(reactant), Arc::new(saddle), Arc::new(product)];
+    let single = Plan::single(&doc, plan.arrows[0]).unwrap();
+    let single = build(&doc, &single, &report, false, EnergyUnit::KcalPerMol).unwrap();
+    assert_eq!(single.states[1].geometry.as_ref(), Some(&original));
     let figure = build(&doc, &plan, &report, false, EnergyUnit::KcalPerMol).unwrap();
     let geometry = figure.states[1].geometry.as_ref().unwrap();
     assert_eq!(geometry.frame.numbers, [6, 6, 8, 1, 1]);

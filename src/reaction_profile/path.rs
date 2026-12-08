@@ -1,26 +1,23 @@
-//! The scheme's common-reference figure uses the same native graphic, model
-//! placement, link editing and undo path as a single-arrow energy profile.
-use super::plan::preview;
-use super::{
-    PathSource,
-    plan::{Level, Plan, RestingState, Term, sum_energy},
-    run::{Report, StepValue, minimum_label},
-};
-use crate::app::{
-    App,
-    xtb::ts::{irc, profile, thumbnails},
-};
-use reshiki::document::{Document, Point};
-use reshiki::graphics::{
+//! Build energy profiles for discovered paths and multistep reaction schemes.
+use super::plan::{Level, Plan, RestingState, Term, sum_energy};
+use super::{profile_geometry_from_frames, profile_side};
+use crate::document::Document;
+use crate::graphics::{
     EnergyProfile, EnergyProfileGeometry, EnergyProfileKind, EnergyProfileStateKind as Kind,
-    EnergyProfileStep, EnergyUnit, Graphic, GraphicStyle,
+    EnergyProfileStep, EnergyUnit,
 };
-use reshiki::qcdata::{CalcResult, Frame, KCAL_PER_HARTREE};
+use crate::qcdata::{CalcResult, Frame, KCAL_PER_HARTREE};
+use crate::xtb_data::{
+    Level as CalcLevel,
+    arrow::scheme_preview as preview,
+    species::drawn_name,
+    ts::{DiscoveredMinimum, DiscoveredPath, saved_search},
+};
 use std::sync::Arc;
 
 /// Every level describes the same chemical inventory, including co-reactants
 /// waiting for later steps and coproducts retained from earlier steps.
-pub(super) fn build(
+pub fn build(
     doc: &Document,
     plan: &Plan,
     report: &Report,
@@ -31,7 +28,8 @@ pub(super) fn build(
     build_from_drawing(&drawing, plan, report, gibbs, unit)
 }
 
-fn build_from_drawing(
+#[doc(hidden)]
+pub fn build_from_drawing(
     doc: &Document,
     plan: &Plan,
     report: &Report,
@@ -50,9 +48,9 @@ fn build_from_drawing(
     let first = plan.steps.first()?;
     let reaction = reaction_at(0)?;
     let (initial, _) = levels.first()?;
-    let mut reactant = profile::state(Kind::Reactant, initial.label(), 0.);
+    let mut reactant = super::state(Kind::Reactant, initial.label(), 0.);
     reactant.geometry = match ends {
-        Some([start, _]) => thumbnails::profile_side(&[&start.frame]),
+        Some([start, _]) => profile_side(&[&start.frame]),
         None => side_geometry(plan, report, initial.terms(), None),
     };
     let mut states = vec![reactant];
@@ -69,9 +67,9 @@ fn build_from_drawing(
         } else {
             Kind::Intermediate
         };
-        let mut state = profile::state(kind, minimum.label(), next_level);
+        let mut state = super::state(kind, minimum.label(), next_level);
         state.geometry = match ends {
-            Some([_, end]) => thumbnails::profile_side(&[&end.frame]),
+            Some([_, end]) => profile_side(&[&end.frame]),
             None => side_geometry(plan, report, minimum.terms(), None),
         };
         if let Some(path) = &value.discovered {
@@ -81,19 +79,19 @@ fn build_from_drawing(
                 Some([start, _]) => start.energy(gibbs)?,
                 None => {
                     sum_energy(step.reactants.iter().copied(), |index| {
-                        super::run::species_energy(report.species(index)?, gibbs)
+                        species_energy(report.species(index)?, gibbs)
                     })? - level / KCAL_PER_HARTREE
                 }
             };
             let reaction = reaction_at(index)?;
-            let source_key = profile::source_key(doc, &reaction);
+            let source_key = super::source_key(doc, &reaction);
             let mut product = Some(state);
             for (leg, pair) in path.order.array_windows::<2>().enumerate() {
                 let minimum = path.minima.get(pair[1])?;
                 let to_state = if leg + 2 == path.order.len() {
                     product.take()?
                 } else {
-                    let mut intermediate = profile::state(
+                    let mut intermediate = super::state(
                         Kind::Intermediate,
                         minimum_label(minimum, doc, index, leg + 1),
                         (minimum.energy_hartree
@@ -105,7 +103,7 @@ fn build_from_drawing(
                             - reference)
                             * KCAL_PER_HARTREE,
                     );
-                    let geometry = thumbnails::profile_side(&[&minimum.frame]);
+                    let geometry = profile_side(&[&minimum.frame]);
                     intermediate.geometry = geometry.and_then(|geometry| {
                         side_geometry(plan, report, spectators.terms(), Some(geometry))
                     });
@@ -128,7 +126,7 @@ fn build_from_drawing(
                             0.
                         };
                     let height = (saddle - reference) * KCAL_PER_HARTREE;
-                    let mut state = profile::state(
+                    let mut state = super::state(
                         Kind::TransitionState,
                         format!("TS{}.{}‡", index + 1, leg + 1),
                         height,
@@ -138,8 +136,11 @@ fn build_from_drawing(
                             side_geometry(plan, report, spectators.terms(), Some(geometry));
                         rotation.get_or_insert(view);
                     }
-                    if !gibbs && let Some(irc) = irc::saved(result) {
-                        samples = profile::irc_samples(
+                    if !gibbs
+                        && let Some(irc) =
+                            saved_search(result).and_then(|search| search.irc.as_ref())
+                    {
+                        samples = super::irc_samples(
                             irc,
                             reference + from_level / KCAL_PER_HARTREE,
                             height - from_level,
@@ -178,7 +179,7 @@ fn build_from_drawing(
                     .flatten()
                     .any(f64::is_finite)
             },
-            |result| result.status == reshiki::qcdata::Status::Converged,
+            |result| result.status == crate::qcdata::Status::Converged,
         );
         let unresolved = (value.transition_state_requested || value.ts.is_some()) && !verified;
         let barrier = if unresolved {
@@ -188,19 +189,19 @@ fn build_from_drawing(
         } else {
             value.barrier.or_else(|| {
                 let result = value.ts.as_ref()?;
-                if result.status != reshiki::qcdata::Status::Converged {
+                if result.status != crate::qcdata::Status::Converged {
                     return None;
                 }
                 let saddle = result.energy_hartree?;
                 let reactant = sum_energy(step.reactants.iter().copied(), |index| {
-                    super::run::species_energy(report.species(index)?, false)
+                    species_energy(report.species(index)?, false)
                 })?;
                 Some((saddle - reactant) * KCAL_PER_HARTREE)
             })
         }
         .filter(|value| value.is_finite());
         let transition = barrier.map(|barrier| {
-            let state = profile::state(
+            let state = super::state(
                 Kind::TransitionState,
                 format!("TS{}‡", index + 1),
                 level + barrier,
@@ -221,11 +222,14 @@ fn build_from_drawing(
             // IRC energies are electronic samples; Gibbs corrections exist at
             // the stationary states only, so they do not define a Gibbs trace.
             if !gibbs
-                && let (Some(path), Some(saddle), Some(barrier)) =
-                    (irc::saved(result), result.energy_hartree, barrier)
+                && let (Some(path), Some(saddle), Some(barrier)) = (
+                    saved_search(result).and_then(|search| search.irc.as_ref()),
+                    result.energy_hartree,
+                    barrier,
+                )
             {
                 samples =
-                    profile::irc_samples(path, saddle - barrier / KCAL_PER_HARTREE, barrier, delta);
+                    super::irc_samples(path, saddle - barrier / KCAL_PER_HARTREE, barrier, delta);
                 for sample in &mut samples {
                     sample.energy_kcal += level;
                 }
@@ -239,7 +243,7 @@ fn build_from_drawing(
             to: states.len() - 1,
             transition,
             source: (index > 0 && plan.cycle.is_none()).then_some(step.arrow),
-            source_key: (index > 0).then(|| profile::source_key(doc, &current)),
+            source_key: (index > 0).then(|| super::source_key(doc, &current)),
             irc: samples,
         });
         if plan.cycle.is_some() {
@@ -249,7 +253,7 @@ fn build_from_drawing(
     let method = report.steps.first()?.as_ref()?.level.label();
     let mut figure = EnergyProfile::new(
         plan.cycle.unwrap_or(first.arrow),
-        profile::source_key(doc, &reaction),
+        super::source_key(doc, &reaction),
         method,
         states,
         steps,
@@ -271,7 +275,7 @@ fn build_from_drawing(
             species,
             complement,
         }) => {
-            let energy = |index| super::run::species_energy(report.species(index)?, gibbs);
+            let energy = |index| species_energy(report.species(index)?, gibbs);
             let initial_energy = match ends {
                 Some([start, _]) => start.energy(gibbs),
                 None => sum_energy(initial.terms(), energy),
@@ -305,7 +309,7 @@ fn saddle_geometry(
             .find(|frame| frame.hash() == hash)
             .map(AsRef::as_ref)
     };
-    let ([_, ts, _], view) = thumbnails::profile_geometry_from_frames(
+    let ([_, ts, _], view) = profile_geometry_from_frames(
         result,
         frame(ends.reactant)?,
         frame(result.frame)?,
@@ -315,10 +319,7 @@ fn saddle_geometry(
 }
 
 /// A single-arrow search uses its optimized endpoint complexes as the energy reference.
-fn single_ends<'a>(
-    plan: &Plan,
-    report: &'a Report,
-) -> Option<[&'a super::run::DiscoveredMinimum; 2]> {
+fn single_ends<'a>(plan: &Plan, report: &'a Report) -> Option<[&'a DiscoveredMinimum; 2]> {
     if plan.steps.len() != 1 {
         return None;
     }
@@ -351,7 +352,7 @@ fn profile_levels(plan: &Plan, report: &Report, gibbs: bool) -> Option<Vec<(Leve
     let mut reference = None;
     energy_levels(plan, report, |level, _| {
         let energy = sum_energy(level.terms(), |index| {
-            super::run::species_energy(report.species(index)?, gibbs)
+            species_energy(report.species(index)?, gibbs)
         })?;
         Some((energy - *reference.get_or_insert(energy)) * KCAL_PER_HARTREE)
     })
@@ -381,7 +382,7 @@ fn energy_levels(
         .collect()
 }
 
-pub(super) fn overall(plan: &Plan, report: &Report, gibbs: bool) -> Option<f64> {
+pub fn overall(plan: &Plan, report: &Report, gibbs: bool) -> Option<f64> {
     let mut energy = 0.;
     energy_levels(plan, report, |_, incoming| {
         if let Some(step) = incoming {
@@ -393,14 +394,7 @@ pub(super) fn overall(plan: &Plan, report: &Report, gibbs: bool) -> Option<f64> 
     .map(|(_, energy)| *energy)
 }
 
-fn default_gibbs(
-    plan: &Plan,
-    report: &Report,
-    options: &[super::run::StepOptions],
-) -> Option<bool> {
-    let mut active = options.iter().filter(|options| options.any()).peekable();
-    let preferred = active.peek().is_some()
-        && active.all(|options| !options.reaction_energy && !options.barrier);
+pub fn default_gibbs(plan: &Plan, report: &Report, preferred: bool) -> Option<bool> {
     [preferred, !preferred]
         .into_iter()
         .find(|gibbs| profile_levels(plan, report, *gibbs).is_some())
@@ -420,7 +414,7 @@ fn side_geometry(
         plan.species.get(term.species)?;
         let frame = report.species(term.species)?.frame.as_ref();
         count = count.checked_add(frame.numbers.len().checked_mul(term.coefficient as usize)?)?;
-        if count > reshiki::qcdata::MAX_CALC_ATOMS {
+        if count > crate::qcdata::MAX_CALC_ATOMS {
             return None;
         }
         frames.extend(std::iter::repeat_n(frame, term.coefficient as usize));
@@ -428,7 +422,7 @@ fn side_geometry(
     if frames.len() == 1 && saddle.is_some() {
         return saddle;
     }
-    let mut geometry = thumbnails::profile_side(&frames)?;
+    let mut geometry = profile_side(&frames)?;
     if let Some(saddle) = saddle {
         let count = saddle.frame.numbers.len();
         geometry
@@ -441,286 +435,126 @@ fn side_geometry(
     Some(geometry)
 }
 
-impl super::State {
-    /// Refresh each linked figure in the same edit that stores the calculation.
-    pub(in crate::app::xtb) fn refresh_linked_profiles(
-        &self,
-        drawing: &Document,
-        graphics: &mut [Graphic],
-        unit: EnergyUnit,
-    ) -> bool {
-        let electronic = std::cell::OnceCell::new();
-        let gibbs = std::cell::OnceCell::new();
-        let mut reset = false;
-        for figure in graphics
-            .iter_mut()
-            .filter_map(|g| g.energy_profile.as_deref_mut())
-        {
-            if !self.follows(drawing, figure) {
-                continue;
-            }
-            let free = figure.energy_kind == EnergyProfileKind::Gibbs;
-            let cache = if free { &gibbs } else { &electronic };
-            let fresh = cache.get_or_init(|| {
-                let mut profile = build(drawing, &self.plan, &self.work.report, free, unit)
-                    .filter(|profile| profile.states.len() <= EnergyProfile::MAX_STATES)?;
-                self.apply_live_zero(&mut profile);
-                Some(profile)
-            });
-            if let Some(fresh) = fresh {
-                reset |= figure.relink(fresh.clone());
-            }
-        }
-        reset
-    }
+#[derive(Clone, Debug)]
+pub struct SpeciesValue {
+    pub species: usize,
+    pub level: CalcLevel,
+    pub frame: Arc<Frame>,
+    pub result: Arc<CalcResult>,
+    pub launch: Option<crate::science::Launch>,
+}
 
-    fn apply_live_zero(&self, profile: &mut EnergyProfile) {
-        if let Some(index) = self
-            .work
-            .reference_state
-            .as_ref()
-            .and_then(|choice| choice.resolve(profile))
-        {
-            profile.set_zero(index);
+#[derive(Clone, Debug)]
+pub struct StepValue {
+    pub arrow: u64,
+    pub level: CalcLevel,
+    /// Captured request provenance: a missing TS may be a failed search,
+    /// whereas ordinary energy-only steps never requested a connection check.
+    pub transition_state_requested: bool,
+    pub ts: Option<Arc<CalcResult>>,
+    pub discovered: Option<DiscoveredPath>,
+    pub frames: Vec<Arc<Frame>>,
+    pub launch: Option<crate::science::Launch>,
+    /// All displayed quantities use kcal/mol. Missing values are never zero.
+    pub energy: Option<f64>,
+    pub gibbs: Option<f64>,
+    pub barrier: Option<f64>,
+    pub free_barrier: Option<f64>,
+    pub error: Option<String>,
+}
+
+impl StepValue {
+    pub fn empty(arrow: u64, level: CalcLevel) -> Self {
+        Self {
+            arrow,
+            level,
+            transition_state_requested: false,
+            ts: None,
+            discovered: None,
+            frames: Vec::new(),
+            launch: None,
+            energy: None,
+            gibbs: None,
+            barrier: None,
+            free_barrier: None,
+            error: None,
         }
     }
 }
 
-impl App {
-    pub(super) fn xtb_path_profile_for(
+#[derive(Clone, Debug, Default)]
+pub struct Report {
+    pub species: Vec<SpeciesValue>,
+    pub steps: Vec<Option<StepValue>>,
+}
+
+impl Report {
+    pub fn species(&self, index: usize) -> Option<&SpeciesValue> {
+        self.species.iter().find(|value| value.species == index)
+    }
+
+    pub fn plotted_level(
         &self,
-        source: PathSource,
-        gibbs: bool,
-    ) -> Option<EnergyProfile> {
-        let state = source.state(&self.tab.xtb)?;
-        if !self.xtb_path_current(source) {
+        figure: &crate::graphics::EnergyProfile,
+        level: usize,
+    ) -> Option<usize> {
+        if level == 0 {
+            return figure.steps.first().map(|step| step.from);
+        }
+        let legs = self
+            .steps
+            .get(..level)?
+            .iter()
+            .try_fold(0usize, |legs, step| {
+                let count = step
+                    .as_ref()?
+                    .discovered
+                    .as_ref()
+                    .map_or(1, |path| path.order.len().saturating_sub(1));
+                legs.checked_add(count)
+            })?;
+        figure.steps.get(legs.checked_sub(1)?).map(|step| step.to)
+    }
+}
+
+pub fn minimum_label(
+    minimum: &DiscoveredMinimum,
+    doc: &Document,
+    step: usize,
+    position: usize,
+) -> String {
+    if let Some(source) = &minimum.drawn
+        && crate::science::baseline(doc, &source.atoms) == source.baseline
+    {
+        return drawn_name(doc, &source.atoms)
+            .unwrap_or(&source.label)
+            .to_owned();
+    }
+    format!("I{}.{position}", step + 1)
+}
+
+pub fn species_energy(value: &SpeciesValue, free: bool) -> Option<f64> {
+    let energy = value
+        .result
+        .energy_hartree
+        .filter(|energy| energy.is_finite())?;
+    let correction = if free {
+        if !transition_thermo(&value.result, &value.frame) {
             return None;
         }
-        let cycle = match state.plan.cycle {
-            Some(id) => Some(self.xtb_cycle_drawing(id)?),
-            None => None,
-        };
-        let mut profile = build_from_drawing(
-            cycle.as_deref().unwrap_or(&self.tab.doc),
-            &state.plan,
-            &state.work.report,
-            gibbs,
-            self.appearance.energy_unit,
-        )?;
-        state.apply_live_zero(&mut profile);
-        Some(profile)
-    }
-
-    pub(super) fn xtb_set_path_zero(&mut self, source: PathSource, index: usize) {
-        if source.state(&self.tab.xtb).is_none_or(super::State::busy) {
-            return;
-        }
-        let Some(choice) = self.xtb_path_profile(source).and_then(|mut profile| {
-            profile
-                .set_zero(index)
-                .then(|| super::run::ZeroChoice::new(&profile, index))
-                .flatten()
-        }) else {
-            return;
-        };
-        let state = match source {
-            PathSource::Single => &mut self.tab.xtb.single_path,
-            PathSource::Scheme => &mut self.tab.xtb.scheme,
-        };
-        if let Some(state) = state {
-            state.work.reference_state = Some(choice);
-            state.work.reference_summary.get_mut().take();
-        }
-    }
-
-    pub(in crate::app::xtb) fn xtb_path_profile(
-        &self,
-        source: PathSource,
-    ) -> Option<EnergyProfile> {
-        let state = source.state(&self.tab.xtb)?;
-        let gibbs = default_gibbs(&state.plan, &state.work.report, &state.options)?;
-        self.xtb_path_profile_for(source, gibbs)
-    }
-
-    pub(in crate::app) fn xtb_scheme_profile_available(&self) -> bool {
-        self.xtb_scheme_current()
-            && self.tab.xtb.scheme.as_ref().is_some_and(|state| {
-                default_gibbs(&state.plan, &state.work.report, &state.options).is_some()
-            })
-    }
-
-    /// Live detached results may include synthetic balancing atoms whose map
-    /// cannot be attached to the drawing. Geometry and trace agreement are
-    /// still checked by the ordinary playback binder before they are used.
-    pub(in crate::app::xtb) fn xtb_scheme_profile_results(
-        &self,
-        figure: &EnergyProfile,
-    ) -> Vec<Arc<CalcResult>> {
-        [PathSource::Single, PathSource::Scheme]
-            .into_iter()
-            .filter_map(|source| {
-                let state = source.state(&self.tab.xtb)?;
-                (state.can_follow(figure)
-                    && self.xtb_path_current(source)
-                    && self
-                        .xtb_profile_reactions(figure)
-                        .is_some_and(|steps| state.follows_steps(&steps)))
-                .then_some(state)
-            })
-            .flat_map(|state| &state.work.report.steps)
-            .flatten()
-            .flat_map(|value| {
-                value.ts.iter().cloned().chain(
-                    value.discovered.iter().flat_map(|path| {
-                        path.segments.iter().map(|segment| Arc::clone(&segment.ts))
-                    }),
-                )
-            })
-            .collect()
-    }
-
-    pub(in crate::app::xtb::ts) fn xtb_select_single_path_profile(&mut self, id: u64) {
-        let Some((index, graphic)) = self
-            .tab
-            .doc
-            .graphics
-            .iter()
-            .enumerate()
-            .find(|(_, g)| g.id == id)
-        else {
-            return;
-        };
-        let fresh = graphic.energy_profile.as_deref().and_then(|profile| {
-            let path = self.tab.xtb.single_path.as_ref()?;
-            if !path.follows(&self.tab.doc, profile) {
-                return None;
-            }
-            self.xtb_path_profile_for(
-                PathSource::Single,
-                profile.energy_kind == EnergyProfileKind::Gibbs,
-            )
-            .filter(|fresh| fresh.states.len() <= EnergyProfile::MAX_STATES)
-        });
-        if let Some(fresh) = fresh {
-            self.xtb_relink_and_select_profile(index, fresh);
-        } else {
-            self.select_energy_profile(id);
-        }
-    }
-
-    fn xtb_relink_and_select_profile(&mut self, index: usize, fresh: EnergyProfile) {
-        let Some(graphic) = self.tab.doc.graphics.get(index) else {
-            return;
-        };
-        let id = graphic.id;
-        let Some(placed) = graphic.energy_profile.as_deref() else {
-            return;
-        };
-        let mut updated = placed.clone();
-        let reset = updated.relink(fresh);
-        if updated != *placed {
-            let before = self.tab.doc.clone();
-            let Some(graphic) = self.tab.doc.graphics.get_mut(index) else {
-                return;
-            };
-            graphic.energy_profile = Some(Box::new(updated));
-            self.error = false;
-            self.changed(before);
-            if self.error {
-                return;
-            }
-        }
-        self.select_energy_profile(id);
-        if reset {
-            self.note_profile_zero_reset();
-        }
-    }
-
-    pub(in crate::app) fn xtb_place_path_profile(&mut self, source: PathSource) {
-        if self.tab.busy || self.tab.drawing_edit_active() {
-            return;
-        }
-        let Some(fresh) = self.xtb_path_profile(source) else {
-            self.status = "Complete the scheme energies to place a profile".into();
-            self.error = false;
-            return;
-        };
-        if fresh.states.len() > EnergyProfile::MAX_STATES {
-            self.status = format!(
-                "A placed energy profile fits up to {} states",
-                EnergyProfile::MAX_STATES
-            );
-            self.error = true;
-            return;
-        }
-        let Some(state) = source.state(&self.tab.xtb) else {
-            return;
-        };
-        if let Some(index) = self.tab.doc.graphics.iter().position(|g| {
-            g.energy_profile.as_deref().is_some_and(|profile| {
-                profile.energy_kind == fresh.energy_kind && state.follows(&self.tab.doc, profile)
-            })
-        }) {
-            self.xtb_relink_and_select_profile(index, fresh);
-            return;
-        }
-        let ids: Vec<_> = if let Some(cycle) = state.plan.cycle {
-            vec![cycle]
-        } else {
-            state
-                .plan
-                .arrows
-                .iter()
-                .filter_map(|arrow| preview(&self.tab.doc, *arrow).ok())
-                .flat_map(|reaction| reaction.ids())
-                .collect()
-        };
-        let (width, height) = fresh.natural_size(&self.tab.doc.drawing_style);
-        let size = Point::new(width, height);
-        let Some(origin) = profile::profile_origin_for_ids(&self.tab.doc, &ids, size) else {
-            return;
-        };
-        let before = self.tab.doc.clone();
-        let id = self.tab.doc.next_id();
-        let style = GraphicStyle {
-            width_pt: self.tab.doc.drawing_style.line_width_pt,
-            ..Default::default()
-        };
-        self.tab
-            .doc
-            .graphics
-            .push(Graphic::energy_profile(id, origin, size, fresh, style));
-        self.error = false;
-        self.changed(before);
-        if !self.error {
-            self.xtb_finish_energy_profile_placement(id);
-        }
-    }
-
-    /// Call once after a run completes. Authored position, style, model layout,
-    /// view rotation, and detached figures retain the single-step behavior.
-    pub(in crate::app) fn xtb_refresh_scheme_profile(&mut self, before: Document) {
-        let reset = self.xtb_scheme_current()
-            && self.tab.xtb.scheme.as_ref().is_some_and(|state| {
-                state.refresh_linked_profiles(
-                    &before,
-                    &mut self.tab.doc.graphics,
-                    self.appearance.energy_unit,
-                )
-            });
-        if self.tab.doc != before {
-            let status = self.status.clone();
-            self.error = false;
-            self.changed(before);
-            if !self.error {
-                self.status = status;
-                if reset {
-                    self.note_profile_zero_reset();
-                }
-            }
-        }
-    }
+        value.result.thermo.as_ref()?.gibbs_correction_hartree
+    } else {
+        0.
+    };
+    let energy = energy + correction;
+    energy.is_finite().then_some(energy)
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub fn transition_thermo(result: &CalcResult, frame: &Frame) -> bool {
+    crate::reaction_energy::matching_thermo(result, frame)
+        && result.vibrations.as_ref().is_some_and(|v| {
+            v.frequencies_cm1
+                .iter()
+                .all(|f| f.is_finite() && *f >= -20.)
+        })
+}

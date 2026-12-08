@@ -4,9 +4,7 @@ use crate::app::models3d::thumbnail::Thumbnail;
 use reshiki::document::Document;
 use reshiki::qcdata::{CalcResult, Frame, FrameHash, IrcPath};
 use reshiki::reaction_profile::{BondChanges, stable_bonds};
-pub(in crate::app::xtb) use reshiki::reaction_profile::{
-    bond_changes, bonds, endpoint_changes, profile_geometry_from_frames, profile_side,
-};
+pub(in crate::app::xtb) use reshiki::reaction_profile::{bond_changes, bonds, endpoint_changes};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 

@@ -17,7 +17,7 @@ use reshiki::qcdata::{CalcResult, KCAL_PER_HARTREE};
 pub(in crate::app) use reshiki::reaction_profile::source_reaction_prefix;
 pub(in crate::app) use reshiki::reaction_profile::source_reactions;
 use reshiki::reaction_profile::{self, irc_trace, iter_irc_points};
-pub(in crate::app) use reshiki::reaction_profile::{IrcSample, irc_samples, source_key, state};
+pub(in crate::app) use reshiki::reaction_profile::{IrcSample, source_key, state};
 use reshiki::reactions::{self, Reaction};
 use reshiki::scene;
 use std::collections::BTreeMap;

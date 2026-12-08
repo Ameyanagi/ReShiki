@@ -293,7 +293,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/scheme/drawing.rs`: Detached, editable copies of the minima and confirmed connections in a search.
 - `src/app/xtb/ts/scheme/drawing/evidence.rs`: Opt-in rendering fixture, not a scientific transition-state assertion.
 - `src/app/xtb/ts/scheme/plan/mod.rs`: Prepare detached scheme review inputs for the desktop runner.
-- `src/app/xtb/ts/scheme/profile.rs`: The scheme's common-reference figure uses the same native graphic, model placement, link editing and undo path as a single-arrow energy profile.
+- `src/app/xtb/ts/scheme/profile/mod.rs`: Desktop path profile placement, selection and undo.
 - `src/app/xtb/ts/scheme/run.rs`: A scheme owns a queue, while every calculation keeps the ordinary isolated molecule/TS worker boundary.
 - `src/app/xtb/ts/scheme/run/worker.rs`
 - `src/app/xtb/ts/scheme/store.rs`: Store finished calculations from a reaction scheme.
@@ -500,6 +500,7 @@ explains how the crates and modules fit together.
 - `src/reaction_energy/batch.rs`: Sequence independent endpoint calculations against a single reaction.
 - `src/reaction_profile.rs`: Build single-arrow energy profiles from calculation results.
 - `src/reaction_profile/geometry.rs`: Geometry and bonds shared by arrow profiles and path thumbnails.
+- `src/reaction_profile/path.rs`: Build energy profiles for discovered paths and multistep reaction schemes.
 - `src/reaction_profile/plan.rs`: Read the selected, drawn reaction path without changing the drawing.
 - `src/reaction_profile/plan/chemistry.rs`: Exact atom/isotope/charge accounting and single-molecule inputs.
 - `src/reaction_profile/source.rs`: Resolve the current drawing sources of saved energy profiles.
