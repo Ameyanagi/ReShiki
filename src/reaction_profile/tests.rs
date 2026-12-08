@@ -285,6 +285,47 @@ fn a_finished_endpoint_batch_supplies_a_refresh() {
 }
 
 #[test]
+fn endpoint_batch_takes_precedence_over_current_and_stale_searches() {
+    // App::xtb_resolved_profile at b55650778 returns the endpoint profile
+    // before looking at the search's staleness or assessed energies.
+    let replay = Replay::read("rerun");
+    let doc = replay.staged.as_ref().unwrap();
+    let recipe = replay.recipe.as_ref().unwrap();
+    let reaction = linked_reaction(doc, recipe.arrow).unwrap();
+    let result = &doc.science.results.last().unwrap().result;
+    let assessment = assess_result(result, None);
+    let energies = search_energies(result, assessment.refined_kcal).unwrap();
+    let batch = EndpointResult {
+        totals: Totals {
+            level: Level::gas(crate::qcdata::XtbMethod::Gfn2Xtb),
+            energy: energies.1 + 10.,
+            gibbs: None,
+        },
+        frames: [vec![], vec![]],
+    };
+    for stale in [false, true] {
+        let profile = resolved_profile(
+            doc,
+            &reaction,
+            Some((result, energies)),
+            stale,
+            Some(&batch),
+            || ["Reactant".into(), "Product".into()],
+            recipe.unit,
+        )
+        .unwrap();
+        assert_eq!(
+            profile
+                .states
+                .iter()
+                .map(|state| (state.kind, state.energy_kcal))
+                .collect::<Vec<_>>(),
+            [(Kind::Reactant, 0.), (Kind::Product, batch.totals.energy)]
+        );
+    }
+}
+
+#[test]
 fn profile_follows_the_endpoint_energy_batch() {
     replay_refresh("endpoint-batch");
 }

@@ -7,13 +7,10 @@ use std::sync::Arc;
 const CAPTURE: &str = include_str!("tests/desktop-store-capture.txt");
 const INPUTS: &str = include_str!("tests/desktop-store-inputs.jsonl");
 
-#[test]
-fn inverted_geometry_pauses_the_optimization_store_until_forced() {
-    // Mirrors a_stereo_change_waits_for_apply_anyway_or_discard in src/app/xtb/tests.rs.
+fn stereogenic_optimization() -> (Document, Launch, Frame, CalcResult, u64) {
     use crate::document::Point;
     use crate::models3d::{ForceField, Hydrogen, Placed};
     use crate::qcdata::{Provenance, Settings, Source};
-    use crate::science::StereoChange;
 
     let mut doc = Document::default();
     let c = doc.add_atom("C", Point::default());
@@ -72,12 +69,21 @@ fn inverted_geometry_pauses_the_optimization_store_until_forced() {
         omitted_bytes: None,
         run: None,
     };
-    let staged = prepare_store(
-        &doc,
+    (doc, launch, frame, result, c)
+}
+
+fn stage<'a>(
+    doc: &'a Document,
+    launch: &Launch,
+    frames: &[Frame],
+    result: &CalcResult,
+) -> PreparedStore<'a> {
+    prepare_store(
+        doc,
         StoreInput {
-            launch: &launch,
-            frames: std::slice::from_ref(&frame),
-            result: &result,
+            launch,
+            frames,
+            result,
             generated: None,
             accepted: None,
             pushed: false,
@@ -86,24 +92,107 @@ fn inverted_geometry_pauses_the_optimization_store_until_forced() {
             energy_arrow: None,
         },
     )
-    .unwrap();
+    .unwrap()
+}
+
+// These decisions mirror App::xtb_store_with_session in src/app/xtb.rs at
+// b55650778d0e6b9b2da2137034d4b541cdf96c9c.
+#[test]
+fn inverted_geometry_pauses_the_optimization_store_until_forced() {
+    use crate::science::StereoChange;
+
+    let (doc, launch, frame, result, c) = stereogenic_optimization();
+    let frames = std::slice::from_ref(&frame);
+    let staged = stage(&doc, &launch, frames, &result);
+    let StoreDecision::PauseForStereoReview(Ok(changes)) = staged.decision(&launch, frames, false)
+    else {
+        panic!("expected the inverted centre to need review");
+    };
     assert_eq!(
-        staged.stereo_check(&launch, Some(&frame), false).unwrap(),
+        changes,
         [StereoChange::Centre {
             atom: c,
             inverted: true
         }]
     );
-    assert!(doc.science.results.is_empty());
-    assert!(
-        staged
-            .stereo_check(&launch, Some(&frame), true)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(matches!(
+        staged.decision(&launch, frames, true),
+        StoreDecision::ProceedForced
+    ));
     let committed = commit_store(staged).unwrap();
     assert_eq!(committed.document.science.results.len(), 1);
     assert!(committed.details.geometry_applied);
+}
+
+#[test]
+fn store_proceeds_when_no_stereo_review_is_needed() {
+    let (doc, launch, mirrored, mut result, _) = stereogenic_optimization();
+    result.frame = launch.frame.hash();
+    for frames in [&[][..], std::slice::from_ref(launch.frame.as_ref())] {
+        let staged = stage(&doc, &launch, frames, &result);
+        assert!(matches!(
+            staged.decision(&launch, frames, false),
+            StoreDecision::Proceed
+        ));
+    }
+
+    // The first frame would change stereo, but an energy-only store skips that check.
+    result.task = Task::Energy;
+    let frames = std::slice::from_ref(&mirrored);
+    let staged = stage(&doc, &launch, frames, &result);
+    assert!(matches!(
+        staged.decision(&launch, frames, false),
+        StoreDecision::Proceed
+    ));
+}
+
+#[test]
+fn a_failed_stereo_check_pauses_the_store() {
+    let (doc, launch, frame, result, _) = stereogenic_optimization();
+    // The former app checks the first supplied frame against the launch atoms.
+    let incompatible = Frame {
+        numbers: vec![2],
+        positions_angstrom: vec![[0.; 3]],
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: vec![],
+    };
+    let frames = [incompatible, frame];
+    let staged = stage(&doc, &launch, &frames, &result);
+    assert!(matches!(
+        staged.decision(&launch, &frames, false),
+        StoreDecision::PauseForStereoReview(Err(ScienceError::ModelMismatch))
+    ));
+}
+
+#[test]
+fn changed_molecule_and_moved_model_notes_take_precedence() {
+    let (mut doc, launch, frame, result, c) = stereogenic_optimization();
+    let frames = std::slice::from_ref(&frame);
+    doc.models[0].atoms[0].xyz[0] += 0.2;
+    let moved = stage(&doc, &launch, frames, &result);
+    for forced in [false, true] {
+        assert!(matches!(
+            moved.decision(&launch, frames, forced),
+            StoreDecision::ProceedWithNote(
+                "The 3D model changed during the calculation: the result is kept, the model is not moved."
+            )
+        ));
+    }
+
+    doc.atom_mut(c).unwrap().isotope = 13;
+    let stale = stage(&doc, &launch, frames, &result);
+    assert!(stale.details().model_moved);
+    for forced in [false, true] {
+        assert!(matches!(
+            stale.decision(&launch, frames, forced),
+            StoreDecision::ProceedWithNote(
+                "The molecule changed during the calculation: the result is kept, the 3D model is unchanged."
+            )
+        ));
+    }
 }
 
 #[derive(Deserialize)]

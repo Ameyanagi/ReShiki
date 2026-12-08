@@ -87,7 +87,7 @@ pub struct Choices {
 pub struct Candidate<'a> {
     document: Cow<'a, Document>,
     run: Result<ReviewedArrow, String>,
-    proposal_needs_review: bool,
+    mapping_uncertain: bool,
 }
 
 impl Candidate<'_> {
@@ -101,10 +101,13 @@ impl Candidate<'_> {
         self.run.as_ref().map_err(String::as_str)
     }
 
-    /// Whether the atom mapper left an uncertain proposal for the chemist to review.
+    /// Whether the atom mapping is uncertain or failed.
+    /// The desktop dialog's `needs_review` also considers the first run,
+    /// prior acceptance, hydrogen transfers, explicit review of pins,
+    /// unmapped isotope hydrogen, endpoint warnings, and input validation.
     #[doc(hidden)]
-    pub fn proposal_needs_review(&self) -> bool {
-        self.proposal_needs_review
+    pub fn mapping_uncertain(&self) -> bool {
+        self.mapping_uncertain
     }
 }
 
@@ -252,7 +255,7 @@ fn review_arrow(doc: &Document, arrow: u64, choices: Choices) -> Result<Candidat
     Ok(Candidate {
         document,
         run,
-        proposal_needs_review: proposal_needs_review(&sheet.mapping),
+        mapping_uncertain: proposal_needs_review(&sheet.mapping),
     })
 }
 

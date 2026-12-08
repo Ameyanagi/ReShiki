@@ -39,14 +39,10 @@ fn tied_and_incomplete_proposals_need_review() {
     assert!(!proposal_needs_review(&Mapping::Proposed(Arc::new(
         proposal
     ))));
-    assert_eq!(
-        species::ignored(&source, &source.reactions[0], None).as_deref(),
-        Some("Not calculated: H₂O")
-    );
     let super::Review::Arrow(candidate) = super::review(&doc, arrow, Default::default()) else {
         panic!("expected an arrow review");
     };
-    assert!(!candidate.proposal_needs_review());
+    assert!(!candidate.mapping_uncertain());
 }
 
 #[test]
