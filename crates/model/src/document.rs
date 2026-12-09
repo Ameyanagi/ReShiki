@@ -1,5 +1,6 @@
 use crate::{
     generic::Generic,
+    models3d::surface::volume::{MAX_DRAWING_VALUES, Volume},
     typography::{TextFormat, TextStyle},
 };
 use serde::{Deserialize, Serialize};
@@ -415,11 +416,13 @@ pub const MO_LAYOUT_STYLES: u32 = 53;
 pub const MO_GROUPED_LAYOUT: u32 = 54;
 /// Placed MO diagrams with labels limited to frontier levels.
 pub const MO_FRONTIER_LABELS: u32 = 55;
+/// Computed ESP surfaces linked to their calculation result.
+pub const COMPUTED_ESP: u32 = 56;
 /// The route and level saved on a 2→2 search's encounter complex.
-pub const ENCOUNTER_COMPLEXES: u32 = 56;
+pub const ENCOUNTER_COMPLEXES: u32 = 57;
 /// A 2→2 search's separated-reactant reference and its profile's
 /// encounter-complex barrier.
-pub const SEPARATED_REACTANTS: u32 = 57;
+pub const SEPARATED_REACTANTS: u32 = 58;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -496,8 +499,9 @@ pub const SEPARATED_REACTANTS: u32 = 57;
 /// | 53 | Placed MO diagrams with an explicitly chosen level layout. |
 /// | 54 | Placed MO diagrams with side-by-side groups of nearby levels. |
 /// | 55 | Placed MO diagrams with labels limited to frontier levels. |
-/// | 56 | The route and level of a 2→2 search's encounter complex. |
-/// | 57 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
+/// | 56 | Computed electrostatic potential surfaces. |
+/// | 57 | The route and level of a 2→2 search's encounter complex. |
+/// | 58 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
 pub const VERSION: u32 = SEPARATED_REACTANTS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
@@ -796,6 +800,12 @@ impl Document {
         };
         for model in &mut saved.models {
             crate::models3d::refresh_surface_snapshot(self, model);
+            if let Some(volume) = &mut model.volume
+                && volume.computed_only()
+                && saved.science.esp_result(volume).is_ok()
+            {
+                volume.fields.clear();
+            }
         }
         for mo in saved
             .graphics
@@ -805,6 +815,39 @@ impl Document {
             mo.refresh_snapshots(self);
         }
         saved
+    }
+
+    /// The drawing's remaining budget for resident cube samples.
+    pub fn free_cube_samples(&self) -> usize {
+        MAX_DRAWING_VALUES.saturating_sub(
+            self.models
+                .iter()
+                .filter_map(|model| model.volume.as_ref())
+                .map(Volume::sample_count)
+                .sum(),
+        )
+    }
+
+    /// Share a rebuilt grid with picture-only copies of the same ESP.
+    pub fn restore_esp_fields(&mut self, source: &Volume) {
+        self.restored_esp_fields(source).for_each(|_| ());
+    }
+
+    fn restored_esp_fields<'a>(
+        &'a mut self,
+        source: &'a Volume,
+    ) -> impl Iterator<Item = &'a Volume> {
+        let mut available = self.free_cube_samples();
+        let samples = source.sample_count();
+        self.models.iter_mut().filter_map(move |model| {
+            let volume = model.volume.as_mut()?;
+            if samples <= available && volume.restore_esp_fields(source) {
+                available -= samples;
+                Some(&*volume)
+            } else {
+                None
+            }
+        })
     }
 
     /// Copy the cube surface snapshots into a document going to an isolated renderer.
@@ -850,6 +893,7 @@ impl Document {
                 .or_default()
                 .push((orbital.spin, orbital.index));
         }
+        self.science.pin_esp_rows(self, &mut pins);
         pins
     }
 
@@ -903,6 +947,13 @@ impl Document {
             0
         };
         let drawing_floor = if self
+            .models
+            .iter()
+            .filter_map(|model| model.volume.as_ref())
+            .any(|volume| volume.computed.is_some())
+        {
+            COMPUTED_ESP
+        } else if self
             .science
             .results
             .iter()
@@ -1775,15 +1826,18 @@ impl SharedPayloads {
             .map(|p| (p, false))
             .chain(Self::cube_payloads(doc).map(|p| (p, true)))
         {
-            let entry = self.held.entry(address).or_insert((0, bytes));
-            if entry.0 == 0 {
-                self.bytes += bytes;
-                if cube {
-                    self.cube_bytes += bytes;
-                }
-            }
-            entry.0 += 1;
+            self.hold_payload(address, bytes, cube);
         }
+    }
+    fn hold_payload(&mut self, address: usize, bytes: usize, cube: bool) {
+        let entry = self.held.entry(address).or_insert((0, bytes));
+        if entry.0 == 0 {
+            self.bytes += bytes;
+            if cube {
+                self.cube_bytes += bytes;
+            }
+        }
+        entry.0 += 1;
     }
     fn release(&mut self, doc: &Document) {
         if !doc.science.is_empty() {
@@ -2140,6 +2194,17 @@ impl History {
         &self,
     ) -> impl DoubleEndedIterator<Item = &Document> + ExactSizeIterator + Clone {
         self.redo.iter()
+    }
+    /// Cache the rebuilt grids in undo and redo snapshots with the same recipe.
+    pub fn restore_esp_fields(&mut self, source: &Volume) {
+        for frame in self.undo.frames.iter_mut().chain(&mut self.redo.frames) {
+            for volume in frame.document.restored_esp_fields(source) {
+                for (address, bytes) in volume.payloads() {
+                    self.shared.hold_payload(address, bytes, true);
+                }
+            }
+        }
+        self.cap();
     }
     pub fn commit(&mut self, before: Document, after: &Document) -> bool {
         self.commit_continuing(before, after, false)

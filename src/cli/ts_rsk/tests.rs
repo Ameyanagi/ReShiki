@@ -14,6 +14,10 @@ const CLAISEN: &[u8] = include_bytes!(
 const SN2: &[u8] = include_bytes!(
     "../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
 );
+#[cfg(feature = "test-fixtures")]
+const BRIDGEHEAD: &[u8] = include_bytes!(
+    "../../../tests/fixtures/transition-state-endpoints/sn2-bridgehead-bicyclooctane.rsk"
+);
 const ETHANE: &[u8] =
     include_bytes!("../../../tests/fixtures/transition-state-endpoints/ethane-linked-profile.rsk");
 
@@ -332,7 +336,7 @@ fn native_output_matches_the_named_desktop_claisen_save() {
     );
     let mut drawing: serde_json::Value = serde_json::from_slice(CLAISEN).unwrap();
     drawing["view"] = serde_json::to_value(View::read(CAPTURE).unwrap()).unwrap();
-    let actual = saved_by_cli(
+    let (actual, _) = saved_by_cli(
         &serde_json::to_vec(&drawing).unwrap(),
         &["--arrow", "19", "--accept-proposed"],
         crate::cli::SUCCESS,
@@ -345,7 +349,7 @@ fn native_output_matches_the_named_desktop_claisen_save() {
 #[cfg(feature = "test-fixtures")]
 #[test]
 fn endpoint_only_exit_one_saves_two_minima_and_refreshes_the_linked_profile() {
-    let actual = saved_by_cli(ETHANE, &[], crate::cli::FAILURE);
+    let (actual, _) = saved_by_cli(ETHANE, &[], crate::cli::FAILURE);
     let doc: Document = serde_json::from_slice(&actual).unwrap();
     assert_eq!(doc.science.results.len(), 2);
     assert!(doc.science.results.iter().all(|stored| {
@@ -369,11 +373,12 @@ fn endpoint_only_exit_one_saves_two_minima_and_refreshes_the_linked_profile() {
 
 /// Cl⁻ + CH₃Br → CH₃Cl + Br⁻ with no 3D models: `ts --rsk` runs the 2→2
 /// search as Calculate → Run does, from both reactants' encounter complex,
-/// which stays in the drawing with the result.
+/// which stays in the drawing with the result. Its reaction energy comes
+/// from the separated species, as on the desktop card.
 #[cfg(feature = "test-fixtures")]
 #[test]
 fn a_two_to_two_search_starts_from_the_encounter_complex() {
-    let doc = sn2_search(SN2, &[]);
+    let (doc, stdout) = sn2_search(SN2, &[]);
     let stored = doc
         .science
         .results
@@ -398,6 +403,37 @@ fn a_two_to_two_search_starts_from_the_encounter_complex() {
         .find(|model| model.encounter.is_some())
         .expect("the encounter complex stays in the drawing");
     assert!([1, 2, 3].iter().all(|id| complex.linked_atoms.contains(id)));
+    let alone = |atoms: &[u64]| {
+        doc.science
+            .results
+            .iter()
+            .find_map(|stored| {
+                let link = doc.science.attachment(stored.attachment)?;
+                let mut drawn: Vec<u64> = link.atoms.iter().flatten().copied().collect();
+                drawn.sort_unstable();
+                (stored.result.task == crate::qcdata::Task::Optimize && drawn == atoms)
+                    .then_some(stored.result.energy_hartree?)
+            })
+            .expect("each species optimized alone")
+    };
+    let separated =
+        (alone(&[13, 14, 15, 16, 17]) + alone(&[18]) - alone(&[1]) - alone(&[2, 3, 4, 5, 6]))
+            * crate::qcdata::KCAL_PER_HARTREE;
+    let energy = format!(
+        "Reaction energy · {} · separated species",
+        EnergyUnit::default().format(separated)
+    );
+    assert!(
+        stdout.lines().any(|line| line == energy),
+        "{energy}\n{stdout}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("Barrier"))
+            .all(|line| line.ends_with(" · from the encounter complex")),
+        "{stdout}"
+    );
 }
 
 /// The same search at another solvent: each reactant inside the saved
@@ -406,8 +442,8 @@ fn a_two_to_two_search_starts_from_the_encounter_complex() {
 #[cfg(feature = "test-fixtures")]
 #[test]
 fn a_two_to_two_rerun_optimizes_each_reactant_outside_the_complex() {
-    let gas = serde_json::to_vec(&sn2_search(SN2, &[])).unwrap();
-    let doc = sn2_search(&gas, &["--solvent", "water"]);
+    let gas = serde_json::to_vec(&sn2_search(SN2, &[]).0).unwrap();
+    let (doc, _) = sn2_search(&gas, &["--solvent", "water"]);
     for atom in [1, 2] {
         assert!(
             doc.science.results.iter().any(|stored| {
@@ -436,14 +472,57 @@ fn a_two_to_two_rerun_optimizes_each_reactant_outside_the_complex() {
     assert_eq!(searches, 2, "the water search is stored beside the gas one");
 }
 
+/// Cl⁻ + 1-bromobicyclo[2.2.2]octane: the bridgehead's backside points into
+/// the cage, so no encounter complex can be placed. As in the desktop, the
+/// species just optimized still give the reaction energy, each optimized
+/// once, and the drawing is written.
 #[cfg(feature = "test-fixtures")]
-fn sn2_search(bytes: &[u8], flags: &[&str]) -> Document {
-    let flags = [&["--arrow", "19", "--accept-proposed"], flags].concat();
-    serde_json::from_slice(&saved_by_cli(bytes, &flags, crate::cli::SUCCESS)).unwrap()
+#[test]
+fn a_blocked_two_to_two_keeps_its_species_energies() {
+    let flags = ["--arrow", "21", "--accept-proposed"];
+    let (written, output) = saved_by_cli(BRIDGEHEAD, &flags, crate::cli::FAILURE);
+    let doc: Document = serde_json::from_slice(&written).unwrap();
+    assert!(
+        output.contains("Barrier search failed: Can't build the encounter complex"),
+        "{output}"
+    );
+    assert!(output.contains("Endpoint energy only"), "{output}");
+    assert!(
+        output
+            .lines()
+            .any(|line| line.starts_with("Reaction energy · ")
+                && line.ends_with(" · separated species")),
+        "{output}"
+    );
+    let species: [Vec<u64>; 4] = [vec![1], (2..=10).collect(), (11..=19).collect(), vec![20]];
+    for atoms in species {
+        let runs = doc
+            .science
+            .results
+            .iter()
+            .filter(|stored| {
+                let Some(link) = doc.science.attachment(stored.attachment) else {
+                    return false;
+                };
+                let mut drawn: Vec<u64> = link.atoms.iter().flatten().copied().collect();
+                drawn.sort_unstable();
+                stored.result.task == crate::qcdata::Task::Optimize && drawn == atoms
+            })
+            .count();
+        assert_eq!(runs, 1, "species {atoms:?} optimized once");
+    }
+    assert!(doc.models.iter().all(|model| model.encounter.is_none()));
 }
 
 #[cfg(feature = "test-fixtures")]
-fn saved_by_cli(bytes: &[u8], flags: &[&str], expected_code: i32) -> Vec<u8> {
+fn sn2_search(bytes: &[u8], flags: &[&str]) -> (Document, String) {
+    let flags = [&["--arrow", "19", "--accept-proposed"], flags].concat();
+    let (written, stdout) = saved_by_cli(bytes, &flags, crate::cli::SUCCESS);
+    (serde_json::from_slice(&written).unwrap(), stdout)
+}
+
+#[cfg(feature = "test-fixtures")]
+fn saved_by_cli(bytes: &[u8], flags: &[&str], expected_code: i32) -> (Vec<u8>, String) {
     let directory = tempfile::tempdir().unwrap();
     let input = directory.path().join("input.rsk");
     let output = directory.path().join("output.rsk");
@@ -469,7 +548,10 @@ fn saved_by_cli(bytes: &[u8], flags: &[&str], expected_code: i32) -> Vec<u8> {
     let written = fs::read(&output).unwrap();
     assert_eq!(View::read(&written), View::read(bytes));
     assert_eq!(fs::read(input).unwrap(), bytes);
-    written
+    // Standard output, then the diagnostics.
+    let mut output = String::from_utf8(process.stdout).unwrap();
+    output.push_str(&String::from_utf8(process.stderr).unwrap());
+    (written, output)
 }
 
 #[cfg(all(

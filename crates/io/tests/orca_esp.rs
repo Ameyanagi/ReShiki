@@ -37,7 +37,7 @@ fn potentials_agree_with_orca() {
             })
             .unzip();
         assert_eq!(points.len(), 160);
-        let values = potential.values(&points, 3, &canceled).unwrap();
+        let values = potential.values(&points, 3, &canceled, &|_| {}).unwrap();
         let mut passed = true;
         for (class, indices) in [("surface", 0..120), ("far", 120..150), ("near", 150..160)] {
             let mut absolute = 0_f64;
@@ -92,7 +92,7 @@ fn time_xtb_esp() {
     let potential = Potential::new(frame, orbitals, &canceled).unwrap();
     let prep_ms = 1e3 * start.elapsed().as_secs_f64();
     let start = std::time::Instant::now();
-    let values = potential.values(&points, 3, &canceled).unwrap();
+    let values = potential.values(&points, 3, &canceled, &|_| {}).unwrap();
     std::hint::black_box(values);
     eprintln!(
         "{aos} xTB AOs, {} points, 3 workers: {:.1} ms prep, {:.1} ms evaluation",

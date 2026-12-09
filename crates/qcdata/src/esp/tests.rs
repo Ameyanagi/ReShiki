@@ -112,7 +112,7 @@ fn cartesian_d_orbital_matches_its_pure_combination() {
         };
         Potential::new(&frame, &orbitals, &canceled)
             .unwrap()
-            .values(&points, 1, &canceled)
+            .values(&points, 1, &canceled, &|_| {})
             .unwrap()
     };
     // The normalized xy component is identical in both bases. The pure m=0
@@ -155,9 +155,17 @@ fn occupied_rows_follow_spin_and_sparse_storage() {
         Occupied::new(&frame, &orbitals).unwrap().rows,
         vec![(1., &[1., 0.][..])]
     );
+    assert_eq!(
+        occupied_rows(&orbitals).collect::<Vec<_>>(),
+        [(Spin::Alpha, 0)]
+    );
     let mut beta = orbitals.alpha.clone();
     beta.occupations = vec![0., 0., 0.25];
     orbitals.beta = Beta::Unrestricted(beta);
+    assert_eq!(
+        occupied_rows(&orbitals).collect::<Vec<_>>(),
+        [(Spin::Alpha, 0), (Spin::Beta, 2)]
+    );
     assert_eq!(
         Occupied::new(&frame, &orbitals).unwrap().rows,
         vec![(0.75, &[1., 0.][..]), (0.25, &[0., 1.][..])]
@@ -167,6 +175,10 @@ fn occupied_rows_follow_spin_and_sparse_storage() {
     orbitals.beta = Beta::SameOrbitals {
         occupations: vec![0., 0.25, 0.],
     };
+    assert_eq!(
+        occupied_rows(&orbitals).collect::<Vec<_>>(),
+        [(Spin::Alpha, 0), (Spin::Alpha, 1)]
+    );
     assert!(
         Occupied::new(&frame, &orbitals)
             .err()
@@ -184,7 +196,7 @@ fn occupied_rows_follow_spin_and_sparse_storage() {
     );
     assert!(
         potential
-            .values(&[[1.; 3]], 2, &AtomicBool::new(true))
+            .values(&[[1.; 3]], 2, &AtomicBool::new(true), &|_| {})
             .is_err()
     );
 }
