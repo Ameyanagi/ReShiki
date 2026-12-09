@@ -1558,13 +1558,11 @@ impl App {
             let shown = (sizes.iter().copied().find(|e| is_armed(e)))
                 .or_else(|| closest(sizes, &wanted))?;
             let on = sizes.iter().any(|e| is_armed(e));
-            let preview: Element<'_, Message> = canvas(crate::canvas::TemplateThumbnail(
-                shown.thumbnail(theme),
-                None,
-            ))
-            .width(CARD_WIDTH - 8.)
-            .height(CARD_PREVIEW)
-            .into();
+            let preview: Element<'_, Message> =
+                canvas(crate::canvas::EquipmentThumbnail(shown.thumbnail(theme)))
+                    .width(CARD_WIDTH - 8.)
+                    .height(CARD_PREVIEW)
+                    .into();
             Some(
                 hover_hint(
                     reshiki::accessibility::button(

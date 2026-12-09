@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-bulkhead-union-bored-through-6-mm",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-bulkhead-union-bored-through",
   "variant": {
     "connection": "6 mm compression",
@@ -251,25 +251,6 @@
       "depth": 5
     },
     {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-16.41 7.1L-22.09 7.1L-21.49 6.3L-17.01 6.3Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "right-neck",
       "layer": "front",
       "material": "metal",
@@ -390,25 +371,6 @@
       "depth": 5
     },
     {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M16.41 -7.1L22.09 -7.1L21.49 -6.3L17.01 -6.3Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "through-section-hatching",
       "layer": "front",
       "material": "ink",
@@ -420,6 +382,19 @@
         ]
       },
       "depth": 5
+    },
+    {
+      "id": "bored-through-indicator",
+      "layer": "front",
+      "depth": 7,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-22.971 0H-19.063M-16.114 0H-12.206M-9.257 0H-5.349M-2.4 0H1.509M4.457 0H8.366M11.314 0H15.223M18.171 0H22.08",
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [],

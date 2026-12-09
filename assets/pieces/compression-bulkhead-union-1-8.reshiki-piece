@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-bulkhead-union-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-bulkhead-union",
   "variant": {
     "connection": "1/8 in compression",
@@ -188,7 +188,7 @@
       "id": "left-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-13.72 4.87775L-14.68 3.674L-15.64 4.87775L-16.6 3.674M-13.72 -4.87775L-14.68 -3.674L-15.64 -4.87775L-16.6 -3.674",
       "when": {
         "view": [
@@ -196,25 +196,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-14.64 5.3L-19.36 5.3L-18.76 4.5L-15.24 4.5Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "right-neck",
@@ -327,7 +308,7 @@
       "id": "right-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M13.72 -4.87775L14.68 -3.674L15.64 -4.87775L16.6 -3.674M13.72 4.87775L14.68 3.674L15.64 4.87775L16.6 3.674",
       "when": {
         "view": [
@@ -335,25 +316,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M14.64 -5.3L19.36 -5.3L18.76 -4.5L15.24 -4.5Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "section-fluid-opening",
@@ -371,7 +333,7 @@
       "id": "section-fluid-walls",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-21 -1.5875L-10.5 -1.5875L-10.5 -1.143L10.5 -1.143L10.5 -1.5875L21 -1.5875M-21 1.5875L-10.5 1.5875L-10.5 1.143L10.5 1.143L10.5 1.5875L21 1.5875",
       "when": {
         "view": [
@@ -384,7 +346,7 @@
       "id": "section-material-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-9.7 -3.45L-8.093 -1.843M-9.7 1.843L-8.093 3.45M-6.0916 -3.45L-4.4846 -1.843M-6.0916 1.843L-4.4846 3.45M-2.4832 -3.45L-0.8762 -1.843M-2.4832 1.843L-0.8762 3.45M1.1252 -3.45L2.7322 -1.843M1.1252 1.843L2.7322 3.45M4.7336 -3.45L6.3406 -1.843M4.7336 1.843L6.3406 3.45M8.342 -3.45L9.949 -1.843M8.342 1.843L9.949 3.45",
       "when": {
         "view": [
@@ -397,7 +359,7 @@
       "id": "mounting-thread-detail",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-2.425 4.15L-1.725 3.55L-1.025 4.15L-0.325 3.55L0.375 4.15L1.075 3.55L1.775 4.15M-2.425 -4.15L-1.725 -3.55L-1.025 -4.15L-0.325 -3.55L0.375 -4.15L1.075 -3.55L1.775 -4.15",
       "depth": 5
     },

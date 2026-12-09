@@ -1952,6 +1952,78 @@ fn the_cli_reports_the_diels_alder_localized_orbitals() {
         );
     }
     assert!(ibos["listed"].as_u64().unwrap() >= 3);
+    // Every frame splits each doubly occupied track over the localized ones;
+    // the HOMO at the start (butadiene's π₂) is all π bonds.
+    let frames = json["frames"].as_array().unwrap();
+    for frame in frames {
+        let weights = &frame["ibo_weights"];
+        assert_eq!(weights["status"], "complete");
+        let occupied = frame["channels"][0]["occupations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|q| q.as_f64().unwrap() > 1.)
+            .count();
+        let rows = weights["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), occupied);
+        for row in rows {
+            let sum = row["sum"].as_f64().unwrap();
+            assert!(sum > 0.5 && sum < 1. + 1e-4, "{row}");
+        }
+    }
+    let homo = frames[0]["homo"].as_u64().unwrap();
+    let rows = frames[0]["ibo_weights"]["rows"].as_array().unwrap();
+    let row = rows
+        .iter()
+        .find(|r| json["tracks"][r["track"].as_u64().unwrap() as usize]["levels"][0] == homo)
+        .unwrap();
+    let pi: f64 = (row["weights"].as_object().unwrap().iter())
+        .filter(|(rank, _)| {
+            let rank: usize = rank.parse().unwrap();
+            tracks[rank - 1]["changes"][0]["kind"] == "pi"
+        })
+        .map(|(_, w)| w.as_f64().unwrap())
+        .sum();
+    assert!(pi > 0.95, "{row}");
+    // `sum` covers the weights below 0.001 that `weights` leaves out, which
+    // here add up to more than its rounding in at least one row.
+    let d = path.orbitals.get().unwrap();
+    let xyz = path
+        .orbital_frame(d.frames[0].path_index)
+        .unwrap()
+        .positions_angstrom;
+    let full = d.ibo_makeup(0, &xyz).unwrap().unwrap();
+    let mut hidden = 0.;
+    for (makeup, row) in full.iter().zip(rows) {
+        let sum: f64 = makeup.weights.iter().sum();
+        assert!((row["sum"].as_f64().unwrap() - sum).abs() < 1e-6, "{row}");
+        hidden = f64::max(hidden, makeup.weights.iter().filter(|&&w| w < 1e-3).sum());
+    }
+    assert!(hidden > 1e-5, "{hidden}");
+    // Light saves keep no coefficients to weigh, localized or not; a path
+    // that keeps them but was never localized has not run.
+    let mut canonical = (*d).clone();
+    canonical.ibos.clear();
+    canonical.ibo_warning = None;
+    for (diagram, status) in [
+        (canonical.clone(), "not_run"),
+        (canonical.light(), "unavailable"),
+        (d.light(), "unavailable"),
+    ] {
+        path.orbitals.publish(std::sync::Arc::new(diagram));
+        let (plot, _) = report::plot(path, forming, View::Energy).unwrap();
+        let json = report::json(
+            &plot,
+            path,
+            (forming, &search.breaking_bonds),
+            (View::Energy, false, None),
+            false,
+        );
+        assert_eq!(
+            json["frames"][0]["ibo_weights"],
+            serde_json::json!({"status": status})
+        );
+    }
 }
 
 #[test]
