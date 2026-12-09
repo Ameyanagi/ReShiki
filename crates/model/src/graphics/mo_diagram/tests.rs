@@ -1803,7 +1803,7 @@ fn svg_click_boxes_match_the_canvas_level_boxes() {
         for c in &layout.columns {
             for group in &c.groups {
                 for index in group.levels.clone() {
-                    let (left, right, top, bottom) = layout.level_box(c, group, index).unwrap();
+                    let (left, right, top, bottom) = layout.level_box(c, group, index);
                     let corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
                         .map(|(x, y)| layout.world(&graphic, Point::new(x, y)));
                     expected.insert((c.index, index), corners);

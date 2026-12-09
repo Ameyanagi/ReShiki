@@ -281,10 +281,8 @@ impl MoDiagram {
         for c in &layout.columns {
             for group in &c.groups {
                 for index in group.levels.clone() {
-                    if let Some((left, right, top, bottom)) = layout.level_box(c, group, index)
-                        && (left..=right).contains(&q.x)
-                        && (top..=bottom).contains(&q.y)
-                    {
+                    let (left, right, top, bottom) = layout.level_box(c, group, index);
+                    if (left..=right).contains(&q.x) && (top..=bottom).contains(&q.y) {
                         return Some((c.index, index));
                     }
                 }
@@ -380,9 +378,7 @@ impl MoDiagram {
                     vec![]
                 };
                 for index in group.levels.clone() {
-                    let Some((left, right, top, bottom)) = layout.level_box(c, group, index) else {
-                        continue;
-                    };
+                    let (left, right, top, bottom) = layout.level_box(c, group, index);
                     let hit = [(left, top), (right, top), (right, bottom), (left, bottom)]
                         .map(|(x, y)| layout.world(g, Point::new(x, y)));
                     let level = MoLevel {
@@ -1161,16 +1157,13 @@ impl Layout {
             .min(g.axis_y.x.hypot(g.axis_y.y) / self.height)
     }
 
-    /// Bar hit bounds in local plot coordinates, split between adjacent rows.
+    /// Local bar hit bounds for an index from `group.levels`.
     fn level_box(
         &self,
         column: &PlacedColumn,
         group: &Group,
         index: usize,
-    ) -> Option<(f32, f32, f32, f32)> {
-        if !group.levels.contains(&index) {
-            return None;
-        }
+    ) -> (f32, f32, f32, f32) {
         let em = self.font.size();
         let (left, right) = column.bar_span(group, index - group.levels.start(), em);
         let y = group.bar_y(index);
@@ -1182,7 +1175,7 @@ impl Layout {
             let pad = em * LEGACY_SLOT_CLEARANCE_EM / 2.;
             (pad, pad)
         };
-        Some((left, right, y - above, y + below))
+        (left, right, y - above, y + below)
     }
 
     /// Fit an upright square in its local slot, including after an affine turn.
