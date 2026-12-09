@@ -100,7 +100,13 @@ pub fn start(
     let mut staged = None;
     loop {
         check_cancel(cancel)?;
-        match stages::decide(doc, atoms, charge, unpaired, false, staged.as_ref(), false)? {
+        // One molecule of an encounter complex runs in a model of its own.
+        let decision = if staged.is_none() && super::in_encounter_complex(doc, atom) {
+            stages::species_in_complex(doc, atoms)?
+        } else {
+            stages::decide(doc, atoms, charge, unpaired, false, staged.as_ref(), false)?
+        };
+        match decision {
             Decision::Ready(launch) => {
                 let mut notes = stages::build_notes(doc, &launch, staged.as_ref()).to_vec();
                 if unpaired != initial_spin {

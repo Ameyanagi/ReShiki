@@ -28,6 +28,19 @@ pub enum LaunchError {
     Cluster(#[from] geometry::Error),
 }
 
+/// A reaction species inside a 2→2 search's encounter complex never runs in
+/// it, which stays in the drawing until the search's result: it gets a model
+/// of its own, from its metal cluster or generated.
+pub fn species_in_complex(doc: &Document, atoms: &[u64]) -> Result<Decision, LaunchError> {
+    Ok(match geometry::metal_cluster_start(doc, atoms)? {
+        Some(mut model) => {
+            model.display = Display::Both;
+            Decision::Cluster(Box::new(CalculationModel::new(doc, model, None)))
+        }
+        None => Decision::Generate(Default::default()),
+    })
+}
+
 /// A user calculation takes the whole model, a reaction or search takes one molecule.
 /// Only the first attempt may start a generation.
 pub fn decide(

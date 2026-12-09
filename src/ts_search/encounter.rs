@@ -5,6 +5,7 @@ use crate::document::Document;
 use crate::models3d::{Display, EncounterComplex, ForceField, Hydrogen, Model3d, Placed};
 use crate::qcdata;
 use crate::reactions::ts_plan::TsPlan;
+use crate::science::Launch;
 use crate::xtb_data::Level;
 use reshiki_optimize::ANGSTROM_PER_BOHR;
 use std::collections::BTreeSet;
@@ -79,6 +80,37 @@ pub fn fits(
                     })
             })
         }
+}
+
+/// Whether `launch`, the whole model holding `atoms`, is an encounter
+/// complex already in the drawing that `fits` the search, so the search
+/// starts from it instead of a new one.
+pub fn reuses_complex(
+    doc: &Document,
+    atoms: &[u64],
+    launch: &Launch,
+    fits: impl Fn(&Model3d, &qcdata::Frame) -> bool,
+) -> bool {
+    launch.atoms.iter().flatten().count() == atoms.len()
+        && atoms.iter().all(|id| launch.atoms.contains(&Some(*id)))
+        && doc.models.iter().any(|model| {
+            atoms.first().is_some_and(|&atom| model.contains(atom)) && fits(model, &launch.frame)
+        })
+}
+
+/// The moved hydrogens, (donor, hydrogen, acceptor) frame indices, of the
+/// first of `models` that `fits` the search launched as `frame`: the search
+/// moves them as placed.
+pub fn placed_hydrogens<'a>(
+    mut models: impl Iterator<Item = &'a Model3d>,
+    frame: &qcdata::Frame,
+    fits: impl Fn(&Model3d, &qcdata::Frame) -> bool,
+) -> Vec<[usize; 3]> {
+    models
+        .find(|model| fits(model, frame))
+        .and_then(|model| model.encounter.as_ref())
+        .map(|complex| complex.hydrogen_moves.clone())
+        .unwrap_or_default()
 }
 
 fn canonical(pairs: &[(usize, usize)]) -> Vec<[usize; 2]> {
