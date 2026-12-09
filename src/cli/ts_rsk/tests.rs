@@ -180,6 +180,7 @@ fn an_optimization_that_changes_stereo_is_discarded_by_default() {
                 same_source: true,
                 segments: &[],
                 energy_arrow: None,
+                withheld: false,
             },
             force,
             &mut |line| diagnostics.push(line),

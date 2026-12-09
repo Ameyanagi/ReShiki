@@ -210,6 +210,10 @@ fn calculate(
                         accepted: None,
                         pushed: false,
                         energy_arrow: None,
+                        withheld: start
+                            .staged
+                            .as_ref()
+                            .is_some_and(|model| model.replaces_encounter()),
                     },
                     command.keep_stereo_change,
                     diagnostics,
@@ -724,6 +728,7 @@ fn run_batch(
                 pushed: false,
                 segments: &[],
                 energy_arrow: Some(arrow_id),
+                withheld: false,
             },
             command.keep_stereo_change,
             diagnostics,
