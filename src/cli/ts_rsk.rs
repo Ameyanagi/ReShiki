@@ -204,19 +204,23 @@ fn calculate(
                 &cancel,
                 diagnostics,
             )
-            .map(|start| (start, None))
+            .map(|start| (Some(start), None))
         }
         .map_err(CliError::Failed)?;
-        match ts_search::run(
-            &start.launch,
-            &frozen.search,
-            &launch::drawn_bonds(&doc, &frozen.search.plan),
-            SearchPath::New(frozen.search.images),
-            &cancel,
-            |_| ControlFlow::Continue(()),
-            ThermoScope::Endpoints,
-        ) {
-            Ok(report) => {
+        let searched = start.map(|start| {
+            let report = ts_search::run(
+                &start.launch,
+                &frozen.search,
+                &launch::drawn_bonds(&doc, &frozen.search.plan),
+                SearchPath::New(frozen.search.images),
+                &cancel,
+                |_| ControlFlow::Continue(()),
+                ThermoScope::Endpoints,
+            );
+            (report, start)
+        });
+        match searched {
+            Some((Ok(report), start)) => {
                 let finished = ts_search::finish_report(
                     report,
                     ts_search::ReportMetadata {
@@ -303,13 +307,16 @@ fn calculate(
                     None
                 }
             }
-            Err(error) => {
+            Some((Err(error), _)) => {
                 diagnostics(format!(
                     "{ERROR_PREFIX}Barrier search failed: {}",
                     worker_error(&error)
                 ));
                 frozen.endpoint_fallback
             }
+            // The 2→2 species finished, but their complex could not start a
+            // search: their energies stand, reused without running again.
+            None => Some(reviewed.species),
         }
     } else {
         if let Some(reason) = reviewed.barrier_refusal {
@@ -534,9 +541,8 @@ fn encounter_start(
     threads: u32,
     cancel: &Cancel,
     diagnostics: &mut dyn FnMut(String),
-) -> Result<(Start, EndpointResult), String> {
-    let request = &frozen.search;
-    let mut batch = Batch::new(doc, frozen.arrow, species, task, request.level)
+) -> Result<(Option<Start>, EndpointResult), String> {
+    let mut batch = Batch::new(doc, frozen.arrow, species, task, frozen.search.level)
         .map_err(|_| "Review the reaction species before calculating its barrier".to_owned())?;
     let separated = run_batch(
         doc,
@@ -547,6 +553,23 @@ fn encounter_start(
         cancel,
         diagnostics,
     )?;
+    // As in the desktop, a complex that can't be placed or launched leaves
+    // the species energies just calculated.
+    let start = encounter_launch(doc, frozen, &batch, diagnostics)
+        .map_err(|reason| diagnostics(format!("{ERROR_PREFIX}Barrier search failed: {reason}")))
+        .ok();
+    Ok((start, separated))
+}
+
+/// The encounter complex a 2→2 search starts from: the saved one when it
+/// fits, else one placed from the reactants `batch` optimized.
+fn encounter_launch(
+    doc: &Document,
+    frozen: &mut launch::Frozen,
+    batch: &Batch,
+    diagnostics: &mut dyn FnMut(String),
+) -> Result<Start, String> {
+    let request = &frozen.search;
     let atoms = &request.plan.start_atoms;
     let state = (frozen.charge, frozen.unpaired);
     let fits = |model: &Model3d, frame: &Frame| {
@@ -598,14 +621,11 @@ fn encounter_start(
     for note in stages::build_notes(doc, &launch, staged.as_ref()) {
         warn(diagnostics, note);
     }
-    Ok((
-        Start {
-            launch,
-            staged,
-            notes: Vec::new(),
-        },
-        separated,
-    ))
+    Ok(Start {
+        launch,
+        staged,
+        notes: Vec::new(),
+    })
 }
 
 fn store(

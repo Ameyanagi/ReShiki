@@ -14,6 +14,10 @@ const CLAISEN: &[u8] = include_bytes!(
 const SN2: &[u8] = include_bytes!(
     "../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
 );
+#[cfg(feature = "test-fixtures")]
+const BRIDGEHEAD: &[u8] = include_bytes!(
+    "../../../tests/fixtures/transition-state-endpoints/sn2-bridgehead-bicyclooctane.rsk"
+);
 const ETHANE: &[u8] =
     include_bytes!("../../../tests/fixtures/transition-state-endpoints/ethane-linked-profile.rsk");
 
@@ -457,6 +461,48 @@ fn a_two_to_two_rerun_optimizes_each_reactant_outside_the_complex() {
     assert_eq!(searches, 2, "the water search is stored beside the gas one");
 }
 
+/// Cl⁻ + 1-bromobicyclo[2.2.2]octane: the bridgehead's backside points into
+/// the cage, so no encounter complex can be placed. As in the desktop, the
+/// species just optimized still give the reaction energy, each optimized
+/// once, and the drawing is written.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_blocked_two_to_two_keeps_its_species_energies() {
+    let flags = ["--arrow", "21", "--accept-proposed"];
+    let (written, output) = saved_by_cli(BRIDGEHEAD, &flags, crate::cli::FAILURE);
+    let doc: Document = serde_json::from_slice(&written).unwrap();
+    assert!(
+        output.contains("Barrier search failed: Can't build the encounter complex"),
+        "{output}"
+    );
+    assert!(output.contains("Endpoint energy only"), "{output}");
+    assert!(
+        output
+            .lines()
+            .any(|line| line.starts_with("Reaction energy · ")
+                && line.ends_with(" · separated species")),
+        "{output}"
+    );
+    let species: [Vec<u64>; 4] = [vec![1], (2..=10).collect(), (11..=19).collect(), vec![20]];
+    for atoms in species {
+        let runs = doc
+            .science
+            .results
+            .iter()
+            .filter(|stored| {
+                let Some(link) = doc.science.attachment(stored.attachment) else {
+                    return false;
+                };
+                let mut drawn: Vec<u64> = link.atoms.iter().flatten().copied().collect();
+                drawn.sort_unstable();
+                stored.result.task == crate::qcdata::Task::Optimize && drawn == atoms
+            })
+            .count();
+        assert_eq!(runs, 1, "species {atoms:?} optimized once");
+    }
+    assert!(doc.models.iter().all(|model| model.encounter.is_none()));
+}
+
 #[cfg(feature = "test-fixtures")]
 fn sn2_search(bytes: &[u8], flags: &[&str]) -> (Document, String) {
     let flags = [&["--arrow", "19", "--accept-proposed"], flags].concat();
@@ -491,7 +537,10 @@ fn saved_by_cli(bytes: &[u8], flags: &[&str], expected_code: i32) -> (Vec<u8>, S
     let written = fs::read(&output).unwrap();
     assert_eq!(View::read(&written), View::read(bytes));
     assert_eq!(fs::read(input).unwrap(), bytes);
-    (written, String::from_utf8(process.stdout).unwrap())
+    // Standard output, then the diagnostics.
+    let mut output = String::from_utf8(process.stdout).unwrap();
+    output.push_str(&String::from_utf8(process.stderr).unwrap());
+    (written, output)
 }
 
 #[cfg(all(
