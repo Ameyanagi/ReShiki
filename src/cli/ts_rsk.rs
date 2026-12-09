@@ -261,9 +261,8 @@ fn calculate(
                             doc,
                             details,
                             &start.launch.atoms,
-                            assessment.refined_kcal,
+                            (assessment.refined_kcal, separated.as_ref()),
                             discovered,
-                            separated.as_ref(),
                         )
                     },
                 )
@@ -741,9 +740,8 @@ impl ProfileLabels {
         doc: &mut Document,
         details: &calculation_result::StoreDetails,
         atoms: &[Option<u64>],
-        barrier: Option<f64>,
+        (barrier, separated): (Option<f64>, Option<&EndpointResult>),
         discovered: Option<&DiscoveredPath>,
-        separated: Option<&EndpointResult>,
     ) -> bool {
         let Some(arrow_id) = details.reaction_arrow else {
             return false;
