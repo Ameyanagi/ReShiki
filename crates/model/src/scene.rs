@@ -1520,6 +1520,11 @@ pub fn label_ink_boxes(runs: &[Primitive]) -> Vec<(Point, Point)> {
                     .map(|(lo, hi)| (position.offset(lo.x, lo.y), position.offset(hi.x, hi.y))),
             ),
             Primitive::Opacity { alpha, primitive } if *alpha > 0. => collect(primitive, boxes),
+            Primitive::MoLevel { primitives, .. } => {
+                for run in primitives {
+                    collect(run, boxes);
+                }
+            }
             // The upright box around each turned glyph box.
             Primitive::Rotated {
                 pivot,

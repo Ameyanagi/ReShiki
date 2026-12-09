@@ -1426,6 +1426,46 @@ fn assert_no_overlapping_hit_boxes(boxes: impl Iterator<Item = [Point; 4]>) {
 }
 
 #[test]
+fn level_labels_keep_their_ink_boxes_for_canvas_overlays() {
+    // Rotation readouts and result badges keep off every label's ink, as
+    // they did when the labels were drawn ungrouped.
+    fn flat(primitives: &[Primitive]) -> Vec<Primitive> {
+        primitives
+            .iter()
+            .flat_map(|p| match p {
+                Primitive::MoLevel { primitives, .. } => flat(primitives),
+                p => vec![p.clone()],
+            })
+            .collect()
+    }
+    let doc = Document {
+        graphics: vec![placed(benzene(), &style::DEFAULT)],
+        ..Document::default()
+    };
+    let scene = crate::scene::primitives(&doc);
+    assert!(scene.iter().any(|p| matches!(p, Primitive::MoLevel { .. })));
+    let sorted = |mut boxes: Vec<(Point, Point)>| {
+        boxes.sort_by(|a, b| {
+            (a.0.x, a.0.y, a.1.x, a.1.y)
+                .partial_cmp(&(b.0.x, b.0.y, b.1.x, b.1.y))
+                .unwrap()
+        });
+        boxes
+    };
+    let grouped = sorted(crate::scene::label_ink_boxes(&scene));
+    let ungrouped = sorted(crate::scene::label_ink_boxes(&flat(&scene)));
+    assert!(!grouped.is_empty());
+    assert_eq!(grouped, ungrouped);
+    // The levels' own labels are among them.
+    assert!(
+        scene
+            .iter()
+            .any(|p| matches!(p, Primitive::MoLevel { primitives, .. }
+        if !crate::scene::label_ink_boxes(primitives).is_empty()))
+    );
+}
+
+#[test]
 fn close_levels_split_the_gap_between_their_hit_boxes() {
     // The two lowest bars sit about 0.9 em apart, closer than two ±0.55 em
     // boxes; each box ends halfway, so a click picks the nearer bar.
