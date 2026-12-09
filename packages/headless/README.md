@@ -54,7 +54,8 @@ Pass a single-field Gaussian cube for the electron density and one for the
 electrostatic potential. Their headers must identify the fields, for example
 with `Electron density` and `Electrostatic potential` in the comment lines.
 They must describe the same atoms, and the ESP lattice must cover the density
-lattice. The steps and axes can differ.
+lattice. The steps and axes can differ. Large grids use the desktop cube
+reader's sample limit and may be downsampled before rendering.
 
 ```js
 import { renderEsp } from "@ameyanagi/reshiki-headless";
