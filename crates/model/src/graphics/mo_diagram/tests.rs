@@ -772,7 +772,8 @@ fn both_spin_connectors_clear_other_columns_and_shared_row_labels() {
             let p = g.world_to_local(p, g.frame_determinant());
             Point::new(p.x * layout.width, p.y * layout.height)
         };
-        let (_, annotations) = layout.ink(&g, &mo);
+        let (_, labels) = layout.ink(&g, &mo);
+        let annotations: Vec<_> = labels.into_iter().map(|(_, a)| a).collect();
         let bounds = |a: &Annotation| layout.annotation_x_bounds(&g, a);
         let side = layout.picture_world_side(&g);
         for slot in &layout.pictures {
@@ -1296,4 +1297,291 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
             }
         }
     }
+}
+
+/// The text of a level's label runs, joined.
+fn texts(ink: &[Primitive]) -> String {
+    ink.iter()
+        .map(|p| match p {
+            Primitive::Text { text, .. } => text.clone(),
+            Primitive::Rotated { primitives, .. } => texts(primitives),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn each_level_draws_in_its_own_group_with_its_bar_label_and_leader() {
+    for mo in [benzene(), diels_alder()] {
+        let g = placed(mo.clone(), &style::DEFAULT);
+        let doc = Document {
+            graphics: vec![g.clone()],
+            ..Document::default()
+        };
+        let layout = Layout::new(&mo, &style::DEFAULT);
+        let em = layout.font.size();
+        let (shared, labels, drawn) = mo.draw(&g, &style::DEFAULT, &doc);
+        let levels: Vec<_> = drawn
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::MoLevel { level, primitives } => Some((level, primitives)),
+                _ => None,
+            })
+            .collect();
+        // Every shown bar, once, in bar order, named and placed as drawn.
+        let c = &layout.columns[0];
+        let bars: Vec<_> = (c.groups.iter())
+            .flat_map(|group| c.bars(group, em).map(move |bar| (group, bar)))
+            .collect();
+        assert_eq!(levels.len(), bars.len());
+        for ((level, ink), (group, (index, left, right))) in levels.iter().zip(&bars) {
+            assert_eq!((level.column, level.index, level.spin), (0, *index, None));
+            assert_eq!(level.label, mo.columns[0].name(*index));
+            assert_eq!(level.energy_ev, mo.columns[0].energies_ev[*index]);
+            let y = group.bar_y(*index);
+            let bar = [
+                PathCommand::Move(layout.world(&g, Point::new(*left, y))),
+                PathCommand::Line(layout.world(&g, Point::new(*right, y))),
+            ];
+            assert!(ink.iter().any(
+                |p| matches!(p, Primitive::Path { commands, .. } if commands.as_slice() == bar)
+            ));
+            // The hit box spans the bar: its ends lie on the box's sides.
+            let [a, b, c, d] = level.hit;
+            let on = |p: Point, q: Point, end: Point| {
+                (p.distance(end) + end.distance(q) - p.distance(q)).abs() < 1e-3
+            };
+            assert!(on(a, d, bar_end(&bar, 0)));
+            assert!(on(b, c, bar_end(&bar, 1)));
+        }
+        assert_no_overlapping_hit_boxes(levels.iter().map(|(level, _)| level.hit));
+        // A level's label goes with it; the axis, gap and headers stay out.
+        let unowned: Vec<_> = (layout.labels.iter())
+            .filter(|l| l.orbital.is_none())
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(
+            labels.iter().map(|a| a.text.as_str()).collect::<Vec<_>>(),
+            unowned
+        );
+        for label in layout.labels.iter().filter(|l| l.orbital.is_some()) {
+            let (_, ink) = (levels.iter())
+                .find(|(l, _)| Some((l.column, l.index)) == label.orbital)
+                .unwrap();
+            let start: String = label.text.chars().take(4).collect();
+            assert!(
+                texts(ink).contains(&start),
+                "{} in {}",
+                label.text,
+                texts(ink)
+            );
+        }
+        // So does the leader from a bar to its label.
+        assert_eq!(layout.leader_levels.len(), layout.label_leaders.len());
+        for (leader, &(column, index)) in layout.label_leaders.iter().zip(&layout.leader_levels) {
+            let (_, ink) = (levels.iter())
+                .find(|(l, _)| (l.column, l.index) == (column, index))
+                .unwrap();
+            let start = PathCommand::Move(layout.world(&g, leader[0]));
+            assert!(ink.iter().any(
+                |p| matches!(p, Primitive::Path { commands, .. } if commands.first() == Some(&start))
+            ));
+            assert!(!shared.iter().any(|p| p.commands.first() == Some(&start)));
+        }
+        // Editable exports still take every stroke and label, ungrouped.
+        let (parts, all_labels) = g.mo_parts(&style::DEFAULT);
+        let grouped: usize = levels
+            .iter()
+            .flat_map(|(_, ink)| ink.iter())
+            .filter(|p| matches!(p, Primitive::Path { .. }))
+            .count();
+        assert_eq!(parts.len(), shared.len() + grouped);
+        assert_eq!(all_labels.len(), layout.labels.len());
+    }
+}
+
+/// No point lies inside two boxes: two boxes that share x share no y.
+fn assert_no_overlapping_hit_boxes(boxes: impl Iterator<Item = [Point; 4]>) {
+    let spans: Vec<_> = boxes
+        .map(|corners| {
+            let span = |f: fn(&Point) -> f32| {
+                let v = corners.iter().map(f);
+                (
+                    v.clone().fold(f32::MAX, f32::min),
+                    v.fold(f32::MIN, f32::max),
+                )
+            };
+            (span(|p| p.x), span(|p| p.y))
+        })
+        .collect();
+    for (i, (x, y)) in spans.iter().enumerate() {
+        for (u, v) in &spans[i + 1..] {
+            let apart = |a: &(f32, f32), b: &(f32, f32)| a.1 <= b.0 + 1e-3 || b.1 <= a.0 + 1e-3;
+            assert!(
+                apart(x, u) || apart(y, v),
+                "{x:?} {y:?} overlaps {u:?} {v:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn level_labels_keep_their_ink_boxes_for_canvas_overlays() {
+    // Rotation readouts and result badges keep off every label's ink, as
+    // they did when the labels were drawn ungrouped.
+    fn flat(primitives: &[Primitive]) -> Vec<Primitive> {
+        primitives
+            .iter()
+            .flat_map(|p| match p {
+                Primitive::MoLevel { primitives, .. } => flat(primitives),
+                p => vec![p.clone()],
+            })
+            .collect()
+    }
+    let doc = Document {
+        graphics: vec![placed(benzene(), &style::DEFAULT)],
+        ..Document::default()
+    };
+    let scene = crate::scene::primitives(&doc);
+    assert!(scene.iter().any(|p| matches!(p, Primitive::MoLevel { .. })));
+    let sorted = |mut boxes: Vec<(Point, Point)>| {
+        boxes.sort_by(|a, b| {
+            (a.0.x, a.0.y, a.1.x, a.1.y)
+                .partial_cmp(&(b.0.x, b.0.y, b.1.x, b.1.y))
+                .unwrap()
+        });
+        boxes
+    };
+    let grouped = sorted(crate::scene::label_ink_boxes(&scene));
+    let ungrouped = sorted(crate::scene::label_ink_boxes(&flat(&scene)));
+    assert!(!grouped.is_empty());
+    assert_eq!(grouped, ungrouped);
+    // The levels' own labels are among them.
+    assert!(
+        scene
+            .iter()
+            .any(|p| matches!(p, Primitive::MoLevel { primitives, .. }
+        if !crate::scene::label_ink_boxes(primitives).is_empty()))
+    );
+}
+
+#[test]
+fn close_levels_split_the_gap_between_their_hit_boxes() {
+    // The two lowest bars sit about 0.9 em apart, closer than two ±0.55 em
+    // boxes; each box ends halfway, so a click picks the nearer bar.
+    let mo = MoDiagram::new(
+        1,
+        "close".into(),
+        vec![column(Spin::Alpha, "", &[0., 1.2, 4., 6., 8.], 2)],
+    );
+    let g = placed(mo.clone(), &style::DEFAULT);
+    let doc = Document {
+        graphics: vec![g.clone()],
+        ..Document::default()
+    };
+    let (_, _, drawn) = mo.draw(&g, &style::DEFAULT, &doc);
+    let boxes: Vec<_> = (drawn.iter())
+        .filter_map(|p| match p {
+            Primitive::MoLevel { level, .. } => Some((level.index, level.hit)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 5);
+    assert_no_overlapping_hit_boxes(boxes.iter().map(|(_, hit)| *hit));
+    let height = |index: usize| {
+        let [a, _, _, d] = boxes.iter().find(|(i, _)| *i == index).unwrap().1;
+        a.distance(d)
+    };
+    let em = Layout::new(&mo, &style::DEFAULT).font.size();
+    // The lowest pair is split; a lone level keeps the full band.
+    assert!(height(0) < em * 1.1 - 1e-3, "{}", height(0));
+    assert!(height(1) < em * 1.1 - 1e-3, "{}", height(1));
+    assert!((height(3) - em * 1.1).abs() < 1e-3, "{}", height(3));
+}
+
+fn bar_end(bar: &[PathCommand; 2], end: usize) -> Point {
+    match bar[end] {
+        PathCommand::Move(p) | PathCommand::Line(p) => p,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn svg_marks_each_level_with_the_orbital_a_viewer_shows() {
+    let attr = |tag: &str, name: &str| {
+        let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+        Some(tag[start..].split('"').next()?.to_owned())
+    };
+    let svg_of = |mo: MoDiagram| {
+        let doc = Document {
+            graphics: vec![placed(mo, &style::DEFAULT)],
+            ..Document::default()
+        };
+        crate::scene::svg(&doc)
+    };
+    // A faded diagram fades each stroke, not the level as one layer.
+    let mut faded = placed(benzene(), &style::DEFAULT);
+    faded.style.effects.opacity = Some(0.5);
+    let faded = crate::scene::svg(&Document {
+        graphics: vec![faded],
+        ..Document::default()
+    });
+    assert_eq!(faded.matches("<g class=\"mo-level\"").count(), 6);
+    assert!(!faded.contains("<g opacity=\"0.5\"><g class=\"mo-level\""));
+    assert!(faded.contains("<g class=\"mo-level\"") && faded.contains("<g opacity=\"0.5\">"));
+    let svg = svg_of(benzene());
+    let tags: Vec<_> = svg
+        .split("<g class=\"mo-level\"")
+        .skip(1)
+        .map(|rest| rest.split('>').next().unwrap().to_owned())
+        .collect();
+    let mut indices: Vec<_> = tags
+        .iter()
+        .map(|tag| attr(tag, "data-index").unwrap())
+        .collect();
+    indices.sort();
+    assert_eq!(indices, ["0", "1", "2", "3", "4", "5"]);
+    assert!(svg.contains(
+        "<g class=\"mo-level\" tabindex=\"0\" role=\"button\" aria-label=\"HOMO, \u{2212}10.95 eV\" data-column=\"0\" data-index=\"2\" data-label=\"HOMO\" data-energy-ev=\"-10.95\" data-occupation=\"2\" data-degenerate=\"1 2\"><path d=\"M"
+    ));
+    assert!(svg.contains(
+        "data-index=\"3\" data-label=\"LUMO\" data-energy-ev=\"-6.02\" data-occupation=\"0\""
+    ));
+    // The hit box comes first, under the ink, and paints nothing.
+    for group in svg.split("<g class=\"mo-level\"").skip(1) {
+        let hit = group.split("/>").next().unwrap();
+        assert!(
+            hit.ends_with("Z\" fill=\"none\" pointer-events=\"all\""),
+            "{hit}"
+        );
+    }
+    assert!(!tags.iter().any(|tag| tag.contains("data-spin")));
+    // Each member of a degenerate pair names the pair; a lone level doesn't.
+    for tag in &tags {
+        let set = match attr(tag, "data-index").unwrap().as_str() {
+            "1" | "2" => Some("1 2"),
+            "3" | "4" => Some("3 4"),
+            _ => None,
+        };
+        assert_eq!(attr(tag, "data-degenerate").as_deref(), set, "{tag}");
+    }
+    // An open shell's levels name their spin, as the viewer's `beta:` prefix does.
+    let svg = svg_of(MoDiagram::new(
+        1,
+        "open-shell".into(),
+        vec![
+            column(Spin::Alpha, "α", &[-12., -9.07, -9.01, 0.53, 1.22, 4.54], 3),
+            column(Spin::Beta, "β", &[-12.03, -9.065, -9., 0.79, 1.23, 4.58], 2),
+        ],
+    ));
+    assert!(
+        svg.contains(
+            "data-column=\"0\" data-index=\"2\" data-spin=\"alpha\" data-label=\"α HOMO\""
+        )
+    );
+    assert!(
+        svg.contains("data-column=\"1\" data-index=\"2\" data-spin=\"beta\" data-label=\"β LUMO\"")
+    );
+    assert!(svg.contains("aria-label=\"α HOMO, \u{2212}9.01 eV\""));
+    assert!(svg.contains("data-label=\"α HOMO\" data-energy-ev=\"-9.01\" data-occupation=\"1\""));
 }

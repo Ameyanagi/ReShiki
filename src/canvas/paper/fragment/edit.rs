@@ -436,6 +436,11 @@ fn canvas_ink(p: &Primitive, boxes: &mut Vec<Bounds>) {
             boxes.extend(scene::label_ink_boxes(std::slice::from_ref(p)));
         }
         Primitive::Opacity { primitive, .. } => canvas_ink(primitive, boxes),
+        Primitive::MoLevel { primitives, .. } => {
+            for p in primitives {
+                canvas_ink(p, boxes);
+            }
+        }
         Primitive::Path {
             commands,
             style,
