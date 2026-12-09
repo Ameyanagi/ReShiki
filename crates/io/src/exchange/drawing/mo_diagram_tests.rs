@@ -109,6 +109,42 @@ fn a_saved_mo_diagram_keeps_its_svg_and_cdxml_bytes() {
 }
 
 #[test]
+fn grouped_mo_diagram_cdxml_preserves_each_level_label_and_bar() {
+    use crate::graphics::MoLayout;
+
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk"
+    ))
+    .unwrap();
+    let graphic = &mut doc.graphics[0];
+    let mo = graphic.mo.as_mut().unwrap();
+    mo.layout = MoLayout::Grouped;
+    let (w, h) = mo.natural_size(&doc.drawing_style);
+    graphic.axis_x = Point::new(w, 0.);
+    graphic.axis_y = Point::new(0., h);
+    let (parts, labels) = graphic.mo_parts(&doc.drawing_style);
+    assert_eq!(parts.iter().filter(|part| part.style.flat_caps).count(), 7);
+    assert!(labels.iter().any(|label| label.text == "HOMO−2\n−10.70"));
+    let xml = write(&doc, Options::default()).unwrap();
+    let reopened = crate::chemistry::cdxml::import_cdxml(&xml)
+        .unwrap()
+        .document;
+    for label in labels {
+        assert!(
+            reopened
+                .annotations
+                .iter()
+                .any(|annotation| annotation.text == label.text),
+            "Missing label {:?}",
+            label.text
+        );
+    }
+    let saved = Document::from_json(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(saved.version, crate::document::MO_GROUPED_LAYOUT);
+    assert_eq!(saved.graphics, doc.graphics);
+}
+
+#[test]
 fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
     let doc = diagram();
     doc.validate().unwrap();

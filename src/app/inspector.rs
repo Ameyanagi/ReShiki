@@ -3194,6 +3194,20 @@ impl App {
                     send(DiagramEdit::Restyle(reshiki::graphics::MoLayout::Aligned)),
                 ),
             );
+        } else {
+            use reshiki::graphics::MoLayout;
+            body = body.push(
+                row![
+                    text("Layout").size(11).width(Length::Fill),
+                    crate::appearance::pick_list(
+                        [MoLayout::Aligned, MoLayout::Grouped],
+                        Some(mo.layout),
+                        move |layout| send(DiagramEdit::Restyle(layout)),
+                    ),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            );
         }
         Some(body.spacing(8).into())
     }
