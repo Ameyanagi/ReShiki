@@ -1,14 +1,14 @@
 //! Contracted Gaussian two-center overlaps in canonical xTB AO order.
 //! The SCF overlap is a same-geometry metric. Following orbitals needs the bra
 //! centered at the old geometry and the ket centered at the new one.
-use crate::{ANGSTROM_PER_BOHR, BasisSet, Error, primitive_norm};
+use crate::{ANGSTROM_PER_BOHR, BasisSet, Error, Shell, primitive_norm};
 use std::f64::consts::PI;
 
-type Term = ([usize; 3], f64);
+pub(crate) type Term = ([usize; 3], f64);
 
 /// Normalized real solid harmonics relative to the axial primitive norm:
 /// Cartesian x,y,z for p, then m = −l…l for pure d and f.
-pub(super) fn harmonics(l: u8) -> Result<Vec<Vec<Term>>, Error> {
+pub(crate) fn harmonics(l: u8) -> Result<Vec<Vec<Term>>, Error> {
     let term = |x, y, z, c| ([x, y, z], c);
     let d = 3_f64.sqrt();
     let a = (5. / 8_f64).sqrt();
@@ -45,18 +45,16 @@ pub(super) fn harmonics(l: u8) -> Result<Vec<Vec<Term>>, Error> {
     })
 }
 
-struct GaussianShell {
-    center: [f64; 3],
-    l: usize,
-    offset: usize,
-    angular: Vec<Vec<Term>>,
-    primitives: Vec<(f64, f64)>,
+pub(crate) struct GaussianShell {
+    pub center: [f64; 3],
+    pub l: usize,
+    pub offset: usize,
+    pub angular: Vec<Vec<Term>>,
+    pub primitives: Vec<(f64, f64)>,
 }
 
 fn prepare(basis: &BasisSet, xyz: &[[f64; 3]]) -> Result<(Vec<GaussianShell>, usize), Error> {
-    let mut offset = 0;
-    let mut shells = Vec::new();
-    for s in &basis.shells {
+    prepare_with(basis, xyz, |s| {
         s.validate(xyz.len())?;
         let angular = harmonics(s.l)?;
         if angular.len() != s.n_functions() {
@@ -64,6 +62,19 @@ fn prepare(basis: &BasisSet, xyz: &[[f64; 3]]) -> Result<(Vec<GaussianShell>, us
                 "Path orbitals require pure d and f shells".into(),
             ));
         }
+        Ok(angular)
+    })
+}
+
+pub(crate) fn prepare_with(
+    basis: &BasisSet,
+    xyz: &[[f64; 3]],
+    angular: impl Fn(&Shell) -> Result<Vec<Vec<Term>>, Error>,
+) -> Result<(Vec<GaussianShell>, usize), Error> {
+    let mut offset = 0;
+    let mut shells = Vec::new();
+    for s in &basis.shells {
+        let angular = angular(s)?;
         let norm = crate::contraction_overlap(s).sqrt();
         shells.push(GaussianShell {
             center: xyz[s.atom as usize].map(|v| v / ANGSTROM_PER_BOHR),
@@ -83,7 +94,7 @@ fn prepare(basis: &BasisSet, xyz: &[[f64; 3]]) -> Result<(Vec<GaussianShell>, us
 }
 
 /// E[(x-A)^i (x-B)^j] under the normalized Gaussian product.
-fn moments(a: f64, b: f64, variance: f64, la: usize, lb: usize) -> [[f64; 4]; 4] {
+pub(crate) fn moments(a: f64, b: f64, variance: f64, la: usize, lb: usize) -> [[f64; 4]; 4] {
     let mut t = [[0.; 4]; 4];
     t[0][0] = 1.;
     for j in 0..lb {

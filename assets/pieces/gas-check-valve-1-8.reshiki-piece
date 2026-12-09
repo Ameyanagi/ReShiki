@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-check-valve-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "gas-check-valve",
   "variant": {
     "connection": "1/8 in compression"
@@ -152,7 +152,7 @@
       "id": "inlet-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-14 4.88 L-14.96 4.16 L-15.92 4.88 L-16.88 4.16 M-14 -4.88 L-14.96 -4.16 L-15.92 -4.88 L-16.88 -4.16",
       "when": {
         "view": [
@@ -160,25 +160,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "inlet-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-14.8 5.76 L-19.2 5.76 L-20.24 4.72 L-15.6 4.72 Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "outlet-neck",
@@ -303,7 +284,7 @@
       "id": "outlet-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M14 -4.88 L14.96 -4.16 L15.92 -4.88 L16.88 -4.16 M14 4.88 L14.96 4.16 L15.92 4.88 L16.88 4.16",
       "when": {
         "view": [
@@ -311,25 +292,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "outlet-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M14.8 -5.76 L19.2 -5.76 L20.24 -4.72 L15.6 -4.72 Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "inlet-exterior-back-seam",
@@ -433,25 +395,6 @@
       }
     },
     {
-      "id": "body-shell-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-8.72 -6L8 -6L9.2 -5.12L-8.72 -5.12Z",
-      "depth": 2,
-      "color": [
-        237,
-        242,
-        245
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "style": "shaded"
-    },
-    {
       "id": "seat-section",
       "layer": "front",
       "material": "ptfe",
@@ -509,7 +452,7 @@
       "id": "spring-section",
       "layer": "front",
       "material": "metal",
-      "role": "detail",
+      "role": "fine",
       "path": "M-0.64 -1.76L0.16 -1.76L0.68 1.76L1.52 -1.76L2.36 1.76L3.2 -1.76L4.04 1.76L4.88 -1.76L5.72 1.76L6.56 -1.76L7.04 -1.76",
       "depth": 5,
       "color": [
@@ -527,7 +470,7 @@
       "id": "poppet-face-detail",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-2.24 -2.24L-2.24 2.24",
       "depth": 5,
       "when": {
@@ -540,7 +483,7 @@
       "id": "section-material-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-8.32 -5.6L-7.68 -4.96M-5.92 -5.6L-5.28 -4.96M-3.52 -5.6L-2.88 -4.96M-1.12 -5.6L-0.48 -4.96M1.28 -5.6L1.92 -4.96M3.68 -5.6L4.32 -4.96M6.08 -5.6L6.72 -4.96M-8.32 4.96L-7.68 5.6M-5.92 4.96L-5.28 5.6M-3.52 4.96L-2.88 5.6M-1.12 4.96L-0.48 5.6M1.28 4.96L1.92 5.6M3.68 4.96L4.32 5.6M6.08 4.96L6.72 5.6",
       "depth": 3,
       "when": {

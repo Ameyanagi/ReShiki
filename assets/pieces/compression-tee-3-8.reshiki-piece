@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-tee-3-8",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-tee",
   "variant": {
     "connection": "3/8 in compression",
@@ -164,25 +164,6 @@
       "depth": 5
     },
     {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-21.2 8.7L-28.5 8.7L-27.9 7.9L-21.8 7.9Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "right-neck",
       "layer": "front",
       "material": "metal",
@@ -303,25 +284,6 @@
       "depth": 5
     },
     {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M21.2 -8.7L28.5 -8.7L27.9 -7.9L21.8 -7.9Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "branch-neck",
       "layer": "front",
       "material": "metal",
@@ -440,25 +402,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "branch-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M8.7 21.2L8.7 28.5L7.9 27.9L7.9 21.8Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "section-fluid-opening",

@@ -38,7 +38,58 @@ fn volume(fields: Vec<Arc<Field>>) -> Volume {
         placed: None,
         snapshot: None,
         panels: vec![],
+        computed: None,
     }
+}
+
+#[test]
+fn removing_computed_esp_keeps_imported_fields_and_remaps_their_panels() {
+    let grid = Lattice {
+        origin: [0.; 3],
+        axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        size: [2; 3],
+    };
+    let density = field("Density", Kind::Density, grid, |p| p[0] as f32);
+    let potential = field("Potential", Kind::Potential, grid, |p| p[1] as f32);
+    let mut computed = volume(vec![density.clone(), potential.clone()]);
+    computed.computed = Some(ComputedEsp {
+        result: "0123456789abcdef".into(),
+        iso: 0.001,
+        step: 0.13,
+        density: 0,
+        potential: 1,
+    });
+    computed.placed = computed.placement(0);
+    let mut merged = volume(vec![density.clone()]);
+    merged.attach(computed).unwrap();
+    let placed = merged.placed.unwrap();
+    let esp = placed.esp.unwrap();
+    assert_eq!((placed.field, esp.field), (1, 2));
+    assert_eq!(merged.esp_units(esp), EspUnits::KcalPerMol);
+    merged.panels.push(Panel {
+        placement: placed,
+        snapshot: None,
+    });
+
+    merged.attach(volume(vec![potential.clone()])).unwrap();
+    assert_eq!(merged.placed.unwrap().field, 3);
+    let mut imported = merged.placement(0).unwrap();
+    imported.esp = Some(Esp {
+        field: 3,
+        limit: None,
+    });
+    merged.panels.push(Panel {
+        placement: imported,
+        snapshot: None,
+    });
+    merged.remove_computed();
+    merged.validate().unwrap();
+    assert_eq!(merged.fields, vec![density, potential]);
+    assert_eq!(merged.placed.unwrap().field, 1);
+    assert_eq!(merged.panels.len(), 1);
+    let esp = merged.panels[0].placement.esp.unwrap();
+    assert_eq!(esp.field, 1);
+    assert_eq!(merged.esp_units(esp), EspUnits::Atomic);
 }
 
 #[test]
@@ -208,4 +259,137 @@ fn import_keeps_a_lattice_within_budget() {
         size: [3, 4, 5],
     };
     assert_eq!(grid.for_import(3 * 4 * 5), Some(grid));
+}
+
+#[test]
+fn density_integrates_to_the_occupied_electron_count_and_pairs_with_dense_esp() {
+    use reshiki_qcdata::{
+        ANGSTROM_PER_BOHR, BasisSet, Beta, OrbitalSet, Orbitals, Shell, esp::Potential,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let mut frame = (*volume(Vec::new()).geometry).clone();
+    frame.numbers = vec![4];
+    frame.positions_angstrom = vec![[0.013, -0.05, 0.12]];
+    let orbitals = Orbitals {
+        basis: Some(BasisSet {
+            shells: (0..=1)
+                .map(|l| Shell {
+                    atom: 0,
+                    l,
+                    pure: false,
+                    exponents_per_bohr2: vec![0.8, 2.],
+                    coefficients: vec![1., 0.3],
+                })
+                .collect(),
+        }),
+        core_electrons: vec![],
+        alpha: OrbitalSet {
+            energies_hartree: vec![-1., -0.5],
+            occupations: vec![2., 2.],
+            symmetries: vec![],
+            rows: vec![0, 1],
+            coefficients: vec![1., 0., 0., 0., 0., 0.6, 0.8, 0.],
+        },
+        beta: Beta::Restricted,
+    };
+    let canceled = AtomicBool::new(false);
+    let iso = 0.001;
+    let step = 0.17;
+    let sample = |max| {
+        super::super::density_volume(&frame, &orbitals, iso, step, max, 2, &canceled).unwrap()
+    };
+    assert!(sample(27).is_none());
+    let (lattice, density) = sample(200_000).unwrap();
+    let electrons = density.iter().copied().map(f64::from).sum::<f64>()
+        * (f64::from(step) / ANGSTROM_PER_BOHR).powi(3);
+    assert!(
+        (electrons - 4.).abs() < 0.04,
+        "density integrates to {electrons}"
+    );
+
+    let potential = Potential::new(&frame, &orbitals, &canceled).unwrap();
+    let (fields, placed) = surface_esp(
+        lattice,
+        density.clone(),
+        iso,
+        &potential,
+        2,
+        &canceled,
+        &|_| {},
+    )
+    .unwrap();
+    let mut volume = volume(Vec::from(fields));
+    volume.geometry = Arc::new(frame);
+    volume.placed = Some(placed);
+    let mut volume: Volume = serde_json::from_slice(&serde_json::to_vec(&volume).unwrap()).unwrap();
+    let (density_field, esp) = volume.pair(0, 1).unwrap();
+    assert_eq!(density_field.data().kind, Kind::Density);
+    assert_eq!(esp.data().kind, Kind::Potential);
+    let cropped = density_field.data().lattice;
+    assert!(cropped.covers(esp.data().lattice));
+    assert_ne!(cropped.size, lattice.size);
+    let [nx, ny, _] = lattice.size;
+    let lower: [usize; 3] = std::array::from_fn(|i| {
+        ((cropped.origin[i] - lattice.origin[i]) / f64::from(step)).round() as usize
+    });
+    let [sx, sy, sz] = cropped.size;
+    for z in 0..sz {
+        for y in 0..sy {
+            for x in 0..sx {
+                assert_eq!(
+                    density_field.data().values[x + sx * (y + sy * z)],
+                    density[lower[0] + x + nx * (lower[1] + y + ny * (lower[2] + z))]
+                );
+            }
+        }
+    }
+    assert!(
+        density
+            .iter()
+            .enumerate()
+            .filter(|&(_, &value)| value >= 0.5 * iso)
+            .all(|(i, _)| {
+                let node = [i % nx, i / nx % ny, i / (nx * ny)];
+                (0..3).all(|j| (lower[j]..lower[j] + cropped.size[j]).contains(&node[j]))
+            })
+    );
+    let origin = esp.data().lattice.origin.map(|v| v / ANGSTROM_PER_BOHR);
+    let first = potential.values(&[origin], 1, &canceled, &|_| {}).unwrap()[0] as f32;
+    assert_eq!(esp.data().values[0], first);
+    assert_eq!(volume.mapping(0), Some((0, 1)));
+    assert_eq!(volume.mapping(1), Some((0, 1)));
+
+    for iso in [0.5 * iso, iso, 2. * iso] {
+        volume.placed.as_mut().unwrap().iso = iso;
+        volume.validate().unwrap();
+        let meshes = volume.build().unwrap().meshes(1).unwrap();
+        for mesh in meshes.iter() {
+            assert!(!mesh.triangles.is_empty());
+            let samples = mesh.esp.as_ref().unwrap();
+            assert_eq!(samples.values.len(), mesh.positions.len());
+            assert!(samples.values.iter().all(|v| v.is_finite()));
+            assert!(samples.values.iter().any(|v| *v != 0.));
+        }
+    }
+
+    // 216k density nodes scale the ESP step by the cube root of 2.16.
+    let fine = Lattice {
+        origin: [1.; 3],
+        axes: [[0.02, 0., 0.], [0., 0.02, 0.], [0., 0., 0.02]],
+        size: [60; 3],
+    };
+    let ([_, esp], _) = surface_esp(
+        fine,
+        vec![1.; 60 * 60 * 60],
+        iso,
+        &potential,
+        2,
+        &canceled,
+        &|_| {},
+    )
+    .unwrap();
+    let coarse = esp.data().lattice;
+    assert_eq!(coarse.size, [47; 3]);
+    assert!(coarse.covers(fine));
 }

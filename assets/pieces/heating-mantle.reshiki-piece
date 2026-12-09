@@ -1,36 +1,165 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/heating-mantle",
- "revision": 1,
- "family": "heating-mantle",
- "variant": {},
- "names": {
-  "en": "Heating mantle",
-  "ja": "マントルヒーター"
- },
- "category": "heating",
- "keywords": [
-  "heating mantle",
-  "heating and cooling"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "grounded": true,
- "shapes": [
-  {
-   "layer": "front",
-   "material": "plastic",
-   "role": "solid",
-   "color": [
-    201,
-    193,
-    176
-   ],
-   "id": "shape-1",
-   "path": "M-57.53 -5.22L-57.53 19.59Q-57.53 59.53 0 59.53Q57.53 59.53 57.53 19.59L57.53 -5.22L44.72 -5.22A45.03 45.03 0 1 1 -44.72 -5.22Z"
-  }
- ]
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/heating-mantle",
+  "revision": 2,
+  "family": "heating-mantle",
+  "variant": {},
+  "names": {
+    "en": "Heating mantle",
+    "ja": "マントルヒーター"
+  },
+  "category": "heating",
+  "keywords": [
+    "heating mantle",
+    "heating and cooling"
+  ],
+  "credits": {
+    "author": "ReShiki"
+  },
+  "units": "mm",
+  "grounded": true,
+  "shapes": [
+    {
+      "id": "cavity-back",
+      "layer": "back",
+      "depth": 0,
+      "material": "porcelain",
+      "color": [
+        236,
+        228,
+        211
+      ],
+      "role": "solid",
+      "path": "M-44 -4Q0 -11 44 -4L38 24Q0 42 -38 24Z"
+    },
+    {
+      "id": "cavity-ribs",
+      "layer": "back",
+      "depth": 1,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-36 -5.5L-34 2M-24 -7L-23 1M-12 -8L-12 0M0 -8.5L0 0M12 -8L12 0M24 -7L23 1M36 -5.5L34 2"
+    },
+    {
+      "id": "feet",
+      "layer": "front",
+      "depth": 0,
+      "material": "rubber",
+      "color": [
+        72,
+        76,
+        82
+      ],
+      "role": "solid",
+      "path": "M-42.2 49H-32.8A1.8 1.8 0 0 1 -31 50.8V51.7A1.8 1.8 0 0 1 -32.8 53.5H-42.2A1.8 1.8 0 0 1 -44 51.7V50.8A1.8 1.8 0 0 1 -42.2 49ZM32.8 49H42.2A1.8 1.8 0 0 1 44 50.8V51.7A1.8 1.8 0 0 1 42.2 53.5H32.8A1.8 1.8 0 0 1 31 51.7V50.8A1.8 1.8 0 0 1 32.8 49Z"
+    },
+    {
+      "id": "housing",
+      "layer": "front",
+      "depth": 1,
+      "material": "metal",
+      "color": [
+        220,
+        225,
+        230
+      ],
+      "role": "solid",
+      "path": "M-46 -4Q0 4 46 -4L53 44A5 5 0 0 1 48 49H-48A5 5 0 0 1 -53 44Z"
+    },
+    {
+      "id": "front-collar",
+      "layer": "front",
+      "depth": 2,
+      "material": "porcelain",
+      "color": [
+        236,
+        228,
+        211
+      ],
+      "role": "solid",
+      "path": "M-46 -4Q0 4 46 -4L47 4Q0 12 -47 4Z"
+    },
+    {
+      "id": "well-dashed",
+      "layer": "front",
+      "depth": 3,
+      "material": "ink",
+      "role": "fine",
+      "detail": "full",
+      "path": "M-28.32 16.575L-26.755 19.132M-23.182 23.262L-20.769 25.302M-15.873 28.333L-12.838 29.666M-7.079 31.313L-3.705 31.814M2.378 31.923L5.775 31.545M11.613 30.107L14.714 28.885M19.76 26.033L22.275 24.082M26.058 20.084L27.752 17.587"
+    },
+    {
+      "id": "switch",
+      "layer": "front",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        108,
+        114,
+        122
+      ],
+      "role": "solid",
+      "path": "M-32.6 23H-26.9A1.4 1.4 0 0 1 -25.5 24.4V34.6A1.4 1.4 0 0 1 -26.9 36H-32.6A1.4 1.4 0 0 1 -34 34.6V24.4A1.4 1.4 0 0 1 -32.6 23Z"
+    },
+    {
+      "id": "switch-split",
+      "layer": "front",
+      "depth": 4,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-34 29.5H-25.5"
+    },
+    {
+      "id": "pilot-lamp",
+      "layer": "front",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        226,
+        122,
+        62
+      ],
+      "role": "solid",
+      "path": "M-19.5 29.5A3 3 0 1 0 -13.5 29.5A3 3 0 1 0 -19.5 29.5Z"
+    },
+    {
+      "id": "dial-knob",
+      "layer": "front",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        244,
+        246,
+        248
+      ],
+      "role": "solid",
+      "path": "M13.5 29.5A8.5 8.5 0 1 0 30.5 29.5A8.5 8.5 0 1 0 13.5 29.5Z"
+    },
+    {
+      "id": "dial-detail",
+      "layer": "front",
+      "depth": 4,
+      "material": "ink",
+      "role": "detail",
+      "path": "M16.8 29.5A5.2 5.2 0 1 0 27.2 29.5A5.2 5.2 0 1 0 16.8 29.5ZM22 29.5L26.2 24.8"
+    },
+    {
+      "id": "dial-ticks",
+      "layer": "front",
+      "depth": 4,
+      "material": "ink",
+      "role": "fine",
+      "detail": "full",
+      "path": "M14.788 36.712L13.373 38.127M11.8 29.5L9.8 29.5M14.788 22.288L13.373 20.873M22 19.3L22 17.3M29.212 22.288L30.627 20.873M32.2 29.5L34.2 29.5M29.212 36.712L30.627 38.127"
+    },
+    {
+      "id": "power-cord",
+      "layer": "back",
+      "depth": 0,
+      "material": "ink",
+      "role": "outline",
+      "path": "M51.5 39C62 39 63 48 73 48"
+    }
+  ]
 }

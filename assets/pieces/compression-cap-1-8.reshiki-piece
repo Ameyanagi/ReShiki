@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-cap-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-cap",
   "variant": {
     "connection": "1/8 in compression",
@@ -154,7 +154,7 @@
       "id": "tube-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-2.22 4.87775L-3.18 3.674L-4.14 4.87775L-5.1 3.674M-2.22 -4.87775L-3.18 -3.674L-4.14 -4.87775L-5.1 -3.674",
       "when": {
         "view": [
@@ -162,25 +162,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "tube-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-3.14 5.3L-7.86 5.3L-7.26 4.5L-3.74 4.5Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "section-fluid-opening",
@@ -198,7 +179,7 @@
       "id": "section-fluid-walls",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-9.5 -1.5875L1 -1.5875L1 -1.143L3.5 -1.143L3.5 1.143M-9.5 1.5875L1 1.5875L1 1.143L3.5 1.143",
       "when": {
         "view": [
@@ -211,7 +192,7 @@
       "id": "section-material-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M6 -3.52L7 -2.52M6 2.52L7 3.52",
       "when": {
         "view": [

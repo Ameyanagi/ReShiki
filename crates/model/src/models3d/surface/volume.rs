@@ -3,6 +3,9 @@
 // The grid dimensions and sample count are checked when a field is created.
 #![allow(clippy::indexing_slicing)]
 
+mod surface_esp;
+pub use surface_esp::surface_esp;
+
 use super::{Look, Snapshot, draw, mesh};
 use reshiki_qcdata::Frame;
 use serde::{Deserialize, Serialize};
@@ -16,6 +19,7 @@ thread_local! {
 
 /// Limit samples across all fields stored with one model (32 MB as f32).
 pub const MAX_VALUES: usize = 8_000_000;
+pub(crate) const MAX_DRAWING_VALUES: usize = MAX_VALUES * 2;
 pub const MAX_FIELDS: usize = 64;
 pub const MAX_PANELS: usize = 8;
 
@@ -104,7 +108,7 @@ impl Lattice {
         }
     }
 
-    fn point(self, p: [f64; 3]) -> [f64; 3] {
+    pub(super) fn point(self, p: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| {
             self.origin[i] + (0..3).map(|j| p[j] * self.axes[j][i]).sum::<f64>()
         })
@@ -330,8 +334,26 @@ pub struct Panel {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ComputedEsp {
+    pub result: String,
+    pub iso: f32,
+    /// The density grid spacing in ångströms, after any grid-size retry.
+    pub step: f32,
+    pub density: usize,
+    pub potential: usize,
+}
+
+impl ComputedEsp {
+    fn owns(&self, field: usize) -> bool {
+        field == self.density || field == self.potential
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Volume {
     pub geometry: Arc<Frame>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Arc<Field>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed: Option<Placement>,
@@ -339,16 +361,36 @@ pub struct Volume {
     pub snapshot: Option<Snapshot>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<Panel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed: Option<ComputedEsp>,
 }
 
 impl Volume {
     pub fn validate(&self) -> Result<(), String> {
         self.geometry.validate().map_err(|e| e.to_string())?;
-        if self.fields.is_empty()
+        if (self.fields.is_empty() && self.computed.is_none())
             || self.fields.len() > MAX_FIELDS
             || self.sample_count() > MAX_VALUES
         {
             return Err("The 3D model has an invalid cube field count".into());
+        }
+        if let Some(esp) = &self.computed
+            && (!esp.iso.is_finite()
+                || esp.iso <= 0.
+                || !esp.step.is_finite()
+                || esp.step <= 0.
+                || if self.needs_esp_fields() {
+                    (esp.density, esp.potential) != (0, 1)
+                } else {
+                    !self
+                        .pair(esp.density, esp.potential)
+                        .is_some_and(|(density, potential)| {
+                            density.data.kind == Kind::Density
+                                && potential.data.kind == Kind::Potential
+                        })
+                })
+        {
+            return Err("The 3D model has an invalid computed ESP surface".into());
         }
         if self.panels.len() > MAX_PANELS
             || self
@@ -356,7 +398,8 @@ impl Volume {
                 .iter()
                 .chain(self.panels.iter().map(|panel| &panel.placement))
                 .any(|&p| {
-                    self.build_placement(p).is_none()
+                    !self.valid_placement(p)
+                        || self.iso_floor(p.field).is_some_and(|floor| p.iso < floor)
                         || p.esp
                             .and_then(|esp| esp.limit)
                             .is_some_and(|limit| !limit.is_finite() || limit <= 0.)
@@ -367,7 +410,60 @@ impl Volume {
         Ok(())
     }
 
-    pub(crate) fn sample_count(&self) -> usize {
+    fn valid_placement(&self, placed: Placement) -> bool {
+        if let Some(esp) = self.computed.as_ref().filter(|_| self.needs_esp_fields()) {
+            placed.iso.is_finite()
+                && placed.iso > 0.
+                && esp.owns(placed.field)
+                && placed.esp.is_none_or(|mapping| {
+                    placed.field == esp.density && mapping.field == esp.potential
+                })
+        } else {
+            self.build_placement(placed).is_some()
+        }
+    }
+
+    /// A saved ESP still awaiting its derived fields.
+    pub fn needs_esp_fields(&self) -> bool {
+        self.fields.is_empty() && self.computed.is_some()
+    }
+
+    /// This volume owns only its computed pair, either as grids or as a picture.
+    pub fn computed_only(&self) -> bool {
+        matches!(self.fields.len(), 0 | 2)
+            && self
+                .computed
+                .as_ref()
+                .is_some_and(|esp| (esp.density, esp.potential) == (0, 1))
+    }
+
+    pub(crate) fn restore_esp_fields(&mut self, source: &Self) -> bool {
+        if source.fields.len() == 2
+            && source.computed_only()
+            && self.needs_esp_fields()
+            && self.computed == source.computed
+            && self.geometry == source.geometry
+        {
+            self.fields.clone_from(&source.fields);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn field_label(&self, index: usize) -> Option<&str> {
+        if let Some(field) = self.fields.get(index) {
+            return Some(&field.data.label);
+        }
+        let esp = self.computed.as_ref()?;
+        match index {
+            i if i == esp.density => Some(surface_esp::DENSITY_LABEL),
+            i if i == esp.potential => Some(surface_esp::POTENTIAL_LABEL),
+            _ => None,
+        }
+    }
+
+    /// Number of resident grid samples.
+    pub fn sample_count(&self) -> usize {
         self.fields.iter().map(|f| f.data.values.len()).sum()
     }
 
@@ -381,16 +477,39 @@ impl Volume {
     }
 
     pub fn placement(&self, field: usize) -> Option<Placement> {
+        let computed = self.computed.as_ref().filter(|esp| esp.density == field);
         Some(Placement {
             field,
-            iso: self.fields.get(field)?.isovalue(),
+            iso: computed.map_or(self.fields.get(field)?.isovalue(), |esp| esp.iso),
             look: Look {
                 fill: super::Fill::Solid,
                 mesh: false,
                 opacity: 100,
             },
-            esp: None,
+            esp: computed.map(|esp| Esp {
+                field: esp.potential,
+                limit: None,
+            }),
         })
+    }
+
+    pub fn iso_floor(&self, field: usize) -> Option<f32> {
+        self.computed
+            .as_ref()
+            .filter(|esp| esp.density == field)
+            .map(|esp| esp.iso / 2.)
+    }
+
+    pub fn esp_units(&self, esp: Esp) -> EspUnits {
+        if self
+            .computed
+            .as_ref()
+            .is_some_and(|computed| computed.potential == esp.field)
+        {
+            EspUnits::KcalPerMol
+        } else {
+            EspUnits::Atomic
+        }
     }
 
     pub fn matches(&self, points: &[(&str, [f32; 3])]) -> bool {
@@ -493,6 +612,11 @@ impl Volume {
 
     /// Prefer named density and ESP fields if several pairs are available.
     pub fn mapping(&self, field: usize) -> Option<(usize, usize)> {
+        if let Some(esp) = &self.computed
+            && esp.owns(field)
+        {
+            return Some((esp.density, esp.potential));
+        }
         let picked = self.fields.get(field)?.data.kind;
         if matches!(picked, Kind::Orbital | Kind::Gradient) {
             return None;
@@ -505,6 +629,7 @@ impl Volume {
                     (0..self.fields.len())
                         .filter(move |&i| self.fields[i].data.kind == Kind::Scalar),
                 )
+                .filter(|&i| self.computed.as_ref().is_none_or(|esp| !esp.owns(i)))
         };
         if picked == Kind::Potential {
             order(Kind::Density)
@@ -534,26 +659,106 @@ impl Volume {
         })
     }
 
-    /// Attach new fields and return the first imported field's index.
-    pub fn append(&mut self, fields: Vec<Arc<Field>>) -> Result<usize, &'static str> {
-        let first = fields.first().ok_or("The cube has no fields")?;
-        let selected = self
-            .fields
-            .iter()
-            .position(|field| field == first)
-            .unwrap_or(self.fields.len());
-        let added: Vec<_> = fields
-            .into_iter()
-            .filter(|field| !self.fields.contains(field))
-            .collect();
-        if self.fields.len() + added.len() > MAX_FIELDS
-            || self.sample_count() + added.iter().map(|f| f.data.values.len()).sum::<usize>()
+    /// Attach computed or imported fields and show the incoming surface.
+    pub fn attach(&mut self, incoming: Self) -> Result<(), &'static str> {
+        let Some(mut computed) = incoming.computed else {
+            if self.needs_esp_fields() {
+                return Err("The ESP fields must be rebuilt before adding cube fields");
+            }
+            let first = incoming.fields.first().ok_or("The cube has no fields")?;
+            let existing = |field: &Arc<Field>| {
+                self.fields.iter().enumerate().position(|(i, current)| {
+                    !self.computed.as_ref().is_some_and(|esp| esp.owns(i)) && current == field
+                })
+            };
+            let selected = existing(first).unwrap_or(self.fields.len());
+            let added = incoming
+                .fields
+                .into_iter()
+                .filter(|field| existing(field).is_none())
+                .collect();
+            self.append(added)?;
+            if self.placed.is_none_or(|p| p.field != selected) {
+                self.placed = self.placement(selected);
+                self.snapshot = None;
+            }
+            return Ok(());
+        };
+
+        // Give the pair its own slots so removing it preserves identical imports.
+        let mut replacement = self.clone();
+        replacement.remove_computed();
+        if !replacement.fields.is_empty()
+            && !Self::same_geometry(&self.geometry, &incoming.geometry)
+        {
+            return Err("The imported cube fields on this model use a different geometry");
+        }
+        replacement.geometry = incoming.geometry;
+        let offset = replacement.fields.len();
+        replacement.append(incoming.fields)?;
+        computed.density += offset;
+        computed.potential += offset;
+        replacement.computed = Some(computed);
+        replacement.placed = incoming.placed.map(|mut placed| {
+            placed.field += offset;
+            if let Some(esp) = &mut placed.esp {
+                esp.field += offset;
+            }
+            placed
+        });
+        replacement.snapshot = None;
+        *self = replacement;
+        Ok(())
+    }
+
+    fn append(&mut self, fields: Vec<Arc<Field>>) -> Result<(), &'static str> {
+        if self.fields.len() + fields.len() > MAX_FIELDS
+            || self.sample_count() + fields.iter().map(|f| f.data.values.len()).sum::<usize>()
                 > MAX_VALUES
         {
             return Err("The 3D model has reached its cube field limit");
         }
-        self.fields.extend(added);
-        Ok(selected)
+        self.fields.extend(fields);
+        Ok(())
+    }
+
+    /// Delete the computed fields and their placements while keeping imported cubes.
+    pub fn remove_computed(&mut self) {
+        let Some(computed) = self.computed.take() else {
+            return;
+        };
+        let remap = |field| {
+            (!computed.owns(field)).then(|| {
+                field
+                    - usize::from(computed.density < field)
+                    - usize::from(computed.potential < field)
+            })
+        };
+        let placement = |mut placed: Placement| {
+            placed.field = remap(placed.field)?;
+            if let Some(esp) = &mut placed.esp {
+                esp.field = remap(esp.field)?;
+            }
+            Some(placed)
+        };
+        self.placed = self.placed.and_then(placement);
+        if self.placed.is_none() {
+            self.snapshot = None;
+        }
+        self.panels.retain_mut(|panel| {
+            let Some(placed) = placement(panel.placement) else {
+                return false;
+            };
+            panel.placement = placed;
+            true
+        });
+        if !self.fields.is_empty() {
+            self.fields.remove(computed.density.max(computed.potential));
+            self.fields.remove(computed.density.min(computed.potential));
+        }
+        if self.placed.is_none() {
+            self.placed = self.placement(0);
+        }
     }
 }
 
@@ -647,13 +852,43 @@ impl Build {
     }
 }
 
-pub fn esp_labels(limit: f32) -> [String; 3] {
-    let amount = if (0.001..1000.).contains(&limit) {
-        format!("{limit:.3}")
-    } else {
-        format!("{limit:.2e}")
-    };
-    [format!("−{amount}"), "0 a.u.".into(), format!("+{amount}")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EspUnits {
+    Atomic,
+    KcalPerMol,
+}
+
+impl EspUnits {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Atomic => "a.u.",
+            Self::KcalPerMol => "kcal/mol",
+        }
+    }
+
+    pub fn amount(self, value: f32) -> String {
+        match self {
+            Self::Atomic if (0.001..1000.).contains(&value) => format!("{value:.3}"),
+            Self::Atomic => format!("{value:.2e}"),
+            Self::KcalPerMol => {
+                let value = f64::from(value) * 627.509474;
+                if (0.1..1000.).contains(&value) {
+                    format!("{value:.1}")
+                } else {
+                    format!("{value:.2e}")
+                }
+            }
+        }
+    }
+}
+
+pub fn esp_labels(limit: f32, units: EspUnits) -> [String; 3] {
+    let amount = units.amount(limit);
+    [
+        format!("−{amount}"),
+        format!("0 {}", units.label()),
+        format!("+{amount}"),
+    ]
 }
 
 /// Red for negative potential, blue for positive, grey at zero.

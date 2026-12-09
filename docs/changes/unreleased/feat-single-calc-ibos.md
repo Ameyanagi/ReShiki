@@ -11,4 +11,4 @@ issues: []
   "63% n O4 + 17% σ C3–H8 + 16% σ C2–C3", with a coloured bar.
 - A drawing with a placed localized orbital keeps every occupied orbital row of
   its calculation, so the orbital is rebuilt when the file opens. Such files use
-  document version 56, which older versions of ReShiki cannot open.
+  document version 57, which older versions of ReShiki cannot open.

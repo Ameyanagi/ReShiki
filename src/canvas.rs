@@ -99,8 +99,8 @@ pub(crate) use paper::{BondChangeKind, BondChangeMark, draw_bond_changes};
 #[cfg(any(not(target_arch = "wasm32"), test))]
 pub use previews::DrawingPreview;
 pub use previews::{
-    ArrowPreview, DrawingThumbnail, OwnedDrawingPreview, PalettePreview, ScientificPreview,
-    TemplateAnchorPreview, TemplateThumbnail,
+    ArrowPreview, DrawingThumbnail, EquipmentThumbnail, OwnedDrawingPreview, PalettePreview,
+    ScientificPreview, TemplateAnchorPreview, TemplateThumbnail,
 };
 pub(crate) use previews::{HydrogenChip, HydrogenTone, MapChip, Picks, PinPicker};
 use reshiki::{

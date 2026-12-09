@@ -1,187 +1,193 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/gas-inlet-15",
- "revision": 1,
- "family": "gas-inlet",
- "variant": {
-  "joint": "15/25"
- },
- "names": {
-  "en": "Gas inlet adapter",
-  "ja": "ガス導入管"
- },
- "category": "addition",
- "keywords": [
-  "gas inlet",
-  "addition and gas"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-1",
-   "path": "M-6.5 -11.6L-6.5 -3.4L6.5 -3.4L6.5 -11.6Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/gas-inlet-15",
+  "revision": 2,
+  "family": "gas-inlet",
+  "variant": {
+    "joint": "15/25"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-2",
-   "path": "M-6.5 -2L-6.5 -26A6.5 6.5 0 0 1 6.5 -26L6.5 -2Z"
+  "names": {
+    "en": "Gas inlet adapter",
+    "ja": "ガス導入管"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-3",
-   "path": "M5.5 -14.6L26 -14.6L26 -21.4L5.5 -21.4Z"
+  "category": "addition",
+  "keywords": [
+    "gas inlet",
+    "addition and gas"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-4",
-   "path": "M22.5 -18A6.5 6.5 0 0 1 9.5 -18A6.5 6.5 0 0 1 22.5 -18Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-5",
-   "path": "M20.3 -18A4.3 4.3 0 0 1 11.7 -18A4.3 4.3 0 0 1 20.3 -18Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "solid",
-   "when": {
-    "valve": [
-     "closed"
-    ]
-   },
-   "id": "shape-6",
-   "path": "M18.4 -31.5L18.4 -4.5L13.6 -4.5L13.6 -31.5Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "solid",
-   "id": "shape-7",
-   "path": "M18 -18A2 2 0 0 1 14 -18A2 2 0 0 1 18 -18Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-8",
-   "path": "M23 -14.6L35 -14.6L35 -13.3L39.5 -14.6L39.5 -13.3L44 -14.6L44 -13.4L48 -14.8L48 -21.2L44 -22.6L44 -21.4L39.5 -22.7L39.5 -21.4L35 -22.7L35 -21.4L23 -21.4Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "solid",
-   "when": {
-    "valve": [
-     "open"
-    ]
-   },
-   "id": "shape-9",
-   "path": "M2.5 -20.4L29.5 -20.4L29.5 -15.6L2.5 -15.6Z"
-  }
- ],
- "joints": [
-  {
-   "id": "bottom",
-   "gender": "M",
-   "at": [
-    0,
-    0
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "kind": "taper",
-   "size": "15/25",
-   "draw": "standard"
-  },
-  {
-   "id": "barb-1",
-   "gender": "M",
-   "at": [
-    48,
-    -18
-   ],
-   "dir": [
-    1,
-    0
-   ],
-   "kind": "plug",
-   "family": "hose",
-   "size_mm": 7
-  }
- ],
- "params": [
-  {
-   "id": "valve",
-   "names": {
-    "en": "Valve"
-   },
-   "kind": "states",
-   "default": "closed",
-   "states": [
+  "units": "mm",
+  "shapes": [
     {
-     "id": "closed",
-     "names": {
-      "en": "Closed"
-     }
+      "id": "elbow",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-6.5 -2.0C-6.5 -5 -4.2 -4.5 -4.2 -7C-4.2 -25.6 -2.7 -25.6 10 -25.6L30 -25.6L30 -18.4L8.7 -18.4C4.2 -18.4 4.2 -15.4 4.2 -7C4.2 -4.5 6.5 -5 6.5 -2.0Z"
     },
     {
-     "id": "open",
-     "names": {
-      "en": "Open"
-     }
+      "id": "barb",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M28.5 -18.8L33.68 -18.8L33.68 -17.75L37.053 -18.95L37.053 -17.75L40.427 -18.95L40.427 -17.75L43.8 -18.95L43.8 -18.15L47 -19.6L47 -24.4L43.8 -25.85L43.8 -25.05L40.427 -26.25L40.427 -25.05L37.053 -26.25L37.053 -25.05L33.68 -26.25L33.68 -25.2L28.5 -25.2Z"
+    },
+    {
+      "id": "stopcock-barrel",
+      "layer": "body",
+      "depth": 1,
+      "material": "glass",
+      "role": "solid",
+      "path": "M12.2 -22A5.8 5.8 0 1 0 23.8 -22A5.8 5.8 0 1 0 12.2 -22Z"
+    },
+    {
+      "id": "stopcock-plug",
+      "layer": "body",
+      "depth": 2,
+      "material": "ptfe",
+      "role": "solid",
+      "path": "M14.2 -22A3.8 3.8 0 1 0 21.8 -22A3.8 3.8 0 1 0 14.2 -22Z"
+    },
+    {
+      "id": "handle-closed",
+      "layer": "body",
+      "depth": 3,
+      "material": "ptfe",
+      "color": [
+        235,
+        240,
+        245
+      ],
+      "role": "solid",
+      "path": "M17.6 -33.5H18.4A1.8 1.8 0 0 1 20.2 -31.7V-12.3A1.8 1.8 0 0 1 18.4 -10.5H17.6A1.8 1.8 0 0 1 15.8 -12.3V-31.7A1.8 1.8 0 0 1 17.6 -33.5Z",
+      "when": {
+        "valve": [
+          "closed"
+        ]
+      }
+    },
+    {
+      "id": "handle-open",
+      "layer": "body",
+      "depth": 3,
+      "material": "ptfe",
+      "color": [
+        235,
+        240,
+        245
+      ],
+      "role": "solid",
+      "path": "M8.3 -24.2H27.7A1.8 1.8 0 0 1 29.5 -22.4V-21.6A1.8 1.8 0 0 1 27.7 -19.8H8.3A1.8 1.8 0 0 1 6.5 -21.6V-22.4A1.8 1.8 0 0 1 8.3 -24.2Z",
+      "when": {
+        "valve": [
+          "open"
+        ]
+      }
+    },
+    {
+      "id": "bore-open",
+      "layer": "body",
+      "depth": 4,
+      "material": "ink",
+      "role": "outline",
+      "path": "M14.4 -22H21.6",
+      "when": {
+        "valve": [
+          "open"
+        ]
+      }
     }
-   ]
-  }
- ],
- "parts": [
-  {
-   "id": "control",
-   "param": "valve",
-   "motion": {
-    "per_state": {
-     "closed": [
-      1,
-      0,
-      0,
-      1,
-      0,
-      0
-     ],
-     "open": [
-      1,
-      0,
-      0,
-      1,
-      0,
-      0
-     ]
+  ],
+  "joints": [
+    {
+      "id": "bottom",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "M",
+      "at": [
+        0,
+        0
+      ],
+      "dir": [
+        0,
+        1
+      ],
+      "draw": "standard"
+    },
+    {
+      "id": "barb-1",
+      "kind": "plug",
+      "family": "hose",
+      "gender": "M",
+      "size_mm": 7,
+      "at": [
+        47.0,
+        -22.0
+      ],
+      "dir": [
+        1.0,
+        0.0
+      ]
     }
-   },
-   "handle": {
-    "at": [
-     16,
-     -18
-    ],
-    "gesture": "toggle"
-   }
-  }
- ]
+  ],
+  "params": [
+    {
+      "id": "valve",
+      "names": {
+        "en": "Valve"
+      },
+      "kind": "states",
+      "default": "closed",
+      "states": [
+        {
+          "id": "closed",
+          "names": {
+            "en": "Closed"
+          }
+        },
+        {
+          "id": "open",
+          "names": {
+            "en": "Open"
+          }
+        }
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "id": "control",
+      "param": "valve",
+      "motion": {
+        "per_state": {
+          "closed": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "open": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ]
+        }
+      },
+      "handle": {
+        "at": [
+          18.0,
+          -22.0
+        ],
+        "gesture": "toggle"
+      }
+    }
+  ]
 }

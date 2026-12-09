@@ -32,6 +32,10 @@ pub async fn run(job: String, request: Vec<u8>) -> Result<Vec<u8>, String> {
             reshiki_process_heap::begin(reshiki::browser_render::HEAP_BYTES);
             reshiki::browser_render::cube::respond(&request)
         }
+        "esp" => {
+            reshiki_process_heap::begin(reshiki::browser_render::HEAP_BYTES);
+            reshiki::browser_render::cube::respond_esp(&request)
+        }
         "clipboard" => {
             reshiki_process_heap::begin(reshiki::browser_render::HEAP_BYTES);
             let request = reshiki::browser_render::install_fonts(&request)?;

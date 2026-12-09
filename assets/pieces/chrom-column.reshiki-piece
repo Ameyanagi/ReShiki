@@ -1,232 +1,264 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/chrom-column",
- "revision": 2,
- "family": "chrom-column",
- "variant": {},
- "names": {
-  "en": "Chromatography column",
-  "ja": "クロマトカラム"
- },
- "category": "chromatography",
- "keywords": [
-  "chrom column",
-  "other"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-1",
-   "path": "M26 -18A26 26 0 0 1 -26 -18A26 26 0 0 1 26 -18Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/chrom-column",
+  "revision": 3,
+  "family": "chrom-column",
+  "variant": {},
+  "names": {
+    "en": "Chromatography column",
+    "ja": "クロマトカラム"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-2",
-   "path": "M-15 -49L15 -49C15 -42 17.8 -37.6 20.8 -33.6L-20.8 -33.6C-17.8 -37.6 -15 -42 -15 -49Z"
+  "category": "chromatography",
+  "keywords": [
+    "chrom column",
+    "other"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-3",
-   "path": "M-13 -44.2L-13 -42L13 -42L13 -44.2Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-4",
-   "path": "M-15 0L-15 260L-3.6 272L-3.6 300L3.6 300L3.6 272L15 260L15 0Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-5",
-   "path": "M6.5 282A6.5 6.5 0 0 1 -6.5 282A6.5 6.5 0 0 1 6.5 282Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-6",
-   "path": "M4.3 282A4.3 4.3 0 0 1 -4.3 282A4.3 4.3 0 0 1 4.3 282Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "solid",
-   "when": {
-    "valve": [
-     "closed"
-    ]
-   },
-   "id": "shape-7",
-   "path": "M-13.5 279.6L13.5 279.6L13.5 284.4L-13.5 284.4Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "solid",
-   "id": "shape-8",
-   "path": "M2 282A2 2 0 0 1 -2 282A2 2 0 0 1 2 282Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-9",
-   "path": "M-3.6 298L3.6 298L3.6 312L-3.6 306Z"
-  },
-  {
-   "layer": "inner",
-   "material": "liquid",
-   "role": "fill",
-   "color": [
-    79,
-    143,
-    208
-   ],
-   "id": "shape-10",
-   "path": "M-13.6 20L13.6 20A0 0 0 0 1 13.6 20L13.6 50A0 0 0 0 1 13.6 50L-13.6 50A0 0 0 0 1 -13.6 50L-13.6 20A0 0 0 0 1 -13.6 20Z"
-  },
-  {
-   "layer": "inner",
-   "material": "sand",
-   "role": "fill",
-   "id": "shape-11",
-   "path": "M-13.6 50L13.6 50A0 0 0 0 1 13.6 50L13.6 58A0 0 0 0 1 13.6 58L-13.6 58A0 0 0 0 1 -13.6 58L-13.6 50A0 0 0 0 1 -13.6 50Z"
-  },
-  {
-   "layer": "inner",
-   "material": "silica",
-   "role": "fill",
-   "id": "shape-12",
-   "path": "M-13.6 58L13.6 58A0 0 0 0 1 13.6 58L13.6 238A0 0 0 0 1 13.6 238L-13.6 238A0 0 0 0 1 -13.6 238L-13.6 58A0 0 0 0 1 -13.6 58Z"
-  },
-  {
-   "layer": "inner",
-   "material": "sand",
-   "role": "fill",
-   "id": "shape-13",
-   "path": "M-13.6 238L13.6 238A0 0 0 0 1 13.6 238L13.6 246A0 0 0 0 1 13.6 246L-13.6 246A0 0 0 0 1 -13.6 246L-13.6 238A0 0 0 0 1 -13.6 238Z"
-  },
-  {
-   "layer": "inner",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-14",
-   "path": "M-13.4 252Q-6 246 0 252Q6 246 13.4 252"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "solid",
-   "when": {
-    "valve": [
-     "open"
-    ]
-   },
-   "id": "shape-15",
-   "path": "M-2.4 295.5L-2.4 268.5L2.4 268.5L2.4 295.5Z"
-  }
- ],
- "joints": [
-  {
-   "id": "top",
-   "gender": "F",
-   "at": [
-    0,
-    -90
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "kind": "taper",
-   "size": "29/42",
-   "draw": "standard"
-  }
- ],
- "holds": [
-  {
-   "id": "column",
-   "kind": "grip",
-   "from": [
-    0,
-    20
-   ],
-   "to": [
-    0,
-    240
-   ],
-   "diameter_mm": 30
-  }
- ],
- "params": [
-  {
-   "id": "valve",
-   "names": {
-    "en": "Valve"
-   },
-   "kind": "states",
-   "default": "closed",
-   "states": [
+  "units": "mm",
+  "shapes": [
     {
-     "id": "closed",
-     "names": {
-      "en": "Closed"
-     }
+      "id": "reservoir",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-30 -18A30 30 0 1 0 30 -18A30 30 0 1 0 -30 -18Z"
     },
     {
-     "id": "open",
-     "names": {
-      "en": "Open"
-     }
+      "id": "top-neck",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-13 -42L-13 -54H13V-42Z"
+    },
+    {
+      "id": "column",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-15 4L-15 258C-15 267 -4.0 268 -4.0 274V306L4.0 312V274C4.0 268 15 267 15 258L15 4Z"
+    },
+    {
+      "id": "eluent",
+      "layer": "inner",
+      "depth": 0,
+      "material": "liquid",
+      "color": [
+        158,
+        206,
+        238
+      ],
+      "role": "fill",
+      "path": "M-14.65 20H14.65V50H-14.65Z"
+    },
+    {
+      "id": "sand-top",
+      "layer": "inner",
+      "depth": 0,
+      "material": "sand",
+      "role": "fill",
+      "path": "M-14.65 50H14.65V58H-14.65Z"
+    },
+    {
+      "id": "silica",
+      "layer": "inner",
+      "depth": 0,
+      "material": "silica",
+      "role": "fill",
+      "path": "M-14.65 58H14.65V238H-14.65Z"
+    },
+    {
+      "id": "sand-bot",
+      "layer": "inner",
+      "depth": 0,
+      "material": "sand",
+      "role": "fill",
+      "path": "M-14.65 238H14.65V246H-14.65Z"
+    },
+    {
+      "id": "frit-fill",
+      "layer": "inner",
+      "depth": 0,
+      "material": "glass",
+      "color": [
+        228,
+        232,
+        236
+      ],
+      "role": "fill",
+      "path": "M-14.65 246H14.65V252.5H-14.65Z"
+    },
+    {
+      "id": "layer-seams",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-14.65 50H14.65M-14.65 58H14.65M-14.65 238H14.65"
+    },
+    {
+      "id": "frit-lines",
+      "layer": "inner",
+      "depth": 2,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-14.65 246H14.65M-14.65 252.5H14.65M-11 247.5V251M-7 247.5V251M-3 247.5V251M1 247.5V251M5 247.5V251M9 247.5V251M12 247.5V251"
+    },
+    {
+      "id": "stopcock-barrel",
+      "layer": "body",
+      "depth": 1,
+      "material": "glass",
+      "role": "solid",
+      "path": "M-5.8 284A5.8 5.8 0 1 0 5.8 284A5.8 5.8 0 1 0 -5.8 284Z"
+    },
+    {
+      "id": "stopcock-plug",
+      "layer": "body",
+      "depth": 2,
+      "material": "ptfe",
+      "role": "solid",
+      "path": "M-3.8 284A3.8 3.8 0 1 0 3.8 284A3.8 3.8 0 1 0 -3.8 284Z"
+    },
+    {
+      "id": "handle-closed",
+      "layer": "body",
+      "depth": 3,
+      "material": "ptfe",
+      "color": [
+        235,
+        240,
+        245
+      ],
+      "role": "solid",
+      "path": "M-10.2 281.7H10.2A1.8 1.8 0 0 1 12 283.5V284.5A1.8 1.8 0 0 1 10.2 286.3H-10.2A1.8 1.8 0 0 1 -12 284.5V283.5A1.8 1.8 0 0 1 -10.2 281.7Z",
+      "when": {
+        "valve": [
+          "closed"
+        ]
+      }
+    },
+    {
+      "id": "handle-open",
+      "layer": "body",
+      "depth": 3,
+      "material": "ptfe",
+      "color": [
+        235,
+        240,
+        245
+      ],
+      "role": "solid",
+      "path": "M-0.5 272H0.5A1.8 1.8 0 0 1 2.3 273.8V294.2A1.8 1.8 0 0 1 0.5 296H-0.5A1.8 1.8 0 0 1 -2.3 294.2V273.8A1.8 1.8 0 0 1 -0.5 272Z",
+      "when": {
+        "valve": [
+          "open"
+        ]
+      }
+    },
+    {
+      "id": "bore-open",
+      "layer": "body",
+      "depth": 4,
+      "material": "ink",
+      "role": "outline",
+      "path": "M0 280.5V287.5",
+      "when": {
+        "valve": [
+          "open"
+        ]
+      }
     }
-   ]
-  }
- ],
- "parts": [
-  {
-   "id": "control",
-   "param": "valve",
-   "motion": {
-    "per_state": {
-     "closed": [
-      1,
-      0,
-      0,
-      1,
-      0,
-      0
-     ],
-     "open": [
-      1,
-      0,
-      0,
-      1,
-      0,
-      0
-     ]
+  ],
+  "joints": [
+    {
+      "id": "top",
+      "gender": "F",
+      "at": [
+        0,
+        -98
+      ],
+      "dir": [
+        0,
+        -1
+      ],
+      "kind": "taper",
+      "size": "29/42",
+      "draw": "standard"
     }
-   },
-   "handle": {
-    "at": [
-     0,
-     282
-    ],
-    "gesture": "toggle"
-   }
-  }
- ]
+  ],
+  "holds": [
+    {
+      "id": "column",
+      "kind": "grip",
+      "from": [
+        0,
+        20
+      ],
+      "to": [
+        0,
+        240
+      ],
+      "diameter_mm": 30
+    }
+  ],
+  "params": [
+    {
+      "id": "valve",
+      "names": {
+        "en": "Valve"
+      },
+      "kind": "states",
+      "default": "closed",
+      "states": [
+        {
+          "id": "closed",
+          "names": {
+            "en": "Closed"
+          }
+        },
+        {
+          "id": "open",
+          "names": {
+            "en": "Open"
+          }
+        }
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "id": "control",
+      "param": "valve",
+      "motion": {
+        "per_state": {
+          "closed": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "open": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ]
+        }
+      },
+      "handle": {
+        "at": [
+          0,
+          282
+        ],
+        "gesture": "toggle"
+      }
+    }
+  ]
 }

@@ -1,5 +1,5 @@
 use super::eval::{Value, Values, evaluate, resolve};
-use super::format::{Definition, Material, Param, StyleKind, content_hash, parse, taper};
+use super::format::{Definition, Joint, Material, Param, StyleKind, content_hash, parse, taper};
 use super::geometry::{Affine, Seg, area, flatten, len, sub};
 use super::plan::{Ink, Instance, Pass, PlanPath, Settings, Weight, mating_transform, paint_plan};
 use serde_json::{Value as Json, json};
@@ -928,4 +928,175 @@ fn tube_ends_are_two_different_plugs() {
         parse(&value.to_string()).unwrap_err(),
         "Joint \"b\" needs a positive size."
     );
+}
+
+#[test]
+fn card_mode_uses_flat_joints_and_icon_level_interiors() {
+    let dimroth = super::builtin::find("reshiki/dimroth-15").unwrap();
+    let instance = Instance::new(&dimroth, Affine::scale(SCALE, [0., 0.]));
+    let full = paint_plan(std::slice::from_ref(&instance), Settings::default()).unwrap();
+    let card = paint_plan(
+        std::slice::from_ref(&instance),
+        Settings {
+            card: true,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let hatch_lines = |paths: &[PlanPath]| {
+        paths
+            .iter()
+            .filter(|p| {
+                p.material == Material::Frosted
+                    && p.ink == Ink::Stroke(Weight::Hatch)
+                    && p.style == Some(StyleKind::Line)
+            })
+            .count()
+    };
+    assert!(hatch_lines(&full) >= 2, "full view hatches taper joints");
+    assert_eq!(
+        hatch_lines(&card),
+        0,
+        "card view uses flat unhatched joints"
+    );
+    // Card view swaps full 20-turn fine coil for simplified 5-turn detail coil.
+    assert!(full.iter().any(|p| p.ink == Ink::Stroke(Weight::Fine)));
+    assert!(!card.iter().any(|p| p.ink == Ink::Stroke(Weight::Fine)));
+    let full_points: usize = full.iter().map(|p| p.path.len()).sum();
+    let card_points: usize = card.iter().map(|p| p.path.len()).sum();
+    assert!(card_points < full_points, "{card_points} vs {full_points}");
+}
+
+#[test]
+fn drip_tip_extends_unseated_cone_and_rejects_sockets() {
+    let dimroth = super::builtin::find("reshiki/dimroth-15").unwrap();
+    let mut inst = Instance::new(&dimroth, Affine::scale(SCALE, [0., 0.]));
+    let max_y = |paths: &[PlanPath]| {
+        paths
+            .iter()
+            .flat_map(|p| flatten(&p.path))
+            .flat_map(|(pts, _)| pts)
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let unseated_y = max_y(&paint_plan(std::slice::from_ref(&inst), Settings::default()).unwrap());
+    inst.seated.insert("bottom".into());
+    let seated_y = max_y(&paint_plan(&[inst], Settings::default()).unwrap());
+    assert!(
+        unseated_y > seated_y + 20. * SCALE,
+        "unseated cone extends into bevelled drip tip ({unseated_y} vs {seated_y})"
+    );
+    let err = rejects(|v| v["joints"][0]["drip_tip"] = json!(true));
+    assert!(err.contains("drip tip"), "{err}");
+}
+
+#[test]
+fn fine_role_requires_preview_format_zero() {
+    let err = rejects(|v| {
+        v["format_version"] = json!(1);
+        v["shapes"][0]["role"] = json!("fine");
+    });
+    assert!(err.contains("preview"), "{err}");
+}
+
+#[test]
+fn every_built_in_plug_has_an_opposite_gender_mate() {
+    let mut plugs = Vec::new();
+    for def in super::builtin::catalogue() {
+        for j in &def.joints {
+            if let Joint::Plug {
+                id,
+                family,
+                gender,
+                size_mm,
+                ..
+            } = j
+            {
+                plugs.push((def.id.clone(), id.clone(), *family, *gender, *size_mm));
+            }
+        }
+    }
+    assert!(!plugs.is_empty());
+    for (piece_id, joint_id, family, gender, size_mm) in &plugs {
+        let has_mate = plugs
+            .iter()
+            .any(|(_, _, other_family, other_gender, other_size)| {
+                other_gender != gender
+                    && super::solve::plug_mates(*family, *size_mm, *other_family, *other_size)
+            });
+        assert!(
+            has_mate,
+            "Built-in plug {piece_id}:{joint_id} ({family:?} {gender:?} {size_mm} mm) has no opposite-gender mate"
+        );
+    }
+}
+
+#[test]
+fn auto_frosted_hatches_closed_shapes_in_full_view_and_skips_shaded() {
+    let base_def = parse(&example().to_string()).unwrap();
+    let base_inst = Instance::new(&base_def, Affine::scale(SCALE, [0., 0.]));
+    let base_full = paint_plan(&[base_inst], Settings::default()).unwrap();
+
+    let mut value = example();
+    value["format_version"] = json!(0);
+    value["shapes"].as_array_mut().unwrap().push(json!({
+        "id": "frosted-plug",
+        "layer": "body",
+        "material": "frosted",
+        "role": "solid",
+        "path": "M-6 20H6V34H-6Z"
+    }));
+    value["shapes"].as_array_mut().unwrap().push(json!({
+        "id": "shaded-only-frosted",
+        "layer": "body",
+        "material": "frosted",
+        "role": "fill",
+        "style": "shaded",
+        "path": "M-12 40H12V54H-12Z"
+    }));
+    let def = parse(&value.to_string()).unwrap();
+    let inst = Instance::new(&def, Affine::scale(SCALE, [0., 0.]));
+    let full = paint_plan(std::slice::from_ref(&inst), Settings::default()).unwrap();
+    let card = paint_plan(
+        std::slice::from_ref(&inst),
+        Settings {
+            card: true,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let body_hatches = |paths: &[PlanPath]| {
+        paths
+            .iter()
+            .filter(|p| {
+                p.pass == Pass::Body
+                    && p.material == Material::Frosted
+                    && p.ink == Ink::Stroke(Weight::Hatch)
+                    && p.style == Some(StyleKind::Line)
+            })
+            .count()
+    };
+    assert_eq!(
+        body_hatches(&full),
+        body_hatches(&base_full) + 1,
+        "only the non-shaded frosted shape should add automatic hatching"
+    );
+    assert_eq!(
+        body_hatches(&card),
+        0,
+        "card view must not hatch frosted shapes"
+    );
+    assert!(
+        card.iter()
+            .any(|p| p.pass == Pass::Body && p.material == Material::Frosted && p.color.is_some()),
+        "card view tints uncolored frosted shapes flat pale grey"
+    );
+}
+
+#[test]
+fn card_only_glass_is_excluded_from_liquid_containment_checks() {
+    let err = rejects(|v| {
+        v["shapes"][0]["detail"] = json!("card");
+    });
+    assert!(err.contains("liquid") || err.contains("glass"), "{err}");
 }

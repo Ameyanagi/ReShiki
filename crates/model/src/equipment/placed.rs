@@ -335,7 +335,7 @@ fn transform(g: &Graphic) -> Affine {
     ])
 }
 
-type CacheKey = (String, String, [u32; 6], BTreeSet<String>);
+type CacheKey = (String, String, [u32; 6], BTreeSet<String>, bool);
 const CACHE_SIZE: usize = 256;
 thread_local! {
     /// Recent paint plans: hovering and hit testing ask for the same pieces again and again.
@@ -344,6 +344,15 @@ thread_local! {
 
 /// The piece's paint plan in world units, in line style; empty for any other graphic.
 pub fn plan(g: &Graphic) -> Rc<Vec<PlanPath>> {
+    plan_for(g, false)
+}
+
+/// The piece's browser-card paint plan: flat unhatched joints and card-level interior detail.
+pub fn card_plan(g: &Graphic) -> Rc<Vec<PlanPath>> {
+    plan_for(g, true)
+}
+
+fn plan_for(g: &Graphic, card: bool) -> Rc<Vec<PlanPath>> {
     let Some((piece, d)) = g.piece.as_ref().and_then(|p| Some((p, p.linked.as_ref()?))) else {
         return Rc::default();
     };
@@ -354,6 +363,7 @@ pub fn plan(g: &Graphic) -> Rc<Vec<PlanPath>> {
             .unwrap_or_default(),
         [x.x, x.y, y.x, y.y, o.x, o.y].map(f32::to_bits),
         piece.seated.clone(),
+        card,
     );
     if let Some(hit) = PLANS.with_borrow_mut(|cache| {
         let i = cache.iter().position(|(k, _)| *k == key)?;
@@ -369,7 +379,11 @@ pub fn plan(g: &Graphic) -> Rc<Vec<PlanPath>> {
     instance.seated = piece.seated.clone();
     instance.centre_line = centre_line(d, piece).map_or_else(Vec::new, |l| sampled(&l));
     instance.tube_route = piece.tube_route.clone();
-    let plan: Vec<PlanPath> = paint_plan(&[instance], Settings::default())
+    let settings = Settings {
+        card,
+        ..Settings::default()
+    };
+    let plan: Vec<PlanPath> = paint_plan(&[instance], settings)
         .unwrap_or_default()
         .into_iter()
         .filter(|p| p.style != Some(StyleKind::Shaded))
@@ -400,6 +414,7 @@ fn width_pt(weight: Weight, pass: Pass) -> f32 {
         Weight::Outline if pass == Pass::Outline => super::plan::GLASS_OUTLINE_PT * 2.,
         Weight::Outline => super::plan::GLASS_OUTLINE_PT,
         Weight::Detail => 0.4,
+        Weight::Fine => super::plan::FINE_DETAIL_PT,
         Weight::Hatch => super::plan::JOINT_HATCH_PT,
     }
 }
@@ -521,6 +536,11 @@ pub fn on_top(doc: &Document, id: u64, p: Point, r: f32) -> bool {
 /// What the piece paints on `theme`, in light-canvas colours like every other primitive.
 pub fn primitives(g: &Graphic, theme: CanvasTheme) -> Vec<Primitive> {
     paint(&plan(g), &[g], theme)
+}
+
+/// What the piece paints in an equipment browser card: flat joints and icon-level interiors.
+pub fn card_primitives(g: &Graphic, theme: CanvasTheme) -> Vec<Primitive> {
+    paint(&card_plan(g), &[g], theme)
 }
 
 /// Paint `plan`, whose owners index `owners`.

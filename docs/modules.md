@@ -247,6 +247,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/conformers/pipeline.rs`: Stream the shared conformer search's progress to the Calculate card.
 - `src/app/xtb/conformers/search.rs`: A conformer search as the app runs it
 - `src/app/xtb/conformers/view.rs`: The card's Conformers fields, the Conformers tab and its footer.
+- `src/app/xtb/esp.rs`: Compute and place a density-mapped ESP surface from the Summary tab.
 - `src/app/xtb/history.rs`: Name the calculation or attached geometry restored by drawing history.
 - `src/app/xtb/level.rs`: The drawing's calculation level
 - `src/app/xtb/orbitals.rs`: The results palette's Orbitals tab
@@ -1073,6 +1074,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/look.rs`: How an orbital surface is drawn
 - `crates/model/src/models3d/surface/mesh.rs`: Closed surfaces of a signed scalar field, in model coordinates (Å).
 - `crates/model/src/models3d/surface/orbital.rs`: A molecular orbital in the model frame (Å), evaluated from normalized Gaussian AOs.
+- `crates/model/src/models3d/surface/orbital/density.rs`: Sample the spin-summed density on the same lattice used for orbitals.
 - `crates/model/src/models3d/surface/orbital/timing.rs`: Manual timings
 - `crates/model/src/models3d/surface/signing.rs`
 - `crates/model/src/models3d/surface/snapshot.rs`: Compact snapshots of the merged 2D shapes of an orbital surface.
@@ -1081,6 +1083,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/visible/runs.rs`
 - `crates/model/src/models3d/surface/volume.rs`: Imported scalar fields and the surface displayed on their molecular model.
 - `crates/model/src/models3d/surface/volume/samples_wire.rs`: Exact little-endian f32 samples in a bounded Base64 string.
+- `crates/model/src/models3d/surface/volume/surface_esp.rs`: Electrostatic potential sampled on a lattice for a density surface.
 - `crates/model/src/molecule_names.rs`: Native associations for locally verified chemical-name captions.
 - `crates/model/src/molecule_names/axis_markers.rs`: Private naming identity for CIP-labelled biaryl axes.
 - `crates/model/src/molecule_names/identity.rs`: Canonical molecular identity, independent of document selection and captions.
@@ -1243,6 +1246,8 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/basis.rs`: Basis sets, molecular orbitals and the canonical atomic-orbital contract.
 - `crates/qcdata/src/capabilities.rs`: Method × task capabilities and calculation admission checks.
 - `crates/qcdata/src/compact.rs`: Compact encodings for floating-point arrays in their field's declared units.
+- `crates/qcdata/src/esp.rs`: Electron density and molecular electrostatic potential from stored Gaussian orbitals.
+- `crates/qcdata/src/esp/integrals.rs`: McMurchie–Davidson nuclear-attraction integrals for contracted Gaussians.
 - `crates/qcdata/src/excited.rs`: Electronic excited states and their reported orbital contributions.
 - `crates/qcdata/src/frame.rs`: Exact molecular frames, their SHA-256 identity, and trajectories.
 - `crates/qcdata/src/irc.rs`: Ordered intrinsic reaction coordinates, including the scalar data kept in light saves.

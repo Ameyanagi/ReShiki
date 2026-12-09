@@ -35,8 +35,12 @@ pub fn validate(d: &Definition) -> Result<(), String> {
             d.format_version
         ));
     }
-    if d.format_version != PREVIEW_VERSION && d.shapes.iter().any(|s| s.role == Role::Outline) {
-        return Err("The outline role requires preview piece format 0.".into());
+    if d.format_version != PREVIEW_VERSION
+        && d.shapes
+            .iter()
+            .any(|s| matches!(s.role, Role::Outline | Role::Fine))
+    {
+        return Err("The outline and fine roles require preview piece format 0.".into());
     }
     if !valid_id(&d.id) {
         return Err(format!(
@@ -122,7 +126,7 @@ pub fn validate(d: &Definition) -> Result<(), String> {
     }
     let glass: Vec<_> = outlines
         .iter()
-        .filter(|(s, _)| s.role == Role::Glass)
+        .filter(|(s, _)| s.role == Role::Glass && s.detail != Some(ShapeDetail::Card))
         .map(|(_, o)| o)
         .collect();
     let defaults: BTreeMap<&str, &str> = d
@@ -728,7 +732,11 @@ fn joint(
         }
     }
     if let Joint::Taper {
-        size, draw, gender, ..
+        size,
+        draw,
+        gender,
+        drip_tip,
+        ..
     } = j
     {
         if taper(size).is_none() {
@@ -741,6 +749,11 @@ fn joint(
         if *draw != JointDraw::Standard && *gender == Gender::F {
             return Err(format!(
                 "{owner} is ground glass, so ReShiki must draw it: use \"draw\": \"standard\"."
+            ));
+        }
+        if *drip_tip && (*gender != Gender::M || *draw != JointDraw::Standard) {
+            return Err(format!(
+                "{owner} can only draw a drip tip on a standard male cone."
             ));
         }
     }

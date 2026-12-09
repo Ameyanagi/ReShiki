@@ -596,16 +596,17 @@ fn clicking_a_cow_moves_both_side_receivers_and_keeps_the_largest_receiver_ancho
     let turn = handles.iter().find(|h| h.param == "turn").unwrap();
     assert!(turn.toggle);
     let middle = port(&doc, cow, "o2").point;
-    let sides = [(left, "o1", -54.), (right, "o3", 54.)];
-    let initial = sides.map(|(receiver, outlet, offset)| {
+    let r2_dx = 29.0 * 38_f64.to_radians().sin();
+    let rot_dx = 29.0 * 30_f64.to_radians().sin();
+    let sides = [(left, "o1", -1.), (right, "o3", 1.)];
+    let initial = sides.map(|(receiver, outlet, sign)| {
         let point = port(&doc, cow, outlet).point;
-        assert!(((point[0] - middle[0]) / mm - offset).abs() < 1e-3);
+        assert!(((point[0] - middle[0]) / mm - sign * r2_dx).abs() < 1e-2);
         (frame(&doc, receiver), point)
     });
 
     // The click handle cycles from r2 through r3 and r1, then back to r2.
-    let turned = 35_f64.to_radians().cos();
-    for (state, projection) in [("r3", turned), ("r1", turned), ("r2", 1.)] {
+    for (state, expected_dx) in [("r3", rot_dx), ("r1", rot_dx), ("r2", r2_dx)] {
         let v = adjust::toggled(graphic(&doc, cow), &turn.param).unwrap();
         assert_eq!(v, Value::State(state.into()));
         let released = adjust::set(&mut doc, cow, &turn.param, v).unwrap();
@@ -614,25 +615,53 @@ fn clicking_a_cow_moves_both_side_receivers_and_keeps_the_largest_receiver_ancho
         seated(&doc);
         assert_eq!(frame(&doc, large), large_frame, "{state}");
         assert_eq!(frame(&doc, cow), cow_frame, "{state}");
-        for ((receiver, outlet, offset), ((before, before_x, before_y), start)) in
+        for ((receiver, outlet, sign), ((before, before_x, before_y), _)) in
             sides.into_iter().zip(initial)
         {
-            let point = port(&doc, cow, outlet).point;
+            let outlet_port = port(&doc, cow, outlet);
+            let neck_port = port(&doc, receiver, "neck");
+            let point = outlet_port.point;
             assert!(
-                ((point[0] - middle[0]) / mm - offset * projection).abs() < 1e-3,
+                ((point[0] - middle[0]) / mm - sign * expected_dx).abs() < 1e-2,
                 "{state} {outlet}: {point:?}"
             );
+            let (off, turn) = residual(&outlet_port, &neck_port);
+            assert!(
+                off < 1e-3 && turn < 1e-3,
+                "{state} {outlet}: residual {off} mm, {turn}° (neck {:?} vs outlet {:?})",
+                neck_port.point,
+                outlet_port.point
+            );
+            let dir_dot =
+                neck_port.dir[0] * outlet_port.dir[0] + neck_port.dir[1] * outlet_port.dir[1];
+            assert!(
+                (dir_dot + 1.0).abs() < 1e-5,
+                "{state} {outlet}: neck dir {:?} not opposite outlet dir {:?}",
+                neck_port.dir,
+                outlet_port.dir
+            );
             let (at, x, y) = frame(&doc, receiver);
-            assert!(
-                (f64::from(at.x - before.x) - (point[0] - start[0])).abs() < 1e-3,
-                "{state} {outlet}: {at:?} {before:?}"
-            );
-            assert!(
-                (f64::from(at.y - before.y) - (point[1] - start[1])).abs() < 1e-3,
-                "{state} {outlet}: {at:?} {before:?}"
-            );
-            assert!(x.distance(before_x) < 1e-6);
-            assert!(y.distance(before_y) < 1e-6);
+            if state == "r2" {
+                assert!(
+                    at.distance(before) < 1e-3,
+                    "{state} {outlet}: {at:?} {before:?}"
+                );
+                assert!(x.distance(before_x) < 1e-5);
+                assert!(y.distance(before_y) < 1e-5);
+            } else {
+                assert!(
+                    at.distance(before) > 1e-2,
+                    "{state} {outlet} should swing with cow"
+                );
+                // Side outlet swings from ±38° in r2 to ±30° in r1/r3 (8° rotation).
+                let cos_turn = f64::from(x.x * before_x.x + x.y * before_x.y)
+                    / (f64::from(x.distance(Point::default()))
+                        * f64::from(before_x.distance(Point::default())));
+                assert!(
+                    (cos_turn.clamp(-1., 1.).acos().to_degrees() - 8.0).abs() < 0.05,
+                    "{state} {outlet}: expected 8° swing"
+                );
+            }
         }
     }
 }
