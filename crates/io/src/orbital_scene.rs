@@ -1081,6 +1081,7 @@ fn scene_figure(iso: f32, look: Look) -> Figure {
             result: draw::EXPORT_ORBITAL.into(),
             spin: Spin::Alpha,
             index: 0,
+            localized: false,
         },
         iso,
         look,

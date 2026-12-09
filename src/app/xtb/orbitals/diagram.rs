@@ -298,6 +298,7 @@ impl App {
                     result: mo.result.clone(),
                     spin: spectrum.spin,
                     index: index as u32,
+                    localized: false,
                 },
                 iso,
                 look,

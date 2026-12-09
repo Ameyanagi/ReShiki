@@ -1495,95 +1495,113 @@ async fn manual_placed_figure_drag() {
             Cube => &cube,
             _ => &doc,
         };
-        let (mut canvas, bounds) = figure_canvas(drawing, target);
-        let mut state = State::default();
-        // The user can already see the drawing when they press. This prepares
-        // the static paper and its tiles, but no gesture-scoped plan.
-        black_box(canvas.draw(
-            &state,
-            &renderer,
-            &Theme::Light,
-            bounds,
-            mouse::Cursor::Unavailable,
-        ));
-        let origin = target.press(&canvas, &mut state, bounds);
-        let mut at = origin;
-        let mut move_and_draw = |step: f32| {
-            at = origin + Vector::new(12. + step, 8.);
-            if let Some(Edit::Pan(x, y)) = figure_event(
-                &canvas,
-                &mut state,
-                bounds,
-                mouse::Event::CursorMoved { position: at },
-                at,
-            ) {
-                canvas.camera.center = canvas.camera.center.offset(-x, -y);
-            }
-            black_box(canvas.draw(
-                &state,
-                &renderer,
-                &Theme::Light,
-                bounds,
-                mouse::Cursor::Available(at),
-            ));
-        };
-        // The first move includes building the gesture plan. Keep it separate
-        // from the 60 warm frames and their work counters.
-        let started = Instant::now();
-        move_and_draw(0.);
-        let first_ms = started.elapsed().as_secs_f64() * 1_000.;
-        move_and_draw(if target == Repeat { 0. } else { 1. });
-        take_figure_work();
-        let samples = sample_moves(60, |i| {
-            move_and_draw(if target == Repeat { 0. } else { 2. + i as f32 })
-        });
-        let work = take_figure_work();
-        println!(
-            "PERF,{target:?},60,{first_ms:.4},{:.4},{:.4},{:.4},{},{},{},{},{},{}",
-            (samples[29] + samples[30]) * 0.5,
-            samples[56],
-            samples[59],
-            work[0],
-            work[1],
-            work[2],
-            work[3],
-            work[4],
-            work[5]
-        );
-        assert_eq!(work, [0; 6], "warm {target:?} rebuilt canvas ink");
-        let button = if target == Pan {
-            mouse::Button::Middle
-        } else {
-            mouse::Button::Left
-        };
-        let edit = figure_event(
+        time_drag(&renderer, drawing, target, &format!("{target:?}"));
+    }
+}
+
+/// Prints one placed-figure drag row and checks the warm frames rebuilt no ink.
+fn time_drag(renderer: &Renderer, drawing: &Document, target: FigureTarget, name: &str) {
+    use FigureTarget::*;
+    let (mut canvas, bounds) = figure_canvas(drawing, target);
+    let mut state = State::default();
+    // The user can already see the drawing when they press. This prepares
+    // the static paper and its tiles, but no gesture-scoped plan.
+    black_box(canvas.draw(
+        &state,
+        renderer,
+        &Theme::Light,
+        bounds,
+        mouse::Cursor::Unavailable,
+    ));
+    let origin = target.press(&canvas, &mut state, bounds);
+    let mut at = origin;
+    let mut move_and_draw = |step: f32| {
+        at = origin + Vector::new(12. + step, 8.);
+        if let Some(Edit::Pan(x, y)) = figure_event(
             &canvas,
             &mut state,
             bounds,
-            mouse::Event::ButtonReleased(button),
+            mouse::Event::CursorMoved { position: at },
             at,
-        );
-        assert!(matches!(
-            (target, edit),
-            (Model | Cube, Some(Edit::MoveModelView(..)))
-                | (
-                    Mo | Ir
-                        | Uv
-                        | Profile
-                        | Repeat
-                        | LinkedMo
-                        | LinkedProfile
-                        | Orbital
-                        | ScanOrbital
-                        | IrcSymmetry
-                        | IrcCorrelation,
-                    Some(Edit::Move(..))
-                )
-                | (Pan, _)
+        ) {
+            canvas.camera.center = canvas.camera.center.offset(-x, -y);
+        }
+        black_box(canvas.draw(
+            &state,
+            renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Available(at),
         ));
-        assert!(state.gesture.is_none());
-        assert!(!state.scene.borrow().retains_figure());
-    }
+    };
+    // The first move includes building the gesture plan. Keep it separate
+    // from the 60 warm frames and their work counters.
+    let started = Instant::now();
+    move_and_draw(0.);
+    let first_ms = started.elapsed().as_secs_f64() * 1_000.;
+    move_and_draw(if target == Repeat { 0. } else { 1. });
+    take_figure_work();
+    let samples = sample_moves(60, |i| {
+        move_and_draw(if target == Repeat { 0. } else { 2. + i as f32 })
+    });
+    let work = take_figure_work();
+    println!(
+        "PERF,{name},60,{first_ms:.4},{:.4},{:.4},{:.4},{},{},{},{},{},{}",
+        (samples[29] + samples[30]) * 0.5,
+        samples[56],
+        samples[59],
+        work[0],
+        work[1],
+        work[2],
+        work[3],
+        work[4],
+        work[5]
+    );
+    assert_eq!(work, [0; 6], "warm {name} rebuilt canvas ink");
+    let button = if target == Pan {
+        mouse::Button::Middle
+    } else {
+        mouse::Button::Left
+    };
+    let edit = figure_event(
+        &canvas,
+        &mut state,
+        bounds,
+        mouse::Event::ButtonReleased(button),
+        at,
+    );
+    assert!(matches!(
+        (target, edit),
+        (Model | Cube, Some(Edit::MoveModelView(..)))
+            | (
+                Mo | Ir
+                    | Uv
+                    | Profile
+                    | Repeat
+                    | LinkedMo
+                    | LinkedProfile
+                    | Orbital
+                    | ScanOrbital
+                    | IrcSymmetry
+                    | IrcCorrelation,
+                Some(Edit::Move(..))
+            )
+            | (Pan, _)
+    ));
+    assert!(state.gesture.is_none());
+    assert!(!state.scene.borrow().retains_figure());
+}
+
+/// The drag row of `doc`'s first 3D model, timed as the placed cube surface is.
+pub(crate) async fn time_model_drag(doc: &Document, name: &str) {
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        std::env::var("RESHIKI_PERF_RENDERER").ok().as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    time_drag(&renderer, doc, FigureTarget::Cube, name);
 }
 
 pub(crate) fn placed_figure_releases(doc: &Document) -> Vec<Edit> {

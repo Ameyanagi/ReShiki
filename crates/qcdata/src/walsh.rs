@@ -10,7 +10,7 @@ pub use character::{
 mod ibo;
 pub use ibo::{
     IboChange, IboCharacter, IboKind, IboPoint, IboStatus, IboTrack, LocalOrbital, Localized,
-    MoMakeup, TrackMakeup, localize_geometry,
+    MoMakeup, TrackMakeup, localize_geometry, localize_orbitals,
 };
 pub(crate) mod overlap;
 pub mod symmetry;

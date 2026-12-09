@@ -200,6 +200,7 @@ async fn manual_claisen_orbital_diagram_png() {
             result: key.into(),
             spin: reshiki::qcdata::Spin::Alpha,
             index: 0,
+            localized: false,
         },
         iso,
         look,
