@@ -205,7 +205,7 @@ fn occupied_rows_follow_spin_and_sparse_storage() {
 /// a closed shell of 24 valence electrons, so restricted orbitals and a singlet.
 #[test]
 fn an_odd_core_valence_closed_shell_gives_a_density() {
-    let frame = Frame {
+    let mut frame = Frame {
         numbers: vec![58, 9, 9, 9],
         positions_angstrom: vec![
             [0., 0., 0.],
@@ -219,27 +219,43 @@ fn an_odd_core_valence_closed_shell_gives_a_density() {
         multiplicity: 1,
         drawing_atoms: vec![],
     };
+    // Three functions per atom and twelve doubly occupied rows.
+    let n = 12;
+    let set = |occupation: f64| OrbitalSet {
+        energies_hartree: (0..n).map(|i| i as f64 * 0.1 - 1.).collect(),
+        occupations: vec![occupation; n],
+        symmetries: vec![],
+        rows: (0..n as u32).collect(),
+        coefficients: (0..n * n)
+            .map(|k| if k % (n + 1) == 0 { 1. } else { 0. })
+            .collect(),
+    };
     let mut orbitals = Orbitals {
         basis: Some(BasisSet {
-            shells: (0..4).map(|atom| shell(atom, 0)).collect(),
+            shells: (0..n as u32).map(|i| shell(i / 3, 0)).collect(),
         }),
         core_electrons: vec![55, 2, 2, 2],
-        alpha: OrbitalSet {
-            energies_hartree: vec![-1., -0.5, 0.5, 1.],
-            occupations: vec![2., 2., 0., 0.],
-            symmetries: vec![],
-            rows: vec![0, 1],
-            coefficients: vec![1., 0., 0., 0., 0., 1., 0., 0.],
-        },
+        alpha: set(2.),
         beta: Beta::Restricted,
     };
     // The frame alone counts all 85 electrons, which a singlet cannot hold.
     assert!(frame.validate().is_err());
-    assert_eq!(Occupied::new(&frame, &orbitals).unwrap().rows.len(), 2);
+    let occupied = Occupied::new(&frame, &orbitals).unwrap();
+    let electrons: f64 = occupied.rows.iter().map(|(q, _)| q).sum();
+    assert_eq!(electrons, 24.);
     let potential = Potential::new(&frame, &orbitals, &AtomicBool::new(false)).unwrap();
     assert_eq!(potential.nuclei[0].1, 3., "Ce's valence charge");
 
+    // A Molden import keeps the all-electron doublet with both spin channels.
+    frame.multiplicity = 2;
+    orbitals.alpha = set(1.);
+    orbitals.beta = Beta::Unrestricted(set(1.));
+    assert_eq!(Occupied::new(&frame, &orbitals).unwrap().rows.len(), 24);
+
     // All-electron orbitals keep the all-electron spin rule.
+    frame.multiplicity = 1;
+    orbitals.alpha = set(2.);
+    orbitals.beta = Beta::Restricted;
     orbitals.core_electrons.clear();
     let error = Occupied::new(&frame, &orbitals).err().unwrap().to_string();
     assert!(error.contains("spin multiplicity disagree"), "{error}");

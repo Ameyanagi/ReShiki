@@ -64,9 +64,11 @@ pub struct Occupied<'a> {
 
 impl<'a> Occupied<'a> {
     pub fn new(frame: &Frame, orbitals: &'a Orbitals) -> Result<Self, Error> {
-        // The orbitals fix the spin of the electrons they describe.
-        let core = orbitals.core_electrons.iter().map(|&c| i64::from(c)).sum();
-        frame.validate_valence(core)?;
+        // The frame's spin may be counted over all electrons (the Molden
+        // fallback) or over the valence electrons the orbitals describe (xTB
+        // CLI frames). They differ only for an odd core, as in CeF₃.
+        let core = orbitals.core_electrons.iter().map(|&c| u64::from(c)).sum();
+        frame.validate().or_else(|_| frame.validate_valence(core))?;
         orbitals.validate(frame)?;
         let n = orbitals
             .basis

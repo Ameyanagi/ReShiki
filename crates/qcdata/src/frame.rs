@@ -109,14 +109,14 @@ impl Frame {
     /// `core`. Orbitals that leave `core` electrons out, as xTB's valence basis
     /// does, resolve the spin of the rest; an odd core (neutral CeF₃: 85
     /// electrons, an even valence) then pairs with a singlet.
-    pub fn validate_valence(&self, core: i64) -> Result<(), Error> {
+    pub fn validate_valence(&self, core: u64) -> Result<(), Error> {
         validate_atoms(
             &self.numbers,
             &self.isotopes,
             &self.masses_amu,
             self.charge,
             self.multiplicity,
-            core,
+            i64::try_from(core).unwrap_or(i64::MAX),
         )?;
         if self.positions_angstrom.len() != self.numbers.len()
             || self
