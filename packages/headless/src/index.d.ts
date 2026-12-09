@@ -166,6 +166,8 @@ export interface EspMesh {
 export interface EspResult {
   svg: string;
   mesh?: EspMesh;
+  /** Notices for cube kinds inferred from the argument positions. */
+  warnings?: string[];
 }
 
 /** Render a single-field density cube mapped with a compatible ESP cube. */

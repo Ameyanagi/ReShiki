@@ -43,6 +43,8 @@ pub struct Rendered {
     pub svg: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mesh: Option<Mesh>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// The full-detail mesh used by the SVG, with unclamped vertex potentials.
@@ -77,20 +79,36 @@ pub fn render(density: &[u8], potential: &[u8], options: Options) -> Result<Rend
             )));
         }
     }
-    let read = |name: &str, bytes: &[u8], kind| {
-        // There is no file name. The header must identify the field.
+    let mut warnings = Vec::new();
+    let mut read = |name: &str, expected: &str, bytes: &[u8]| {
+        // Use a neutral name so only the cube header identifies the field kind.
         let file = cube::read("field.cube", bytes)
-            .map_err(|error| Error::Invalid(format!("{name} cube: {error}")))?;
+            .map_err(|error| Error::Invalid(format!("{name}: {error}")))?;
         let [field] = file.fields.as_slice() else {
-            return Err(Error::Invalid(format!("The {name} cube needs one field")));
+            return Err(Error::Invalid(format!("{name}: expected one field")));
         };
-        if field.data().kind != kind {
-            return Err(Error::Invalid(format!("Expected {name} cube data")));
+        let kind = match field.data().kind {
+            Kind::Scalar => None,
+            Kind::Density => Some("density"),
+            Kind::Potential => Some("ESP"),
+            Kind::Orbital => Some("an orbital"),
+            Kind::Gradient => Some("a gradient"),
+        };
+        match kind {
+            None => warnings.push(format!(
+                "No kind in the {name} header. Using {expected} from its argument position."
+            )),
+            Some(kind) if kind != expected => {
+                return Err(Error::Invalid(format!(
+                    "Expected {expected} in {name}. Its header identifies {kind}."
+                )));
+            }
+            Some(_) => {}
         }
         Ok((file.geometry, field.clone()))
     };
-    let (geometry, density) = read("density", density, Kind::Density)?;
-    let (other, potential) = read("ESP", potential, Kind::Potential)?;
+    let (geometry, density) = read("density.cube", "density", density)?;
+    let (other, potential) = read("esp.cube", "ESP", potential)?;
     if !Volume::same_geometry(&geometry, &other) {
         return Err(Error::Invalid(
             "The density and ESP cubes must describe the same atom geometry".into(),
@@ -167,5 +185,6 @@ pub fn render(density: &[u8], potential: &[u8], options: Options) -> Result<Rend
             faces: mesh.triangles.clone(),
             esp: samples.values.clone(),
         }),
+        warnings,
     })
 }

@@ -51,18 +51,21 @@ const id = await inchi(mol, "mol");
 ### Electrostatic potential on a density surface
 
 Pass a single-field Gaussian cube for the electron density and one for the
-electrostatic potential. Their headers must identify the fields, for example
-with `Electron density` and `Electrostatic potential` in the comment lines.
-They must describe the same atoms, and the ESP lattice must cover the density
-lattice. The steps and axes can differ. Large grids use the desktop cube
-reader's sample limit and may be downsampled before rendering.
+electrostatic potential. When a header identifies the field, for example with
+`Electron density` or `Electrostatic potential` in its comment lines, it must
+match the argument. For unidentified fields, including cubes identified only by
+an ORCA filename, the function uses the argument position and returns a
+message in `warnings`. The cubes must describe the same atoms, and the ESP
+lattice must cover the density lattice. The steps and axes can differ. Large
+grids use the desktop cube reader's sample limit and may be downsampled before
+rendering.
 
 ```js
 import { renderEsp } from "@ameyanagi/reshiki-headless";
 
 const density = await fetch("density.cube").then((response) => response.text());
 const potential = await fetch("esp.cube").then((response) => response.text());
-const { svg, mesh } = await renderEsp(density, potential, {
+const { svg, mesh, warnings } = await renderEsp(density, potential, {
   iso: 0.002,
   rangeEhPerE: 0.05,
   mesh: true,

@@ -118,10 +118,35 @@ test("ESP interpolates the covering lattice and preserves outward faces for eith
   }
 });
 
-test("ESP rejects wrong kinds, mismatched atoms, uncovered lattices and invalid options", async () => {
+test("ESP uses the argument positions for cubes with unidentified fields and reports warnings", async () => {
+  const unidentifiedDensity = cube("ORCA grid output", sphere);
+  const unidentifiedPotential = new TextEncoder().encode(
+    cube("ORCA grid output", (x) => 0.005 * x),
+  );
+  const options = { mesh: true };
+  const expected = await renderEsp(density, potential, options);
+  expect(await renderEsp(unidentifiedDensity, unidentifiedPotential, options)).toEqual({
+    ...expected,
+    warnings: [
+      "No kind in the density.cube header. Using density from its argument position.",
+      "No kind in the esp.cube header. Using ESP from its argument position.",
+    ],
+  });
+});
+
+test("ESP rejects cubes positively identified as the wrong field", async () => {
+  await expect(renderEsp(potential, potential)).rejects.toMatchObject({
+    code: "invalid_arguments",
+    message: "Expected density in density.cube. Its header identifies ESP.",
+  });
+  await expect(renderEsp(density, density)).rejects.toMatchObject({
+    code: "invalid_arguments",
+    message: "Expected ESP in esp.cube. Its header identifies density.",
+  });
+});
+
+test("ESP rejects mismatched atoms, uncovered lattices and invalid options", async () => {
   const failures = [
-    [potential, potential, {}, "Expected density cube data"],
-    [density, density, {}, "Expected ESP cube data"],
     [density, cube("ESP", () => 0, { atomX: 0.1 }), {}, "same atom geometry"],
     [density, cube("ESP", () => 0, { half: 2 }), {}, "does not cover"],
     [density, potential, { iso: 0 }, "iso must be finite and positive"],
@@ -162,8 +187,9 @@ test.skipIf(typeof Worker !== "function")(
     });
     try {
       const options = { mesh: true };
-      expect(await workerApi.renderEsp(density, potential, options)).toEqual(
-        await direct.renderEsp(density, potential, options),
+      const unidentified = cube("ORCA grid output", (x) => 0.005 * x);
+      expect(await workerApi.renderEsp(density, unidentified, options)).toEqual(
+        await direct.renderEsp(density, unidentified, options),
       );
       expect(replies).toBe(1);
     } finally {
