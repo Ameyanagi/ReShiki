@@ -65,16 +65,12 @@ pub(super) async fn run(
         }
     }
     let saved = match summary.results {
-        0 if summary.saved => "Updated the linked reaction profile".into(),
-        0 => "No calculation result saved".into(),
+        0 if summary.refreshed_profile => "Updated the linked reaction profile".into(),
+        0 => "No new calculation result".into(),
         1 => "Saved 1 calculation result".into(),
         count => format!("Saved {count} calculation results"),
     };
-    lines.push(if summary.saved {
-        format!("{saved} · {}", output.display())
-    } else {
-        saved
-    });
+    lines.push(format!("{saved} · {}", output.display()));
     writeln!(out, "{}", lines.join("\n")).map_err(CliError::Stdout)?;
     Ok(summary.verified)
 }
@@ -86,7 +82,7 @@ struct Summary {
     energy: Option<f64>,
     energy_reference: Option<&'static str>,
     results: usize,
-    saved: bool,
+    refreshed_profile: bool,
     verified: bool,
 }
 
@@ -156,7 +152,7 @@ fn calculate(
         energy: None,
         energy_reference: None,
         results: 0,
-        saved: false,
+        refreshed_profile: false,
         verified: false,
     };
     let mut orbital_results = Vec::new();
@@ -415,11 +411,10 @@ fn calculate(
     }
 
     summary.results = doc.science.results.len().saturating_sub(initial_results);
-    summary.saved = summary.results > 0 || refreshed_profile;
-    if summary.saved {
-        let saved = doc.file_json_with_view(view).map_err(CliError::Failed)?;
-        io::write_output(&command.output, &saved, command.force).map_err(CliError::Failed)?;
-    }
+    summary.refreshed_profile = refreshed_profile;
+    // The output asked for is written even when the run changed nothing.
+    let saved = doc.file_json_with_view(view).map_err(CliError::Failed)?;
+    io::write_output(&command.output, &saved, command.force).map_err(CliError::Failed)?;
     Ok((arrow_id, level, summary))
 }
 
