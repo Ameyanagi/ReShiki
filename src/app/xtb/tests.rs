@@ -695,34 +695,7 @@ fn an_odd_core_energy_stores_the_doublet_and_warns() {
         "the card's all-electron spin goes to the worker"
     );
 
-    let mut computed = run::example_computed(-30.2, 4.1);
-    let occupied = [2.; 12];
-    computed.orbitals = Some(
-        serde_json::from_value(serde_json::json!({
-            "core_electrons": [55, 2, 2, 2],
-            "alpha": {
-                "energies_hartree": (0..14).map(|i| -0.8 + 0.06 * f64::from(i)).collect::<Vec<_>>(),
-                "occupations": occupied.iter().chain(&[0., 0.]).collect::<Vec<_>>()
-            },
-            "beta": "restricted"
-        }))
-        .expect("orbital levels"),
-    );
-    event(
-        &mut app,
-        Event::Done(Ok(Arc::new(Report {
-            engine: run::example_engine(),
-            energy: computed.energy,
-            computed,
-            converged: true,
-            positions: launch.frame.positions_angstrom.clone(),
-            steps: 0,
-            optimizers: vec![],
-            energies: vec![-30.2],
-            path: vec![],
-            evaluations: vec![],
-        }))),
-    );
+    finish_cerium(&mut app);
     let stored = &app
         .tab
         .doc
@@ -739,19 +712,132 @@ fn an_odd_core_energy_stores_the_doublet_and_warns() {
         "{}",
         results::method_line(stored, frame)
     );
+    // The valence warning replaces the all-electron spin note.
+    assert_eq!(spin_notes(&app), [CERIUM_WARNING]);
+}
+
+const CERIUM_WARNING: &str =
+    "GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons.";
+
+/// Answers the launched CeF₃ run with GFN2-xTB's restricted orbitals over
+/// Ce's odd 55-electron core.
+#[cfg(feature = "xtb")]
+fn finish_cerium(app: &mut App) {
+    let launch = app
+        .tab
+        .xtb
+        .run
+        .as_ref()
+        .and_then(|run| run.launch.clone())
+        .expect("the model launched");
+    let mut computed = run::example_computed(-30.2, 4.1);
+    let occupied = [2.; 12];
+    computed.orbitals = Some(
+        serde_json::from_value(serde_json::json!({
+            "core_electrons": [55, 2, 2, 2],
+            "alpha": {
+                "energies_hartree": (0..14).map(|i| -0.8 + 0.06 * f64::from(i)).collect::<Vec<_>>(),
+                "occupations": occupied.iter().chain(&[0., 0.]).collect::<Vec<_>>()
+            },
+            "beta": "restricted"
+        }))
+        .expect("orbital levels"),
+    );
+    event(
+        app,
+        Event::Done(Ok(Arc::new(Report {
+            engine: run::example_engine(),
+            energy: computed.energy,
+            computed,
+            converged: true,
+            positions: launch.frame.positions_angstrom.clone(),
+            steps: 0,
+            optimizers: vec![],
+            energies: vec![-30.2],
+            path: vec![],
+            evaluations: vec![],
+        }))),
+    );
+}
+
+/// The finished run's notes about unpaired electrons.
+fn spin_notes(app: &App) -> Vec<&str> {
     let Some(Outcome::Done { notes, .. }) = &app.tab.xtb.outcome else {
         panic!("a finished run: {}", app.status);
     };
-    // The valence warning replaces the all-electron spin note.
+    notes
+        .iter()
+        .map(String::as_str)
+        .filter(|note| note.contains("unpaired"))
+        .collect()
+}
+
+/// An opened XYZ with its first atom selected and Energy chosen.
+fn opened(xyz: &str) -> App {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    app.xtb.settings.task = CalcTask::Energy;
+    app
+}
+
+/// The card's spin for the opened model: (charge, unpaired), the note, and
+/// whether its electron check lets Run start.
+#[cfg(feature = "xtb")]
+fn card_spin(app: &App) -> ((i32, u32), Option<String>, bool) {
+    let (drawn, typed, note) = app.xtb_card_charge(app.tab.selected.first().copied());
+    let config = app.xtb.settings.config(drawn, typed, vec![]).unwrap();
+    let numbers = super::view::model_numbers(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
+    let protons = numbers.iter().map(|&z| u32::from(z)).sum();
+    let ready = state::electrons(protons, config.charge, config.unpaired).is_ok();
+    ((config.charge, config.unpaired), note, ready)
+}
+
+/// An opened odd-electron model runs in one click: a blank Unpaired follows
+/// the model's electron count and says so; a typed value is kept.
+#[test]
+#[cfg(feature = "xtb")]
+fn an_opened_odd_electron_model_runs_as_a_doublet_with_a_note() {
+    const NO2: &str = "3\nNO2\nN 0 0 0\nO 1.19 0 0\nO -0.47 1.09 0\n";
+    let note = reshiki::calculation_model::refine::spin_note(1);
+    let mut app = opened(NO2);
+    assert_eq!(card_spin(&app), ((0, 1), Some(note.clone()), true));
+    send(&mut app, Action::Run);
+    assert!(!app.error, "{}", app.status);
+    let run = app.tab.xtb.run.as_ref().expect("a calculation in flight");
+    let launch = run.launch.as_ref().expect("the opened model launched");
+    assert_eq!((launch.frame.charge, launch.frame.multiplicity), (0, 2));
+    assert!(run.model_notes.contains(&note), "{:?}", run.model_notes);
+
+    let mut typed = opened(NO2);
+    send(&mut typed, Action::Unpaired("0".into()));
+    assert_eq!(card_spin(&typed), ((0, 0), None, false));
+}
+
+/// An opened CeF₃ runs in one click as a doublet; GFN2-xTB's valence warning
+/// takes the place of the spin note on the result.
+#[test]
+#[cfg(feature = "xtb")]
+fn an_opened_odd_core_model_runs_in_one_click_and_warns() {
+    const CEF3: &str = "4\nCeF3\nCe 0 0 0\nF 2.15 0 0\nF -1.075 1.862 0\nF -1.075 -1.862 0\n";
+    if !available() {
+        return;
+    }
+    let mut app = opened(CEF3);
+    let note = reshiki::calculation_model::refine::spin_note(1);
+    assert_eq!(card_spin(&app), ((0, 1), Some(note.clone()), true));
+    send(&mut app, Action::Run);
+    let run = app.tab.xtb.run.as_ref().expect("a calculation in flight");
+    let launch = run.launch.as_ref().expect("the opened model launched");
+    assert_eq!(run.config.method, qcdata::XtbMethod::Gfn2Xtb);
     assert_eq!(
-        notes
-            .iter()
-            .filter(|note| note.contains("unpaired"))
-            .collect::<Vec<_>>(),
-        [
-            "GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons."
-        ]
+        (launch.frame.numbers.as_slice(), launch.frame.multiplicity),
+        ([58, 9, 9, 9].as_slice(), 2)
     );
+    assert!(run.model_notes.contains(&note), "{:?}", run.model_notes);
+    finish_cerium(&mut app);
+    assert_eq!(spin_notes(&app), [CERIUM_WARNING]);
 }
 
 #[test]

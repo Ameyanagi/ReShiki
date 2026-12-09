@@ -226,7 +226,7 @@ impl App {
         let solvent_ok = reshiki_xtb_jobs::method::supports_solvent(settings.method);
 
         // Charge and spin, prefilled from the drawing, with the live check.
-        let (drawn, typed) = self.xtb_card_charge(first);
+        let (drawn, typed, _) = self.xtb_card_charge(first);
         let (charge_text, unpaired_text) = if typed {
             (settings.charge.clone(), settings.unpaired.clone())
         } else {
@@ -423,7 +423,7 @@ impl App {
         let numbers = self
             .xtb_card_model(first)
             .and_then(|model| model_numbers(&self.tab.doc, model));
-        let (drawn, typed) = self.xtb_card_charge(first);
+        let (drawn, typed, _) = self.xtb_card_charge(first);
         let count = numbers.as_ref().map_or(target.len(), Vec::len);
         let limit = settings.task.limit();
         let search_ok = settings.task != CalcTask::Conformers
@@ -490,13 +490,35 @@ impl App {
             .and_then(|index| self.tab.doc.models.get(index))
     }
 
-    fn xtb_card_charge(&self, first: Option<u64>) -> ((i32, u32), bool) {
-        let drawn = first.map_or((0, 0), |atom| {
+    /// The drawn (charge, unpaired electrons), whether the card's typed
+    /// values belong to this molecule, and the note when a blank Unpaired
+    /// follows the 3D model's electron parity, as a generated model does.
+    pub(super) fn xtb_card_charge(&self, first: Option<u64>) -> ((i32, u32), bool, Option<String>) {
+        let mut drawn = first.map_or((0, 0), |atom| {
             let (charge, multiplicity) = reshiki::science::model_state(&self.tab.doc, atom);
             (charge, multiplicity.saturating_sub(1))
         });
-        let typed = first.is_some() && self.xtb.settings.molecule == self.xtb_key();
-        (drawn, typed)
+        let settings = &self.xtb.settings;
+        let typed = first.is_some() && settings.molecule == self.xtb_key();
+        let mut note = None;
+        #[cfg(feature = "xtb")]
+        if !(typed && !settings.unpaired.trim().is_empty())
+            && let Some(numbers) = self
+                .xtb_card_model(first)
+                .and_then(|model| model_numbers(&self.tab.doc, model))
+        {
+            let charge = match typed {
+                true => settings.state(drawn).map_or(drawn.0, |(charge, _)| charge),
+                false => drawn.0,
+            };
+            let unpaired =
+                reshiki::calculation_model::refine::unpaired_electrons(&numbers, charge, drawn.1);
+            if unpaired != drawn.1 {
+                drawn.1 = unpaired;
+                note = Some(reshiki::calculation_model::refine::spin_note(unpaired));
+            }
+        }
+        (drawn, typed, note)
     }
 
     fn xtb_advanced_toggle(&self) -> reshiki::accessibility::Button<'_, Message> {
@@ -636,7 +658,7 @@ impl std::fmt::Display for Solvent {
 
 /// The atomic numbers of a model's atoms then its added hydrogens, as a
 /// calculation sends them.
-fn model_numbers(
+pub(super) fn model_numbers(
     doc: &reshiki::document::Document,
     model: &reshiki::models3d::Model3d,
 ) -> Option<Vec<u8>> {
