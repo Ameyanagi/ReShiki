@@ -283,7 +283,7 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
     let (_, catalog, _) = call(&["help", "--json"]).await;
     let catalog: Value = serde_json::from_str(&catalog).unwrap();
     let reference = agent_reference();
-    for name in ["calc", "calculate", "ts", "path-orbitals"] {
+    for name in ["calc", "calculate", "conformers", "ts", "path-orbitals"] {
         assert!(
             !overview
                 .lines()
@@ -303,6 +303,15 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
             assert!(out.is_empty());
         }
     }
+}
+
+#[cfg(not(feature = "xtb"))]
+#[tokio::test]
+async fn conformers_without_xtb_reports_unavailability() {
+    let (code, out, err) = call(&["conformers", "--smiles", "CCCCC", "-o", "out.xyz"]).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert_eq!(err, "reshiki: xTB is not included in this build\n");
 }
 
 #[cfg(unix)]
@@ -944,6 +953,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             thermo_temperature_k: None,
             threads: 1,
             cube: None,
+            localize: false,
         }))
     );
     assert_eq!(
@@ -973,6 +983,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             thermo_temperature_k: None,
             threads: 1,
             cube: None,
+            localize: false,
         }))
     );
     assert_eq!(
@@ -998,6 +1009,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             thermo_temperature_k: None,
             threads: 1,
             cube: None,
+            localize: false,
         }))
     );
     for tokens in [
@@ -1185,6 +1197,35 @@ async fn calc_rejects_retries_below_explicit_etemp_before_io() {
             err,
             "reshiki: --scf-retry temperature must be at least the explicit --etemp\n"
         );
+    }
+}
+
+#[test]
+fn calc_localizes_only_the_orbitals_task() {
+    let localize = |tokens: &[&str]| match parsed(tokens) {
+        Ok(Command::Calc(calc)) => Ok(calc.localize),
+        Ok(other) => panic!("{other:?}"),
+        Err(error) => Err(error),
+    };
+    assert_eq!(
+        localize(&["calc", "--task", "orbitals", "w.xyz"]),
+        Ok(false)
+    );
+    assert_eq!(
+        localize(&["calc", "--task", "orbitals", "--localize", "ibo", "w.xyz"]),
+        Ok(true)
+    );
+    for (tokens, error) in [
+        (
+            &["calc", "--localize", "ibo", "w.xyz"][..],
+            "--localize needs --task orbitals",
+        ),
+        (
+            &["calc", "--task", "orbitals", "--localize", "boys", "w.xyz"],
+            "--localize must be ibo",
+        ),
+    ] {
+        assert_eq!(localize(tokens), Err(error.into()), "{tokens:?}");
     }
 }
 
@@ -3952,6 +3993,11 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
     (
         "calc",
         include_str!("../../tests/fixtures/cli-help/calc.txt"),
+    ),
+    #[cfg(feature = "xtb")]
+    (
+        "conformers",
+        include_str!("../../tests/fixtures/cli-help/conformers.txt"),
     ),
     #[cfg(feature = "xtb")]
     ("ts", include_str!("../../tests/fixtures/cli-help/ts.txt")),

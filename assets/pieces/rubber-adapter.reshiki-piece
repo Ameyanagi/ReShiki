@@ -1,81 +1,84 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/rubber-adapter",
- "revision": 1,
- "family": "rubber-adapter",
- "variant": {},
- "names": {
-  "en": "Rubber filter adapter",
-  "ja": "ゴムアダプター"
- },
- "category": "filtration",
- "keywords": [
-  "rubber adapter",
-  "filtration"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "inner",
-   "material": "rubber",
-   "role": "solid",
-   "color": [
-    138,
-    47,
-    42
-   ],
-   "id": "shape-1",
-   "path": "M-21 -7L21 -7L15.5 14L-15.5 14Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/rubber-adapter",
+  "revision": 2,
+  "family": "rubber-adapter",
+  "variant": {},
+  "names": {
+    "en": "Rubber filter adapter",
+    "ja": "ゴムアダプター"
   },
-  {
-   "layer": "inner",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-2",
-   "path": "M-7 -7L-6 14"
+  "category": "filtration",
+  "keywords": [
+    "rubber adapter",
+    "filtration"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "inner",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-3",
-   "path": "M7 -7L6 14"
-  }
- ],
- "joints": [
-  {
-   "id": "bottom",
-   "gender": "M",
-   "at": [
-    0,
-    0
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "kind": "plug",
-   "family": "stopper",
-   "size_mm": 38
-  },
-  {
-   "id": "top",
-   "gender": "F",
-   "at": [
-    0,
-    -7
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "kind": "plug",
-   "family": "stopper",
-   "size_mm": 8
-  }
- ]
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "guko-cone",
+      "layer": "inner",
+      "depth": 0,
+      "material": "rubber",
+      "color": [
+        138,
+        47,
+        42
+      ],
+      "role": "solid",
+      "path": "M-24 -7.5Q-24 -10 -20.5 -10H20.5Q24 -10 24 -7.5C24 -4.5 21.5 -3.5 20.0 0L14.5 14H-14.5L-20.0 0C-21.5 -3.5 -24 -4.5 -24 -7.5Z"
+    },
+    {
+      "id": "collar-ridge",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-20.2 -3.8H20.2"
+    },
+    {
+      "id": "hollow-bore",
+      "layer": "inner",
+      "depth": 2,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-11.5 -8L-10.2 -3M-9.3 0L-8.0 5M-7.1 8L-6.0 13M11.5 -8L10.2 -3M9.3 0L8.0 5M7.1 8L6.0 13"
+    }
+  ],
+  "joints": [
+    {
+      "id": "bottom",
+      "kind": "plug",
+      "family": "stopper",
+      "gender": "M",
+      "size_mm": 38,
+      "at": [
+        0,
+        0
+      ],
+      "dir": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": "top",
+      "kind": "plug",
+      "family": "stopper",
+      "gender": "F",
+      "size_mm": 8,
+      "at": [
+        0,
+        -10
+      ],
+      "dir": [
+        0,
+        -1
+      ]
+    }
+  ]
 }

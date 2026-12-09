@@ -395,7 +395,7 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
     [--thermo-temperature K] [--gradient] [--wbo]
-    [--cube DIR [--orbitals LIST] [--spacing BOHR]] FILE.xyz
+    [--cube DIR [--orbitals LIST] [--spacing BOHR]] [--localize ibo] FILE.xyz
 ```
 
 reads the first structure of an XYZ file (1 to 500 atoms, finite Ångström
@@ -417,6 +417,38 @@ Each `--scf-retry K[:N]` adds a rung with electronic temperature `K` in kelvin
 and an optional iteration limit `N`. No rung may go below an explicitly given `--etemp`.
 With `--task hessian`, `--thermo-temperature K` sets the thermochemistry
 temperature (default 298.15 K). It must be greater than 0 K and at most 10000 K.
+
+With `--task orbitals`, `--localize ibo` adds an `ibos` object: the IBO-style
+localized orbitals of the geometry, as the Path tab's Localized view computes
+them at each frame (fourth-power Pipek–Mezey on Löwdin populations of the xTB
+valence basis), and how each occupied MO is made of them.
+
+```json
+"ibos": {
+  "method": "IBO-style: Pipek–Mezey (fourth power) on Löwdin populations of the xTB valence basis",
+  "warning": null,
+  "orbitals": [{"index": 0, "spin": null, "occupation": 2.0, "kind": "lone_pair",
+                "atoms": [1], "label": "n O1", "populations": [...], "coefficients": [...]}],
+  "mo_weights": [{"mo": 3, "spin": null, "label": "HOMO",
+                  "ibo_weights": [0.0, 1.0, 0.0, 0.0], "degenerate_with": []}]
+}
+```
+
+`orbitals` lists lone pairs, then σ, π and delocalized orbitals, with
+1-based atoms, per-atom electron populations and AO coefficients in the
+basis order of `orbitals.basis`. Each `mo_weights` row is one occupied MO:
+`mo` is its 0-based row in `orbitals` (the `data-index` of an exported MO
+diagram level), `label` its name in the MO diagram, and `ibo_weights[j]`
+the squared overlap with `ibos.orbitals[j]`. Weights sum to 1 over the IBOs
+of the MO's own spin; open shells localize α and β separately and give 0 for
+the other spin. `degenerate_with` lists the other MOs of its degenerate set.
+Individual weights within a set depend on the arbitrary rotation inside it, so
+for a stable split sum the rows of a fully occupied set. A set that straddles
+the HOMO–LUMO gap also lists virtual partners, which have no row. Virtual MOs,
+the LUMO and above, have no weights. The overlap used is the SCF's, with its
+screening at the chosen accuracy and conventions, so each row sums to 1. If
+localization fails, for example with fractional occupations at a high
+electronic temperature, `warning` says why and both lists are empty.
 
 With `--task orbitals`, `--cube DIR` also writes each chosen orbital as a
 Gaussian cube file in DIR, which is created if missing. The cube files must be new.

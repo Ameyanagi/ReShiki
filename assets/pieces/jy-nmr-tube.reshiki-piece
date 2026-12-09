@@ -1,372 +1,372 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/jy-nmr-tube",
- "revision": 3,
- "family": "jy-nmr-tube",
- "variant": {},
- "names": {
-  "en": "J. Young NMR tube",
-  "ja": "J. Young NMR 管"
- },
- "category": "nmr",
- "keywords": [
-  "jy nmr tube",
-  "nmr"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-1",
-   "path": "M-2.5 -0.01L-2.5 0L-2.5 175.5A2.5 2.5 0 0 0 2.5 175.5L2.5 0L2.5 -0.01Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/jy-nmr-tube",
+  "revision": 4,
+  "family": "jy-nmr-tube",
+  "variant": {},
+  "names": {
+    "en": "J. Young NMR tube",
+    "ja": "J. Young NMR 管"
   },
-  {
-   "id": "shape-2",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-3.4 -35V-21C-3.4 -20 -4.6 -20 -4.6 -18.6C-4.6 -16.6 -3 -15 -2.9 -12.4Q-2.8 -11.3 -3.3 -10.8C-4 -10.4 -4 -8.8 -3.8 -6.4C-3.6 -3.6 -3.1 -1 -2.5 .4V2H2.5V.4C3.1 -1 3.6 -3.6 3.8 -6.4C4 -8.8 4 -10.4 3.3 -10.8Q2.8 -11.3 2.9 -12.4C3 -15 4.6 -16.6 4.6 -18.6C4.6 -20 3.4 -20 3.4 -21V-35Z"
+  "category": "nmr",
+  "keywords": [
+    "jy nmr tube",
+    "nmr"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "id": "shape-8",
-   "layer": "inner",
-   "material": "ptfe",
-   "role": "fill",
-   "path": "M-2.2 -35H2.2V-14.2Q2.2 -13.72 3.0216936 -13.4370416C2.9574 -13.1084 2.914 -12.764 2.9 -12.4Q2.53 -12.18 2.15 -12.1V-11.83Q2.15 -11.61 1.8 -11.58Q0 -11.39 -1.8 -11.58Q-2.15 -11.61 -2.15 -11.83V-12.1Q-2.53 -12.18 -2.9 -12.4C-2.914 -12.764 -2.9574 -13.1084 -3.0216936 -13.4370416Q-2.2 -13.72 -2.2 -14.2Z",
-   "color": [
-    226,
-    226,
-    218
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "lower-ptfe-side-bore",
-   "layer": "inner",
-   "material": "ptfe",
-   "role": "fill",
-   "path": "M-.67 -15.4A.67 .55 0 0 1 .67 -15.4A.67 .55 0 0 1 -.67 -15.4Z",
-   "depth": 1,
-   "color": [
-    112,
-    120,
-    116
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "seated-ptfe-contact-band",
-   "layer": "inner",
-   "material": "ptfe",
-   "role": "fill",
-   "path": "M-3.0216936 -13.4370416Q0 -13.18 3.0216936 -13.4370416C2.9574 -13.1084 2.914 -12.764 2.9 -12.4Q0 -12.145 -2.9 -12.4C-2.914 -12.764 -2.9574 -13.1084 -3.0216936 -13.4370416Z",
-   "depth": 1,
-   "color": [
-    252,
-    250,
-    244
-   ],
-   "part": "valve-handle",
-   "when": {
-    "valve": [
-     "closed"
-    ]
-   }
-  },
-  {
-   "id": "closed-lower-plug-seal",
-   "layer": "inner",
-   "material": "rubber",
-   "role": "fill",
-   "path": "M-2.25 -25A2.25 0.33 0 0 1 2.25 -25A2.25 0.33 0 0 1 -2.25 -25Z",
-   "depth": 1,
-   "color": [
-    113,
-    129,
-    134
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "shape-9",
-   "layer": "body",
-   "material": "plastic",
-   "role": "solid",
-   "path": "M-6 -43H6V-31.1Q6 -30 4.9 -30H-4.9Q-6 -30 -6 -31.1Z",
-   "color": [
-    245,
-    211,
-    38
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "cap-closed-knurled-band",
-   "layer": "body",
-   "material": "plastic",
-   "role": "solid",
-   "path": "M-7 -48.1A7 .9 0 0 1 7 -48.1V-42.6Q7 -41.9 6.3 -41.9H-6.3Q-7 -41.9 -7 -42.6Z",
-   "depth": 1,
-   "color": [
-    249,
-    216,
-    47
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "shape-10",
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "path": "M-4.8 -46.4V-43.1",
-   "depth": 2,
-   "part": "valve-handle"
-  },
-  {
-   "id": "shape-11",
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "path": "M-2.4 -46.4V-43.1",
-   "depth": 2,
-   "part": "valve-handle"
-  },
-  {
-   "id": "shape-12",
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "path": "M0 -46.4V-43.1",
-   "depth": 2,
-   "part": "valve-handle"
-  },
-  {
-   "id": "shape-13",
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "path": "M2.4 -46.4V-43.1",
-   "depth": 2,
-   "part": "valve-handle"
-  },
-  {
-   "id": "shape-14",
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "path": "M4.8 -46.4V-43.1",
-   "depth": 2,
-   "part": "valve-handle"
-  },
-  {
-   "id": "closed-exposed-ptfe-stem",
-   "layer": "front",
-   "material": "ptfe",
-   "role": "solid",
-   "path": "M-2.8 -63.2A2.8 .8 0 0 1 2.8 -63.2V-48.1H-2.8Z",
-   "color": [
-    249,
-    247,
-    240
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "closed-primary-stem-seal",
-   "layer": "front",
-   "material": "rubber",
-   "role": "fill",
-   "path": "M-3.05 -62.3H3.05V-61.65Q0 -61.35 -3.05 -61.65Z",
-   "depth": 1,
-   "color": [
-    109,
-    127,
-    134
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "closed-secondary-stem-seal",
-   "layer": "front",
-   "material": "rubber",
-   "role": "fill",
-   "path": "M-3.2 -49.65A3.2 0.4 0 0 1 3.2 -49.65A3.2 0.4 0 0 1 -3.2 -49.65Z",
-   "depth": 1,
-   "color": [
-    128,
-    109,
-    66
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "closed-stem-tip-face",
-   "layer": "front",
-   "material": "ptfe",
-   "role": "fill",
-   "path": "M-2.8 -63.2A2.8 0.8 0 0 1 2.8 -63.2A2.8 0.8 0 0 1 -2.8 -63.2Z",
-   "depth": 2,
-   "color": [
-    249,
-    247,
-    240
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "closed-stem-tip-rim",
-   "layer": "front",
-   "material": "plastic",
-   "role": "fill",
-   "path": "M-2.8 -63.2A2.8 0.8 0 0 1 2.8 -63.2A2.8 0.8 0 0 1 -2.8 -63.2ZM-2.55 -63.2A2.55 0.55 0 0 0 2.55 -63.2A2.55 0.55 0 0 0 -2.55 -63.2Z",
-   "depth": 3,
-   "color": [
-    109,
-    115,
-    114
-   ],
-   "part": "valve-handle"
-  },
-  {
-   "id": "closed-stem-tip-bore",
-   "layer": "front",
-   "material": "plastic",
-   "role": "fill",
-   "path": "M-1.05 -63.14A1.05 0.3 0 0 1 1.05 -63.14A1.05 0.3 0 0 1 -1.05 -63.14Z",
-   "depth": 4,
-   "color": [
-    57,
-    64,
-    65
-   ],
-   "part": "valve-handle"
-  }
- ],
- "joints": [
-  {
-   "id": "nmr-stem",
-   "kind": "plug",
-   "family": "nmr",
-   "gender": "M",
-   "size_mm": 6.4,
-   "at": [
-    0,
-    -49.25
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "part": "valve-handle"
-  }
- ],
- "params": [
-  {
-   "id": "valve",
-   "names": {
-    "en": "Valve"
-   },
-   "kind": "states",
-   "default": "closed",
-   "states": [
+  "units": "mm",
+  "shapes": [
     {
-     "id": "closed",
-     "names": {
-      "en": "Closed"
-     }
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "id": "shape-1",
+      "path": "M-2.5 -0.01L-2.5 0L-2.5 175.5A2.5 2.5 0 0 0 2.5 175.5L2.5 0L2.5 -0.01Z"
     },
     {
-     "id": "open",
-     "names": {
-      "en": "Open"
-     }
+      "id": "shape-2",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-3.4 -35V-21C-3.4 -20 -4.6 -20 -4.6 -18.6C-4.6 -16.6 -3 -15 -2.9 -12.4Q-2.8 -11.3 -3.3 -10.8C-4 -10.4 -4 -8.8 -3.8 -6.4C-3.6 -3.6 -3.1 -1 -2.5 .4V2H2.5V.4C3.1 -1 3.6 -3.6 3.8 -6.4C4 -8.8 4 -10.4 3.3 -10.8Q2.8 -11.3 2.9 -12.4C3 -15 4.6 -16.6 4.6 -18.6C4.6 -20 3.4 -20 3.4 -21V-35Z"
+    },
+    {
+      "id": "shape-8",
+      "layer": "inner",
+      "material": "ptfe",
+      "role": "fill",
+      "path": "M-2.2 -35H2.2V-14.2Q2.2 -13.72 3.0216936 -13.4370416C2.9574 -13.1084 2.914 -12.764 2.9 -12.4Q2.53 -12.18 2.15 -12.1V-11.83Q2.15 -11.61 1.8 -11.58Q0 -11.39 -1.8 -11.58Q-2.15 -11.61 -2.15 -11.83V-12.1Q-2.53 -12.18 -2.9 -12.4C-2.914 -12.764 -2.9574 -13.1084 -3.0216936 -13.4370416Q-2.2 -13.72 -2.2 -14.2Z",
+      "color": [
+        226,
+        226,
+        218
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "lower-ptfe-side-bore",
+      "layer": "inner",
+      "material": "ptfe",
+      "role": "fill",
+      "path": "M-.67 -15.4A.67 .55 0 0 1 .67 -15.4A.67 .55 0 0 1 -.67 -15.4Z",
+      "depth": 1,
+      "color": [
+        112,
+        120,
+        116
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "seated-ptfe-contact-band",
+      "layer": "inner",
+      "material": "ptfe",
+      "role": "fill",
+      "path": "M-3.0216936 -13.4370416Q0 -13.18 3.0216936 -13.4370416C2.9574 -13.1084 2.914 -12.764 2.9 -12.4Q0 -12.145 -2.9 -12.4C-2.914 -12.764 -2.9574 -13.1084 -3.0216936 -13.4370416Z",
+      "depth": 1,
+      "color": [
+        252,
+        250,
+        244
+      ],
+      "part": "valve-handle",
+      "when": {
+        "valve": [
+          "closed"
+        ]
+      }
+    },
+    {
+      "id": "closed-lower-plug-seal",
+      "layer": "inner",
+      "material": "rubber",
+      "role": "fill",
+      "path": "M-2.25 -25A2.25 0.33 0 0 1 2.25 -25A2.25 0.33 0 0 1 -2.25 -25Z",
+      "depth": 1,
+      "color": [
+        113,
+        129,
+        134
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "shape-9",
+      "layer": "body",
+      "material": "plastic",
+      "role": "solid",
+      "path": "M-6 -43H6V-31.1Q6 -30 4.9 -30H-4.9Q-6 -30 -6 -31.1Z",
+      "color": [
+        238,
+        182,
+        32
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "cap-closed-knurled-band",
+      "layer": "body",
+      "material": "plastic",
+      "role": "solid",
+      "path": "M-7 -48.1A7 .9 0 0 1 7 -48.1V-42.6Q7 -41.9 6.3 -41.9H-6.3Q-7 -41.9 -7 -42.6Z",
+      "depth": 1,
+      "color": [
+        249,
+        216,
+        47
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "shape-10",
+      "layer": "body",
+      "material": "glass",
+      "role": "detail",
+      "path": "M-4.8 -46.4V-43.1",
+      "depth": 2,
+      "part": "valve-handle"
+    },
+    {
+      "id": "shape-11",
+      "layer": "body",
+      "material": "glass",
+      "role": "detail",
+      "path": "M-2.4 -46.4V-43.1",
+      "depth": 2,
+      "part": "valve-handle"
+    },
+    {
+      "id": "shape-12",
+      "layer": "body",
+      "material": "glass",
+      "role": "detail",
+      "path": "M0 -46.4V-43.1",
+      "depth": 2,
+      "part": "valve-handle"
+    },
+    {
+      "id": "shape-13",
+      "layer": "body",
+      "material": "glass",
+      "role": "detail",
+      "path": "M2.4 -46.4V-43.1",
+      "depth": 2,
+      "part": "valve-handle"
+    },
+    {
+      "id": "shape-14",
+      "layer": "body",
+      "material": "glass",
+      "role": "detail",
+      "path": "M4.8 -46.4V-43.1",
+      "depth": 2,
+      "part": "valve-handle"
+    },
+    {
+      "id": "closed-exposed-ptfe-stem",
+      "layer": "front",
+      "material": "ptfe",
+      "role": "solid",
+      "path": "M-2.8 -63.2A2.8 .8 0 0 1 2.8 -63.2V-48.1H-2.8Z",
+      "color": [
+        249,
+        247,
+        240
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "closed-primary-stem-seal",
+      "layer": "front",
+      "material": "rubber",
+      "role": "fill",
+      "path": "M-3.05 -62.3H3.05V-61.65Q0 -61.35 -3.05 -61.65Z",
+      "depth": 1,
+      "color": [
+        109,
+        127,
+        134
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "closed-secondary-stem-seal",
+      "layer": "front",
+      "material": "rubber",
+      "role": "fill",
+      "path": "M-3.2 -49.65A3.2 0.4 0 0 1 3.2 -49.65A3.2 0.4 0 0 1 -3.2 -49.65Z",
+      "depth": 1,
+      "color": [
+        128,
+        109,
+        66
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "closed-stem-tip-face",
+      "layer": "front",
+      "material": "ptfe",
+      "role": "fill",
+      "path": "M-2.8 -63.2A2.8 0.8 0 0 1 2.8 -63.2A2.8 0.8 0 0 1 -2.8 -63.2Z",
+      "depth": 2,
+      "color": [
+        249,
+        247,
+        240
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "closed-stem-tip-rim",
+      "layer": "front",
+      "material": "plastic",
+      "role": "fill",
+      "path": "M-2.8 -63.2A2.8 0.8 0 0 1 2.8 -63.2A2.8 0.8 0 0 1 -2.8 -63.2ZM-2.55 -63.2A2.55 0.55 0 0 0 2.55 -63.2A2.55 0.55 0 0 0 -2.55 -63.2Z",
+      "depth": 3,
+      "color": [
+        109,
+        115,
+        114
+      ],
+      "part": "valve-handle"
+    },
+    {
+      "id": "closed-stem-tip-bore",
+      "layer": "front",
+      "material": "plastic",
+      "role": "fill",
+      "path": "M-1.05 -63.14A1.05 0.3 0 0 1 1.05 -63.14A1.05 0.3 0 0 1 -1.05 -63.14Z",
+      "depth": 4,
+      "color": [
+        57,
+        64,
+        65
+      ],
+      "part": "valve-handle"
     }
-   ]
-  },
-  {
-   "id": "fill",
-   "names": {
-    "en": "Sample height"
-   },
-   "kind": "fill",
-   "liquid": "body",
-   "default": 0.22727272727272727
-  },
-  {
-   "id": "liquid-color",
-   "names": {
-    "en": "Liquid color"
-   },
-   "kind": "color",
-   "liquid": "body",
-   "default": [
-    79,
-    143,
-    208
-   ]
-  }
- ],
- "liquids": [
-  {
-   "id": "body",
-   "region": "M -1.9 1.99 L -1.9 2 L -1.9 175.5 L -1.88959 175.6986 L -1.85848 175.89503 L -1.80701 176.08713 L -1.73574 176.2728 L -1.64545 176.45 L -1.53713 176.61679 L -1.41198 176.77135 L -1.27135 176.91198 L -1.11679 177.03713 L -0.95 177.14545 L -0.7728 177.23574 L -0.58713 177.30701 L -0.39503 177.35848 L -0.1986 177.38959 L 0 177.4 L 0.1986 177.38959 L 0.39503 177.35848 L 0.58713 177.30701 L 0.7728 177.23574 L 0.95 177.14545 L 1.11679 177.03713 L 1.27135 176.91198 L 1.41198 176.77135 L 1.53713 176.61679 L 1.64545 176.45 L 1.73574 176.2728 L 1.80701 176.08713 L 1.85848 175.89503 L 1.88959 175.6986 L 1.9 175.5 L 1.9 2 L 1.9 1.99 Z"
-  }
- ],
- "parts": [
-  {
-   "id": "sample-mark",
-   "param": "fill",
-   "motion": {
-    "translate": [
-     0,
-     -176
-    ]
-   },
-   "handle": {
-    "at": [
-     5.4,
-     138
-    ],
-    "gesture": "drag"
-   }
-  },
-  {
-   "id": "valve-handle",
-   "param": "valve",
-   "motion": {
-    "per_state": {
-     "closed": [
-      1,
-      0,
-      0,
-      1,
-      0,
-      0
-     ],
-     "open": [
-      1,
-      0,
-      0,
-      1,
-      0,
-      -2.5
-     ]
+  ],
+  "joints": [
+    {
+      "id": "nmr-stem",
+      "kind": "plug",
+      "family": "nmr",
+      "gender": "M",
+      "size_mm": 6.4,
+      "at": [
+        0,
+        -49.25
+      ],
+      "dir": [
+        0,
+        -1
+      ],
+      "part": "valve-handle"
     }
-   },
-   "handle": {
-    "at": [
-     0,
-     -40
-    ],
-    "gesture": "toggle"
-   }
-  }
- ]
+  ],
+  "params": [
+    {
+      "id": "valve",
+      "names": {
+        "en": "Valve"
+      },
+      "kind": "states",
+      "default": "closed",
+      "states": [
+        {
+          "id": "closed",
+          "names": {
+            "en": "Closed"
+          }
+        },
+        {
+          "id": "open",
+          "names": {
+            "en": "Open"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fill",
+      "names": {
+        "en": "Sample height"
+      },
+      "kind": "fill",
+      "liquid": "body",
+      "default": 0.22727272727272727
+    },
+    {
+      "id": "liquid-color",
+      "names": {
+        "en": "Liquid color"
+      },
+      "kind": "color",
+      "liquid": "body",
+      "default": [
+        79,
+        143,
+        208
+      ]
+    }
+  ],
+  "liquids": [
+    {
+      "id": "body",
+      "region": "M -1.9 1.99 L -1.9 2 L -1.9 175.5 L -1.88959 175.6986 L -1.85848 175.89503 L -1.80701 176.08713 L -1.73574 176.2728 L -1.64545 176.45 L -1.53713 176.61679 L -1.41198 176.77135 L -1.27135 176.91198 L -1.11679 177.03713 L -0.95 177.14545 L -0.7728 177.23574 L -0.58713 177.30701 L -0.39503 177.35848 L -0.1986 177.38959 L 0 177.4 L 0.1986 177.38959 L 0.39503 177.35848 L 0.58713 177.30701 L 0.7728 177.23574 L 0.95 177.14545 L 1.11679 177.03713 L 1.27135 176.91198 L 1.41198 176.77135 L 1.53713 176.61679 L 1.64545 176.45 L 1.73574 176.2728 L 1.80701 176.08713 L 1.85848 175.89503 L 1.88959 175.6986 L 1.9 175.5 L 1.9 2 L 1.9 1.99 Z"
+    }
+  ],
+  "parts": [
+    {
+      "id": "sample-mark",
+      "param": "fill",
+      "motion": {
+        "translate": [
+          0,
+          -176
+        ]
+      },
+      "handle": {
+        "at": [
+          5.4,
+          138
+        ],
+        "gesture": "drag"
+      }
+    },
+    {
+      "id": "valve-handle",
+      "param": "valve",
+      "motion": {
+        "per_state": {
+          "closed": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            0
+          ],
+          "open": [
+            1,
+            0,
+            0,
+            1,
+            0,
+            -2.5
+          ]
+        }
+      },
+      "handle": {
+        "at": [
+          0,
+          -40
+        ],
+        "gesture": "toggle"
+      }
+    }
+  ]
 }

@@ -2,7 +2,7 @@
 use super::{App, Choice, Figure, OrbitalRef, Settings, Stored, View, levels, science};
 use crate::app::shortcuts::undo_key;
 use reshiki::document::{Document, Point};
-use reshiki::graphics::{Graphic, GraphicStyle, MoDiagram, MoPicture};
+use reshiki::graphics::{Graphic, GraphicStyle, MoDiagram, MoLayout, MoPicture};
 use reshiki::scene;
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub(crate) enum DiagramEdit {
     Below(u8),
     Above(u8),
+    Restyle(MoLayout),
     Unlink,
     RemovePictures,
     Remove,
@@ -216,6 +217,13 @@ impl App {
             return;
         }
         if let Some(mo) = diagram(&self.tab.doc, id)
+            && mo.layout == MoLayout::Frontier
+            && self.xtb_mo_result(mo).is_none()
+        {
+            self.xtb_mo_describe_level(id, column, index);
+            return;
+        }
+        if let Some(mo) = diagram(&self.tab.doc, id)
             && let Some(stored) = self.xtb_mo_result(mo)
             && let Some(spectrum) = mo.columns.get(usize::from(column))
             && let Some(orbitals) = &stored.result.orbitals
@@ -235,6 +243,17 @@ impl App {
             self.tab.xtb.orbitals.pending = None;
         }
         self.xtb_mo_toggle_picture(id, column, index);
+    }
+
+    pub(super) fn xtb_mo_describe_level(&mut self, id: u64, column: u8, index: usize) {
+        if self.tab.selected.as_slice() == [id]
+            && let Some(mo) = diagram(&self.tab.doc, id)
+            && mo.layout == MoLayout::Frontier
+            && let Some(description) = mo.level_description(column, index)
+        {
+            self.status = description;
+            self.error = false;
+        }
     }
 
     pub(super) fn xtb_mo_toggle_picture(&mut self, id: u64, column: u8, index: usize) {
@@ -472,6 +491,9 @@ impl App {
             }
             DiagramEdit::Above(value) => {
                 edit_layout(&mut self.tab.doc, id, |mo| mo.above = value.min(8))
+            }
+            DiagramEdit::Restyle(layout) => {
+                edit_layout(&mut self.tab.doc, id, |mo| mo.layout = layout)
             }
             DiagramEdit::Unlink => edit_layout(&mut self.tab.doc, id, |mo| mo.linked = false),
             DiagramEdit::RemovePictures => {

@@ -60,6 +60,23 @@ impl Column {
         (0..levels).find(|&index| plain(&self.level(index)).eq_ignore_ascii_case(&name))
     }
 
+    /// The reported electron count, with a full-level fallback below the frontier.
+    pub(crate) fn occupation(&self, index: usize) -> f64 {
+        self.occupations.get(index).copied().unwrap_or_else(|| {
+            if self.occupied.is_some_and(|n| index < n) {
+                if self.label.is_empty() { 2. } else { 1. }
+            } else {
+                0.
+            }
+        })
+    }
+
+    /// Electron count for a level with occupation marks.
+    pub(crate) fn drawn_occupation(&self, index: usize) -> Option<f64> {
+        let occupation = self.occupation(index);
+        (occupation >= 0.5).then_some(occupation)
+    }
+
     pub fn homo(&self) -> Option<usize> {
         self.occupied?.checked_sub(1)
     }

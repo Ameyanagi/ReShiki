@@ -76,19 +76,6 @@ fn added_hydrogen_note(species: &[Species]) -> Option<String> {
     Some(addition_note(HYDROGEN, hydrogen.coefficient))
 }
 
-fn stop_text(reason: StopReason) -> &'static str {
-    match reason {
-        StopReason::ReactionChanged => "Reaction energy stopped: the reaction changed",
-        StopReason::StaleResult => "Reaction energy stopped: a species result is stale",
-        StopReason::SpeciesNotConverged => {
-            "Reaction energy stopped: the species optimization did not converge"
-        }
-        StopReason::HydrogenNotConverged => {
-            "Reaction energy stopped: the H₂ optimization did not converge"
-        }
-    }
-}
-
 impl State {
     /// Whether run `serial` is a species of a reaction energy run that no
     /// search follows.
@@ -298,7 +285,7 @@ impl App {
                     return then.map_or_else(Task::none, |then| then(self));
                 }
                 Err(reason) => {
-                    self.status = stop_text(reason).into();
+                    self.status = reason.to_string();
                     self.tab.xtb.energy_state.stopped = Some((arrow, self.status.clone()));
                     self.error = false;
                     return Task::none();
@@ -369,9 +356,9 @@ impl App {
             pending.result,
             pending.frames.into_iter().next(),
         ) {
-            let reason = stop_text(reason);
-            self.tab.xtb.energy_state.stop(reason);
-            self.status = reason.into();
+            let reason = reason.to_string();
+            self.tab.xtb.energy_state.stop(&reason);
+            self.status = reason;
             return Task::none();
         }
         batch.active = None;
@@ -398,9 +385,9 @@ impl App {
             _ => Err(StopReason::SpeciesNotConverged),
         };
         if let Err(reason) = accepted {
-            let reason = stop_text(reason);
-            self.tab.xtb.energy_state.stop(reason);
-            self.status = reason.into();
+            let reason = reason.to_string();
+            self.tab.xtb.energy_state.stop(&reason);
+            self.status = reason;
             self.error = false;
             return Task::none();
         }

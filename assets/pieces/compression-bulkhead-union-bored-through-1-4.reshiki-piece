@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-bulkhead-union-bored-through-1-4",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-bulkhead-union-bored-through",
   "variant": {
     "connection": "1/4 in compression",
@@ -497,6 +497,19 @@
         ]
       },
       "depth": 5
+    },
+    {
+      "id": "bored-through-indicator",
+      "layer": "front",
+      "depth": 7,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-22.971 0H-19.063M-16.114 0H-12.206M-9.257 0H-5.349M-2.4 0H1.509M4.457 0H8.366M11.314 0H15.223M18.171 0H22.08",
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [],

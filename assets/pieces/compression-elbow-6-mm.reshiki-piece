@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-elbow-6-mm",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-elbow",
   "variant": {
     "connection": "6 mm compression",
@@ -163,25 +163,6 @@
       "depth": 5
     },
     {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-19.41 7.1L-25.09 7.1L-24.49 6.3L-20.01 6.3Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "down-neck",
       "layer": "front",
       "material": "metal",
@@ -300,25 +281,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "down-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M7.1 19.41L7.1 25.09L6.3 24.49L6.3 20.01Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "section-fluid-opening",

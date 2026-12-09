@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-bulkhead-union-bored-through-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-bulkhead-union-bored-through",
   "variant": {
     "connection": "1/8 in compression",
@@ -235,25 +235,6 @@
       "depth": 5
     },
     {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-14.64 5.3L-19.36 5.3L-18.76 4.5L-15.24 4.5Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "right-neck",
       "layer": "front",
       "material": "metal",
@@ -357,29 +338,10 @@
       "depth": 5
     },
     {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M14.64 -5.3L19.36 -5.3L18.76 -4.5L15.24 -4.5Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "through-section-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-5.075 3.9875L-4.375 4.6875M4.375 3.9875L5.075 4.6875M-5.075 -3.9875L-4.375 -4.6875M4.375 -3.9875L5.075 -4.6875",
       "when": {
         "view": [
@@ -387,6 +349,19 @@
         ]
       },
       "depth": 5
+    },
+    {
+      "id": "bored-through-indicator",
+      "layer": "front",
+      "depth": 7,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-20.1 0H-16.68M-14.1 0H-10.68M-8.1 0H-4.68M-2.1 0H1.32M3.9 0H7.32M9.9 0H13.32M15.9 0H19.32",
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [],

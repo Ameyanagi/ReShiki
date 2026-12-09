@@ -290,7 +290,7 @@ impl FigurePlan {
                 let (rest, moving, mut footprint) = if part.atoms.is_empty() {
                     // A table's wrapped cell ink and clip are emitted at the
                     // table's paint site, in their original document context.
-                    let (rest, moving) = target.layers(base)?;
+                    let (rest, moving) = target.layers(base, &cache.plots)?;
                     let mut footprint = Vec::new();
                     for primitive in &moving {
                         push_ink(primitive, &mut footprint);
@@ -340,7 +340,7 @@ impl FigurePlan {
                     return None;
                 }
                 let model = reshiki::models3d::model_of(base, *id)?;
-                let (rest, moving) = target.layers(base)?;
+                let (rest, moving) = target.layers(base, &cache.plots)?;
                 let footprint = vec![
                     scene::bounds(&moving),
                     reshiki::models3d::frame_with_panels(base, model)?,
@@ -885,6 +885,11 @@ fn push_ink(p: &Primitive, ink: &mut Vec<(World, World)>) {
             }
         }
         Primitive::Opacity { primitive, .. } => push_ink(primitive, ink),
+        Primitive::MoLevel { primitives, .. } => {
+            for p in primitives {
+                push_ink(p, ink);
+            }
+        }
         Primitive::Halo { radius, primitives } => {
             let (lo, hi) = scene::bounds(primitives);
             ink.push((lo.offset(-radius, -radius), hi.offset(*radius, *radius)));

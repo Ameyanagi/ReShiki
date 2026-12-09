@@ -1,81 +1,76 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/rubber-stopper",
- "revision": 1,
- "family": "rubber-stopper",
- "variant": {},
- "names": {
-  "en": "Rubber stopper, holed",
-  "ja": "ゴム栓 (穴あき)"
- },
- "category": "filtration",
- "keywords": [
-  "rubber stopper",
-  "filtration"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "inner",
-   "material": "rubber",
-   "role": "solid",
-   "color": [
-    138,
-    47,
-    42
-   ],
-   "id": "shape-1",
-   "path": "M-17 -8L17 -8L14 16L-14 16Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/rubber-stopper",
+  "revision": 2,
+  "family": "rubber-stopper",
+  "variant": {},
+  "names": {
+    "en": "Rubber stopper, holed",
+    "ja": "ゴム栓 (穴あき)"
   },
-  {
-   "layer": "inner",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-2",
-   "path": "M-4 -8L-4 16"
+  "category": "filtration",
+  "keywords": [
+    "rubber stopper",
+    "filtration"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "inner",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-3",
-   "path": "M4 -8L4 16"
-  }
- ],
- "joints": [
-  {
-   "id": "bottom",
-   "gender": "M",
-   "at": [
-    0,
-    0
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "kind": "plug",
-   "family": "stopper",
-   "size_mm": 38
-  },
-  {
-   "id": "top",
-   "gender": "F",
-   "at": [
-    0,
-    -8
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "kind": "plug",
-   "family": "stopper",
-   "size_mm": 8
-  }
- ]
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "stopper-body",
+      "layer": "inner",
+      "depth": 0,
+      "material": "rubber",
+      "color": [
+        86,
+        90,
+        96
+      ],
+      "role": "solid",
+      "path": "M-19.5 -8Q-19.5 -9.5 -17.8 -9.5H17.8Q19.5 -9.5 19.5 -8L15.0 14.5Q14.8 16 13.3 16H-13.3Q-14.8 16 -15.0 14.5Z"
+    },
+    {
+      "id": "bore-dashed",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-3.8 -8.5V-3.5M-3.8 0V5M-3.8 8.5V14.5M3.8 -8.5V-3.5M3.8 0V5M3.8 8.5V14.5"
+    }
+  ],
+  "joints": [
+    {
+      "id": "bottom",
+      "kind": "plug",
+      "family": "stopper",
+      "gender": "M",
+      "size_mm": 38,
+      "at": [
+        0,
+        0
+      ],
+      "dir": [
+        0,
+        1
+      ]
+    },
+    {
+      "id": "top",
+      "kind": "plug",
+      "family": "stopper",
+      "gender": "F",
+      "size_mm": 8,
+      "at": [
+        0,
+        -9.5
+      ],
+      "dir": [
+        0,
+        -1
+      ]
+    }
+  ]
 }

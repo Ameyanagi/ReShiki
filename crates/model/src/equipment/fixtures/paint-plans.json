@@ -727,46 +727,46 @@
   },
   "schlenk-tube-15 default": {
     "bounds": [-18.67, -54.83, 103.83, 128.33],
-    "moment": [3395064.41, -470777.68],
-    "order": "27db2a67ca4fe119",
+    "moment": [3761048.49, -549290.93],
+    "order": "e3470fb60f20b8c5",
     "passes": {
       "Body/Frosted/Fill": 1,
       "Body/Frosted/FillStroke(Outline)": 1,
-      "Body/Frosted/Stroke(Hatch)": 2,
+      "Body/Frosted/Stroke(Hatch)": 3,
       "Body/Glass/FillStroke(Outline)": 1,
       "Body/Glass/Stroke(Detail)": 2,
       "Body/Ink/Fill": 2,
       "Glass/Glass/Fill": 15,
       "Outline/Glass/Stroke(Outline)": 15
     },
-    "points": 432,
-    "sum": [17552.12, -1619.68]
+    "points": 446,
+    "sum": [18436.59, -1765.03]
   },
   "schlenk-tube-15 fill=0": {
     "bounds": [-18.67, -54.83, 103.83, 128.33],
-    "moment": [3395064.41, -470777.68],
-    "order": "27db2a67ca4fe119",
+    "moment": [3761048.49, -549290.93],
+    "order": "e3470fb60f20b8c5",
     "passes": {
       "Body/Frosted/Fill": 1,
       "Body/Frosted/FillStroke(Outline)": 1,
-      "Body/Frosted/Stroke(Hatch)": 2,
+      "Body/Frosted/Stroke(Hatch)": 3,
       "Body/Glass/FillStroke(Outline)": 1,
       "Body/Glass/Stroke(Detail)": 2,
       "Body/Ink/Fill": 2,
       "Glass/Glass/Fill": 15,
       "Outline/Glass/Stroke(Outline)": 15
     },
-    "points": 432,
-    "sum": [17552.12, -1619.68]
+    "points": 446,
+    "sum": [18436.59, -1765.03]
   },
   "schlenk-tube-15 fill=0.5": {
     "bounds": [-18.67, -54.83, 103.83, 128.33],
-    "moment": [3441680.24, 1186191.62],
-    "order": "c387df9c06ed3ffd",
+    "moment": [3842158.52, 1102009.74],
+    "order": "c3e13e0aa265fc71",
     "passes": {
       "Body/Frosted/Fill": 1,
       "Body/Frosted/FillStroke(Outline)": 1,
-      "Body/Frosted/Stroke(Hatch)": 2,
+      "Body/Frosted/Stroke(Hatch)": 3,
       "Body/Glass/FillStroke(Outline)": 1,
       "Body/Glass/Stroke(Detail)": 2,
       "Body/Ink/Fill": 2,
@@ -775,17 +775,17 @@
       "Liquid/Liquid/Stroke(Detail)": 1,
       "Outline/Glass/Stroke(Outline)": 15
     },
-    "points": 471,
-    "sum": [17552.12, 2604.26]
+    "points": 485,
+    "sum": [18436.59, 2458.91]
   },
   "schlenk-tube-15 fill=1": {
     "bounds": [-18.67, -54.83, 103.83, 128.33],
-    "moment": [3433962.12, 986751.58],
-    "order": "447480a9a4f078f1",
+    "moment": [3829133.6, 903441.79],
+    "order": "ca03f0e57b4af363",
     "passes": {
       "Body/Frosted/Fill": 1,
       "Body/Frosted/FillStroke(Outline)": 1,
-      "Body/Frosted/Stroke(Hatch)": 2,
+      "Body/Frosted/Stroke(Hatch)": 3,
       "Body/Glass/FillStroke(Outline)": 1,
       "Body/Glass/Stroke(Detail)": 2,
       "Body/Ink/Fill": 2,
@@ -793,76 +793,76 @@
       "Liquid/Liquid/Fill": 1,
       "Outline/Glass/Stroke(Outline)": 15
     },
-    "points": 465,
-    "sum": [17552.12, 2109.45]
+    "points": 479,
+    "sum": [18436.59, 1964.1]
   },
   "schlenk-tube-15 stopcock=all": {
     "bounds": [-18.67, -54.83, 103.83, 128.33],
-    "moment": [3498023.58, -481018.18],
-    "order": "f84629365aabf7a4",
+    "moment": [3867535.65, -559733.96],
+    "order": "0ca66af16f3b9f26",
     "passes": {
       "Body/Frosted/Fill": 1,
       "Body/Frosted/FillStroke(Outline)": 1,
-      "Body/Frosted/Stroke(Hatch)": 2,
+      "Body/Frosted/Stroke(Hatch)": 3,
       "Body/Glass/FillStroke(Outline)": 1,
       "Body/Glass/Stroke(Detail)": 2,
       "Body/Ink/Fill": 3,
       "Glass/Glass/Fill": 15,
       "Outline/Glass/Stroke(Outline)": 15
     },
-    "points": 436,
-    "sum": [17804.12, -1634.15]
+    "points": 450,
+    "sum": [18688.59, -1779.5]
   },
   "schlenk-tube-15 stopcock=closed": {
     "bounds": [-18.67, -54.83, 103.83, 128.33],
-    "moment": [3524610.67, -492995.22],
-    "order": "ef526f00caed23da",
+    "moment": [3895035.77, -572080.13],
+    "order": "3612c61a9b74f06e",
     "passes": {
       "Body/Frosted/Fill": 1,
       "Body/Frosted/FillStroke(Outline)": 1,
-      "Body/Frosted/Stroke(Hatch)": 2,
+      "Body/Frosted/Stroke(Hatch)": 3,
       "Body/Glass/FillStroke(Outline)": 1,
       "Body/Glass/Stroke(Detail)": 2,
       "Body/Ink/Fill": 1,
       "Glass/Glass/Fill": 15,
       "Outline/Glass/Stroke(Outline)": 15
     },
-    "points": 437,
-    "sum": [17869.34, -1660.51]
+    "points": 451,
+    "sum": [18753.81, -1805.86]
   },
   "schlenk-tube-15 stopcock=down": {
     "bounds": [-18.67, -54.83, 103.83, 128.33],
-    "moment": [3390358.5, -464312.25],
-    "order": "c6d1bc4ad242fc3b",
+    "moment": [3756179.24, -542570.69],
+    "order": "a2ff7e4649457901",
     "passes": {
       "Body/Frosted/Fill": 1,
       "Body/Frosted/FillStroke(Outline)": 1,
-      "Body/Frosted/Stroke(Hatch)": 2,
+      "Body/Frosted/Stroke(Hatch)": 3,
       "Body/Glass/FillStroke(Outline)": 1,
       "Body/Glass/Stroke(Detail)": 2,
       "Body/Ink/Fill": 2,
       "Glass/Glass/Fill": 15,
       "Outline/Glass/Stroke(Outline)": 15
     },
-    "points": 432,
-    "sum": [17540.46, -1601.48]
+    "points": 446,
+    "sum": [18424.92, -1746.83]
   },
   "schlenk-tube-15 stopcock=side": {
     "bounds": [-18.67, -54.83, 103.83, 128.33],
-    "moment": [3395064.41, -470777.68],
-    "order": "27db2a67ca4fe119",
+    "moment": [3761048.49, -549290.93],
+    "order": "e3470fb60f20b8c5",
     "passes": {
       "Body/Frosted/Fill": 1,
       "Body/Frosted/FillStroke(Outline)": 1,
-      "Body/Frosted/Stroke(Hatch)": 2,
+      "Body/Frosted/Stroke(Hatch)": 3,
       "Body/Glass/FillStroke(Outline)": 1,
       "Body/Glass/Stroke(Detail)": 2,
       "Body/Ink/Fill": 2,
       "Glass/Glass/Fill": 15,
       "Outline/Glass/Stroke(Outline)": 15
     },
-    "points": 432,
-    "sum": [17552.12, -1619.68]
+    "points": 446,
+    "sum": [18436.59, -1765.03]
   },
   "setup reflux": {
     "bounds": [-155.17, -478.39, 48.45, 48.45],

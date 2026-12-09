@@ -254,6 +254,21 @@ impl ScfSettings {
             fixed_atoms: vec![],
         }
     }
+
+    /// The SCF's primitive-pair overlap screening: a pair of Gaussians with
+    /// exponents a, b at distance r is skipped when ab·r²/(a+b) exceeds it.
+    /// As axtb sets it: `integral_cutoff_xtb` for axtb conventions, tblite's
+    /// `integral_cutoff` for xtb 6.8, the fixed `INTCUT` for g-xTB.
+    pub fn primitive_cutoff(&self, method: Method, conventions: Conventions) -> f64 {
+        let accuracy = self.accuracy.unwrap_or(1.);
+        match (method, conventions) {
+            (Method::Gxtb, _) => 25.,
+            (_, Conventions::Axtb) => (25. - 10. * accuracy.log10()).max(20.),
+            (_, Conventions::Xtb68) => {
+                (25. - 10. * accuracy.clamp(1e-4, 1e3).log10()).clamp(5., 25.)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

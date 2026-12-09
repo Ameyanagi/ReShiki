@@ -3,6 +3,9 @@
 // The grid dimensions and sample count are checked when a field is created.
 #![allow(clippy::indexing_slicing)]
 
+mod surface_esp;
+pub use surface_esp::surface_esp;
+
 use super::{Look, Snapshot, draw, mesh};
 use reshiki_qcdata::Frame;
 use serde::{Deserialize, Serialize};
@@ -104,7 +107,7 @@ impl Lattice {
         }
     }
 
-    fn point(self, p: [f64; 3]) -> [f64; 3] {
+    pub(super) fn point(self, p: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| {
             self.origin[i] + (0..3).map(|j| p[j] * self.axes[j][i]).sum::<f64>()
         })

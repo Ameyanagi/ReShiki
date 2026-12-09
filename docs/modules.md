@@ -333,7 +333,7 @@ explains how the crates and modules fit together.
 - `src/calculation_model.rs`: Stage, align and apply a model produced for a calculation.
 - `src/calculation_model/refine.rs`: Prepare a gas-phase refinement and check its coordinates against the drawing.
 - `src/calculation_model/stages.rs`: Select the starting model and prepare, generate and stage its replacement.
-- `src/calculation_model/start.rs`: Blocking start geometry for a transition-state calculation on one molecule.
+- `src/calculation_model/start.rs`: Blocking start geometry for a calculation on one molecule.
 - `src/calculation_result.rs`: Convert calculation reports and stage their results as document edits.
 - `src/calculation_result/drawn.rs`: Attach finished results to their drawn species.
 - `src/calculation_result/ordinary.rs`: Build ordinary xTB worker jobs and turn their reports into stored results.
@@ -402,6 +402,7 @@ explains how the crates and modules fit together.
 - `src/cli/calculate.rs`: `reshiki --cli calculate`
 - `src/cli/commands.rs`: The command grammar and help text for `reshiki --cli`.
 - `src/cli/compose.rs`: `reshiki --cli compose`
+- `src/cli/conformers.rs`: Search and export conformers using the desktop calculation pipeline.
 - `src/cli/convert.rs`: `reshiki --cli convert`
 - `src/cli/cube.rs`: `calc --task orbitals --cube DIR`
 - `src/cli/export_input.rs`: Cartesian XYZ to quantum-chemistry input, without a drawing import.
@@ -424,6 +425,7 @@ explains how the crates and modules fit together.
 - `src/cli/ts/output.rs`: Transition-state table and optional machine-readable outputs.
 - `src/cli/ts/source.rs`: Admit a previous, verified GFN2 result without guessing legacy provenance.
 - `src/cli/ts/worker.rs`: Shared thread-affine workers used by CLI and desktop TS searches.
+- `src/cli/ts_rsk.rs`: Run a drawing's reaction using the desktop calculation and storage pipeline.
 - `src/clipboard.rs`: Explicit native Copy/Paste with editable and image representations.
 - `src/clipboard/browser.rs`: The browser's clipboard.
 - `src/clipboard/copy_as.rs`: Format-specific copy.
@@ -1071,6 +1073,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/look.rs`: How an orbital surface is drawn
 - `crates/model/src/models3d/surface/mesh.rs`: Closed surfaces of a signed scalar field, in model coordinates (Å).
 - `crates/model/src/models3d/surface/orbital.rs`: A molecular orbital in the model frame (Å), evaluated from normalized Gaussian AOs.
+- `crates/model/src/models3d/surface/orbital/density.rs`: Sample the spin-summed density on the same lattice used for orbitals.
 - `crates/model/src/models3d/surface/orbital/timing.rs`: Manual timings
 - `crates/model/src/models3d/surface/signing.rs`
 - `crates/model/src/models3d/surface/snapshot.rs`: Compact snapshots of the merged 2D shapes of an orbital surface.
@@ -1079,6 +1082,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/visible/runs.rs`
 - `crates/model/src/models3d/surface/volume.rs`: Imported scalar fields and the surface displayed on their molecular model.
 - `crates/model/src/models3d/surface/volume/samples_wire.rs`: Exact little-endian f32 samples in a bounded Base64 string.
+- `crates/model/src/models3d/surface/volume/surface_esp.rs`: Electrostatic potential sampled on a lattice for a density surface.
 - `crates/model/src/molecule_names.rs`: Native associations for locally verified chemical-name captions.
 - `crates/model/src/molecule_names/axis_markers.rs`: Private naming identity for CIP-labelled biaryl axes.
 - `crates/model/src/molecule_names/identity.rs`: Canonical molecular identity, independent of document selection and captions.
@@ -1241,6 +1245,8 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/basis.rs`: Basis sets, molecular orbitals and the canonical atomic-orbital contract.
 - `crates/qcdata/src/capabilities.rs`: Method × task capabilities and calculation admission checks.
 - `crates/qcdata/src/compact.rs`: Compact encodings for floating-point arrays in their field's declared units.
+- `crates/qcdata/src/esp.rs`: Electron density and molecular electrostatic potential from stored Gaussian orbitals.
+- `crates/qcdata/src/esp/integrals.rs`: McMurchie–Davidson nuclear-attraction integrals for contracted Gaussians.
 - `crates/qcdata/src/excited.rs`: Electronic excited states and their reported orbital contributions.
 - `crates/qcdata/src/frame.rs`: Exact molecular frames, their SHA-256 identity, and trajectories.
 - `crates/qcdata/src/irc.rs`: Ordered intrinsic reaction coordinates, including the scalar data kept in light saves.
@@ -1259,6 +1265,7 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/walsh/ibo/localize.rs`: Fourth-power Pipek–Mezey localization on Löwdin populations of the xTB valence basis.
 - `crates/qcdata/src/walsh/ibo/pairs.rs`: Resolve the σ and π components of a two-orbital bond before path tracking.
 - `crates/qcdata/src/walsh/ibo/path.rs`: Localize and phase-align each occupied spin space across successive IRC geometries.
+- `crates/qcdata/src/walsh/ibo/single.rs`: IBO-style localized orbitals of one geometry, and the makeup of each occupied MO, or path frame's occupied track, from the localized orbitals.
 - `crates/qcdata/src/walsh/overlap.rs`: Contracted Gaussian two-center overlaps in canonical xTB AO order.
 - `crates/qcdata/src/walsh/symmetry.rs`: Whole-path mirror symmetry and qualitative Woodward–Hoffmann correlations.
 - `crates/qcdata/src/walsh/symmetry/ao.rs`: Reflection of real solid harmonics.
@@ -1280,11 +1287,13 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/conformers.rs`: Conformer search settings and the desktop and Python pipeline.
 - `crates/xtb-jobs/src/conformers/export.rs`: Conformers in energy order, with thermal populations and XYZ labels.
 - `crates/xtb-jobs/src/conformers/pipeline.rs`: Conformer sampling, clustering and xTB ranking.
+- `crates/xtb-jobs/src/conformers/request.rs`: Run a conformer search from a drawing for blocking clients.
 - `crates/xtb-jobs/src/conformers/rows.rs`: Statistics of the retained, saved ensemble, in trajectory order.
 - `crates/xtb-jobs/src/failure.rs`
 - `crates/xtb-jobs/src/lib.rs`: Shared xTB calculations and conformer searches for desktop and Python clients.
 - `crates/xtb-jobs/src/method.rs`: Apply a method's capabilities to the options supplied by clients.
 - `crates/xtb-jobs/src/orbitals.rs`: Recompute the coefficient rows of a stored xTB result.
+- `crates/xtb-jobs/src/report.rs`: Full-precision JSON data for xTB results and their geometries.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
 - `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.

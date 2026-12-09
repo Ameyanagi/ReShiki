@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-reducer-1-4-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-reducer",
   "variant": {
     "tube": "1/4 in OD",
@@ -172,7 +172,7 @@
       "layer": "front",
       "depth": -1,
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M7.265 -1.016L18.415 -1.016M7.265 1.016L18.415 1.016",
       "when": {
         "view": [

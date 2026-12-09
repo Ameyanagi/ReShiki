@@ -4917,6 +4917,7 @@ dependencies = [
  "reshiki-optimize",
  "reshiki-qcdata",
  "reshiki-xtb-worker",
+ "serde",
  "serde_json",
  "tokio",
 ]

@@ -31,6 +31,7 @@ has every help text as the program prints it.
 | [analyze](#analyze)               | Print molecular properties as one JSON line                       |
 | [predict-nmr](#predict-nmr)       | Print predicted NMR shifts as one JSON line                       |
 | [calculate](#calculate)           | Print a compact xTB calculation summary as one JSON line          |
+| [conformers](#conformers)         | Search one molecule and write ranked conformers as XYZ            |
 | [read-output](#read-output)       | Print quantum-chemistry job summaries as one JSON line            |
 | [export-input](#export-input)     | Write a quantum-chemistry input from an XYZ structure             |
 | [name](#name)                     | Print the systematic name of a structure                          |
@@ -54,7 +55,9 @@ has every help text as the program prints it.
 - `--` ends the options. Every argument after it is the input, so a file
   whose name starts with `-` still works: `reshiki --cli analyze -- -sample.mol`.
 - A lone `-` means standard input, or standard output after `-o`.
-- Usage errors are found before anything is read or written.
+- Exit 2 means the command line, including the selected object, needs to change.
+  Not every flag problem uses it: a charge or spin the method cannot run, such as
+  `--method gfnff --uhf 2`, exits 1.
 
 ## Input
 
@@ -591,6 +594,78 @@ atoms or 200 for a task that computes frequencies. The calculation deadline
 is 30 minutes. This command requires a build with xTB. A build without it
 writes `reshiki: xTB is not included in this build` to stderr and exits 1.
 
+### conformers
+
+```text
+reshiki --cli conformers (INPUT | - | --smiles S) [--from FORMAT] [--object ID]
+    [--minimizer mmff94s|mmff94|uff|gfnff|gfn2] [--method gfn2|gxtb|gfnff]
+    [--alpb NAME | --gbsa NAME] [--charge N] [--uhf N]
+    [--starts N] [--window KCAL] [--representatives N] [--diversity fine|normal|coarse] [--per-cluster 1|3]
+    [--keep N] [--seed N] [--threads N] -o OUT.xyz [--json REPORT.json] [--force]
+```
+
+Search one bonded molecule with the desktop's Calculate → Conformers pipeline
+in a build with xTB. Give SMILES or a structure file such as MOL, single-record
+SDF, CDXML or ReShiki `.rsk`. Read standard input with `-` and `--from FORMAT`,
+as for [convert](#convert). To search one component of a drawing, pass its
+atom or molecule group ID to `--object`. The search reuses a current 3D model
+or builds a new model with the desktop's preparation settings.
+Charge and spin come from the drawing unless overridden. If xTB refines a new
+starting model, the search can adjust the drawn spin to match the electron count.
+GFN-FF runs closed shells in the gas phase.
+
+The defaults are 100 ETKDG starts minimized with MMFF94s, normal diversity
+(0.75 Å heavy-atom RMSD), a 15 kcal/mol window, up to 20 representatives, and
+one start per cluster. GFN2-xTB in the gas phase re-ranks the representatives.
+An xTB minimizer sets the method for the whole search and keeps the lowest
+member of each cluster before ranking. Auto threads use the available CPUs up
+to eight. `--seed` sets the ETKDG base seed, which defaults to the desktop
+card's fixed seed (5395275).
+
+| Option                | Command    | Meaning                                                                  |
+| --------------------- | ---------- | ------------------------------------------------------------------------ |
+| `--smiles S`          | conformers | Read a SMILES string instead of a file or standard input.                |
+| `--from FORMAT`       | conformers | Choose the input format. Required for standard input.                    |
+| `--object ID`         | conformers | Select the molecule identified by an atom or molecule group.             |
+| `--minimizer METHOD`  | conformers | Minimize starts with `mmff94s`, `mmff94`, `uff`, `gfnff` or `gfn2`.      |
+| `--method METHOD`     | conformers | Re-rank with `gfn2`, `gxtb` or `gfnff` when using a classical minimizer. |
+| `--alpb NAME`         | conformers | Use the named ALPB solvent.                                              |
+| `--gbsa NAME`         | conformers | Use the named GBSA solvent.                                              |
+| `--charge N`          | conformers | Override the drawn charge.                                               |
+| `--uhf N`             | conformers | Override the drawn number of unpaired electrons.                         |
+| `--starts N`          | conformers | Generate 1 to 300 starts.                                                |
+| `--window KCAL`       | conformers | Keep starts within 0.1 to 100 kcal/mol of the lowest minimized start.    |
+| `--representatives N` | conformers | Re-rank up to 60 representatives.                                        |
+| `--diversity LEVEL`   | conformers | Use `fine` (0.5 Å), `normal` (0.75 Å) or `coarse` (1.25 Å).              |
+| `--per-cluster N`     | conformers | Re-rank the lowest 1 or 3 starts per cluster.                            |
+| `--keep N`            | conformers | Write up to N ranked conformers.                                         |
+| `--seed N`            | conformers | Use a nonnegative ETKDG base seed.                                       |
+| `--threads N`         | conformers | Run 1 to 8 xTB jobs concurrently.                                        |
+| `-o OUT.xyz`          | conformers | Write a multi-frame XYZ. Required.                                       |
+| `--json REPORT.json`  | conformers | Write a JSON report for the same conformers.                             |
+| `--force`             | conformers | Replace existing output files.                                           |
+
+The XYZ contains the lowest-energy conformer first. Its comments give
+relative energy, population, cluster size, charge, multiplicity and absolute
+energy in Eh. The title comes from the molecule label, the file stem for
+`.rsk`, `.cdxml`, `.cdx` and `.mol` files, or the molecular formula, in that order.
+By default the command writes up to 20 ranked conformers. `--keep N` limits
+both outputs to the lowest N, within the desktop's
+32-conformer export limit. Populations are calculated over the conformers
+written. The JSON report adds the method, start and cluster counts,
+re-ranking counts, notes, best optimization, ranked conformer data,
+base seed and ReShiki version. Its `xyz` field contains the exported XYZ. The
+command prints a short summary to stdout and notes to stderr. Output paths
+must be new unless you pass `--force`.
+XYZ input is refused because the search needs bonds.
+
+```sh
+reshiki --cli conformers --smiles 'CCCCC' -o pentane.xyz
+reshiki --cli conformers mixture.rsk --object 12 --keep 1 -o lowest.xyz --json conformers.json
+```
+
+See the [full command help](agent-reference.md#reshiki---cli-conformers).
+
 ## read-output
 
 ```text
@@ -1015,7 +1090,7 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
     [--thermo-temperature K] [--gradient] [--wbo]
-    [--cube DIR [--orbitals LIST] [--spacing BOHR]] FILE.xyz
+    [--cube DIR [--orbitals LIST] [--spacing BOHR]] [--localize ibo] FILE.xyz
 ```
 
 Runs one GFN2-xTB (default), GFN-FF or g-xTB 2.0.1 calculation through the
@@ -1023,7 +1098,8 @@ Runs one GFN2-xTB (default), GFN-FF or g-xTB 2.0.1 calculation through the
 atoms, Ångström). It has no MCP tool. `--task` is `energy` (default),
 `gradient`, `hessian` (with vibrations and thermochemistry, at most 200 atoms)
 or `orbitals` (every coefficient row and the basis; `--cube DIR` also writes
-chosen orbitals as Gaussian cube files); `--gradient` and `--wbo`
+chosen orbitals as Gaussian cube files, and `--localize ibo` adds the
+localized orbitals and each occupied MO's share of them); `--gradient` and `--wbo`
 (bond orders) add to any task; `--energy` is accepted for compatibility.
 `--scf-retry K[:N]` repeats to build an SCF retry ladder. g-xTB in solvent
 needs `--solvent-correction gfn2`. GFN-FF takes no solvent, SCF settings,
@@ -1260,6 +1336,46 @@ reshiki --cli ts --refine gxtb --from results --out-dir refined
 reshiki --cli ts --refine gxtb --ts TS.xyz --reactant hcn.xyz --product hnc.xyz --out-dir refined
 ```
 
+### Search a drawing
+
+```text
+reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
+    [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+```
+
+Drawing mode runs one arrow using the desktop Calculate card's defaults. The
+arrow must be forward, equilibrium or bent and have a valid reaction preview.
+Omit `--arrow` when exactly one arrow qualifies. Otherwise the command lists
+the arrows with their stable IDs and reaction previews. Resting-state schemes
+require the desktop app.
+
+Use `--pin A:B` for each reactant/product atom pair to fix, using drawing atom
+IDs. `--accept-proposed` confirms an ambiguous mapping or a drawn endpoint
+marked as a transition state. If Calculate switches to endpoint energy because
+the automatic map cannot support a barrier, the command warns and runs the
+endpoint jobs. If an endpoint optimization changes stereochemistry, its result
+is discarded unless `--keep-stereo-change` is set.
+The command prints review warnings and calculation diagnostics on stderr.
+
+The saved level supplies the method and solvent, with GFN2-xTB in the gas
+phase as the default. `--method` and `--solvent` save overrides to the drawing.
+Use `--solvent gas` to clear the saved solvent. A barrier requires GFN2-xTB or
+g-xTB. `--unit` applies to the summary and any refreshed reaction profiles.
+The default is kcal/mol.
+
+Use `-o OUT.rsk` for a new file. An existing output requires `--force`.
+With only `--force`, the command saves in place. The drawing is saved once after
+calculation, including available path orbitals. New calculation results use
+the desktop's light save format unless `--keep-full` is set. Discovered-route
+segments use the desktop's light format.
+
+Exit 0 means the search verified a transition state or a discovered route.
+Exit 1 includes unverified searches, endpoint-only calculations and failures.
+An unverified search can still be saved along with independently optimized
+endpoints. Exit 2 means a usage, arrow selection or review error. If nothing
+was stored, the destination is left untouched.
+
 ## path-orbitals
 
 ```text
@@ -1322,6 +1438,18 @@ The JSON object (`schema_version` 1) has these keys:
 | `symmetry`  | `status` (`labelled`; `unavailable`, with the `reason`; or `not_requested` for `--diagram energy`), `mirrors`, `legend`, `note`, `crossings` (the rings the Symmetry view draws: filled–empty crossings of different symmetry, with the two `samples` they lie between, `coordinate`, `energy_ev` and `resolved`, false where the path is too coarse to place it), and in the `wh` view `correlation`: the `verdict` (`allowed`, `forbidden` or `unknown`), its `text`, `columns`, the `samples` read, and `levels` with their energies, labels and electrons. |
 | `ibos`      | `status`, `warning`, `listed` (how many the tab lists), and the localized `tracks` ranked by the electrons they move: `label` ("π C1=C2 → σ C1–C6 · 0.95 e", atoms named by element and XYZ number), `transferred_electrons`, `population_change` per frame (the tab's sparkline), `populations` per frame and atom, the candidate curly `arrow`, and each change of character.                                                                                                                                                                                |
 
+Each frame also has `ibo_weights`, the makeup of every occupied canonical
+track there from the localized orbitals. With `status` `complete`, `rows` has
+one entry per occupied track (one per occupied spin for open shells that share
+spatial orbitals): `track` (the `tracks` id), `spin`, `weights` (squared
+overlaps keyed by the localized track's `rank`, those below 0.001 left out)
+and `sum` over all of them. The sum is reported as is: the localized orbitals
+span the occupied space at that frame, so a row sums to 1 unless tracking mixed
+occupied and virtual parts into that level, which lowers it. A level that
+simply swaps across the Fermi level joins or leaves `rows`. `status` is
+`not_run` when the path was never localized, and `unavailable` when
+localization failed or the path keeps no coefficients (a light save).
+
 With `--coefficients`, each frame also has `basis` and `coefficients` (track id to
 its AO row), and each localized track its rows per frame.
 
@@ -1375,7 +1503,7 @@ Messages go to standard error, one per line:
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0    | Success                                                                                                                                            |
 | 1    | The operation failed, the input could not be read, the output could not be written (or exists, without `--force`), or standard output closed early |
-| 2    | A usage error, including an invalid `RESHIKI_AGENT_HEAP_MB`. Nothing was read or written.                                                          |
+| 2    | A usage error, including an invalid `RESHIKI_AGENT_HEAP_MB` or an existing conformer output without `--force`.                                     |
 | 75   | The memory ceiling was reached. Standard error has a `RESHIKI_HEAP_LIMIT <budget> <used> <requested>` line.                                        |
 
 ## Memory ceiling

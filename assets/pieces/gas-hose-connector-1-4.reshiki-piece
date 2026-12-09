@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-hose-connector-1-4",
-  "revision": 1,
+  "revision": 2,
   "family": "gas-hose-connector",
   "variant": {
     "tube_od": "1/4 in OD",
@@ -126,63 +126,6 @@
       "depth": 4
     },
     {
-      "id": "shank-highlight",
-      "layer": "back",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-22.5 -2.2225L-5.8 -2.2225L-5.8 -1.1112L-22.5 -1.1112Z",
-      "color": [
-        239,
-        244,
-        248
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 1,
-      "style": "shaded"
-    },
-    {
-      "id": "hex-highlight",
-      "layer": "back",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-4.7 -6.45L0.6 -6.45L0.6 -4.0635L-4.7 -4.0635Z",
-      "color": [
-        240,
-        245,
-        248
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 2,
-      "style": "shaded"
-    },
-    {
-      "id": "hex-shadow",
-      "layer": "back",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-4.7 4.0635L0.6 4.0635L0.6 6.45L-4.7 6.45Z",
-      "color": [
-        164,
-        185,
-        199
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 2,
-      "style": "shaded"
-    },
-    {
       "id": "barb-rib-edges",
       "layer": "back",
       "material": "ink",
@@ -194,25 +137,6 @@
         ]
       },
       "depth": 3
-    },
-    {
-      "id": "barb-highlights",
-      "layer": "back",
-      "material": "metal",
-      "role": "fill",
-      "path": "M3.65 -3.45L6.3346 -2.925L5.8924 -2.475L3.65 -3.05ZM7.67 -3.45L10.3546 -2.925L9.9124 -2.475L7.67 -3.05ZM11.69 -3.45L14.3746 -2.925L13.9324 -2.475L11.69 -3.05ZM15.71 -3.45L18.3946 -2.925L17.9524 -2.475L15.71 -3.05ZM19.73 -3.45L22.4146 -2.925L21.9724 -2.475L19.73 -3.05Z",
-      "color": [
-        239,
-        244,
-        248
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 2,
-      "style": "shaded"
     },
     {
       "id": "section-hatch",
