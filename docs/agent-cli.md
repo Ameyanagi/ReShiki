@@ -1090,7 +1090,7 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
     [--thermo-temperature K] [--gradient] [--wbo]
-    [--cube DIR [--orbitals LIST] [--spacing BOHR]] FILE.xyz
+    [--cube DIR [--orbitals LIST] [--spacing BOHR]] [--localize ibo] FILE.xyz
 ```
 
 Runs one GFN2-xTB (default), GFN-FF or g-xTB 2.0.1 calculation through the
@@ -1098,7 +1098,8 @@ Runs one GFN2-xTB (default), GFN-FF or g-xTB 2.0.1 calculation through the
 atoms, Ångström). It has no MCP tool. `--task` is `energy` (default),
 `gradient`, `hessian` (with vibrations and thermochemistry, at most 200 atoms)
 or `orbitals` (every coefficient row and the basis; `--cube DIR` also writes
-chosen orbitals as Gaussian cube files); `--gradient` and `--wbo`
+chosen orbitals as Gaussian cube files, and `--localize ibo` adds the
+localized orbitals and each occupied MO's share of them); `--gradient` and `--wbo`
 (bond orders) add to any task; `--energy` is accepted for compatibility.
 `--scf-retry K[:N]` repeats to build an SCF retry ladder. g-xTB in solvent
 needs `--solvent-correction gfn2`. GFN-FF takes no solvent, SCF settings,

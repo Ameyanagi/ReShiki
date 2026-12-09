@@ -36,6 +36,10 @@ mod render_orbital;
 #[path = "xtb/cube.rs"]
 mod cube;
 
+#[cfg(feature = "xtb")]
+#[path = "xtb/ibo.rs"]
+mod ibo;
+
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_reshiki"))
 }

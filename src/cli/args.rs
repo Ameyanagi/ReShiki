@@ -88,6 +88,8 @@ pub(crate) struct Calc {
     pub(crate) thermo_temperature_k: Option<f64>,
     pub(crate) threads: u32,
     pub(crate) cube: Option<CubeRequest>,
+    /// `--localize ibo`: IBO-style localized orbitals and each occupied MO's makeup.
+    pub(crate) localize: bool,
 }
 
 /// `calc --task orbitals --cube DIR`: which orbitals, how finely sampled.
@@ -590,6 +592,12 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
                 .transpose()?,
         }),
     };
+    let localize = match options.localize.as_deref().map(OsStr::to_str) {
+        None => false,
+        Some(Some("ibo")) if task == CalcTask::Orbitals => true,
+        Some(Some("ibo")) => return Err("--localize needs --task orbitals".into()),
+        _ => return Err("--localize must be ibo".into()),
+    };
     Ok(Calc {
         file,
         task,
@@ -604,6 +612,7 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
         thermo_temperature_k,
         threads,
         cube,
+        localize,
     })
 }
 
@@ -1590,6 +1599,7 @@ struct Options {
     keep_full: bool,
     out_dir: Option<OsString>,
     cube: Option<OsString>,
+    localize: Option<OsString>,
     orbitals: Option<OsString>,
     spacing: Option<OsString>,
     json_file: Option<OsString>,
@@ -1723,6 +1733,7 @@ fn parse_options(
                 "--workers" => options.workers = Some(value),
                 "--out-dir" => options.out_dir = Some(value),
                 "--cube" => options.cube = Some(value),
+                "--localize" => options.localize = Some(value),
                 "--orbitals" => options.orbitals = Some(value),
                 "--spacing" => options.spacing = Some(value),
                 "--json" => options.json_file = Some(value),
