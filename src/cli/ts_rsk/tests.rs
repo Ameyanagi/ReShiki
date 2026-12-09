@@ -476,17 +476,7 @@ fn a_two_to_two_rerun_optimizes_each_reactant_outside_the_complex() {
 #[cfg(feature = "test-fixtures")]
 #[test]
 fn a_two_to_two_search_places_its_saddle_on_a_linked_profile() {
-    let (doc, _) = sn2_search(SN2, &[]);
-    let reaction = crate::reactions::preview(&doc, 19).unwrap();
-    let mut graphic =
-        serde_json::from_slice::<serde_json::Value>(ETHANE).unwrap()["graphics"][0].clone();
-    graphic["id"] = doc.next_id().into();
-    graphic["energy_profile"]["source"] = 19.into();
-    graphic["energy_profile"]["source_key"] =
-        crate::reaction_profile::source_key(&doc, &reaction).into();
-    let mut input = serde_json::to_value(&doc).unwrap();
-    input["graphics"].as_array_mut().unwrap().push(graphic);
-    let (doc, _) = sn2_search(&serde_json::to_vec(&input).unwrap(), &[]);
+    let doc = sn2_with_linked_profile();
     let search = doc
         .science
         .results
@@ -560,6 +550,83 @@ fn a_blocked_two_to_two_keeps_its_species_energies() {
     let again: Document = serde_json::from_slice(&again).unwrap();
     assert_eq!(again.science.results.len(), doc.science.results.len());
     assert!(output.contains("No new calculation result · "), "{output}");
+}
+
+/// A verified gas search with its linked profile, its saddle set as the
+/// zero, then a water rerun whose species finish but whose search fails:
+/// the command line keeps the gas profile and its zero, as the desktop does,
+/// rather than a two-state profile in water. No option makes a search fail
+/// on demand, so this runs the refresh that path makes on a water rerun's
+/// species with its search taken out.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_failed_solvent_rerun_keeps_the_gas_profile() {
+    let mut gas = sn2_with_linked_profile();
+    let figure = gas
+        .graphics
+        .iter_mut()
+        .find_map(|graphic| graphic.energy_profile.as_deref_mut())
+        .unwrap();
+    assert_eq!(figure.states.len(), 3);
+    assert!(figure.set_zero(1));
+    let (water, _) = sn2_search(&serde_json::to_vec(&gas).unwrap(), &["--solvent", "water"]);
+    let search = water
+        .science
+        .results
+        .iter()
+        .rev()
+        .find(|stored| crate::xtb_data::ts::saved_search(&stored.result).is_some())
+        .map(|stored| Arc::clone(&stored.result))
+        .unwrap();
+    let species = EndpointResult::saved_separated(&water, &search).expect("water species");
+    let mut failed = water;
+    failed
+        .science
+        .results
+        .retain(|stored| !Arc::ptr_eq(&stored.result, &search));
+    failed.graphics.clone_from(&gas.graphics);
+
+    let Command::TsRsk(command) = parsed(&[
+        "--rsk",
+        "in.rsk",
+        "--force",
+        "--arrow",
+        "19",
+        "--accept-proposed",
+        "--solvent",
+        "water",
+    ])
+    .unwrap() else {
+        panic!("expected drawing mode")
+    };
+    // Species names come from the naming worker, as in the command line.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _names = runtime.enter();
+    let reaction = select_arrow(&failed, Some(19)).unwrap();
+    let (_, reviewed) = review_arrow(&failed, &reaction, &command, &mut |_| {}).unwrap();
+    let labels = ProfileLabels {
+        names: SpeciesNames::collect(&failed, [&reaction]),
+        unit: EnergyUnit::default(),
+    };
+    let reset = labels.refresh_arrow(&mut failed, 19, None, Some((&reviewed.species, &species)));
+    assert!(!reset, "the zero stays on the saddle");
+    assert_eq!(failed.graphics, gas.graphics, "the gas profile stays");
+}
+
+/// The SN2 search, then again with a profile linked to its arrow.
+#[cfg(feature = "test-fixtures")]
+fn sn2_with_linked_profile() -> Document {
+    let (doc, _) = sn2_search(SN2, &[]);
+    let reaction = crate::reactions::preview(&doc, 19).unwrap();
+    let mut graphic =
+        serde_json::from_slice::<serde_json::Value>(ETHANE).unwrap()["graphics"][0].clone();
+    graphic["id"] = doc.next_id().into();
+    graphic["energy_profile"]["source"] = 19.into();
+    graphic["energy_profile"]["source_key"] =
+        crate::reaction_profile::source_key(&doc, &reaction).into();
+    let mut input = serde_json::to_value(&doc).unwrap();
+    input["graphics"].as_array_mut().unwrap().push(graphic);
+    sn2_search(&serde_json::to_vec(&input).unwrap(), &[]).0
 }
 
 #[cfg(feature = "test-fixtures")]

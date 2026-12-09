@@ -4237,50 +4237,8 @@ fn a_command_line_two_to_two_opens_as_the_desktop_saves_it() {
     let Some(executable) = std::env::var_os("RESHIKI_NAMING_HELPER") else {
         return;
     };
-    let sn2: &[u8] = include_bytes!(
-        "../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
-    );
-    let ethane: &[u8] = include_bytes!(
-        "../../../../tests/fixtures/transition-state-endpoints/ethane-linked-profile.rsk"
-    );
     let arrow = 19;
-    let run = |input: &[u8]| {
-        let directory = tempfile::tempdir().unwrap();
-        let (source, output) = (
-            directory.path().join("in.rsk"),
-            directory.path().join("out.rsk"),
-        );
-        std::fs::write(&source, input).unwrap();
-        let status = std::process::Command::new(&executable)
-            .args(["--cli", "ts", "--rsk"])
-            .arg(&source)
-            .args([
-                "--method",
-                "gfn2",
-                "--arrow",
-                "19",
-                "--accept-proposed",
-                "-o",
-            ])
-            .arg(&output)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        std::fs::read(output).unwrap()
-    };
-    // The search, then again with a profile linked to the arrow.
-    let first = Document::from_native_file(&run(sn2)).unwrap();
-    let reaction = reshiki::reactions::preview(&first, arrow).unwrap();
-    let mut graphic =
-        serde_json::from_slice::<serde_json::Value>(ethane).unwrap()["graphics"][0].clone();
-    graphic["id"] = first.next_id().into();
-    graphic["energy_profile"]["source"] = arrow.into();
-    graphic["energy_profile"]["source_key"] =
-        reshiki::reaction_profile::source_key(&first, &reaction).into();
-    let mut input =
-        serde_json::from_slice::<serde_json::Value>(&first.file_json().unwrap()).unwrap();
-    input["graphics"].as_array_mut().unwrap().push(graphic);
-    let mut saved = Document::from_native_file(&run(&serde_json::to_vec(&input).unwrap())).unwrap();
+    let mut saved = sn2_with_linked_profile(&executable);
     let linked = saved
         .graphics
         .iter()
@@ -4328,6 +4286,113 @@ fn a_command_line_two_to_two_opens_as_the_desktop_saves_it() {
         assert_eq!(placed.geometry.is_some(), linked.geometry.is_some());
     }
     assert_eq!(placed.states.len(), 3, "reactant, TS and product");
+}
+
+/// `ts --rsk` on the SN2 arrow with the built command line `executable`.
+fn sn2_cli(executable: &std::ffi::OsStr, input: &[u8], flags: &[&str]) -> Vec<u8> {
+    let directory = tempfile::tempdir().unwrap();
+    let (source, output) = (
+        directory.path().join("in.rsk"),
+        directory.path().join("out.rsk"),
+    );
+    std::fs::write(&source, input).unwrap();
+    let process = std::process::Command::new(executable)
+        .args(["--cli", "ts", "--rsk"])
+        .arg(&source)
+        .args(["--method", "gfn2", "--arrow", "19", "--accept-proposed"])
+        .args(flags)
+        .arg("-o")
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(
+        process.status.success(),
+        "{}",
+        String::from_utf8_lossy(&process.stderr)
+    );
+    std::fs::read(output).unwrap()
+}
+
+/// The SN2 search, then again with a profile linked to its arrow.
+fn sn2_with_linked_profile(executable: &std::ffi::OsStr) -> Document {
+    let sn2: &[u8] = include_bytes!(
+        "../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    );
+    let ethane: &[u8] = include_bytes!(
+        "../../../../tests/fixtures/transition-state-endpoints/ethane-linked-profile.rsk"
+    );
+    let first = Document::from_native_file(&sn2_cli(executable, sn2, &[])).unwrap();
+    let reaction = reshiki::reactions::preview(&first, 19).unwrap();
+    let mut graphic =
+        serde_json::from_slice::<serde_json::Value>(ethane).unwrap()["graphics"][0].clone();
+    graphic["id"] = first.next_id().into();
+    graphic["energy_profile"]["source"] = 19.into();
+    graphic["energy_profile"]["source_key"] =
+        reshiki::reaction_profile::source_key(&first, &reaction).into();
+    let mut input =
+        serde_json::from_slice::<serde_json::Value>(&first.file_json().unwrap()).unwrap();
+    input["graphics"].as_array_mut().unwrap().push(graphic);
+    let input = serde_json::to_vec(&input).unwrap();
+    Document::from_native_file(&sn2_cli(executable, &input, &[])).unwrap()
+}
+
+/// The linked SN2 profile with its saddle set as the energy zero, then the
+/// search again in water from the command line: the file keeps the zero on
+/// the saddle and holds the profile the desktop places from the same
+/// calculations.
+#[test]
+fn a_command_line_solvent_rerun_keeps_a_manual_saddle_zero() {
+    let Some(executable) = std::env::var_os("RESHIKI_NAMING_HELPER") else {
+        return;
+    };
+    let arrow = 19;
+    let mut gas = sn2_with_linked_profile(&executable);
+    let figure = gas
+        .graphics
+        .iter_mut()
+        .find_map(|graphic| graphic.energy_profile.as_deref_mut())
+        .unwrap();
+    assert_eq!(figure.states.len(), 3);
+    assert!(figure.set_zero(1));
+    let mut water = Document::from_native_file(&sn2_cli(
+        &executable,
+        &gas.file_json().unwrap(),
+        &["--solvent", "water"],
+    ))
+    .unwrap();
+    let linked = water
+        .graphics
+        .iter()
+        .position(|graphic| graphic.energy_profile.is_some())
+        .unwrap();
+    let linked = water.graphics.remove(linked).energy_profile.unwrap();
+    assert_eq!(
+        linked.reference.as_ref().and_then(|zero| zero.state),
+        Some(1),
+        "the saddle stays the zero"
+    );
+
+    let mut app = reaction_app(water, arrow);
+    app.xtb_place_energy_profile(Some(arrow));
+    let placed = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|graphic| graphic.energy_profile.as_deref())
+        .expect("a profile is placed");
+    assert_eq!(placed.states.len(), 3, "reactant, TS and product");
+    assert_eq!(placed.states.len(), linked.states.len());
+    let saddle = placed.states[1].energy_kcal;
+    for (placed, linked) in placed.states.iter().zip(&linked.states) {
+        assert_eq!(placed.kind, linked.kind);
+        assert!(
+            (placed.energy_kcal - saddle - linked.energy_kcal).abs() < 1e-6,
+            "{} vs {}",
+            placed.energy_kcal - saddle,
+            linked.energy_kcal
+        );
+    }
 }
 
 /// A saddle at another level than the card shows, as after Refine with

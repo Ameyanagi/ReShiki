@@ -37,7 +37,7 @@ pub fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {
 pub type ReactantFrame = (Arc<Frame>, Vec<Option<u64>>);
 
 /// Electronic and optional Gibbs reaction energies in kcal/mol.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Totals {
     pub level: Level,
     pub energy: f64,
@@ -49,6 +49,7 @@ pub struct Totals {
 }
 
 /// Independently optimized endpoint geometries and their totals.
+#[derive(Clone)]
 pub struct EndpointResult {
     pub totals: Totals,
     pub frames: [Vec<Arc<Frame>>; 2],
@@ -193,6 +194,42 @@ pub fn same_species(saved: &[Vec<Arc<Frame>>; 2], batch: &[Vec<Arc<Frame>>; 2]) 
         })
     };
     species(saved) == species(batch)
+}
+
+/// The newest of `batches` (species and their energies, newest first) that
+/// is a 2→2 search's separated reference: at its level, in the saddle's
+/// electronic state by the reviewed charges and spins, with a Gibbs energy
+/// when the search has one, and with the species saved with it, if any.
+pub fn separated_batch<'a>(
+    doc: &Document,
+    search: &CalcResult,
+    batches: impl IntoIterator<Item = (&'a [Species], EndpointResult)>,
+) -> Option<EndpointResult> {
+    let free_energy = saved_search(search)?.free_energy;
+    let state = doc
+        .science
+        .frame(&search.frame)
+        .map(|frame| (frame.charge, frame.multiplicity));
+    let saved = EndpointResult::from_search(doc, search);
+    batches
+        .into_iter()
+        .find(|(species, result)| {
+            result.totals.separated_barrier(search).is_some()
+                && result
+                    .totals
+                    .reactants
+                    .is_some_and(|(_, gibbs)| !free_energy || gibbs.is_some())
+                && crate::reactions::review::ts_state(
+                    species,
+                    crate::reactions::ts_plan::Side::Reactant,
+                )
+                .ok()
+                    == state
+                && saved
+                    .as_ref()
+                    .is_none_or(|saved| same_species(&saved.frames, &result.frames))
+        })
+        .map(|(_, result)| result)
 }
 
 /// The separated reactants saved with a 2→2 search (hartree); a

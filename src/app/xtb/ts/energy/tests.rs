@@ -2148,6 +2148,9 @@ fn swapped_spins_are_not_the_saved_species() {
         reactants.clone(),
         vec![frame(&[1, 2, 3], &[6, 8, 8], 3), frame(&[4], &[8], 1)],
     ];
-    assert!(same_species(&saved, &saved.clone()));
-    assert!(!same_species(&saved, &swapped));
+    assert!(reshiki::reaction_energy::same_species(
+        &saved,
+        &saved.clone()
+    ));
+    assert!(!reshiki::reaction_energy::same_species(&saved, &swapped));
 }

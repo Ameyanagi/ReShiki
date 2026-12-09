@@ -14,8 +14,7 @@ pub(super) use reshiki::reaction_energy::EndpointResult;
 pub(super) use reshiki::reaction_energy::saved_separated_barrier;
 use reshiki::reaction_energy::{Batch, StartError, Step, StopReason, Totals};
 pub(in crate::app::xtb) use reshiki::reaction_energy::{Input, scheme_reusable};
-use reshiki::reaction_energy::{same_species, saved_reactants, separated_barrier};
-use reshiki::reactions::ts_plan::Side;
+use reshiki::reaction_energy::{saved_reactants, separated_barrier};
 use reshiki::science;
 pub(in crate::app::xtb) use reshiki::xtb_data::species::Species;
 use std::sync::{Arc, Weak};
@@ -487,28 +486,19 @@ impl App {
         arrow: u64,
         search: &CalcResult,
     ) -> Option<EndpointResult> {
-        let free_energy = super::saved_search(search)?.free_energy;
-        let state = doc
-            .science
-            .frame(&search.frame)
-            .map(|frame| (frame.charge, frame.multiplicity));
-        let saved = EndpointResult::from_search(doc, search);
+        reshiki::reaction_energy::separated_batch(doc, search, self.xtb_species_batches(doc, arrow))
+    }
+
+    /// This session's species energies for `arrow`, newest first, with the
+    /// species each batch ran.
+    pub(super) fn xtb_species_batches<'a>(
+        &'a self,
+        doc: &Document,
+        arrow: u64,
+    ) -> impl Iterator<Item = (&'a [reshiki::xtb_data::species::Species], EndpointResult)> {
         self.xtb_energy_summaries(doc, arrow, None)
             .into_iter()
-            .find(|(summary, result)| {
-                result.totals.separated_barrier(search).is_some()
-                    && result
-                        .totals
-                        .reactants
-                        .is_some_and(|(_, gibbs)| !free_energy || gibbs.is_some())
-                    && reshiki::reactions::review::ts_state(summary.terms.species(), Side::Reactant)
-                        .ok()
-                        == state
-                    && saved
-                        .as_ref()
-                        .is_none_or(|saved| same_species(&saved.frames, &result.frames))
-            })
-            .map(|(_, result)| result)
+            .map(|(summary, result)| (summary.terms.species(), result))
     }
 
     /// The species a 2→2 search is measured from: this session's in the

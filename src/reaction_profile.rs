@@ -6,9 +6,14 @@ use crate::graphics::{
     EnergyProfileStep, EnergyUnit,
 };
 use crate::qcdata::{CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
-use crate::reaction_energy::{EndpointResult, reaction_energy_kcal};
+use crate::reaction_energy::{
+    EndpointResult, reaction_energy_kcal, saved_reactants, separated_barrier, separated_batch,
+};
 use crate::reactions::{self, Reaction, Role, review::balanced_hydrogen};
-use crate::xtb_data::ts::{method_name, optimized_reactant_energy, saved_search};
+use crate::science::Freshness;
+use crate::xtb_data::arrow::{bound_arrow, current_plan, saved_search_stale};
+use crate::xtb_data::species::Species;
+use crate::xtb_data::ts::{is_ts, method_name, optimized_reactant_energy, saved_search};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -134,6 +139,88 @@ pub fn resolved_profile(
         names(),
         unit,
     ))
+}
+
+/// What a reaction card answers for its arrow: its search, whether the
+/// drawing has changed since, the search's assessed barrier (kcal/mol),
+/// and the species energies the card shows.
+pub struct Answer<'a> {
+    pub search: Option<&'a CalcResult>,
+    pub stale: bool,
+    pub refined_kcal: Option<f64>,
+    pub batch: Option<&'a EndpointResult>,
+}
+
+/// The profile placed for `reaction`, as its card answers it; the desktop
+/// and the command line both place it from here. A current 2→2 saddle
+/// stands between its separated species: the newest of `species_batches`
+/// (newest first) that is its reference, else those saved with it, so the
+/// saddle and the product share one zero.
+pub fn arrow_profile<'b>(
+    doc: &Document,
+    reaction: &Reaction,
+    answer: Answer<'_>,
+    species_batches: impl IntoIterator<Item = (&'b [Species], EndpointResult)>,
+    names: impl FnOnce() -> [String; 2],
+    unit: EnergyUnit,
+) -> Option<EnergyProfile> {
+    let search = answer.search.zip(
+        answer
+            .search
+            .and_then(|r| search_energies(r, answer.refined_kcal)),
+    );
+    let saddle = answer
+        .search
+        .filter(|_| !answer.stale)
+        .zip(answer.refined_kcal)
+        .filter(|_| current_plan(doc, reaction.arrow).is_ok_and(|plan| plan.shape == (2, 2)));
+    let Some((result, complex)) = saddle else {
+        return resolved_profile(
+            doc,
+            reaction,
+            search,
+            answer.stale,
+            answer.batch,
+            names,
+            unit,
+        );
+    };
+    let batch = separated_batch(doc, result, species_batches);
+    let separated = batch
+        .as_ref()
+        .and_then(|batch| batch.totals.reactants)
+        .or_else(|| saved_reactants(result))
+        .and_then(|reactants| separated_barrier(result, reactants))
+        .map(|(separated, _)| separated);
+    if let Some(batch) = batch.or_else(|| EndpointResult::saved_separated(doc, result)) {
+        let saddle = separated.map(|separated| (result, separated, complex));
+        return Some(from_endpoints(doc, reaction, &batch, saddle, names(), unit));
+    }
+    let (_, (barrier, energy)) = search?;
+    Some(from_search(
+        doc,
+        reaction,
+        result,
+        Some(barrier),
+        energy,
+        separated,
+        names(),
+        unit,
+    ))
+}
+
+/// The newest search saved for `arrow` whose atoms still bind to it, as
+/// the card finds it, and whether the drawing has changed since it ran.
+pub fn saved_arrow_search(doc: &Document, arrow: u64) -> Option<(&Arc<CalcResult>, bool)> {
+    doc.science.results.iter().rev().find_map(|stored| {
+        let result = &stored.result;
+        let link = doc.science.attachment(stored.attachment)?;
+        let search = saved_search(result).filter(|search| search.arrow == Some(arrow))?;
+        (is_ts(result) && bound_arrow(doc, arrow, &link.atoms).is_some()).then(|| {
+            let stale = link.freshness(doc) == Freshness::Stale || saved_search_stale(doc, search);
+            (result, stale)
+        })
+    })
 }
 
 /// Build an arrow profile from the resolved energies and saved geometry of a search.

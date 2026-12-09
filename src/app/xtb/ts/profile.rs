@@ -387,59 +387,21 @@ impl App {
         reaction: &Reaction,
         answer: ReactionAnswer<'_>,
     ) -> Option<EnergyProfile> {
-        let names = || self.xtb_reaction_label(reaction.arrow).endpoint_names();
-        let unit = self.appearance.energy_unit;
-        let saddle = answer
-            .result
-            .filter(|_| !answer.stale)
-            .zip(
-                answer
+        reaction_profile::arrow_profile(
+            doc,
+            reaction,
+            reaction_profile::Answer {
+                search: answer.result.map(Arc::as_ref),
+                stale: answer.stale,
+                refined_kcal: answer
                     .presentation
                     .as_ref()
                     .and_then(|view| view.refined_kcal),
-            )
-            .filter(|_| super::review::two_to_two(doc, reaction.arrow));
-        if let Some((result, complex)) = saddle {
-            let separated = self
-                .xtb_separated_barrier(doc, reaction.arrow, result)
-                .map(|(separated, _)| separated);
-            // A 2→2 saddle is measured from its separated species, and its
-            // product comes from those same species: the newest batch that
-            // is that reference, else those saved with it, else the
-            // saddle's own energies, so the saddle and the product share
-            // one zero.
-            if let Some(batch) = self.xtb_separated_reference(doc, reaction.arrow, result) {
-                let saddle = separated.map(|separated| (result.as_ref(), separated, complex));
-                return Some(reaction_profile::from_endpoints(
-                    doc,
-                    reaction,
-                    &batch,
-                    saddle,
-                    names(),
-                    unit,
-                ));
-            }
-            let (barrier, energy) = answer.search_energies?;
-            return Some(reaction_profile::from_search(
-                doc,
-                reaction,
-                result,
-                Some(barrier),
-                energy,
-                separated,
-                names(),
-                unit,
-            ));
-        }
-        let search = answer.result.map(Arc::as_ref).zip(answer.search_energies);
-        reaction_profile::resolved_profile(
-            doc,
-            reaction,
-            search,
-            answer.stale,
-            answer.batch.as_ref(),
-            names,
-            unit,
+                batch: answer.batch.as_ref(),
+            },
+            self.xtb_species_batches(doc, reaction.arrow),
+            || self.xtb_reaction_label(reaction.arrow).endpoint_names(),
+            self.appearance.energy_unit,
         )
     }
 

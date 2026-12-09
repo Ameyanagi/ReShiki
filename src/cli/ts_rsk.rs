@@ -257,17 +257,22 @@ fn calculate(
                             doc,
                             details,
                             &start.launch.atoms,
-                            (assessment.refined_kcal, separated.as_ref()),
+                            (
+                                assessment.refined_kcal,
+                                separated
+                                    .as_ref()
+                                    .map(|(species, batch)| (species.as_slice(), batch)),
+                            ),
                             discovered,
                         )
                     },
                 )
                 .map_err(CliError::Failed)?;
-                let separated_energy = separated.as_ref().map(|batch| batch.totals.energy);
+                let separated_energy = separated.as_ref().map(|(_, batch)| batch.totals.energy);
                 // Saved with the search, as in the desktop, so a reopened
                 // card reads the barrier from the separated species.
                 let stored = match (stored, separated) {
-                    (Some(result), Some(batch))
+                    (Some(result), Some((_, batch)))
                         if batch.totals.separated_barrier(&result).is_some() =>
                     {
                         let index = doc
@@ -347,6 +352,7 @@ fn calculate(
     };
     let mut refreshed_profile = false;
     if let Some(species) = fallback {
+        let batch_species = species.clone();
         let endpoints = Batch::new(&doc, arrow_id, species, endpoint_task, level)
             .map_err(|error| match error {
                 StartError::InvalidTerms => {
@@ -377,7 +383,12 @@ fn calculate(
                     summary.verdict = "Endpoint energy only";
                 }
                 let mut refreshed = doc.clone();
-                if labels.refresh_arrow(&mut refreshed, arrow_id, None, Some(&endpoints)) {
+                if labels.refresh_arrow(
+                    &mut refreshed,
+                    arrow_id,
+                    None,
+                    Some((&batch_species, &endpoints)),
+                ) {
                     warn(diagnostics, "The profile energy zero was reset.");
                 }
                 if refreshed != doc {
@@ -561,7 +572,7 @@ fn encounter_start(
     threads: u32,
     cancel: &Cancel,
     diagnostics: &mut dyn FnMut(String),
-) -> Result<(Option<Start>, EndpointResult), String> {
+) -> Result<(Option<Start>, (Vec<Species>, EndpointResult)), String> {
     let mut batch = Batch::new(doc, frozen.arrow, species, task, frozen.search.level)
         .map_err(|_| "Review the reaction species before calculating its barrier".to_owned())?;
     let separated = run_batch(
@@ -578,7 +589,7 @@ fn encounter_start(
     let start = encounter_launch(doc, frozen, &batch, diagnostics)
         .map_err(|reason| diagnostics(format!("{ERROR_PREFIX}Barrier search failed: {reason}")))
         .ok();
-    Ok((start, separated))
+    Ok((start, (batch.species().to_vec(), separated)))
 }
 
 /// The encounter complex a 2→2 search starts from: the saved one when it
@@ -761,7 +772,7 @@ impl ProfileLabels {
         doc: &mut Document,
         details: &calculation_result::StoreDetails,
         atoms: &[Option<u64>],
-        (barrier, separated): (Option<f64>, Option<&EndpointResult>),
+        (barrier, separated): (Option<f64>, Option<(&[Species], &EndpointResult)>),
         discovered: Option<&DiscoveredPath>,
     ) -> bool {
         let Some(arrow_id) = details.reaction_arrow else {
@@ -790,48 +801,48 @@ impl ProfileLabels {
         reset
     }
 
+    /// `batch`: species energies this run calculated, with the species.
     fn refresh_arrow(
         &self,
         doc: &mut Document,
         arrow_id: u64,
         search: Option<(&Arc<CalcResult>, Option<f64>)>,
-        batch: Option<&EndpointResult>,
+        batch: Option<(&[Species], &EndpointResult)>,
     ) -> bool {
         let Some(reaction) = profile::linked_reaction(doc, arrow_id) else {
             return false;
         };
-        if !profile::is_new_arrow_answer(doc, search.map(|(r, _)| r), batch.is_some(), batch) {
+        let endpoints = batch.map(|(_, batch)| batch);
+        if !profile::is_new_arrow_answer(doc, search.map(|(r, _)| r), batch.is_some(), endpoints) {
             return false;
         }
-        let names = |doc: &Document| {
+        // The card's answer: this run's search, else the arrow's saved one,
+        // which the desktop's card keeps while species run.
+        let (result, stale, refined_kcal) = match search {
+            Some((result, barrier)) => (Some(Arc::clone(result)), false, barrier),
+            None => profile::saved_arrow_search(doc, arrow_id).map_or(
+                (None, false, None),
+                |(result, stale)| {
+                    let refined = assess_result(result, None).refined_kcal;
+                    (Some(Arc::clone(result)), stale, refined)
+                },
+            ),
+        };
+        let answer = profile::Answer {
+            search: result.as_deref(),
+            stale,
+            refined_kcal,
+            batch: endpoints,
+        };
+        let names = || {
             arrow::reaction_label(doc, Some(&reaction), |atoms| {
                 self.names.for_atoms(doc, atoms)
             })
             .endpoint_names()
         };
-        // A 2→2 saddle stands between its separated species at its barrier
-        // from them, as the desktop places it.
-        if let (Some((result, Some(complex))), Some(batch)) = (search, batch) {
-            let saddle = batch
-                .totals
-                .separated_barrier(result)
-                .map(|(separated, _)| (result.as_ref(), separated, complex));
-            let fresh =
-                profile::from_endpoints(doc, &reaction, batch, saddle, names(doc), self.unit);
-            return profile::refresh_arrow(doc, fresh);
-        }
-        let energies = search
-            .and_then(|(r, barrier)| Some((r.as_ref(), profile::search_energies(r, barrier)?)));
-        profile::resolved_profile(
-            doc,
-            &reaction,
-            energies,
-            false,
-            batch,
-            || names(doc),
-            self.unit,
-        )
-        .is_some_and(|fresh| profile::refresh_arrow(doc, fresh))
+        let species_batches = batch.map(|(species, batch)| (species, batch.clone()));
+        profile::arrow_profile(doc, &reaction, answer, species_batches, names, self.unit)
+            .is_some_and(|fresh| profile::refresh_arrow(doc, fresh))
     }
 }
 
@@ -923,7 +934,12 @@ fn run_batch(
             diagnostics,
             |_, staged, _| {
                 let endpoints = batch.finishing_result(staged);
-                labels.refresh_arrow(staged, arrow_id, None, endpoints.as_ref())
+                labels.refresh_arrow(
+                    staged,
+                    arrow_id,
+                    None,
+                    endpoints.as_ref().map(|e| (batch.species(), e)),
+                )
             },
         )?;
         if saved.is_none() {
