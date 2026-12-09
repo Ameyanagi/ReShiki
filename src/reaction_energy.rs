@@ -237,12 +237,12 @@ pub fn separated_batch<'a>(
 /// with it, paired with that reference to save. `stale` says whether the
 /// drawing has changed since a search ran. The desktop and the command line
 /// both save these, so a reopened card reads the reference a profile drew.
-pub fn separated_updates<'a>(
-    doc: &'a Document,
+pub fn separated_updates(
+    doc: &Document,
     arrow: u64,
     stale: impl Fn(&Arc<CalcResult>) -> bool,
     separated: impl Fn(&CalcResult) -> Option<EndpointResult>,
-) -> Vec<(&'a Arc<CalcResult>, EndpointResult)> {
+) -> Vec<(&Arc<CalcResult>, EndpointResult)> {
     if !crate::xtb_data::arrow::current_plan(doc, arrow).is_ok_and(|plan| plan.shape == (2, 2)) {
         return Vec::new();
     }
