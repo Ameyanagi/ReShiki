@@ -1,13 +1,12 @@
 use super::*;
 use crate::app::xtb::{View, orbitals::tests as orbitals, palette};
+use crate::app::{atom_text, cube};
 use iced::advanced::{renderer::Headless, widget::operation};
 use iced::{Rectangle, Size};
-#[cfg(feature = "xtb")]
 use iced_runtime::{Action as RuntimeAction, task::into_stream};
 use reshiki::models3d::surface::volume::{EspUnits, esp_labels};
-#[cfg(feature = "xtb")]
 use reshiki::{
-    document::{COMPUTED_ESP, Document},
+    document::{COMPUTED_ESP, Document, Point},
     models3d::{self, surface::volume::Kind},
 };
 
@@ -82,9 +81,7 @@ fn completion_checks_the_serial_epoch_and_result() {
     let serial = stage(&mut app);
     let _ = app.update(send(Action::Done(serial + 1, Ok(Box::new(volume.clone())))));
     assert_eq!(app.tab.doc, before);
-    if super::super::available() {
-        assert!(app.tab.xtb.esp.is_some());
-    }
+    assert!(app.tab.xtb.esp.is_some());
 
     let serial = stage(&mut app);
     app.tab.file_epoch += 1;
@@ -113,7 +110,103 @@ fn completion_checks_the_serial_epoch_and_result() {
     assert_eq!(app.tab.doc, before);
 }
 
-#[cfg(feature = "xtb")]
+#[test]
+fn selection_can_change_until_the_jobs_geometry_is_edited() {
+    let mut app = summary();
+    let other = app.tab.doc.add_atom("C", Point::new(150., 0.));
+    let serial = stage(&mut app);
+    let cancel = app.tab.xtb.esp.as_ref().unwrap().cancel.clone();
+    app.set_selection(vec![other]);
+    assert!(app.xtb_shown().is_none());
+    app.xtb_esp_sync();
+    assert_eq!(app.tab.xtb.esp.as_ref().unwrap().serial, serial);
+    assert!(!cancel.is_cancelled());
+
+    let model = &mut app.tab.doc.models[0];
+    let mut positions: Vec<_> = model
+        .frame_positions()
+        .iter()
+        .map(|p| p.map(f64::from))
+        .collect();
+    positions[0][0] += 0.1;
+    assert!(model.set_frame_positions(&positions));
+    app.xtb_esp_sync();
+    assert!(app.tab.xtb.esp.is_none());
+    assert!(cancel.is_cancelled());
+    assert_eq!(app.status, "ESP calculation canceled");
+}
+
+#[test]
+fn completion_during_an_open_edit_is_dropped() {
+    let mut app = summary();
+    let volume = sample(&app);
+    let serial = stage(&mut app);
+    let atom = app.tab.selected[0];
+    let _ = app.update(Message::AtomText(atom_text::Action::Begin(Some(atom))));
+    assert!(!app.xtb_drawing_idle());
+    assert!(app.tab.xtb.esp.is_some());
+
+    let before = app.tab.doc.clone();
+    let _ = app.update(send(Action::Done(serial, Ok(Box::new(volume)))));
+    assert!(app.tab.xtb.esp.is_none());
+    assert_eq!(app.tab.doc, before);
+    assert_eq!(
+        app.status,
+        "Finish the current edit, then show the ESP surface."
+    );
+}
+
+#[test]
+fn an_imported_result_can_finish_while_the_reaction_view_is_open() {
+    let mut app = summary();
+    let result = Arc::make_mut(&mut app.tab.doc.science.results.last_mut().unwrap().result);
+    result.settings = Settings::Imported { keywords: vec![] };
+    result.provenance.source = reshiki::qcdata::Source::Imported {
+        format: "log".into(),
+        file_name: "water.log".into(),
+        file_sha256: None,
+        job: 0,
+    };
+    let volume = sample(&app);
+    let serial = stage(&mut app);
+    app.tab.xtb.palette.view = View::Reaction;
+    assert!(app.xtb_shown().is_none());
+    app.xtb_esp_sync();
+    let _ = app.update(send(Action::Done(serial, Ok(Box::new(volume)))));
+    assert_eq!(app.status, "Placed the ESP surface");
+    assert!(app.tab.doc.models[0].volume.is_some());
+}
+
+#[test]
+fn removing_orphaned_esp_from_model_controls_restores_the_imported_placement() {
+    let mut app = summary();
+    let computed = sample(&app);
+    let mut imported = computed.clone();
+    imported.computed = None;
+    imported.fields.truncate(1);
+    imported.placed = imported.placement(0);
+    assert!(app.place_volume(0, imported.clone()));
+    assert!(app.place_volume(0, computed));
+    app.tab.doc.science.results.clear();
+    assert!(app.xtb_shown().is_none());
+
+    let _ = app.update(Message::Cube(cube::Action::Edit(
+        0,
+        cube::Edit::RemoveComputed,
+    )));
+    assert_eq!(app.tab.doc.models[0].volume.as_ref(), Some(&imported));
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.status, "Undo Remove ESP surface");
+    assert!(
+        app.tab.doc.models[0]
+            .volume
+            .as_ref()
+            .unwrap()
+            .computed
+            .is_some()
+    );
+}
+
 #[tokio::test]
 async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_each() {
     let mut app = summary();
@@ -159,6 +252,10 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     assert!(progress.contains(&Progress::Potential(100)));
     assert!(app.tab.xtb.esp.is_none());
     assert!(!app.error, "{}", app.status);
+    assert_eq!(
+        app.status,
+        "Placed the ESP surface · qualitative (minimal basis)"
+    );
     assert_eq!(app.tab.history.frames(), frames + 1);
     assert_eq!(app.tab.doc.version, COMPUTED_ESP);
 
@@ -197,9 +294,9 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     let svg = reshiki::scene::svg(&reopened);
     assert!(svg.contains("0 kcal/mol"));
 
-    let _ = app.update(Message::Cube(crate::app::cube::Action::Edit(
+    let _ = app.update(Message::Cube(cube::Action::Edit(
         0,
-        crate::app::cube::Edit::Iso(ISO / 4.),
+        cube::Edit::Iso(ISO / 4.),
     )));
     let volume = app.tab.doc.models[0].volume.clone().unwrap();
     assert_eq!(volume.placed.unwrap().iso, ISO / 2.);
@@ -242,6 +339,42 @@ fn legends_use_the_field_units_and_cancel_stops_a_job() {
     )
     .unwrap_err();
     assert_eq!(error, "ESP calculation canceled");
+}
+
+#[test]
+fn cancellation_during_potential_sampling_stops_the_job() {
+    let app = summary();
+    let shown = app.xtb_shown().unwrap();
+    let cancel = Cancel::default();
+    let error = calculate(
+        Path::new("unused"),
+        &shown.stored.result,
+        shown.frame,
+        &cancel,
+        &|progress| {
+            if matches!(progress, Progress::Potential(1..=99)) {
+                cancel.cancel();
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(cancel.is_cancelled());
+    assert!(error.contains("ESP calculation canceled"), "{error}");
+}
+
+#[test]
+fn an_unwinding_worker_reports_a_completion() {
+    let (tx, mut rx) = mpsc::unbounded();
+    let reply = Reply { serial: 42, tx };
+    assert!(
+        std::thread::spawn(move || {
+            let _reply = reply;
+            panic!("test worker panic");
+        })
+        .join()
+        .is_err()
+    );
+    assert!(matches!(rx.try_recv(), Ok(Action::Done(42, Err(_)))));
 }
 
 #[cfg(feature = "xtb")]

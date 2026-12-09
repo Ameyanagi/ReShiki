@@ -15,6 +15,7 @@ use reshiki::models3d::{
         volume::{self, Esp, EspUnits, Volume},
     },
 };
+use reshiki::{qcdata::Settings, science};
 use std::{path::Path, sync::Arc};
 
 #[derive(Debug, Clone)]
@@ -81,6 +82,7 @@ pub enum Edit {
     Field(usize),
     Iso(f32),
     Hide,
+    RemoveComputed,
     Panel,
     RemovePanel(usize),
     Map(usize, usize),
@@ -304,6 +306,10 @@ impl App {
         {
             return;
         }
+        if matches!(edit, Edit::RemoveComputed) {
+            self.xtb_esp_remove(index);
+            return;
+        }
         let before = self.tab.doc.clone();
         let Some(volume) = self
             .tab
@@ -443,7 +449,13 @@ impl App {
         if !summary {
             controls = controls.push(text("Cube surfaces").size(12));
         }
-        if volume.computed.is_some() {
+        if let Some(computed) = &volume.computed
+            && (summary || active.is_some_and(|(p, _)| p.field == computed.density))
+            && self.tab.doc.science.results.iter().any(|stored| {
+                matches!(stored.result.settings, Settings::Xtb(_))
+                    && science::result_key(&stored.result) == computed.result
+            })
+        {
             controls = controls.push(
                 text("Qualitative (minimal basis)")
                     .size(11)
@@ -484,7 +496,7 @@ impl App {
                     value: placed.iso,
                     peak: field.peak(),
                     floor: volume.iso_floor(placed.field),
-                    units: None,
+                    kcal: false,
                 },
                 enabled,
                 move |v| edit(Edit::Iso(v)),
@@ -536,7 +548,7 @@ impl App {
                         value: limit,
                         peak: potential.peak(),
                         floor: None,
-                        units: (units == EspUnits::KcalPerMol).then_some(units),
+                        kcal: units == EspUnits::KcalPerMol,
                     },
                     enabled,
                     move |v| edit(Edit::Range(v)),
@@ -602,6 +614,18 @@ impl App {
         } else if !choices.is_empty() {
             controls = controls.push(place("cube.place", "Place surface", Edit::Field(0)));
         }
+        if !summary && volume.computed.is_some() {
+            controls = controls.push(
+                super::workspace::accessible_command(
+                    "cube.esp.remove",
+                    "Remove ESP surface",
+                    "Remove ESP surface",
+                )
+                .on_press_maybe(
+                    (enabled && self.xtb_drawing_idle()).then(|| edit(Edit::RemoveComputed)),
+                ),
+            );
+        }
         Some(controls.into())
     }
 }
@@ -610,7 +634,7 @@ struct SliderValue {
     value: f32,
     peak: f32,
     floor: Option<f32>,
-    units: Option<EspUnits>,
+    kcal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -631,7 +655,7 @@ fn value_slider<'a>(
         value,
         peak,
         floor,
-        units,
+        kcal,
     }: SliderValue,
     enabled: bool,
     update: impl Fn(f32) -> Message + 'a,
@@ -640,7 +664,12 @@ fn value_slider<'a>(
     let row = row![
         text(label).size(12),
         Space::new().width(Length::Fill),
-        text(units.map_or_else(|| format!("{value:.3e}"), |units| units.amount(value))).size(12)
+        text(if kcal {
+            EspUnits::KcalPerMol.amount(value)
+        } else {
+            format!("{value:.3e}")
+        })
+        .size(12)
     ];
     let min = floor.map_or_else(
         || (f64::from(peak.min(value)) * 0.01).max(f64::from(f32::MIN_POSITIVE)),

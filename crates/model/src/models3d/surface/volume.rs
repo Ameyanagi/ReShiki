@@ -371,13 +371,8 @@ impl Volume {
             return Err("The 3D model has an invalid cube field count".into());
         }
         if let Some(esp) = &self.computed
-            && (esp.result.len() != 16
-                || !esp
-                    .result
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                || !esp.iso.is_finite()
-                || esp.iso / 2. <= 0.
+            && (!esp.iso.is_finite()
+                || esp.iso <= 0.
                 || !self
                     .pair(esp.density, esp.potential)
                     .is_some_and(|(density, potential)| {
@@ -692,6 +687,9 @@ impl Volume {
         });
         self.fields.remove(computed.density.max(computed.potential));
         self.fields.remove(computed.density.min(computed.potential));
+        if self.placed.is_none() {
+            self.placed = self.placement(0);
+        }
     }
 }
 

@@ -811,16 +811,19 @@ impl App {
             self.error = false;
             return false;
         }
-        if self.tab.busy
-            || self.tab.optimization.is_some()
-            || self.tab.model_job.is_some()
-            || self.tab.drawing_edit_active()
-        {
+        if !self.xtb_drawing_idle() {
             self.status = "Finish the current operation, then run xTB".into();
             self.error = false;
             return false;
         }
         true
+    }
+
+    pub(super) fn xtb_drawing_idle(&self) -> bool {
+        !self.tab.busy
+            && self.tab.optimization.is_none()
+            && self.tab.model_job.is_none()
+            && !self.tab.drawing_edit_active()
     }
 
     /// Whether Retry and Run again can repeat `failed` as it ran.

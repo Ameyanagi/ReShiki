@@ -740,6 +740,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                         "xtb-export-table",
                         "xtb-labels",
                         "xtb-place-charges",
+                        "xtb-esp-surface",
                     ]
                     .map(|id| {
                         let action = node(id);

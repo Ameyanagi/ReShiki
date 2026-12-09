@@ -1123,7 +1123,7 @@ impl App {
                     .is_none()
                     .then(|| self.xtb_esp_target(shown).err())
                     .flatten();
-                let enabled = !self.tab.busy && self.tab.optimization.is_none();
+                let enabled = self.xtb_drawing_idle();
                 #[cfg(not(target_arch = "wasm32"))]
                 let enabled = enabled && self.tab.xtb.esp.is_none();
                 let button = command("xtb-esp-surface", label, label)
@@ -1152,6 +1152,10 @@ impl App {
                             .into()
                     });
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(progress) = self.xtb_esp_progress() {
+                    esp_controls = Some(progress);
+                }
             }
             View::UvVis | View::Vibrations | View::Steps | View::Orbitals => {}
             View::Conformers => {
@@ -1166,10 +1170,6 @@ impl App {
                     command("xtb-copy-log", "Copy the log", "Copy").on_press(send(Action::CopyLog)),
                 );
             }
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(progress) = self.xtb_esp_progress() {
-            esp_controls = Some(progress);
         }
         let (saved, extra) = self.xtb_sizes(shown);
         let keep = shown.stored.keep_full;
@@ -1237,7 +1237,7 @@ impl App {
                 .into();
         };
         // Reserve space for the wrapping Summary and Conformers commands on every tab.
-        let wraps = width < 840.
+        let wraps = width < 760.
             || (shown.stored.result.task == reshiki::qcdata::Task::Conformers
                 && width < CONFORMER_FOOTER_WRAP_WIDTH);
         let action_height = if wraps && view != View::Path {
