@@ -258,7 +258,7 @@ fn imported_templates_upgrade_legacy_mo_frames() {
 
 #[test]
 fn newly_placed_mo_template_preserves_layout_and_allows_a_second_save() {
-    use crate::document::{Document, MO_ENERGY_AXES, Point};
+    use crate::document::{Document, MO_LAYOUT_STYLES, Point};
     use crate::graphics::{Graphic, MoDiagram};
     use crate::orbital_levels::Column;
     use crate::qcdata::Spin;
@@ -287,8 +287,8 @@ fn newly_placed_mo_template_preserves_layout_and_allows_a_second_save() {
     );
     drawing.graphics.push(graphic.clone());
     let selection = crate::editing::selection(&drawing, &[graphic.id]);
-    assert!(selection.version < MO_ENERGY_AXES);
-    assert_eq!(selection.file_version(), MO_ENERGY_AXES);
+    assert!(selection.version < MO_LAYOUT_STYLES);
+    assert_eq!(selection.file_version(), MO_LAYOUT_STYLES);
 
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("templates.json");

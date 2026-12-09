@@ -409,6 +409,8 @@ pub const MO_ENERGY_AXES: u32 = 50;
 pub const INDEPENDENT_ENDPOINTS: u32 = 51;
 /// Placed MO diagram frames sized for a marked break in the energy axis.
 pub const MO_AXIS_BREAKS: u32 = 52;
+/// Placed MO diagrams with an explicitly chosen level layout.
+pub const MO_LAYOUT_STYLES: u32 = 53;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -482,7 +484,8 @@ pub const MO_AXIS_BREAKS: u32 = 52;
 /// | 50 | Placed MO diagram frames sized for the linear energy layout. |
 /// | 51 | Independently optimized endpoint energies and geometries saved with transition-state searches. |
 /// | 52 | Compact placed MO diagram frames with a marked break in the energy axis. |
-pub const VERSION: u32 = MO_AXIS_BREAKS;
+/// | 53 | Placed MO diagrams with an explicitly chosen level layout. |
+pub const VERSION: u32 = MO_LAYOUT_STYLES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;

@@ -64,6 +64,51 @@ fn left_midpoint(a: &Annotation) -> Point {
 }
 
 #[test]
+fn a_saved_mo_diagram_keeps_its_svg_and_cdxml_bytes() {
+    use crate::graphics::MoLayout;
+
+    // Font registration mutates a shared cache. Run this test's registration
+    // in its own process so concurrent layout tests see their normal fonts.
+    const CHILD: &str = "RESHIKI_MO_GOLDEN_FONT_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let name = std::thread::current().name().unwrap().to_owned();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    crate::style::add_font(
+        include_bytes!("../../../../../tests/fixtures/mo-layout/ReShikiMOFixtureSans-Regular.ttf")
+            .to_vec(),
+    )
+    .unwrap();
+    let bytes = include_bytes!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk");
+    let mut opened = Document::from_json(bytes).unwrap();
+    opened.drawing_style.font_family = "ReShiki MO Fixture Sans".into();
+    let saved = Document::from_json(&opened.file_json().unwrap()).unwrap();
+    let svg = include_bytes!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.svg");
+    let cdxml = include_str!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.cdxml");
+    for reopened in [&opened, &saved] {
+        assert_eq!(reopened.version, 50);
+        assert_eq!(
+            reopened.graphics[0].mo.as_ref().unwrap().layout,
+            MoLayout::Legacy
+        );
+        assert_eq!(crate::export::drawing(reopened, "svg").unwrap(), svg);
+        assert_eq!(write(reopened, Options::default()).unwrap(), cdxml);
+    }
+}
+
+#[test]
 fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
     let doc = diagram();
     doc.validate().unwrap();
@@ -74,7 +119,8 @@ fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
         .map(|a| a.text)
         .collect();
     assert!(expected.iter().any(|text| text.contains("HOMO")));
-    assert!(expected.iter().any(|text| text.contains("gap 4.93 eV")));
+    assert!(expected.iter().any(|text| text.contains("ΔE = 4.93 eV")));
+    assert!(expected.iter().any(|text| text == "Energy (eV)"));
     // No caller-supplied vector geometry is needed for the diagram.
     let xml = write(&doc, Options::default()).unwrap();
     let decoded = crate::exchange::from_cdx(&crate::exchange::to_cdx(&xml).unwrap()).unwrap();
@@ -108,6 +154,7 @@ fn wide_diagram_exports_the_axis_break_and_both_energy_bands() {
     let mut doc = diagram();
     let graphic = &mut doc.graphics[0];
     let mo = graphic.mo.as_mut().unwrap();
+    mo.layout = crate::graphics::MoLayout::Legacy;
     mo.pictures.clear();
     mo.columns[0].energies_ev[0] = -560.;
     let (w, h) = mo.natural_size(&doc.drawing_style);

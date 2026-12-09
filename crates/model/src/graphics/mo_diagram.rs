@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{BracketSides, Graphic, GraphicKind, GraphicStyle, LinePattern, PathCommand};
 use crate::{
-    document::{Annotation, Document, MO_AXIS_BREAKS, MO_ENERGY_AXES, Point, text_angle},
+    document::{
+        Annotation, Document, MO_AXIS_BREAKS, MO_ENERGY_AXES, MO_LAYOUT_STYLES, Point, text_angle,
+    },
     models3d::{self, Model3d, surface::Figure},
     orbital_levels::{Column, DEGENERATE_EV},
     scene::Primitive,
@@ -17,6 +19,22 @@ use crate::{
 
 mod axis;
 use axis::BrokenAxis;
+
+/// Saved appearance of a placed MO diagram.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoLayout {
+    /// Appearance of diagrams saved before layout styles were added.
+    #[default]
+    Legacy,
+    Aligned,
+}
+
+impl MoLayout {
+    fn is_legacy(&self) -> bool {
+        *self == Self::Legacy
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +53,8 @@ pub struct MoDiagram {
     /// The gap is the α frontier's, as g-xTB's xtb68 conventions report it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub alpha_gap: bool,
+    #[serde(default, skip_serializing_if = "MoLayout::is_legacy")]
+    pub layout: MoLayout,
 }
 
 /// One level of a drawn diagram, as vector export marks it: `index` is the
@@ -77,6 +97,7 @@ impl MoDiagram {
             above: 2,
             pictures: vec![],
             alpha_gap: false,
+            layout: MoLayout::Aligned,
         }
     }
 
@@ -171,7 +192,9 @@ impl MoDiagram {
     }
 
     pub(crate) fn file_version(&self) -> u32 {
-        if BrokenAxis::new(self).is_some() {
+        if !self.layout.is_legacy() {
+            MO_LAYOUT_STYLES
+        } else if BrokenAxis::new(self).is_some() {
             MO_AXIS_BREAKS
         } else {
             MO_ENERGY_AXES
@@ -186,6 +209,9 @@ impl MoDiagram {
             let Some(mo) = graphic.mo.as_deref() else {
                 continue;
             };
+            if !mo.layout.is_legacy() {
+                continue;
+            }
             let broken = BrokenAxis::new(mo);
             if !pre_linear && broken.is_none() {
                 continue;
@@ -254,10 +280,9 @@ impl MoDiagram {
         let q = Point::new(q.x * layout.width, q.y * layout.height);
         for c in &layout.columns {
             for group in &c.groups {
-                for (index, left, right) in c.bars(group, layout.font.size()) {
-                    if (left..=right).contains(&q.x)
-                        && (group.bar_y(index) - q.y).abs() <= layout.font.size() * 0.55
-                    {
+                for index in group.levels.clone() {
+                    let (left, right, top, bottom) = layout.level_box(c, group, index);
+                    if (left..=right).contains(&q.x) && (top..=bottom).contains(&q.y) {
                         return Some((c.index, index));
                     }
                 }
@@ -344,57 +369,34 @@ impl MoDiagram {
         }
         // Each level's ink goes in its own group, in bar order, so an SVG
         // reader can pick a level by its orbital.
-        let em = layout.font.size();
         let mut levels = vec![];
         for (c, column) in layout.columns.iter().zip(&self.columns) {
-            let bars: Vec<_> = (c.groups.iter())
-                .flat_map(|group| {
-                    let degenerate: Vec<_> = match level_count(&group.levels) {
-                        1 => vec![],
-                        _ => group.levels.clone().collect(),
-                    };
-                    c.bars(group, em).map(move |(index, left, right)| {
-                        (index, left, right, group.bar_y(index), degenerate.clone())
-                    })
-                })
-                .collect();
-            for (index, left, right, y, degenerate) in &bars {
-                let (index, left, right, y) = (*index, *left, *right, *y);
-                // The canvas's ±0.55 em band, cut halfway to the next bar
-                // above or below so that no two boxes overlap.
-                let (mut above, mut below) = (em * 0.55, em * 0.55);
-                for &(_, l, r, other, _) in &bars {
-                    if l < right && left < r && other != y {
-                        let half = (other - y).abs() / 2.;
-                        if other < y {
-                            above = above.min(half);
-                        } else {
-                            below = below.min(half);
-                        }
-                    }
-                }
-                let hit = [
-                    (left, y - above),
-                    (right, y - above),
-                    (right, y + below),
-                    (left, y + below),
-                ]
-                .map(|(x, y)| layout.world(g, Point::new(x, y)));
-                let level = MoLevel {
-                    column: c.index,
-                    index,
-                    spin: match column.label.as_str() {
-                        "α" => Some(Spin::Alpha),
-                        "β" => Some(Spin::Beta),
-                        _ => None,
-                    },
-                    label: column.name(index),
-                    energy_ev: column.energies_ev.get(index).copied().unwrap_or_default(),
-                    occupation: layout.occupation(column, index),
-                    degenerate: degenerate.clone(),
-                    hit,
+            for group in &c.groups {
+                let degenerate: Vec<_> = if level_count(&group.levels) > 1 {
+                    group.levels.clone().collect()
+                } else {
+                    vec![]
                 };
-                levels.push((level, vec![]));
+                for index in group.levels.clone() {
+                    let (left, right, top, bottom) = layout.level_box(c, group, index);
+                    let hit = [(left, top), (right, top), (right, bottom), (left, bottom)]
+                        .map(|(x, y)| layout.world(g, Point::new(x, y)));
+                    let level = MoLevel {
+                        column: c.index,
+                        index,
+                        spin: match column.label.as_str() {
+                            "α" => Some(Spin::Alpha),
+                            "β" => Some(Spin::Beta),
+                            _ => None,
+                        },
+                        label: column.name(index),
+                        energy_ev: column.energies_ev.get(index).copied().unwrap_or_default(),
+                        occupation: layout.occupation(column, index),
+                        degenerate: degenerate.clone(),
+                        hit,
+                    };
+                    levels.push((level, vec![]));
+                }
             }
         }
         let at = |levels: &[(MoLevel, Vec<Primitive>)], level: Option<(u8, usize)>| {
@@ -431,6 +433,7 @@ impl MoDiagram {
 /// Plot-local geometry is independent of the diagram's position and axes.
 pub(crate) struct CachedLayout {
     columns: Vec<Column>,
+    mode: MoLayout,
     window: (u8, u8),
     alpha_gap: bool,
     slots: Vec<(u8, u32)>,
@@ -458,6 +461,7 @@ impl CachedLayout {
         let window = (mo.below, mo.above);
         let build = || Self {
             columns: mo.columns.clone(),
+            mode: mo.layout,
             window,
             alpha_gap: mo.alpha_gap,
             slots: slots().collect(),
@@ -467,6 +471,7 @@ impl CachedLayout {
         };
         let cached = entries.entry(g.id).or_insert_with(build);
         if cached.columns != mo.columns
+            || cached.mode != mo.layout
             || cached.window != window
             || cached.alpha_gap != mo.alpha_gap
             || cached.slots.iter().copied().ne(slots())
@@ -554,6 +559,8 @@ struct Group {
     label_y: f32,
     first_slot: usize,
     bar_ys: Vec<f32>,
+    above: f32,
+    below: f32,
     labels: Vec<(usize, String)>,
 }
 
@@ -569,13 +576,31 @@ impl Group {
     fn bar_y(&self, index: usize) -> f32 {
         self.bar_ys[index - self.levels.start()]
     }
+
+    fn arrow_half(&self, em: f32) -> f32 {
+        (em * 0.23).min(self.above.min(self.below) * 0.35)
+    }
+
+    fn has_side_electrons(&self, column: &Column, em: f32) -> bool {
+        self.arrow_half(em) < em * 0.12
+            && self.levels.clone().any(|i| {
+                column
+                    .occupations
+                    .get(i)
+                    .map_or_else(|| column.occupied.is_some_and(|n| i < n), |&n| n >= 0.5)
+            })
+    }
 }
+
+const SIDE_ELECTRON_STEP_EM: f32 = 0.62;
+const LEGACY_SLOT_CLEARANCE_EM: f32 = 0.85;
 
 struct PlacedColumn {
     index: u8,
     groups: Vec<Group>,
     left: f32,
     bar_space: f32,
+    bar_width: f32,
     label_space: f32,
     beta: bool,
     picture_x: f32,
@@ -583,13 +608,16 @@ struct PlacedColumn {
 
 impl PlacedColumn {
     fn bars(&self, group: &Group, font_size: f32) -> impl Iterator<Item = (usize, f32, f32)> {
-        let width = font_size * 2.5;
-        let step = width + font_size * 0.22;
-        let left = self.left + group.first_slot as f32 * step;
         group.levels.clone().enumerate().map(move |(i, index)| {
-            let x = left + i as f32 * step;
-            (index, x, x + width)
+            let (left, right) = self.bar_span(group, i, font_size);
+            (index, left, right)
         })
+    }
+
+    fn bar_span(&self, group: &Group, offset: usize, em: f32) -> (f32, f32) {
+        let step = self.bar_width + em * 0.22;
+        let left = self.left + group.first_slot as f32 * step + offset as f32 * step;
+        (left, left + self.bar_width)
     }
 }
 
@@ -597,7 +625,9 @@ struct Label {
     text: String,
     left: Point,
     size: f32,
+    width: f32,
     orbital: Option<(u8, usize)>,
+    upright_axis: bool,
 }
 
 struct PictureSlot {
@@ -617,11 +647,14 @@ struct Layout {
     labels: Vec<Label>,
     lines: Vec<Vec<Point>>,
     label_leaders: Vec<Vec<Point>>,
+    side_electrons: Vec<(u8, usize, Point)>,
     /// The level each leader leads from, as `(column, index)`.
     leader_levels: Vec<(u8, usize)>,
     pictures: Vec<PictureSlot>,
     picture_side: f32,
     closed: bool,
+    aligned: bool,
+    gap_line: Option<usize>,
 }
 
 #[cfg(feature = "canvas-metrics")]
@@ -644,6 +677,7 @@ impl Layout {
         LAYOUTS.update(|n| n + 1);
         let font = style.text_style();
         let em = font.size();
+        let aligned = !mo.layout.is_legacy();
         let tick_size = em * 0.82;
         let closed =
             mo.columns.len() == 1 && mo.columns.first().is_some_and(|c| c.label.is_empty());
@@ -668,13 +702,17 @@ impl Layout {
         let (ticks, unit) = if let Some(broken) = broken {
             (broken.ticks.as_slice(), broken.unit)
         } else {
-            continuous = axis_ticks(mo.columns.iter().zip(&column_groups).flat_map(
-                |(column, groups)| {
-                    groups
-                        .iter()
-                        .flat_map(move |g| g.energies(column).iter().copied())
-                },
-            ));
+            continuous = axis_ticks(
+                mo.columns
+                    .iter()
+                    .zip(&column_groups)
+                    .flat_map(|(column, groups)| {
+                        groups
+                            .iter()
+                            .flat_map(move |g| g.energies(column).iter().copied())
+                    }),
+                aligned,
+            );
             (continuous.0.as_slice(), continuous.1)
         };
 
@@ -698,6 +736,7 @@ impl Layout {
                     groups,
                     left: 0.,
                     bar_space: 0.,
+                    bar_width: em * if aligned { 4.25 } else { 2.5 },
                     label_space,
                     beta: column.label == "β" || (column.label.is_empty() && i == 1),
                     picture_x: 0.,
@@ -716,12 +755,15 @@ impl Layout {
                     .map(|label| width_of(label, tick_size))
                     .fold(em, f32::max)
         };
-        let axis = axis_width(&tick_labels);
-        let gap = homo
-            .zip(lumo)
-            .map(|((hi, he), (li, le))| (hi, li, format!("gap {} eV", signed(le - he))));
-        let gap_width = gap.as_ref().map_or(0., |(_, _, text)| width_of(text, em));
-        let bracket = axis + em + gap_width;
+        let axis = axis_width(&tick_labels) + if aligned { em * 0.8 } else { 0. };
+        let gap = homo.zip(lumo).map(|((hi, he), (li, le))| {
+            let prefix = if aligned { "ΔE = " } else { "gap " };
+            (hi, li, format!("{prefix}{} eV", signed(le - he)))
+        });
+        let gap_size = if aligned { em * 0.88 } else { em };
+        let gap_width = gap
+            .as_ref()
+            .map_or(0., |(_, _, text)| width_of(text, gap_size));
         let picture_side = style.bond_length_world * 2.2;
         let picture_counts: Vec<_> = columns
             .iter()
@@ -739,11 +781,12 @@ impl Layout {
             .collect();
         let picture_count = picture_counts.iter().copied().max().unwrap_or_default();
         if let Some(legacy_width) = legacy_width {
-            let (legacy_ticks, legacy_unit) = axis_ticks(energies.iter().copied());
+            let (legacy_ticks, legacy_unit) = axis_ticks(energies.iter().copied(), false);
             let legacy_labels: Vec<_> = legacy_ticks
                 .into_iter()
                 .map(|tick| tick_text((tick * legacy_unit).clamp(-f64::MAX, f64::MAX)))
                 .collect();
+            let bracket = axis + em + gap_width;
             *legacy_width = bracket + em + axis_width(&legacy_labels) - axis;
             for (column, &count) in columns.iter().zip(&picture_counts) {
                 let slots = column
@@ -760,27 +803,73 @@ impl Layout {
             }
         }
 
-        let spacing = em * 1.45;
+        let spacing = em * if aligned { 1.28 } else { 1.45 };
         let top = em * 2.5;
         let gaps = energies.len().saturating_sub(1);
         let display = |energy| broken.map_or(energy, |axis| axis.display(energy));
         let low = display(ticks.first().copied().unwrap_or(-1.));
         let high = display(ticks.last().copied().unwrap_or(1.));
         let axis_height = broken.map_or(0., |axis| axis.minimum_height(em, high - low));
-        let plot_height = (gaps as f32 * spacing).max(em * 6.).max(axis_height);
+        let min_plot = em * if aligned { 13. } else { 6. };
+        let plot_height = (gaps as f32 * spacing).max(min_plot).max(axis_height);
         let pictures_height = picture_count as f32 * (picture_side + em * 0.25);
-        let height = (top + plot_height + em * 1.4).max(pictures_height + em * 2.);
-        let bottom = height - em * 1.4;
+        let footer = em * if aligned { 2.4 } else { 1.4 };
+        let height = (top + plot_height + footer).max(pictures_height + em * 2.);
+        let bottom = height - footer;
         let y = |energy| top + (bottom - top) * ((high - display(energy)) / (high - low)) as f32;
-        let label_positions: Vec<_> = energies
+        let label_bottom = if aligned { height - em * 0.65 } else { bottom };
+        let ideal_labels: Vec<_> = energies
             .into_iter()
+            .map(|energy| y(energy / unit))
+            .collect();
+        let mut label_positions: Vec<_> = ideal_labels
+            .iter()
             .enumerate()
-            .scan(top - spacing, |previous, (row, energy)| {
-                *previous = spaced(y(energy / unit), *previous, spacing, bottom, gaps - row);
+            .scan(top - spacing, |previous, (row, &ideal)| {
+                *previous = spaced(ideal, *previous, spacing, label_bottom, gaps - row);
                 Some(*previous)
             })
             .collect();
-        let mut width = bracket + em;
+        if aligned {
+            // Fan crowded labels around their bars using both directions.
+            let mut next = label_bottom + spacing;
+            for (row, (&ideal, label)) in ideal_labels
+                .iter()
+                .zip(&mut label_positions)
+                .enumerate()
+                .rev()
+            {
+                next = ideal.max(top + row as f32 * spacing).min(next - spacing);
+                *label = (*label + next) / 2.;
+            }
+        }
+        let gap_in_column = aligned
+            && homo.zip(lumo).is_some_and(|((_, he), (_, le))| {
+                let (h, l) = (y(he / unit), y(le / unit));
+                if h - l < em * 2. {
+                    return false;
+                }
+                let middle = (h + l) / 2.;
+                // Leave room for the leaders of nearby orbital labels.
+                let clearance = (gap_size + em) / 2. + em * 0.1;
+                columns.first().is_none_or(|column| {
+                    column
+                        .groups
+                        .iter()
+                        .filter(|g| !g.labels.is_empty())
+                        .all(|group| {
+                            label_positions
+                                .get(group.row)
+                                .is_some_and(|row| (row - middle).abs() >= clearance)
+                        })
+                })
+            });
+        let bracket = if gap_in_column {
+            axis + em * 0.95
+        } else {
+            axis + em + gap_width
+        };
+        let mut width = bracket + if aligned { em * 0.55 } else { em };
         for ((c, source), picture_count) in columns.iter_mut().zip(&mo.columns).zip(picture_counts)
         {
             let mut slot_bottoms = Vec::<f32>::new();
@@ -794,6 +883,9 @@ impl Layout {
                     .iter()
                     .map(|energy| y(energy / unit))
                     .collect();
+                if aligned {
+                    continue;
+                }
                 // Nearby bars and their electron arrows share the y scale.
                 // Stagger them horizontally wherever their ink would overlap.
                 let top_bar = group.bar_y(*group.levels.end());
@@ -805,7 +897,7 @@ impl Layout {
                             .iter()
                             .skip(start)
                             .take(count)
-                            .all(|bottom| top_bar - bottom >= em * 0.85)
+                            .all(|bottom| top_bar - bottom >= em * LEGACY_SLOT_CLEARANCE_EM)
                     })
                     .unwrap_or(slot_bottoms.len());
                 slot_bottoms.resize(slot_bottoms.len().max(first + count), bottom_bar);
@@ -814,10 +906,42 @@ impl Layout {
                 }
                 group.first_slot = first;
             }
-            let slots = slot_bottoms.len().max(1) as f32;
-            c.bar_space = em * (2.5 * slots + 0.22 * (slots - 1.));
+            let slots = if aligned {
+                let mut previous: Option<f32> = None;
+                for group in &mut c.groups {
+                    let top = group.bar_y(*group.levels.end());
+                    let bottom = group.bar_y(*group.levels.start());
+                    group.above = previous.map_or(f32::INFINITY, |last| (top - last).max(0.));
+                    previous = Some(bottom);
+                }
+                previous = None;
+                for group in c.groups.iter_mut().rev() {
+                    let top = group.bar_y(*group.levels.end());
+                    let bottom = group.bar_y(*group.levels.start());
+                    group.below = previous.map_or(f32::INFINITY, |next| (next - bottom).max(0.));
+                    previous = Some(top);
+                }
+                c.groups
+                    .iter()
+                    .map(|group| level_count(&group.levels))
+                    .max()
+                    .unwrap_or(1) as f32
+            } else {
+                slot_bottoms.len().max(1) as f32
+            };
+            c.bar_space = em * (if aligned { 4.25 } else { 2.5 } * slots + 0.22 * (slots - 1.));
+            if aligned {
+                let extra = c
+                    .groups
+                    .iter()
+                    .filter(|group| group.has_side_electrons(source, em))
+                    .map(|group| level_count(&group.levels) - 1)
+                    .max()
+                    .unwrap_or(0);
+                c.label_space += extra as f32 * em * SIDE_ELECTRON_STEP_EM;
+            }
             c.left = width;
-            width += c.bar_space + c.label_space + em * 1.9;
+            width += c.bar_space + c.label_space + em * if aligned { 2.4 } else { 1.9 };
             if picture_count > 0 {
                 // Each spin's pictures occupy the lane after its labels.
                 c.picture_x = width + picture_side / 2.;
@@ -826,23 +950,37 @@ impl Layout {
         }
 
         let mut labels = vec![];
-        let mut label = |text: String, x, y, size, orbital| {
+        let mut label = |text: String, x, y, size, orbital, upright_axis| {
             let index = labels.len();
             labels.push(Label {
+                width: width_of(&text, size),
                 text,
                 left: Point::new(x, y),
                 size,
                 orbital,
+                upright_axis,
             });
             index
         };
-        label(
-            "eV".into(),
-            axis - width_of("eV", tick_size) / 2.,
-            em,
-            tick_size,
-            None,
-        );
+        if aligned {
+            label(
+                "Energy (eV)".into(),
+                em * 0.75,
+                (top + bottom) / 2.,
+                tick_size,
+                None,
+                true,
+            );
+        } else {
+            label(
+                "eV".into(),
+                axis - width_of("eV", tick_size) / 2.,
+                em,
+                tick_size,
+                None,
+                false,
+            );
+        }
         let mut lines = vec![];
         let mut start = top - em * 0.5;
         if let Some(broken) = broken {
@@ -869,36 +1007,54 @@ impl Layout {
             let y = y(tick);
             lines.push(vec![Point::new(axis - em * 0.25, y), Point::new(axis, y)]);
             let x = axis - em * 0.45 - width_of(&text, tick_size);
-            label(text, x, y, tick_size, None);
+            label(text, x, y, tick_size, None, false);
         }
+        if aligned && broken.is_none() {
+            for pair in ticks.windows(2) {
+                let [a, b] = pair else { continue };
+                let mid_y = y((a + b) / 2.);
+                lines.push(vec![
+                    Point::new(axis - em * 0.13, mid_y),
+                    Point::new(axis, mid_y),
+                ]);
+            }
+        }
+        let mut gap_line = None;
         if let Some((h, l, text)) = gap
             && let Some((h, l)) = group_y(&columns, h).zip(group_y(&columns, l))
         {
+            gap_line = Some(lines.len());
             lines.push(vec![
                 Point::new(bracket + em * 0.3, h),
                 Point::new(bracket, h),
                 Point::new(bracket, l),
                 Point::new(bracket + em * 0.3, l),
             ]);
-            label(text, axis + em * 0.55, (h + l) / 2., em, None);
+            let x = if gap_in_column {
+                bracket + em * 0.28
+            } else {
+                axis + em * 0.55
+            };
+            label(text, x, (h + l) / 2., gap_size, None, false);
         }
 
         let mut pictures = vec![];
         let mut label_leaders = vec![];
+        let mut side_electrons = vec![];
         let mut leader_levels = vec![];
         let step = picture_side + em * 0.25;
-        for c in &columns {
+        for (c, source) in columns.iter().zip(&mo.columns) {
             let first = pictures.len();
             if !closed {
                 let header = if c.beta { "β" } else { "α" };
-                label(header.into(), c.left, em, em, None);
+                label(header.into(), c.left, em, em, None, false);
             }
             for g in &c.groups {
                 let right = c.bars(g, em).last().map_or(c.left, |(_, _, right)| right);
                 let label_x = if g.labels.is_empty() {
                     right + em * 0.35
                 } else {
-                    c.left + c.bar_space + em * 0.65
+                    c.left + c.bar_space + em * if aligned { 0.8 } else { 0.65 }
                 };
                 let mut label_end = label_x;
                 let mut first_label = None;
@@ -909,15 +1065,30 @@ impl Layout {
                         g.label_y,
                         em,
                         Some((c.index, *index)),
+                        false,
                     ));
-                    label_end += width_of(text, em) + em * 0.35;
+                    label_end += width_of(text, em) + em * if aligned { 0.99 } else { 0.35 };
+                }
+                // A shared label can represent several bars. Place the whole
+                // set's electrons together and keep one position per bar.
+                let side = aligned && g.has_side_electrons(source, em);
+                if side {
+                    let anchor = Point::new(label_end - em * 0.44, g.label_y);
+                    side_electrons.push((c.index, *g.levels.start(), anchor));
+                    label_end += (level_count(&g.levels) - 1) as f32 * em * SIDE_ELECTRON_STEP_EM;
                 }
                 if let Some(&(index, _)) = g.labels.first() {
                     let bar_y = g.bar_y(index);
-                    if (bar_y - g.label_y).abs() > 0.5 || label_x - right > em * 0.7 {
+                    let nearby = aligned && label_x - right <= em * 0.85;
+                    if (bar_y - g.label_y).abs() > 0.5 || (!nearby && label_x - right > em * 0.7) {
                         let from = Point::new(right + em * 0.12, bar_y);
                         let to = Point::new(label_x - em * 0.22, g.label_y);
-                        label_leaders.push(route_label_leader(c, em, from, to, &label_leaders));
+                        let leader = if nearby {
+                            vec![from, to]
+                        } else {
+                            route_label_leader(c, em, from, to, &label_leaders)
+                        };
+                        label_leaders.push(leader);
                         leader_levels.push((c.index, index));
                     }
                 }
@@ -933,7 +1104,11 @@ impl Layout {
                             centre: Point::new(c.picture_x, g.bar_y(orbital)),
                             connector: Point::new(
                                 label_end + em * 0.28,
-                                first_label.map_or_else(|| g.bar_y(orbital), |_| g.label_y),
+                                if first_label.is_some() {
+                                    g.label_y
+                                } else {
+                                    g.bar_y(orbital)
+                                },
                             ),
                             label_width: label_end - label_x,
                             row_labels: row_labels.clone(),
@@ -963,10 +1138,13 @@ impl Layout {
             labels,
             lines,
             label_leaders,
+            side_electrons,
             leader_levels,
             pictures,
             picture_side,
             closed,
+            aligned,
+            gap_line,
         }
     }
 
@@ -977,6 +1155,27 @@ impl Layout {
     fn text_scale(&self, g: &Graphic) -> f32 {
         self.x_scale(g)
             .min(g.axis_y.x.hypot(g.axis_y.y) / self.height)
+    }
+
+    /// Local bar hit bounds for an index from `group.levels`.
+    fn level_box(
+        &self,
+        column: &PlacedColumn,
+        group: &Group,
+        index: usize,
+    ) -> (f32, f32, f32, f32) {
+        let em = self.font.size();
+        let (left, right) = column.bar_span(group, index - group.levels.start(), em);
+        let y = group.bar_y(index);
+        let pad = em * 0.55;
+        let (above, below) = if self.aligned {
+            (pad.min(group.above / 2.), pad.min(group.below / 2.))
+        } else {
+            // Two legacy bars can share a horizontal slot at this spacing.
+            let pad = em * LEGACY_SLOT_CLEARANCE_EM / 2.;
+            (pad, pad)
+        };
+        (left, right, y - above, y + below)
     }
 
     /// Fit an upright square in its local slot, including after an affine turn.
@@ -1021,14 +1220,22 @@ impl Layout {
                 },
                 ..TextFormat::default()
             },
-            angle,
+            angle: if label.upright_axis {
+                angle - 90.
+            } else {
+                angle
+            },
         };
         let (w, h) = a.size();
         let left = self.world(g, label.left);
+        if label.upright_axis {
+            a.position = left.offset(-w / 2., -h / 2.);
+            return a;
+        }
         let centre = left.offset(w / 2., 0.).turned(left, angle);
         a.position = centre.offset(-w / 2., -h / 2.);
         if !self.closed && (label.orbital.is_some() || matches!(label.text.as_str(), "α" | "β")) {
-            let width = style::styled_text_width(&label.text, label.size, &self.font);
+            let width = label.width;
             let (lo, hi) = self.annotation_x_bounds(g, &a);
             let tolerance = self.font.size() * 1e-4;
             if lo < label.left.x - tolerance || hi > label.left.x + width + tolerance {
@@ -1151,7 +1358,15 @@ impl Layout {
         let mut parts: Vec<_> =
             self.lines
                 .iter()
-                .map(|line| (None, line_part(g, path(line), LinePattern::Solid, 1.)))
+                .enumerate()
+                .map(|(index, line)| {
+                    let weight = if self.aligned && self.gap_line == Some(index) {
+                        0.7
+                    } else {
+                        1.
+                    };
+                    (None, line_part(g, path(line), LinePattern::Solid, weight))
+                })
                 .chain(self.label_leaders.iter().zip(&self.leader_levels).map(
                     |(leader, &level)| {
                         (
@@ -1163,13 +1378,17 @@ impl Layout {
                 .collect();
         for (c, column) in self.columns.iter().zip(&mo.columns) {
             for group in &c.groups {
+                let side = self.side_electrons.iter().find_map(|&(column, index, at)| {
+                    (column == c.index && index == *group.levels.start()).then_some(at)
+                });
                 for (i, left, right) in c.bars(group, em) {
                     let y = group.bar_y(i);
+                    let frontier = column.homo() == Some(i) || column.lumo() == Some(i);
                     let mut bar = line_part(
                         g,
                         path(&[Point::new(left, y), Point::new(right, y)]),
                         LinePattern::Solid,
-                        1.,
+                        if self.aligned && frontier { 1.25 } else { 1. },
                     );
                     bar.style.flat_caps = true;
                     let level = Some((c.index, i));
@@ -1181,10 +1400,23 @@ impl Layout {
                         // centre with its column's spin.
                         let pair = self.closed && n >= 1.5;
                         let width = right - left;
-                        let centre = (left + right) / 2.;
-                        let apart = width * 0.2;
-                        let half = em * 0.38;
-                        let head = (width * 0.09).min(em * 0.2);
+                        let mut centre = (left + right) / 2.;
+                        let mut arrow_y = y;
+                        let mut half = em * 0.38;
+                        let mut apart = width * 0.2;
+                        let mut head = (width * 0.09).min(em * 0.2);
+                        if self.aligned {
+                            if let Some(at) = side {
+                                let member = i - group.levels.start();
+                                centre = at.x + member as f32 * em * SIDE_ELECTRON_STEP_EM;
+                                arrow_y = at.y;
+                                half = em * 0.22;
+                            } else {
+                                half = group.arrow_half(em);
+                            }
+                            apart = em * 0.15;
+                            head = (em * 0.075).min(half * 0.5);
+                        }
                         let arrows = if pair {
                             vec![(centre - apart, false), (centre + apart, true)]
                         } else {
@@ -1192,9 +1424,9 @@ impl Layout {
                         };
                         for (x, down) in arrows {
                             let (tail, tip) = if down {
-                                (y - half, y + half)
+                                (arrow_y - half, arrow_y + half)
                             } else {
-                                (y + half, y - half)
+                                (arrow_y + half, arrow_y - half)
                             };
                             let back = tip + head * 1.4 * if down { -1. } else { 1. };
                             for points in [
@@ -1205,9 +1437,10 @@ impl Layout {
                                     Point::new(x + head, back),
                                 ],
                             ] {
+                                let weight = if self.aligned { 0.75 } else { 1. };
                                 parts.push((
                                     level,
-                                    line_part(g, path(&points), LinePattern::Solid, 1.),
+                                    line_part(g, path(&points), LinePattern::Solid, weight),
                                 ));
                             }
                         }
@@ -1353,7 +1586,7 @@ fn shared_rows(
                 .into_iter()
                 .flatten()
                 .find_map(|(i, index)| (i == column && levels.contains(&index)).then_some(index));
-            if let Some(group) = group(c, levels, frontier, closed) {
+            if let Some(group) = group(c, levels, frontier, closed, mo.layout.is_legacy()) {
                 groups.push((column, group, frontier.is_some()));
             }
         }
@@ -1391,6 +1624,7 @@ fn group(
     levels: RangeInclusive<usize>,
     frontier: Option<usize>,
     closed: bool,
+    legacy: bool,
 ) -> Option<Group> {
     let mut labelled: Vec<_> = [c.homo(), c.lumo()]
         .into_iter()
@@ -1404,7 +1638,7 @@ fn group(
     };
     let label_index = labelled.first().copied().unwrap_or(nearest_gap);
     let energy = *c.energies_ev.get(frontier.unwrap_or(label_index))?;
-    if closed && labelled.is_empty() {
+    if (closed || !legacy) && labelled.is_empty() {
         labelled.push(label_index);
     }
     let count = level_count(&levels);
@@ -1412,8 +1646,9 @@ fn group(
         .into_iter()
         .enumerate()
         .filter_map(|(i, index)| {
+            let unit = if legacy { " eV" } else { "" };
             let mut text = format!(
-                "{}  {} eV",
+                "{}  {}{unit}",
                 c.name(index),
                 signed(*c.energies_ev.get(index)?)
             );
@@ -1430,6 +1665,8 @@ fn group(
         label_y: 0.,
         first_slot: 0,
         bar_ys: Vec::new(),
+        above: f32::INFINITY,
+        below: f32::INFINITY,
         labels,
     })
 }
@@ -1470,7 +1707,7 @@ fn spaced(ideal: f32, previous: f32, spacing: f32, bottom: f32, remaining: usize
         .max(previous + spacing)
 }
 
-fn axis_ticks(energies: impl Iterator<Item = f64>) -> (Vec<f64>, f64) {
+fn axis_ticks(energies: impl Iterator<Item = f64>, aligned: bool) -> (Vec<f64>, f64) {
     let (lo, hi) = energies.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), e| {
         (lo.min(e), hi.max(e))
     });
@@ -1480,12 +1717,13 @@ fn axis_ticks(energies: impl Iterator<Item = f64>) -> (Vec<f64>, f64) {
     let largest = lo.abs().max(hi.abs());
     let unit = if largest > 1e100 { largest } else { 1. };
     let (lo, hi) = (lo / unit, hi / unit);
-    let target = ((hi - lo) / 3.)
+    let target = ((hi - lo) / if aligned { 5. } else { 3. })
         .max(0.2)
         .max(lo.abs().max(hi.abs()) * f64::EPSILON * 4.);
     let (step, grid) = axis_step(target);
+    let grid = if aligned { step } else { grid };
     let first = (lo / grid).floor() * grid;
-    let count = (((hi - first) / step).ceil() as usize + 1).clamp(3, 5);
+    let count = (((hi - first) / step).ceil() as usize + 1).clamp(3, if aligned { 7 } else { 5 });
     ((0..count).map(|i| first + i as f64 * step).collect(), unit)
 }
 
