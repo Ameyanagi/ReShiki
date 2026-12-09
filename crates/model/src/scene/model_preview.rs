@@ -20,7 +20,12 @@ impl FigureTarget<'_> {
 
     /// Split the ordinary scene at its paint sites, preserving order and source
     /// context within both bands. The canvas proves that they remain disjoint.
-    pub fn layers(&self, raw: &Document) -> Option<(Vec<Primitive>, Vec<Primitive>)> {
+    /// The layout cache also serves the gesture's ordered fallback.
+    pub fn layers(
+        &self,
+        raw: &Document,
+        plots: &PlotLayouts,
+    ) -> Option<(Vec<Primitive>, Vec<Primitive>)> {
         let moving = std::cell::RefCell::default();
         let range = std::cell::Cell::default();
         let options = match self {
@@ -46,7 +51,14 @@ impl FigureTarget<'_> {
                 }
             }
         };
-        let mut rest = drag_primitives(raw, raw, options);
+        let mut rest = drag_primitives(
+            raw,
+            raw,
+            SceneGraphics {
+                plots: Some(plots),
+                ..options
+            },
+        );
         let (start, end) = range.get();
         let mut moving = moving.into_inner();
         moving.extend(rest.drain(start..end));

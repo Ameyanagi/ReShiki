@@ -1441,6 +1441,52 @@ async fn free_moves_skip_the_full_candidate_solver() {
     }
 }
 
+#[tokio::test]
+async fn linked_mo_contact_reuses_the_retained_layout() {
+    let renderer = <Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let fixture = placed_figures();
+    let (mut doc, mut probe) = setup(
+        AuditKind::LinkedMo,
+        Mode::Whole,
+        &fixture,
+        &fixture,
+        &fixture,
+        false,
+        false,
+    );
+    let graphic = &mut doc.graphics[0];
+    graphic.axis_x = World::new(796., 0.);
+    graphic.axis_y = World::new(0., 522.);
+    let (lo, hi) = graphic.frame_box();
+    probe.point = lo.lerp(hi, 0.5);
+    let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+    canvas.tool = Tool::Select;
+    canvas.selected = &probe.ids;
+    canvas.smart_guides = false;
+    canvas.camera = Camera {
+        center: probe.point,
+        zoom: 1.,
+    };
+    let bounds = Rectangle::with_size(iced::Size::new(2200., 1450.));
+    let [(_, _, clear), (_, contact, live)] = warm_drag_work(
+        &canvas,
+        &renderer,
+        bounds,
+        || probe.edit_gesture(),
+        [12., 24., 90.],
+        |dx| probe.point.offset(dx, 9.),
+    );
+    assert_eq!(clear[1], 1, "clear space uses the retained figure");
+    assert_eq!(live[4], 1, "contact uses the ordered full scene");
+    assert_eq!(contact[3], 0, "contact reuses the retained MO layout");
+}
+
 #[test]
 fn full_plot_layouts_follow_their_inputs_across_overlap() {
     use reshiki::graphics::{energy_profile, mo_diagram};
