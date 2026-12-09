@@ -3,18 +3,19 @@
 mod conformers;
 pub use conformers::xtb_conformers;
 
-use crate::qc::{GeometryData, computed_data};
+use crate::qc::GeometryData;
 use pyo3::prelude::*;
 use reshiki_model::science::isotope_masses;
 use reshiki_qcdata::XtbMethod;
 use reshiki_xtb_jobs::method;
-use reshiki_xtb_jobs::run::{self, Failure, Job, Properties, Report};
+use reshiki_xtb_jobs::report::{optimization_data, report_data};
+use reshiki_xtb_jobs::run::{self, Failure, Job, Properties};
 use reshiki_xtb_worker::{
     client::{Cancel, Error, Limits, Session},
     protocol::{Conventions, ErrorKind, OrbitalOutput, ScfSettings, SolventModel, ThermoRequest},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     path::PathBuf,
     sync::mpsc::{self, RecvTimeoutError},
@@ -210,31 +211,6 @@ pub fn xtb_calculate(py: Python<'_>, executable: PathBuf, request_json: &str) ->
         Ok(result.to_string())
     })?
     .map_err(|failure| crate::failed(py)(failure_message(&failure)))
-}
-
-fn report_data(report: &Report, geometry: &GeometryData) -> Value {
-    let computed = &report.computed;
-    let method = computed.method.xtb_method();
-    let program = format!("{} {}", report.engine.name, report.engine.version);
-    computed_data(computed, geometry, method.label(), &program)
-}
-
-fn optimization_data(report: &Report, geometry: &GeometryData) -> Value {
-    let mut result = report_data(report, geometry);
-    if !report.converged {
-        result["warnings"] = json!(["Optimization reached the step limit."]);
-    }
-    let trajectory: Vec<_> = report
-        .path
-        .as_chunks::<3>()
-        .0
-        .chunks(geometry.numbers.len())
-        .collect();
-    result["converged"] = json!(report.converged);
-    result["steps"] = json!(report.steps);
-    result["energies"] = json!(report.energies);
-    result["trajectory"] = json!(trajectory);
-    result
 }
 
 fn failure_message(failure: &Failure) -> String {

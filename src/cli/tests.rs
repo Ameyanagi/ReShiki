@@ -283,7 +283,7 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
     let (_, catalog, _) = call(&["help", "--json"]).await;
     let catalog: Value = serde_json::from_str(&catalog).unwrap();
     let reference = agent_reference();
-    for name in ["calc", "calculate", "ts", "path-orbitals"] {
+    for name in ["calc", "calculate", "conformers", "ts", "path-orbitals"] {
         assert!(
             !overview
                 .lines()
@@ -303,6 +303,15 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
             assert!(out.is_empty());
         }
     }
+}
+
+#[cfg(not(feature = "xtb"))]
+#[tokio::test]
+async fn conformers_without_xtb_reports_unavailability() {
+    let (code, out, err) = call(&["conformers", "--smiles", "CCCCC", "-o", "out.xyz"]).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert_eq!(err, "reshiki: xTB is not included in this build\n");
 }
 
 #[cfg(unix)]
@@ -3952,6 +3961,11 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
     (
         "calc",
         include_str!("../../tests/fixtures/cli-help/calc.txt"),
+    ),
+    #[cfg(feature = "xtb")]
+    (
+        "conformers",
+        include_str!("../../tests/fixtures/cli-help/conformers.txt"),
     ),
     #[cfg(feature = "xtb")]
     ("ts", include_str!("../../tests/fixtures/cli-help/ts.txt")),
