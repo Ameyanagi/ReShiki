@@ -494,13 +494,12 @@ impl App {
     /// values belong to this molecule, and the note when a blank Unpaired
     /// follows the 3D model's electron parity, as a generated model does.
     pub(super) fn xtb_card_charge(&self, first: Option<u64>) -> ((i32, u32), bool, Option<String>) {
-        let mut drawn = first.map_or((0, 0), |atom| {
+        let drawn = first.map_or((0, 0), |atom| {
             let (charge, multiplicity) = reshiki::science::model_state(&self.tab.doc, atom);
             (charge, multiplicity.saturating_sub(1))
         });
         let settings = &self.xtb.settings;
         let typed = first.is_some() && settings.molecule == self.xtb_key();
-        let mut note = None;
         #[cfg(feature = "xtb")]
         if !(typed && !settings.unpaired.trim().is_empty())
             && let Some(numbers) = self
@@ -514,11 +513,11 @@ impl App {
             let unpaired =
                 reshiki::calculation_model::refine::unpaired_electrons(&numbers, charge, drawn.1);
             if unpaired != drawn.1 {
-                drawn.1 = unpaired;
-                note = Some(reshiki::calculation_model::refine::spin_note(unpaired));
+                let note = reshiki::calculation_model::refine::spin_note(unpaired);
+                return ((drawn.0, unpaired), typed, Some(note));
             }
         }
-        (drawn, typed, note)
+        (drawn, typed, None)
     }
 
     fn xtb_advanced_toggle(&self) -> reshiki::accessibility::Button<'_, Message> {

@@ -716,6 +716,7 @@ fn an_odd_core_energy_stores_the_doublet_and_warns() {
     assert_eq!(spin_notes(&app), [CERIUM_WARNING]);
 }
 
+#[cfg(feature = "xtb")]
 const CERIUM_WARNING: &str =
     "GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons.";
 
@@ -761,6 +762,7 @@ fn finish_cerium(app: &mut App) {
 }
 
 /// The finished run's notes about unpaired electrons.
+#[cfg(feature = "xtb")]
 fn spin_notes(app: &App) -> Vec<&str> {
     let Some(Outcome::Done { notes, .. }) = &app.tab.xtb.outcome else {
         panic!("a finished run: {}", app.status);
@@ -773,6 +775,7 @@ fn spin_notes(app: &App) -> Vec<&str> {
 }
 
 /// An opened XYZ with its first atom selected and Energy chosen.
+#[cfg(feature = "xtb")]
 fn opened(xyz: &str) -> App {
     let (mut app, _) = App::new();
     app.tab.busy = false;
@@ -813,6 +816,10 @@ fn an_opened_odd_electron_model_runs_as_a_doublet_with_a_note() {
     let mut typed = opened(NO2);
     send(&mut typed, Action::Unpaired("0".into()));
     assert_eq!(card_spin(&typed), ((0, 0), None, false));
+    // A typed charge with Unpaired blank: the cation is a singlet.
+    let mut cation = opened(NO2);
+    send(&mut cation, Action::Charge("1".into()));
+    assert_eq!(card_spin(&cation), ((1, 0), None, true));
 }
 
 /// An opened CeF₃ runs in one click as a doublet; GFN2-xTB's valence warning
