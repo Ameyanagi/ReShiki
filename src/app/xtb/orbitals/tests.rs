@@ -1662,6 +1662,8 @@ fn localized_orbitals_list_place_and_keep_every_occupied_row() {
     assert_eq!(app.tab.xtb.orbitals.localizing, None);
     let target = app.xtb_orbital_target().unwrap();
     assert_eq!(app.xtb_ibo_label(&key, 2).as_deref(), Some("σ O1–H2"));
+    // The two oxygen lone pairs are numbered apart.
+    assert_eq!(app.xtb_ibo_label(&key, 1).as_deref(), Some("n O1 (2)"));
     // Each occupied canonical level reads as its localized parts.
     let column = &target.columns[0];
     assert!(app.xtb_makeup(&target, column, 3).is_some());

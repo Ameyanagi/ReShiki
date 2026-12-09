@@ -20,8 +20,30 @@ use std::sync::Arc;
 pub(crate) struct Ibos {
     basis: BasisSet,
     localized: Localized,
-    /// "π C3=O4", "n O1", without the spin.
+    /// "π C3=O4", "n O1 (2)", without the spin.
     names: Vec<String>,
+}
+
+impl Ibos {
+    /// Numbers names a spin shares in list order, "n O3 (1)" and "n O3 (2)",
+    /// so rows and makeup lines tell them apart.
+    fn new(basis: BasisSet, localized: Localized, names: Vec<String>) -> Self {
+        let key = |i: usize| (localized.orbitals[i].spin, &names[i]);
+        let numbered = (0..names.len())
+            .map(|i| {
+                let same: Vec<usize> = (0..names.len()).filter(|&j| key(j) == key(i)).collect();
+                match same.iter().position(|&j| j == i) {
+                    Some(n) if same.len() > 1 => format!("{} ({})", names[i], n + 1),
+                    _ => names[i].clone(),
+                }
+            })
+            .collect();
+        Self {
+            basis,
+            localized,
+            names: numbered,
+        }
+    }
 }
 
 impl std::fmt::Debug for Ibos {
@@ -87,11 +109,8 @@ fn localize(frame: &qcdata::Frame, orbitals: &qcdata::Orbitals, cutoff: f64) -> 
     let names = (localized.orbitals.iter())
         .map(|o| named(&o.character, &atoms))
         .collect();
-    Ok(Arc::new(Ibos {
-        basis: orbitals.basis.clone().ok_or("Missing orbital basis")?,
-        localized,
-        names,
-    }))
+    let basis = orbitals.basis.clone().ok_or("Missing orbital basis")?;
+    Ok(Arc::new(Ibos::new(basis, localized, names)))
 }
 
 impl App {
@@ -421,11 +440,6 @@ pub(super) fn water_for_test(basis: BasisSet) -> Outcome {
             })
             .collect(),
     };
-    Ok(Arc::new(Ibos {
-        basis,
-        localized,
-        names: ["n O1", "n O1", "σ O1–H2", "σ O1–H3"]
-            .map(String::from)
-            .to_vec(),
-    }))
+    let names = ["n O1", "n O1", "σ O1–H2", "σ O1–H3"].map(String::from);
+    Ok(Arc::new(Ibos::new(basis, localized, names.to_vec())))
 }
