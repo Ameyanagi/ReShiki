@@ -52,6 +52,9 @@ impl std::fmt::Debug for Ibos {
     }
 }
 
+/// Why a result kept without every occupied row cannot be localized here.
+pub(super) const ROWS_MISSING: &str = "Localized orbitals need every occupied orbital, and this file keeps only some. Open it in a build with the xTB engine, or rerun the calculation there with “Keep full results in this file”.";
+
 /// A localization's outcome, by result key.
 pub(super) type Outcome = Result<Arc<Ibos>, String>;
 
@@ -221,7 +224,11 @@ impl App {
             return (Task::none(), false);
         }
         let Some(orbitals) = self.xtb_ibo_source(result) else {
-            return (Task::none(), true);
+            if super::super::available() {
+                return (Task::none(), true);
+            }
+            self.xtb_ibos_done(key, Err(ROWS_MISSING.into()));
+            return (Task::none(), false);
         };
         let Some(frame) = self.tab.doc.science.frame(&result.frame).cloned() else {
             return (Task::none(), false);

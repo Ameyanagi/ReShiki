@@ -1718,6 +1718,50 @@ fn localized_orbitals_list_place_and_keep_every_occupied_row() {
     assert_eq!(placed.orbital.index, 3);
 }
 
+#[test]
+fn localized_mode_hides_the_canonical_mo_diagram_toggle() {
+    let mut app = tab();
+    computed(&mut app);
+    act(
+        &mut app,
+        Action::PlaceDiagram {
+            for_selection: false,
+        },
+    );
+    let basis = worker_orbitals().basis.unwrap();
+    let ibos = super::localized::water_for_test(basis);
+    let key = key(&app);
+    act(&mut app, Action::Localizing(key, ibos));
+    let target = app.xtb_orbital_target().unwrap();
+    let choice = app.xtb_orbital_choice(&target);
+    assert!(app.xtb_diagram_toggle(&target, &choice).is_some());
+
+    // The diagram holds canonical levels, not the localized orbital on screen.
+    act(&mut app, Action::Localized(true));
+    let target = app.xtb_orbital_target().unwrap();
+    assert_eq!(app.xtb_diagram_toggle(&target, &choice), None);
+}
+
+#[test]
+fn a_result_kept_without_its_occupied_rows_says_why_it_cannot_localize() {
+    // A light save kept only the placed canonical orbital's row.
+    let mut app = tab_with_orbitals(worker_rows(&[3]));
+    let key = key(&app);
+    let _ = app.xtb_orbitals_sync();
+    let state = &app.tab.xtb.orbitals;
+    if super::super::available() {
+        assert!(state.computing.is_some(), "the engine recomputes the rows");
+        assert!(app.xtb_ibos(&key).is_none());
+    } else {
+        assert!(state.computing.is_none());
+        assert_eq!(state.localizing, None);
+        assert!(
+            matches!(app.xtb_ibos(&key), Some(Err(e)) if e == super::localized::ROWS_MISSING),
+            "without the engine the list says why and what to do"
+        );
+    }
+}
+
 /// Drag frame times of a placed canonical HOMO and a placed localized orbital,
 /// each with its mesh built. Run in release with `--ignored --nocapture`.
 #[tokio::test]

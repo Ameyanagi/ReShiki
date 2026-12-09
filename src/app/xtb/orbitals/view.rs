@@ -357,25 +357,10 @@ impl App {
             }))
         };
         let mut chosen = row![this].spacing(10).align_y(Alignment::Center);
-        if let Some(id) = target.diagram
-            && let Some(mo) = self
-                .tab
-                .doc
-                .graphics
-                .iter()
-                .find(|g| g.id == id)
-                .and_then(|g| g.mo.as_deref())
-            && let Some(column) = mo.columns.iter().position(|c| c.label == column.label)
-        {
-            let column = column as u8;
-            let label = if super::diagram::has_picture(mo, column, choice.index) {
-                "Remove from MO diagram"
-            } else {
-                "Add to MO diagram"
-            };
+        if let Some((id, column, index, label)) = self.xtb_diagram_toggle(target, choice) {
             chosen = chosen.push(
                 accessible_command("xtb-orbital-toggle-diagram-picture", label, label)
-                    .on_press(send(Action::ToggleDiagramPicture(id, column, choice.index))),
+                    .on_press(send(Action::ToggleDiagramPicture(id, column, index))),
             );
         }
         let mut controls = column![
@@ -386,9 +371,9 @@ impl App {
         ]
         .spacing(8)
         .max_width(400);
-        // A degenerate level: which member is shown, and its partner.
+        // A degenerate canonical level: which member is shown, and its partner.
         let group = column.group(choice.index);
-        if group.end() > group.start() {
+        if group.end() > group.start() && !self.xtb_localized_shown(target) {
             let members = group.end() - group.start() + 1;
             let partner = if choice.index == *group.end() {
                 *group.start()
@@ -440,5 +425,29 @@ impl App {
             controls = controls.push(line(busy, Tone::Muted));
         }
         controls.into()
+    }
+
+    /// The chosen canonical level's MO diagram toggle: diagram, column, level
+    /// and label. None while localized orbitals are shown, since an MO diagram
+    /// holds canonical levels.
+    pub(super) fn xtb_diagram_toggle(
+        &self,
+        target: &super::Target,
+        choice: &super::Choice,
+    ) -> Option<(u64, u8, usize, &'static str)> {
+        if self.xtb_localized_shown(target) {
+            return None;
+        }
+        let id = target.diagram?;
+        let graphic = self.tab.doc.graphics.iter().find(|g| g.id == id)?;
+        let mo = graphic.mo.as_deref()?;
+        let label = &target.columns[choice.column].label;
+        let column = mo.columns.iter().position(|c| c.label == *label)? as u8;
+        let label = if super::diagram::has_picture(mo, column, choice.index) {
+            "Remove from MO diagram"
+        } else {
+            "Add to MO diagram"
+        };
+        Some((id, column, choice.index, label))
     }
 }
