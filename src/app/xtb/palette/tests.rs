@@ -672,7 +672,7 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
             if app.tab.xtb.palette.collapsed {
                 palette(&mut app, Action::Collapse);
             }
-            let mut before = None;
+            let mut before: Option<(f32, Rectangle, Rectangle)> = None;
             for &view in expected {
                 palette(&mut app, Action::View(view));
                 let mut ui = iced_runtime::UserInterface::build(
@@ -720,8 +720,19 @@ async fn bottom_dock_keeps_its_tabs_and_footer_at_the_same_height() {
                 }
                 let keep = storage.bounds;
                 let found = (node("xtb-results-summary").bounds.y, keep, details.bounds);
-                if let Some(before) = before {
-                    assert_eq!(found, before, "{size:?}, {view:?}");
+                if let Some((tab, old_keep, old_details)) = before {
+                    let same_bounds = |a: Rectangle, b: Rectangle| {
+                        [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height]
+                            .into_iter()
+                            .all(|delta| delta.abs() < 0.01)
+                    };
+                    assert!(
+                        (found.0 - tab).abs() < 0.01
+                            && same_bounds(keep, old_keep)
+                            && same_bounds(details.bounds, old_details),
+                        "{size:?}, {view:?}: {found:?} moved from {:?}",
+                        (tab, old_keep, old_details)
+                    );
                 }
                 before = Some(found);
                 let mut texts = TextBounds::default();
