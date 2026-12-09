@@ -155,9 +155,17 @@ fn occupied_rows_follow_spin_and_sparse_storage() {
         Occupied::new(&frame, &orbitals).unwrap().rows,
         vec![(1., &[1., 0.][..])]
     );
+    assert_eq!(
+        occupied_rows(&orbitals).collect::<Vec<_>>(),
+        [(Spin::Alpha, 0)]
+    );
     let mut beta = orbitals.alpha.clone();
     beta.occupations = vec![0., 0., 0.25];
     orbitals.beta = Beta::Unrestricted(beta);
+    assert_eq!(
+        occupied_rows(&orbitals).collect::<Vec<_>>(),
+        [(Spin::Alpha, 0), (Spin::Beta, 2)]
+    );
     assert_eq!(
         Occupied::new(&frame, &orbitals).unwrap().rows,
         vec![(0.75, &[1., 0.][..]), (0.25, &[0., 1.][..])]
@@ -167,6 +175,10 @@ fn occupied_rows_follow_spin_and_sparse_storage() {
     orbitals.beta = Beta::SameOrbitals {
         occupations: vec![0., 0.25, 0.],
     };
+    assert_eq!(
+        occupied_rows(&orbitals).collect::<Vec<_>>(),
+        [(Spin::Alpha, 0), (Spin::Alpha, 1)]
+    );
     assert!(
         Occupied::new(&frame, &orbitals)
             .err()

@@ -177,8 +177,8 @@ pub(crate) struct State {
     selection_hint: Option<String>,
     serial: u64,
     pub(super) palette: palette::Palette,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) esp: Option<esp::Active>,
+    pub(super) esp_notes: Vec<(esp::Rebuild, String)>,
     conformer_stereo: std::cell::RefCell<conformers::CardStereo>,
     ts_card: ts::card::State,
     scheme: Option<ts::scheme::State>,

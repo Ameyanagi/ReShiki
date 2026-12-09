@@ -669,6 +669,8 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.agent_forget_tab(self.tab.id);
         self.tab.file_epoch = self.next_epoch();
+        self.tab.xtb.esp = None;
+        self.tab.xtb.esp_notes.clear();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.tab.xtb.stop_path_orbitals();
         self.tab.stereo_notes.clear();
@@ -1309,6 +1311,7 @@ impl App {
                 self.github_follow(),
                 follow,
                 self.accessibility_refresh(),
+                tagged(self.xtb_esp_sync(), self.tab.id),
             ]);
         }
         // A touch can confirm its mouse press and move/release together. Each
@@ -1375,8 +1378,6 @@ impl App {
         if self.xtb_dock_result() != dock_result {
             self.xtb_path_headline(false);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.xtb_esp_sync();
         self.xtb_invalidate_bond_hover();
         let shown = self
             .xtb_vibration_entry()
@@ -1411,6 +1412,7 @@ impl App {
             self.xtb_path_orbitals_sync(),
             self.xtb_uv_sync(),
             self.path_animation_meshes(),
+            tagged(self.xtb_esp_sync(), self.tab.id),
             self.cube_sync(),
         ]);
         // Any message may change the drawing, some (previews, background
@@ -1960,7 +1962,11 @@ fn same_drawing(a: &Document, b: &Document) -> bool {
         && a.graphics == b.graphics
         && a.groups == b.groups
         && a.reactions == b.reactions
-        && a.models == b.models
+        && a.models.len() == b.models.len()
+        && a.models
+            .iter()
+            .zip(&b.models)
+            .all(|(a, b)| same_model(a, b))
         && a.generic == b.generic
         && a.abbreviations == b.abbreviations
         && a.ring_fills == b.ring_fills
@@ -1968,6 +1974,28 @@ fn same_drawing(a: &Document, b: &Document) -> bool {
         && a.depth_appearance == b.depth_appearance
         && a.atoms.len() == b.atoms.len()
         && a.atoms.iter().zip(&b.atoms).all(|(a, b)| same_atom(a, b))
+}
+
+fn same_model(a: &reshiki::models3d::Model3d, b: &reshiki::models3d::Model3d) -> bool {
+    if a == b {
+        return true;
+    }
+    let Some((va, vb)) = a.volume.as_ref().zip(b.volume.as_ref()) else {
+        return false;
+    };
+    let (empty, full, sample) = if va.needs_esp_fields() && vb.computed_only() {
+        (a, b, vb)
+    } else if vb.needs_esp_fields() && va.computed_only() {
+        (b, a, va)
+    } else {
+        return false;
+    };
+    // A rebuilt pure ESP has the same saved form as its picture-only model.
+    let mut empty = empty.clone();
+    if let Some(volume) = &mut empty.volume {
+        volume.fields.clone_from(&sample.fields);
+    }
+    &empty == full
 }
 
 /// Compares bonds without their computed CIP label; listing every field makes a

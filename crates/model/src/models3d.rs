@@ -3281,14 +3281,14 @@ fn cube_panel_model(model: &Model3d, panel: &surface::volume::Panel) -> Model3d 
 pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     let cubes = model.volume.iter().flat_map(|volume| {
         volume.panels.iter().filter_map(|panel| {
-            let label = &volume.fields.get(panel.placement.field)?.data().label;
+            let label = volume.field_label(panel.placement.field)?;
             Some((cube_panel_model(model, panel), label))
         })
     });
     let mut items = model
         .panels
         .iter()
-        .map(|panel| (panel_model(model, &panel.figure), &panel.caption))
+        .map(|panel| (panel_model(model, &panel.figure), panel.caption.as_str()))
         .chain(cubes)
         .peekable();
     if items.peek().is_none() {
@@ -3333,6 +3333,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
             // A stale result or another geometry hides the panel and its caption.
             if !surface::draw::figure_ready(doc, &small)
                 && surface::draw::volume_build(doc, &small).is_none()
+                && surface::draw::matching_snapshot(doc, &small).is_none()
             {
                 return None;
             }
@@ -3355,7 +3356,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
             };
             let caption = Primitive::Text {
                 position: Point::new(x - width / 2., panel_bottom + size * 0.4),
-                text: caption.clone(),
+                text: caption.to_owned(),
                 size,
                 color: doc.canvas_theme.color([24, 24, 24]),
                 style: style.clone(),
@@ -3836,7 +3837,17 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
     if model.surface.is_none() && !cube {
         return;
     }
-    let Some(meshes) = surface::draw::meshes(doc, model) else {
+    let computed = cube && model.volume.as_ref().is_some_and(|v| v.computed.is_some());
+    if computed && surface::draw::matching_snapshot(doc, model).is_some() {
+        return;
+    }
+    let meshes = surface::draw::meshes(doc, model).or_else(|| {
+        computed.then_some(())?;
+        // A save can race the background mesher just after placement or an iso edit.
+        let build = surface::draw::volume_build(doc, model)?;
+        build.meshes(model.atoms.len() + model.hydrogens.len()).ok()
+    });
+    let Some(meshes) = meshes else {
         return;
     };
     let resting = model.turning.then(|| Model3d {
@@ -3844,13 +3855,15 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
         ..model.clone()
     });
     let render_model = resting.as_ref().unwrap_or(model);
+    let esp_limit = surface::draw::esp_limit(doc, render_model)
+        .or_else(|| meshes.first()?.esp.as_ref().map(|samples| samples.limit));
     let snapshot = View::with_meshes(doc, render_model, Some(meshes)).and_then(|view| {
         let (_, primitive) =
             view.live_surface(doc, render_model, &ModelPaint::new(doc, render_model))?;
         // Even when occluded, the mesh still sets the projection scale.
         let primitive = primitive.unwrap_or_else(|| Primitive::Surface { groups: vec![] });
         Some(surface::Snapshot {
-            esp_limit: surface::draw::esp_limit(doc, render_model),
+            esp_limit,
             shapes: surface::snapshot::encode(&primitive, view.origin)?,
             view: surface::draw::view_signature(doc, render_model),
             reach: view.reach,

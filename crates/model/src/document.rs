@@ -792,6 +792,11 @@ impl Document {
         };
         for model in &mut saved.models {
             crate::models3d::refresh_surface_snapshot(self, model);
+            if let Some(volume) = &mut model.volume
+                && volume.computed_only()
+            {
+                volume.fields.clear();
+            }
         }
         for mo in saved
             .graphics
@@ -845,6 +850,24 @@ impl Document {
             pins.entry(orbital.result.clone())
                 .or_default()
                 .push((orbital.spin, orbital.index));
+        }
+        let esp_keys: HashSet<_> = self
+            .models
+            .iter()
+            .filter_map(|model| model.volume.as_ref()?.computed.as_ref())
+            .map(|esp| esp.result.as_str())
+            .collect();
+        if !esp_keys.is_empty() {
+            for stored in &self.science.results {
+                let key = crate::science::result_key(&stored.result);
+                if esp_keys.contains(key.as_str())
+                    && let Some(orbitals) = &stored.result.orbitals
+                {
+                    pins.entry(key)
+                        .or_default()
+                        .extend(reshiki_qcdata::esp::occupied_rows(orbitals));
+                }
+            }
         }
         pins
     }

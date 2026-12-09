@@ -828,10 +828,9 @@ fn completion(message: &Message) -> Option<Completion> {
             match action {
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::Event(..) | Action::Search(..) => Some(Completion::Xtb),
+                Action::Esp(super::xtb::esp::Action::Done(..)) => Some(Completion::Xtb),
                 #[cfg(not(target_arch = "wasm32"))]
-                Action::Esp(
-                    super::xtb::esp::Action::Progress(..) | super::xtb::esp::Action::Done(..),
-                ) => Some(Completion::Xtb),
+                Action::Esp(super::xtb::esp::Action::Progress(..)) => Some(Completion::Xtb),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 Action::TsEvent(..)
                 | Action::Ts(super::xtb::ts::Action::Walsh(

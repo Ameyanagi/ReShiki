@@ -1124,7 +1124,6 @@ impl App {
                     .then(|| self.xtb_esp_target(shown).err())
                     .flatten();
                 let enabled = !self.tab.busy && self.tab.optimization.is_none();
-                #[cfg(not(target_arch = "wasm32"))]
                 let enabled = enabled && self.tab.xtb.esp.is_none();
                 let button = command("xtb-esp-surface", label, label)
                     .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
@@ -1167,7 +1166,6 @@ impl App {
                 );
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Some(progress) = self.xtb_esp_progress() {
             esp_controls = Some(progress);
         }

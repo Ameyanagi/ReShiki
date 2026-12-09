@@ -103,7 +103,7 @@ fn matching(tab: &DocumentTab, incoming: &Volume) -> Option<(usize, Arc<reshiki:
             if model
                 .volume
                 .as_ref()
-                .is_some_and(|volume| !volume.matches(&points))
+                .is_some_and(|volume| volume.needs_esp_fields() || !volume.matches(&points))
             {
                 return None;
             }
@@ -171,6 +171,14 @@ impl App {
 
     pub(super) fn place_volume(&mut self, index: usize, incoming: Volume) -> bool {
         let before = self.tab.doc.clone();
+        if !self.attach_volume(index, incoming) {
+            return false;
+        }
+        self.changed(before);
+        !self.error
+    }
+
+    pub(super) fn attach_volume(&mut self, index: usize, incoming: Volume) -> bool {
         let Some(model) = self.tab.doc.models.get_mut(index) else {
             return false;
         };
@@ -187,8 +195,7 @@ impl App {
             models3d::set_display(&mut self.tab.doc, index, Display::ThreeD);
         }
         models3d::require_version(&mut self.tab.doc);
-        self.changed(before);
-        !self.error
+        true
     }
 
     pub(super) fn cube_sync(&mut self) -> Task<Message> {
@@ -240,6 +247,10 @@ impl App {
             },
             move |outcome| Message::Cube(Action::Built(key, outcome)),
         )
+    }
+
+    pub(super) fn invalidate_cube_sync(&mut self) {
+        self.cubes.synced = None;
     }
 
     pub(super) fn cube_action(&mut self, action: Action) -> Task<Message> {
@@ -413,6 +424,9 @@ impl App {
     ) -> Option<Element<'_, Message>> {
         let model = self.tab.doc.models.get(index)?;
         let volume = model.volume.as_ref()?;
+        if volume.needs_esp_fields() {
+            return self.xtb_esp_rebuild_controls(index);
+        }
         let active = volume
             .placed
             .filter(|p| {

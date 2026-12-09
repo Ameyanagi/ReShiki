@@ -8,9 +8,31 @@ use std::{
 };
 
 use crate::{
-    ANGSTROM_PER_BOHR, BasisSet, Beta, Error, Frame, MAX_COEFFICIENTS, OrbitalSet, Orbitals,
+    ANGSTROM_PER_BOHR, BasisSet, Beta, Error, Frame, MAX_COEFFICIENTS, OrbitalSet, Orbitals, Spin,
 };
 use integrals::{Pair, prepare, shell_pair};
+
+/// Coefficient rows that contribute to the density. Shared beta occupations
+/// use the alpha coefficients and therefore pin those rows only once.
+pub fn occupied_rows(orbitals: &Orbitals) -> impl Iterator<Item = (Spin, u32)> + '_ {
+    let (shared, beta) = match &orbitals.beta {
+        Beta::Restricted => (&[][..], &[][..]),
+        Beta::SameOrbitals { occupations } => (occupations.as_slice(), &[][..]),
+        Beta::Unrestricted(set) => (&[][..], set.occupations.as_slice()),
+    };
+    let alpha = &orbitals.alpha.occupations;
+    (0..alpha.len().max(shared.len()))
+        .filter(move |&i| {
+            alpha.get(i).is_some_and(|&n| n > 0.) || shared.get(i).is_some_and(|&n| n > 0.)
+        })
+        .map(|i| (Spin::Alpha, i as u32))
+        .chain(
+            beta.iter()
+                .enumerate()
+                .filter(|&(_, &n)| n > 0.)
+                .map(|(i, _)| (Spin::Beta, i as u32)),
+        )
+}
 
 /// The basis and complete set of occupied rows, with occupations in electrons.
 pub struct Occupied<'a> {
