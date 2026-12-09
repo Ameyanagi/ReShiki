@@ -417,10 +417,8 @@ fn a_two_to_two_search_starts_from_the_encounter_complex() {
         "{energy}\n{stdout}"
     );
     assert!(
-        stdout
-            .lines()
-            .filter(|line| line.starts_with("Barrier"))
-            .all(|line| line.ends_with(" · from the encounter complex")),
+        stdout.lines().any(|line| line.starts_with("Barrier · ")
+            && line.ends_with(" · from the encounter complex")),
         "{stdout}"
     );
 }
@@ -501,6 +499,13 @@ fn a_blocked_two_to_two_keeps_its_species_energies() {
         assert_eq!(runs, 1, "species {atoms:?} optimized once");
     }
     assert!(doc.models.iter().all(|model| model.encounter.is_none()));
+
+    // Again at the same level, to a new file: every species is reused and
+    // the complex still can't be placed, but the file asked for is written.
+    let (again, output) = saved_by_cli(&written, &flags, crate::cli::FAILURE);
+    let again: Document = serde_json::from_slice(&again).unwrap();
+    assert_eq!(again.science.results.len(), doc.science.results.len());
+    assert!(output.contains("No new calculation result · "), "{output}");
 }
 
 #[cfg(feature = "test-fixtures")]
