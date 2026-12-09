@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-cap-1-4",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-cap",
   "variant": {
     "connection": "1/4 in compression",
@@ -187,25 +187,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "tube-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-3 7.2L-8.5 7.2L-9.8 5.9L-4 5.9Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "section-fluid-opening",

@@ -1,105 +1,70 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/keck-clip-15",
- "revision": 3,
- "family": "keck-clip",
- "variant": {
-  "joint": "15/25"
- },
- "names": {
-  "en": "Joint clip, 15/25",
-  "ja": "スリ用クリップ 15/25"
- },
- "category": "holding",
- "keywords": [
-  "Keck",
-  "clip",
-  "joint clip",
-  "クリップ"
- ],
- "credits": {
-  "author": "ReShiki",
-  "license": "CC0-1.0"
- },
- "units": "mm",
- "clip": {
-  "size": "15/25"
- },
- "shapes": [
-  {
-   "id": "s0",
-   "layer": "back",
-   "material": "plastic",
-   "role": "fill",
-   "color": [
-    224,
-    162,
-    27
-   ],
-   "path": "M-11.6 3.4A11.6 2.32 0 0 1 11.6 3.4L11.6 6A11.6 2.32 0 0 0 -11.6 6Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/keck-clip-15",
+  "revision": 4,
+  "family": "keck-clip",
+  "variant": {
+    "joint": "15/25"
   },
-  {
-   "id": "s1",
-   "layer": "front",
-   "material": "plastic",
-   "role": "fill",
-   "color": [
-    224,
-    162,
-    27
-   ],
-   "path": "M11.6 3.4A11.6 2.32 0 0 1 -9.14 4.83L-9.14 7.43A11.6 2.32 0 0 0 11.6 6Z"
+  "names": {
+    "en": "Joint clip, 15/25",
+    "ja": "スリ用クリップ 15/25"
   },
-  {
-   "id": "s2",
-   "layer": "back",
-   "material": "plastic",
-   "role": "fill",
-   "color": [
-    224,
-    162,
-    27
-   ],
-   "path": "M-9.1 -5.4A9.1 2.2 0 0 1 9.1 -5.4L9.1 -3.2A9.1 2.2 0 0 0 -9.1 -3.2Z"
+  "category": "holding",
+  "keywords": [
+    "Keck",
+    "clip",
+    "joint clip",
+    "クリップ"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
   },
-  {
-   "id": "s3",
-   "layer": "front",
-   "material": "plastic",
-   "role": "fill",
-   "color": [
-    224,
-    162,
-    27
-   ],
-   "path": "M9.1 -5.4A9.1 2.2 0 0 1 -7.1709 -4.04555L-7.1709 -1.84555A9.1 2.2 0 0 0 9.1 -3.2Z"
+  "units": "mm",
+  "clip": {
+    "size": "15/25"
   },
-  {
-   "id": "s4",
-   "layer": "front",
-   "material": "plastic",
-   "role": "fill",
-   "color": [
-    224,
-    162,
-    27
-   ],
-   "path": "M10.2 6L8.7 -3.9L11.3 -3.9L13 6Z"
-  },
-  {
-   "id": "visible-back-edges",
-   "layer": "back",
-   "material": "plastic",
-   "role": "detail",
-   "path": "M -11.6,3.4 A 11.6,2.32 0 0,1 9.60915,2.1004 M 9.61023,4.70072 A 11.6,2.32 0 0,0 -11.6,6 L -11.6,3.4 M -9.1,-5.4 A 9.1,2.2 0 0,1 9.1,-5.4 M 9.1,-5.4 L 9.1,-3.9 M 7.88083,-4.3 A 9.1,2.2 0 0,0 -9.1,-3.2 M -9.1,-3.2 L -9.1,-5.4"
-  },
-  {
-   "id": "visible-front-edges",
-   "layer": "front",
-   "material": "plastic",
-   "role": "detail",
-   "path": "M 9.61023,4.70071 A 11.6,2.32 0 0,1 -9.14,4.83 M -9.14,4.83 L -9.14,7.43 M -9.14,7.43 A 11.6,2.32 0 0,0 11.6,6 L 13,6 L 11.3,-3.9 L 9.1,-3.9 M 9.1,-3.9 L 9.1,-5.4 M 7.88083,-4.3 A 9.1,2.2 0 0,1 -7.1709,-4.04555 M -7.1709,-4.04555 L -7.1709,-1.84555 M -7.1709,-1.84555 A 9.1,2.2 0 0,0 8.87907,-2.71817 M 8.87907,-2.71817 L 9.60915,2.1004"
-  }
- ]
+  "shapes": [
+    {
+      "id": "clip-back",
+      "layer": "back",
+      "depth": 0,
+      "material": "plastic",
+      "color": [
+        234,
+        194,
+        48
+      ],
+      "role": "solid",
+      "path": "M-10.4 3H10.4A1 1 0 0 1 11.4 4V5.4A1 1 0 0 1 10.4 6.4H-10.4A1 1 0 0 1 -11.4 5.4V4A1 1 0 0 1 -10.4 3ZM-8 -5.2H8A1 1 0 0 1 9 -4.2V-3.2A1 1 0 0 1 8 -2.2H-8A1 1 0 0 1 -9 -3.2V-4.2A1 1 0 0 1 -8 -5.2Z"
+    },
+    {
+      "id": "clip-bridges",
+      "layer": "front",
+      "depth": 0,
+      "material": "plastic",
+      "color": [
+        234,
+        194,
+        48
+      ],
+      "role": "solid",
+      "path": "M-11.4 3.2L-9 -2.2H-6.4L-8.6 3.2ZM11.4 3.2L9 -2.2H6.4L8.6 3.2Z"
+    },
+    {
+      "id": "clip-front",
+      "layer": "front",
+      "depth": 1,
+      "material": "plastic",
+      "color": [
+        234,
+        194,
+        48
+      ],
+      "role": "solid",
+      "path": "M-10.4 3H-3.52A1 1 0 0 1 -2.52 4V5.6A1 1 0 0 1 -3.52 6.6H-10.4A1 1 0 0 1 -11.4 5.6V4A1 1 0 0 1 -10.4 3ZM3.52 3H10.4A1 1 0 0 1 11.4 4V5.6A1 1 0 0 1 10.4 6.6H3.52A1 1 0 0 1 2.52 5.6V4A1 1 0 0 1 3.52 3ZM-8 -5.2H-3.52A1 1 0 0 1 -2.52 -4.2V-3A1 1 0 0 1 -3.52 -2H-8A1 1 0 0 1 -9 -3V-4.2A1 1 0 0 1 -8 -5.2ZM3.52 -5.2H8A1 1 0 0 1 9 -4.2V-3A1 1 0 0 1 8 -2H3.52A1 1 0 0 1 2.52 -3V-4.2A1 1 0 0 1 3.52 -5.2Z"
+    }
+  ]
 }

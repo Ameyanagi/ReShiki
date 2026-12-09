@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-1-16",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-union",
   "variant": {
     "connection": "1/16 in compression",
@@ -81,7 +81,7 @@
       "id": "left-nut-outline",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M-6.4 3.04L-7.516 4L-11.484 4L-12.6 3.04L-12.6 0.79375M-12.6 -0.79375L-12.6 -3.04L-11.484 -4L-7.516 -4L-6.4 -3.04",
       "depth": 6
     },
@@ -89,7 +89,7 @@
       "id": "left-mouth-rim",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-11.36 0.79375L-12.6 0.79375M-11.36 -0.79375L-12.6 -0.79375",
       "depth": 6
     },
@@ -97,7 +97,7 @@
       "id": "left-exterior-back-seam",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M-6.4 3.04L-6.4 -3.04",
       "when": {
         "view": [
@@ -110,7 +110,7 @@
       "id": "left-section-back-seam",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M-6.4 3.04L-6.4 0.79375M-6.4 -0.79375L-6.4 -3.04",
       "when": {
         "view": [
@@ -123,7 +123,7 @@
       "id": "left-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-7.516 4L-7.516 -4M-11.484 4L-11.484 2.08M-11.484 -2.08L-11.484 -4",
       "when": {
         "view": [
@@ -154,7 +154,7 @@
       "id": "left-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-6.958 3.422875L-7.702 2.461L-8.446 3.422875L-9.19 2.461M-6.958 -3.422875L-7.702 -2.461L-8.446 -3.422875L-9.19 -2.461",
       "when": {
         "view": [
@@ -162,25 +162,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-7.716 3.7L-11.284 3.7L-10.684 2.9L-8.316 2.9Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "right-neck",
@@ -220,7 +201,7 @@
       "id": "right-nut-outline",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M6.4 -3.04L7.516 -4L11.484 -4L12.6 -3.04L12.6 -0.79375M12.6 0.79375L12.6 3.04L11.484 4L7.516 4L6.4 3.04",
       "depth": 6
     },
@@ -228,7 +209,7 @@
       "id": "right-mouth-rim",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M11.36 -0.79375L12.6 -0.79375M11.36 0.79375L12.6 0.79375",
       "depth": 6
     },
@@ -236,7 +217,7 @@
       "id": "right-exterior-back-seam",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M6.4 -3.04L6.4 3.04",
       "when": {
         "view": [
@@ -249,7 +230,7 @@
       "id": "right-section-back-seam",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M6.4 -3.04L6.4 -0.79375M6.4 0.79375L6.4 3.04",
       "when": {
         "view": [
@@ -262,7 +243,7 @@
       "id": "right-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M7.516 -4L7.516 4M11.484 -4L11.484 -2.08M11.484 2.08L11.484 4",
       "when": {
         "view": [
@@ -293,7 +274,7 @@
       "id": "right-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M6.958 -3.422875L7.702 -2.461L8.446 -3.422875L9.19 -2.461M6.958 3.422875L7.702 2.461L8.446 3.422875L9.19 2.461",
       "when": {
         "view": [
@@ -301,25 +282,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M7.716 -3.7L11.284 -3.7L10.684 -2.9L8.316 -2.9Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "section-fluid-opening",
@@ -337,7 +299,7 @@
       "id": "section-fluid-walls",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-12.6 -0.79375L-5.6 -0.79375L-5.6 -0.635L5.6 -0.635L5.6 -0.79375L12.6 -0.79375M-12.6 0.79375L-5.6 0.79375L-5.6 0.635L5.6 0.635L5.6 0.79375L12.6 0.79375",
       "when": {
         "view": [
@@ -350,7 +312,7 @@
       "id": "section-material-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-4.8 -3.5L-2.635 -1.335M-4.8 1.335L-2.635 3.5M-0.522 -3.5L1.643 -1.335M-0.522 1.335L1.643 3.5M3.756 -3.5L5.921 -1.335M3.756 1.335L5.921 3.5",
       "when": {
         "view": [

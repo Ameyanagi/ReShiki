@@ -1,88 +1,67 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/keck-clip-10",
- "revision": 1,
- "family": "keck-clip",
- "variant": {
-  "joint": "10/18"
- },
- "names": {
-  "en": "Joint clip 10/18",
-  "ja": "スリ用クリップ"
- },
- "category": "holding",
- "keywords": [
-  "keck 10",
-  "holding"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "clip": {
-  "size": "10/18"
- },
- "shapes": [
-  {
-   "layer": "back",
-   "material": "plastic",
-   "role": "solid",
-   "color": [
-    155,
-    79,
-    176
-   ],
-   "id": "shape-1",
-   "path": "M-8.7 3.4A8.7 1.74 0 0 1 8.7 3.4L8.7 6A8.7 1.74 0 0 0 -8.7 6Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/keck-clip-10",
+  "revision": 2,
+  "family": "keck-clip",
+  "variant": {
+    "joint": "10/18"
   },
-  {
-   "layer": "front",
-   "material": "plastic",
-   "role": "solid",
-   "color": [
-    155,
-    79,
-    176
-   ],
-   "id": "shape-2",
-   "path": "M8.7 3.4A8.7 1.74 0 0 1 -6.86 4.47L-6.86 7.07A8.7 1.74 0 0 0 8.7 6Z"
+  "names": {
+    "en": "Joint clip 10/18",
+    "ja": "スリ用クリップ"
   },
-  {
-   "layer": "back",
-   "material": "plastic",
-   "role": "solid",
-   "color": [
-    155,
-    79,
-    176
-   ],
-   "id": "shape-3",
-   "path": "M-6.6 -4.48A6.6 1.4 0 0 1 6.6 -4.48L6.6 -2.28A6.6 1.4 0 0 0 -6.6 -2.28Z"
+  "category": "holding",
+  "keywords": [
+    "keck 10",
+    "holding"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "front",
-   "material": "plastic",
-   "role": "solid",
-   "color": [
-    155,
-    79,
-    176
-   ],
-   "id": "shape-4",
-   "path": "M6.6 -4.48A6.6 1.4 0 0 1 -5.2 -3.62L-5.2 -1.42A6.6 1.4 0 0 0 6.6 -2.28Z"
+  "units": "mm",
+  "clip": {
+    "size": "10/18"
   },
-  {
-   "layer": "front",
-   "material": "plastic",
-   "role": "solid",
-   "color": [
-    155,
-    79,
-    176
-   ],
-   "id": "shape-5",
-   "path": "M7.3 6L6.2 -3.48L8.8 -3.48L10.1 6Z"
-  }
- ]
+  "shapes": [
+    {
+      "id": "clip-back",
+      "layer": "back",
+      "depth": 0,
+      "material": "plastic",
+      "color": [
+        62,
+        162,
+        92
+      ],
+      "role": "solid",
+      "path": "M-7.6 3H7.6A1 1 0 0 1 8.6 4V5.4A1 1 0 0 1 7.6 6.4H-7.6A1 1 0 0 1 -8.6 5.4V4A1 1 0 0 1 -7.6 3ZM-5.4 -5.2H5.4A1 1 0 0 1 6.4 -4.2V-3.2A1 1 0 0 1 5.4 -2.2H-5.4A1 1 0 0 1 -6.4 -3.2V-4.2A1 1 0 0 1 -5.4 -5.2Z"
+    },
+    {
+      "id": "clip-bridges",
+      "layer": "front",
+      "depth": 0,
+      "material": "plastic",
+      "color": [
+        62,
+        162,
+        92
+      ],
+      "role": "solid",
+      "path": "M-8.6 3.2L-6.4 -2.2H-3.8L-5.8 3.2ZM8.6 3.2L6.4 -2.2H3.8L5.8 3.2Z"
+    },
+    {
+      "id": "clip-front",
+      "layer": "front",
+      "depth": 1,
+      "material": "plastic",
+      "color": [
+        62,
+        162,
+        92
+      ],
+      "role": "solid",
+      "path": "M-7.6 3H-2.792A1 1 0 0 1 -1.792 4V5.6A1 1 0 0 1 -2.792 6.6H-7.6A1 1 0 0 1 -8.6 5.6V4A1 1 0 0 1 -7.6 3ZM2.792 3H7.6A1 1 0 0 1 8.6 4V5.6A1 1 0 0 1 7.6 6.6H2.792A1 1 0 0 1 1.792 5.6V4A1 1 0 0 1 2.792 3ZM-5.4 -5.2H-2.792A1 1 0 0 1 -1.792 -4.2V-3A1 1 0 0 1 -2.792 -2H-5.4A1 1 0 0 1 -6.4 -3V-4.2A1 1 0 0 1 -5.4 -5.2ZM2.792 -5.2H5.4A1 1 0 0 1 6.4 -4.2V-3A1 1 0 0 1 5.4 -2H2.792A1 1 0 0 1 1.792 -3V-4.2A1 1 0 0 1 2.792 -5.2Z"
+    }
+  ]
 }

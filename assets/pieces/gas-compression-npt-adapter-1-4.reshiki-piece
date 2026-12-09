@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-compression-npt-adapter-1-4",
-  "revision": 1,
+  "revision": 2,
   "family": "gas-compression-npt-adapter",
   "variant": {
     "compression": "1/4 in",
@@ -157,25 +157,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "inlet-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-27 7.2L-32.5 7.2L-33.8 5.9L-28 5.9Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "inlet-exterior-back-seam",

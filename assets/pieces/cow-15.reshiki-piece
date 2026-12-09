@@ -1,333 +1,358 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/cow-15",
- "revision": 1,
- "family": "cow",
- "variant": {
-  "joint": "15/25"
- },
- "names": {
-  "en": "Cow receiver adapter, 15/25",
-  "ja": "分留アダプター (牛型) 15/25"
- },
- "category": "distillation",
- "keywords": [
-  "cow",
-  "spider",
-  "receiver",
-  "分留",
-  "牛型"
- ],
- "credits": {
-  "author": "ReShiki",
-  "license": "CC0-1.0"
- },
- "units": "mm",
- "shapes": [
-  {
-   "id": "s0",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M12 0A12 12 0 0 1 -12 0A12 12 0 0 1 12 0Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/cow-15",
+  "revision": 2,
+  "family": "cow",
+  "variant": {
+    "joint": "15/25"
   },
-  {
-   "id": "s1",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M6.5 -10L6.5 -20L-6.5 -20L-6.5 -10Z"
+  "names": {
+    "en": "Cow receiver adapter, 15/25",
+    "ja": "分留アダプター (牛型) 15/25"
   },
-  {
-   "id": "s2",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-6.5 -20L-6.5 -18L6.5 -18L6.5 -20Z"
+  "category": "distillation",
+  "keywords": [
+    "cow",
+    "spider",
+    "receiver",
+    "分留",
+    "牛型"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
   },
-  {
-   "id": "s3",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M2.5 -13L14.5 -13L14.5 -11.7L19 -13L19 -11.7L23.5 -13L23.5 -11.8L27.5 -13.2L27.5 -18.8L23.5 -20.2L23.5 -19L19 -20.3L19 -19L14.5 -20.3L14.5 -19L2.5 -19Z"
-  },
-  {
-   "id": "s4",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-5 9L-5 26L5 26L5 9Z"
-  },
-  {
-   "id": "s5",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-5 24L-5 26.2L5 26.2L5 24Z"
-  },
-  {
-   "id": "s6",
-   "layer": "back",
-   "material": "glass",
-   "role": "glass",
-   "path": "M9 -5L32.23 -5A17 17 0 0 1 49.23 12L49.23 26.2L39.23 26.2L39.23 12A7 7 0 0 0 32.23 5L9 5Z",
-   "when": {
-    "turn": [
-     "r1"
-    ]
-   }
-  },
-  {
-   "id": "s7",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-9 -5L-32.23 -5A17 17 0 0 0 -49.23 12L-49.23 26.2L-39.23 26.2L-39.23 12A7 7 0 0 1 -32.23 5L-9 5Z",
-   "when": {
-    "turn": [
-     "r1"
-    ]
-   }
-  },
-  {
-   "id": "s8",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-9 -5L-42 -5A17 17 0 0 0 -59 12L-59 26.2L-49 26.2L-49 12A7 7 0 0 1 -42 5L-9 5Z",
-   "when": {
-    "turn": [
-     "r2"
-    ]
-   }
-  },
-  {
-   "id": "s9",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M9 -5L42 -5A17 17 0 0 1 59 12L59 26.2L49 26.2L49 12A7 7 0 0 0 42 5L9 5Z",
-   "when": {
-    "turn": [
-     "r2"
-    ]
-   }
-  },
-  {
-   "id": "s10",
-   "layer": "back",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-9 -5L-32.23 -5A17 17 0 0 0 -49.23 12L-49.23 26.2L-39.23 26.2L-39.23 12A7 7 0 0 1 -32.23 5L-9 5Z",
-   "when": {
-    "turn": [
-     "r3"
-    ]
-   }
-  },
-  {
-   "id": "s11",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M9 -5L32.23 -5A17 17 0 0 1 49.23 12L49.23 26.2L39.23 26.2L39.23 12A7 7 0 0 0 32.23 5L9 5Z",
-   "when": {
-    "turn": [
-     "r3"
-    ]
-   }
-  }
- ],
- "joints": [
-  {
-   "id": "inlet",
-   "kind": "taper",
-   "size": "15/25",
-   "gender": "F",
-   "at": [
-    0,
-    -49
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "draw": "standard"
-  },
-  {
-   "id": "o1",
-   "kind": "taper",
-   "size": "15/25",
-   "gender": "M",
-   "at": [
-    -54,
-    29.6
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "draw": "standard",
-   "poses": {
-    "turn": {
-     "r1": {
-      "at": [
-       -44.234,
-       29.6
-      ],
-      "dir": [
-       0,
-       1
-      ]
-     },
-     "r3": {
-      "at": [
-       -44.234,
-       29.6
-      ],
-      "dir": [
-       0,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "id": "o2",
-   "kind": "taper",
-   "size": "15/25",
-   "gender": "M",
-   "at": [
-    0,
-    29.6
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "draw": "standard"
-  },
-  {
-   "id": "o3",
-   "kind": "taper",
-   "size": "15/25",
-   "gender": "M",
-   "at": [
-    54,
-    29.6
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "draw": "standard",
-   "poses": {
-    "turn": {
-     "r1": {
-      "at": [
-       44.234,
-       29.6
-      ],
-      "dir": [
-       0,
-       1
-      ]
-     },
-     "r3": {
-      "at": [
-       44.234,
-       29.6
-      ],
-      "dir": [
-       0,
-       1
-      ]
-     }
-    }
-   }
-  },
-  {
-   "id": "vacuum",
-   "kind": "plug",
-   "family": "hose",
-   "gender": "M",
-   "size_mm": 7,
-   "at": [
-    27.5,
-    -16
-   ],
-   "dir": [
-    1,
-    0
-   ]
-  }
- ],
- "holds": [
-  {
-   "id": "inlet-neck",
-   "kind": "grip",
-   "from": [
-    0,
-    -20
-   ],
-   "to": [
-    0,
-    -18
-   ],
-   "diameter_mm": 13
-  }
- ],
- "params": [
-  {
-   "id": "turn",
-   "names": {
-    "en": "Receiver",
-    "ja": "受器"
-   },
-   "kind": "states",
-   "default": "r2",
-   "states": [
+  "units": "mm",
+  "shapes": [
     {
-     "id": "r1",
-     "names": {
-      "en": "Receiver 1",
-      "ja": "受器 1"
-     }
+      "id": "bulb",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M20 0A20 20 0 1 1 -20 0A20 20 0 1 1 20 0Z"
     },
     {
-     "id": "r2",
-     "names": {
-      "en": "Receiver 2",
-      "ja": "受器 2"
-     }
+      "id": "inlet-neck",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-6.5 -21.0H6.5V-14.0H-6.5Z"
     },
     {
-     "id": "r3",
-     "names": {
-      "en": "Receiver 3",
-      "ja": "受器 3"
-     }
+      "id": "vacuum-barb",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M15.526 -10.681L20.394 -12.452L20.753 -11.465L23.512 -13.746L23.923 -12.618L26.682 -14.9L27.093 -13.772L29.852 -16.053L30.126 -15.301L32.671 -17.664L31.099 -21.987L27.63 -22.161L27.904 -21.409L24.323 -21.384L24.733 -20.256L21.153 -20.23L21.563 -19.103L17.983 -19.077L18.342 -18.09L13.474 -16.319Z"
+    },
+    {
+      "id": "arm-o2",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M8.4 12Q6.1 19.5 5.6 26.8L-5.6 26.8Q-6.1 19.5 -8.4 12Z"
+    },
+    {
+      "id": "arm-o1-r2",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-0.769 14.628Q-7.199 19.122 -12.087 24.566L-20.913 17.671Q-16.812 11.611 -14.007 4.285Z",
+      "when": {
+        "turn": [
+          "r2"
+        ]
+      }
+    },
+    {
+      "id": "arm-o3-r2",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M14.007 4.285Q16.812 11.611 20.913 17.671L12.087 24.566Q7.199 19.122 0.769 14.628Z",
+      "when": {
+        "turn": [
+          "r2"
+        ]
+      }
+    },
+    {
+      "id": "arm-o1-r1",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M1.275 14.592Q-4.467 19.937 -8.55 26.009L-18.25 20.409Q-15.033 13.837 -13.275 6.192Z",
+      "when": {
+        "turn": [
+          "r1"
+        ]
+      }
+    },
+    {
+      "id": "arm-o3-r1",
+      "layer": "back",
+      "material": "glass",
+      "role": "glass",
+      "path": "M13.275 6.192Q15.033 13.837 18.25 20.409L8.55 26.009Q4.467 19.937 -1.275 14.592Z",
+      "when": {
+        "turn": [
+          "r1"
+        ]
+      }
+    },
+    {
+      "id": "arm-o1-r3",
+      "layer": "back",
+      "material": "glass",
+      "role": "glass",
+      "path": "M1.275 14.592Q-4.467 19.937 -8.55 26.009L-18.25 20.409Q-15.033 13.837 -13.275 6.192Z",
+      "when": {
+        "turn": [
+          "r3"
+        ]
+      }
+    },
+    {
+      "id": "arm-o3-r3",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M13.275 6.192Q15.033 13.837 18.25 20.409L8.55 26.009Q4.467 19.937 -1.275 14.592Z",
+      "when": {
+        "turn": [
+          "r3"
+        ]
+      }
+    },
+    {
+      "id": "spout-r1",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-1.65 -19.0C-1.65 -6.0 -6.375 2.0 -11.82 13L-9.18 11C-3.075 0.0 1.65 -6.0 1.65 -19.0",
+      "when": {
+        "turn": [
+          "r1"
+        ]
+      }
+    },
+    {
+      "id": "spout-r2",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-1.65 -19.0C-1.65 -6.0 -1.65 2.0 -1.32 15.5L1.32 13.5C1.65 0.0 1.65 -6.0 1.65 -19.0",
+      "when": {
+        "turn": [
+          "r2"
+        ]
+      }
+    },
+    {
+      "id": "spout-r3",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-1.65 -19.0C-1.65 -6.0 3.075 2.0 9.18 13L11.82 11C6.375 0.0 1.65 -6.0 1.65 -19.0",
+      "when": {
+        "turn": [
+          "r3"
+        ]
+      }
     }
-   ]
-  }
- ],
- "parts": [
-  {
-   "id": "turn",
-   "param": "turn",
-   "motion": {
-    "per_state": {}
-   },
-   "handle": {
-    "at": [
-     0,
-     0
-    ],
-    "gesture": "toggle"
-   }
-  }
- ]
+  ],
+  "joints": [
+    {
+      "id": "inlet",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "F",
+      "at": [
+        0,
+        -49
+      ],
+      "dir": [
+        0,
+        -1
+      ],
+      "draw": "standard"
+    },
+    {
+      "id": "o1",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "M",
+      "at": [
+        -17.854,
+        22.852
+      ],
+      "dir": [
+        -0.61566,
+        0.78801
+      ],
+      "draw": "standard",
+      "poses": {
+        "turn": {
+          "r1": {
+            "at": [
+              -14.5,
+              25.115
+            ],
+            "dir": [
+              -0.5,
+              0.86603
+            ]
+          },
+          "r3": {
+            "at": [
+              -14.5,
+              25.115
+            ],
+            "dir": [
+              -0.5,
+              0.86603
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "o2",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "M",
+      "at": [
+        0.0,
+        29.0
+      ],
+      "dir": [
+        0.0,
+        1.0
+      ],
+      "draw": "standard"
+    },
+    {
+      "id": "o3",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "M",
+      "at": [
+        17.854,
+        22.852
+      ],
+      "dir": [
+        0.61566,
+        0.78801
+      ],
+      "draw": "standard",
+      "poses": {
+        "turn": {
+          "r1": {
+            "at": [
+              14.5,
+              25.115
+            ],
+            "dir": [
+              0.5,
+              0.86603
+            ]
+          },
+          "r3": {
+            "at": [
+              14.5,
+              25.115
+            ],
+            "dir": [
+              0.5,
+              0.86603
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "vacuum",
+      "kind": "plug",
+      "family": "hose",
+      "gender": "M",
+      "size_mm": 7,
+      "at": [
+        31.885,
+        -19.825
+      ],
+      "dir": [
+        0.93974,
+        -0.3419
+      ]
+    }
+  ],
+  "holds": [
+    {
+      "id": "inlet-neck",
+      "kind": "grip",
+      "from": [
+        0,
+        -20
+      ],
+      "to": [
+        0,
+        -18
+      ],
+      "diameter_mm": 13
+    }
+  ],
+  "params": [
+    {
+      "id": "turn",
+      "names": {
+        "en": "Receiver",
+        "ja": "受器"
+      },
+      "kind": "states",
+      "default": "r2",
+      "states": [
+        {
+          "id": "r1",
+          "names": {
+            "en": "Receiver 1",
+            "ja": "受器 1"
+          }
+        },
+        {
+          "id": "r2",
+          "names": {
+            "en": "Receiver 2",
+            "ja": "受器 2"
+          }
+        },
+        {
+          "id": "r3",
+          "names": {
+            "en": "Receiver 3",
+            "ja": "受器 3"
+          }
+        }
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "id": "turn",
+      "param": "turn",
+      "motion": {
+        "per_state": {}
+      },
+      "handle": {
+        "at": [
+          0,
+          0
+        ],
+        "gesture": "toggle"
+      }
+    }
+  ]
 }

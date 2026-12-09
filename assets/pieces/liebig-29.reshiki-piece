@@ -1,175 +1,177 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/liebig-29",
- "revision": 1,
- "family": "liebig",
- "variant": {
-  "joint": "29/42"
- },
- "names": {
-  "en": "Liebig condenser, 29/42",
-  "ja": "リービッヒ冷却管 29/42"
- },
- "category": "condenser",
- "keywords": [
-  "Liebig",
-  "condenser",
-  "reflux",
-  "リービッヒ",
-  "冷却管"
- ],
- "credits": {
-  "author": "ReShiki",
-  "license": "CC0-1.0"
- },
- "units": "mm",
- "shapes": [
-  {
-   "id": "s0",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-7 -11.6L-7 -3.4L7 -3.4L7 -11.6Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/liebig-29",
+  "revision": 2,
+  "family": "liebig",
+  "variant": {
+    "joint": "29/42"
   },
-  {
-   "id": "s1",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M7 -4L7 -263L-7 -263L-7 -4Z"
+  "names": {
+    "en": "Liebig condenser, 29/42",
+    "ja": "リービッヒ冷却管 29/42"
   },
-  {
-   "id": "s2",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M7 -16L15 -26L15 -226L7 -236L-7 -236L-15 -226L-15 -26L-7 -16Z"
+  "category": "condenser",
+  "keywords": [
+    "Liebig",
+    "condenser",
+    "reflux",
+    "リービッヒ",
+    "冷却管"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
   },
-  {
-   "id": "s3",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-13 -262L-13 -260L13 -260L13 -262Z"
-  },
-  {
-   "id": "s4",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M11 -34.6L23 -34.6L23 -33.3L27.5 -34.6L27.5 -33.3L32 -34.6L32 -33.4L36 -34.8L36 -41.2L32 -42.6L32 -41.4L27.5 -42.7L27.5 -41.4L23 -42.7L23 -41.4L11 -41.4Z"
-  },
-  {
-   "id": "s5",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M11 -220.6L23 -220.6L23 -219.3L27.5 -220.6L27.5 -219.3L32 -220.6L32 -219.4L36 -220.8L36 -227.2L32 -228.6L32 -227.4L27.5 -228.7L27.5 -227.4L23 -228.7L23 -227.4L11 -227.4Z"
-  },
-  {
-   "id": "s6",
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "path": "M-7 -26L-7 -236"
-  },
-  {
-   "id": "s7",
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "path": "M7 -26L7 -236"
-  }
- ],
- "joints": [
-  {
-   "id": "bottom",
-   "kind": "taper",
-   "size": "29/42",
-   "gender": "M",
-   "at": [
-    0,
-    0
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "draw": "standard"
-  },
-  {
-   "id": "top",
-   "kind": "taper",
-   "size": "29/42",
-   "gender": "F",
-   "at": [
-    0,
-    -308
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "draw": "standard"
-  },
-  {
-   "id": "water-in",
-   "kind": "plug",
-   "family": "hose",
-   "gender": "M",
-   "size_mm": 7,
-   "at": [
-    36,
-    -38
-   ],
-   "dir": [
-    1,
-    0
-   ]
-  },
-  {
-   "id": "water-out",
-   "kind": "plug",
-   "family": "hose",
-   "gender": "M",
-   "size_mm": 7,
-   "at": [
-    36,
-    -224
-   ],
-   "dir": [
-    1,
-    0
-   ]
-  }
- ],
- "holds": [
-  {
-   "id": "top-neck",
-   "kind": "grip",
-   "from": [
-    0,
-    -262
-   ],
-   "to": [
-    0,
-    -260
-   ],
-   "diameter_mm": 26
-  },
-  {
-   "id": "jacket",
-   "kind": "grip",
-   "from": [
-    0,
-    -46
-   ],
-   "to": [
-    0,
-    -216
-   ],
-   "diameter_mm": 30
-  }
- ]
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "stem",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-13 -2.0V-263H13V-2.0Z"
+    },
+    {
+      "id": "jacket",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-13 -18L-17.5 -28L-17.5 -228L-13 -238H13L17.5 -228L17.5 -28L13 -18Z"
+    },
+    {
+      "id": "barb-in",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M15.5 -36.9L20.31 -36.9L20.31 -35.9L23.807 -37.05L23.807 -35.9L27.303 -37.05L27.303 -35.9L30.8 -37.05L30.8 -36.3L34 -37.65L34 -42.35L30.8 -43.7L30.8 -42.95L27.303 -44.1L27.303 -42.95L23.807 -44.1L23.807 -42.95L20.31 -44.1L20.31 -43.1L15.5 -43.1Z"
+    },
+    {
+      "id": "barb-out",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M15.5 -212.9L20.31 -212.9L20.31 -211.9L23.807 -213.05L23.807 -211.9L27.303 -213.05L27.303 -211.9L30.8 -213.05L30.8 -212.3L34 -213.65L34 -218.35L30.8 -219.7L30.8 -218.95L27.303 -220.1L27.303 -218.95L23.807 -220.1L23.807 -218.95L20.31 -220.1L20.31 -219.1L15.5 -219.1Z"
+    },
+    {
+      "id": "coolant",
+      "layer": "inner",
+      "depth": -1,
+      "material": "glass",
+      "color": [
+        216,
+        239,
+        249
+      ],
+      "role": "fill",
+      "path": "M-7.2 -18L-16.9 -28L-16.9 -228L-7.2 -238H7.2L16.9 -228L16.9 -28L7.2 -18ZM14.5 -38.2L33.2 -38.47L33.2 -41.53L14.5 -41.8ZM14.5 -214.2L33.2 -214.47L33.2 -217.53L14.5 -217.8Z"
+    },
+    {
+      "id": "vapor-white",
+      "layer": "inner",
+      "depth": 0,
+      "material": "glass",
+      "role": "fill",
+      "path": "M-7.2 -238H7.2V-18H-7.2Z"
+    },
+    {
+      "id": "vapor-walls",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-7.2 -238V-18M7.2 -238V-18"
+    }
+  ],
+  "joints": [
+    {
+      "id": "bottom",
+      "kind": "taper",
+      "size": "29/42",
+      "gender": "M",
+      "at": [
+        0,
+        0
+      ],
+      "dir": [
+        0,
+        1
+      ],
+      "draw": "standard",
+      "drip_tip": true
+    },
+    {
+      "id": "top",
+      "kind": "taper",
+      "size": "29/42",
+      "gender": "F",
+      "at": [
+        0,
+        -308.0
+      ],
+      "dir": [
+        0,
+        -1
+      ],
+      "draw": "standard"
+    },
+    {
+      "id": "water-in",
+      "kind": "plug",
+      "family": "hose",
+      "gender": "M",
+      "size_mm": 7,
+      "at": [
+        34.0,
+        -40.0
+      ],
+      "dir": [
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "id": "water-out",
+      "kind": "plug",
+      "family": "hose",
+      "gender": "M",
+      "size_mm": 7,
+      "at": [
+        34.0,
+        -216.0
+      ],
+      "dir": [
+        1.0,
+        0.0
+      ]
+    }
+  ],
+  "holds": [
+    {
+      "id": "top-neck",
+      "kind": "grip",
+      "from": [
+        0,
+        -262.0
+      ],
+      "to": [
+        0,
+        -260.0
+      ],
+      "diameter_mm": 26.0
+    },
+    {
+      "id": "jacket",
+      "kind": "grip",
+      "from": [
+        0,
+        -44.0
+      ],
+      "to": [
+        0,
+        -212.0
+      ],
+      "diameter_mm": 35.0
+    }
+  ]
 }

@@ -1,136 +1,101 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/claisen-adapter-15",
- "revision": 1,
- "family": "claisen-adapter",
- "variant": {
-  "joint": "15/25"
- },
- "names": {
-  "en": "Claisen adapter",
-  "ja": "クライゼン管"
- },
- "category": "distillation",
- "keywords": [
-  "claisen adapter",
-  "distillation"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-1",
-   "path": "M-6.5 -11.6L-6.5 -3.4L6.5 -3.4L6.5 -11.6Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/claisen-adapter-15",
+  "revision": 2,
+  "family": "claisen-adapter",
+  "variant": {
+    "joint": "15/25"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-2",
-   "path": "M6.5 -3L6.5 -71L-6.5 -71L-6.5 -3Z"
+  "names": {
+    "en": "Claisen adapter",
+    "ja": "クライゼン管"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-3",
-   "path": "M-6.5 -70.2L-6.5 -68L6.5 -68L6.5 -70.2Z"
+  "category": "distillation",
+  "keywords": [
+    "claisen adapter",
+    "distillation"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-4",
-   "path": "M3.26 -16.38L34.26 -34.38L27.74 -45.62L-3.26 -27.62Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-5",
-   "path": "M37.5 -40A6.5 6.5 0 0 1 24.5 -40A6.5 6.5 0 0 1 37.5 -40Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-6",
-   "path": "M37.5 -40L37.5 -71L24.5 -71L24.5 -40Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-7",
-   "path": "M24.5 -70.2L24.5 -68L37.5 -68L37.5 -70.2Z"
-  }
- ],
- "joints": [
-  {
-   "id": "bottom",
-   "gender": "M",
-   "at": [
-    0,
-    0
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "kind": "taper",
-   "size": "15/25",
-   "draw": "standard"
-  },
-  {
-   "id": "top1",
-   "gender": "F",
-   "at": [
-    0,
-    -99
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "kind": "taper",
-   "size": "15/25",
-   "draw": "standard"
-  },
-  {
-   "id": "top2",
-   "gender": "F",
-   "at": [
-    31,
-    -99
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "kind": "taper",
-   "size": "15/25",
-   "draw": "standard"
-  }
- ],
- "holds": [
-  {
-   "id": "body",
-   "kind": "grip",
-   "from": [
-    0,
-    -8
-   ],
-   "to": [
-    0,
-    -20
-   ],
-   "diameter_mm": 13
-  }
- ]
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "stem",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-6.5 -2.0V-71H6.5V-2.0Z"
+    },
+    {
+      "id": "offset-arm",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M4.5 -14.0C20.8 -18.0 38.5 -24.0 38.5 -44.0V-71H25.5V-44.0C25.5 -36.0 12.8 -32.0 4.5 -29.0Z"
+    }
+  ],
+  "joints": [
+    {
+      "id": "bottom",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "M",
+      "at": [
+        0,
+        0
+      ],
+      "dir": [
+        0,
+        1
+      ],
+      "draw": "standard"
+    },
+    {
+      "id": "top1",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "F",
+      "at": [
+        0,
+        -99.0
+      ],
+      "dir": [
+        0,
+        -1
+      ],
+      "draw": "standard"
+    },
+    {
+      "id": "top2",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "F",
+      "at": [
+        32.0,
+        -99.0
+      ],
+      "dir": [
+        0,
+        -1
+      ],
+      "draw": "standard"
+    }
+  ],
+  "holds": [
+    {
+      "id": "body",
+      "kind": "grip",
+      "from": [
+        0,
+        -8
+      ],
+      "to": [
+        0,
+        -20
+      ],
+      "diameter_mm": 13
+    }
+  ]
 }
