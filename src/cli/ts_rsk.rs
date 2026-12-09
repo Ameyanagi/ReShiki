@@ -808,6 +808,23 @@ impl ProfileLabels {
         if !profile::is_new_arrow_answer(doc, search.map(|(r, _)| r), batch.is_some(), batch) {
             return false;
         }
+        let names = |doc: &Document| {
+            arrow::reaction_label(doc, Some(&reaction), |atoms| {
+                self.names.for_atoms(doc, atoms)
+            })
+            .endpoint_names()
+        };
+        // A 2→2 saddle stands between its separated species at its barrier
+        // from them, as the desktop places it.
+        if let (Some((result, Some(complex))), Some(batch)) = (search, batch) {
+            let saddle = batch
+                .totals
+                .separated_barrier(result)
+                .map(|(separated, _)| (result.as_ref(), separated, complex));
+            let fresh =
+                profile::from_endpoints(doc, &reaction, batch, saddle, names(doc), self.unit);
+            return profile::refresh_arrow(doc, fresh);
+        }
         let energies = search
             .and_then(|(r, barrier)| Some((r.as_ref(), profile::search_energies(r, barrier)?)));
         profile::resolved_profile(
@@ -816,12 +833,7 @@ impl ProfileLabels {
             energies,
             false,
             batch,
-            || {
-                arrow::reaction_label(doc, Some(&reaction), |atoms| {
-                    self.names.for_atoms(doc, atoms)
-                })
-                .endpoint_names()
-            },
+            || names(doc),
             self.unit,
         )
         .is_some_and(|fresh| profile::refresh_arrow(doc, fresh))

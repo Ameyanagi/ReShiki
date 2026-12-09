@@ -472,6 +472,49 @@ fn a_two_to_two_rerun_optimizes_each_reactant_outside_the_complex() {
     assert_eq!(searches, 2, "the water search is stored beside the gas one");
 }
 
+/// A profile linked to the SN2 arrow, then the search again: the profile
+/// places the saddle between the separated species, at its barrier from
+/// them, as the desktop does.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_two_to_two_search_places_its_saddle_on_a_linked_profile() {
+    let (doc, _) = sn2_search(SN2, &[]);
+    let reaction = crate::reactions::preview(&doc, 19).unwrap();
+    let mut graphic =
+        serde_json::from_slice::<serde_json::Value>(ETHANE).unwrap()["graphics"][0].clone();
+    graphic["id"] = doc.next_id().into();
+    graphic["energy_profile"]["source"] = 19.into();
+    graphic["energy_profile"]["source_key"] =
+        crate::reaction_profile::source_key(&doc, &reaction).into();
+    let mut input = serde_json::to_value(&doc).unwrap();
+    input["graphics"].as_array_mut().unwrap().push(graphic);
+    let (doc, _) = sn2_search(&serde_json::to_vec(&input).unwrap(), &[]);
+    let search = doc
+        .science
+        .results
+        .iter()
+        .rev()
+        .find(|stored| crate::xtb_data::ts::saved_search(&stored.result).is_some())
+        .expect("the search is stored");
+    let (barrier, _) = crate::reaction_energy::saved_separated_barrier(&search.result).unwrap();
+    let profile = doc
+        .graphics
+        .iter()
+        .find_map(|graphic| graphic.energy_profile.as_deref())
+        .unwrap();
+    use crate::graphics::EnergyProfileStateKind as Kind;
+    let kinds: Vec<_> = profile.states.iter().map(|state| state.kind).collect();
+    assert_eq!(
+        kinds,
+        [Kind::Reactant, Kind::TransitionState, Kind::Product]
+    );
+    assert!((profile.states[1].energy_kcal - barrier).abs() < 1e-6);
+    assert!(
+        profile.states[1].geometry.is_some(),
+        "the saddle's thumbnail"
+    );
+}
+
 /// Cl⁻ + 1-bromobicyclo[2.2.2]octane: the bridgehead's backside points into
 /// the cage, so no encounter complex can be placed. As in the desktop, the
 /// species just optimized still give the reaction energy, each optimized
