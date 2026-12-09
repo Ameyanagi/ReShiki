@@ -274,6 +274,17 @@ fn density_integrates_to_the_occupied_electron_count_and_pairs_with_dense_esp() 
     let lower: [usize; 3] = std::array::from_fn(|i| {
         ((cropped.origin[i] - lattice.origin[i]) / f64::from(step)).round() as usize
     });
+    let [sx, sy, sz] = cropped.size;
+    for z in 0..sz {
+        for y in 0..sy {
+            for x in 0..sx {
+                assert_eq!(
+                    density_field.data().values[x + sx * (y + sy * z)],
+                    density[lower[0] + x + nx * (lower[1] + y + ny * (lower[2] + z))]
+                );
+            }
+        }
+    }
     assert!(
         density
             .iter()
@@ -303,7 +314,7 @@ fn density_integrates_to_the_occupied_electron_count_and_pairs_with_dense_esp() 
         }
     }
 
-    // A density grid over the full-step budget gets an ESP at twice the step.
+    // 216k density nodes scale the ESP step by the cube root of 2.16.
     let fine = Lattice {
         origin: [1.; 3],
         axes: [[0.02, 0., 0.], [0., 0.02, 0.], [0., 0., 0.02]],
@@ -312,6 +323,6 @@ fn density_integrates_to_the_occupied_electron_count_and_pairs_with_dense_esp() 
     let ([_, esp], _) =
         surface_esp(fine, vec![1.; 60 * 60 * 60], iso, &potential, 2, &canceled).unwrap();
     let coarse = esp.data().lattice;
-    assert_eq!(coarse.size, [31; 3]);
+    assert_eq!(coarse.size, [47; 3]);
     assert!(coarse.covers(fine));
 }

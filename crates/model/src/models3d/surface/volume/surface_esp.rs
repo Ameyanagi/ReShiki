@@ -6,10 +6,10 @@ use reshiki_qcdata::{ANGSTROM_PER_BOHR, esp::Potential};
 
 use super::{Esp, Field, FieldData, Kind, Lattice, Look, Placement};
 
-// Up to this many cropped density nodes the ESP uses the density step. A 2× step
-// reached 4.5% interpolation error on butadiene (100k nodes) but 1.2% on caffeine
-// (210k), where it cuts the ESP from 16 s to 2 s on eight cores.
-const FULL_STEP_NODES: usize = 120_000;
+// About this many ESP points. Smaller boxes use the density step: a 2× step reached
+// 4.5% interpolation error on butadiene (100k nodes). Larger ones scale the step so
+// caffeine (210k nodes) takes seconds, not 16 s, on eight cores.
+const ESP_POINTS: f64 = 100_000.;
 // Leave isovalue-slider room down to half the placed value.
 const DENSITY_CROP_LEVEL: f32 = 0.5;
 
@@ -34,11 +34,8 @@ pub fn surface_esp(
         lattice,
         values: density,
     })?;
-    let factor = if lattice.size.iter().product::<usize>() <= FULL_STEP_NODES {
-        1.
-    } else {
-        2.
-    };
+    let nodes = lattice.size.iter().product::<usize>() as f64;
+    let factor = (nodes / ESP_POINTS).cbrt().max(1.);
     let intervals = lattice.size.map(|n| (n - 1) as f64);
     let size = intervals.map(|n| (n / factor).ceil() as usize + 1);
     // Round the interval count up and fit the step to the original bounds.
@@ -95,15 +92,12 @@ fn crop_density(
     cutoff: f32,
 ) -> Result<(Lattice, Vec<f32>), &'static str> {
     if lattice.sample_count() != Some(density.len()) {
-        return Err("The cube field has an invalid voxel grid or sample count");
+        return Err("The density grid has an invalid size or sample count");
     }
     let [nx, ny, _] = lattice.size;
     let mut lower = lattice.size;
     let mut upper = [0; 3];
     for (i, &value) in density.iter().enumerate() {
-        if !value.is_finite() {
-            return Err("The cube field contains a non-finite sample");
-        }
         if value >= cutoff {
             let node = [i % nx, i / nx % ny, i / (nx * ny)];
             for axis in 0..3 {
@@ -113,7 +107,7 @@ fn crop_density(
         }
     }
     if lower == lattice.size {
-        return Ok((lattice, density));
+        return Err("The density never reaches this isovalue");
     }
     let size = std::array::from_fn(|i| upper[i] - lower[i] + 1);
     if size == lattice.size {
