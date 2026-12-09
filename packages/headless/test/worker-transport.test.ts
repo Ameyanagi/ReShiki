@@ -50,6 +50,14 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
       convert: (...args: unknown[]) => invoke("convert", ...args),
       renderSvg: (...args: unknown[]) => invoke("renderSvg", ...args),
       renderPng: (...args: unknown[]) => invoke("renderPng", ...args),
+      renderEsp: (density: Uint8Array, potential: Uint8Array, options: string) => {
+        const { iso, rangeEhPerE, mesh } = JSON.parse(options);
+        if (main) direct.push(["renderEsp", [density, potential, options]]);
+        return JSON.stringify({
+          svg: [decoder.decode(density), decoder.decode(potential)].join(" + "),
+          mesh: mesh ? { iso, rangeEhPerE } : undefined,
+        });
+      },
       // A scene draws the text it was opened from.
       openScene(data: Uint8Array) {
         const text = decoder.decode(data);
@@ -140,6 +148,21 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
     },
   };
 }
+
+test("ESP passes both cubes and options through the rendering worker and fallback", async () => {
+  const worker = setup();
+  const direct = setup({ available: () => false });
+  const potential = encoder.encode("ESP samples");
+  const scale = { iso: 0.003, rangeEhPerE: 0.025 };
+  const render = (fixture: ReturnType<typeof setup>) =>
+    fixture.api.renderEsp("density samples", potential, { ...scale, mesh: true });
+  const output = await render(worker);
+  expect(output).toEqual({ svg: "density samples + ESP samples", mesh: scale });
+  expect(await render(direct)).toEqual(output);
+  expect(potential.byteLength).toBe(11);
+  expect(worker.direct).toHaveLength(0);
+  expect(direct.direct).toHaveLength(1);
+});
 
 test("custom init inputs are passed unchanged; failed loads retry and workers get the compiled module", async () => {
   const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));

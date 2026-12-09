@@ -31,6 +31,7 @@ mod coordination_geometry;
 pub mod crystal;
 pub mod document_styles;
 pub mod engine;
+pub mod esp_scene;
 pub mod exchange;
 pub mod export;
 pub mod formats;

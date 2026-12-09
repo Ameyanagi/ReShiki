@@ -94,6 +94,12 @@ export function createApi({ load, wasm, createWorker, workerOptions = {} }) {
         idPrefix(options.idPrefix),
       ]);
     },
+    async renderEsp(densityCube, espCube, options = {}) {
+      await api.init();
+      return JSON.parse(
+        await figure("renderEsp", [bytes(densityCube), bytes(espCube), JSON.stringify(options)]),
+      );
+    },
     async openScene(data, format = "rsk", options = {}) {
       if (format !== "rsk" && format !== "molden") {
         throw invalid(`openScene reads "rsk" or "molden", not ${String(format)}`);

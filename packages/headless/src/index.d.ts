@@ -141,6 +141,40 @@ export function renderPng(
   options?: PngOptions,
 ): Promise<Uint8Array>;
 
+export interface EspOptions {
+  /** Density isovalue in bohr⁻³. Defaults to 0.002. */
+  iso?: number;
+  /** Symmetric colour limit in hartree per elementary charge. Defaults to 0.05. */
+  rangeEhPerE?: number;
+  /** Include the mapped mesh. Defaults to false. */
+  mesh?: boolean;
+}
+
+export interface EspMesh {
+  schemaVersion: 1;
+  iso: number;
+  rangeEhPerE: number;
+  units: { iso: "bohr^-3"; vertices: "angstrom"; esp: "Eh/e" };
+  /** Positions in the cube's model coordinates, in ångströms. */
+  vertices: [number, number, number][];
+  /** Zero-based vertex indices, wound outward. */
+  faces: [number, number, number][];
+  /** Unclamped potential at each vertex, in the same order as vertices. */
+  esp: number[];
+}
+
+export interface EspResult {
+  svg: string;
+  mesh?: EspMesh;
+}
+
+/** Render a single-field density cube mapped with a compatible ESP cube. */
+export function renderEsp(
+  densityCube: Input,
+  espCube: Input,
+  options?: EspOptions,
+): Promise<EspResult>;
+
 /** An orbital: its zero-based index, its name around the frontier
  * (`"HOMO"`, `"LUMO+1"`, `"HOMO-2"`), or a localized (IBO-style) orbital's
  * rank, as {@link SceneOrbital.orbital} lists them. */
