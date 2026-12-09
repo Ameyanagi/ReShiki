@@ -46,7 +46,7 @@ fn potentials_agree_with_orca() {
                 let error = (values[i] - reference[i]).abs();
                 absolute = absolute.max(error);
                 relative = relative.max(error / reference[i].abs());
-                if !error.is_finite() || error > 1e-6 * reference[i].abs().max(1.) {
+                if !error.is_finite() || error > 1e-8 {
                     eprintln!(
                         "{name} {class} {i} {:?}: expected {}, got {}",
                         points[i], reference[i], values[i]

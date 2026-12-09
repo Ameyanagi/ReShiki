@@ -336,14 +336,6 @@ pub(super) fn isosurface_lattice(grid: Grid, iso: f32, values: &[f32]) -> Option
     (!mesh.truncated).then_some(mesh)
 }
 
-pub(super) fn level_sample(value: f32, iso: f32) -> f32 {
-    if (value.abs() - iso).abs() < 1e-6 * iso || value.abs() == iso {
-        (iso * (1. - 1e-6)).min(iso.next_down()).copysign(value)
-    } else {
-        value
-    }
-}
-
 fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
     field: &impl Fn([f32; 3]) -> f32,
     mut grid: Grid,
@@ -386,7 +378,12 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
                             grow_hi[i] |= ijk[i] + 1 == grid.size[i];
                         }
                     }
-                    values[x + nx * (y + ny * z)] = level_sample(value, iso);
+                    values[x + nx * (y + ny * z)] =
+                        if (value.abs() - iso).abs() < 1e-6 * iso || value.abs() == iso {
+                            (iso * (1. - 1e-6)).min(iso.next_down()).copysign(value)
+                        } else {
+                            value
+                        };
                 }
             }
         }
@@ -475,7 +472,7 @@ fn isosurface_sampled_inner<I: IntoIterator<Item = f32>>(
     }
 }
 
-pub(super) fn lattice_offsets([nx, ny, _]: [usize; 3]) -> [usize; 8] {
+fn lattice_offsets([nx, ny, _]: [usize; 3]) -> [usize; 8] {
     let strides = [1, nx, nx * ny];
     std::array::from_fn(|i| corner(i).iter().zip(strides).map(|(u, s)| u * s).sum())
 }
@@ -985,14 +982,6 @@ fn rollback_groups(mesh: &Mesh, positions: &[[f32; 3]], shapes: &[([f64; 3], f64
 /// \[Garland1997Simplification\].
 /// Geometry and topology checks may leave the result above the requested budget.
 pub fn simplify(mesh: &Mesh, target: usize) -> Mesh {
-    simplify_where(mesh, target, |_| true)
-}
-
-pub(super) fn simplify_where(
-    mesh: &Mesh,
-    target: usize,
-    allows: impl Fn([f32; 3]) -> bool,
-) -> Mesh {
     if mesh.triangles.len() <= target {
         return qem_compact(
             &mesh.positions,
@@ -1126,11 +1115,8 @@ pub(super) fn simplify_where(
             continue;
         }
         changes.clear();
-        let mut legal = allows(edge.point);
+        let mut legal = true;
         for &id in incident[a].iter().chain(&incident[b]) {
-            if !legal {
-                break;
-            }
             let old = triangles[id];
             if edge_faces.contains(&id) {
                 continue;

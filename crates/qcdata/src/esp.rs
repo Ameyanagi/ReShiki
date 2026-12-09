@@ -117,7 +117,7 @@ impl Potential {
     }
 
     /// Evaluate the ESP at points in bohr, in input order, in hartree per elementary charge.
-    /// A point at a positively charged nucleus returns positive infinity.
+    /// A point at a positively charged nucleus returns positive infinity, which cannot be stored as a field sample.
     pub fn values(
         &self,
         points_bohr: &[[f64; 3]],

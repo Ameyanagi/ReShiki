@@ -80,6 +80,51 @@ fn px_s_is_the_derivative_of_ss_wrt_the_bra_center() {
 }
 
 #[test]
+fn cartesian_d_orbital_matches_its_pure_combination() {
+    let frame = Frame {
+        numbers: vec![2],
+        positions_angstrom: vec![[0.1, -0.2, 0.3]],
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: vec![],
+    };
+    let canceled = AtomicBool::new(false);
+    let points = [[0.7, -0.2, 0.9], [-2., 1.5, 0.8], [3., 2., -4.]];
+    let values = |pure, coefficients| {
+        let orbitals = Orbitals {
+            basis: Some(BasisSet {
+                shells: vec![Shell {
+                    pure,
+                    ..shell(0, 2)
+                }],
+            }),
+            core_electrons: vec![],
+            alpha: OrbitalSet {
+                energies_hartree: vec![-1.],
+                occupations: vec![2.],
+                symmetries: vec![],
+                rows: vec![0],
+                coefficients,
+            },
+            beta: Beta::Restricted,
+        };
+        Potential::new(&frame, &orbitals, &canceled)
+            .unwrap()
+            .values(&points, 1, &canceled)
+            .unwrap()
+    };
+    // The normalized xy component is identical in both bases. The pure m=0
+    // component is zz − (xx + yy)/2 in normalized Cartesian functions.
+    let pure = values(true, vec![0.8, 0., 0.6, 0., 0.]);
+    let cartesian = values(false, vec![-0.3, 0.8, 0., -0.3, 0., 0.6]);
+    for (a, b) in cartesian.into_iter().zip(pure) {
+        assert!((a - b).abs() < 1e-13, "Cartesian {a:e}, pure {b:e}");
+    }
+}
+
+#[test]
 fn occupied_rows_follow_spin_and_sparse_storage() {
     let mut frame = Frame {
         numbers: vec![3],

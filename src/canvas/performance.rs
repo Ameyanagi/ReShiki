@@ -1077,7 +1077,6 @@ fn placed_cube_figure() -> Document {
             .collect();
         Arc::new(
             Field::try_from(FieldData {
-                surface_iso: None,
                 label: label.into(),
                 kind,
                 lattice,

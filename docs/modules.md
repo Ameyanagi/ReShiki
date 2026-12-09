@@ -1081,7 +1081,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/visible/runs.rs`
 - `crates/model/src/models3d/surface/volume.rs`: Imported scalar fields and the surface displayed on their molecular model.
 - `crates/model/src/models3d/surface/volume/samples_wire.rs`: Exact little-endian f32 samples in a bounded Base64 string.
-- `crates/model/src/models3d/surface/volume/surface_esp.rs`: Electrostatic potential on the interpolation cells of a density surface.
+- `crates/model/src/models3d/surface/volume/surface_esp.rs`: Electrostatic potential sampled on a lattice for a density surface.
 - `crates/model/src/molecule_names.rs`: Native associations for locally verified chemical-name captions.
 - `crates/model/src/molecule_names/axis_markers.rs`: Private naming identity for CIP-labelled biaryl axes.
 - `crates/model/src/molecule_names/identity.rs`: Canonical molecular identity, independent of document selection and captions.
