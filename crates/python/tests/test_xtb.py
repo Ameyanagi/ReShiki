@@ -159,7 +159,9 @@ def test_cef3_can_set_valence_spin_independently(worker):
     # The doublet's spin has the wrong parity for GFN2's valence electrons
     # (Ce keeps 55 in its core): the run takes the nearest valence spin and
     # says so.
-    held = r"GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons\."
+    held = (
+        r"GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons\."
+    )
     with pytest.warns(UserWarning, match=held):
         derived = xtb.energy(cef3)
     assert np.isfinite(derived.energy)
