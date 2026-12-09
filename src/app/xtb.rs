@@ -1045,7 +1045,7 @@ impl App {
         let decision = if run.reaction.is_some()
             && !encounter
             && run.generated.is_none()
-            && ts::in_encounter_complex(doc, atom)
+            && reshiki::calculation_model::in_encounter_complex(doc, atom)
         {
             if run.model.is_some() {
                 Err(LaunchError::Science(science::ScienceError::Fragments))

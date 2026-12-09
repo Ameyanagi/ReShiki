@@ -148,17 +148,7 @@ impl State {
                 && summary.terms.level() == level.effective()
                 && summary.terms.is_current(doc)
         })?;
-        summary
-            .terms
-            .species()
-            .iter()
-            .zip(summary.terms.inputs())
-            .filter(|(species, _)| !species.product)
-            .map(|(_, input)| {
-                let atoms = doc.science.attachment(input.attachment()?)?.atoms.clone();
-                Some((Arc::clone(input.frame(doc)?), atoms))
-            })
-            .collect()
+        summary.terms.reactant_frames(doc)
     }
 
     /// The search a summary's energies were calculated for.

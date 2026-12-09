@@ -41,6 +41,7 @@ use std::{
 mod discovery;
 mod drawn;
 #[doc(hidden)]
+pub mod encounter;
 pub mod launch;
 pub mod orbitals;
 mod report;

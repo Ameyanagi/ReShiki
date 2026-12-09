@@ -40,15 +40,7 @@ use std::time::Duration;
 
 pub(super) mod card;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-mod encounter;
-
-/// Whether `atom` is in a 2→2 search's encounter complex, a model a
-/// reaction species never runs in.
-pub(in crate::app) fn in_encounter_complex(doc: &Document, atom: u64) -> bool {
-    doc.models
-        .iter()
-        .any(|model| model.encounter.is_some() && model.linked_atoms.contains(&atom))
-}
+use reshiki::ts_search::encounter;
 pub(super) mod energy;
 pub(in crate::app) mod export;
 pub(in crate::app) mod irc;

@@ -268,7 +268,6 @@ explains how the crates and modules fit together.
 - `src/app/xtb/tone.rs`: Text lines in the xTB card and results palette
 - `src/app/xtb/ts.rs`: Transition-state searches and reaction-path previews from the reaction arrow.
 - `src/app/xtb/ts/card.rs`: Predict controls and results for a single selected reaction arrow.
-- `src/app/xtb/ts/encounter.rs`: The encounter complex a 2→2 search starts from
 - `src/app/xtb/ts/energy.rs`: Reaction energies are ordinary, sequential molecule calculations.
 - `src/app/xtb/ts/export.rs`: Feed the existing input-export dialog from the saved TS, without depending on the current drawing or the geometry temporarily previewed on the canvas.
 - `src/app/xtb/ts/irc.rs`: Select the saved reaction path, preview its geometries, and export its XYZ trajectory.
@@ -514,6 +513,7 @@ explains how the crates and modules fit together.
 - `src/ts_search/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
 - `src/ts_search/discovery/test_fixtures.rs`: Shared fixtures for ordinary and limited single-arrow searches.
 - `src/ts_search/drawn.rs`: Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
+- `src/ts_search/encounter.rs`: The encounter complex a 2→2 search starts from
 - `src/ts_search/launch.rs`: Freeze the calculation inputs and saved identity of a reviewed arrow.
 - `src/ts_search/orbitals.rs`: Determine, calculate, and publish orbitals for a transition-state path.
 - `src/ts_search/report.rs`: Convert worker reports into the calculations and path data used by callers.

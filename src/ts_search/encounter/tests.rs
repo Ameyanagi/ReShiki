@@ -1,7 +1,7 @@
 use super::*;
-use reshiki::document::Point;
-use reshiki::qcdata::Frame;
-use reshiki::reactions::ts_plan::Side;
+use crate::document::Point;
+use crate::qcdata::Frame;
+use crate::reactions::ts_plan::Side;
 use std::sync::Arc;
 
 fn frame(numbers: Vec<u8>, positions: Vec<[f64; 3]>, charge: i32) -> Arc<Frame> {
@@ -36,7 +36,7 @@ fn plan(form: Vec<(u64, u64)>, break_: Vec<(u64, u64)>, hydrogen_moves: Vec<(u64
 fn launched(doc: &Document, model: &Model3d, atom: u64, charge: i32) -> Frame {
     let mut doc = doc.clone();
     doc.models.push(model.clone());
-    let launch = reshiki::science::launch_model(&doc, atom, charge, 1).unwrap();
+    let launch = crate::science::launch_model(&doc, atom, charge, 1).unwrap();
     (*launch.frame).clone()
 }
 
