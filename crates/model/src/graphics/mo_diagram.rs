@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::{BracketSides, Graphic, GraphicKind, GraphicStyle, LinePattern, PathCommand};
 use crate::{
     document::{
-        Annotation, Document, MO_AXIS_BREAKS, MO_ENERGY_AXES, MO_LAYOUT_STYLES, Point, text_angle,
+        Annotation, Document, MO_AXIS_BREAKS, MO_ENERGY_AXES, MO_GROUPED_LAYOUT, MO_LAYOUT_STYLES,
+        Point, text_angle,
     },
     models3d::{self, Model3d, surface::Figure},
     orbital_levels::{Column, DEGENERATE_EV},
@@ -28,11 +29,22 @@ pub enum MoLayout {
     #[default]
     Legacy,
     Aligned,
+    Grouped,
 }
 
 impl MoLayout {
     fn is_legacy(&self) -> bool {
         *self == Self::Legacy
+    }
+}
+
+impl std::fmt::Display for MoLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Legacy => "Original",
+            Self::Aligned => "Aligned",
+            Self::Grouped => "Grouped",
+        })
     }
 }
 
@@ -192,12 +204,11 @@ impl MoDiagram {
     }
 
     pub(crate) fn file_version(&self) -> u32 {
-        if !self.layout.is_legacy() {
-            MO_LAYOUT_STYLES
-        } else if BrokenAxis::new(self).is_some() {
-            MO_AXIS_BREAKS
-        } else {
-            MO_ENERGY_AXES
+        match self.layout {
+            MoLayout::Grouped => MO_GROUPED_LAYOUT,
+            MoLayout::Aligned => MO_LAYOUT_STYLES,
+            MoLayout::Legacy if BrokenAxis::new(self).is_some() => MO_AXIS_BREAKS,
+            MoLayout::Legacy => MO_ENERGY_AXES,
         }
     }
 
@@ -391,7 +402,7 @@ impl MoDiagram {
                         },
                         label: column.name(index),
                         energy_ev: column.energies_ev.get(index).copied().unwrap_or_default(),
-                        occupation: layout.occupation(column, index),
+                        occupation: column.occupation(index),
                         degenerate: degenerate.clone(),
                         hit,
                     };
@@ -561,6 +572,7 @@ struct Group {
     bar_ys: Vec<f32>,
     above: f32,
     below: f32,
+    cluster_label_y: Option<f32>,
     labels: Vec<(usize, String)>,
 }
 
@@ -583,12 +595,26 @@ impl Group {
 
     fn has_side_electrons(&self, column: &Column, em: f32) -> bool {
         self.arrow_half(em) < em * 0.12
-            && self.levels.clone().any(|i| {
-                column
-                    .occupations
-                    .get(i)
-                    .map_or_else(|| column.occupied.is_some_and(|n| i < n), |&n| n >= 0.5)
-            })
+            && self
+                .levels
+                .clone()
+                .any(|i| column.drawn_occupation(i).is_some())
+    }
+
+    fn hit_padding(&self, em: f32) -> (f32, f32) {
+        let pad = em * 0.55;
+        let (above, below) = (pad.min(self.above / 2.), pad.min(self.below / 2.));
+        let Some(label_y) = self.cluster_label_y else {
+            return (above, below);
+        };
+        // A clustered label is two lines. End the bar hit box at its text edge.
+        let dy = label_y - self.bar_y(*self.levels.start());
+        let half_label = CLUSTER_LABEL_SIZE_EM * em * TextFormat::default().line_spacing;
+        if dy < 0. {
+            (above.min(-dy - half_label), below)
+        } else {
+            (above, below.min(dy - half_label))
+        }
     }
 }
 
@@ -606,6 +632,86 @@ struct PlacedColumn {
     picture_x: f32,
 }
 
+const CLUSTER_SPAN_EV: f64 = 0.55;
+const CLUSTER_SLOT_EM: f32 = 4.7;
+const CLUSTER_BAR_EM: f32 = 2.85;
+const CLUSTER_LABEL_SIZE_EM: f32 = 0.88;
+
+/// Cluster nearby single levels visually. The calculations and exact
+/// degeneracy groups retain their own orbital indices and energies.
+fn cluster_levels(
+    column: &mut PlacedColumn,
+    source: &Column,
+    pictures: &[MoPicture],
+    em: f32,
+    height: f32,
+) -> f32 {
+    let eligible = |group: &Group| {
+        let i = *group.levels.start();
+        group.levels.start() == group.levels.end()
+            && source.homo() != Some(i)
+            && source.lumo() != Some(i)
+            && !pictures.iter().any(|picture| {
+                picture.column == column.index && picture.figure.orbital.index as usize == i
+            })
+    };
+    let mut widest = 0.;
+    let mut cursor = 0;
+    while let Some(first) = column.groups.get(cursor) {
+        let is_occupied = source.drawn_occupation(*first.levels.start()).is_some();
+        let count = column
+            .groups
+            .iter()
+            .skip(cursor)
+            .take(3)
+            .take_while(|group| {
+                eligible(group)
+                    && source.drawn_occupation(*group.levels.start()).is_some() == is_occupied
+                    && first.energy - group.energy <= CLUSTER_SPAN_EV
+            })
+            .count();
+        if count < 2 {
+            cursor += 1;
+            continue;
+        }
+        let end = cursor + count;
+        let Some(cluster) = column.groups.get_mut(cursor..end) else {
+            break;
+        };
+        let [first, .., last] = cluster else { break };
+        let top = first.bar_y(*first.levels.end());
+        let bottom = last.bar_y(*last.levels.start());
+        let room_below = last.below.min(height - bottom);
+        let room_above = first.above.min(top - em * 0.6);
+        // Allow the two-line label and the neighboring side label to clear one another.
+        let label_y = if room_below >= em * 3. {
+            bottom + em * 1.25
+        } else if room_above >= em * 3. {
+            top - em * 1.25
+        } else {
+            cursor += 1;
+            continue;
+        };
+        let above = first.above;
+        let below = last.below;
+        for (slot, group) in cluster.iter_mut().enumerate() {
+            let y = group.bar_y(*group.levels.start());
+            group.first_slot = slot;
+            group.cluster_label_y = Some(label_y);
+            // Give each slot the distance to the rows outside the cluster.
+            // Those rows can still share its horizontal span.
+            group.above = above + (y - top);
+            group.below = below + (bottom - y);
+        }
+        widest = f32::max(
+            widest,
+            em * ((count - 1) as f32 * CLUSTER_SLOT_EM + CLUSTER_BAR_EM),
+        );
+        cursor = end;
+    }
+    widest
+}
+
 impl PlacedColumn {
     fn bars(&self, group: &Group, font_size: f32) -> impl Iterator<Item = (usize, f32, f32)> {
         group.levels.clone().enumerate().map(move |(i, index)| {
@@ -615,6 +721,10 @@ impl PlacedColumn {
     }
 
     fn bar_span(&self, group: &Group, offset: usize, em: f32) -> (f32, f32) {
+        if group.cluster_label_y.is_some() {
+            let left = self.left + group.first_slot as f32 * em * CLUSTER_SLOT_EM;
+            return (left, left + em * CLUSTER_BAR_EM);
+        }
         let step = self.bar_width + em * 0.22;
         let left = self.left + group.first_slot as f32 * step + offset as f32 * step;
         (left, left + self.bar_width)
@@ -678,6 +788,7 @@ impl Layout {
         let font = style.text_style();
         let em = font.size();
         let aligned = !mo.layout.is_legacy();
+        let grouped = mo.layout == MoLayout::Grouped;
         let tick_size = em * 0.82;
         let closed =
             mo.columns.len() == 1 && mo.columns.first().is_some_and(|c| c.label.is_empty());
@@ -822,27 +933,7 @@ impl Layout {
             .into_iter()
             .map(|energy| y(energy / unit))
             .collect();
-        let mut label_positions: Vec<_> = ideal_labels
-            .iter()
-            .enumerate()
-            .scan(top - spacing, |previous, (row, &ideal)| {
-                *previous = spaced(ideal, *previous, spacing, label_bottom, gaps - row);
-                Some(*previous)
-            })
-            .collect();
-        if aligned {
-            // Fan crowded labels around their bars using both directions.
-            let mut next = label_bottom + spacing;
-            for (row, (&ideal, label)) in ideal_labels
-                .iter()
-                .zip(&mut label_positions)
-                .enumerate()
-                .rev()
-            {
-                next = ideal.max(top + row as f32 * spacing).min(next - spacing);
-                *label = (*label + next) / 2.;
-            }
-        }
+        let label_positions = position_labels(&ideal_labels, top, label_bottom, spacing, aligned);
         let gap_in_column = aligned
             && homo.zip(lumo).is_some_and(|((_, he), (_, le))| {
                 let (h, l) = (y(he / unit), y(le / unit));
@@ -930,6 +1021,26 @@ impl Layout {
                 slot_bottoms.len().max(1) as f32
             };
             c.bar_space = em * (if aligned { 4.25 } else { 2.5 } * slots + 0.22 * (slots - 1.));
+            if grouped {
+                let clustered = cluster_levels(c, source, &mo.pictures, em, height);
+                c.bar_space = c.bar_space.max(clustered);
+                let mut side_labels: Vec<_> = c
+                    .groups
+                    .iter_mut()
+                    .filter_map(|group| {
+                        if group.cluster_label_y.is_some() {
+                            return None;
+                        }
+                        let index = group.labels.first()?.0;
+                        Some((group.bar_y(index), &mut group.label_y))
+                    })
+                    .collect();
+                let ideal: Vec<_> = side_labels.iter().map(|(y, _)| *y).collect();
+                let positions = position_labels(&ideal, top, label_bottom, spacing, true);
+                for ((_, row), y) in side_labels.iter_mut().zip(positions) {
+                    **row = y;
+                }
+            }
             if aligned {
                 let extra = c
                     .groups
@@ -953,7 +1064,10 @@ impl Layout {
         let mut label = |text: String, x, y, size, orbital, upright_axis| {
             let index = labels.len();
             labels.push(Label {
-                width: width_of(&text, size),
+                width: text
+                    .lines()
+                    .map(|line| width_of(line, size))
+                    .fold(0., f32::max),
                 text,
                 left: Point::new(x, y),
                 size,
@@ -1051,8 +1165,44 @@ impl Layout {
             }
             for g in &c.groups {
                 let right = c.bars(g, em).last().map_or(c.left, |(_, _, right)| right);
+                if let Some(y) = g.cluster_label_y
+                    && let Some((index, left, right)) = c.bars(g, em).next()
+                    && let Some(&energy) = source.energies_ev.get(index)
+                {
+                    // Keep each clustered bar's own name and energy.
+                    let text = format!("{}\n{}", source.level(index), signed(energy));
+                    let size = em * CLUSTER_LABEL_SIZE_EM;
+                    let width = text
+                        .lines()
+                        .map(|line| width_of(line, size))
+                        .fold(0., f32::max);
+                    let x = (left + right - width) / 2.;
+                    label(text, x, y, size, Some((c.index, index)), false);
+                    if g.has_side_electrons(source, em) {
+                        let anchor = Point::new(x + width + em * 0.45, y);
+                        side_electrons.push((c.index, index, anchor));
+                    }
+                    continue;
+                }
                 let label_x = if g.labels.is_empty() {
                     right + em * 0.35
+                } else if grouped {
+                    let half_label = em * 0.6;
+                    // Move the label past any bar whose ink or hit box reaches this row.
+                    let clear_right = c
+                        .groups
+                        .iter()
+                        .filter_map(|other| {
+                            let (index, _, right) = c.bars(other, em).last()?;
+                            let y = other.bar_y(index);
+                            let (above, below) = other.hit_padding(em);
+                            let arrow = other.arrow_half(em);
+                            (y - above.max(arrow) < g.label_y + half_label
+                                && g.label_y - half_label < y + below.max(arrow))
+                            .then_some(right)
+                        })
+                        .fold(right, f32::max);
+                    clear_right + em * 0.8
                 } else {
                     c.left + c.bar_space + em * if aligned { 0.8 } else { 0.65 }
                 };
@@ -1167,9 +1317,8 @@ impl Layout {
         let em = self.font.size();
         let (left, right) = column.bar_span(group, index - group.levels.start(), em);
         let y = group.bar_y(index);
-        let pad = em * 0.55;
         let (above, below) = if self.aligned {
-            (pad.min(group.above / 2.), pad.min(group.below / 2.))
+            group.hit_padding(em)
         } else {
             // Two legacy bars can share a horizontal slot at this spacing.
             let pad = em * LEGACY_SLOT_CLEARANCE_EM / 2.;
@@ -1184,18 +1333,6 @@ impl Layout {
         let x = f64::from(self.width) * span(g.axis_y);
         let y = f64::from(self.height) * span(g.axis_x);
         (f64::from(self.picture_side) * f64::from(g.frame_determinant().abs()) / x.max(y)) as f32
-    }
-
-    /// Electrons in a level: the source's occupation, or a full level below
-    /// the frontier when it gave none.
-    fn occupation(&self, column: &Column, i: usize) -> f64 {
-        column.occupations.get(i).copied().unwrap_or_else(|| {
-            if column.occupied.is_some_and(|n| i < n) {
-                if self.closed { 2. } else { 1. }
-            } else {
-                0.
-            }
-        })
     }
 
     fn world(&self, g: &Graphic, p: Point) -> Point {
@@ -1393,8 +1530,7 @@ impl Layout {
                     bar.style.flat_caps = true;
                     let level = Some((c.index, i));
                     parts.push((level, bar));
-                    let n = self.occupation(column, i);
-                    if n >= 0.5 {
+                    if let Some(n) = column.drawn_occupation(i) {
                         // Electrons cross the bar, centred on it: a pair as ↑ in
                         // the left half and ↓ in the right, one electron at the
                         // centre with its column's spin.
@@ -1667,6 +1803,7 @@ fn group(
         bar_ys: Vec::new(),
         above: f32::INFINITY,
         below: f32::INFINITY,
+        cluster_label_y: None,
         labels,
     })
 }
@@ -1705,6 +1842,27 @@ fn spaced(ideal: f32, previous: f32, spacing: f32, bottom: f32, remaining: usize
     ideal
         .min(bottom - remaining as f32 * spacing)
         .max(previous + spacing)
+}
+
+fn position_labels(ideal: &[f32], top: f32, bottom: f32, spacing: f32, balance: bool) -> Vec<f32> {
+    let gaps = ideal.len().saturating_sub(1);
+    let mut placed: Vec<_> = ideal
+        .iter()
+        .enumerate()
+        .scan(top - spacing, |previous, (row, &y)| {
+            *previous = spaced(y, *previous, spacing, bottom, gaps - row);
+            Some(*previous)
+        })
+        .collect();
+    if balance {
+        // Fan crowded labels around their bars using both directions.
+        let mut next = bottom + spacing;
+        for (row, (&ideal, y)) in ideal.iter().zip(&mut placed).enumerate().rev() {
+            next = ideal.max(top + row as f32 * spacing).min(next - spacing);
+            *y = (*y + next) / 2.;
+        }
+    }
+    placed
 }
 
 fn axis_ticks(energies: impl Iterator<Item = f64>, aligned: bool) -> (Vec<f64>, f64) {

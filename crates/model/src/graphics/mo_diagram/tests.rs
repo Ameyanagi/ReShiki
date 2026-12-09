@@ -346,6 +346,12 @@ fn crowded_diels_alder_levels_have_separate_label_leaders() {
 
 #[test]
 fn crowded_degenerate_levels_keep_each_electron_arrow_visible() {
+    for layout in [MoLayout::Aligned, MoLayout::Grouped] {
+        assert_crowded_degenerate_arrows(layout);
+    }
+}
+
+fn assert_crowded_degenerate_arrows(mode: MoLayout) {
     let energies = &[-11.25, -10.95, -10.95, -6.02, 5.];
     for columns in [
         vec![column(Spin::Alpha, "", energies, 3)],
@@ -354,7 +360,8 @@ fn crowded_degenerate_levels_keep_each_electron_arrow_visible() {
             column(Spin::Beta, "β", energies, 3),
         ],
     ] {
-        let mo = MoDiagram::new(1, "crowded-electrons".into(), columns);
+        let mut mo = MoDiagram::new(1, "crowded-electrons".into(), columns);
+        mo.layout = mode;
         let graphic = placed(mo.clone(), &style::DEFAULT);
         let layout = Layout::new(&mo, &style::DEFAULT);
         let em = layout.font.size();
@@ -502,6 +509,57 @@ fn aligned_gap_label_uses_the_open_space_between_frontier_bars() {
         gap.left.x > bracket[1].x,
         "the gap label fits between the bars"
     );
+}
+
+#[test]
+fn grouped_arrows_stay_full_height_at_the_edge_of_a_cluster() {
+    let mut mo = MoDiagram::new(
+        1,
+        "crowded-cluster".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-20., -11.31, -11.1, -10.82, -7., -3., 5.],
+            4,
+        )],
+    );
+    mo.layout = MoLayout::Grouped;
+    mo.below = 3;
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    let em = layout.font.size();
+    let column = &layout.columns[0];
+    let group = column.groups.iter().find(|g| g.levels == (2..=2)).unwrap();
+    let row = group.cluster_label_y.unwrap();
+    assert!(group.arrow_half(em) < em * 0.12);
+    let label = layout
+        .labels
+        .iter()
+        .find(|label| label.orbital == Some((0, 2)))
+        .unwrap();
+    let graphic = placed(mo.clone(), &style::DEFAULT);
+    let (parts, _) = layout.ink(&graphic, &mo);
+    let left = layout.world(&graphic, label.left).x + label.width;
+    let right = left + em;
+    let y = layout.world(&graphic, Point::new(0., row)).y;
+    let shafts: Vec<_> = parts
+        .iter()
+        .filter(|(level, _)| *level == Some((0, 2)))
+        .map(|(_, part)| part)
+        .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
+        .filter_map(|p| match p.commands.as_slice() {
+            [PathCommand::Move(tail), PathCommand::Line(tip)]
+                if tail.x == tip.x
+                    && left < tail.x
+                    && tail.x < right
+                    && ((tail.y + tip.y) / 2. - y).abs() < 0.001 =>
+            {
+                assert!(((tail.y - tip.y).abs() - em * 0.44).abs() < 0.001);
+                Some(tip.y > tail.y)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shafts, [false, true]);
 }
 
 #[test]
@@ -1560,6 +1618,275 @@ fn new_diagrams_align_crowded_levels_and_use_a_tighter_axis() {
 }
 
 #[test]
+fn grouping_nearby_levels_preserves_their_energies_and_frontier_bars() {
+    let mut mo = MoDiagram::new(
+        1,
+        "ethylcyclopentene".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-10.8992, -10.7039, -10.353, -8.9093, 1.6281, 7.3399, 7.7837],
+            4,
+        )],
+    );
+    mo.below = 3;
+    let style = &style::DEFAULT;
+    let aligned = Layout::new(&mo, style);
+    mo.layout = MoLayout::Grouped;
+    let grouped = Layout::new(&mo, style);
+    for (old, new) in aligned.columns[0]
+        .groups
+        .iter()
+        .zip(&grouped.columns[0].groups)
+    {
+        assert_eq!(
+            new.bar_ys, old.bar_ys,
+            "grouping preserves the plotted energy"
+        );
+    }
+    let column = &grouped.columns[0];
+    for (members, orbitals) in [
+        (&column.groups[..2], &[6, 5][..]),
+        (&column.groups[4..], &[2, 1, 0][..]),
+    ] {
+        let y = members[0].cluster_label_y.unwrap();
+        for (slot, (group, &index)) in members.iter().zip(orbitals).enumerate() {
+            assert_eq!(group.levels, index..=index);
+            assert_eq!(group.first_slot, slot);
+            assert_eq!(group.cluster_label_y, Some(y));
+        }
+    }
+    assert!(
+        column.groups[2..=3]
+            .iter()
+            .all(|g| g.cluster_label_y.is_none())
+    );
+    for group in &column.groups[2..=3] {
+        assert_eq!(group.label_y, group.bar_y(*group.levels.start()));
+    }
+    assert_eq!(mo.file_version(), MO_GROUPED_LAYOUT);
+    assert!(
+        grouped
+            .labels
+            .iter()
+            .any(|label| label.text == "HOMO−2\n−10.70")
+    );
+}
+
+#[test]
+fn grouped_frontier_labels_clear_bars_and_keep_their_hit_target() {
+    let mut mo = MoDiagram::new(
+        1,
+        "crowded frontier".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-20., -10.70, -10.40, -10.25, 1., 1.2, 1.4, 9.],
+            4,
+        )],
+    );
+    mo.layout = MoLayout::Grouped;
+    mo.below = 3;
+    mo.above = 3;
+    let style = &style::DEFAULT;
+    let graphic = placed(mo.clone(), style);
+    let layout = Layout::new(&mo, style);
+    let em = layout.font.size();
+    let column = &layout.columns[0];
+    for index in [3, 4] {
+        let label = layout
+            .labels
+            .iter()
+            .find(|label| label.orbital == Some((0, index)))
+            .unwrap();
+        let point = layout.world(&graphic, label.left.offset(em * 0.35, 0.));
+        assert_eq!(
+            mo.level_at_with_style(&graphic, point, style),
+            Some((0, index))
+        );
+        let neighbours: Vec<_> = column
+            .groups
+            .iter()
+            .filter(|group| {
+                group.cluster_label_y.is_some()
+                    && (group.bar_y(*group.levels.start()) - label.left.y).abs() < em * 0.6
+            })
+            .collect();
+        assert_eq!(neighbours.len(), 2, "keep the close neighbours grouped");
+        assert!(
+            neighbours
+                .iter()
+                .all(|g| column.bar_span(g, 0, em).1 < label.left.x)
+        );
+    }
+}
+
+#[test]
+fn grouped_level_hit_boxes_have_disjoint_interiors_and_pick_bar_edges() {
+    for (energies, occupied) in [
+        (&[-20., -10.70, -10.40, -10.25, 1., 1.2, 1.4, 9.][..], 4),
+        (&[-16., -10.4, -10.4, -10.2, -10., 8., 8.2, 8.4, 20.][..], 5),
+        (
+            &[-18., -10.55, -10.3, -10.15, -10., 4., 4.15, 4.35, 4.5, 16.][..],
+            5,
+        ),
+    ] {
+        let mut mo = MoDiagram::new(
+            1,
+            "close levels".into(),
+            vec![column(Spin::Alpha, "", energies, occupied)],
+        );
+        mo.layout = MoLayout::Grouped;
+        mo.below = 8;
+        mo.above = 8;
+        let style = &style::DEFAULT;
+        let graphic = placed(mo.clone(), style);
+        let layout = Layout::new(&mo, style);
+        let em = layout.font.size();
+        let column = &layout.columns[0];
+        assert!(
+            column
+                .groups
+                .iter()
+                .any(|group| group.cluster_label_y.is_some()),
+            "{energies:?}: keep at least one cluster in the hit-box fixture",
+        );
+        let mut boxes = vec![];
+        for group in &column.groups {
+            for index in group.levels.clone() {
+                let (left, right, top, bottom) = layout.level_box(column, group, index);
+                for &(other, l, r, t, b) in &boxes {
+                    assert!(
+                        right.min(r) - left.max(l) <= em * 1e-5
+                            || bottom.min(b) - top.max(t) <= em * 1e-5,
+                        "{energies:?}: levels {index} and {other} have overlapping hit boxes"
+                    );
+                }
+                boxes.push((index, left, right, top, bottom));
+                for x in [left + em * 0.05, right - em * 0.05] {
+                    for y in [top + (bottom - top) * 0.08, bottom - (bottom - top) * 0.08] {
+                        let p = layout.world(&graphic, Point::new(x, y));
+                        assert_eq!(mo.level_at_with_style(&graphic, p, style), Some((0, index)));
+                    }
+                }
+            }
+        }
+        for label in layout
+            .labels
+            .iter()
+            .filter(|label| label.orbital.is_some() && !label.text.contains('\n'))
+        {
+            let bounds = layout.annotation(&graphic, label).bounds();
+            for &(index, left, right, top, bottom) in &boxes {
+                let hit_box = (
+                    layout.world(&graphic, Point::new(left, top)),
+                    layout.world(&graphic, Point::new(right, bottom)),
+                );
+                assert!(
+                    !boxes_overlap(bounds, hit_box),
+                    "{energies:?}: {:?} overlaps bar {index}",
+                    label.text,
+                );
+            }
+        }
+    }
+}
+
+fn boxes_overlap((lo, hi): (Point, Point), (other_lo, other_hi): (Point, Point)) -> bool {
+    hi.x.min(other_hi.x) - lo.x.max(other_lo.x) > 1e-4
+        && hi.y.min(other_hi.y) - lo.y.max(other_lo.y) > 1e-4
+}
+
+#[test]
+fn grouped_labels_clear_side_labels_and_level_hit_boxes() {
+    for outer in [7., 9.] {
+        let energies = [-20., -10.70, -10.40, -10.25, 1., 1.2, 1.4, outer];
+        let mirrored = energies
+            .map(|energy| -energy)
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>();
+        for energies in [energies.as_slice(), mirrored.as_slice()] {
+            let mut mo = MoDiagram::new(
+                1,
+                "cluster label clearance".into(),
+                vec![column(Spin::Alpha, "", energies, 4)],
+            );
+            mo.layout = MoLayout::Grouped;
+            mo.below = 3;
+            mo.above = 3;
+            let style = &style::DEFAULT;
+            let graphic = placed(mo.clone(), style);
+            let layout = Layout::new(&mo, style);
+            let c = &layout.columns[0];
+            let labels: Vec<_> = layout
+                .labels
+                .iter()
+                .filter(|label| label.orbital.is_some())
+                .map(|label| (label, layout.annotation(&graphic, label).bounds()))
+                .collect();
+            let (clustered, side): (Vec<_>, Vec<_>) = labels
+                .into_iter()
+                .partition(|(label, _)| label.text.contains('\n'));
+            assert!(!clustered.is_empty());
+            for &(label, bounds) in &clustered {
+                for &(other, other_bounds) in &side {
+                    assert!(
+                        !boxes_overlap(bounds, other_bounds),
+                        "{energies:?}: {:?} overlaps {:?}",
+                        label.text,
+                        other.text,
+                    );
+                }
+            }
+            for (label, bounds) in clustered {
+                for group in &c.groups {
+                    for index in group.levels.clone() {
+                        let (left, right, top, bottom) = layout.level_box(c, group, index);
+                        let hit_box = (
+                            layout.world(&graphic, Point::new(left, top)),
+                            layout.world(&graphic, Point::new(right, bottom)),
+                        );
+                        assert!(
+                            !boxes_overlap(bounds, hit_box),
+                            "{energies:?}: {:?} overlaps hit box {index}",
+                            label.text,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn grouped_rows_limit_the_span_and_number_of_levels() {
+    for (middle, expected) in [
+        (&[-10.8, -10.4, -10.0][..], 2),
+        (&[-10.5, -10.35, -10.2, -10.05][..], 3),
+    ] {
+        let mut energies = vec![-22.];
+        energies.extend_from_slice(middle);
+        energies.extend([-6., 2.]);
+        let mut mo = MoDiagram::new(
+            1,
+            "cluster limit".into(),
+            vec![column(Spin::Alpha, "", &energies, energies.len() - 1)],
+        );
+        mo.layout = MoLayout::Grouped;
+        mo.below = 8;
+        let layout = Layout::new(&mo, &style::DEFAULT);
+        let max_slot = layout.columns[0]
+            .groups
+            .iter()
+            .filter(|g| g.cluster_label_y.is_some())
+            .map(|g| g.first_slot)
+            .max();
+        assert_eq!(max_slot.map(|slot| slot + 1), Some(expected), "{middle:?}");
+    }
+}
+
+#[test]
 fn changing_the_saved_style_rebuilds_the_cached_plot() {
     let doc = Document::default();
     let mut mo = diels_alder();
@@ -1782,7 +2109,7 @@ fn bar_end(bar: &[PathCommand; 2], end: usize) -> Point {
 
 #[test]
 fn svg_click_boxes_match_the_canvas_level_boxes() {
-    for mode in [MoLayout::Legacy, MoLayout::Aligned] {
+    for mode in [MoLayout::Legacy, MoLayout::Aligned, MoLayout::Grouped] {
         let mut mo = MoDiagram::new(
             1,
             "crowded levels".into(),
