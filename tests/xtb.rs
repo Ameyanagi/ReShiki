@@ -1441,6 +1441,7 @@ fn fake_opened(open: &Open, basis_functions: Option<u32>) -> Opened {
         .into(),
         engine_conventions: "axtb".into(),
         basis_functions,
+        core_electrons: vec![],
     }
 }
 

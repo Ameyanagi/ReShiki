@@ -667,27 +667,24 @@ fn an_energy_stores_the_worker_charges_bond_orders_and_orbital_levels() {
 /// Neutral CeF₃ as drawn has 85 electrons, a doublet. GFN2 keeps Ce's 4f
 /// electron in its core, so its closed valence shell (uhf 0) is stored on the
 /// doublet frame, and the run warns about the valence count.
+#[cfg(feature = "xtb")]
 #[test]
 fn an_odd_core_energy_stores_the_doublet_and_warns() {
-    const CEF3: [[f64; 3]; 4] = [
-        [0., 0., 0.],
-        [2.15, 0., 0.],
-        [-1.075, 1.862, 0.],
-        [-1.075, -1.862, 0.],
-    ];
-    let (mut app, _) = App::new();
-    app.tab.busy = false;
-    let ce = app.tab.doc.add_atom("Ce", Point::default());
-    for i in 0..3 {
-        let f = app.tab.doc.add_atom("F", Point::new(28. * i as f32, 28.));
-        app.tab.doc.add_bond(ce, f, 1, "plain");
+    use crate::app::models3d::{self, refine_tests};
+    if !available() {
+        return;
     }
-    app.tab.selected = vec![ce];
+    let (mut app, _) = refine_tests::cerium();
     app.xtb.settings.task = CalcTask::Energy;
     send(&mut app, Action::Run);
-    let _ = app.finish_model(CEF3.map(|[x, y, z]| Point3 { x, y, z }).to_vec(), vec![]);
-    let launch = app.tab.xtb.run.as_ref().and_then(|run| run.launch.clone());
-    let launch = launch.unwrap_or_else(|| panic!("the worker starts: {}", app.status));
+    let key = refine_tests::finish_cerium_generation(&mut app, true);
+    let _ = app.update(Message::Models3d(models3d::Action::Refined(
+        key,
+        Event::Done(Ok(Arc::new(refine_tests::report()))),
+    )));
+    let run = app.tab.xtb.run.as_ref().expect("a calculation in flight");
+    let launch = run.launch.clone().expect("the refined model launched");
+    assert_eq!(run.config.method, qcdata::XtbMethod::Gfn2Xtb);
     assert_eq!(
         (launch.frame.numbers.as_slice(), launch.frame.multiplicity),
         ([58, 9, 9, 9].as_slice(), 2)
@@ -718,7 +715,7 @@ fn an_odd_core_energy_stores_the_doublet_and_warns() {
             energy: computed.energy,
             computed,
             converged: true,
-            positions: CEF3.to_vec(),
+            positions: launch.frame.positions_angstrom.clone(),
             steps: 0,
             optimizers: vec![],
             energies: vec![-30.2],
@@ -742,11 +739,19 @@ fn an_odd_core_energy_stores_the_doublet_and_warns() {
         "{}",
         results::method_line(stored, frame)
     );
-    assert!(matches!(
-        &app.tab.xtb.outcome,
-        Some(Outcome::Done { notes, .. }) if notes.iter().any(|note| note
-            == "GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons.")
-    ));
+    let Some(Outcome::Done { notes, .. }) = &app.tab.xtb.outcome else {
+        panic!("a finished run: {}", app.status);
+    };
+    // The valence warning replaces the all-electron spin note.
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|note| note.contains("unpaired"))
+            .collect::<Vec<_>>(),
+        [
+            "GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons."
+        ]
+    );
 }
 
 #[test]

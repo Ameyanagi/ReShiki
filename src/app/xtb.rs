@@ -1739,14 +1739,22 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
     let optimized = run.config.task.optimizes();
     let computed = &report.computed;
     let mut notes = run.model_notes.clone();
-    notes.extend(computed.orbitals.as_ref().and_then(|orbitals| {
+    if let Some(warning) = computed.orbitals.as_ref().and_then(|orbitals| {
         reshiki::xtb_data::valence_spin_warning(
             run.config.method,
             &launch.frame.numbers,
             &orbitals.core_electrons,
             computed.settings.uhf,
         )
-    }));
+    }) {
+        // It states the spin xTB used; the all-electron one would contradict it.
+        #[cfg(feature = "xtb")]
+        {
+            let all_electron = reshiki::calculation_model::refine::spin_note(run.config.unpaired);
+            notes.retain(|note| *note != all_electron);
+        }
+        notes.push(warning);
+    }
     if computed.near_degenerate {
         notes.push(state::NEAR_DEGENERATE.into());
     }
