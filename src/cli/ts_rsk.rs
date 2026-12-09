@@ -167,7 +167,7 @@ fn calculate(
             |atoms| labels.names.for_atoms(&doc, atoms),
         )
         .map_err(CliError::Failed)?;
-        let start = if frozen.search.plan.shape == (2, 2) {
+        let (start, separated) = if frozen.search.plan.shape == (2, 2) {
             encounter_start(
                 &mut doc,
                 &mut frozen,
@@ -178,6 +178,7 @@ fn calculate(
                 &cancel,
                 diagnostics,
             )
+            .map(|(start, batch)| (start, Some(batch)))
         } else {
             build(
                 &doc,
@@ -188,6 +189,7 @@ fn calculate(
                 &cancel,
                 diagnostics,
             )
+            .map(|start| (start, None))
         }
         .map_err(CliError::Failed)?;
         match ts_search::run(
@@ -246,6 +248,31 @@ fn calculate(
                     },
                 )
                 .map_err(CliError::Failed)?;
+                // Saved with the search, as in the desktop, so a reopened
+                // card reads the barrier from the separated species.
+                let stored = match (stored, separated) {
+                    (Some(result), Some(batch))
+                        if batch.totals.separated_barrier(&result).is_some() =>
+                    {
+                        let index = doc
+                            .science
+                            .results
+                            .iter()
+                            .position(|saved| Arc::ptr_eq(&saved.result, &result));
+                        if let Err(reason) = batch.record_separated(&mut doc.science, &result) {
+                            warn(
+                                diagnostics,
+                                format!(
+                                    "Could not save the reaction energy with the drawing. {reason}"
+                                ),
+                            );
+                        }
+                        index
+                            .and_then(|index| doc.science.results.get(index))
+                            .map(|saved| Arc::clone(&saved.result))
+                    }
+                    (stored, _) => stored,
+                };
                 if let Some(result) = &stored {
                     summary.barrier = assessment.refined_kcal;
                     summary.verified = discovered.map_or_else(
@@ -507,11 +534,11 @@ fn encounter_start(
     threads: u32,
     cancel: &Cancel,
     diagnostics: &mut dyn FnMut(String),
-) -> Result<Start, String> {
+) -> Result<(Start, EndpointResult), String> {
     let request = &frozen.search;
     let mut batch = Batch::new(doc, frozen.arrow, species, task, request.level)
         .map_err(|_| "Review the reaction species before calculating its barrier".to_owned())?;
-    run_batch(
+    let separated = run_batch(
         doc,
         &mut batch,
         (command, true),
@@ -571,11 +598,14 @@ fn encounter_start(
     for note in stages::build_notes(doc, &launch, staged.as_ref()) {
         warn(diagnostics, note);
     }
-    Ok(Start {
-        launch,
-        staged,
-        notes: Vec::new(),
-    })
+    Ok((
+        Start {
+            launch,
+            staged,
+            notes: Vec::new(),
+        },
+        separated,
+    ))
 }
 
 fn store(

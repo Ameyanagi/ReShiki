@@ -374,13 +374,24 @@ fn endpoint_only_exit_one_saves_two_minima_and_refreshes_the_linked_profile() {
 #[test]
 fn a_two_to_two_search_starts_from_the_encounter_complex() {
     let doc = sn2_search(SN2, &[]);
-    let search = doc
+    let stored = doc
         .science
         .results
         .iter()
-        .find_map(|stored| crate::xtb_data::ts::saved_search(&stored.result))
+        .find(|stored| crate::xtb_data::ts::saved_search(&stored.result).is_some())
         .expect("the search is stored");
+    let search = crate::xtb_data::ts::saved_search(&stored.result).unwrap();
     assert_eq!(search.arrow, Some(19));
+    // Saved with the search, so a reopened card reads the barrier from the
+    // separated species, as after a desktop search.
+    assert!(crate::reaction_energy::saved_separated_barrier(&stored.result).is_some());
+    assert_eq!(
+        search
+            .independent_endpoints
+            .as_ref()
+            .map(|endpoints| endpoints.frames.each_ref().map(Vec::len)),
+        Some([2, 2])
+    );
     let complex = doc
         .models
         .iter()
