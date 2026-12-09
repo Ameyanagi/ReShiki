@@ -180,6 +180,7 @@ pub fn key(doc: &Document, model: &Model3d) -> Option<u64> {
         &figure.orbital.result,
         figure.orbital.spin,
         figure.orbital.index,
+        figure.orbital.localized,
         figure.iso.to_bits(),
     )
         .hash(&mut hash);

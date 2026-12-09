@@ -486,6 +486,7 @@ impl App {
                 result: target.key.clone(),
                 spin: Spin::Alpha,
                 index: 0,
+                localized: false,
             },
             iso: state.iso,
             look: state.look,

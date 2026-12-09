@@ -415,6 +415,8 @@ pub const MO_LAYOUT_STYLES: u32 = 53;
 pub const MO_GROUPED_LAYOUT: u32 = 54;
 /// Placed MO diagrams with labels limited to frontier levels.
 pub const MO_FRONTIER_LABELS: u32 = 55;
+/// Placed IBO-style localized orbitals of a single calculation.
+pub const LOCALIZED_ORBITALS: u32 = 56;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -491,7 +493,8 @@ pub const MO_FRONTIER_LABELS: u32 = 55;
 /// | 53 | Placed MO diagrams with an explicitly chosen level layout. |
 /// | 54 | Placed MO diagrams with side-by-side groups of nearby levels. |
 /// | 55 | Placed MO diagrams with labels limited to frontier levels. |
-pub const VERSION: u32 = MO_FRONTIER_LABELS;
+/// | 56 | Placed IBO-style localized orbitals of a single calculation. |
+pub const VERSION: u32 = LOCALIZED_ORBITALS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -841,7 +844,7 @@ impl Document {
             let orbital = &figure.orbital;
             pins.entry(orbital.result.clone())
                 .or_default()
-                .push((orbital.spin, orbital.index));
+                .extend(crate::science::figure_rows(&self.science, orbital));
         }
         pins
     }
@@ -1062,11 +1065,17 @@ impl Document {
             .map(crate::graphics::MoDiagram::file_version)
             .max()
             .unwrap_or(0);
+        let localized_floor = if self.orbital_figures().any(|(_, f)| f.orbital.localized) {
+            LOCALIZED_ORBITALS
+        } else {
+            0
+        };
         drawing_floor
             .max(pin_floor)
             .max(pair_floor)
             .max(level_floor)
             .max(mo_floor)
+            .max(localized_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.
