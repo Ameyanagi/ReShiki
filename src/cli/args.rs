@@ -16,6 +16,10 @@ use reshiki_io::{
     orbital_scene::{DEFAULT_ISO, ISO_RANGE, Pick, Shown, Theme, View},
     qc_input::{Job, Program, Refinement, builtin_templates, recommended_templates},
 };
+use reshiki_xtb_jobs::conformers::{
+    BASE_SEED, Config as ConformerConfig, DEFAULT_REPRESENTATIVES, DEFAULT_STARTS,
+    DEFAULT_WINDOW_KCAL, Diversity, MAX_CONCURRENT_JOBS, Minimizer, Request as ConformerRequest,
+};
 use reshiki_xtb_worker::protocol::{
     Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
     SolventModel,
@@ -35,6 +39,7 @@ pub(crate) enum Command {
     Info,
     Version,
     Calc(Calc),
+    Conformers(Conformers),
     Ts(Ts),
     TsRsk(TsRsk),
     PathOrbitals(PathOrbitals),
@@ -103,6 +108,17 @@ pub(crate) enum CalcTask {
     Gradient,
     Hessian,
     Orbitals,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Conformers {
+    pub(crate) input: Input,
+    pub(crate) request: ConformerRequest,
+    pub(crate) solvent: Option<Solvent>,
+    pub(crate) threads: u32,
+    pub(crate) output: PathBuf,
+    pub(crate) json: Option<PathBuf>,
+    pub(crate) force: bool,
 }
 
 /// `ts`: mapped XYZ endpoints, or one XYZ with directed bond changes.
@@ -397,6 +413,7 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "calc" => calc(&options(spec, rest)?),
         "ts" if has_rsk_option(spec, rest) => ts_rsk(&options(&commands::TS_RSK, rest)?),
         "ts" => ts(&options(spec, rest)?),
+        "conformers" => conformers(&options(spec, rest)?),
         "path-orbitals" => path_orbitals(&options(spec, rest)?),
         "calculate" => calculate(&options(spec, rest)?),
         "read-output" => read_output(&options(spec, rest)?),
@@ -482,32 +499,7 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
         Some(Some("gfn2")) => Some(SolventCorrection::Gfn2),
         _ => return Err("--solvent-correction must be gfn2".into()),
     };
-    let solvent = match (&options.alpb, &options.gbsa) {
-        (Some(_), Some(_)) => return Err("--alpb and --gbsa cannot be combined".into()),
-        (None, None) => {
-            if correction.is_some() {
-                return Err("--solvent-correction needs --alpb or --gbsa".into());
-            }
-            None
-        }
-        (alpb, gbsa) => {
-            let (model, name) = match (alpb, gbsa) {
-                (Some(name), _) => (SolventModel::Alpb, name),
-                (_, Some(name)) => (SolventModel::Gbsa, name),
-                _ => return Err("a solvent name is required".into()),
-            };
-            let name = name
-                .to_str()
-                .filter(|name| !name.trim().is_empty())
-                .ok_or("the solvent name must be nonempty UTF-8 text")?;
-            Some(Solvent {
-                model,
-                name: name.into(),
-                state: SolvationState::Gsolv,
-                correction,
-            })
-        }
-    };
+    let solvent = solvent(options, correction)?;
     let thermo_temperature_k = options
         .thermo_temperature
         .as_deref()
@@ -822,6 +814,38 @@ fn scf_settings(options: &Options, accuracy: Option<f64>) -> Result<Option<ScfSe
     )
 }
 
+fn solvent(
+    options: &Options,
+    correction: Option<SolventCorrection>,
+) -> Result<Option<Solvent>, String> {
+    Ok(match (&options.alpb, &options.gbsa) {
+        (Some(_), Some(_)) => return Err("--alpb and --gbsa cannot be combined".into()),
+        (None, None) => {
+            if correction.is_some() {
+                return Err("--solvent-correction needs --alpb or --gbsa".into());
+            }
+            None
+        }
+        (alpb, gbsa) => {
+            let (model, name) = match (alpb, gbsa) {
+                (Some(name), _) => (SolventModel::Alpb, name),
+                (_, Some(name)) => (SolventModel::Gbsa, name),
+                _ => return Err("a solvent name is required".into()),
+            };
+            let name = name
+                .to_str()
+                .filter(|name| !name.trim().is_empty())
+                .ok_or("the solvent name must be nonempty UTF-8 text")?;
+            Some(Solvent {
+                model,
+                name: name.into(),
+                state: SolvationState::Gsolv,
+                correction,
+            })
+        }
+    })
+}
+
 fn charge(value: Option<&OsStr>) -> Result<i32, &'static str> {
     optional_integer("--charge", value)
         .map(|charge| charge.unwrap_or_default())
@@ -940,6 +964,111 @@ fn ts_rsk(options: &Options) -> Result<Command, String> {
         pins,
         keep_stereo_change: options.keep_stereo_change,
         keep_full: options.keep_full,
+    }))
+}
+
+fn conformers(options: &Options) -> Result<Command, String> {
+    let mut input = input("conformers", options)?;
+    if options.from.is_none()
+        && let Source::File(path) = &input.source
+        && ["sdf", "sd"]
+            .iter()
+            .any(|ext| extension(path).eq_ignore_ascii_case(ext))
+    {
+        input.format = "mol".into();
+    }
+    let minimizer = match option_text("--minimizer", options.minimizer.as_deref())? {
+        None | Some("mmff94s") => Minimizer::Mmff94s,
+        Some("mmff94") => Minimizer::Mmff94,
+        Some("uff") => Minimizer::Uff,
+        Some("gfnff") => Minimizer::GfnFf,
+        Some("gfn2") => Minimizer::Gfn2,
+        _ => return Err("--minimizer must be mmff94s, mmff94, uff, gfnff or gfn2".into()),
+    };
+    let method = match option_text("--method", options.method.as_deref())? {
+        None | Some("gfn2") => crate::qcdata::XtbMethod::Gfn2Xtb,
+        Some("gxtb") => crate::qcdata::XtbMethod::GXtb,
+        Some("gfnff") => crate::qcdata::XtbMethod::GfnFf,
+        _ => return Err("--method must be gfn2, gxtb or gfnff".into()),
+    };
+    let solvent = solvent(options, None)?;
+    if solvent.is_some()
+        && !reshiki_xtb_jobs::method::supports_solvent(minimizer.effective_method(method))
+    {
+        return Err("GFN-FF does not support --alpb or --gbsa".into());
+    }
+    let diversity = match option_text("--diversity", options.diversity.as_deref())? {
+        None => Diversity::default(),
+        Some(label) => Diversity::ALL
+            .into_iter()
+            .find(|choice| choice.label() == label)
+            .ok_or("--diversity must be fine, normal or coarse")?,
+    };
+    let window = match option_text("--window", options.window.as_deref())? {
+        None => DEFAULT_WINDOW_KCAL,
+        Some(value) => value
+            .parse()
+            .map_err(|_| "--window must be a number in kcal/mol")?,
+    };
+    let representatives = integer(
+        "--representatives",
+        options.representatives.as_deref(),
+        DEFAULT_REPRESENTATIVES,
+    )?;
+    let mut config = ConformerConfig::new(
+        integer("--starts", options.starts.as_deref(), DEFAULT_STARTS)?,
+        minimizer,
+        diversity,
+        window,
+        representatives,
+        integer("--per-cluster", options.per_cluster.as_deref(), 1)?,
+    )?;
+    let seed = integer("--seed", options.seed.as_deref(), BASE_SEED)?;
+    if !(0..=reshiki_io::geometry::GENERATION_SEED_MAX).contains(&seed) {
+        return Err(format!(
+            "--seed must be from 0 to {}",
+            reshiki_io::geometry::GENERATION_SEED_MAX
+        ));
+    }
+    config.seed = seed;
+    let keep = integer("--keep", options.keep.as_deref(), DEFAULT_REPRESENTATIVES)?;
+    if keep == 0 {
+        return Err("--keep must be at least 1".into());
+    }
+    let threads = optional_integer("--threads", options.threads.as_deref())?;
+    if threads.is_some_and(|n| !(1..=MAX_CONCURRENT_JOBS).contains(&n)) {
+        return Err(format!("--threads must be from 1 to {MAX_CONCURRENT_JOBS}"));
+    }
+    let output = options
+        .output
+        .as_deref()
+        .filter(|path| !path.is_empty() && *path != "-")
+        .map(PathBuf::from)
+        .ok_or("conformers needs -o OUT.xyz")?;
+    let json = options
+        .json_file
+        .as_deref()
+        .map(|path| {
+            (!path.is_empty() && path != "-")
+                .then(|| PathBuf::from(path))
+                .ok_or("--json needs a file path")
+        })
+        .transpose()?;
+    Ok(Command::Conformers(Conformers {
+        input,
+        request: ConformerRequest {
+            config,
+            method,
+            object: optional_integer("--object", options.object.as_deref())?,
+            charge: optional_integer("--charge", options.charge.as_deref())?,
+            uhf: uhf(options.uhf.as_deref())?,
+            keep: Some(keep),
+        },
+        solvent,
+        threads: reshiki_xtb_jobs::threads(threads.unwrap_or_default()),
+        output,
+        json,
+        force: options.force,
     }))
 }
 
@@ -1432,6 +1561,15 @@ struct Options {
     title: Option<OsString>,
     extra: Option<OsString>,
     uhf: Option<OsString>,
+    object: Option<OsString>,
+    minimizer: Option<OsString>,
+    starts: Option<OsString>,
+    window: Option<OsString>,
+    representatives: Option<OsString>,
+    diversity: Option<OsString>,
+    per_cluster: Option<OsString>,
+    keep: Option<OsString>,
+    seed: Option<OsString>,
     conventions: Option<OsString>,
     task: Option<OsString>,
     alpb: Option<OsString>,
@@ -1562,6 +1700,15 @@ fn parse_options(
                 "--title" => options.title = Some(value),
                 "--extra" => options.extra = Some(value),
                 "--uhf" => options.uhf = Some(value),
+                "--object" => options.object = Some(value),
+                "--minimizer" => options.minimizer = Some(value),
+                "--starts" => options.starts = Some(value),
+                "--window" => options.window = Some(value),
+                "--representatives" => options.representatives = Some(value),
+                "--diversity" => options.diversity = Some(value),
+                "--per-cluster" => options.per_cluster = Some(value),
+                "--keep" => options.keep = Some(value),
+                "--seed" => options.seed = Some(value),
                 "--conventions" => options.conventions = Some(value),
                 "--task" => options.task = Some(value),
                 "--alpb" => options.alpb = Some(value),
@@ -1748,6 +1895,9 @@ fn input(command: &str, options: &Options) -> Result<Input, String> {
 }
 
 fn unsupported_crystal_input(command: &str, format: &str) -> String {
+    if (command, format) == ("conformers", "xyz") {
+        return "conformers needs bonds and does not accept XYZ input".into();
+    }
     format!(
         "{command} does not support crystal input ({format}); supported input formats: {}",
         input_formats().join(", ")

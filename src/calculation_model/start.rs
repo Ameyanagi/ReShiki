@@ -1,6 +1,6 @@
-//! Blocking start geometry for a transition-state calculation on one molecule.
+//! Blocking start geometry for a calculation on one molecule.
 use super::{
-    CalculationModel,
+    CalculationModel, refine,
     stages::{self, Build, Decision, Failure, Generated, LaunchError},
 };
 use crate::{
@@ -8,7 +8,7 @@ use crate::{
     geometry::{Client, Optimized},
     models3d::Display,
     qcdata::XtbMethod,
-    science::Launch,
+    science::{self, Launch, ScienceError},
 };
 use reshiki_xtb_jobs::run;
 use reshiki_xtb_worker::client::Cancel;
@@ -81,23 +81,31 @@ fn generate(build: &Build, client: &Client, cancel: &Cancel) -> Result<Optimized
 
 /// Run on a blocking thread. Dropping a pending geometry request stops its worker.
 ///
-/// The supplied charge and spin are treated as typed values, as in desktop TS
-/// runs. This skips the parity correction for untyped spin after refinement.
+/// An explicit spin is used as supplied. Otherwise, start from the drawing's
+/// spin and correct its parity after xTB refinement of the starting model.
 pub fn start(
     doc: &Document,
     atoms: &[u64],
     charge: i32,
-    unpaired: u32,
+    spin: Option<u32>,
     threads: u32,
     cancel: &Cancel,
     mut progress: impl FnMut(Progress),
 ) -> Result<Start, StartError> {
+    let atom = *atoms
+        .first()
+        .ok_or(LaunchError::Science(ScienceError::Gone))?;
+    let initial_spin = spin.unwrap_or_else(|| science::drawn_state(doc, atom).1 - 1);
+    let mut unpaired = initial_spin;
     let mut staged = None;
     loop {
         check_cancel(cancel)?;
         match stages::decide(doc, atoms, charge, unpaired, false, staged.as_ref(), false)? {
             Decision::Ready(launch) => {
-                let notes = stages::build_notes(doc, &launch, staged.as_ref()).to_vec();
+                let mut notes = stages::build_notes(doc, &launch, staged.as_ref()).to_vec();
+                if unpaired != initial_spin {
+                    notes.push(refine::spin_note(unpaired));
+                }
                 check_cancel(cancel)?;
                 return Ok(Start {
                     launch,
@@ -141,6 +149,10 @@ pub fn start(
                                 atom: Some(rejected.atom),
                                 message: rejected.message,
                             })?;
+                        if spin.is_none() {
+                            unpaired =
+                                refine::unpaired_electrons(&refined.numbers, charge, initial_spin);
+                        }
                         (refined.model, Some(refined.note))
                     }
                 };

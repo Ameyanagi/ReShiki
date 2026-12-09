@@ -5,7 +5,7 @@ pub use reshiki_qcdata::KCAL_PER_HARTREE;
 use reshiki_qcdata::{MAX_HESSIAN_ATOMS, XtbMethod};
 
 mod export;
-pub use export::{RankedConformer, ranked_trajectory, xyz, xyz_with_relative_energy};
+pub use export::{RankedConformer, export_name, ranked_trajectory, xyz, xyz_with_relative_energy};
 mod rows;
 #[cfg(not(target_arch = "wasm32"))]
 pub use rows::trajectory_alignment;
@@ -14,6 +14,19 @@ pub use rows::{RowStatistics, populations, trajectory_rows};
 mod pipeline;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pipeline::{Found, Search, generate_model, search_conformers, starting_force_field};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod request;
+#[cfg(not(target_arch = "wasm32"))]
+pub use request::{Ensemble, Request, RequestError};
+
+pub const CLOSED_SHELL: &str = "GFN-FF calculates closed shells only";
+
+pub const DEFAULT_STARTS: u32 = 100;
+pub const DEFAULT_WINDOW_KCAL: f64 = 15.;
+pub const DEFAULT_REPRESENTATIVES: usize = 20;
+/// The fixed base seed for ETKDG conformer starts.
+pub const BASE_SEED: i32 = 0x52534b;
 
 /// Starts ETKDG may make; the engine's limit.
 pub const MAX_STARTS: u32 = 300;
@@ -116,6 +129,7 @@ pub struct Config {
     pub window_kcal: f64,
     pub representatives: usize,
     pub three: bool,
+    pub seed: i32,
     /// Sample the opposite configuration at centres the drawing leaves
     /// undefined; defined drawing stereochemistry is always retained.
     pub invert_undefined_stereo: bool,
@@ -159,6 +173,7 @@ impl Config {
                 MAX_REPRESENTATIVES
             },
             three: rerank && per_cluster == 3,
+            seed: BASE_SEED,
             invert_undefined_stereo: false,
         })
     }

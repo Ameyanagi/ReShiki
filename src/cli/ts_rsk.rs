@@ -456,8 +456,9 @@ fn build(
     cancel: &Cancel,
     diagnostics: &mut dyn FnMut(String),
 ) -> Result<Start, String> {
-    let start = calculation_model::start(doc, atoms, charge, unpaired, threads, cancel, |_| {})
-        .map_err(|error| error.to_string())?;
+    let start =
+        calculation_model::start(doc, atoms, charge, Some(unpaired), threads, cancel, |_| {})
+            .map_err(|error| error.to_string())?;
     let count = start.launch.frame.numbers.len();
     let limit = task.limit();
     if count > limit {

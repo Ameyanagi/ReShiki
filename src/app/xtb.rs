@@ -1140,10 +1140,8 @@ impl App {
                 return;
             }
             run.config.unpaired = unpaired;
-            let plural = if unpaired == 1 { "" } else { "s" };
-            run.model_notes.push(format!(
-                "Odd electron count: calculated with {unpaired} unpaired electron{plural}"
-            ));
+            run.model_notes
+                .push(reshiki::calculation_model::refine::spin_note(unpaired));
         }
     }
 

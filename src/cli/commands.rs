@@ -11,6 +11,9 @@ use reshiki_agent::{
     stability::{GUIDE_URL, NOTICE},
 };
 use reshiki_process_heap::RESOURCE_EXIT;
+use reshiki_xtb_jobs::conformers::{
+    BASE_SEED, DEFAULT_REPRESENTATIVES, DEFAULT_STARTS, DEFAULT_WINDOW_KCAL,
+};
 use serde_json::{Map, Value, json};
 
 /// One option accepted by a command.
@@ -675,6 +678,41 @@ const CALCULATE: CommandSpec = CommandSpec {
     body: calculate_help,
 };
 
+const CONFORMERS: CommandSpec = CommandSpec {
+    name: "conformers",
+    summary: "Search for conformers and write a ranked XYZ ensemble",
+    usage: "reshiki --cli conformers (INPUT | - | --smiles S) [--from FORMAT] [--object ID]
+    [--minimizer mmff94s|mmff94|uff|gfnff|gfn2] [--method gfn2|gxtb|gfnff]
+    [--alpb NAME | --gbsa NAME] [--charge N] [--uhf N]
+    [--starts N] [--window KCAL] [--representatives N] [--diversity fine|normal|coarse] [--per-cluster 1|3]
+    [--keep N] [--seed N] [--threads N] -o OUT.xyz [--json REPORT.json] [--force]",
+    options: &[
+        OptionSpec { value: Some("S"), help: "Read SMILES text instead of a structure file or standard input.", ..SMILES },
+        FROM,
+        OptionSpec { flag: "--object", value: Some("ID"), help: "Select one molecule by atom or molecule group ID.", ..QC_OPTION },
+        OptionSpec { flag: "--minimizer", value: Some("METHOD"), help: "Minimize starts with mmff94s (default), mmff94, uff, gfnff or gfn2.", default: Some(|| json!("mmff94s")), ..QC_OPTION },
+        OptionSpec { flag: "--method", value: Some("METHOD"), help: "Re-rank with gfn2 (default), gxtb or gfnff. An xTB minimizer sets the method for the whole search.", default: Some(|| json!("gfn2")), ..QC_OPTION },
+        ALPB_OPTION,
+        OptionSpec { flag: "--gbsa", value: Some("NAME"), help: "Use the GBSA solvent model.", ..QC_OPTION },
+        OptionSpec { help: "Override the drawn molecular charge.", default: None, ..CHARGE_OPTION },
+        OptionSpec { help: "Override the drawn number of unpaired electrons.", ..UHF_OPTION },
+        OptionSpec { flag: "--starts", value: Some("N"), help: "Generate 1 to 300 starts (default 100).", default: Some(|| json!(DEFAULT_STARTS)), ..QC_OPTION },
+        OptionSpec { flag: "--window", value: Some("KCAL"), help: "Keep starts within 0.1 to 100 kcal/mol of the lowest minimized start (default 15).", default: Some(|| json!(DEFAULT_WINDOW_KCAL)), ..QC_OPTION },
+        OptionSpec { flag: "--representatives", value: Some("N"), help: "Re-rank up to this many representatives (1 to 60, default 20).", default: Some(|| json!(DEFAULT_REPRESENTATIVES)), ..QC_OPTION },
+        OptionSpec { flag: "--diversity", value: Some("LEVEL"), help: "Set the clustering threshold to fine, normal (default) or coarse.", default: Some(|| json!("normal")), ..QC_OPTION },
+        OptionSpec { flag: "--per-cluster", value: Some("N"), help: "Re-rank the lowest 1 (default) or 3 starts from each cluster.", default: Some(|| json!(1)), ..QC_OPTION },
+        OptionSpec { flag: "--keep", value: Some("N"), help: "Write up to N of the lowest ranked conformers (default 20).", default: Some(|| json!(DEFAULT_REPRESENTATIVES)), ..QC_OPTION },
+        OptionSpec { flag: "--seed", value: Some("N"), help: "Set the nonnegative ETKDG base seed. The default is the desktop card's fixed seed.", default: Some(|| json!(BASE_SEED)), ..QC_OPTION },
+        OptionSpec { flag: "--threads", value: Some("N"), help: "Run 1 to 8 xTB jobs concurrently. Auto uses available CPUs, up to 8.", ..QC_OPTION },
+        OptionSpec { value: Some("OUT.xyz"), help: "Write the ranked conformers as a multi-frame XYZ file. Required.", ..OUTPUT },
+        OptionSpec { flag: "--json", value: Some("REPORT.json"), help: "Write a JSON report with the conformers and search details.", ..QC_OPTION },
+        OptionSpec { help: "Replace existing output files.", ..FORCE },
+    ],
+    tools: &["import"],
+    operand: Some(Operand { help: "Read a bonded structure file, or standard input with - and --from.", ..INPUT }),
+    body: conformers_help,
+};
+
 const READ_OUTPUT: CommandSpec = CommandSpec {
     name: "read-output",
     summary: "Print quantum chemistry job summaries and calculated values as one JSON line",
@@ -1202,6 +1240,7 @@ pub(crate) const DOCUMENTED_COMMANDS: &[CommandSpec] = &[
     ANALYZE,
     PREDICT_NMR,
     CALCULATE,
+    CONFORMERS,
     READ_OUTPUT,
     EXPORT_INPUT,
     NAME,
@@ -1239,22 +1278,31 @@ pub(crate) const COMMANDS: &[CommandSpec] = &[
 
 const OVERVIEW_USAGE: &str = "reshiki --cli <command> [options]";
 const XTB_OPTIONS_RULE: &str = "Repeatable options are --scf-retry (calc and ts) and --form and --break (ts). -- ends the options.";
-#[cfg(feature = "xtb")]
-const OPTIONS_RULE: &str = XTB_OPTIONS_RULE;
-#[cfg(not(feature = "xtb"))]
-const OPTIONS_RULE: &str = "-- ends the options.";
 const STDOUT_CONTRACT: &str = "\
 stdout carries only the result: a file, a text report, one JSON line, or one receipt
   line with --receipt. With -o FILE and no --receipt it stays empty, except
   render-orbital, which prints one JSON line after writing the image.";
+const XTB_STDOUT_CONTRACT: &str = "\
+stdout carries only the result: a file, a text report, one JSON line, or one receipt
+  line with --receipt. With -o FILE and no --receipt it usually stays empty.
+  conformers and ts --rsk print text summaries. render-orbital prints one JSON line.";
 const SUCCESS_MEANING: &str = "success";
 const FAILURE_MEANING: &str =
     "the operation failed, or reading the input or writing the output failed";
 const USAGE_MEANING: &str = "usage error";
 const RESOURCE_MEANING: &str = "the memory ceiling was reached";
 
+fn contracts(commands: &[CommandSpec]) -> (&'static str, &'static str) {
+    if commands.contains(&CALC) {
+        (XTB_OPTIONS_RULE, XTB_STDOUT_CONTRACT)
+    } else {
+        ("-- ends the options.", STDOUT_CONTRACT)
+    }
+}
+
 /// Machine-readable help from the same specs the parser and prose help use.
 pub(crate) fn catalog_json(topic: Option<&CommandSpec>) -> Map<String, Value> {
+    let (options_rule, stdout) = contracts(COMMANDS);
     let commands: Vec<_> = COMMANDS
         .iter()
         .filter(|spec| topic.is_none_or(|topic| *spec == topic))
@@ -1287,11 +1335,11 @@ pub(crate) fn catalog_json(topic: Option<&CommandSpec>) -> Map<String, Value> {
         ("guide_url".into(), json!(GUIDE_URL)),
         ("usage".into(), json!(OVERVIEW_USAGE)),
         ("commands".into(), json!(commands)),
-        ("options_rule".into(), json!(OPTIONS_RULE)),
+        ("options_rule".into(), json!(options_rule)),
         (
             "output".into(),
             json!({
-                "stdout": one_line(STDOUT_CONTRACT),
+                "stdout": one_line(stdout),
                 "stderr": {"warning": WARNING_PREFIX, "error": ERROR_PREFIX, "usage": USAGE_PREFIX},
             }),
         ),
@@ -1343,11 +1391,7 @@ pub(in crate::cli) fn overview_for(commands: &[CommandSpec]) -> String {
     for spec in commands {
         text.push_str(&format!("  {:width$}  {}\n", spec.name, spec.summary));
     }
-    let options_rule = if commands.iter().any(|spec| spec.name == "calc") {
-        XTB_OPTIONS_RULE
-    } else {
-        "-- ends the options."
-    };
+    let (options_rule, stdout) = contracts(commands);
     let end = format!(
         "\n\
 {options_rule}
@@ -1362,7 +1406,7 @@ Examples:
   reshiki --cli compose proposal.json -o scheme.svg
 
 Output:
-  {STDOUT_CONTRACT}
+  {stdout}
   Warnings and errors go to stderr.
 
 Exit status:
@@ -1657,6 +1701,24 @@ fn calculate_help() -> String {
     );
     text.push_str(&option_help(&CALCULATE, 26));
     text
+}
+
+fn conformers_help() -> String {
+    format!(
+        "Usage: {}
+
+Search one molecule with the same defaults as Calculate → Conformers.
+Only available in builds with xTB. The search needs bonds and does not accept XYZ input.
+Read standard input with - and --from FORMAT, as for convert.
+The default is gas phase. GFN-FF requires closed shells and runs in the gas phase.
+XYZ and JSON contain the same ranked conformers, lowest energy first.
+A short summary goes to stdout and notes go to stderr.
+The default ETKDG base seed is {BASE_SEED}.
+
+{}",
+        CONFORMERS.usage,
+        option_help(&CONFORMERS, 22),
+    )
 }
 
 fn read_output_help() -> String {

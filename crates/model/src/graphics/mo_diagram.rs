@@ -37,6 +37,27 @@ pub struct MoDiagram {
     pub alpha_gap: bool,
 }
 
+/// One level of a drawn diagram, as vector export marks it: `index` is the
+/// orbital's zero-based index in its spin column, as the headless scene API
+/// takes it, `label` the desktop's name for it ("HOMO−1", "α LUMO").
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoLevel {
+    pub column: u8,
+    pub index: usize,
+    /// The spin of an open shell's column.
+    pub spin: Option<Spin>,
+    pub label: String,
+    pub energy_ev: f64,
+    /// Electrons in the level, as its arrows show them.
+    pub occupation: f64,
+    /// The indices of the degenerate set the level belongs to, itself
+    /// included; empty for a single level. The set's one label sits in one
+    /// member's group.
+    pub degenerate: Vec<usize>,
+    /// Corners of the box around the bar the canvas hits it in.
+    pub hit: [Point; 4],
+}
+
 /// A picture belongs to a displayed column, even when both columns share rows.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -300,7 +321,9 @@ impl MoDiagram {
         source: &Document,
         layout: &Layout,
     ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
-        let (mut parts, labels) = layout.ink(g, self);
+        let (ink, labels) = layout.ink(g, self);
+        let (label_levels, labels): (Vec<_>, Vec<_>) = labels.into_iter().unzip();
+        let mut parts = vec![];
         let mut pictures = vec![];
         let side = layout.picture_world_side(g);
         if side.is_finite() && side > 0. && self.model(source).is_some() {
@@ -319,7 +342,89 @@ impl MoDiagram {
                 }
             }
         }
-        (parts, labels, pictures)
+        // Each level's ink goes in its own group, in bar order, so an SVG
+        // reader can pick a level by its orbital.
+        let em = layout.font.size();
+        let mut levels = vec![];
+        for (c, column) in layout.columns.iter().zip(&self.columns) {
+            let bars: Vec<_> = (c.groups.iter())
+                .flat_map(|group| {
+                    let degenerate: Vec<_> = match level_count(&group.levels) {
+                        1 => vec![],
+                        _ => group.levels.clone().collect(),
+                    };
+                    c.bars(group, em).map(move |(index, left, right)| {
+                        (index, left, right, group.bar_y(index), degenerate.clone())
+                    })
+                })
+                .collect();
+            for (index, left, right, y, degenerate) in &bars {
+                let (index, left, right, y) = (*index, *left, *right, *y);
+                // The canvas's ±0.55 em band, cut halfway to the next bar
+                // above or below so that no two boxes overlap.
+                let (mut above, mut below) = (em * 0.55, em * 0.55);
+                for &(_, l, r, other, _) in &bars {
+                    if l < right && left < r && other != y {
+                        let half = (other - y).abs() / 2.;
+                        if other < y {
+                            above = above.min(half);
+                        } else {
+                            below = below.min(half);
+                        }
+                    }
+                }
+                let hit = [
+                    (left, y - above),
+                    (right, y - above),
+                    (right, y + below),
+                    (left, y + below),
+                ]
+                .map(|(x, y)| layout.world(g, Point::new(x, y)));
+                let level = MoLevel {
+                    column: c.index,
+                    index,
+                    spin: match column.label.as_str() {
+                        "α" => Some(Spin::Alpha),
+                        "β" => Some(Spin::Beta),
+                        _ => None,
+                    },
+                    label: column.name(index),
+                    energy_ev: column.energies_ev.get(index).copied().unwrap_or_default(),
+                    occupation: layout.occupation(column, index),
+                    degenerate: degenerate.clone(),
+                    hit,
+                };
+                levels.push((level, vec![]));
+            }
+        }
+        let at = |levels: &[(MoLevel, Vec<Primitive>)], level: Option<(u8, usize)>| {
+            let (column, index) = level?;
+            (levels.iter()).position(|(l, _)| l.column == column && l.index == index)
+        };
+        for (level, part) in ink {
+            match at(&levels, level).and_then(|k| levels.get_mut(k)) {
+                Some((_, ink)) => ink.push(Primitive::Path {
+                    commands: part.commands,
+                    style: part.style,
+                    filled: part.filled,
+                }),
+                None => parts.push(part),
+            }
+        }
+        let mut shared = vec![];
+        for (level, label) in label_levels.into_iter().zip(labels) {
+            match at(&levels, level).and_then(|k| levels.get_mut(k)) {
+                Some((_, ink)) => crate::scene::push_annotation(ink, &label, false),
+                None => shared.push(label),
+            }
+        }
+        let levels = levels
+            .into_iter()
+            .map(|(level, primitives)| Primitive::MoLevel {
+                level: Box::new(level),
+                primitives,
+            });
+        (parts, shared, levels.chain(pictures).collect())
     }
 }
 
@@ -422,9 +527,13 @@ impl Graphic {
 
     /// The diagram's vector strokes and labels, without embedded 3D pictures.
     pub fn mo_parts(&self, style: &DrawingStyle) -> (Vec<Part>, Vec<Annotation>) {
-        self.mo
-            .as_deref()
-            .map_or_else(Default::default, |mo| Layout::new(mo, style).ink(self, mo))
+        self.mo.as_deref().map_or_else(Default::default, |mo| {
+            let (parts, labels) = Layout::new(mo, style).ink(self, mo);
+            (
+                parts.into_iter().map(|(_, part)| part).collect(),
+                labels.into_iter().map(|(_, label)| label).collect(),
+            )
+        })
     }
 
     /// The same small orbital models that the diagram uses to draw its pictures.
@@ -508,6 +617,8 @@ struct Layout {
     labels: Vec<Label>,
     lines: Vec<Vec<Point>>,
     label_leaders: Vec<Vec<Point>>,
+    /// The level each leader leads from, as `(column, index)`.
+    leader_levels: Vec<(u8, usize)>,
     pictures: Vec<PictureSlot>,
     picture_side: f32,
     closed: bool,
@@ -774,6 +885,7 @@ impl Layout {
 
         let mut pictures = vec![];
         let mut label_leaders = vec![];
+        let mut leader_levels = vec![];
         let step = picture_side + em * 0.25;
         for c in &columns {
             let first = pictures.len();
@@ -806,6 +918,7 @@ impl Layout {
                         let from = Point::new(right + em * 0.12, bar_y);
                         let to = Point::new(label_x - em * 0.22, g.label_y);
                         label_leaders.push(route_label_leader(c, em, from, to, &label_leaders));
+                        leader_levels.push((c.index, index));
                     }
                 }
                 let row_labels = first_label
@@ -850,6 +963,7 @@ impl Layout {
             labels,
             lines,
             label_leaders,
+            leader_levels,
             pictures,
             picture_side,
             closed,
@@ -871,6 +985,18 @@ impl Layout {
         let x = f64::from(self.width) * span(g.axis_y);
         let y = f64::from(self.height) * span(g.axis_x);
         (f64::from(self.picture_side) * f64::from(g.frame_determinant().abs()) / x.max(y)) as f32
+    }
+
+    /// Electrons in a level: the source's occupation, or a full level below
+    /// the frontier when it gave none.
+    fn occupation(&self, column: &Column, i: usize) -> f64 {
+        column.occupations.get(i).copied().unwrap_or_else(|| {
+            if column.occupied.is_some_and(|n| i < n) {
+                if self.closed { 2. } else { 1. }
+            } else {
+                0.
+            }
+        })
     }
 
     fn world(&self, g: &Graphic, p: Point) -> Point {
@@ -1004,7 +1130,9 @@ impl Layout {
         })
     }
 
-    fn ink(&self, g: &Graphic, mo: &MoDiagram) -> (Vec<Part>, Vec<Annotation>) {
+    /// The diagram's strokes and labels, each with the level it belongs to
+    /// as `(column, index)`: a bar, its electrons, its labels and its leader.
+    fn ink(&self, g: &Graphic, mo: &MoDiagram) -> Ink {
         let path = |points: &[Point]| {
             points
                 .iter()
@@ -1020,16 +1148,19 @@ impl Layout {
                 .collect::<Vec<_>>()
         };
         let em = self.font.size();
-        let mut parts: Vec<_> = self
-            .lines
-            .iter()
-            .map(|line| line_part(g, path(line), LinePattern::Solid, 1.))
-            .chain(
-                self.label_leaders
-                    .iter()
-                    .map(|leader| line_part(g, path(leader), LinePattern::Solid, 0.55)),
-            )
-            .collect();
+        let mut parts: Vec<_> =
+            self.lines
+                .iter()
+                .map(|line| (None, line_part(g, path(line), LinePattern::Solid, 1.)))
+                .chain(self.label_leaders.iter().zip(&self.leader_levels).map(
+                    |(leader, &level)| {
+                        (
+                            Some(level),
+                            line_part(g, path(leader), LinePattern::Solid, 0.55),
+                        )
+                    },
+                ))
+                .collect();
         for (c, column) in self.columns.iter().zip(&mo.columns) {
             for group in &c.groups {
                 for (i, left, right) in c.bars(group, em) {
@@ -1041,14 +1172,9 @@ impl Layout {
                         1.,
                     );
                     bar.style.flat_caps = true;
-                    parts.push(bar);
-                    let n = column.occupations.get(i).copied().unwrap_or_else(|| {
-                        if column.occupied.is_some_and(|n| i < n) {
-                            if self.closed { 2. } else { 1. }
-                        } else {
-                            0.
-                        }
-                    });
+                    let level = Some((c.index, i));
+                    parts.push((level, bar));
+                    let n = self.occupation(column, i);
                     if n >= 0.5 {
                         // Electrons cross the bar, centred on it: a pair as ↑ in
                         // the left half and ↓ in the right, one electron at the
@@ -1079,7 +1205,10 @@ impl Layout {
                                     Point::new(x + head, back),
                                 ],
                             ] {
-                                parts.push(line_part(g, path(&points), LinePattern::Solid, 1.));
+                                parts.push((
+                                    level,
+                                    line_part(g, path(&points), LinePattern::Solid, 1.),
+                                ));
                             }
                         }
                     }
@@ -1090,11 +1219,16 @@ impl Layout {
             parts,
             self.labels
                 .iter()
-                .map(|label| self.annotation(g, label))
+                .map(|label| (label.orbital, self.annotation(g, label)))
                 .collect(),
         )
     }
 }
+
+/// A diagram level as `(column, index)`, or none for the axis, the gap and
+/// the headers.
+type Level = Option<(u8, usize)>;
+type Ink = (Vec<(Level, Part)>, Vec<(Level, Annotation)>);
 
 /// Keep each lead out of the orbital ink and the leads already drawn.
 fn route_label_leader(

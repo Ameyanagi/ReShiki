@@ -885,6 +885,11 @@ fn push_ink(p: &Primitive, ink: &mut Vec<(World, World)>) {
             }
         }
         Primitive::Opacity { primitive, .. } => push_ink(primitive, ink),
+        Primitive::MoLevel { primitives, .. } => {
+            for p in primitives {
+                push_ink(p, ink);
+            }
+        }
         Primitive::Halo { radius, primitives } => {
             let (lo, hi) = scene::bounds(primitives);
             ink.push((lo.offset(-radius, -radius), hi.offset(*radius, *radius)));

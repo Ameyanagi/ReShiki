@@ -291,6 +291,35 @@ fn push_svg(s: &mut String, drawing: Vec<Primitive>, frame: &Frame, halos: &mut 
                     pivot.x, pivot.y
                 ));
             }
+            Primitive::MoLevel { level, primitives } => {
+                use reshiki_qcdata::Spin;
+                let mut hit = String::new();
+                for (k, p) in level.hit.iter().enumerate() {
+                    push_command(&mut hit, if k == 0 { 'M' } else { 'L' }, &[p.x, p.y]);
+                }
+                let spin = match level.spin {
+                    Some(Spin::Alpha) => " data-spin=\"alpha\"",
+                    Some(Spin::Beta) => " data-spin=\"beta\"",
+                    None => "",
+                };
+                let degenerate = match level.degenerate.as_slice() {
+                    [] => String::new(),
+                    set => {
+                        let set: Vec<_> = set.iter().map(usize::to_string).collect();
+                        format!(" data-degenerate=\"{}\"", set.join(" "))
+                    }
+                };
+                let label = escape(&level.label);
+                let energy = format!("{:.2}", level.energy_ev);
+                // Screen readers say "minus" for U+2212, as in "HOMO−1".
+                let spoken = energy.replacen('-', "\u{2212}", 1);
+                s.push_str(&format!(
+                    "<g class=\"mo-level\" tabindex=\"0\" role=\"button\" aria-label=\"{label}, {spoken} eV\" data-column=\"{}\" data-index=\"{}\"{spin} data-label=\"{label}\" data-energy-ev=\"{energy}\" data-occupation=\"{}\"{degenerate}><path d=\"{hit}Z\" fill=\"none\" pointer-events=\"all\"/>",
+                    level.column, level.index, level.occupation,
+                ));
+                push_svg(s, primitives, frame, halos);
+                s.push_str("</g>");
+            }
             Primitive::Halo { radius, primitives } => {
                 if let Some([r, g, b]) = frame.paper {
                     push_halo(s, &primitives, radius, &format!("rgb({r},{g},{b})"), frame);
@@ -858,6 +887,7 @@ fn push_halo(s: &mut String, primitives: &[Primitive], radius: f32, color: &str,
             | Primitive::Polyline { .. }
             | Primitive::Clip { .. }
             | Primitive::Rotated { .. }
+            | Primitive::MoLevel { .. }
             | Primitive::Halo { .. }
             | Primitive::Sphere { .. }
             | Primitive::Ellipsoid { .. }
