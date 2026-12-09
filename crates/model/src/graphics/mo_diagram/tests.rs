@@ -346,7 +346,7 @@ fn crowded_diels_alder_levels_have_separate_label_leaders() {
 
 #[test]
 fn crowded_degenerate_levels_keep_each_electron_arrow_visible() {
-    for layout in [MoLayout::Aligned, MoLayout::Grouped] {
+    for layout in [MoLayout::Aligned, MoLayout::Grouped, MoLayout::Frontier] {
         assert_crowded_degenerate_arrows(layout);
     }
 }
@@ -560,6 +560,79 @@ fn grouped_arrows_stay_full_height_at_the_edge_of_a_cluster() {
         })
         .collect();
     assert_eq!(shafts, [false, true]);
+}
+
+#[test]
+fn frontier_labels_keep_arrows_and_a_short_leader_for_a_hidden_group() {
+    let mut mo = MoDiagram::new(
+        1,
+        "hidden-degenerate".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-11.25, -10.95, -10.95, -10.75, -6.02, 5.],
+            4,
+        )],
+    );
+    mo.layout = MoLayout::Frontier;
+    mo.below = 3;
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    let em = layout.font.size();
+    let c = &layout.columns[0];
+    let group = c.groups.iter().find(|g| g.levels == (1..=2)).unwrap();
+    assert!(group.labels.is_empty());
+    assert!(group.arrow_half(em) < em * 0.12);
+    let (_, _, anchor) = layout
+        .side_electrons
+        .iter()
+        .find(|&&(column, index, _)| (column, index) == (0, 1))
+        .copied()
+        .unwrap();
+    assert!(
+        layout
+            .label_leaders
+            .iter()
+            .zip(&layout.leader_levels)
+            .any(|(leader, &level)| level == (0, 2)
+                && leader.last().is_some_and(|end| {
+                    end.y == anchor.y && ((anchor.x - end.x) / em - 0.30).abs() < 0.001
+                }))
+    );
+    let graphic = placed(mo.clone(), &style::DEFAULT);
+    let (parts, _) = layout.ink(&graphic, &mo);
+    let anchor = layout.world(&graphic, anchor);
+    let shafts: Vec<_> = parts
+        .iter()
+        .filter(|(_, p)| p.style.width_pt == graphic.style.width_pt * 0.75)
+        .filter_map(|(level, p)| match p.commands.as_slice() {
+            [PathCommand::Move(tail), PathCommand::Line(tip)]
+                if tail.x == tip.x
+                    && (anchor.x - em * 0.2..anchor.x + em * 0.82).contains(&tail.x)
+                    && ((tail.y + tip.y) / 2. - anchor.y).abs() < 0.001 =>
+            {
+                assert!(((tail.y - tip.y).abs() - em * 0.44).abs() < 0.001);
+                Some((level.unwrap(), tip.y > tail.y))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shafts,
+        [
+            ((0, 1), false),
+            ((0, 1), true),
+            ((0, 2), false),
+            ((0, 2), true)
+        ]
+    );
+    assert_eq!(
+        mo.level_description(0, 1).as_deref(),
+        Some("HOMO−2, −10.95 eV")
+    );
+    assert_eq!(
+        mo.level_description(0, 2).as_deref(),
+        Some("HOMO−1, −10.95 eV")
+    );
 }
 
 #[test]
@@ -1887,6 +1960,73 @@ fn grouped_rows_limit_the_span_and_number_of_levels() {
 }
 
 #[test]
+fn frontier_labels_keep_each_level_selectable_and_named() {
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk"
+    ))
+    .unwrap();
+    let style = &doc.drawing_style;
+    let graphic = &mut doc.graphics[0];
+    let mo = graphic.mo.as_deref_mut().unwrap();
+    mo.layout = MoLayout::Aligned;
+    let aligned = Layout::new(mo, style);
+    mo.layout = MoLayout::Frontier;
+    let layout = Layout::new(mo, style);
+    let column = &layout.columns[0];
+    let em = layout.font.size();
+    for (group, aligned_group) in column.groups.iter().zip(&aligned.columns[0].groups) {
+        assert!(group.cluster_label_y.is_none());
+        assert_eq!(group.bar_ys, aligned_group.bar_ys);
+        assert_eq!(group.first_slot, aligned_group.first_slot);
+        for (_, left, right) in column.bars(group, em) {
+            assert_eq!(left, column.left);
+            assert!((right - left - 4.25 * em).abs() < 1e-4);
+        }
+    }
+    let displayed: Vec<_> = mo.visible_levels().collect();
+    assert_eq!(
+        displayed,
+        (16..=22).rev().map(|index| (0, index)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        mo.level_description(0, 17).as_deref(),
+        Some("HOMO−2, −10.70 eV")
+    );
+    assert!(mo.level_description(0, 15).is_none());
+    assert_eq!(
+        layout
+            .labels
+            .iter()
+            .filter_map(|label| label.orbital)
+            .collect::<Vec<_>>(),
+        vec![(0, 20), (0, 19)]
+    );
+    let (parts, _) = graphic.mo_parts(style);
+    assert_eq!(
+        parts.iter().filter(|part| part.style.flat_caps).count(),
+        displayed.len()
+    );
+    let mo = graphic.mo.as_deref().unwrap();
+    for column in &layout.columns {
+        for group in &column.groups {
+            for index in group.levels.clone() {
+                let (left, right, top, bottom) = layout.level_box(column, group, index);
+                for x in [left + em * 0.05, right - em * 0.05] {
+                    for y in [top + (bottom - top) * 0.08, bottom - (bottom - top) * 0.08] {
+                        let point = layout.world(graphic, Point::new(x, y));
+                        assert_eq!(
+                            mo.level_at_with_style(graphic, point, style),
+                            Some((column.index, index))
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(doc.file_version(), MO_FRONTIER_LABELS);
+}
+
+#[test]
 fn changing_the_saved_style_rebuilds_the_cached_plot() {
     let doc = Document::default();
     let mut mo = diels_alder();
@@ -2109,7 +2249,12 @@ fn bar_end(bar: &[PathCommand; 2], end: usize) -> Point {
 
 #[test]
 fn svg_click_boxes_match_the_canvas_level_boxes() {
-    for mode in [MoLayout::Legacy, MoLayout::Aligned, MoLayout::Grouped] {
+    for mode in [
+        MoLayout::Legacy,
+        MoLayout::Aligned,
+        MoLayout::Grouped,
+        MoLayout::Frontier,
+    ] {
         let mut mo = MoDiagram::new(
             1,
             "crowded levels".into(),

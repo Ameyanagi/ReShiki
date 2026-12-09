@@ -2018,32 +2018,48 @@ fn benzene_mo_document() -> Document {
 
 #[test]
 fn outlined_svg_keeps_each_mo_level_group_and_its_click_box() {
-    let live = scene::svg(&benzene_mo_document());
-    let outlined = String::from_utf8(outlined_svg(live.clone()).unwrap()).unwrap();
-    // The group's tag and box, exactly as live text writes them.
-    let carried: Vec<_> = live
-        .match_indices("<g class=\"mo-level\"")
-        .map(|(at, _)| {
-            let rest = &live[at..];
-            &rest[..rest.find("/>").unwrap() + 2]
-        })
-        .collect();
-    assert_eq!(carried.len(), 6);
-    for group in &carried {
-        assert!(outlined.contains(group), "{group}");
-    }
-    assert!(!outlined.contains(MO_LEVEL_ID));
-    // The box stays over its bar: usvg keeps an untransformed group's
-    // coordinates, so one of the group's paths starts at the box's left.
-    let x = |d: &str| -> f32 {
-        let d = d.trim_start_matches(['M', ' ']);
-        d.split([' ', ',', 'L']).next().unwrap().parse().unwrap()
-    };
-    for group in outlined.split("<g class=\"mo-level\"").skip(1) {
-        let group = &group[..group.find("</g>").unwrap()];
-        let mut starts = group.split("d=\"").skip(1).map(x);
-        let hit = starts.next().unwrap();
-        assert!(starts.any(|bar| (bar - hit).abs() < 0.01), "{group}");
+    use crate::{document::Point, graphics::MoLayout};
+
+    for mode in [
+        MoLayout::Legacy,
+        MoLayout::Aligned,
+        MoLayout::Grouped,
+        MoLayout::Frontier,
+    ] {
+        let mut doc = benzene_mo_document();
+        let graphic = &mut doc.graphics[0];
+        let mo = graphic.mo.as_mut().unwrap();
+        mo.layout = mode;
+        let (w, h) = mo.natural_size(&doc.drawing_style);
+        graphic.axis_x = Point::new(w, 0.);
+        graphic.axis_y = Point::new(0., h);
+        let live = scene::svg(&doc);
+        let outlined = String::from_utf8(outlined_svg(live.clone()).unwrap()).unwrap();
+        // The group's tag and box, exactly as live text writes them.
+        let carried: Vec<_> = live
+            .match_indices("<g class=\"mo-level\"")
+            .map(|(at, _)| {
+                let rest = &live[at..];
+                &rest[..rest.find("/>").unwrap() + 2]
+            })
+            .collect();
+        assert_eq!(carried.len(), 6);
+        for group in &carried {
+            assert!(outlined.contains(group), "{group}");
+        }
+        assert!(!outlined.contains(MO_LEVEL_ID));
+        // The box stays over its bar: usvg keeps an untransformed group's
+        // coordinates, so one of the group's paths starts at the box's left.
+        let x = |d: &str| -> f32 {
+            let d = d.trim_start_matches(['M', ' ']);
+            d.split([' ', ',', 'L']).next().unwrap().parse().unwrap()
+        };
+        for group in outlined.split("<g class=\"mo-level\"").skip(1) {
+            let group = &group[..group.find("</g>").unwrap()];
+            let mut starts = group.split("d=\"").skip(1).map(x);
+            let hit = starts.next().unwrap();
+            assert!(starts.any(|bar| (bar - hit).abs() < 0.01), "{group}");
+        }
     }
 }
 

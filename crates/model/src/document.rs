@@ -413,6 +413,8 @@ pub const MO_AXIS_BREAKS: u32 = 52;
 pub const MO_LAYOUT_STYLES: u32 = 53;
 /// Placed MO diagrams with side-by-side groups of nearby levels.
 pub const MO_GROUPED_LAYOUT: u32 = 54;
+/// Placed MO diagrams with labels limited to frontier levels.
+pub const MO_FRONTIER_LABELS: u32 = 55;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -488,7 +490,8 @@ pub const MO_GROUPED_LAYOUT: u32 = 54;
 /// | 52 | Compact placed MO diagram frames with a marked break in the energy axis. |
 /// | 53 | Placed MO diagrams with an explicitly chosen level layout. |
 /// | 54 | Placed MO diagrams with side-by-side groups of nearby levels. |
-pub const VERSION: u32 = MO_GROUPED_LAYOUT;
+/// | 55 | Placed MO diagrams with labels limited to frontier levels. |
+pub const VERSION: u32 = MO_FRONTIER_LABELS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
