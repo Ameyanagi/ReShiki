@@ -20,18 +20,80 @@ impl App {
         };
         let choice = self.xtb_orbital_choice(&target);
         let live = target.problem.is_none();
+        let localized = self.xtb_localized_shown(&target);
         let diagram = canvas(Diagram {
             columns: target.columns.clone(),
-            selected: Some((choice.column, choice.index)),
+            selected: (!localized).then_some((choice.column, choice.index)),
             live,
         })
         .width(Diagram::width(target.columns.len()))
         .height(if inspector { 220. } else { LEVELS_HEIGHT });
 
-        // The list: HOMO and LUMO first, the spin switch for open shells,
-        // then the levels around the gap, highest first.
-        let spectrum = &target.columns[choice.column];
+        // The Canonical | Localized switch for xTB results, then either list.
         let mut list = Column::new().spacing(2);
+        let xtb = self
+            .xtb_orbital_stored()
+            .is_some_and(|(_, s)| matches!(s.result.settings, reshiki::qcdata::Settings::Xtb(_)));
+        if xtb {
+            let mode = |id: &'static str, name: &'static str, label: &'static str, on: bool| {
+                let active = localized == on;
+                accessible_command(id, name, label)
+                    .padding([2, 6])
+                    .checked(active)
+                    .style(control(active))
+                    .on_press(send(Action::Localized(on)))
+            };
+            list = list.push(
+                row![
+                    mode(
+                        "xtb-orbital-canonical",
+                        "Show canonical orbitals",
+                        "Canonical",
+                        false
+                    ),
+                    mode(
+                        "xtb-orbital-localized",
+                        "Show localized orbitals",
+                        "Localized",
+                        true
+                    ),
+                ]
+                .spacing(4),
+            );
+        }
+        let list = if localized {
+            list.push(self.xtb_localized_list(&target, live))
+        } else {
+            self.xtb_canonical_list(&target, &choice, live, list)
+        };
+        let list: Element<'_, Message> = if inspector {
+            list.into()
+        } else {
+            iced::widget::scrollable(container(list).padding(iced::Padding::ZERO.right(10)))
+                .height(LEVELS_HEIGHT)
+                .width(230)
+                .into()
+        };
+
+        let controls = self.xtb_orbital_controls(&target, &choice, live);
+        if inspector {
+            return column![diagram, list, controls].spacing(10).into();
+        }
+        row![diagram, list, container(controls).width(Length::Fill)]
+            .spacing(18)
+            .into()
+    }
+
+    /// HOMO and LUMO first, the spin switch for open shells, then the levels
+    /// around the gap, highest first, each occupied one with its makeup.
+    fn xtb_canonical_list<'a>(
+        &'a self,
+        target: &super::Target,
+        choice: &super::Choice,
+        live: bool,
+        mut list: Column<'a, Message>,
+    ) -> Column<'a, Message> {
+        let spectrum = &target.columns[choice.column];
         let quick = |id: &'static str, label: &'static str, action, on: bool| {
             reshiki::accessibility::button(id, format!("Show the {label}"), text(label).size(12))
                 .padding([4, 10])
@@ -84,15 +146,21 @@ impl App {
                 "{} eV",
                 super::super::state::signed(spectrum.energies_ev[index], 2)
             );
+            let mut content = Column::new().push(
+                row![
+                    text(name.clone()).size(12).width(Length::Fill),
+                    text(energy.clone()).size(12),
+                ]
+                .spacing(8),
+            );
+            if let Some(makeup) = self.xtb_makeup(target, spectrum, index) {
+                content = content.push(makeup).spacing(3);
+            }
             list = list.push(
                 reshiki::accessibility::button(
                     format!("xtb-orbital-{}-{index}", choice.column),
                     format!("{name}, {energy}"),
-                    row![
-                        text(name).size(12).width(Length::Fill),
-                        text(energy).size(12),
-                    ]
-                    .spacing(8),
+                    content,
                 )
                 .padding([3, 8])
                 .width(Length::Fill)
@@ -105,22 +173,7 @@ impl App {
             "Click a level, then ↑/↓ move through the levels.",
             Tone::Muted,
         ));
-        let list: Element<'_, Message> = if inspector {
-            list.into()
-        } else {
-            iced::widget::scrollable(container(list).padding(iced::Padding::ZERO.right(10)))
-                .height(LEVELS_HEIGHT)
-                .width(230)
-                .into()
-        };
-
-        let controls = self.xtb_orbital_controls(&target, &choice, live);
-        if inspector {
-            return column![diagram, list, controls].spacing(10).into();
-        }
-        row![diagram, list, container(controls).width(Length::Fill)]
-            .spacing(18)
-            .into()
+        list
     }
 
     fn xtb_orbital_controls<'a>(

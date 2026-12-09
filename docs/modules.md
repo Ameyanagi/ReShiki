@@ -253,6 +253,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/orbitals/compute.rs`: Build isosurface meshes from orbital coefficient rows.
 - `src/app/xtb/orbitals/diagram.rs`: Placed MO diagram edits and the orbital rows a picture is waiting for.
 - `src/app/xtb/orbitals/levels.rs`: The Orbitals tab's visible range and level diagram.
+- `src/app/xtb/orbitals/localized.rs`: The Orbitals tab's localized orbitals of the shown xTB result
 - `src/app/xtb/orbitals/view.rs`: The Orbitals tab's widgets
 - `src/app/xtb/palette.rs`: The xTB results palette
 - `src/app/xtb/palette/hover.rs`: Summary row feedback uses the drawing's existing palette highlight paint.
