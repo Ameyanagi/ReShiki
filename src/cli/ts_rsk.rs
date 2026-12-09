@@ -20,7 +20,11 @@ use crate::{
     science::Freshness,
     transaction,
     ts_search::{self, DiscoveredPath, SearchPath, ThermoScope, encounter, launch, orbitals},
-    xtb_data::{Level, arrow, species::Species, ts::assess_result},
+    xtb_data::{
+        Level, arrow,
+        species::Species,
+        ts::{assess_result, saved_search},
+    },
 };
 use reshiki_xtb_jobs::Failure;
 use reshiki_xtb_worker::client::Cancel;
@@ -50,12 +54,14 @@ pub(super) async fn run(
         level.label(),
         summary.verdict
     )];
-    for (label, energy) in [
-        ("Barrier", summary.barrier),
-        ("Reaction energy", summary.energy),
+    // The references the desktop card names beside each energy.
+    for (label, energy, reference) in [
+        ("Barrier", summary.barrier, summary.barrier_reference),
+        ("Reaction energy", summary.energy, summary.energy_reference),
     ] {
         if let Some(energy) = energy {
-            lines.push(format!("{label} · {}", unit.format(energy)));
+            let reference = reference.map_or_else(String::new, |r| format!(" · {r}"));
+            lines.push(format!("{label} · {}{reference}", unit.format(energy)));
         }
     }
     let saved = match summary.results {
@@ -76,7 +82,9 @@ pub(super) async fn run(
 struct Summary {
     verdict: &'static str,
     barrier: Option<f64>,
+    barrier_reference: Option<&'static str>,
     energy: Option<f64>,
+    energy_reference: Option<&'static str>,
     results: usize,
     saved: bool,
     verified: bool,
@@ -122,6 +130,8 @@ fn calculate(
         names: SpeciesNames::collect(&doc, [&reaction]),
         unit: command.unit,
     };
+    let multiple_species =
+        arrow::reaction_label(&doc, Some(&reaction), |_| None).has_multiple_species();
     if crate::reaction_mapping::reaction(&original, arrow_id).is_err() {
         let inferred = arrow::reaction_label(&doc, Some(&reaction), |atoms| {
             labels.names.for_atoms(&doc, atoms)
@@ -142,7 +152,9 @@ fn calculate(
     let mut summary = Summary {
         verdict: "Endpoint energy only",
         barrier: None,
+        barrier_reference: None,
         energy: None,
+        energy_reference: None,
         results: 0,
         saved: false,
         verified: false,
@@ -167,7 +179,10 @@ fn calculate(
             |atoms| labels.names.for_atoms(&doc, atoms),
         )
         .map_err(CliError::Failed)?;
-        let start = if frozen.search.plan.shape == (2, 2) {
+        // A 2→2 search starts from the encounter complex of its separated
+        // species, which then give its reaction energy, as in the desktop.
+        let encounter = frozen.search.plan.shape == (2, 2);
+        let (start, separated) = if encounter {
             encounter_start(
                 &mut doc,
                 &mut frozen,
@@ -178,6 +193,7 @@ fn calculate(
                 &cancel,
                 diagnostics,
             )
+            .map(|(start, batch)| (start, Some(batch)))
         } else {
             build(
                 &doc,
@@ -188,6 +204,7 @@ fn calculate(
                 &cancel,
                 diagnostics,
             )
+            .map(|start| (start, None))
         }
         .map_err(CliError::Failed)?;
         match ts_search::run(
@@ -242,12 +259,14 @@ fn calculate(
                             &start.launch.atoms,
                             assessment.refined_kcal,
                             discovered,
+                            separated.as_ref(),
                         )
                     },
                 )
                 .map_err(CliError::Failed)?;
                 if let Some(result) = &stored {
                     summary.barrier = assessment.refined_kcal;
+                    summary.barrier_reference = encounter.then_some("from the encounter complex");
                     summary.verified = discovered.map_or_else(
                         || summary.barrier.is_some(),
                         |path| !path.segments.is_empty() && path.gaps.is_empty(),
@@ -258,8 +277,15 @@ fn calculate(
                         (false, true) => "Verified transition state",
                         (false, false) => "Unverified transition-state candidate",
                     };
-                    if summary.verified || discovered.is_some() {
+                    if let Some(batch) = &separated {
+                        summary.energy = Some(batch.totals.energy);
+                        summary.energy_reference = Some("separated species");
+                    } else if summary.verified || discovered.is_some() {
                         summary.energy = reaction_energy::reaction_energy_kcal(result);
+                        summary.energy_reference = saved_search(result)
+                            .and_then(|search| search.context.as_ref()?.endpoint_complex)
+                            .unwrap_or(multiple_species)
+                            .then_some("optimized complex");
                     }
                     orbital_results.push(Arc::clone(result));
                     orbital_results.extend(segments.iter().map(|segment| Arc::clone(&segment.ts)));
@@ -314,6 +340,7 @@ fn calculate(
         match endpoints {
             Ok(endpoints) => {
                 summary.energy = Some(endpoints.totals.energy);
+                summary.energy_reference = multiple_species.then_some("separated species");
                 if let Some(source) = unverified {
                     if let Err(error) = endpoints.record(&mut doc.science, &source) {
                         warn(diagnostics, error);
@@ -507,11 +534,11 @@ fn encounter_start(
     threads: u32,
     cancel: &Cancel,
     diagnostics: &mut dyn FnMut(String),
-) -> Result<Start, String> {
+) -> Result<(Start, EndpointResult), String> {
     let request = &frozen.search;
     let mut batch = Batch::new(doc, frozen.arrow, species, task, request.level)
         .map_err(|_| "Review the reaction species before calculating its barrier".to_owned())?;
-    run_batch(
+    let separated = run_batch(
         doc,
         &mut batch,
         (command, true),
@@ -571,11 +598,14 @@ fn encounter_start(
     for note in stages::build_notes(doc, &launch, staged.as_ref()) {
         warn(diagnostics, note);
     }
-    Ok(Start {
-        launch,
-        staged,
-        notes: Vec::new(),
-    })
+    Ok((
+        Start {
+            launch,
+            staged,
+            notes: Vec::new(),
+        },
+        separated,
+    ))
 }
 
 fn store(
@@ -693,6 +723,7 @@ impl ProfileLabels {
         atoms: &[Option<u64>],
         barrier: Option<f64>,
         discovered: Option<&DiscoveredPath>,
+        separated: Option<&EndpointResult>,
     ) -> bool {
         let Some(arrow_id) = details.reaction_arrow else {
             return false;
@@ -703,7 +734,7 @@ impl ProfileLabels {
         let result = Arc::clone(&stored.result);
         let current = details.attached.freshness == Freshness::Current;
         let mut reset =
-            current && self.refresh_arrow(doc, arrow_id, Some((&result, barrier)), None);
+            current && self.refresh_arrow(doc, arrow_id, Some((&result, barrier)), separated);
         if let Some(discovered) = discovered
             && arrow::bound_arrow(before, arrow_id, atoms).is_some()
             && let Some((plan, value, _)) =
