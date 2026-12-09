@@ -395,3 +395,33 @@ fn windows_print_draws_a_gradient_fill_in_its_average_color() {
             .any(|p| p["fill"] == json!([128, 128, 255, 255]))
     );
 }
+
+#[test]
+fn emf_accepts_an_opaque_mo_diagram_with_click_boxes() {
+    use crate::{
+        document::Point,
+        graphics::{Graphic, GraphicStyle, mo_diagram::MoDiagram},
+        orbital_levels::Column,
+    };
+    let column = Column {
+        spin: reshiki_qcdata::Spin::Alpha,
+        label: String::new(),
+        energies_ev: vec![-13.8, -10.95, -10.95, -6.02, -6.02, -2.1],
+        occupations: vec![],
+        occupied: Some(3),
+    };
+    let mo = MoDiagram::new(0, "benzene".into(), vec![column]);
+    let mut doc = Document::default();
+    let (width, height) = mo.natural_size(&doc.drawing_style);
+    let id = doc.next_id();
+    doc.graphics.push(Graphic::mo_diagram(
+        id,
+        Point::new(0., 0.),
+        Point::new(width, height),
+        mo,
+        GraphicStyle::default(),
+    ));
+    assert!(crate::scene::svg(&doc).contains("<g class=\"mo-level\""));
+    let emf = office_metafile(&doc, crate::export::Background::Transparent).unwrap();
+    assert!(emf.len() >= 88, "Missing EMF header");
+}

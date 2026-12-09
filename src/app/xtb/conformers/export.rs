@@ -3,7 +3,7 @@
 use super::Format;
 use crate::app::App;
 use crate::app::figure_export::{Kind, Prepared};
-use crate::app::xtb::{EnergyUnit, palette::Shown, state};
+use crate::app::xtb::{EnergyUnit, palette::Shown};
 use reshiki::document::Document;
 use reshiki::qc_input::{SdfEntry, write_sdf};
 use reshiki::qcdata::CalcResult;
@@ -20,12 +20,12 @@ impl App {
     ) -> Result<Prepared, String> {
         let result = &shown.stored.result;
         let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
-        let (title, stem) = reshiki::molecule_names::label(&self.tab.doc, &atoms)
-            .map(|caption| caption.text.trim().to_owned())
-            .and_then(export_name)
-            .or_else(|| self.export_stem().and_then(export_name))
-            .or_else(|| export_name(state::formula(&shown.frame.numbers)))
-            .unwrap_or_else(|| ("Molecule".into(), "Molecule".into()));
+        let (title, stem) = conformers::export_name(
+            &self.tab.doc,
+            &atoms,
+            self.export_stem(),
+            &shown.frame.numbers,
+        );
         let unit = self.appearance.energy_unit;
         let (text, extension) = match format {
             Format::Sdf => (
@@ -46,15 +46,6 @@ impl App {
             Kind::Xtb,
         ))
     }
-}
-
-fn export_name(title: String) -> Option<(String, String)> {
-    let stem = title
-        .chars()
-        .filter(|c| (!c.is_control() || c.is_whitespace()) && !r#"<>:"/\|?*"#.contains(*c))
-        .collect::<String>();
-    let stem = stem.split_whitespace().collect::<Vec<_>>().join("-");
-    (!stem.is_empty()).then_some((title, stem))
 }
 
 /// Export every saved conformer as XYZ, lowest energy first.

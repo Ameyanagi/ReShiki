@@ -10,6 +10,9 @@ use reshiki::assistant::Proposal;
 use std::{fs, path::Path, process::Output, time::Duration};
 use tempfile::TempDir;
 
+#[cfg(feature = "xtb")]
+mod conformers;
+
 /// Long enough for a debug build's first chemistry engine call on CI.
 const CONVERT: Duration = Duration::from_secs(120);
 /// Usage errors and discovery commands exit before any operation work.

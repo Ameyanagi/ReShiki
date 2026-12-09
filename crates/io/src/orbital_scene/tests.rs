@@ -1071,3 +1071,141 @@ fn a_surface_look_draws_a_path_frame_too() {
     scene.show(&[shown(name("HOMO"))]).unwrap();
     assert_looks(&mut scene);
 }
+
+#[test]
+fn an_exported_mo_level_names_the_orbital_the_scene_shows_by_its_index() {
+    use reshiki_model::{
+        document::Point,
+        graphics::{Graphic, GraphicStyle, mo_diagram::MoDiagram},
+        science::result_key,
+    };
+    let mut doc = fixture("butadiene.rsk");
+    let mut scene = Scene::open(&doc, None).unwrap();
+    let info = scene.info();
+    let result = &doc.science.results[info.result].result;
+    let columns = orbital_levels::columns(result.orbitals.as_ref().unwrap());
+    let molecule = doc.atoms.first().map_or(0, |a| a.id);
+    let mo = MoDiagram::new(molecule, result_key(result), columns);
+    let (width, height) = mo.natural_size(&doc.drawing_style);
+    let id = doc.next_id();
+    doc.graphics.push(Graphic::mo_diagram(
+        id,
+        Point::new(0., 0.),
+        Point::new(width, height),
+        mo,
+        GraphicStyle::default(),
+    ));
+    let svg = reshiki_model::scene::svg(&doc);
+    let attr = |tag: &str, name: &str| {
+        let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+        Some(tag[start..].split('"').next()?.to_owned())
+    };
+    let levels: Vec<_> = svg
+        .split("<g class=\"mo-level\"")
+        .skip(1)
+        .map(|rest| {
+            let tag = rest.split('>').next().unwrap();
+            let index: usize = attr(tag, "data-index").unwrap().parse().unwrap();
+            (
+                index,
+                attr(tag, "data-label").unwrap(),
+                attr(tag, "data-energy-ev").unwrap(),
+            )
+        })
+        .collect();
+    assert!(levels.iter().any(|(_, label, _)| label == "HOMO"));
+    let mut drawn = 0;
+    for (index, label, energy) in levels {
+        // A closed shell lists its one column in index order.
+        let listed = &info.orbitals[index];
+        assert_eq!(listed.label, label);
+        assert_eq!(format!("{:.2}", listed.energy_ev.unwrap()), energy);
+        // The viewer's `orbital="<index>"` draws that orbital, where this
+        // light save keeps its coefficients.
+        if listed.available {
+            scene.show(&[shown(Pick::Index(index))]).unwrap();
+            scene.render(&View::default()).unwrap();
+            drawn += 1;
+        }
+    }
+    assert!(drawn > 0);
+}
+
+#[test]
+fn an_open_shell_level_names_its_spin_and_shows_by_index_in_that_spin() {
+    use reshiki_model::{
+        document::Point,
+        graphics::{Graphic, GraphicStyle, mo_diagram::MoDiagram},
+        science::result_key,
+    };
+    // Butadiene's radical cation: beta lacks the HOMO's electron.
+    let mut doc = fixture("butadiene.rsk");
+    let result = Arc::make_mut(&mut doc.science.results[0].result);
+    let orbitals = result.orbitals.as_mut().unwrap();
+    for q in &mut orbitals.alpha.occupations {
+        *q /= 2.;
+    }
+    let mut beta = orbitals.alpha.clone();
+    let homo = beta.occupations.iter().rposition(|&q| q > 0.5).unwrap();
+    beta.occupations[homo] = 0.;
+    for e in &mut beta.energies_hartree {
+        *e += 0.01;
+    }
+    orbitals.beta = Beta::Unrestricted(beta);
+    let mut scene = Scene::open(&doc, None)
+        .map_err(|p| format!("{p:?}"))
+        .unwrap();
+    let info = scene.info();
+    let result = &doc.science.results[info.result].result;
+    let columns = orbital_levels::columns(result.orbitals.as_ref().unwrap());
+    let mo = MoDiagram::new(doc.atoms[0].id, result_key(result), columns);
+    let (width, height) = mo.natural_size(&doc.drawing_style);
+    let id = doc.next_id();
+    doc.graphics.push(Graphic::mo_diagram(
+        id,
+        Point::new(0., 0.),
+        Point::new(width, height),
+        mo,
+        GraphicStyle::default(),
+    ));
+    let svg = reshiki_model::scene::svg(&doc);
+    let attr = |tag: &str, name: &str| {
+        let start = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+        Some(tag[start..].split('"').next()?.to_owned())
+    };
+    let mut drawn = [0, 0];
+    for tag in svg.split("<g class=\"mo-level\"").skip(1) {
+        let tag = tag.split('>').next().unwrap();
+        let spin = match attr(tag, "data-spin").as_deref() {
+            Some("alpha") => Spin::Alpha,
+            Some("beta") => Spin::Beta,
+            other => panic!("an open shell's level has spin {other:?}"),
+        };
+        let index: usize = attr(tag, "data-index").unwrap().parse().unwrap();
+        let label = attr(tag, "data-label").unwrap();
+        let listed = (info.orbitals.iter())
+            .find(|o| o.spin == Some(spin) && o.label == label)
+            .unwrap();
+        assert_eq!(
+            format!("{:.2}", listed.energy_ev.unwrap()),
+            attr(tag, "data-energy-ev").unwrap()
+        );
+        assert_eq!(
+            listed.occupation.unwrap().to_string(),
+            attr(tag, "data-occupation").unwrap()
+        );
+        // `{orbital: index, spin}` shows the orbital the scene lists by name.
+        if listed.available {
+            let mut by_index = shown(Pick::Index(index));
+            by_index.spin = Some(spin);
+            let mut by_name = shown(listed.orbital.clone());
+            by_name.spin = Some(spin);
+            scene.show(&[by_index]).unwrap();
+            let indexed = scene.render(&View::default()).unwrap();
+            scene.show(&[by_name]).unwrap();
+            assert_eq!(indexed, scene.render(&View::default()).unwrap(), "{label}");
+            drawn[usize::from(spin == Spin::Beta)] += 1;
+        }
+    }
+    assert!(drawn[0] > 0 && drawn[1] > 0, "{drawn:?}");
+}

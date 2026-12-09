@@ -95,6 +95,9 @@ fn draw_primitives_with_opacity(
                 minimum,
                 opacity * alpha,
             ),
+            Primitive::MoLevel { primitives, .. } => {
+                draw_primitives_with_opacity(frame, primitives, camera, bounds, minimum, opacity)
+            }
             Primitive::Picture(g) => {
                 if let Some(picture) = &g.picture {
                     let width = g.axis_x.distance(World::default()) * camera.zoom;
@@ -472,6 +475,7 @@ fn draw_halo(
             | Primitive::Polyline { .. }
             | Primitive::Clip { .. }
             | Primitive::Rotated { .. }
+            | Primitive::MoLevel { .. }
             | Primitive::Halo { .. }
             | Primitive::Sphere { .. }
             | Primitive::Ellipsoid { .. }

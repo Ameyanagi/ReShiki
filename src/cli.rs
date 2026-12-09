@@ -12,7 +12,7 @@
 //! - stdout carries only the primary output: the converted, rendered or
 //!   composed file, a JSON result, or exactly one receipt
 //!   JSON line when `--receipt` is given with `-o FILE`. With `-o FILE` and
-//!   no `--receipt`, stdout stays empty except for `render-orbital` and `ts --rsk`. Every JSON line carries
+//!   no `--receipt`, stdout stays empty except for `conformers`, `render-orbital` and `ts --rsk`. Every JSON line carries
 //!   `"experimental": true` except `schema proposal`, which prints the raw
 //!   JSON Schema, `calc`, which prints the worker calculation result, and
 //!   `render-orbital`, which prints the rendered orbital's details.
@@ -37,6 +37,8 @@ mod calc;
 mod calculate;
 mod commands;
 mod compose;
+#[cfg(feature = "xtb")]
+mod conformers;
 mod convert;
 #[cfg(feature = "xtb")]
 mod cube;
@@ -179,6 +181,18 @@ async fn run_command(
             #[cfg(feature = "xtb")]
             {
                 calc::run(command, out, err)
+            }
+            #[cfg(not(feature = "xtb"))]
+            {
+                let _ = command;
+                let _ = writeln!(err, "reshiki: xTB is not included in this build");
+                return Ok(FAILURE);
+            }
+        }
+        Command::Conformers(command) => {
+            #[cfg(feature = "xtb")]
+            {
+                conformers::run(command, out, err).await
             }
             #[cfg(not(feature = "xtb"))]
             {

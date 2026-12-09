@@ -58,13 +58,70 @@ fn parse_svg_with_fontdb(
         font_resolver: crate::style::svg_font_resolver(),
         ..Default::default()
     };
-    resvg::usvg::Tree::from_str(svg, &options).map_err(|error| error.to_string())
+    resvg::usvg::Tree::from_str(&carry_mo_levels(svg), &options).map_err(|error| error.to_string())
+}
+
+const MO_LEVEL: &str = "<g class=\"mo-level\"";
+const MO_LEVEL_ID: &str = "reshiki-mo-level-";
+
+/// usvg keeps a group's id but drops its other attributes, and the click box,
+/// which paints nothing. Carry each MO level's attributes and box in the id,
+/// hex-encoded so no escaping changes them, for [`office_svg`] to restore.
+fn carry_mo_levels(svg: &str) -> std::borrow::Cow<'_, str> {
+    if !svg.contains(MO_LEVEL) {
+        return svg.into();
+    }
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(at) = rest.find(MO_LEVEL) {
+        out.push_str(&rest[..at]);
+        // The group's attributes and its box: `class=… data-…><path …/>`.
+        let carried = &rest[at + 3..];
+        let Some(end) = carried.find("/>") else { break };
+        out.push_str("<g id=\"");
+        out.push_str(MO_LEVEL_ID);
+        for byte in carried[..end + 2].bytes() {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        out.push_str("\">");
+        rest = &carried[end + 2..];
+    }
+    out.push_str(rest);
+    out.into()
+}
+
+/// Undo [`carry_mo_levels`] in usvg's output.
+fn restore_mo_levels(svg: String) -> String {
+    let marker = format!("id=\"{MO_LEVEL_ID}");
+    if !svg.contains(&marker) {
+        return svg;
+    }
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg.as_str();
+    while let Some(at) = rest.find(&marker) {
+        out.push_str(&rest[..at]);
+        let hex = &rest[at + marker.len()..];
+        let hex = &hex[..hex.find('"').unwrap_or(hex.len())];
+        let bytes = (0..hex.len() / 2)
+            .filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok());
+        let carried = String::from_utf8(bytes.collect()).unwrap_or_default();
+        let (attributes, hit) = carried.split_once('>').unwrap_or((&carried, ""));
+        out.push_str(attributes);
+        // The rest of the group's tag, then its box under the ink.
+        let tail = &rest[at + marker.len() + hex.len() + 1..];
+        let close = tail.find('>').map_or(tail.len(), |i| i + 1);
+        out.push_str(&tail[..close]);
+        out.push_str(hit);
+        rest = &tail[close..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Office's SVG importer does not reliably handle the editor's text baseline.
 /// Resolve fonts to paths and retain physical dimensions for picture placement.
 fn office_svg(tree: &resvg::usvg::Tree) -> Result<Vec<u8>, String> {
-    let outlined = tree.to_string(&resvg::usvg::WriteOptions::default());
+    let outlined = restore_mo_levels(tree.to_string(&resvg::usvg::WriteOptions::default()));
     let (_, contents) = outlined.split_once('>').ok_or("Invalid outlined SVG")?;
     // usvg serializes in CSS pixels. Explicit points plus a matching viewBox
     // keep Office from interpreting the coordinates as point-sized pixels.
