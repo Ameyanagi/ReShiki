@@ -489,6 +489,7 @@ fn completion(message: &Message) -> Option<Completion> {
             | super::models3d::Action::Flatten
             | super::models3d::Action::Layout(..) => None,
         },
+        Message::Studio3d(_) => None,
         Message::Optimization(action) => {
             use super::optimization::Action;
             match action {

@@ -245,6 +245,9 @@ impl App {
     }
 
     pub(super) fn workspace(&self) -> Element<'_, Message> {
+        if let Some(studio) = self.studio3d_workspace() {
+            return studio;
+        }
         if self.inspector_tab == InspectorTab::ThemeGenerator && self.theme_library.editor.is_some()
         {
             return self.theme_generator_workspace();
@@ -727,6 +730,18 @@ impl App {
             ),
             self.check_button(),
             self.cleanup_button(),
+            hover_hint(
+                reshiki::accessibility::button(
+                    "header-studio-3d",
+                    "Open ReShiki 3D Studio",
+                    text("3D Studio").size(12),
+                )
+                .padding([6, 10])
+                .style(control(self.studio3d.is_some()))
+                .on_press(Message::Studio3d(super::studio3d::Action::Open)),
+                "Open ReShiki 3D Studio (3D editing, periodic supercells, MLIP & input generation)",
+                tooltip::Position::Bottom,
+            ),
             divider(),
             (!browser).then(|| icon_button(
                 Icon::Assistant(self.assistant.busy),

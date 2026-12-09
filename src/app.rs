@@ -127,6 +127,7 @@ mod star_prompt;
 mod startup;
 mod status_style;
 mod stereo;
+mod studio3d;
 mod tabs;
 mod template_library;
 #[cfg(test)]
@@ -223,6 +224,7 @@ pub enum Message {
     KeyboardDrawing(keyboard_drawing::Action),
     Optimization(optimization::Action),
     Models3d(models3d::Action),
+    Studio3d(studio3d::Action),
     Pages(pages::Action),
     Printing(printing::Action),
     Pictures(pictures::Action),
@@ -571,6 +573,7 @@ pub struct App {
     help_open: bool,
     settings: settings_page::State,
     qc_export: Option<qc_export::Dialog>,
+    studio3d: Option<Box<studio3d::Studio>>,
     #[cfg(not(target_arch = "wasm32"))]
     gif_export: Option<gif_export::Dialog>,
     profile_animation: Option<profile_animation::Session>,
@@ -728,6 +731,7 @@ impl App {
             help_open: false,
             settings: settings_page::State::default(),
             qc_export: None,
+            studio3d: None,
             #[cfg(not(target_arch = "wasm32"))]
             gif_export: None,
             profile_animation: None,
@@ -778,6 +782,9 @@ impl App {
         (app, Task::batch([task, update_check, libraries, discovery]))
     }
     pub fn title(&self) -> String {
+        if let Some(studio) = &self.studio3d {
+            return format!("{} — ReShiki 3D", studio.title_name());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let repo = self.github_title();
         #[cfg(target_arch = "wasm32")]
@@ -1700,7 +1707,8 @@ impl App {
             || self.scheme_sheet_visible()
             || self.frames_import.is_some()
             || self.tab.atom_text.is_some()
-            || self.palette.is_some();
+            || self.palette.is_some()
+            || self.studio3d.is_some();
         // The command palette's Tab cycles its filter, unless a dialog is over it.
         // A visible 3D preview keeps Tab within its own controls.
         let traverse = (!preview || dialog)
@@ -1759,6 +1767,8 @@ impl App {
                     Some(command_palette::modal_key)
                 } else if self.tab.equipment_authoring.is_some() {
                     Some(equipment_authoring::modal_key)
+                } else if self.studio3d.is_some() {
+                    Some(studio3d::modal_key)
                 } else {
                     None
                 },

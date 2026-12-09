@@ -943,7 +943,7 @@ impl App {
     /// Commit a change to the models' displays, views, frames or styles. A
     /// generation in flight for another molecule stays valid (unless already
     /// stale).
-    fn commit_model(&mut self, before: Document, continuing: bool) {
+    pub(super) fn commit_model(&mut self, before: Document, continuing: bool) {
         let current = self.model_key();
         if continuing {
             self.changed_continuing(before, true);
@@ -1784,6 +1784,14 @@ impl App {
                 ),
             );
         }
+        body = body.push(
+            accessible_command(
+                "model-open-studio-3d",
+                "Edit this 3D structure, unit cell, supercell, or MLIP calculation in ReShiki 3D Studio",
+                "Open in ReShiki 3D…",
+            )
+            .on_press(Message::Studio3d(super::studio3d::Action::Open)),
+        );
         Some(self.inspector_section(Section::Model3d, "3D model", name(model.style), true, body))
     }
 }

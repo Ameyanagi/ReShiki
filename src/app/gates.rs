@@ -35,6 +35,9 @@ impl App {
         if let Some(task) = self.optimization_gate(&message) {
             return Break(task);
         }
+        if let Some(task) = self.studio3d_gate(&message) {
+            return Break(task);
+        }
         let message = self.file_prepared_gate(message)?;
         #[cfg(not(target_arch = "wasm32"))]
         let message = self.gif_export_gate(message)?;

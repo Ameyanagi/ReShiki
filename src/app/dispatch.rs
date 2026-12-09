@@ -58,6 +58,7 @@ impl App {
             Message::KeyboardDrawing(action) => return Some(self.keyboard_drawing_action(action)),
             Message::Optimization(action) => return Some(self.optimization_action(action)),
             Message::Models3d(action) => return Some(self.models3d_action(action)),
+            Message::Studio3d(action) => return Some(self.studio3d_action(action)),
             Message::DepthAppearance(action) => return Some(self.depth_appearance_action(action)),
             Message::DrawingStyle(action) => return Some(self.drawing_style_action(action)),
             Message::Imports(action) => return Some(self.import_action(action)),
