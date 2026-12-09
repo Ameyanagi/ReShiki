@@ -9,20 +9,30 @@ use iced::time::Instant;
 use reshiki::document::Document;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::qcdata;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::qcdata::Task as CalcTask;
 use reshiki::qcdata::{
-    CalcResult, Frame, Task as CalcTask, TransitionStateContext, TransitionStateId,
-    TransitionStateRun, XtbMethod,
+    CalcResult, Frame, TransitionStateContext, TransitionStateId, TransitionStateRun, XtbMethod,
 };
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::reactions::Role;
 use reshiki::reactions::ts_plan::TsPlan;
 use reshiki::science::ScienceError;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-use reshiki::ts_search::launch as search_launch;
-use reshiki::xtb_data::arrow::{self, endpoint_chemistry};
-use reshiki::xtb_data::ts::{Extras, SCF_RETRY_WARNING};
+use reshiki::ts_search::{self, ReportMetadata, launch as search_launch};
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::xtb_data::arrow;
+pub(super) use reshiki::xtb_data::arrow::bound_arrow;
+#[cfg(test)]
+use reshiki::xtb_data::arrow::endpoint_chemistry;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::xtb_data::arrow::placement_arrow;
+use reshiki::xtb_data::arrow::saved_search_stale;
+use reshiki::xtb_data::ts::{Extras, SCF_RETRY_WARNING, optimized_reactant_energy};
 pub(crate) use reshiki::xtb_data::ts::{FailedSearch, Retry, Stage};
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 use reshiki::xtb_data::ts::{SCF_ENDPOINT_WARNING, SCF_VERIFICATION_WARNING};
+pub(super) use reshiki::xtb_data::ts::{is_ts, path_energies, saved_search};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
@@ -184,6 +194,18 @@ impl Request {
         match self.retry {
             Some(Retry::Gxtb(parent)) => Some(parent),
             _ => None,
+        }
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    fn report_metadata(&self) -> ReportMetadata<'_> {
+        ReportMetadata {
+            method: self.method,
+            arrow: self.arrow,
+            refined_from: self.refined_from(),
+            free_energy: self.free_energy,
+            mapping: &self.bonds.0,
+            context: &self.context,
         }
     }
 
@@ -361,6 +383,12 @@ pub(super) struct Session {
 }
 
 impl Session {
+    pub(super) fn discovered_segments(&self) -> &[reshiki::xtb_data::ts::DiscoveredSegment] {
+        self.discovered_path
+            .as_deref()
+            .map_or(&[], |path| &path.segments)
+    }
+
     fn stale(&self, doc: &Document, search: &TransitionStateRun, revision: (u64, u64)) -> bool {
         if let Some((at, stale)) = self.freshness.get()
             && at == revision
@@ -436,68 +464,8 @@ impl Sessions {
     }
 }
 
-pub(super) fn is_ts(result: &CalcResult) -> bool {
-    result.task == CalcTask::TransitionState
-}
-
-pub(super) fn saved_search(result: &CalcResult) -> Option<&TransitionStateRun> {
-    result.run.as_ref()?.transition_state.as_deref()
-}
-
-pub(super) fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
-    if !review::reaction_arrow(doc, arrow) {
-        return None;
-    }
-    let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
-    let mut linked = atoms.iter().flatten().peekable();
-    linked.peek()?;
-    // One molecule, or a 2→2 search's complex of both reactants.
-    let side = |side: &[reshiki::reactions::Participant]| {
-        linked.clone().all(|id| {
-            side.iter()
-                .any(|participant| participant.atoms.contains(id))
-        })
-    };
-    let complex = reaction.reactants.len() == 2 && side(&reaction.reactants);
-    (complex
-        || reaction
-            .reactants
-            .iter()
-            .chain(&reaction.products)
-            .any(|participant| linked.clone().all(|id| participant.atoms.contains(id))))
-    .then_some(arrow)
-}
-
 pub(super) fn not_verified(result: &CalcResult) -> bool {
     is_ts(result) && saved_search(result).is_none_or(|search| search.context.is_none())
-}
-
-fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
-    let (Some(arrow), Some(context)) = (search.arrow, &search.context) else {
-        return true;
-    };
-    let Ok(reaction) = reshiki::reaction_mapping::reaction(doc, arrow) else {
-        return true;
-    };
-    let Ok(plan) = review::current_plan(doc, arrow) else {
-        return true;
-    };
-    // Fresh means the saved route still fits the drawing: the same bonds
-    // change and each atom gives and gets as many H. Which donor fed which
-    // acceptor was the run's own choice, pinned or by least motion, and is
-    // not solved again here.
-    let drawn = arrow::mapping(doc, &plan);
-    drawn.formed != search.mapping.formed
-        || drawn.broken != search.mapping.broken
-        || !arrow::same_hydrogen_sites(&drawn, &search.mapping)
-        || context.reactant_chemistry != endpoint_chemistry(doc, reaction, Role::Reactant)
-        || context.product_chemistry != endpoint_chemistry(doc, reaction, Role::Product)
-}
-
-pub(super) fn placement_arrow(doc: &Document, result: &CalcResult) -> Option<u64> {
-    let search = saved_search(result)?;
-    let arrow = search.arrow?;
-    (!saved_search_stale(doc, search)).then_some(arrow)
 }
 
 impl App {
@@ -569,20 +537,6 @@ impl App {
             .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).stored_title()))
             .unwrap_or_else(|| "Reaction".into())
     }
-}
-
-pub(super) fn path_energies(result: &CalcResult) -> &[f64] {
-    result
-        .trajectory
-        .as_ref()
-        .filter(|_| is_ts(result))
-        .map_or(&[], |path| &path.energies_hartree)
-}
-
-fn optimized_reactant_energy(result: &CalcResult) -> Option<f64> {
-    saved_search(result)
-        .and_then(|search| search.endpoint_energies_hartree.map(|[r, _]| r))
-        .or_else(|| path_energies(result).first().copied())
 }
 
 /// A saved TS links to its starting molecule. Find current plans that can
@@ -1222,51 +1176,19 @@ impl App {
                 let Some(launch) = run.launch.take() else {
                     return Task::none();
                 };
-                let path = scheme::run::DiscoveredPath::from_search(&report, &request);
-                let job::Report {
-                    mut result,
+                let ts_search::FinishedReport {
+                    result,
                     frames,
-                    mut extras,
+                    extras,
                     info,
-                    ..
-                } = Arc::unwrap_or_clone(report);
-                result.keep_full = run.keep_full;
-                if let Some(summary) = &mut result.run {
-                    let mut diagnostics = extras.diagnostics.clone();
-                    if !extras.worker_frequencies.is_empty() {
-                        diagnostics.push((
-                            "Worker frequencies (cm⁻¹)".into(),
-                            extras
-                                .worker_frequencies
-                                .iter()
-                                .map(|value| format!("{value:.1}"))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        ));
-                    }
-                    summary.transition_state = Some(Box::new(TransitionStateRun {
-                        independent_endpoints: None,
-                        method: request.method,
-                        refined_from: request.refined_from(),
-                        arrow: Some(request.arrow),
-                        free_energy: request.free_energy,
-                        endpoint_energies_hartree: Some(extras.endpoint_energies_hartree),
-                        endpoint_thermo: extras.endpoint_thermo.clone(),
-                        reached_positions_angstrom: extras.reached_positions_angstrom.clone(),
-                        saddle_converged: extras.saddle_converged,
-                        imaginary: extras.num_imaginary,
-                        imaginary_cm1: extras.engine_imaginary,
-                        climbing_image: extras.climbing,
-                        irc: extras.irc.take(),
-                        forming_bonds: std::mem::take(&mut extras.forming),
-                        breaking_bonds: std::mem::take(&mut extras.breaking),
-                        mapping: request.bonds.0,
-                        diagnostics,
-                        context: Some(request.context),
-                    }));
-                }
+                    discovered,
+                } = ts_search::finish_report(
+                    Arc::unwrap_or_clone(report),
+                    request.report_metadata(),
+                    run.keep_full,
+                );
                 let session = Rc::new(Session {
-                    discovered_path: path.map(Arc::new),
+                    discovered_path: discovered.map(Arc::new),
                     extras,
                     arrow: request.arrow,
                     freshness: Cell::new(None),

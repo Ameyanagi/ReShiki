@@ -120,10 +120,12 @@ fn inks(primitives: &[Primitive]) -> Vec<Ink> {
                 style,
                 filled,
             } => {
-                // Ring circles and arcs are curves that take their ring's
-                // bond color; only straight bond ink identifies a bond.
+                // Ring curves can borrow a bond color. A cut bond's filled
+                // outline has straight sides as well as curved ends.
                 let curve = commands.iter().any(|c| matches!(c, PathCommand::Cubic(..)));
-                let owner = owner(style.stroke).filter(|_| !curve);
+                let rounded_outline =
+                    *filled && commands.iter().any(|c| matches!(c, PathCommand::Line(_)));
+                let owner = owner(style.stroke).filter(|_| !curve || rounded_outline);
                 for path in flattened(commands) {
                     if *filled {
                         out.push(Ink {

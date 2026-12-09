@@ -3,11 +3,10 @@
 //! Ordering uses shared atom instances, while calculation inputs are shared by
 //! molecular identity. Balancing is deliberately limited to one exact, unique
 //! molecule; a formula match alone never chooses between structural isomers.
-use reshiki::document::{Document, Point};
-pub(in crate::app::xtb::ts) use reshiki::reactions::review::scheme::preview;
-use reshiki::reactions::review::scheme::{path_resting_states, reaction_arrow};
-use reshiki::reactions::{self, Participant, Reaction};
-use reshiki::xtb_data::species::calculation;
+use crate::document::Document;
+use crate::reactions::{self, Participant, Reaction};
+use crate::xtb_data::arrow::{is_reaction_arrow, path_resting_states, scheme_preview as preview};
+use crate::xtb_data::species::{authored_molecule_name, compound_label, molecule_name};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -16,11 +15,11 @@ mod chemistry;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::app::xtb::ts) use chemistry::addition_note;
+pub use crate::reactions::review::addition_note;
 use chemistry::{Composition, molecule};
 
 #[derive(Clone, Debug)]
-pub(in crate::app::xtb::ts) struct Species {
+pub struct Species {
     /// Representative drawing atoms. Empty for an added built-in molecule.
     pub atoms: Vec<u64>,
     /// Every drawn copy remains eligible for existing calculation lookup.
@@ -39,7 +38,7 @@ pub(in crate::app::xtb::ts) struct Species {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app::xtb::ts) struct Term {
+pub struct Term {
     pub species: usize,
     pub coefficient: u32,
 }
@@ -47,7 +46,7 @@ pub(in crate::app::xtb::ts) struct Term {
 /// One complete chemical system at a minimum, retaining the labels of the
 /// drawn instances while sharing their molecular calculation identities.
 #[derive(Clone, Debug, Default)]
-pub(in crate::app::xtb::ts) struct Level {
+pub struct Level {
     entries: Vec<(Term, String)>,
 }
 
@@ -114,7 +113,7 @@ impl Level {
     }
 }
 
-pub(super) fn sum_energy(
+pub fn sum_energy(
     terms: impl IntoIterator<Item = Term>,
     mut energy: impl FnMut(usize) -> Option<f64>,
 ) -> Option<f64> {
@@ -125,15 +124,15 @@ pub(super) fn sum_energy(
 }
 
 #[derive(Clone, Debug)]
-struct DrawnTerm {
-    species: usize,
-    atoms: Vec<u64>,
-    coefficient: u32,
+pub struct DrawnTerm {
+    pub species: usize,
+    pub atoms: Vec<u64>,
+    pub coefficient: u32,
     label: String,
 }
 
 #[derive(Clone, Debug)]
-pub(in crate::app::xtb::ts) struct Step {
+pub struct Step {
     pub arrow: u64,
     pub reactants: Vec<Term>,
     pub products: Vec<Term>,
@@ -143,21 +142,12 @@ pub(in crate::app::xtb::ts) struct Step {
 }
 
 impl Step {
-    pub fn skipped_barrier(&self) -> Option<&str> {
-        self.notes
-            .iter()
-            .find_map(|note| note.strip_prefix(super::BARRIER_SKIPPED).map(str::trim))
-    }
-
-    pub fn has_added_copies(&self) -> bool {
-        let added = |terms: &[Term], drawn: &[DrawnTerm]| {
-            terms
-                .iter()
-                .map(|term| u64::from(term.coefficient))
-                .sum::<u64>()
-                > drawn.len() as u64
-        };
-        added(&self.reactants, &self.drawn_reactants) || added(&self.products, &self.drawn_products)
+    pub fn drawn_side(&self, product: bool) -> &[DrawnTerm] {
+        if product {
+            &self.drawn_products
+        } else {
+            &self.drawn_reactants
+        }
     }
 }
 
@@ -176,21 +166,20 @@ struct BalanceNote {
 }
 
 #[derive(Clone, Debug)]
-pub(in crate::app::xtb::ts) struct Plan {
+pub struct Plan {
     pub arrows: Vec<u64>,
     pub species: Vec<Species>,
     pub steps: Vec<Step>,
     pub notes: Vec<String>,
-    pub(super) endpoint_warning: bool,
     pub snapshot: String,
     pub cyclic: bool,
-    pub(super) cycle: Option<u64>,
-    pub(super) reference: Option<RestingState>,
+    pub cycle: Option<u64>,
+    pub reference: Option<RestingState>,
     balance_notes: Vec<BalanceNote>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum RestingState {
+pub enum RestingState {
     Level(usize),
     Detached {
         species: usize,
@@ -199,42 +188,20 @@ pub(super) enum RestingState {
 }
 
 impl Plan {
-    #[cfg(test)]
-    pub(in crate::app::xtb::ts) fn example() -> (Document, Self) {
-        tests::two_step()
-    }
-
     pub fn read(doc: &Document, selected: &[u64]) -> Result<Self, String> {
         Self::read_path(doc, selected, false, None)
     }
 
-    pub(super) fn single(doc: &Document, arrow: u64) -> Result<Self, String> {
+    pub fn single(doc: &Document, arrow: u64) -> Result<Self, String> {
         Self::read_path(doc, &[arrow], true, None)
     }
 
-    pub(super) fn cycle(doc: &Document, id: u64) -> Result<Self, String> {
-        let (drawing, arrows) = reshiki::cycles::steps::calculation_reactions(doc, id)?;
+    pub fn cycle(doc: &Document, id: u64) -> Result<Self, String> {
+        let (drawing, arrows) = crate::cycles::steps::calculation_reactions(doc, id)?;
         Self::read_path(&drawing, &arrows, false, Some(id))
     }
 
-    pub(super) fn has_endpoint_warning(doc: &Document, arrows: &[u64], cycle: Option<u64>) -> bool {
-        if let Some(cycle) = cycle {
-            // The projected cycle steps do not carry bracket graphics.
-            return reshiki::cycles::steps::reactions(doc, cycle).is_ok_and(|(drawing, _)| {
-                drawing.reactions.iter().any(|reaction| {
-                    super::super::review::species::has_drawn_transition_state(doc, reaction)
-                })
-            });
-        }
-        arrows
-            .iter()
-            .filter_map(|&arrow| preview(doc, arrow).ok())
-            .any(|reaction| {
-                super::super::review::species::has_drawn_transition_state(doc, &reaction)
-            })
-    }
-
-    pub(in crate::app::xtb::ts) fn resting_fingerprint(
+    pub(super) fn resting_fingerprint(
         doc: &Document,
         reactions: &[Reaction],
         cycle: Option<u64>,
@@ -283,7 +250,6 @@ impl Plan {
             species: Vec::new(),
             steps: Vec::new(),
             notes: Vec::new(),
-            endpoint_warning: false,
             snapshot: String::new(),
             cyclic: false,
             cycle,
@@ -299,7 +265,7 @@ impl Plan {
             .iter()
             .filter(|arrow| selected.contains(&arrow.id))
         {
-            if !reaction_arrow(doc, arrow.id) {
+            if !is_reaction_arrow(doc, arrow.id) {
                 return Err("Select forward reaction arrows to calculate a scheme".into());
             }
             let reaction = preview(doc, arrow.id)?;
@@ -460,46 +426,28 @@ impl Plan {
         ));
     }
 
-    pub(super) fn detached_reference(&self) -> Option<usize> {
-        match self.reference {
-            Some(RestingState::Detached { species, .. }) => Some(species),
-            _ => None,
-        }
-    }
-
     pub fn current(&self, doc: &Document) -> bool {
         if let Some(id) = self.cycle {
-            reshiki::cycles::steps::calculation_reactions(doc, id)
+            crate::cycles::steps::calculation_reactions(doc, id)
                 .is_ok_and(|(drawing, _)| self.current_cycle(&drawing))
         } else {
             snapshot(doc, &self.arrows, false).as_ref() == Ok(&self.snapshot)
         }
     }
 
-    pub(super) fn current_cycle(&self, drawing: &Document) -> bool {
+    pub fn current_cycle(&self, drawing: &Document) -> bool {
         let arrows: Vec<_> = drawing.arrows.iter().map(|arrow| arrow.id).collect();
         snapshot(drawing, &arrows, true).as_ref() == Ok(&self.snapshot)
-    }
-
-    pub(super) fn changed_message(&self) -> &'static str {
-        if self.cycle.is_some() {
-            "The catalytic cycle changed. Calculate it again."
-        } else {
-            "The scheme changed. Select its arrows and calculate again."
-        }
     }
 
     /// Keep the review and worker IDs stable within a run. Their source is
     /// still the same authored cycle and ordinal step even if new drawing
     /// objects change the IDs the adapter would allocate now.
-    pub(super) fn source_document<'a>(
-        &self,
-        doc: &'a Document,
-    ) -> Result<Cow<'a, Document>, String> {
+    pub fn source_document<'a>(&self, doc: &'a Document) -> Result<Cow<'a, Document>, String> {
         let Some(id) = self.cycle else {
             return Ok(Cow::Borrowed(doc));
         };
-        let (mut drawing, arrows) = reshiki::cycles::steps::calculation_reactions(doc, id)?;
+        let (mut drawing, arrows) = crate::cycles::steps::calculation_reactions(doc, id)?;
         if arrows.len() != self.arrows.len() {
             return Err("The catalytic cycle changed. Calculate it again.".into());
         }
@@ -515,14 +463,6 @@ impl Plan {
         Ok(Cow::Owned(drawing))
     }
 
-    pub fn refresh_calculations(&mut self, doc: &Document) {
-        for species in &mut self.species {
-            if !species.atoms.is_empty() {
-                species.calculation = calculation(doc, &species.atoms);
-            }
-        }
-    }
-
     /// Resolve names shared with the reaction card as its naming queue runs.
     /// Instance numbers and authored names keep their established precedence;
     /// cached labels are presentation only and never enter the source snapshot.
@@ -535,11 +475,11 @@ impl Plan {
             if species.atoms.is_empty() {
                 continue;
             }
-            species.name = super::super::card::molecule_name(doc, &species.atoms)
+            species.name = molecule_name(doc, &species.atoms)
                 .map(str::to_owned)
                 .or_else(|| name(&species.atoms))
                 .unwrap_or_else(|| species.formula.clone());
-            species.label = super::super::card::compound_label(doc, &species.atoms)
+            species.label = compound_label(doc, &species.atoms)
                 .unwrap_or(&species.name)
                 .to_owned();
         }
@@ -549,8 +489,8 @@ impl Plan {
                 .iter_mut()
                 .chain(&mut step.drawn_products)
             {
-                term.label = super::super::card::compound_label(doc, &term.atoms)
-                    .or_else(|| super::super::card::molecule_name(doc, &term.atoms))
+                term.label = compound_label(doc, &term.atoms)
+                    .or_else(|| molecule_name(doc, &term.atoms))
                     .map(str::to_owned)
                     .or_else(|| name(&term.atoms))
                     .or_else(|| {
@@ -584,8 +524,8 @@ impl Plan {
         let label = |candidate: &BalanceCandidate| {
             let species = candidate.species.and_then(|index| self.species.get(index));
             if note.added {
-                if let Some(number) = species
-                    .and_then(|species| super::super::card::compound_label(doc, &species.atoms))
+                if let Some(number) =
+                    species.and_then(|species| compound_label(doc, &species.atoms))
                 {
                     return format!("another copy of compound {number}");
                 }
@@ -621,19 +561,6 @@ impl Plan {
                 note.step + 1
             )
         }
-    }
-
-    pub fn step_label(&self, index: usize) -> String {
-        self.steps.get(index).map_or_else(
-            || "Reaction step".into(),
-            |_| {
-                format!(
-                    "{} → {}",
-                    self.endpoint_label(index, false),
-                    self.endpoint_label(index, true)
-                )
-            },
-        )
     }
 
     /// Labels belong to each drawn instance, even when two differently
@@ -680,10 +607,11 @@ impl Plan {
 
     fn endpoint_terms(&self, index: usize, product: bool) -> Option<Level> {
         let step = self.steps.get(index)?;
-        let (drawn, balanced) = if product {
-            (&step.drawn_products, &step.products)
+        let drawn = step.drawn_side(product);
+        let balanced = if product {
+            &step.products
         } else {
-            (&step.drawn_reactants, &step.reactants)
+            &step.reactants
         };
         let mut level = Level::default();
         let mut counts = BTreeMap::<usize, u32>::new();
@@ -721,70 +649,6 @@ impl Plan {
             }
         }
         Some(level)
-    }
-
-    pub fn title(&self) -> String {
-        if self.steps.is_empty() {
-            return "Reaction scheme".into();
-        }
-        let mut labels = vec![self.endpoint_label(0, false)];
-        labels.extend((0..self.steps.len()).map(|index| self.endpoint_label(index, true)));
-        labels.join(" → ")
-    }
-
-    /// A detached, calculation-only step for the existing atom-map review.
-    /// Original atoms retain their IDs/maps. Stoichiometric copies and the
-    /// balancing molecule get fresh IDs and no invented correspondence.
-    pub fn review_document(&self, index: usize, doc: &Document) -> Result<Document, String> {
-        if !self.current(doc) {
-            return Err("The reaction scheme changed; review the selected arrows again".into());
-        }
-        let drawing = self.source_document(doc)?;
-        let doc = &drawing;
-        let step = self.steps.get(index).ok_or("Unknown reaction step")?;
-        let count = |side: &[Term]| {
-            side.iter()
-                .map(|term| u64::from(term.coefficient))
-                .sum::<u64>()
-        };
-        if !matches!(
-            (count(&step.reactants), count(&step.products)),
-            (1, 1) | (1, 2) | (2, 1)
-        ) {
-            return Err(
-                "Scheme transition-state search handles 1→1, 1→2 and 2→1 steps. Reaction energy works for any stoichiometry."
-                    .into(),
-            );
-        }
-        let ids: Vec<_> = std::iter::once(step.arrow)
-            .chain(
-                step.drawn_reactants
-                    .iter()
-                    .chain(&step.drawn_products)
-                    .flat_map(|term| term.atoms.iter().copied()),
-            )
-            .collect();
-        let mut result = reshiki::editing::selection(doc, &ids);
-        result.reactions.clear();
-        let mut used = BTreeSet::new();
-        let mut copy_number = 0;
-        let mut reaction = Reaction::new(step.arrow);
-        reaction.reactants = self.review_side(
-            &mut result,
-            &step.drawn_reactants,
-            &step.reactants,
-            &mut used,
-            &mut copy_number,
-        )?;
-        reaction.products = self.review_side(
-            &mut result,
-            &step.drawn_products,
-            &step.products,
-            &mut used,
-            &mut copy_number,
-        )?;
-        result.reactions.push(reaction);
-        Ok(result)
     }
 
     fn read_side(
@@ -924,82 +788,6 @@ impl Plan {
             .push(note);
         Ok(())
     }
-
-    fn review_side(
-        &self,
-        doc: &mut Document,
-        drawn: &[DrawnTerm],
-        balanced: &[Term],
-        used: &mut BTreeSet<Vec<u64>>,
-        copy_number: &mut u32,
-    ) -> Result<Vec<Participant>, String> {
-        let mut side = Vec::new();
-        let mut counts = BTreeMap::<usize, u32>::new();
-        for term in drawn {
-            for _ in 0..term.coefficient {
-                let atoms = if used.insert(term.atoms.clone()) {
-                    term.atoms.clone()
-                } else {
-                    self.append_copy(doc, term.species, copy_number)?
-                };
-                side.push(Participant {
-                    atoms,
-                    coefficient: 1,
-                });
-                let count = counts.entry(term.species).or_default();
-                *count = count.checked_add(1).ok_or("The coefficient is too large")?;
-            }
-        }
-        for term in balanced {
-            let drawn = counts.get(&term.species).copied().unwrap_or(0);
-            for _ in drawn..term.coefficient {
-                side.push(Participant {
-                    atoms: self.append_copy(doc, term.species, copy_number)?,
-                    coefficient: 1,
-                });
-            }
-        }
-        Ok(side)
-    }
-
-    fn append_copy(
-        &self,
-        doc: &mut Document,
-        species: usize,
-        copy_number: &mut u32,
-    ) -> Result<Vec<u64>, String> {
-        let species = self
-            .species
-            .get(species)
-            .ok_or("Unknown reaction species")?;
-        let mut copy = species.calculation.clone();
-        for atom in &mut copy.atoms {
-            atom.map_num = 0;
-            atom.map_origin = Default::default();
-        }
-        *copy_number = copy_number
-            .checked_add(1)
-            .ok_or("Too many molecular copies")?;
-        let ids: Vec<_> = copy.atoms.iter().map(|atom| atom.id).collect();
-        let center = reshiki::editing::center(&copy, &ids);
-        let anchor = doc
-            .arrows
-            .first()
-            .map_or(Point::default(), |arrow| arrow.start);
-        let offset = Point::new(
-            anchor.x - center.x,
-            anchor.y - center.y - 100. * *copy_number as f32,
-        );
-        let inserted = reshiki::editing::append_preserving_layout(doc, &copy, offset);
-        let atoms: Vec<_> = inserted
-            .into_iter()
-            .filter(|id| doc.atom(*id).is_some())
-            .collect();
-        if atoms.len() != copy.atoms.len() {
-            return Err("Could not prepare a separate molecular copy for calculation".into());
-        }
-        Ok(atoms)
-    }
 }
 
 fn add_term(terms: &mut Vec<Term>, species: usize, coefficient: u32) -> Result<(), String> {
@@ -1051,7 +839,7 @@ fn resting_species_key(species: &Species) -> (String, i32, u32) {
         .map(|atom| atom.id)
         .collect();
     let chemistry =
-        reshiki::science::baseline_with_stereo_groups(&species.calculation, &ids, |mut group| {
+        crate::science::baseline_with_stereo_groups(&species.calculation, &ids, |mut group| {
             let next = groups.len() as u32 + 1;
             group.number = *groups.entry(group).or_insert(next);
             group
@@ -1342,8 +1130,8 @@ fn snapshot(doc: &Document, arrows: &[u64], detached: bool) -> Result<String, St
             .into_iter()
             .map(|atoms| {
                 (
-                    super::super::card::compound_label(doc, &atoms),
-                    super::super::card::authored_molecule_name(doc, &atoms),
+                    compound_label(doc, &atoms),
+                    authored_molecule_name(doc, &atoms),
                 )
             })
             .collect();
@@ -1359,7 +1147,7 @@ fn snapshot(doc: &Document, arrows: &[u64], detached: bool) -> Result<String, St
             .collect();
         entries.push(serde_json::json!([
             reaction,
-            reshiki::science::baseline(doc, &atoms),
+            crate::science::baseline(doc, &atoms),
             maps,
             labels,
             conditions,
@@ -1368,7 +1156,7 @@ fn snapshot(doc: &Document, arrows: &[u64], detached: bool) -> Result<String, St
     let resting = path_resting_states(doc, &path, reactions::resting_states(doc))
         .into_iter()
         .map(|atoms| {
-            let baseline = reshiki::science::baseline(doc, &atoms);
+            let baseline = crate::science::baseline(doc, &atoms);
             (atoms, baseline)
         })
         .collect::<Vec<_>>();

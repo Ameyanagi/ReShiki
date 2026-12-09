@@ -15,14 +15,16 @@ use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
 use reshiki::qcdata::finer_ts_images;
 use reshiki::reaction_mapping::{Budget, Proposal, RemapError, remap_replacing_imported};
+use reshiki::reactions::review::balanced_hydrogen;
 pub(super) use reshiki::reactions::review::hydrogen::HydrogenPin;
 use reshiki::reactions::review::hydrogen::{add_pin, sides, solve_hydrogens};
-pub(in crate::app) use reshiki::reactions::review::scheme::reaction_arrow;
 use reshiki::reactions::review::with_roles;
 use reshiki::reactions::{
     self,
     ts_plan::{self, MapReview, Side, TsPlan, TsPlanError},
 };
+pub(super) use reshiki::xtb_data::arrow::current_plan;
+pub(in crate::app) use reshiki::xtb_data::arrow::is_reaction_arrow as reaction_arrow;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -46,7 +48,7 @@ pub(in crate::app::xtb) struct EndpointWarning {
 }
 
 use reshiki::reactions::review::sheet::{self, Mapping, PinEdit, Sheet};
-use reshiki::reactions::review::{Card, DEFAULT_PATH_POINTS, hydrogen_note};
+use reshiki::reactions::review::{Card, DEFAULT_PATH_POINTS, hydrogen_note, proposal_needs_review};
 pub(super) use reshiki::reactions::review::{NO_CHANGE_NOTE, SHAPE_NOTE};
 pub(super) const ENCOUNTER_LINE: &str =
     "Optimizes each reactant, then adds their encounter complex to the drawing as a 3D model";
@@ -966,16 +968,7 @@ impl Dialog {
         if self.energy_fallback && self.mode == Mode::Energy {
             return self.validate().is_err();
         }
-        let unsure = match &self.mapping {
-            Mapping::Drawing => false,
-            Mapping::Proposed(proposal) => {
-                !proposal.complete
-                    || proposal.multiple_best
-                    || proposal.unmatched_reactants != 0
-                    || proposal.unmatched_products != 0
-            }
-            Mapping::Finding | Mapping::Failed(_) => true,
-        };
+        let unsure = proposal_needs_review(&self.mapping);
         let dihydrogen = self
             .plan
             .as_ref()
@@ -1425,30 +1418,6 @@ pub(super) fn scan_charges(dialog: &Dialog) -> Vec<(Vec<u64>, i32)> {
         .filter(|s| !s.atoms.is_empty())
         .map(|s| (s.atoms, s.charge))
         .collect()
-}
-
-pub(super) fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
-    let drawn = ts_plan::plan_for_review(doc, arrow);
-    if drawn.is_ok() {
-        return drawn;
-    }
-    let Ok(reaction) = reactions::preview(doc, arrow) else {
-        return drawn;
-    };
-    if species::hydrogen_conditions(doc, &reaction)
-        .next()
-        .is_none()
-    {
-        return drawn;
-    }
-    let (inputs, _) = species::inputs(doc, &reaction).map_err(TsPlanError::Unsupported)?;
-    species::review_plan(doc, arrow, &inputs)
-}
-
-pub(super) fn balanced_hydrogen(doc: &Document, reaction: &reactions::Reaction) -> Option<u32> {
-    species::hydrogen_conditions(doc, reaction).next()?;
-    let (inputs, _) = species::inputs(doc, reaction).ok()?;
-    species::added_hydrogen(&inputs)
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {

@@ -696,7 +696,7 @@ impl App {
             } else {
                 format!("{role} · {formula}")
             };
-            let energy = input.result.energy_hartree.map_or_else(
+            let energy = input.result().energy_hartree.map_or_else(
                 || "Energy unavailable".into(),
                 |energy| format!("{energy:.6} Eh"),
             );
@@ -706,7 +706,7 @@ impl App {
             ]
             .spacing(8)
             .align_y(Alignment::Center);
-            let can_open = input.attachment.is_some();
+            let can_open = input.attachment().is_some();
             rows = rows.push(if can_open {
                 reshiki::accessibility::button(
                     format!("xtb-reaction-species-{index}"),

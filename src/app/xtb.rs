@@ -12,14 +12,15 @@ use crate::app::shortcuts::undo_key;
 use crate::appearance::EnergyUnit;
 use iced::Task;
 use reshiki::calculation_model::{
-    CalculationModel,
+    CalculationModel, model_matches, model_shows,
     stages::{self, Decision, LaunchError},
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use reshiki::calculation_result::job_for_frame as job;
+use reshiki::calculation_result::{self, StoreDecision, StoreInput};
 use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
-#[cfg(any(test, not(target_arch = "wasm32")))]
-use reshiki::science::isotope_masses;
-use reshiki::science::{self, Freshness, Launch};
+use reshiki::science::{self, Launch};
 use results::RunInfo;
 use state::{FailureDetails, Progress, Settings};
 use std::rc::Rc;
@@ -1284,19 +1285,7 @@ impl App {
                 ..(*launch.frame).clone()
             });
         }
-        // The vibrational analysis needs the masses of isotope-labelled atoms;
-        // the stored frame keeps them, so a recompute uses the same ones.
-        if config.task.frequencies()
-            && launch.frame.masses_amu.is_empty()
-            && let Some(masses) = isotope_masses(&launch.frame)
-        {
-            launch.frame = Arc::new(Frame {
-                masses_amu: masses,
-                ..(*launch.frame).clone()
-            });
-        }
-        let fixed = fixed_indices(&launch.atoms, &config.fixed).collect();
-        let job = job(config, &launch.frame, fixed);
+        let job = calculation_result::job(config, &mut launch);
         run.label = format!("xTB · {}", state::formula(&launch.frame.numbers));
         run.launch = Some(launch);
         run.revision = (epoch, revision);
@@ -1359,7 +1348,7 @@ impl App {
                 Ok(pending) => {
                     self.tab.xtb.run = None;
                     if reaction_energy && pending.launch.atoms.iter().all(Option::is_none) {
-                        return self.xtb_complete_added_hydrogen(serial, pending);
+                        return self.xtb_complete_added_hydrogen(pending);
                     }
                     self.xtb_store(pending, false);
                     if reaction_energy {
@@ -1524,31 +1513,16 @@ impl App {
         // used to inspect another result during the run.
         let show_result =
             reaction_arrow.is_none_or(|arrow| self.xtb_palette_follows_live_ts(arrow));
-        let mut doc = self.tab.doc.clone();
-        let mut notes = pending.notes.clone();
-        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        if pending.source_epoch == Some(self.tab.file_epoch)
-            && let Some(session) = &ts
-        {
-            notes.extend(session.store_segments(&mut doc, &pending.launch));
-        }
-        let attached = match science::attach(
-            &mut doc,
-            &pending.launch,
-            pending.frames.clone(),
-            pending.result.clone(),
-        ) {
-            Ok(attached) => attached,
-            Err(error) => {
-                self.xtb_store_failed(pending, error.to_string());
-                return;
-            }
-        };
-        let optimized = matches!(
-            pending.result.task,
-            qcdata::Task::Optimize | qcdata::Task::Conformers
-        );
         let same_file = pending.source_epoch == Some(self.tab.file_epoch);
+        let energy_arrow = pending
+            .energy_serial
+            .filter(|_| same_file)
+            .and_then(|serial| {
+                self.tab
+                    .xtb
+                    .energy_state
+                    .placement_arrow(&self.tab.doc, serial)
+            });
         // Only a reaction energy run's species replace a 2→2 search's
         // encounter complex. A reactant of a re-run, or one run again on its
         // own, keeps its geometry with its result, until a search's own
@@ -1560,39 +1534,57 @@ impl App {
                 .generated
                 .as_ref()
                 .is_some_and(|model| model.replaces_encounter());
-        let moved = !withheld
-            && (pending.generated.as_ref().is_some_and(|model| {
-                !same_file || attached.freshness != Freshness::Current || !model.apply(&mut doc)
-            }) || pending.accepted.as_ref().map_or_else(
-                || !shows(&doc, &pending.launch),
-                |accepted| !model_shows(&doc, &pending.launch.atoms, accepted),
-            ));
-        if attached.freshness == Freshness::Stale {
-            notes.push(
-                "The molecule changed during the calculation: the result is kept, the 3D model is unchanged."
-                    .into(),
-            );
-        } else if moved {
-            notes.push(
-                "The 3D model changed during the calculation: the result is kept, the model is not moved."
-                    .into(),
-            );
-        } else if !forced {
-            let mut reasons = Vec::new();
-            if optimized && let Some(frame) = pending.frames.first() {
-                reasons = match science::stereo_changes(&self.tab.doc, &pending.launch.atoms, frame)
-                {
-                    Ok(changes) => changes
-                        .iter()
-                        .map(|change| {
-                            state::describe(change, |id| {
-                                self.xtb_atom_name(&pending.launch.atoms, id)
-                            })
-                        })
-                        .collect(),
-                    Err(error) => vec![format!("The stereo check could not run: {error}.")],
-                };
+        let mut prepared = match calculation_result::prepare_store(
+            &self.tab.doc,
+            StoreInput {
+                launch: &pending.launch,
+                frames: &pending.frames,
+                result: &pending.result,
+                generated: pending.generated.as_ref(),
+                accepted: pending.accepted.as_deref(),
+                pushed: pending.pushed,
+                same_source: same_file,
+                segments: ts
+                    .as_deref()
+                    .map_or(&[][..], ts::Session::discovered_segments),
+                energy_arrow,
+                withheld,
+            },
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.xtb_store_failed(pending, error.to_string());
+                return;
             }
+        };
+        let details = prepared.details();
+        let mut notes = pending.notes.clone();
+        notes.extend(
+            details
+                .segment_errors
+                .iter()
+                .map(|reason| format!("Could not save a path step: {reason}")),
+        );
+        let reasons = match prepared.decision(&pending.launch, &pending.frames, forced) {
+            StoreDecision::Proceed => Some(Vec::new()),
+            StoreDecision::ProceedForced => None,
+            StoreDecision::ProceedWithNote(note) => {
+                notes.push(note.into());
+                None
+            }
+            StoreDecision::PauseForStereoReview(Ok(changes)) => Some(
+                changes
+                    .iter()
+                    .map(|change| {
+                        state::describe(change, |id| self.xtb_atom_name(&pending.launch.atoms, id))
+                    })
+                    .collect(),
+            ),
+            StoreDecision::PauseForStereoReview(Err(error)) => {
+                Some(vec![format!("The stereo check could not run: {error}.")])
+            }
+        };
+        if let Some(mut reasons) = reasons {
             if self.tab.drawing_edit_active() {
                 reasons.push("An edit was open when the calculation finished.".into());
             }
@@ -1609,97 +1601,63 @@ impl App {
                 return;
             }
         }
-        // A push that did not converge never replaces the accepted structure.
-        let unconverged_push =
-            pending.pushed && !matches!(pending.result.status, qcdata::Status::Converged);
-        if unconverged_push {
+        if details.unconverged_push {
             notes.push(
                 "The re-optimization did not converge: the accepted structure is unchanged.".into(),
             );
         }
-        let applied = optimized
-            && !withheld
-            && !unconverged_push
-            && !moved
-            && attached.freshness == Freshness::Current
-            && match science::apply_geometry(&mut doc, attached.attachment, &pending.result.frame) {
-                Ok(()) => true,
-                Err(error) => {
-                    notes.push(format!("The geometry was not applied: {error}."));
-                    false
-                }
-            };
-        if applied {
-            ts::retag(
-                &mut doc,
-                &pending.launch.atoms,
-                Some(&pending.result.settings),
-            );
+        if let Some(error) = &details.geometry_error {
+            notes.push(format!("The geometry was not applied: {error}."));
         }
-        if attached.freshness == Freshness::Current
-            && !moved
-            && (!optimized || applied)
-            && let Some(orbitals) = &pending.result.orbitals
-        {
-            let columns = reshiki::orbital_levels::columns(orbitals);
-            let xtb68 = results::xtb68(&pending.result);
-            if !columns.is_empty() {
-                let key = science::result_key(&pending.result);
-                for mo in doc.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
-                    if mo.linked
-                        && mo.molecule.is_some()
-                        && pending.launch.atoms.contains(&mo.molecule)
-                    {
-                        mo.relink(key.clone(), columns.clone());
-                        mo.alpha_gap = xtb68;
-                    }
-                }
-            }
+        let (doc, details) = prepared.for_figure_refresh();
+        if details.geometry_applied {
+            ts::retag(doc, &pending.launch.atoms, Some(&pending.result.settings));
         }
-        let reaction = if same_file && attached.freshness == Freshness::Current {
-            pending
-                .energy_serial
-                .and_then(|serial| {
-                    self.tab
-                        .xtb
-                        .energy_state
-                        .placement_arrow(&self.tab.doc, serial)
-                })
-                .or_else(|| ts::placement_arrow(&self.tab.doc, &pending.result))
-        } else {
-            None
-        };
+        if let Some(orbitals) = &details.orbitals {
+            orbitals.relink(doc, &pending.launch.atoms, &details.result_key);
+        }
+        let reaction = details.reaction_arrow;
         let mut reset_profile_zero = same_file
             && reaction_arrow.or(reaction).is_some_and(|arrow| {
-                self.xtb_refresh_reaction_profile(&mut doc, arrow, pending.energy_serial)
+                self.xtb_refresh_reaction_profile(doc, arrow, pending.energy_serial)
             });
-        let before = std::mem::replace(&mut self.tab.doc, doc);
         let single_path = ts.as_deref().and_then(|session| {
-            let result = &self.tab.doc.science.results.last()?.result;
-            self.xtb_single_path_state(result, session)
+            let stored = details.stored(doc)?;
+            self.xtb_single_path_state(doc, &stored.result, session)
         });
+        let before = &self.tab.doc;
         if let Some(path) = &single_path
             && reaction.is_some_and(|arrow| {
-                ts::bound_arrow(&before, arrow, &pending.launch.atoms).is_some()
+                ts::bound_arrow(before, arrow, &pending.launch.atoms).is_some()
             })
         {
-            reset_profile_zero |= path.refresh_linked_profiles(
-                &before,
-                &mut self.tab.doc.graphics,
-                self.appearance.energy_unit,
-            );
+            reset_profile_zero |=
+                path.refresh_linked_profiles(before, doc, self.appearance.energy_unit);
         }
-        self.changed_with_reaction_row(before, reaction.filter(|_| !moved));
+        let changed = *doc != *before;
+        let committed = calculation_result::commit_store(prepared);
+        if changed {
+            self.tab.erase_stroke = false;
+        }
+        self.prepare_document_change(changed);
+        let committed = match committed {
+            Ok(committed) => committed,
+            Err(rejection) => {
+                self.reject_edit(rejection);
+                self.xtb_store_failed(pending, self.status.clone());
+                return;
+            }
+        };
+        self.tab.doc = committed.document;
+        self.commit_changed(committed.edit, false);
         if self.error {
             self.xtb_store_failed(pending, self.status.clone());
             return;
         }
-        if let Some(result) = self
-            .tab
-            .doc
-            .science
-            .results
-            .last()
+        let applied = committed.details.geometry_applied;
+        if let Some(result) = committed
+            .details
+            .stored(&self.tab.doc)
             .map(|s| s.result.clone())
         {
             self.tab.xtb.remember(&result, Arc::new(pending.info));
@@ -1810,88 +1768,6 @@ impl Run {
     }
 }
 
-/// The worker job for `config` on `frame`, holding frame atoms `fixed`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn job(config: &state::Config, frame: &Frame, fixed: Vec<usize>) -> run::Job {
-    use reshiki_xtb_jobs::{method, run::worker_method};
-    use reshiki_xtb_worker::protocol::{Conventions, ScfSettings, SolventModel};
-
-    let isotope_labels = if frame.masses_amu.is_empty() {
-        Vec::new()
-    } else {
-        frame
-            .numbers
-            .iter()
-            .enumerate()
-            .map(|(index, &number)| {
-                u32::from(number) * 1000
-                    + u32::from(frame.isotopes.get(index).copied().unwrap_or(0))
-            })
-            .collect()
-    };
-    run::Job {
-        optimize: config.task.optimizes(),
-        frequencies: config.task.frequencies(),
-        masses: (!frame.masses_amu.is_empty()).then(|| frame.masses_amu.clone()),
-        isotope_labels,
-        numbers: frame.numbers.clone(),
-        positions: frame.positions_angstrom.clone(),
-        charge: config.charge,
-        uhf: config.unpaired,
-        method: worker_method(config.method),
-        conventions: if config.xtb68 {
-            Conventions::Xtb68
-        } else {
-            Conventions::Axtb
-        },
-        scf: ScfSettings {
-            accuracy: config.accuracy,
-            electronic_temperature_k: config.temperature_k,
-            max_iterations: config.max_iterations,
-            retries: vec![],
-        },
-        solvent: config
-            .solvent
-            .map(|name| method::solvent(SolventModel::Alpb, name)),
-        threads: config.threads,
-        fixed,
-        tight: config.tight,
-        topology: None,
-        max_steps: None,
-        properties: None,
-        thermo: Default::default(),
-    }
-}
-
-/// Whether the molecule's model still has the geometry `launch` started from.
-fn shows(doc: &Document, launch: &Launch) -> bool {
-    model_shows(doc, &launch.atoms, &launch.frame.positions_angstrom)
-}
-
-/// Whether the 3D model of the frame atoms `atoms` is at `positions` (Å).
-fn model_shows(doc: &Document, atoms: &[Option<u64>], positions: &[[f64; 3]]) -> bool {
-    let Some(atom) = atoms.iter().flatten().next() else {
-        return false;
-    };
-    doc.models
-        .iter()
-        .find(|m| m.linked_atoms.contains(atom))
-        .is_some_and(|model| model_matches(model, atoms, positions))
-}
-
-fn model_matches(
-    model: &reshiki::models3d::Model3d,
-    atoms: &[Option<u64>],
-    positions: &[[f64; 3]],
-) -> bool {
-    atoms.len() == positions.len()
-        && model.frame_sources() == atoms
-        && model
-            .frame_positions()
-            .into_iter()
-            .eq(positions.iter().map(|p| p.map(|x| x as f32)))
-}
-
 /// The document with the model of `atom`'s molecule at `positions` (Å,
 /// frame order), shown beside the drawing if it was 2D only.
 pub(super) fn preview(doc: &Document, atom: u64, positions: &[[f64; 3]]) -> Option<Document> {
@@ -1916,14 +1792,6 @@ fn preview_geometry(doc: &mut Document, atom: u64, positions: &[[f64; 3]]) -> Op
     Some(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn fixed_indices(atoms: &[Option<u64>], fixed: &[u64]) -> impl Iterator<Item = usize> {
-    atoms
-        .iter()
-        .enumerate()
-        .filter_map(move |(index, id)| id.is_some_and(|id| fixed.contains(&id)).then_some(index))
-}
-
 /// The result to store from a finished run.
 #[cfg(not(target_arch = "wasm32"))]
 fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failure> {
@@ -1931,81 +1799,17 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
         .launch
         .clone()
         .ok_or_else(|| state::Failure::Other("the run finished before it started".into()))?;
-    let input = launch.frame.hash();
-    let optimized = run.config.task.optimizes();
-    let frames = if optimized {
-        vec![Frame {
-            positions_angstrom: report.positions.clone(),
-            ..(*launch.frame).clone()
-        }]
-    } else {
-        vec![]
-    };
-    let frame = frames.first().unwrap_or(&launch.frame);
-    let task = match run.config.task {
-        CalcTask::Energy => qcdata::Task::Energy,
-        CalcTask::Optimize | CalcTask::OptFreq => qcdata::Task::Optimize,
-        CalcTask::Frequencies => qcdata::Task::Hessian,
-        CalcTask::Conformers => qcdata::Task::Conformers,
-    };
-    let gfnff_reference = (run.config.method == qcdata::XtbMethod::GfnFf).then_some(input);
-    let computed = &report.computed;
-    let mut result = computed
-        .to_calc_result(frame, task, &report.engine, gfnff_reference)
-        .map_err(|error| state::Failure::Other(error.to_string()))?;
-    if optimized {
-        result.provenance.method = Some(run::optimizer_provenance(
-            result.provenance.method.as_deref().unwrap_or("xTB"),
-            &report.optimizers,
-        ));
-    }
-    if let qcdata::Settings::Xtb(settings) = &mut result.settings {
-        settings.threads = Some(run.config.threads);
-        settings.convergence =
-            optimized.then_some(if run.config.tight || run.config.task.frequencies() {
-                qcdata::Convergence::Tight
-            } else {
-                qcdata::Convergence::Normal
-            });
-        settings.fixed_atoms = fixed_indices(&launch.atoms, &run.config.fixed)
-            .map(|index| index as u32)
-            .collect();
-    }
-    result.run = Some(qcdata::RunSummary {
-        seconds: run.seconds(),
-        scf_iterations: report
-            .evaluations
-            .iter()
-            .map(|evaluation| evaluation.scf_iterations as u32)
-            .collect(),
-        finished: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-        search: None,
-        transition_state: None,
-    });
-    let status = if report.converged {
-        qcdata::Status::Converged
-    } else {
-        qcdata::Status::NotConverged {
-            reason: format!("Stopped after {} steps", report.steps),
+    let converted = calculation_result::from_report(&run.config, &launch, report, || {
+        calculation_result::ReportMetadata {
+            seconds: run.seconds(),
+            finished: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            keep_full: run.keep_full,
         }
-    };
-    let trajectory = optimized.then(|| qcdata::Trajectory {
-        numbers: launch.frame.numbers.clone(),
-        isotopes: launch.frame.isotopes.clone(),
-        masses_amu: launch.frame.masses_amu.clone(),
-        charge: launch.frame.charge,
-        multiplicity: launch.frame.multiplicity,
-        positions_angstrom: report.path.clone(),
-        energies_hartree: report.energies.clone(),
-        labels: vec![],
-        minimizer_energies_hartree: vec![],
-        cluster_sizes: vec![],
-        rmsd_to_best_angstrom: vec![],
-    });
-    result.input_frame = optimized.then_some(input);
-    result.status = status;
-    result.trajectory = trajectory;
-    result.keep_full = run.keep_full;
+    })
+    .map_err(|error| state::Failure::Other(error.to_string()))?;
+    let calculation_result::ConvertedReport { result, frames } = converted;
+    let optimized = run.config.task.optimizes();
+    let computed = &report.computed;
     let mut notes = run.model_notes.clone();
     if computed.near_degenerate {
         notes.push(state::NEAR_DEGENERATE.into());

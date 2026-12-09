@@ -35,6 +35,7 @@ const serve = async (route) => {
 const open = async (browser, options = {}) => {
   const context = await browser.newContext({ viewport: { width: 1200, height: 900 }, ...options });
   await context.route(`${origin}/**`, serve);
+  await context.route(`${origin}/**/unavailable.rsk`, (route) => route.fulfill({ status: 503 }));
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -692,6 +693,73 @@ const slowPlay = async (page) => {
   assert.ok(shown >= 3, `pictures land while playing with slow renders: ${shown}`);
 };
 
+// Playback holds a frame while its sample builds, so the build's picture
+// lands on the frame it was built for: each build answers on the frame it
+// was sent from.
+const slowBuild = async (page) => {
+  const outcome = await page.evaluate(async () => {
+    const viewer = document.getElementById("claisen");
+    const post = Worker.prototype.postMessage;
+    const moved = [];
+    const frames = new Set();
+    Worker.prototype.postMessage = function (message, ...rest) {
+      if (message?.operation !== "buildScene") return post.call(this, message, ...rest);
+      const from = viewer.frame;
+      const done = ({ data }) => {
+        if (data?.id !== message.id) return;
+        this.removeEventListener("message", done);
+        if (viewer.frame !== from) moved.push(`${from}→${viewer.frame}`);
+      };
+      this.addEventListener("message", done);
+      setTimeout(() => post.call(this, message, ...rest), 400);
+    };
+    const play = viewer.shadowRoot.querySelector("[part~=play]");
+    play.click();
+    const start = performance.now();
+    while (performance.now() - start < 3000) {
+      frames.add(viewer.frame);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    play.click();
+    Worker.prototype.postMessage = post;
+    return { moved, frames: frames.size };
+  });
+  assert.deepEqual(outcome.moved, [], "no frame moves on while its sample builds");
+  assert.ok(outcome.frames >= 2, `frames still play: ${outcome.frames}`);
+};
+
+// Play from the product starts over at the reactant: the reactant's
+// picture comes first.
+const restart = async (page) => {
+  const first = await page.evaluate(async () => {
+    const viewer = document.getElementById("claisen");
+    const scene = viewer.scene;
+    const path = scene.path;
+    const last = path.frames - 1;
+    scene.path = { ...path, reactant: 0, product: last };
+    viewer.frame = last;
+    // The product's builds finish first, so no late picture starts the play.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const render = scene.render;
+    const asked = [];
+    scene.render = (view) => {
+      asked.push(view.frame);
+      return render(view);
+    };
+    const play = viewer.shadowRoot.querySelector("[part~=play]");
+    play.click();
+    const start = performance.now();
+    while (asked.length < 4 && performance.now() - start < 10000) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    play.click();
+    scene.render = render;
+    scene.path = path;
+    return asked;
+  });
+  assert.equal(first[0], 0, `play from the product draws the reactant first: ${first.join(" ")}`);
+};
+
 // A selection replaced while its picture renders leaves the newer error.
 const selection = async (page) => {
   const outcome = await page.evaluate(async () => {
@@ -752,6 +820,68 @@ const rest = async (page) => {
   assert.equal(moving, false, "no turning cursor after reattaching");
 };
 
+// Viewers loading one file at once download it once, and each reports a
+// failed download; a later load asks again.
+const shared = async (page) => {
+  const file = "claisen-path.rsk?v=shared";
+  const fetched = [];
+  const count = (request) => request.url().endsWith(file) && fetched.push(request.url());
+  page.on("request", count);
+  const load = (n) =>
+    page.evaluate(
+      async ([file, n]) => {
+        const viewers = Array.from({ length: n }, (_, i) => {
+          const viewer = document.createElement("reshiki-viewer");
+          viewer.setAttribute("src", `../../../crates/io/tests/fixtures/orbital-scene/${file}`);
+          viewer.setAttribute("orbital", ["HOMO", "LUMO", "HOMO-1"][i]);
+          document.body.append(viewer);
+          return viewer;
+        });
+        const scenes = await Promise.all(viewers.map((viewer) => viewer.ready));
+        const shown = scenes.map((scene) => scene.path.frames);
+        for (const viewer of viewers) viewer.remove();
+        return shown;
+      },
+      [file, n],
+    );
+  const failed = await page.evaluate(async () => {
+    const viewers = Array.from({ length: 2 }, () => {
+      const viewer = document.createElement("reshiki-viewer");
+      viewer.setAttribute("src", "unavailable.rsk");
+      viewer.errors = 0;
+      viewer.addEventListener("error", () => (viewer.errors += 1));
+      document.body.append(viewer);
+      return viewer;
+    });
+    const settled = await Promise.all(
+      viewers.map((viewer) =>
+        viewer.ready.then(
+          () => ({}),
+          () => ({
+            status: viewer.shadowRoot.querySelector(".status").textContent,
+            errors: viewer.errors,
+          }),
+        ),
+      ),
+    );
+    for (const viewer of viewers) viewer.remove();
+    return settled;
+  });
+  for (const { status, errors } of failed) {
+    assert.match(status, /HTTP 503/, "each viewer shows the failed download");
+    assert.equal(errors, 1, "each viewer reports the failed download");
+  }
+  try {
+    const frames = await load(3);
+    assert.equal(new Set(frames).size, 1, "each viewer opens the whole path");
+    assert.equal(fetched.length, 1, "three viewers download the file once");
+    await load(1);
+    assert.equal(fetched.length, 2, "a later viewer downloads it again");
+  } finally {
+    page.off("request", count);
+  }
+};
+
 const play = async (page) => {
   const viewer = page.locator("#claisen");
   await viewer.locator("[part~=play]").click();
@@ -796,8 +926,11 @@ for (const name of names.length ? names : ["chromium", "firefox", "webkit"]) {
     await detached(page);
     await reversed(page);
     await slowPlay(page);
+    await slowBuild(page);
+    await restart(page);
     await selection(page);
     await rest(page);
+    await shared(page);
     await play(page);
     await reattach(page);
     assert.deepEqual(errors, [], "no page errors");

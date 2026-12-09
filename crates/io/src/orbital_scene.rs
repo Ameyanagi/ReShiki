@@ -630,23 +630,22 @@ impl Scene {
 
     /// Build the shown orbitals at a path's next sample, all of them at one
     /// sample so they reach each frame together: outward from the frame drawn
-    /// last, up to `ahead` samples past its own. Shown orbitals' meshes
-    /// outside that window are dropped, but for the saddle's, so memory stays
-    /// near the window's. A build that fails is passed by. A single geometry
-    /// has nothing left to build.
-    pub fn build_next(&mut self, ahead: usize) -> Progress {
+    /// last, up to `ahead` samples past its own and the saddle's. Shown
+    /// orbitals' meshes beyond `keep` samples (at least `ahead`) are dropped,
+    /// but for the saddle's, so memory stays near that window's. A build that fails is
+    /// passed by. A single geometry has nothing left to build.
+    pub fn build_next(&mut self, ahead: usize, keep: usize) -> Progress {
         let Source::Path(path) = &self.source else {
             return Progress::default();
         };
-        let window: Vec<usize> = path_animation::build_order(
-            path.diagram.frames.len(),
-            path.sample,
-            path.nearest(path.current),
-        )
-        .into_iter()
-        .take(1 + ahead)
-        .collect();
         let saddle = path.sample;
+        let current = path.nearest(path.current);
+        // The saddle's sample, built when shown and always kept, takes no
+        // place in the window unless it is the frame's own.
+        let mut order = path_animation::build_order(path.diagram.frames.len(), saddle, current);
+        order.retain(|&sample| sample != saddle || sample == current);
+        let kept = &order[..order.len().min(1 + ahead.max(keep))];
+        let window = &order[..order.len().min(1 + ahead)];
         // One build per orbital and isovalue, whatever colours show it.
         let mut keys: Vec<Key> = vec![];
         for (key, _) in &self.shown {
@@ -655,7 +654,7 @@ impl Scene {
             }
         }
         self.built
-            .retain(|(k, s, _)| !keys.contains(k) || *s == saddle || window.contains(s));
+            .retain(|(k, s, _)| !keys.contains(k) || *s == saddle || kept.contains(s));
         let missing = |scene: &Self, sample: usize| -> Vec<Key> {
             (keys.iter().copied())
                 .filter(|&key| {

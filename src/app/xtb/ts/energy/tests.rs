@@ -1,5 +1,13 @@
 use super::*;
 use crate::app::xtb::level::Level;
+use reshiki::qcdata;
+#[cfg(not(target_arch = "wasm32"))]
+use reshiki::qcdata::KCAL_PER_HARTREE;
+#[cfg(not(target_arch = "wasm32"))]
+use reshiki::{
+    qcdata::Frame,
+    reaction_energy::{matches_minimum as matching, totals},
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 fn result(energy: f64) -> (Frame, CalcResult) {
@@ -416,7 +424,7 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
     let mut labelled_frame = frame.clone();
     labelled_frame.isotopes = vec![0, 2, 0];
     isotopologue.vibrations.as_mut().unwrap().masses_amu =
-        xtb::isotope_masses(&labelled_frame).unwrap();
+        reshiki::science::isotope_masses(&labelled_frame).unwrap();
     assert!(!matching(
         &isotopologue,
         &labelled_frame,
@@ -447,8 +455,10 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
 mod execution {
     use super::*;
     use crate::app::xtb::tests::{MOVED, START, event, optimized, send};
+    use crate::app::xtb::ts::tests::{assert_batch_status, batch_capture, configure_batch_capture};
     use reshiki::document::{Arrow, Point};
     use reshiki::geometry::Point3;
+    use reshiki::reaction_energy::reusable;
     use reshiki::reactions::{Participant, Reaction};
 
     fn optimized_method(method: qcdata::XtbMethod) -> crate::app::xtb::run::Event {
@@ -532,13 +542,10 @@ mod execution {
 
     fn summary_totals(app: &App) -> Option<Totals> {
         let summary = app.tab.xtb.energy_state.summaries.first()?;
-        input_totals(
-            &app.tab.doc,
-            &summary.species,
-            &summary.inputs,
-            summary.task,
-            summary.level,
-        )
+        summary
+            .terms
+            .result(&app.tab.doc)
+            .map(|result| result.totals)
     }
 
     #[test]
@@ -593,7 +600,7 @@ mod execution {
         let _ = app.xtb_reaction_energy_begin(arrow, species.clone(), CalcTask::Optimize, None);
         assert!(app.tab.xtb.run.is_none(), "both current results are reused");
         assert_eq!(app.tab.doc.science.results.len(), 2);
-        assert_eq!(app.tab.xtb.energy_state.summaries[0].reused, 2);
+        assert_eq!(app.tab.xtb.energy_state.summaries[0].terms.reused(), 2);
         let before = app.tab.doc.clone();
         send(
             &mut app,
@@ -1244,7 +1251,7 @@ mod execution {
             .energy_state
             .summaries
             .iter()
-            .map(|summary| summary.level)
+            .map(|summary| summary.terms.level())
             .collect();
         assert_eq!(summaries, [gas, water]);
         let status = app.xtb_energy_status(arrow).unwrap();
@@ -1272,7 +1279,7 @@ mod execution {
             app.status
         );
         assert_eq!(app.tab.xtb.energy_state.summaries.len(), 2);
-        assert_eq!(app.tab.xtb.energy_state.summaries[1].level, water);
+        assert_eq!(app.tab.xtb.energy_state.summaries[1].terms.level(), water);
     }
 
     #[test]
@@ -1301,7 +1308,17 @@ mod execution {
         );
         app.xtb_set_level(Level::gas(qcdata::XtbMethod::GXtb));
         let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
-        assert_eq!(app.tab.xtb.energy_state.batch.as_ref().unwrap().reused, 0);
+        assert_eq!(
+            app.tab
+                .xtb
+                .energy_state
+                .batch
+                .as_ref()
+                .unwrap()
+                .terms
+                .reused(),
+            0
+        );
         assert_eq!(app.tab.xtb.run.as_ref().unwrap().atoms, [a]);
         assert_eq!(
             app.tab.xtb.run.as_ref().unwrap().config.method,
@@ -1532,10 +1549,19 @@ mod execution {
         let (arrow, species) = reaction(&mut app, a, b);
         app.tab.doc.models[0].offset = Point::new(70., 40.);
         saved_model(&mut app, b, Point::new(100., 0.));
-        let reviewed = snapshot(&app.tab.doc, arrow, &species).unwrap();
 
-        let _ = app.xtb_reaction_energy_begin(arrow, species.clone(), CalcTask::Optimize, None);
-        assert_eq!(app.tab.xtb.energy_state.batch.as_ref().unwrap().reused, 1);
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
+        assert_eq!(
+            app.tab
+                .xtb
+                .energy_state
+                .batch
+                .as_ref()
+                .unwrap()
+                .terms
+                .reused(),
+            1
+        );
         assert_eq!(app.tab.xtb.run.as_ref().unwrap().atoms, [b]);
         let started_revision = app.tab.revision;
         let before_edit = app.tab.doc.clone();
@@ -1549,7 +1575,16 @@ mod execution {
         });
         app.changed(before_edit);
         assert_ne!(app.tab.revision, started_revision);
-        assert_eq!(snapshot(&app.tab.doc, arrow, &species).unwrap(), reviewed);
+        assert!(
+            app.tab
+                .xtb
+                .energy_state
+                .batch
+                .as_ref()
+                .unwrap()
+                .terms
+                .is_current(&app.tab.doc)
+        );
         let before_result = app.tab.doc.clone();
 
         event(&mut app, optimized(&START, &MOVED));
@@ -1601,7 +1636,17 @@ mod execution {
             .is_some()
         );
         let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
-        assert_eq!(app.tab.xtb.energy_state.batch.as_ref().unwrap().reused, 1);
+        assert_eq!(
+            app.tab
+                .xtb
+                .energy_state
+                .batch
+                .as_ref()
+                .unwrap()
+                .terms
+                .reused(),
+            1
+        );
         assert_eq!(app.tab.xtb.run.as_ref().unwrap().atoms, [b]);
         send(&mut app, xtb::Action::Cancel);
         assert!(app.tab.xtb.run.is_none());
@@ -1613,6 +1658,98 @@ mod execution {
             &app.tab.doc.science.results[0].result
         ));
         assert_eq!(app.status, "Reaction energy canceled");
+    }
+
+    fn assert_captured_end(app: &App, case: &str) {
+        let captured = batch_capture(case, "final", 0);
+        assert_batch_status(app, &captured);
+        let state = &app.tab.xtb.energy_state;
+        assert_eq!(
+            state.stopped,
+            serde_json::from_value(captured["stopped"].clone()).unwrap()
+        );
+        assert_eq!(state.in_progress(), captured["running"].as_bool().unwrap());
+        assert_eq!(app.error, captured["error"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn a_reused_minimum_skips_the_first_job() {
+        let (mut app, a) = crate::app::xtb::tests::water(CalcTask::Optimize);
+        event(&mut app, optimized(&START, &MOVED));
+        let b = app.tab.doc.add_atom("O", Point::new(100., 0.));
+        let (arrow, species) = reaction(&mut app, a, b);
+        configure_batch_capture(&mut app);
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
+        assert_batch_status(&app, &batch_capture("reuse", "job", 0));
+        model(&mut app);
+        event(&mut app, optimized(&START, &MOVED));
+        assert_eq!(app.tab.xtb.energy_state.summaries[0].terms.reused(), 1);
+        assert_captured_end(&app, "reuse");
+    }
+
+    #[test]
+    fn discarding_a_stereo_change_stops_the_batch() {
+        let (mut app, a, start) = crate::app::xtb::tests::halocarbon();
+        send(&mut app, xtb::Action::Cancel);
+        let atoms = reshiki::molecule_names::component(&app.tab.doc, a);
+        let b = app.tab.doc.add_atom("O", Point::new(100., 0.));
+        let (arrow, mut species) = reaction(&mut app, a, b);
+        app.tab.doc.reactions[0].reactants[0]
+            .atoms
+            .clone_from(&atoms);
+        species[0].atoms = atoms;
+        configure_batch_capture(&mut app);
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
+        assert_batch_status(&app, &batch_capture("stereo", "job", 0));
+        let mirrored: Vec<_> = start.iter().map(|&[x, y, z]| [-x, y, z]).collect();
+        event(&mut app, optimized(&start, &mirrored));
+        let review = batch_capture("stereo", "review", 0);
+        assert!(matches!(app.tab.xtb.outcome, Some(Outcome::Review(_))));
+        assert_batch_status(&app, &review);
+        assert_eq!(
+            app.tab.xtb.energy_state.progress().as_deref(),
+            review["progress"].as_str()
+        );
+        send(&mut app, xtb::Action::Discard);
+        let native: serde_json::Value =
+            serde_json::from_slice(&app.tab.doc.file_json().unwrap()).unwrap();
+        let expected = batch_capture("stereo", "final", 0);
+        assert_eq!(native["science"], expected["native"]["science"]);
+        assert_eq!(native["version"], expected["native"]["version"]);
+        assert_captured_end(&app, "stereo");
+    }
+
+    #[test]
+    fn an_unconverged_second_term_leaves_both_results_and_stops_the_batch() {
+        let (mut app, _) = App::new();
+        app.tab.busy = false;
+        let a = app.tab.doc.add_atom("O", Point::default());
+        let b = app.tab.doc.add_atom("O", Point::new(100., 0.));
+        let (arrow, species) = reaction(&mut app, a, b);
+        configure_batch_capture(&mut app);
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
+        assert_batch_status(&app, &batch_capture("later-failure", "job", 0));
+        model(&mut app);
+        event(&mut app, optimized(&START, &MOVED));
+        assert_batch_status(&app, &batch_capture("later-failure", "job", 1));
+        let first = app.tab.doc.science.results[0].result.clone();
+        model(&mut app);
+        let mut answer = optimized(&START, &MOVED);
+        let xtb::run::Event::Done(Ok(report)) = &mut answer else {
+            unreachable!()
+        };
+        Arc::get_mut(report).unwrap().converged = false;
+        event(&mut app, answer);
+        let [kept, rejected] = &app.tab.doc.science.results[..] else {
+            panic!("expected both species results");
+        };
+        assert!(Arc::ptr_eq(&kept.result, &first));
+        assert!(matches!(
+            rejected.result.status,
+            qcdata::Status::NotConverged { .. }
+        ));
+        assert!(app.tab.xtb.energy_state.summaries.is_empty());
+        assert_captured_end(&app, "later-failure");
     }
 
     #[test]
@@ -1662,9 +1799,10 @@ mod execution {
         let (arrow, mut species) = reaction(&mut app, water, alkene[0]);
         species[1].atoms = alkene.to_vec();
         app.tab.doc.reactions[0].products[0].atoms = alkene.to_vec();
-        let _ = app.xtb_reaction_energy_begin(arrow, species.clone(), CalcTask::Optimize, None);
+        let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
         model(&mut app);
-        let reviewed = snapshot(&app.tab.doc, arrow, &species).unwrap();
+        let terms = &app.tab.xtb.energy_state.batch.as_ref().unwrap().terms;
+        assert!(terms.is_current(&app.tab.doc));
         // Stored stereo fields stay unchanged; E/Z is perceived from drawing geometry.
         let stereo: Vec<_> = app
             .tab
@@ -1683,7 +1821,7 @@ mod execution {
                 .collect::<Vec<_>>(),
             stereo
         );
-        assert_ne!(snapshot(&app.tab.doc, arrow, &species).unwrap(), reviewed);
+        assert!(!terms.is_current(&app.tab.doc));
         event(&mut app, optimized(&START, &MOVED));
         assert_eq!(app.tab.doc.science.results.len(), 1);
         assert!(app.tab.xtb.run.is_none());
@@ -1708,7 +1846,7 @@ mod execution {
         model(&mut app);
         event(&mut app, optimized(&START, &MOVED));
         let _ = app.xtb_reaction_energy_begin(arrow, species.clone(), CalcTask::Optimize, None);
-        assert_eq!(app.tab.xtb.energy_state.summaries[0].reused, 2);
+        assert_eq!(app.tab.xtb.energy_state.summaries[0].terms.reused(), 2);
         let original_total = summary_totals(&app).unwrap();
         assert!(
             app.status
@@ -1716,7 +1854,7 @@ mod execution {
             "{}",
             app.status
         );
-        let original = Arc::clone(&app.tab.xtb.energy_state.summaries[0].inputs[1].result);
+        let original = Arc::clone(app.tab.xtb.energy_state.summaries[0].terms.inputs()[1].result());
 
         // An ordinary optimization starts from a different conformer with the same settings.
         app.tab.doc.models[1].atoms[0].xyz[2] += 0.1;
@@ -1755,13 +1893,14 @@ mod execution {
                 Level::gas(qcdata::XtbMethod::Gfn2Xtb)
             )
             .unwrap()
+            .stored
             .result,
             &app.tab.doc.science.results[2].result,
         ));
         assert_eq!(summary_totals(&app), Some(original_total));
-        assert_eq!(app.tab.xtb.energy_state.summaries[0].reused, 2);
+        assert_eq!(app.tab.xtb.energy_state.summaries[0].terms.reused(), 2);
         assert!(Arc::ptr_eq(
-            &app.tab.xtb.energy_state.summaries[0].inputs[1].result,
+            app.tab.xtb.energy_state.summaries[0].terms.inputs()[1].result(),
             &original,
         ));
 
@@ -1774,6 +1913,11 @@ mod execution {
             .science
             .results
             .retain(|stored| !Arc::ptr_eq(&stored.result, &original));
+        assert!(
+            app.tab.xtb.energy_state.summaries[0]
+                .terms
+                .is_current(&app.tab.doc)
+        );
         assert!(
             reusable(
                 &app.tab.doc,
@@ -1849,7 +1993,7 @@ mod execution {
             assert!(!Arc::ptr_eq(&stored.result, &full[index]));
             assert!(stored.result.gradient_hartree_per_bohr.is_empty());
             assert!(Arc::ptr_eq(
-                &app.tab.xtb.energy_state.summaries[0].inputs[index].result,
+                app.tab.xtb.energy_state.summaries[0].terms.inputs()[index].result(),
                 &stored.result,
             ));
         }

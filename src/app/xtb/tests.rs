@@ -1,6 +1,7 @@
 //! A run from Run to its finish, with the worker's events written by hand.
 use super::run::{self, Event, Report};
 use super::*;
+use reshiki::science::isotope_masses;
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]

@@ -1,28 +1,8 @@
 //! Drawn species labels, composition and isolated calculation inputs.
 use crate::document::Document;
 pub use crate::reactions::review::{
-    Counts, Species, counts, formula, prepared_counts, species_formula, symbol,
+    Counts, Species, counts, display_formula, formula, prepared_counts, species_formula, symbol,
 };
-
-/// Set atom counts as subscripts while retaining isotope numbers in brackets.
-pub fn display_formula(formula: &str) -> String {
-    let mut isotope = false;
-    formula
-        .chars()
-        .map(|character| {
-            match character {
-                '[' => isotope = true,
-                ']' => isotope = false,
-                '0'..='9' if !isotope => {
-                    return char::from_u32(character as u32 - '0' as u32 + '₀' as u32)
-                        .unwrap_or(character);
-                }
-                _ => {}
-            }
-            character
-        })
-        .collect()
-}
 
 pub fn compound_label<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
     crate::compound_numbers::label(doc, atoms)

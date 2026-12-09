@@ -6,6 +6,70 @@ const JOINS: &str =
     "This joins separate reaction participants. Clear their reaction roles before joining them.";
 const BLUE: Color = Color::Palette(Hue::Blue, Row::Strong);
 
+#[test]
+fn replacement_retains_the_reference_edit_caption_passes() {
+    // Mirrors reference_noops_preserve_authored_captions_and_real_edits_reconcile_them
+    // in src/app/numeric_transforms/reference/tests.rs.
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/chemical-naming-rust/ethanol-rust-native.rsk"
+    ))
+    .unwrap();
+    let a = doc.add_atom("C", Point::new(200., 0.));
+    let b = doc.add_atom("C", Point::new(242., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    let id = crate::molecule_names::show(
+        &mut doc,
+        &[1, 2, 3],
+        "ethan-1-ol".into(),
+        "CCO".into(),
+        Default::default(),
+        true,
+    )
+    .unwrap();
+    let shown = doc.clone();
+    crate::molecule_names::reconcile(&mut doc, &shown);
+    let caption = doc.annotations.iter_mut().find(|a| a.id == id).unwrap();
+    let computed = caption.position;
+    caption.position = computed.offset(5., 5.);
+    let mut candidate = doc.clone();
+    assert!(
+        reconcile_replacement(&mut candidate, &doc)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(candidate, doc);
+
+    candidate.atom_mut(b).unwrap().position = Point::new(221.6, 0.);
+    let (edit, changed) = reconcile_replacement(&mut candidate, &doc)
+        .unwrap()
+        .unwrap();
+    assert!(changed);
+    assert_eq!(edit.before(), &doc);
+    for id in [1, 2, 3] {
+        assert_eq!(candidate.atom(id), doc.atom(id));
+    }
+    let caption = candidate.annotations.iter().find(|a| a.id == id).unwrap();
+    assert_eq!(
+        (caption.text.as_str(), caption.position),
+        ("ethan-1-ol", computed)
+    );
+    assert!(candidate.molecule_names.is_empty());
+}
+
+#[test]
+fn replacement_rejection_restores_the_previous_drawing() {
+    // Mirrors rejected_document_replacement_keeps_selection_history_revision_and_status
+    // in src/app/numeric_transforms/reference/tests.rs.
+    let (doc, _) = ethane(1);
+    let mut candidate = doc.clone();
+    candidate.atoms.push(candidate.atoms[0].clone());
+    let Err(error) = reconcile_replacement(&mut candidate, &doc) else {
+        panic!("expected duplicate atom ID to be rejected");
+    };
+    assert_eq!(error.message(), "Duplicate or zero object ID");
+    assert_eq!(candidate, doc);
+}
+
 /// Two carbons joined by one bond of `order`.
 fn ethane(order: u8) -> (Document, [u64; 2]) {
     let mut doc = Document::default();

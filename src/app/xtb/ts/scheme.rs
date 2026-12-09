@@ -12,7 +12,6 @@ use crate::app::xtb::{self, Page};
 use crate::app::{App, InspectorTab, Message};
 use iced::Task;
 use iced::keyboard::{Key, Modifiers, key::Named};
-use reshiki::reactions::review::scheme::arrow_has_resting_state;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,6 +103,7 @@ pub(in crate::app::xtb) struct CycleSetupError {
 
 pub(in crate::app::xtb) struct State {
     plan: Plan,
+    endpoint_warning: bool,
     name_requests: Vec<(String, Vec<u64>)>,
     refresh_names: bool,
     options: Vec<StepOptions>,
@@ -133,37 +133,6 @@ impl State {
                 )
                 .any(|r| super::irc::saved(r).is_some_and(|p| p.orbitals.shares(cache)))
         })
-    }
-
-    fn follows(
-        &self,
-        doc: &reshiki::document::Document,
-        figure: &reshiki::graphics::EnergyProfile,
-    ) -> bool {
-        self.can_follow(figure)
-            && super::profile::source_reactions(doc, figure)
-                .is_some_and(|steps| self.follows_steps(&steps))
-    }
-
-    fn can_follow(&self, figure: &reshiki::graphics::EnergyProfile) -> bool {
-        if let Some(cycle) = self.plan.cycle {
-            return figure.linked && figure.source == Some(cycle) && !figure.cycle_steps.is_empty();
-        }
-        figure.linked
-            && figure.cycle_steps.is_empty()
-            && (self.plan.arrows.len() > 1
-                || figure.steps.len() > 1
-                || self.plan.reference.is_some())
-            && figure.source == self.plan.arrows.first().copied()
-    }
-
-    fn follows_steps(&self, steps: &[reshiki::reactions::Reaction]) -> bool {
-        if self.plan.cycle.is_some() {
-            return true;
-        }
-        let mut arrows: Vec<_> = steps.iter().map(|step| step.arrow).collect();
-        arrows.dedup();
-        arrows == self.plan.arrows
     }
 
     fn busy(&self) -> bool {
@@ -198,7 +167,7 @@ impl State {
             .plan
             .steps
             .iter()
-            .filter_map(plan::Step::skipped_barrier)
+            .filter_map(plan::skipped_barrier)
             .collect();
         let name = if self.plan.cycle.is_some() {
             "Cycle"
@@ -262,7 +231,7 @@ impl App {
             return;
         }
         if let Some(session) = self.tab.xtb.ts_sessions.get(result)
-            && let Some(state) = self.xtb_single_path_state(result, session)
+            && let Some(state) = self.xtb_single_path_state(&self.tab.doc, result, session)
         {
             self.tab.xtb.single_path = Some(state);
         }
@@ -270,33 +239,18 @@ impl App {
 
     pub(in crate::app::xtb) fn xtb_single_path_state(
         &self,
+        doc: &reshiki::document::Document,
         result: &std::sync::Arc<reshiki::qcdata::CalcResult>,
         session: &super::Session,
     ) -> Option<State> {
         let path = session.discovered_path.as_deref()?;
         let arrow = session.arrow;
-        let search = super::saved_search(result)?;
-        if super::saved_search_stale(&self.tab.doc, search) {
-            return None;
-        }
-        let free = search.free_energy;
-        let mut plan = Plan::single(&self.tab.doc, arrow).ok()?;
-        plan.resolve_names(&self.tab.doc, |atoms| {
-            self.xtb_existing_molecule_name(atoms).map(str::to_owned)
-        });
-        let level = match &result.settings {
-            reshiki::qcdata::Settings::Xtb(settings) => Level {
-                method: search.method,
-                ..Level::of(settings)
-            },
-            reshiki::qcdata::Settings::Imported { .. } => return None,
-        };
-        let mut value = run::StepValue::empty(arrow, level);
-        value.ts = Some(result.clone());
-        value.energy = super::view::reaction_energy_kcal(result);
-        value.gibbs = super::view::reaction_gibbs_kcal(result);
-        value.transition_state_requested = true;
-        value.discovered = Some(path.clone());
+        let (plan, value, free) =
+            reshiki::reaction_profile::path::from_search(doc, arrow, result, path, |atoms| {
+                self.xtb_existing_molecule_name_in(doc, atoms)
+                    .map(str::to_owned)
+            })?;
+        let level = value.level;
         let mut work = run::State::default();
         work.report.steps.push(Some(value));
         work.steps.push(run::StepStatus::Done);
@@ -307,6 +261,7 @@ impl App {
                 ..Default::default()
             }],
             plan,
+            endpoint_warning: false,
             name_requests: vec![],
             refresh_names: false,
             level,
@@ -430,10 +385,10 @@ impl App {
             || selected_source
             || self.selected_energy_profile().is_some_and(|graphic| {
                 graphic.energy_profile.as_deref().is_some_and(|profile| {
-                    state.can_follow(profile)
+                    state.plan.can_follow(profile)
                         && self
                             .xtb_placed_profile_reactions(graphic.id, profile)
-                            .is_some_and(|steps| state.follows_steps(&steps))
+                            .is_some_and(|steps| state.plan.follows_steps(&steps))
                 })
             })
     }
@@ -587,11 +542,11 @@ impl App {
             .enumerate()
             .filter_map(|(index, graphic)| {
                 let figure = graphic.energy_profile.as_deref()?;
-                if !state.can_follow(figure) {
+                if !state.plan.can_follow(figure) {
                     return None;
                 }
                 let reactions = self.xtb_placed_profile_reactions(graphic.id, figure)?;
-                if !state.follows_steps(&reactions) {
+                if !state.plan.follows_steps(&reactions) {
                     return None;
                 }
                 let minima = figure
@@ -653,7 +608,7 @@ impl App {
         &mut self,
         arrow: u64,
     ) -> Option<Task<Message>> {
-        if !arrow_has_resting_state(&self.tab.doc, arrow) {
+        if !reshiki::xtb_data::arrow::arrow_has_resting_state(&self.tab.doc, arrow) {
             return None;
         }
         if !self.xtb_can_calculate_reaction(arrow) || self.scheme_sheet_visible() {
@@ -681,7 +636,7 @@ impl App {
                 .xtb
                 .scheme
                 .as_ref()
-                .is_some_and(|state| state.plan.endpoint_warning)
+                .is_some_and(|state| state.endpoint_warning)
             {
                 return Some(task);
             }
@@ -724,7 +679,7 @@ impl App {
         } else {
             &self.tab.selected
         };
-        let endpoint_warning = Plan::has_endpoint_warning(&self.tab.doc, warning_arrows, cycle);
+        let endpoint_warning = plan::has_endpoint_warning(&self.tab.doc, warning_arrows, cycle);
         let plan = match (selected, requested, cycle) {
             // Retained rows refer to this plan's species indices, including after
             // reordering arrows in the drawing. Keep those indices on reopening.
@@ -749,7 +704,6 @@ impl App {
         if cycle.is_some() {
             self.tab.xtb.cycle_setup_error = None;
         }
-        plan.endpoint_warning = endpoint_warning;
         plan.resolve_names(&self.tab.doc, |atoms| {
             self.xtb_existing_molecule_name(atoms).map(str::to_owned)
         });
@@ -764,6 +718,7 @@ impl App {
         if let Some(existing) = state.as_mut().filter(|_| current) {
             existing.original = Some(existing.options.clone());
             existing.plan = plan;
+            existing.endpoint_warning = endpoint_warning;
             existing.name_requests = name_requests;
             existing.refresh_names = false;
             existing.sheet = true;
@@ -775,6 +730,7 @@ impl App {
                 original: Some(options.clone()),
                 options,
                 plan,
+                endpoint_warning,
                 name_requests,
                 refresh_names: false,
                 level,
@@ -901,7 +857,7 @@ impl App {
                 {
                     state.work.cancel();
                     if !draining {
-                        self.status = state.plan.changed_message().into();
+                        self.status = plan::changed_message(&state.plan).into();
                     }
                     return Task::none();
                 }
@@ -953,14 +909,14 @@ impl App {
             return Task::none();
         }
         if state.epoch != self.tab.file_epoch || !state.plan.current(&self.tab.doc) {
-            self.status = state.plan.changed_message().into();
+            self.status = plan::changed_message(&state.plan).into();
             self.error = true;
             state.sheet = false;
             return Task::none();
         }
         if retry.is_some() {
             // A replacement conformer leaves the scheme's chemistry snapshot current.
-            state.plan.refresh_calculations(&self.tab.doc);
+            plan::refresh_calculations(&mut state.plan, &self.tab.doc);
         }
         state.sheet = false;
         state.revision = self.tab.revision;
@@ -1005,8 +961,8 @@ impl App {
             };
             let arrow = step.arrow;
             let free = options.free_barrier;
-            let detached_map = step.has_added_copies();
-            return match state.plan.review_document(index, &self.tab.doc) {
+            let detached_map = plan::has_added_copies(step);
+            return match plan::review_document(&state.plan, index, &self.tab.doc) {
                 Ok(doc) => self.xtb_review_scheme_step(index, doc, arrow, free, detached_map),
                 Err(reason) => self.xtb_scheme_reviewed(index, Err(reason)),
             };

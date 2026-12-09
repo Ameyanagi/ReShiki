@@ -21,7 +21,7 @@ fn continuing_a_scheme_warning_starts_the_energy_jobs() {
 
     let _ = app.update(send(Action::Open));
     assert!(app.scheme_sheet_visible(), "{}", app.status);
-    assert!(app.tab.xtb.scheme.as_ref().unwrap().plan.endpoint_warning);
+    assert!(app.tab.xtb.scheme.as_ref().unwrap().endpoint_warning);
     assert!(!app.xtb_scheme_running());
     for step in 0..2 {
         let _ = app.update(send(Action::Toggle(step, Quantity::Barrier)));
@@ -101,7 +101,7 @@ fn the_selected_scheme_reviews_only_the_step_requesting_a_barrier() {
 
 #[test]
 fn selecting_atoms_with_former_arrow_ids_shows_the_molecule() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let (mut app, _) = App::new();
     app.tab.busy = false;
     app.tab.doc = doc;
@@ -175,7 +175,7 @@ fn single_arrow_calculation_excludes_an_incompatible_resting_state() {
 #[test]
 fn command_palette_opens_the_scheme_with_its_balance_notes() {
     use crate::app::command_palette::Action as Commands;
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let (mut app, _) = App::new();
     app.tab.doc = doc;
     app.tab.selected = plan.arrows.clone();
@@ -199,7 +199,7 @@ fn command_palette_opens_the_scheme_with_its_balance_notes() {
 
 #[test]
 fn skipping_a_barrier_preserves_endpoint_choices_and_continues_the_map_queue() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let (mut app, _) = App::new();
     app.tab.busy = false;
     app.tab.doc = doc.clone();
@@ -249,7 +249,7 @@ fn skipping_a_barrier_preserves_endpoint_choices_and_continues_the_map_queue() {
 
 #[test]
 fn a_late_event_after_cancel_cannot_replace_status_after_a_chemistry_edit() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let (mut app, _) = App::new();
     app.tab.doc = doc;
     app.tab.selected = plan.arrows;
@@ -270,7 +270,7 @@ fn retry_after_a_stereo_failure_recaptures_the_replacement_conformer() {
     use reshiki::models3d::{ForceField, Hydrogen, Model3d, Placed};
     use reshiki::science;
 
-    let (mut doc, plan) = Plan::example();
+    let (mut doc, plan) = plan::example();
     let index = plan.steps[0].products[0].species;
     let [left, right] = plan.species[index].atoms[..] else {
         panic!("expected the shared ethene intermediate");
@@ -331,7 +331,7 @@ fn retry_after_a_stereo_failure_recaptures_the_replacement_conformer() {
 }
 
 fn finish_scheme_with_skips(reasons: [&str; 2]) -> App {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let (mut app, _) = App::new();
     app.tab.busy = false;
     app.tab.doc = doc;
@@ -392,7 +392,7 @@ fn hydrogenation_skips_keep_their_specific_reasons_when_the_scheme_finishes() {
         let state = app.tab.xtb.scheme.as_ref().unwrap();
         assert!(state.options.iter().all(|options| options.barrier));
         for step in &state.plan.steps {
-            assert_eq!(step.skipped_barrier(), Some(detail));
+            assert_eq!(plan::skipped_barrier(step), Some(detail));
         }
     }
 }

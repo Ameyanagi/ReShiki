@@ -293,12 +293,11 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/scheme.rs`: Calculate a selected reaction path.
 - `src/app/xtb/ts/scheme/drawing.rs`: Detached, editable copies of the minima and confirmed connections in a search.
 - `src/app/xtb/ts/scheme/drawing/evidence.rs`: Opt-in rendering fixture, not a scientific transition-state assertion.
-- `src/app/xtb/ts/scheme/plan.rs`: Read the selected, drawn reaction path without changing the drawing.
-- `src/app/xtb/ts/scheme/plan/chemistry.rs`: Exact atom/isotope/charge accounting and single-molecule inputs.
-- `src/app/xtb/ts/scheme/profile.rs`: The scheme's common-reference figure uses the same native graphic, model placement, link editing and undo path as a single-arrow energy profile.
+- `src/app/xtb/ts/scheme/plan/mod.rs`: Prepare detached scheme review inputs for the desktop runner.
+- `src/app/xtb/ts/scheme/profile/mod.rs`: Desktop path profile placement, selection and undo.
 - `src/app/xtb/ts/scheme/run.rs`: A scheme owns a queue, while every calculation keeps the ordinary isolated molecule/TS worker boundary.
 - `src/app/xtb/ts/scheme/run/worker.rs`
-- `src/app/xtb/ts/scheme/store.rs`: Attach finished calculations to their drawn molecules.
+- `src/app/xtb/ts/scheme/store.rs`: Store finished calculations from a reaction scheme.
 - `src/app/xtb/ts/scheme/view.rs`: A single setup sheet and the multistep reaction's progress and Path result.
 - `src/app/xtb/ts/thumbnails.rs`: Saved-geometry preparation for the reactant, TS and product profile models.
 - `src/app/xtb/ts/view.rs`: Transition-state path profile and the saved saddle's details.
@@ -335,6 +334,9 @@ explains how the crates and modules fit together.
 - `src/calculation_model/refine.rs`: Prepare a gas-phase refinement and check its coordinates against the drawing.
 - `src/calculation_model/stages.rs`: Select the starting model and prepare, generate and stage its replacement.
 - `src/calculation_model/start.rs`: Blocking start geometry for a transition-state calculation on one molecule.
+- `src/calculation_result.rs`: Convert calculation reports and stage their results as document edits.
+- `src/calculation_result/drawn.rs`: Attach finished results to their drawn species.
+- `src/calculation_result/ordinary.rs`: Build ordinary xTB worker jobs and turn their reports into stored results.
 - `src/calculation_stereo.rs`: Perceive stereo in the explicit geometry of an opened calculation output.
 - `src/canvas.rs`: The molecule canvas
 - `src/canvas/cache.rs`: Canvas-local derived data, invalidated by document contents rather than edit hooks.
@@ -495,6 +497,14 @@ explains how the crates and modules fit together.
 - `src/path_orbitals/symmetry.rs`: Mirror labels, occupations and the verdict of a scan diagram, and the same labels measured along a transition-state path.
 - `src/platform.rs`: The keyboard conventions of the system the editor runs on.
 - `src/printing.rs`: Snapshot-based printing.
+- `src/reaction_energy.rs`: Select independent endpoint minima and calculate a reaction's energy.
+- `src/reaction_energy/batch.rs`: Sequence independent endpoint calculations against a single reaction.
+- `src/reaction_profile.rs`: Build and refresh energy profiles from reaction and path calculations.
+- `src/reaction_profile/geometry.rs`: Geometry and bonds shared by arrow profiles and path thumbnails.
+- `src/reaction_profile/path.rs`: Build energy profiles for discovered paths and multistep reaction schemes.
+- `src/reaction_profile/plan.rs`: Read the selected, drawn reaction path without changing the drawing.
+- `src/reaction_profile/plan/chemistry.rs`: Exact atom/isotope/charge accounting and single-molecule inputs.
+- `src/reaction_profile/source.rs`: Resolve the current drawing sources of saved energy profiles.
 - `src/rendering.rs`: Prefer Windows' native DX12 backend before considering software rendering.
 - `src/session.rs`: GUI-free startup arguments and host edit-session ownership.
 - `src/ts_search.rs`: A desktop transition-state search using thread-affine, isolated xTB workers.
@@ -503,6 +513,8 @@ explains how the crates and modules fit together.
 - `src/ts_search/discovery/test_fixtures.rs`: Shared fixtures for ordinary and limited single-arrow searches.
 - `src/ts_search/drawn.rs`: Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
 - `src/ts_search/launch.rs`: Freeze the calculation inputs and saved identity of a reviewed arrow.
+- `src/ts_search/orbitals.rs`: Determine, calculate, and publish orbitals for a transition-state path.
+- `src/ts_search/report.rs`: Convert worker reports into the calculations and path data used by callers.
 - `src/ts_search/test_fixtures.rs`: Shared transition-state search fixtures for the library and desktop tests.
 - `src/updates.rs`: Channel-aware release checks and verified, staged stable updates.
 - `src/updates/browser.rs`: Release checks and links in the browser, where the host page ships updates.
@@ -519,6 +531,7 @@ explains how the crates and modules fit together.
 - `src/xtb_data/arrow/test_fixtures.rs`: Shared mapped reaction drawings for arrow and desktop tests.
 - `src/xtb_data/species.rs`: Drawn species labels, composition and isolated calculation inputs.
 - `src/xtb_data/ts.rs`: Search data used by both the saved-result views and native TS calculations.
+- `src/xtb_data/ts/assessment.rs`: Verify a saved or just-completed transition-state calculation.
 - `src/xtb_pool.rs`: A sendable potential backed by a thread-affine xTB session.
 
 ## reshiki-agent

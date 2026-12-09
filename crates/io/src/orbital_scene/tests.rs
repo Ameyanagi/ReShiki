@@ -210,7 +210,7 @@ fn a_path_builds_the_shown_frame_first_then_outward_together() {
     let early = scene.render(&named_frame("R")).unwrap();
     assert_eq!(scene.drawn(), Some(15));
     assert_eq!(
-        scene.build_next(30),
+        scene.build_next(30, 30),
         Progress {
             remaining: 28,
             nearer: true
@@ -220,7 +220,7 @@ fn a_path_builds_the_shown_frame_first_then_outward_together() {
     assert_ne!(scene.render(&named_frame("R")).unwrap(), early);
     // Then the far end, which brings the reactant nothing nearer.
     assert_eq!(
-        scene.build_next(30),
+        scene.build_next(30, 30),
         Progress {
             remaining: 27,
             nearer: false
@@ -231,15 +231,33 @@ fn a_path_builds_the_shown_frame_first_then_outward_together() {
         .show(&[shown(name("HOMO")), shown(Pick::Localized { ibo: 0 })])
         .unwrap();
     assert_eq!(samples(&scene, 1), [15, 0]);
-    assert_eq!(scene.build_next(30).remaining, 27);
+    assert_eq!(scene.build_next(30, 30).remaining, 27);
     assert_eq!(samples(&scene, 1), [15, 0, 29]);
-    assert_eq!(scene.build_next(30).remaining, 26);
+    assert_eq!(scene.build_next(30, 30).remaining, 26);
     assert_eq!(samples(&scene, 0), [15, 0, 29, 1]);
     assert_eq!(samples(&scene, 1), [15, 0, 29, 1]);
     // A single geometry has nothing to build in the background.
     let mut single = open("butadiene.rsk");
     single.show(&[shown(name("HOMO"))]).unwrap();
-    assert_eq!(single.build_next(30), Progress::default());
+    assert_eq!(single.build_next(30, 30), Progress::default());
+}
+
+#[test]
+fn an_idle_path_builds_both_ends_from_a_frame_between_them() {
+    let mut scene = open("claisen-path.rsk");
+    scene.show(&[shown(name("HOMO"))]).unwrap();
+    scene.render(&at(FrameRef::Index(20))).unwrap();
+    let Source::Path(path) = &scene.source else {
+        unreachable!()
+    };
+    let own = path.nearest(20);
+    // The saddle's sample is built already, so it takes no place of the two.
+    while scene.build_next(2, 2).remaining > 0 {}
+    let mut built = samples(&scene, 0);
+    built.sort();
+    let mut ends = [0, own, 15, 29];
+    ends.sort();
+    assert_eq!(built, ends);
 }
 
 #[test]
@@ -251,14 +269,16 @@ fn a_path_keeps_only_the_window_near_the_frame_drawn_last_and_builds_a_key_once(
         ..shown(name("HOMO"))
     };
     scene.show(&[shown(name("HOMO")), recoloured]).unwrap();
-    // The window: the frame's sample, the ends, the saddle's, then two either
-    // side of the frame's.
+    // The window: the frame's sample, the ends, then outward from the frame's,
+    // six in all, and the saddle's, built when shown and always kept.
     let window = |scene: &Scene, frame: usize| -> Vec<usize> {
         let Source::Path(path) = &scene.source else {
             unreachable!()
         };
         let mut window = path_animation::build_order(30, 15, path.nearest(frame));
+        window.retain(|&s| s != 15);
         window.truncate(6);
+        window.push(15);
         window.sort();
         window
     };
@@ -268,15 +288,27 @@ fn a_path_keeps_only_the_window_near_the_frame_drawn_last_and_builds_a_key_once(
         built
     };
     scene.render(&at(FrameRef::Index(20))).unwrap();
-    while scene.build_next(5).remaining > 0 {}
+    while scene.build_next(5, 5).remaining > 0 {}
     let early = window(&scene, 20);
     assert_eq!(built(&scene), early);
     // Moving on drops the samples only the old window held.
     scene.render(&at(FrameRef::Index(100))).unwrap();
-    while scene.build_next(5).remaining > 0 {}
+    while scene.build_next(5, 5).remaining > 0 {}
     let late = window(&scene, 100);
     assert_eq!(built(&scene), late);
     assert!(early.iter().any(|s| !late.contains(s)));
+    // A playing path builds only the frame's own sample, and keeps the rest.
+    scene.render(&at(FrameRef::Index(20))).unwrap();
+    let Source::Path(path) = &scene.source else {
+        unreachable!()
+    };
+    let own = path.nearest(20);
+    assert!(!late.contains(&own));
+    assert_eq!(scene.build_next(0, 30).remaining, 0);
+    assert_eq!(scene.build_next(0, 30), Progress::default());
+    let mut played = [late, vec![own]].concat();
+    played.sort();
+    assert_eq!(built(&scene), played);
 }
 
 #[test]
@@ -459,7 +491,7 @@ fn scene_path_frame(scene: &mut Scene, frame: usize, rotation: [f32; 4], theme: 
         ..View::default()
     };
     scene.render(&view).unwrap();
-    scene.build_next(30);
+    scene.build_next(30, 30);
     scene.render(&view).unwrap()
 }
 

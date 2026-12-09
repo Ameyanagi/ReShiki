@@ -42,8 +42,15 @@ mod discovery;
 mod drawn;
 #[doc(hidden)]
 pub mod launch;
-pub use discovery::{Discovered, DiscoveredEdge, DiscoveredGap};
+pub mod orbitals;
+mod report;
+pub use crate::xtb_data::ts::{
+    Assessment, AssessmentIssue, DiscoveredGap, DiscoveredMinimum, DiscoveredPath,
+    DiscoveredSegment, assess_result,
+};
+pub use discovery::{Discovered, DiscoveredEdge};
 pub use drawn::Drawings;
+pub use report::{FinishedReport, ReportMetadata, finish_report, finish_scheme_report};
 
 const THERMO_TEMPERATURE_K: f64 = 298.15;
 

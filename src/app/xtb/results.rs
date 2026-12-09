@@ -14,16 +14,13 @@ use reshiki::qcdata::{
     Status, Task, XtbConventions,
 };
 pub(super) use reshiki::xtb_data::species::display_formula;
+pub(crate) use reshiki::xtb_data::xtb68;
 use reshiki_xtb_jobs::OPTIMIZER_SEPARATOR;
 
 mod methods;
 pub(crate) use methods::methods_text;
 
-pub(super) fn method_without_optimizer(method: &str) -> &str {
-    method
-        .split_once(OPTIMIZER_SEPARATOR)
-        .map_or(method, |(base, _)| base)
-}
+pub(super) use reshiki::xtb_data::method_without_optimizer;
 
 /// Shown under the xTB headline.
 pub(crate) const LIMITATIONS: &str = "Semi-empirical: geometries good, frequencies approximate, orbitals qualitative (minimal basis).";
@@ -669,11 +666,6 @@ fn alpha_electrons(orbitals: &Orbitals) -> Option<usize> {
 fn filled(set: &OrbitalSet, occupations: &[f64]) -> Option<usize> {
     (occupations.len() == set.energies_hartree.len())
         .then(|| occupations.iter().sum::<f64>().round() as usize)
-}
-
-/// g-xTB in its own (xtb68) conventions reports the α frontier gap.
-pub(crate) fn xtb68(result: &CalcResult) -> bool {
-    matches!(&result.settings, Settings::Xtb(s) if s.conventions == XtbConventions::Xtb68)
 }
 
 /// LUMO − HOMO (Eh) as the engine reports it: the alpha frontier, except

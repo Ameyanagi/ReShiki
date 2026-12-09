@@ -17,6 +17,7 @@ use reshiki::palette::{Color, Palette};
 use reshiki::qcdata::{
     CalcResult, MappedAtom, TransitionStateMapping, TransitionStateRun, XtbMethod,
 };
+use reshiki::reaction_profile::search_energies;
 use reshiki::reactions::Reaction;
 use reshiki::reactions::ts_plan::{Side, TsPlan, TsPlanError};
 pub(super) use reshiki::xtb_data::arrow::mapped_atom;
@@ -161,7 +162,6 @@ fn send(action: Action) -> Message {
 
 use reshiki::xtb_data::species::drawn_name;
 pub(in crate::app::xtb) use reshiki::xtb_data::species::molecule_name;
-pub(super) use reshiki::xtb_data::species::{authored_molecule_name, compound_label};
 
 #[derive(Clone)]
 pub(super) struct BondChanges(pub(super) TransitionStateMapping);
@@ -312,7 +312,7 @@ pub(super) struct ReactionAnswer<'a> {
     pub(super) result: Option<&'a Arc<CalcResult>>,
     pub(super) stale: bool,
     pub(super) presentation: Option<view::Presentation>,
-    pub(super) endpoint_energy: Option<f64>,
+    pub(super) search_energies: Option<(f64, f64)>,
     pub(super) batch: Option<EndpointResult>,
     batch_refusal: Option<&'a str>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
@@ -473,17 +473,9 @@ impl App {
         reaction: &Reaction,
         shape: (usize, usize),
     ) -> Option<&'static str> {
-        let (target, note) = match shape {
-            (1, 1 | 2) | (2, 2) => (
-                &reaction.products,
-                "Stereochemistry of the drawn product is not checked; compare it with the result.",
-            ),
-            (2, 1) => (
-                &reaction.reactants,
-                "Stereochemistry of the drawn reactant is not checked; compare it with the result.",
-            ),
-            _ => return None,
-        };
+        if !matches!(shape, (1 | 2, 1 | 2)) {
+            return None;
+        }
         let key = ((self.tab.file_epoch, reaction.arrow), self.tab.revision);
         let cache = &self.tab.xtb.ts_card.target_stereo;
         if let Some((at, note)) = cache.get()
@@ -491,15 +483,16 @@ impl App {
         {
             return note;
         }
-        let doc = &self.tab.doc;
-        let defined = target
-            .iter()
-            .flat_map(|participant| reshiki::reactions::molecules(doc, &participant.atoms))
-            .any(|atoms| {
-                reshiki::naming::selected_identity(doc, &atoms)
-                    .is_ok_and(|identity| identity.smiles.contains(['@', '/', '\\']))
-            });
-        let note = defined.then_some(note);
+        let note = reshiki::reactions::review::species::target_stereo_note(
+            &self.tab.doc,
+            reaction,
+            shape,
+            |doc, atoms| {
+                reshiki::naming::selected_identity(doc, atoms)
+                    .ok()
+                    .map(|id| id.smiles)
+            },
+        );
         cache.set(Some((key, note)));
         note
     }
@@ -590,9 +583,8 @@ impl App {
         let stale = result.is_some_and(|result| self.xtb_ts_result_stale_in(doc, result));
         let presentation =
             result.map(|result| view::presentation(result, self.xtb_ts_refinement_session(result)));
-        let endpoint_energy = result
-            .zip(presentation.as_ref())
-            .and_then(|(result, view)| view::path_endpoint_energy(result, view));
+        let search_energies =
+            result.and_then(|result| search_energies(result, presentation.as_ref()?.refined_kcal));
         let (batch, batch_refusal, other_levels) =
             self.xtb_endpoint_result(doc, arrow, result, finishing_serial);
         let batch = batch.or_else(|| {
@@ -605,7 +597,7 @@ impl App {
             result,
             stale,
             presentation,
-            endpoint_energy,
+            search_energies,
             batch,
             batch_refusal,
             linked,
@@ -740,7 +732,7 @@ impl App {
             result,
             stale,
             presentation,
-            endpoint_energy,
+            search_energies,
             batch,
             batch_refusal,
             linked,
@@ -827,6 +819,7 @@ impl App {
                     .on_press(send(Action::ShowPath)),
                 );
         }
+        let endpoint_energy = search_energies.map(|(_, energy)| energy);
         let barrier = presentation
             .as_ref()
             .and_then(|view| view.refined_kcal)
