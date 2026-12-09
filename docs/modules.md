@@ -1259,6 +1259,7 @@ explains how the crates and modules fit together.
 - `crates/qcdata/src/walsh/ibo/localize.rs`: Fourth-power Pipek–Mezey localization on Löwdin populations of the xTB valence basis.
 - `crates/qcdata/src/walsh/ibo/pairs.rs`: Resolve the σ and π components of a two-orbital bond before path tracking.
 - `crates/qcdata/src/walsh/ibo/path.rs`: Localize and phase-align each occupied spin space across successive IRC geometries.
+- `crates/qcdata/src/walsh/ibo/single.rs`: IBO-style localized orbitals of one geometry, and each occupied MO's makeup from them.
 - `crates/qcdata/src/walsh/overlap.rs`: Contracted Gaussian two-center overlaps in canonical xTB AO order.
 - `crates/qcdata/src/walsh/symmetry.rs`: Whole-path mirror symmetry and qualitative Woodward–Hoffmann correlations.
 - `crates/qcdata/src/walsh/symmetry/ao.rs`: Reflection of real solid harmonics.

@@ -4,7 +4,7 @@ Usage: reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gf
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
     [--thermo-temperature K] [--gradient] [--wbo]
-    [--cube DIR [--orbitals LIST] [--spacing BOHR]] FILE.xyz
+    [--cube DIR [--orbitals LIST] [--spacing BOHR]] [--localize ibo] FILE.xyz
 
 Options:
   --task TASK                  Calculate energy (default), gradient, hessian or orbitals.
@@ -15,6 +15,7 @@ Options:
   --cube DIR                   With --task orbitals, write each chosen orbital as a Gaussian cube in DIR.
   --orbitals LIST              Orbitals for --cube: HOMO, LUMO, HOMO-1, LUMO+2 or MO numbers, comma-separated.
   --spacing BOHR               Cube grid spacing, 0.05 to 1 bohr. Defaults to 0.25, coarser for large boxes.
+  --localize METHOD            With --task orbitals, ibo adds IBO-style localized orbitals and each occupied MO's share of them.
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
   --conventions MODE           Use axtb (default) or xtb-6.8 conventions.
@@ -27,6 +28,12 @@ Options:
   --max-iter N                 Set the SCF iteration limit (default 250).
   --scf-retry K[:N]            Retry at K kelvin (optional N iterations). No rung may go below an explicitly given --etemp.
   --threads N                  Use 1 to 64 worker threads (default 1).
+
+--localize ibo adds an "ibos" object. Its orbitals are the IBO-style localized
+orbitals (lone pairs, bonds, π systems) with atom populations and AO coefficients.
+Each mo_weights row splits one occupied MO over them: weights sum to 1 over the
+MO's own spin, and mo is its row in orbitals (0-based), as the MO diagram numbers it.
+Virtual MOs, the LUMO and above, have no weights.
 
 Use calculate for the compact calculation summary.
 See docs/xtb-worker.md (Command line)

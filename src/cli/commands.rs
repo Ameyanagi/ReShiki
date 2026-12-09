@@ -703,7 +703,7 @@ const CALC: CommandSpec = CommandSpec {
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
     [--thermo-temperature K] [--gradient] [--wbo]
-    [--cube DIR [--orbitals LIST] [--spacing BOHR]] FILE.xyz",
+    [--cube DIR [--orbitals LIST] [--spacing BOHR]] [--localize ibo] FILE.xyz",
     options: &[
         OptionSpec {
             flag: "--task",
@@ -765,6 +765,14 @@ const CALC: CommandSpec = CommandSpec {
             flag: "--spacing",
             value: Some("BOHR"),
             help: "Cube grid spacing, 0.05 to 1 bohr. Defaults to 0.25, coarser for large boxes.",
+            default: None,
+            sets: None,
+            equivalent: None,
+        },
+        OptionSpec {
+            flag: "--localize",
+            value: Some("METHOD"),
+            help: "With --task orbitals, ibo adds IBO-style localized orbitals and each occupied MO's share of them.",
             default: None,
             sets: None,
             equivalent: None,
@@ -1552,7 +1560,12 @@ fn calc_help() -> String {
     let mut text = format!("Usage: {}\n\n", CALC.usage);
     text.push_str(&option_help(&CALC, 28));
     text.push_str(
-        "\nUse calculate for the compact calculation summary.\nSee docs/xtb-worker.md (Command line)\n",
+        "\n--localize ibo adds an \"ibos\" object. Its orbitals are the IBO-style localized\n\
+orbitals (lone pairs, bonds, π systems) with atom populations and AO coefficients.\n\
+Each mo_weights row splits one occupied MO over them: weights sum to 1 over the\n\
+MO's own spin, and mo is its row in orbitals (0-based), as the MO diagram numbers it.\n\
+Virtual MOs, the LUMO and above, have no weights.\n\
+\nUse calculate for the compact calculation summary.\nSee docs/xtb-worker.md (Command line)\n",
     );
     text
 }

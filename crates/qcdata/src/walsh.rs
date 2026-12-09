@@ -8,7 +8,10 @@ pub use character::{
     AtomPopulation, OrbitalCharacter, OrbitalKind, OrbitalLabel, PairPopulation, TrackPoint,
 };
 mod ibo;
-pub use ibo::{IboChange, IboCharacter, IboKind, IboPoint, IboStatus, IboTrack};
+pub use ibo::{
+    IboChange, IboCharacter, IboKind, IboPoint, IboStatus, IboTrack, LocalOrbital, Localized,
+    MoMakeup, localize_geometry,
+};
 mod overlap;
 pub mod symmetry;
 mod tracking;

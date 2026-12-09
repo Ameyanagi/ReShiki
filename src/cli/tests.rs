@@ -944,6 +944,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             thermo_temperature_k: None,
             threads: 1,
             cube: None,
+            localize: false,
         }))
     );
     assert_eq!(
@@ -973,6 +974,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             thermo_temperature_k: None,
             threads: 1,
             cube: None,
+            localize: false,
         }))
     );
     assert_eq!(
@@ -998,6 +1000,7 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             thermo_temperature_k: None,
             threads: 1,
             cube: None,
+            localize: false,
         }))
     );
     for tokens in [
@@ -1185,6 +1188,35 @@ async fn calc_rejects_retries_below_explicit_etemp_before_io() {
             err,
             "reshiki: --scf-retry temperature must be at least the explicit --etemp\n"
         );
+    }
+}
+
+#[test]
+fn calc_localizes_only_the_orbitals_task() {
+    let localize = |tokens: &[&str]| match parsed(tokens) {
+        Ok(Command::Calc(calc)) => Ok(calc.localize),
+        Ok(other) => panic!("{other:?}"),
+        Err(error) => Err(error),
+    };
+    assert_eq!(
+        localize(&["calc", "--task", "orbitals", "w.xyz"]),
+        Ok(false)
+    );
+    assert_eq!(
+        localize(&["calc", "--task", "orbitals", "--localize", "ibo", "w.xyz"]),
+        Ok(true)
+    );
+    for (tokens, error) in [
+        (
+            &["calc", "--localize", "ibo", "w.xyz"][..],
+            "--localize needs --task orbitals",
+        ),
+        (
+            &["calc", "--task", "orbitals", "--localize", "boys", "w.xyz"],
+            "--localize must be ibo",
+        ),
+    ] {
+        assert_eq!(localize(tokens), Err(error.into()), "{tokens:?}");
     }
 }
 

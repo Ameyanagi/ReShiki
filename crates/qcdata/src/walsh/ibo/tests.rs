@@ -411,3 +411,73 @@ fn an_axial_lone_pair_next_to_a_sigma_bond_does_not_get_a_pi_label() {
         assert_eq!(tracks[1].changes[0].character.name, expected);
     }
 }
+
+impl Molecule {
+    fn localize_geometry(&self) -> super::Localized {
+        let symbols: Vec<_> = self.symbols.iter().map(String::as_str).collect();
+        super::localize_geometry(self.frame.clone(), &self.xyz, &symbols).unwrap()
+    }
+}
+
+#[test]
+fn each_occupied_mo_is_a_unit_mix_of_the_geometry_ibos() {
+    for (name, occupied) in [("water", 4), ("ethylene", 6), ("benzene", 15)] {
+        let l = Molecule::fixture(name).localize_geometry();
+        assert_eq!(l.orbitals.len(), occupied);
+        let mos: Vec<_> = l.makeup.iter().map(|m| m.mo).collect();
+        assert_eq!(mos, (0..occupied).collect::<Vec<_>>(), "{name}");
+        for m in &l.makeup {
+            assert!(
+                (m.weights.iter().sum::<f64>() - 1.).abs() < 1e-4,
+                "{name} {}",
+                m.mo
+            );
+        }
+    }
+    // Water: two lone pairs on O, then the two O–H σ bonds.
+    let water = Molecule::fixture("water").localize_geometry();
+    let kinds: Vec<_> = water.orbitals.iter().map(|o| o.character.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            IboKind::LonePair,
+            IboKind::LonePair,
+            IboKind::Sigma,
+            IboKind::Sigma
+        ]
+    );
+    // Ethylene's HOMO is the C=C π bond; benzene's two HOMOs (e1g) are the π set.
+    let pi = |l: &super::Localized, mo: usize, kind| {
+        let m = &l.makeup[mo];
+        (l.orbitals.iter().zip(&m.weights))
+            .filter(|(o, _)| o.character.kind == kind)
+            .map(|(_, w)| w)
+            .sum::<f64>()
+    };
+    let ethylene = Molecule::fixture("ethylene").localize_geometry();
+    assert!(pi(&ethylene, 5, IboKind::Pi) > 0.99);
+    assert!(pi(&ethylene, 4, IboKind::Pi) < 0.01);
+    let benzene = Molecule::fixture("benzene").localize_geometry();
+    for mo in [13, 14] {
+        assert!(pi(&benzene, mo, IboKind::DelocalizedPi) > 0.99, "{mo}");
+    }
+}
+
+#[test]
+fn open_shell_mos_mix_only_ibos_of_their_spin() {
+    let mut mol = Molecule::fixture("water");
+    let s = &mut mol.frame.channels[0];
+    s.occupations.iter_mut().for_each(|q| *q *= 0.5);
+    s.shared_beta = s.occupations.clone();
+    s.shared_beta[3] = 0.;
+    let l = mol.localize_geometry();
+    let count = |spin| l.makeup.iter().filter(|m| m.spin == Some(spin)).count();
+    assert_eq!((count(Spin::Alpha), count(Spin::Beta)), (4, 3));
+    for m in &l.makeup {
+        for (o, w) in l.orbitals.iter().zip(&m.weights) {
+            assert!(o.spin == m.spin || *w == 0.);
+        }
+        assert!((m.weights.iter().sum::<f64>() - 1.).abs() < 1e-4);
+    }
+    assert!(l.orbitals.iter().all(|o| o.occupation == 1.));
+}
