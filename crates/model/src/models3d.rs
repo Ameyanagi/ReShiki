@@ -1735,12 +1735,20 @@ fn placement_bounds(
 }
 
 /// The document version a drawing's models need: none without models,
+/// [`crate::document::COMPUTED_ESP`] for computed ESP surfaces,
 /// [`crate::document::CUBE_SURFACES`] for sampled cube fields,
 /// [`crate::document::MODEL_POLISH`] for generated chemistry or label settings,
 /// [`crate::document::ORTEP`] for thermal ellipsoid settings,
 /// [`crate::document::CRYSTALS`] for imported cells or sites, else
 /// [`crate::document::MODELS_3D`].
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
+    if models
+        .iter()
+        .filter_map(|model| model.volume.as_ref())
+        .any(|volume| volume.computed.is_some())
+    {
+        return Some(crate::document::COMPUTED_ESP);
+    }
     if models.iter().any(|model| model.volume.is_some()) {
         return Some(crate::document::CUBE_SURFACES);
     }
@@ -2055,6 +2063,12 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     let mut cube_samples = 0;
     for volume in doc.models.iter().filter_map(|m| m.volume.as_ref()) {
         volume.validate()?;
+        if volume.computed.is_some() && doc.version < crate::document::COMPUTED_ESP {
+            return Err(format!(
+                "Computed ESP surfaces need document version {} or later",
+                crate::document::COMPUTED_ESP
+            ));
+        }
         cube_samples += volume.sample_count();
         if cube_samples > surface::volume::MAX_VALUES * 2 {
             return Err("The drawing has reached its cube sample limit".into());
@@ -3861,7 +3875,7 @@ fn push_model(doc: &Document, model: &Model3d, out: &mut Vec<Primitive>) -> Opti
 
 /// The potential scale shares the model's bounds, so it travels with figures
 /// in the drawing and in vector or raster exports.
-type LegendStyle = (u32, u32, [u8; 3]);
+type LegendStyle = (u32, u32, surface::volume::EspUnits, [u8; 3]);
 
 thread_local! {
     static CUBE_LEGENDS: std::cell::RefCell<Vec<(LegendStyle, Vec<Primitive>)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -3870,12 +3884,19 @@ thread_local! {
 }
 
 fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec<Primitive> {
+    let Some(units) = model
+        .volume
+        .as_ref()
+        .and_then(|volume| Some(volume.esp_units(volume.placed?.esp?)))
+    else {
+        return vec![];
+    };
     let Some(limit) = surface::draw::esp_limit(doc, model) else {
         return vec![];
     };
     let width = hi.x - lo.x;
     let color = doc.canvas_theme.color([24, 24, 24]);
-    let key = (width.to_bits(), limit.to_bits(), color);
+    let key = (width.to_bits(), limit.to_bits(), units, color);
     let mut ink = CUBE_LEGENDS.with_borrow_mut(|cache| {
         if let Some(i) = cache.iter().position(|(style, _)| *style == key) {
             let item = cache.remove(i);
@@ -3883,7 +3904,7 @@ fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec
             cache.push(item);
             return ink;
         }
-        let ink = cube_legend_ink(width, limit, color);
+        let ink = cube_legend_ink(width, limit, units, color);
         if cache.len() == 16 {
             cache.remove(0);
         }
@@ -3908,12 +3929,17 @@ fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec
     ink
 }
 
-fn cube_legend_ink(width: f32, limit: f32, color: [u8; 3]) -> Vec<Primitive> {
+fn cube_legend_ink(
+    width: f32,
+    limit: f32,
+    units: surface::volume::EspUnits,
+    color: [u8; 3],
+) -> Vec<Primitive> {
     #[cfg(any(test, feature = "canvas-metrics"))]
     CUBE_LEGEND_BUILDS.set(CUBE_LEGEND_BUILDS.get() + 1);
     let middle = 0.;
     let style = crate::typography::TextStyle::default();
-    let labels = surface::volume::esp_labels(limit);
+    let labels = surface::volume::esp_labels(limit, units);
     let unit_widths = labels
         .each_ref()
         .map(|label| crate::style::styled_text_width(label, 1., &style));

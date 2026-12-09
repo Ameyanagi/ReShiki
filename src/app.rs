@@ -1375,6 +1375,8 @@ impl App {
         if self.xtb_dock_result() != dock_result {
             self.xtb_path_headline(false);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.xtb_esp_sync();
         self.xtb_invalidate_bond_hover();
         let shown = self
             .xtb_vibration_entry()

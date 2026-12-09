@@ -21,6 +21,9 @@ pub fn density_volume(
     workers: usize,
     canceled: &AtomicBool,
 ) -> Result<Option<(Lattice, Vec<f32>)>, String> {
+    if canceled.load(Ordering::Relaxed) {
+        return Err("Density calculation canceled".into());
+    }
     if !iso.is_finite() || iso <= 0. {
         return Err("The density isovalue must be finite and positive".into());
     }
@@ -28,6 +31,9 @@ pub fn density_volume(
     let mut offset = 0;
     let mut shells = Vec::new();
     for s in &basis.shells {
+        if canceled.load(Ordering::Relaxed) {
+            return Err("Density calculation canceled".into());
+        }
         let count = s.n_functions();
         let centre = frame.positions_angstrom[s.atom as usize].map(|x| x / ANGSTROM_PER_BOHR);
         let bound = rows

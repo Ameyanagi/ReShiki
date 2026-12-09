@@ -27,6 +27,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 mod conformers;
+pub(super) mod esp;
 mod history;
 pub(super) mod level;
 pub(super) mod orbitals;
@@ -98,6 +99,7 @@ pub(crate) enum Action {
     ApplyAnyway,
     Discard,
     Palette(palette::Action),
+    Esp(esp::Action),
     Orbitals(orbitals::Action),
     /// The card's Conformers fields and the Conformers tab.
     Conformers(conformers::Action),
@@ -175,6 +177,8 @@ pub(crate) struct State {
     selection_hint: Option<String>,
     serial: u64,
     pub(super) palette: palette::Palette,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) esp: Option<esp::Active>,
     conformer_stereo: std::cell::RefCell<conformers::CardStereo>,
     ts_card: ts::card::State,
     scheme: Option<ts::scheme::State>,
@@ -600,6 +604,7 @@ impl App {
                 }
                 return task;
             }
+            Action::Esp(action) => return self.xtb_esp_action(action),
             Action::Vibrations(action) => return self.xtb_vibrations_action(action),
             Action::UvVis(action) => return self.xtb_uv_action(action),
             Action::Conformers(action) => return self.xtb_conformers(action),

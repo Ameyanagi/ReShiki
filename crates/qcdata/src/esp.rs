@@ -3,7 +3,7 @@
 mod integrals;
 
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     thread,
 };
 
@@ -118,11 +118,14 @@ impl Potential {
 
     /// Evaluate the ESP at points in bohr, in input order, in hartree per elementary charge.
     /// A point at a positively charged nucleus returns positive infinity, which cannot be stored as a field sample.
+    /// Reports each percentage of completed points crossed by a chunk. Workers may call
+    /// the callback concurrently and percentages can arrive out of order.
     pub fn values(
         &self,
         points_bohr: &[[f64; 3]],
         workers: usize,
         canceled: &AtomicBool,
+        progress: &(dyn Fn(u8) + Sync),
     ) -> Result<Vec<f64>, Error> {
         check_cancel(canceled)?;
         if points_bohr.iter().flatten().any(|x| !x.is_finite()) {
@@ -130,13 +133,20 @@ impl Potential {
         }
         let mut values = vec![0.; points_bohr.len()];
         let workers = worker_count(workers).min(points_bohr.len().div_ceil(32));
+        let completed = AtomicUsize::new(0);
+        let total = points_bohr.len();
         let fill = |points: &[[f64; 3]], out: &mut [f64]| {
             for (points, out) in points.chunks(32).zip(out.chunks_mut(32)) {
-                if canceled.load(Ordering::Relaxed) {
-                    break;
-                }
                 for (&point, value) in points.iter().zip(out) {
+                    if canceled.load(Ordering::Relaxed) {
+                        return;
+                    }
                     *value = self.value(point);
+                }
+                let previous = completed.fetch_add(points.len(), Ordering::Relaxed);
+                let percent = 100 * (previous + points.len()) / total;
+                if percent > 100 * previous / total {
+                    progress(percent as u8);
                 }
             }
         };

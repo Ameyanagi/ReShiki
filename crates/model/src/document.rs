@@ -415,6 +415,8 @@ pub const MO_LAYOUT_STYLES: u32 = 53;
 pub const MO_GROUPED_LAYOUT: u32 = 54;
 /// Placed MO diagrams with labels limited to frontier levels.
 pub const MO_FRONTIER_LABELS: u32 = 55;
+/// Computed ESP surfaces linked to their calculation result.
+pub const COMPUTED_ESP: u32 = 56;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -491,7 +493,8 @@ pub const MO_FRONTIER_LABELS: u32 = 55;
 /// | 53 | Placed MO diagrams with an explicitly chosen level layout. |
 /// | 54 | Placed MO diagrams with side-by-side groups of nearby levels. |
 /// | 55 | Placed MO diagrams with labels limited to frontier levels. |
-pub const VERSION: u32 = MO_FRONTIER_LABELS;
+/// | 56 | Computed electrostatic potential surfaces. |
+pub const VERSION: u32 = COMPUTED_ESP;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -896,6 +899,13 @@ impl Document {
             0
         };
         let drawing_floor = if self
+            .models
+            .iter()
+            .filter_map(|model| model.volume.as_ref())
+            .any(|volume| volume.computed.is_some())
+        {
+            COMPUTED_ESP
+        } else if self
             .science
             .results
             .iter()

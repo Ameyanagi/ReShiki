@@ -374,6 +374,10 @@ impl App {
         self.nmr_leave_tab();
         self.xtb_vibrations_leave();
         self.xtb_irc_leave();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tab.xtb.esp = None;
+        }
         self.xtb_keep_bond_hover(None);
         self.xtb_clear_bond_hover();
         self.xtb_clear_palette_status(None);

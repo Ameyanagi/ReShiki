@@ -15,6 +15,7 @@ const DENSITY_CROP_LEVEL: f32 = 0.5;
 
 /// A cropped density field, its ESP field, and a placement for this isovalue.
 /// The placement indexes the returned fields in order.
+/// The progress callback reports the percentage of sampled ESP points.
 /// A node exactly on a charged nucleus yields positive infinity, which the field rejects.
 pub fn surface_esp(
     lattice: Lattice,
@@ -23,6 +24,7 @@ pub fn surface_esp(
     potential: &Potential,
     workers: usize,
     canceled: &AtomicBool,
+    progress: &(dyn Fn(u8) + Sync),
 ) -> Result<([Arc<Field>; 2], Placement), String> {
     if !iso.is_finite() || iso <= 0. {
         return Err("The density isovalue must be finite and positive".into());
@@ -59,7 +61,7 @@ pub fn surface_esp(
         })
         .collect();
     let values = potential
-        .values(&points, workers, canceled)
+        .values(&points, workers, canceled, progress)
         .map_err(|e| e.to_string())?
         .into_iter()
         .map(|v| v as f32)
