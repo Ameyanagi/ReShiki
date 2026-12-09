@@ -109,11 +109,27 @@ fn moments(a: f64, b: f64, variance: f64, la: usize, lb: usize) -> [[f64; 4]; 4]
     t
 }
 
+/// Primitive pairs with ab·r²/(a+b) above this contribute below e⁻⁵⁰.
+pub(super) const UNSCREENED: f64 = 50.;
+
 pub(super) fn matrix(
     left: &BasisSet,
     a: &[[f64; 3]],
     right: &BasisSet,
     b: &[[f64; 3]],
+    canceled: &impl Fn() -> bool,
+) -> Result<Vec<f64>, Error> {
+    screened(left, a, right, b, UNSCREENED, canceled)
+}
+
+/// [`matrix`], skipping primitive pairs with ab·r²/(a+b) above `cutoff` as the
+/// xTB SCF does, so a same-geometry metric equals the SCF's overlap.
+pub(super) fn screened(
+    left: &BasisSet,
+    a: &[[f64; 3]],
+    right: &BasisSet,
+    b: &[[f64; 3]],
+    cutoff: f64,
     canceled: &impl Fn() -> bool,
 ) -> Result<Vec<f64>, Error> {
     let (left, n) = prepare(left, a)?;
@@ -134,7 +150,7 @@ pub(super) fn matrix(
                 for &(beta, cb) in &ket.primitives {
                     let sum = alpha + beta;
                     let exponent = alpha * beta * r2 / sum;
-                    if exponent > 50. {
+                    if exponent > cutoff {
                         continue;
                     }
                     let prefactor = ca * cb * (PI / sum).powf(1.5) * (-exponent).exp();

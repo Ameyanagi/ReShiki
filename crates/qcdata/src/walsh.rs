@@ -130,6 +130,11 @@ pub struct WalshDiagram {
     /// records lack this flag; populated older IBO caches imply completion.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     ibo_empty: bool,
+    /// The SCF's primitive-pair overlap screening, so the localization metric
+    /// is the overlap the MOs are normalized in ([`localize_geometry`]).
+    /// Paths leave it unset and screen at `overlap::UNSCREENED`.
+    #[serde(skip)]
+    primitive_cutoff: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -223,6 +228,7 @@ impl WalshDiagram {
             ibos: self.ibos.iter().map(IboTrack::light).collect(),
             ibo_warning: self.ibo_warning.clone(),
             ibo_empty: self.ibo_empty,
+            primitive_cutoff: self.primitive_cutoff,
             tracks: self.tracks.clone(),
             crossings: self.crossings.clone(),
             frames: self

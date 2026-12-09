@@ -140,3 +140,31 @@ fn open_shell_mos_split_over_the_ibos_of_their_own_spin() {
         "{labels:?}"
     );
 }
+
+/// Stretched H₂ at high accuracy screens far more overlap in the SCF (xtb 6.8
+/// conventions cut at ab·r²/(a+b) > 5): the weights must use that same overlap,
+/// in which the MOs are normalized, or the σ weight exceeds 1.
+#[test]
+fn weights_use_the_scf_overlap_screening() {
+    let h2 = "2\nH2 at 3.5 Å\nH 0 0 0\nH 0 0 3.5\n";
+    for extra in [
+        &[
+            "--conventions",
+            "xtb-6.8",
+            "--accuracy",
+            "100",
+            "--etemp",
+            "0",
+        ][..],
+        &["--accuracy", "100", "--etemp", "0"],
+        &["--conventions", "xtb-6.8"],
+    ] {
+        let result = localize(h2, extra);
+        let rows = result["ibos"]["mo_weights"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{extra:?}");
+        let sum: f64 = (rows[0]["ibo_weights"].as_array().unwrap().iter())
+            .map(|w| w.as_f64().unwrap())
+            .sum();
+        assert!((sum - 1.).abs() < 1e-6, "{extra:?}: {sum}");
+    }
+}

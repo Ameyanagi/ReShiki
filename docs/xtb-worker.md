@@ -441,9 +441,12 @@ basis order of `orbitals.basis`. Each `mo_weights` row is one occupied MO:
 diagram level), `label` its name in the MO diagram, and `ibo_weights[j]`
 the squared overlap with `ibos.orbitals[j]`. Weights sum to 1 over the IBOs
 of the MO's own spin; open shells localize α and β separately and give 0 for
-the other spin. `degenerate_with` lists the other MOs of its degenerate set,
-whose individual weights depend on the arbitrary rotation within the set; sum
-them for a stable split. Virtual MOs, the LUMO and above, have no weights. If
+the other spin. `degenerate_with` lists the other MOs of its degenerate set.
+Individual weights within a set depend on the arbitrary rotation inside it, so
+for a stable split sum the rows of a fully occupied set. A set that straddles
+the HOMO–LUMO gap also lists virtual partners, which have no row. Virtual MOs,
+the LUMO and above, have no weights. The overlap used is the SCF's, with its
+screening at the chosen accuracy and conventions, so each row sums to 1. If
 localization fails, for example with fractional occupations at a high
 electronic temperature, `warning` says why and both lists are empty.
 

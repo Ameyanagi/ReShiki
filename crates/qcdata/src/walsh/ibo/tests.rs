@@ -415,7 +415,8 @@ fn an_axial_lone_pair_next_to_a_sigma_bond_does_not_get_a_pi_label() {
 impl Molecule {
     fn localize_geometry(&self) -> super::Localized {
         let symbols: Vec<_> = self.symbols.iter().map(String::as_str).collect();
-        super::localize_geometry(self.frame.clone(), &self.xyz, &symbols).unwrap()
+        // The fixtures' SCF ran at the default accuracy with axtb conventions.
+        super::localize_geometry(self.frame.clone(), &self.xyz, &symbols, 25.).unwrap()
     }
 }
 

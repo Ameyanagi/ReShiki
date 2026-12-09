@@ -132,7 +132,9 @@ pub(super) fn run(
             multiplicity,
             drawing_atoms: vec![],
         };
-        result.insert("ibos".into(), ibos(&frame, orbitals));
+        let cutoff = (command.scf.clone().unwrap_or_default())
+            .primitive_cutoff(command.method, command.conventions);
+        result.insert("ibos".into(), ibos(&frame, orbitals, cutoff));
     }
     if let Some(request) = &command.cube {
         let orbitals = computed
@@ -181,7 +183,11 @@ pub(super) fn run(
 /// MO's squared overlaps with those of its spin. A failed localization is a
 /// warning with empty lists, so the canonical result still prints.
 #[cfg(feature = "xtb")]
-fn ibos(frame: &crate::qcdata::Frame, orbitals: crate::qcdata::Orbitals) -> serde_json::Value {
+fn ibos(
+    frame: &crate::qcdata::Frame,
+    orbitals: crate::qcdata::Orbitals,
+    primitive_cutoff: f64,
+) -> serde_json::Value {
     use crate::path_orbitals::{localized::named, report::names};
     use crate::qcdata::{Spin, walsh};
     use serde_json::json;
@@ -191,7 +197,7 @@ fn ibos(frame: &crate::qcdata::Frame, orbitals: crate::qcdata::Orbitals) -> serd
     let symbols: Vec<_> = names.iter().map(|n| n.symbol).collect();
     let xyz = &frame.positions_angstrom;
     let localized = walsh::OrbitalFrame::from_worker(0, 0., frame, orbitals)
-        .and_then(|f| walsh::localize_geometry(f, xyz, &symbols));
+        .and_then(|f| walsh::localize_geometry(f, xyz, &symbols, primitive_cutoff));
     let method =
         "IBO-style: Pipek–Mezey (fourth power) on Löwdin populations of the xTB valence basis";
     let l = match localized {

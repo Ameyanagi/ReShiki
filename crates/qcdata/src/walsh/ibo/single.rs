@@ -35,12 +35,17 @@ pub struct Localized {
 
 /// Localize the occupied space of `frame` at `xyz` (Å), as the path IBOs do at
 /// each frame, ordered by spin, then character kind, then atoms.
+/// `primitive_cutoff` is the SCF's overlap screening (the worker's
+/// `ScfSettings::primitive_cutoff`): with any other overlap the MOs are not
+/// normalized and their weights do not sum to 1.
 pub fn localize_geometry(
     frame: OrbitalFrame,
     xyz: &[[f64; 3]],
     symbols: &[&str],
+    primitive_cutoff: f64,
 ) -> Result<Localized, Error> {
     let mut diagram = WalshDiagram::new(vec![frame]);
+    diagram.primitive_cutoff = Some(primitive_cutoff);
     diagram.localize(|_| Some(xyz.to_vec()), symbols, || false)?;
     let rank = |spin: Option<Spin>| spin == Some(Spin::Beta);
     let mut orbitals: Vec<_> = (diagram.ibos.into_iter())
@@ -64,7 +69,7 @@ pub fn localize_geometry(
     });
     let frame = &diagram.frames[0];
     let basis = frame.basis.as_ref().ok_or_else(super::invalid)?;
-    let s = overlap::matrix(basis, xyz, basis, xyz, &|| false)?;
+    let s = overlap::screened(basis, xyz, basis, xyz, primitive_cutoff, &|| false)?;
     let n = basis.shells.iter().map(|s| s.n_functions()).sum::<usize>();
     let mut makeup = vec![];
     for (spin, spectrum, occupations) in channels(frame)? {

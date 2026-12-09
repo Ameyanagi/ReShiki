@@ -80,6 +80,7 @@ impl WalshDiagram {
             ibos: vec![],
             ibo_warning: None,
             ibo_empty: false,
+            primitive_cutoff: None,
         }
     }
 
