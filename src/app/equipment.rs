@@ -13,7 +13,7 @@ use iced::{Alignment, Element, Length, Task};
 use reshiki::document::{Document, Point};
 use reshiki::equipment::{
     eval::{Value, resolve},
-    format::{Category, Definition, Gender, HoldKind, Param, Unit},
+    format::{Category, Definition, Gender, HoldKind, Joint, Param, PlugFamily, Unit},
     placed,
     solve::{self, JointRef, Offer, Port, Seat, Snap, adjust},
 };
@@ -52,6 +52,8 @@ pub enum Action {
     Bend(bend::Action),
     Search(String),
     Category(Filter),
+    /// Browse the gas-line parts (true) or the glassware (false).
+    GasLine(bool),
     /// Arm the piece with this key (`id@revision#hash`).
     Arm(String),
     Repeat(bool),
@@ -154,6 +156,8 @@ impl Connect {
 pub struct State {
     pub query: String,
     pub category: Filter,
+    /// The Gas line shelf is shown instead of the glassware.
+    pub gas_line: bool,
     pub armed: Option<Arc<Definition>>,
     pub repeat: bool,
     /// The library shown; all when none.
@@ -190,6 +194,7 @@ impl Default for State {
         Self {
             query: String::new(),
             category: Filter::default(),
+            gas_line: false,
             armed: None,
             repeat: false,
             shelf: None,
@@ -487,6 +492,229 @@ pub fn matches(d: &Definition, query: &str) -> bool {
         .all(|word| fields.iter().any(|field| field.contains(word)))
 }
 
+/// A card in the Equipment browser: a portrait drawing over its name.
+const CARD_WIDTH: f32 = 84.;
+const CARD_PREVIEW: f32 = 92.;
+
+/// Compression, NPT and work-tube parts, and through-bore holders (tube
+/// furnaces and bored-through bulkhead unions): the Gas line shelf.
+pub fn gas_line(d: &Definition) -> bool {
+    d.joints.iter().any(|j| {
+        matches!(
+            j,
+            Joint::Plug {
+                family: PlugFamily::Compression | PlugFamily::Npt | PlugFamily::WorkTube,
+                ..
+            }
+        )
+    }) || d.holds.iter().any(|h| h.kind == HoldKind::ThroughBore)
+}
+
+impl Filter {
+    /// The category's chip, short enough for a few chips a line.
+    fn chip(&self) -> &'static str {
+        match self.0 {
+            None => "All",
+            Some(Category::Flask) => "Flasks",
+            Some(Category::Schlenk) => "Schlenk",
+            Some(Category::Condenser) => "Condensers",
+            Some(Category::Distillation) => "Distillation",
+            Some(Category::Adapter) => "Adapters",
+            Some(Category::Addition) => "Addition",
+            Some(Category::Filtration) => "Filtration",
+            Some(Category::Nmr) => "NMR",
+            Some(Category::Chromatography) => "Chromatography",
+            Some(Category::Vessel) => "Vessels",
+            Some(Category::Heating) => "Heating",
+            Some(Category::Holding) => "Clamps",
+            Some(Category::Other) => "Other",
+        }
+    }
+}
+
+/// A family's choices, volume first: each variant field with more than one
+/// value, its values in number order when they are numbers. A size without
+/// the field offers "Standard".
+fn options(sizes: &[&Entry]) -> Vec<(String, Vec<String>)> {
+    let mut keys: Vec<&String> = (sizes.iter())
+        .flat_map(|e| e.definition.variant.keys())
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys.sort_by_key(|k| *k != "volume_ml");
+    keys.into_iter()
+        .map(|key| {
+            let mut values: Vec<String> = Vec::new();
+            for e in sizes {
+                let value = e.definition.variant.get(key).cloned().unwrap_or_default();
+                if !values.contains(&value) {
+                    values.push(value);
+                }
+            }
+            let numbers: Option<Vec<f64>> = values.iter().map(|v| v.parse().ok()).collect();
+            if let Some(numbers) = numbers {
+                let mut paired: Vec<_> = numbers.into_iter().zip(values).collect();
+                paired.sort_by(|a, b| a.0.total_cmp(&b.0));
+                values = paired.into_iter().map(|(_, v)| v).collect();
+            }
+            (key.clone(), values)
+        })
+        .filter(|(_, values)| values.len() > 1)
+        .collect()
+}
+
+/// "volume_ml" reads "Volume", "filter_diameter" "Filter diameter",
+/// "tube_od" "Tube OD".
+fn option_name(key: &str) -> String {
+    if key == "volume_ml" {
+        return "Volume".into();
+    }
+    key.split('_')
+        .enumerate()
+        .map(|(i, word)| match word {
+            "od" | "id" => word.to_uppercase(),
+            _ if i == 0 => {
+                let mut chars = word.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+            _ => word.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn option_value(key: &str, value: &str) -> String {
+    match (key, value) {
+        (_, "") => "Standard".into(),
+        ("volume_ml", _) => format!("{value} mL"),
+        _ => value.into(),
+    }
+}
+
+/// Variant fields of `d` that are not option rows, volume first, formatted
+/// with [`option_value`] and joined with `" · "`.
+fn fixed_specs(d: &Definition, choices: &[(String, Vec<String>)]) -> String {
+    let is_fixed = |key: &str| !choices.iter().any(|(k, _)| k == key);
+    let volume = d
+        .variant
+        .get("volume_ml")
+        .filter(|_| is_fixed("volume_ml"))
+        .map(|v| option_value("volume_ml", v));
+    let rest = d
+        .variant
+        .iter()
+        .filter(|(k, _)| *k != "volume_ml" && is_fixed(k))
+        .map(|(k, v)| option_value(k, v));
+    volume
+        .into_iter()
+        .chain(rest)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The family's heading: `title(d)`, qualified by the differing part of
+/// its family ID when another family shares the same title.
+fn family_title(d: &Definition, entries: &[Entry]) -> String {
+    let base = title(d);
+    let others: Vec<&str> = (entries.iter())
+        .map(|e| e.definition.as_ref())
+        .filter(|o| o.family != d.family && title(o) == base)
+        .map(|o| o.family.as_str())
+        .collect();
+    if others.is_empty() {
+        return base.to_owned();
+    }
+    fn words(s: &str) -> impl Iterator<Item = &str> {
+        s.split(['-', '_', '/']).filter(|w| !w.is_empty())
+    }
+    let mine: Vec<&str> = words(&d.family).collect();
+    let shared = others
+        .into_iter()
+        .map(|o| {
+            mine.iter()
+                .copied()
+                .zip(words(o))
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+        .min()
+        .unwrap_or(0);
+    let Some(suffix) = mine.get(shared..).filter(|s| !s.is_empty()) else {
+        return base.to_owned();
+    };
+    format!("{base} · {}", suffix.join(" "))
+}
+
+/// "3 pieces · 6 sizes" when families hold several sizes, "3 pieces" when equal.
+fn browser_count(pieces: usize, sizes: usize) -> String {
+    let head = if pieces == 1 {
+        "1 piece".to_owned()
+    } else {
+        format!("{pieces} pieces")
+    };
+    if pieces == sizes {
+        head
+    } else if sizes == 1 {
+        format!("{head} · 1 size")
+    } else {
+        format!("{head} · {sizes} sizes")
+    }
+}
+
+fn show_library_menu(state: &State) -> bool {
+    state.shelf.is_some()
+        || !state.libraries.mine.pieces.is_empty()
+        || !state.libraries.labs.is_empty()
+}
+
+fn shelf_checked(state: &State, gas: bool) -> bool {
+    state.query.trim().is_empty() && state.gas_line == gas
+}
+
+/// The size with `key` set to `value` that keeps most of `current`.
+fn with_value<'a>(
+    sizes: &[&'a Entry],
+    current: &BTreeMap<String, String>,
+    key: &str,
+    value: &str,
+) -> Option<&'a Entry> {
+    let fits: Vec<&Entry> = (sizes.iter().copied())
+        .filter(|e| {
+            e.definition
+                .variant
+                .get(key)
+                .map_or(value.is_empty(), |v| v == value)
+        })
+        .collect();
+    let mut wanted = current.clone();
+    if value.is_empty() {
+        wanted.remove(key);
+    } else {
+        wanted.insert(key.into(), value.into());
+    }
+    closest(&fits, &wanted)
+}
+
+/// The size keeping most of `wanted`, then with fewest fields beyond it (a
+/// missing field reads Standard), the first on a tie.
+fn closest<'a>(sizes: &[&'a Entry], wanted: &BTreeMap<String, String>) -> Option<&'a Entry> {
+    let distance = |e: &Entry| {
+        let variant = &e.definition.variant;
+        (
+            (wanted.iter())
+                .filter(|(k, v)| variant.get(*k) != Some(*v))
+                .count(),
+            (variant.keys())
+                .filter(|k| !wanted.contains_key(*k))
+                .count(),
+        )
+    };
+    sizes.iter().copied().min_by_key(|e| distance(e))
+}
+
 impl App {
     fn armed_piece(&self) -> Option<&Arc<Definition>> {
         self.equipment
@@ -507,6 +735,11 @@ impl App {
             Action::Bend(action) => return self.tube_bend_action(action),
             Action::Search(query) => self.equipment.query = query,
             Action::Category(filter) => self.equipment.category = filter,
+            Action::GasLine(on) => {
+                self.equipment.gas_line = on;
+                self.equipment.category = Filter::default();
+                self.equipment.query.clear();
+            }
             Action::Repeat(on) => self.equipment.repeat = on,
             Action::InsertReducer => {
                 let Some(offer) = self
@@ -548,8 +781,20 @@ impl App {
                 self.status = format!("{} · {how} · Esc cancels", named(&definition));
                 self.error = false;
                 self.tab.connect = None;
+                // A new family's options sit above the cards: bring them into view.
+                let new_family = self.inspector_tab == InspectorTab::Equipment
+                    && (self.armed_piece()).is_none_or(|a| a.family != definition.family);
                 self.equipment.armed = Some(definition);
                 self.tool = Tool::Equipment;
+                if new_family {
+                    return Task::batch([
+                        super::focus_drawing(),
+                        iced::widget::operation::snap_to(
+                            "inspector-content",
+                            iced::widget::operation::RelativeOffset::START,
+                        ),
+                    ]);
+                }
                 return super::focus_drawing();
             }
             Action::Close => {
@@ -1040,17 +1285,14 @@ impl App {
         let state = &self.equipment;
         let libraries = &state.libraries;
         let entries = &libraries.entries;
-        let arm = |e: &Entry| Message::Equipment(Action::Arm(e.key.clone()));
-        let armed = |e: &Entry| {
-            self.armed_piece()
-                .is_some_and(|a| Arc::ptr_eq(a, &e.definition))
-        };
+        let armed = self.armed_piece();
+        let is_armed = |e: &Entry| armed.is_some_and(|a| Arc::ptr_eq(a, &e.definition));
         // A piece shown beside another revision names its revision; one
         // that shares its ID and revision with a different piece names its
         // library, and its content when the library is the same.
         let label = |e: &Entry| {
             let d = &e.definition;
-            let mut out = title(d).to_owned();
+            let mut out = family_title(d, entries);
             let same_id = || {
                 entries
                     .iter()
@@ -1069,64 +1311,198 @@ impl App {
             }
             out
         };
-        let shown: Vec<&Entry> = (entries.iter())
+        let on_shelf: Vec<&Entry> = (entries.iter())
             .filter(|e| state.shelf.is_none_or(|s| e.in_library(s)))
             .collect();
+        // Searching looks through both shelves; browsing shows one.
+        let searching = !state.query.trim().is_empty();
+        let in_scope = |e: &&Entry| searching || gas_line(&e.definition) == state.gas_line;
         let mut categories = vec![Filter(None)];
-        for e in &shown {
+        for e in on_shelf.iter().filter(|e| in_scope(e)) {
             if !categories.contains(&Filter(Some(e.definition.category))) {
                 categories.push(Filter(Some(e.definition.category)));
             }
         }
-        let shelves = libraries.shelves();
-        let shelf = shelves.iter().find(|s| s.source == state.shelf).cloned();
+        // Chips keep the order of the category list, whatever comes first.
+        categories.sort_by_key(|f| f.0.map(|c| c as u8));
+        // A category the shelf, library or search no longer holds shows all.
+        let category = if categories.contains(&state.category) {
+            state.category
+        } else {
+            Filter(None)
+        };
+        let scope = |gas: bool, name: &'static str| {
+            let on = shelf_checked(state, gas);
+            reshiki::accessibility::button(
+                format!(
+                    "equipment-shelf-{}",
+                    if gas { "gas-line" } else { "glassware" }
+                ),
+                name,
+                text(name).size(12).width(Length::Fill).center(),
+            )
+            .checked(on)
+            .width(Length::Fill)
+            .padding([4, 6])
+            .style(segment(on))
+            .on_press(Message::Equipment(Action::GasLine(gas)))
+        };
+        let chips = row(categories.into_iter().map(|f| {
+            let on = category == f;
+            reshiki::accessibility::button(
+                format!(
+                    "equipment-category-{}",
+                    f.chip().to_lowercase().replace(' ', "-")
+                ),
+                f.to_string(),
+                text(f.chip()).size(11),
+            )
+            .checked(on)
+            .padding([3, 8])
+            .style(control(on))
+            .on_press(Message::Equipment(Action::Category(f)))
+            .into()
+        }))
+        .spacing(4);
         let mut body = column![
             row![
                 section("Equipment").width(Length::Fill),
                 command("Done", Message::Equipment(Action::Close)),
             ]
+            .spacing(6)
             .align_y(Alignment::Center),
+            container(row![scope(false, "Glassware"), scope(true, "Gas line")].spacing(2))
+                .padding(2)
+                .width(Length::Fill)
+                .style(segment_track),
             crate::appearance::text_input("Search names and keywords…", &state.query)
                 .on_input(|s| Message::Equipment(Action::Search(s)))
                 .size(12)
                 .padding(8),
-            row![
-                crate::appearance::pick_list(categories, Some(state.category), |f| {
-                    Message::Equipment(Action::Category(f))
-                })
-                .text_size(12)
-                .padding(6)
-                .width(Length::Fill),
+            chips.wrap().vertical_spacing(4),
+        ]
+        .spacing(8);
+        // The library list matters once the user has pieces of their own or a
+        // linked lab folder.
+        if show_library_menu(state) {
+            let shelves = libraries.shelves();
+            let shelf = shelves.iter().find(|s| s.source == state.shelf).cloned();
+            body = body.push(
                 crate::appearance::pick_list(shelves, shelf, |s| {
                     Message::Equipment(Action::Shelf(s))
                 })
                 .text_size(12)
                 .padding(6)
                 .width(Length::Fill),
-            ]
-            .spacing(6),
-        ]
-        .spacing(8);
-        if let Some(d) = self.armed_piece() {
-            let source = (entries.iter())
-                .find(|e| Arc::ptr_eq(&e.definition, d))
-                .map_or(Source::BuiltIn, |e| e.source);
-            let mut card = column![
-                text(named(d)).size(14),
-                checkbox(state.repeat)
-                    .label("Keep placing")
-                    .text_size(12)
-                    .size(14)
-                    .on_toggle(|v| Message::Equipment(Action::Repeat(v))),
-                text(if state.repeat {
-                    "Click again to add another copy. Esc stops."
-                } else {
-                    "Returns to Select after one placement."
-                })
-                .size(11)
-                .style(muted_text),
-            ]
-            .spacing(6);
+            );
+        }
+        if let Some(d) = armed {
+            let armed_entry = (entries.iter()).find(|e| Arc::ptr_eq(&e.definition, d));
+            let source = armed_entry.map_or(Source::BuiltIn, |e| e.source);
+            // The options come from the whole family in the library shown,
+            // whatever the search shows.
+            let library = state.shelf.unwrap_or(source);
+            let sizes: Vec<&Entry> = (entries.iter())
+                .filter(|e| e.in_library(library) && e.definition.family == d.family)
+                .collect();
+            let choices = options(&sizes);
+            let mut heading = column![text(family_title(d, entries)).size(14)].spacing(2);
+            let fixed = fixed_specs(d, &choices);
+            if !fixed.is_empty() {
+                heading = heading.push(text(fixed).size(12).style(muted_text));
+            }
+            let mut card = column![heading].spacing(8);
+            for (key, values) in choices {
+                let current = d.variant.get(&key).cloned().unwrap_or_default();
+                let choices = row(values.iter().filter_map(|value| {
+                    let on = *value == current;
+                    // The checked value keeps the armed piece, revision and all.
+                    let target = if on {
+                        armed_entry?
+                    } else {
+                        with_value(&sizes, &d.variant, &key, value)?
+                    };
+                    let shown = option_value(&key, value);
+                    Some(
+                        reshiki::accessibility::button(
+                            format!("equipment-option-{key}-{}", target.key),
+                            format!("{} {shown}", option_name(&key)),
+                            text(shown).size(11),
+                        )
+                        .checked(on)
+                        .padding([4, 7])
+                        .style(segment(on))
+                        .on_press(Message::Equipment(Action::Arm(target.key.clone())))
+                        .into(),
+                    )
+                }))
+                .spacing(2);
+                card = card.push(
+                    row![
+                        text(option_name(&key)).size(12).width(64),
+                        container(choices.width(Length::Fill).wrap().vertical_spacing(2))
+                            .width(Length::Fill)
+                            .padding(2)
+                            .style(segment_track),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+            }
+            // Copies with the same sizes differ by revision, then by content.
+            let twins: Vec<&Entry> = (sizes.iter().copied())
+                .filter(|e| e.definition.variant == d.variant)
+                .collect();
+            if twins.len() > 1 {
+                let versions = row(twins.iter().map(|e| {
+                    let mut name = format!("r{}", e.definition.revision);
+                    if (twins.iter())
+                        .any(|o| o.key != e.key && o.definition.revision == e.definition.revision)
+                    {
+                        let hash = e.key.rsplit('#').next().unwrap_or_default();
+                        name.push_str(&format!(" · {}", hash.get(..6).unwrap_or(hash)));
+                    }
+                    reshiki::accessibility::button(
+                        format!("equipment-version-{}", e.key),
+                        format!("{} · {name}", label(e)),
+                        text(name).size(11),
+                    )
+                    .checked(is_armed(e))
+                    .padding([4, 7])
+                    .style(segment(is_armed(e)))
+                    .on_press(Message::Equipment(Action::Arm(e.key.clone())))
+                    .into()
+                }))
+                .spacing(2);
+                card = card.push(
+                    row![
+                        text("Version").size(12).width(64),
+                        container(versions.width(Length::Fill).wrap().vertical_spacing(2))
+                            .width(Length::Fill)
+                            .padding(2)
+                            .style(segment_track),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                );
+            }
+            card = card.push(
+                column![
+                    checkbox(state.repeat)
+                        .label("Keep placing")
+                        .text_size(12)
+                        .size(14)
+                        .on_toggle(|v| Message::Equipment(Action::Repeat(v))),
+                    text(if state.repeat {
+                        "Click again to add another copy. Esc stops."
+                    } else {
+                        "Click the drawing to place. Esc cancels."
+                    })
+                    .size(11)
+                    .style(muted_text),
+                ]
+                .spacing(4),
+            );
             if source != Source::BuiltIn {
                 let mut line = row![
                     text(format!(
@@ -1150,105 +1526,72 @@ impl App {
             }
             body = body.push(super::inspector::card(container(card).padding(12)));
         }
-        // Each family of each library once, with its sizes as chips.
-        let mut families: Vec<(&Entry, Vec<&Entry>)> = Vec::new();
-        for e in shown.into_iter().filter(|e| {
-            state.category.0.is_none_or(|c| c == e.definition.category)
+        // Each family of each library once, as a card; sizes are chosen above.
+        let mut families: Vec<Vec<&Entry>> = Vec::new();
+        for e in on_shelf.into_iter().filter(|e| {
+            in_scope(e)
+                && category.0.is_none_or(|c| c == e.definition.category)
                 && matches(&e.definition, &state.query)
         }) {
-            match families.iter_mut().find(|(first, _)| {
-                first.source == e.source && first.definition.family == e.definition.family
+            match families.iter_mut().find(|sizes| {
+                // A library shown alone keeps its shared copies with its own sizes.
+                sizes.first().is_some_and(|first| {
+                    state.shelf.unwrap_or(first.source) == state.shelf.unwrap_or(e.source)
+                        && first.definition.family == e.definition.family
+                })
             }) {
-                Some((_, sizes)) => sizes.push(e),
-                None => families.push((e, vec![e])),
+                Some(sizes) => sizes.push(e),
+                None => families.push(vec![e]),
             }
         }
-        let count: usize = families.iter().map(|(_, sizes)| sizes.len()).sum();
+        let sizes: usize = families.iter().map(Vec::len).sum();
         body = body.push(horizontal_line()).push(
-            text(if count == 1 {
-                "1 piece".to_owned()
-            } else {
-                format!("{count} pieces")
-            })
-            .size(11)
-            .style(muted_text),
+            text(browser_count(families.len(), sizes))
+                .size(11)
+                .style(muted_text),
         );
         let theme = self.tab.doc.canvas_theme;
-        for (first, sizes) in &families {
-            let shown = sizes.iter().copied().find(|e| armed(e)).unwrap_or(*first);
-            let d = &shown.definition;
+        let wanted = armed.map(|d| d.variant.clone()).unwrap_or_default();
+        let cards = families.iter().filter_map(|sizes| {
+            // The armed size, or the one closest to it, so a card shows the
+            // joint size the user is working in.
+            let shown = (sizes.iter().copied().find(|e| is_armed(e)))
+                .or_else(|| closest(sizes, &wanted))?;
+            let on = sizes.iter().any(|e| is_armed(e));
             let preview: Element<'_, Message> = canvas(crate::canvas::TemplateThumbnail(
                 shown.thumbnail(theme),
                 None,
             ))
-            .width(44)
-            .height(44)
+            .width(CARD_WIDTH - 8.)
+            .height(CARD_PREVIEW)
             .into();
-            let tile = hover_hint(
-                reshiki::accessibility::button(
-                    format!("equipment-{}", shown.key),
-                    label(shown),
-                    preview,
-                )
-                .checked(armed(shown))
-                .padding(4)
-                .width(52)
-                .height(52)
-                .style(control(armed(shown)))
-                .on_press(arm(shown)),
-                name(d).to_owned(),
-                tooltip::Position::Left,
-            );
-            let mut chips = row![].spacing(4);
-            for e in sizes {
-                let d = &e.definition;
-                let size_label = size(d);
-                // A lone piece without sizes needs no chip: its tile arms it.
-                if size_label.is_empty() && sizes.len() == 1 {
-                    continue;
-                }
-                // Two chips of one size name their revision, and two of one
-                // revision the start of their content hash.
-                let twin = |o: &Entry| o.key != e.key && size(&o.definition) == size_label;
-                let mut parts = vec![size_label.clone()];
-                if sizes.iter().any(|o| twin(o)) {
-                    parts.push(format!("r{}", d.revision));
-                }
-                if sizes
-                    .iter()
-                    .any(|o| twin(o) && o.definition.revision == d.revision)
-                {
-                    let hash = e.key.rsplit('#').next().unwrap_or_default();
-                    parts.push(hash.get(..6).unwrap_or(hash).to_owned());
-                }
-                parts.retain(|p| !p.is_empty());
-                let chip = parts.join(" · ");
-                chips = chips.push(
+            Some(
+                hover_hint(
                     reshiki::accessibility::button(
-                        format!("equipment-size-{}", e.key),
-                        format!("{} · {chip}", label(e)),
-                        text(chip).size(11),
+                        format!("equipment-{}", shown.key),
+                        label(shown),
+                        column![
+                            preview,
+                            text(label(shown))
+                                .size(11)
+                                .center()
+                                .width(Length::Fill)
+                                .height(44),
+                        ]
+                        .spacing(2),
                     )
-                    .checked(armed(e))
-                    .padding([3, 7])
-                    .style(control(armed(e)))
-                    .on_press(arm(e)),
-                );
-            }
-            body = body.push(
-                row![
-                    tile,
-                    column![
-                        text(label(shown)).size(12),
-                        chips.wrap().vertical_spacing(4)
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        }
+                    .checked(on)
+                    .padding(4)
+                    .width(CARD_WIDTH)
+                    .style(control(on))
+                    .on_press(Message::Equipment(Action::Arm(shown.key.clone()))),
+                    named(&shown.definition),
+                    tooltip::Position::Bottom,
+                )
+                .into(),
+            )
+        });
+        body = body.push(row(cards).spacing(6).wrap().vertical_spacing(6));
         if families.is_empty() {
             body = body.push(
                 text("No matching equipment. Try another search, category or library.")
