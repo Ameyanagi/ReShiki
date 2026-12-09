@@ -302,4 +302,16 @@ fn density_integrates_to_the_occupied_electron_count_and_pairs_with_dense_esp() 
             assert!(samples.values.iter().any(|v| *v != 0.));
         }
     }
+
+    // A density grid over the full-step budget gets an ESP at twice the step.
+    let fine = Lattice {
+        origin: [1.; 3],
+        axes: [[0.02, 0., 0.], [0., 0.02, 0.], [0., 0., 0.02]],
+        size: [60; 3],
+    };
+    let ([_, esp], _) =
+        surface_esp(fine, vec![1.; 60 * 60 * 60], iso, &potential, 2, &canceled).unwrap();
+    let coarse = esp.data().lattice;
+    assert_eq!(coarse.size, [31; 3]);
+    assert!(coarse.covers(fine));
 }

@@ -6,8 +6,10 @@ use reshiki_qcdata::{ANGSTROM_PER_BOHR, esp::Potential};
 
 use super::{Esp, Field, FieldData, Kind, Lattice, Look, Placement};
 
-// A 2× grid exceeded 3% interpolation error on the cropped GFN2 butadiene surface.
-const ESP_STEP_FACTOR: f64 = 1.;
+// Up to this many cropped density nodes the ESP uses the density step. A 2× step
+// reached 4.5% interpolation error on butadiene (100k nodes) but 1.2% on caffeine
+// (210k), where it cuts the ESP from 16 s to 2 s on eight cores.
+const FULL_STEP_NODES: usize = 120_000;
 // Leave isovalue-slider room down to half the placed value.
 const DENSITY_CROP_LEVEL: f32 = 0.5;
 
@@ -32,8 +34,13 @@ pub fn surface_esp(
         lattice,
         values: density,
     })?;
+    let factor = if lattice.size.iter().product::<usize>() <= FULL_STEP_NODES {
+        1.
+    } else {
+        2.
+    };
     let intervals = lattice.size.map(|n| (n - 1) as f64);
-    let size = intervals.map(|n| (n / ESP_STEP_FACTOR).ceil() as usize + 1);
+    let size = intervals.map(|n| (n / factor).ceil() as usize + 1);
     // Round the interval count up and fit the step to the original bounds.
     let esp_lattice = Lattice {
         size,
