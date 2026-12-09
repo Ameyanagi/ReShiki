@@ -1,5 +1,5 @@
-//! IBO-style localized orbitals of one geometry, and each occupied MO's
-//! makeup from them there or at a path frame.
+//! IBO-style localized orbitals of one geometry, and the makeup of each
+//! occupied MO, or path frame's occupied track, from the localized orbitals.
 use super::super::{OrbitalFrame, WalshDiagram, overlap};
 use super::{IboCharacter, channels, occupied_rows};
 use crate::{Error, Spin};
