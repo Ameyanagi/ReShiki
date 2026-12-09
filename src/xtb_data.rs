@@ -134,18 +134,19 @@ pub fn valence_spin_warning(
     if core.iter().sum::<u32>() % 2 == 0 {
         return None;
     }
-    let mut odd: Vec<_> = numbers
+    let mut odd: Vec<(u8, u32)> = numbers
         .iter()
         .zip(core)
         .filter(|(_, core)| *core % 2 == 1)
+        .map(|(&z, &core)| (z, core))
         .collect();
     odd.sort_unstable();
     odd.dedup();
     let held = match odd.as_slice() {
-        [(&z, 55)] => format!("{}'s 4f electron", symbol(z)),
-        [(&z, _)] => format!("{}'s 4f electrons", symbol(z)),
+        [(z, 55)] => format!("{}'s 4f electron", symbol(*z)),
+        [(z, _)] => format!("{}'s 4f electrons", symbol(*z)),
         _ => {
-            let symbols: Vec<_> = odd.iter().map(|(&z, _)| symbol(z)).collect();
+            let symbols: Vec<_> = odd.iter().map(|(z, _)| symbol(*z)).collect();
             format!("the 4f electrons of {}", symbols.join(" and "))
         }
     };
