@@ -4193,6 +4193,106 @@ fn a_reopened_two_to_two_card_keeps_its_separated_reaction_energy() {
     assert_eq!(reaction(&reopened), reaction(&app));
 }
 
+/// A 2→2 file written by `ts --rsk`, opened fresh: the card's reaction ΔE
+/// is the separated species', not the complexes', and Place draws the same
+/// profile the command line linked. Runs the built command line.
+#[test]
+fn a_command_line_two_to_two_opens_as_the_desktop_saves_it() {
+    let Some(executable) = std::env::var_os("RESHIKI_NAMING_HELPER") else {
+        return;
+    };
+    let sn2: &[u8] = include_bytes!(
+        "../../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+    );
+    let ethane: &[u8] = include_bytes!(
+        "../../../../tests/fixtures/transition-state-endpoints/ethane-linked-profile.rsk"
+    );
+    let arrow = 19;
+    let run = |input: &[u8]| {
+        let directory = tempfile::tempdir().unwrap();
+        let (source, output) = (
+            directory.path().join("in.rsk"),
+            directory.path().join("out.rsk"),
+        );
+        std::fs::write(&source, input).unwrap();
+        let status = std::process::Command::new(&executable)
+            .args(["--cli", "ts", "--rsk"])
+            .arg(&source)
+            .args([
+                "--method",
+                "gfn2",
+                "--arrow",
+                "19",
+                "--accept-proposed",
+                "-o",
+            ])
+            .arg(&output)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::read(output).unwrap()
+    };
+    // The search, then again with a profile linked to the arrow.
+    let first = Document::from_native_file(&run(sn2)).unwrap();
+    let reaction = reshiki::reactions::preview(&first, arrow).unwrap();
+    let mut graphic =
+        serde_json::from_slice::<serde_json::Value>(ethane).unwrap()["graphics"][0].clone();
+    graphic["id"] = first.next_id().into();
+    graphic["energy_profile"]["source"] = arrow.into();
+    graphic["energy_profile"]["source_key"] =
+        reshiki::reaction_profile::source_key(&first, &reaction).into();
+    let mut input = serde_json::from_slice::<serde_json::Value>(&first.file_json().unwrap()).unwrap();
+    input["graphics"].as_array_mut().unwrap().push(graphic);
+    let mut saved = Document::from_native_file(&run(&serde_json::to_vec(&input).unwrap())).unwrap();
+    let linked = saved
+        .graphics
+        .iter()
+        .position(|graphic| graphic.energy_profile.is_some())
+        .unwrap();
+    let linked = saved.graphics.remove(linked).energy_profile.unwrap();
+
+    let alone = |atoms: &[u64]| {
+        saved
+            .science
+            .results
+            .iter()
+            .find_map(|stored| {
+                let link = saved.science.attachment(stored.attachment)?;
+                let mut drawn: Vec<u64> = link.atoms.iter().flatten().copied().collect();
+                drawn.sort_unstable();
+                (stored.result.task == reshiki::qcdata::Task::Optimize && drawn == atoms)
+                    .then_some(stored.result.energy_hartree?)
+            })
+            .unwrap()
+    };
+    let separated =
+        (alone(&[13, 14, 15, 16, 17]) + alone(&[18]) - alone(&[1]) - alone(&[2, 3, 4, 5, 6]))
+            * reshiki::qcdata::KCAL_PER_HARTREE;
+    let mut app = reaction_app(saved, arrow);
+    let energy = app
+        .xtb_resolve_reaction(&app.tab.doc, arrow, None)
+        .batch
+        .map(|batch| batch.totals.energy)
+        .unwrap();
+    assert!((energy - separated).abs() < 1e-6, "{energy} vs {separated}");
+
+    app.xtb_place_energy_profile(Some(arrow));
+    let placed = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find_map(|graphic| graphic.energy_profile.as_deref())
+        .expect("a profile is placed");
+    assert_eq!(placed.states.len(), linked.states.len());
+    for (placed, linked) in placed.states.iter().zip(&linked.states) {
+        assert_eq!(placed.kind, linked.kind);
+        assert!((placed.energy_kcal - linked.energy_kcal).abs() < 1e-6);
+        assert_eq!(placed.geometry.is_some(), linked.geometry.is_some());
+    }
+    assert_eq!(placed.states.len(), 3, "reactant, TS and product");
+}
+
 /// A saddle at another level than the card shows, as after Refine with
 /// g-xTB, is measured from the separated species at its own level.
 #[test]
