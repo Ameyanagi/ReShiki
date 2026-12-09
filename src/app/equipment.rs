@@ -496,8 +496,8 @@ pub fn matches(d: &Definition, query: &str) -> bool {
 const CARD_WIDTH: f32 = 84.;
 const CARD_PREVIEW: f32 = 92.;
 
-/// Compression, NPT and work-tube parts, tube fittings (bored-through ones
-/// have no plug) and tube furnaces: the Gas line shelf.
+/// Compression, NPT and work-tube parts, and through-bore holders (tube
+/// furnaces and bored-through bulkhead unions): the Gas line shelf.
 pub fn gas_line(d: &Definition) -> bool {
     d.joints.iter().any(|j| {
         matches!(
@@ -507,10 +507,7 @@ pub fn gas_line(d: &Definition) -> bool {
                 ..
             }
         )
-    }) || (d.keywords.iter()).any(|k| {
-        let k = k.to_lowercase();
-        k.contains("tube furnace") || k.contains("tube fitting")
-    })
+    }) || d.holds.iter().any(|h| h.kind == HoldKind::ThroughBore)
 }
 
 impl Filter {
@@ -523,7 +520,7 @@ impl Filter {
             Some(Category::Condenser) => "Condensers",
             Some(Category::Distillation) => "Distillation",
             Some(Category::Adapter) => "Adapters",
-            Some(Category::Addition) => "Stoppers",
+            Some(Category::Addition) => "Addition",
             Some(Category::Filtration) => "Filtration",
             Some(Category::Nmr) => "NMR",
             Some(Category::Chromatography) => "Chromatography",
@@ -566,17 +563,27 @@ fn options(sizes: &[&Entry]) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// "volume_ml" reads "Volume", "filter_diameter" "Filter diameter".
+/// "volume_ml" reads "Volume", "filter_diameter" "Filter diameter",
+/// "tube_od" "Tube OD".
 fn option_name(key: &str) -> String {
     if key == "volume_ml" {
         return "Volume".into();
     }
-    let words = key.replace('_', " ");
-    let mut chars = words.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
+    key.split('_')
+        .enumerate()
+        .map(|(i, word)| match word {
+            "od" | "id" => word.to_uppercase(),
+            _ if i == 0 => {
+                let mut chars = word.chars();
+                chars
+                    .next()
+                    .map(|first| first.to_uppercase().chain(chars).collect())
+                    .unwrap_or_default()
+            }
+            _ => word.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn option_value(key: &str, value: &str) -> String {
@@ -585,6 +592,86 @@ fn option_value(key: &str, value: &str) -> String {
         ("volume_ml", _) => format!("{value} mL"),
         _ => value.into(),
     }
+}
+
+/// Variant fields of `d` that are not option rows, volume first, formatted
+/// with [`option_value`] and joined with `" · "`.
+fn fixed_specs(d: &Definition, choices: &[(String, Vec<String>)]) -> String {
+    let is_fixed = |key: &str| !choices.iter().any(|(k, _)| k == key);
+    let volume = d
+        .variant
+        .get("volume_ml")
+        .filter(|_| is_fixed("volume_ml"))
+        .map(|v| option_value("volume_ml", v));
+    let rest = d
+        .variant
+        .iter()
+        .filter(|(k, _)| *k != "volume_ml" && is_fixed(k))
+        .map(|(k, v)| option_value(k, v));
+    volume
+        .into_iter()
+        .chain(rest)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The family's heading: `title(d)`, qualified by the differing part of
+/// its family ID when another family shares the same title.
+fn family_title(d: &Definition, entries: &[Entry]) -> String {
+    let base = title(d);
+    let others: Vec<&str> = (entries.iter())
+        .map(|e| e.definition.as_ref())
+        .filter(|o| o.family != d.family && title(o) == base)
+        .map(|o| o.family.as_str())
+        .collect();
+    if others.is_empty() {
+        return base.to_owned();
+    }
+    fn words(s: &str) -> impl Iterator<Item = &str> {
+        s.split(['-', '_', '/']).filter(|w| !w.is_empty())
+    }
+    let mine: Vec<&str> = words(&d.family).collect();
+    let shared = others
+        .into_iter()
+        .map(|o| {
+            mine.iter()
+                .copied()
+                .zip(words(o))
+                .take_while(|(a, b)| a == b)
+                .count()
+        })
+        .min()
+        .unwrap_or(0);
+    let Some(suffix) = mine.get(shared..).filter(|s| !s.is_empty()) else {
+        return base.to_owned();
+    };
+    format!("{base} · {}", suffix.join(" "))
+}
+
+/// "3 pieces · 6 sizes" when families hold several sizes, "3 pieces" when equal.
+fn browser_count(pieces: usize, sizes: usize) -> String {
+    let head = if pieces == 1 {
+        "1 piece".to_owned()
+    } else {
+        format!("{pieces} pieces")
+    };
+    if pieces == sizes {
+        head
+    } else if sizes == 1 {
+        format!("{head} · 1 size")
+    } else {
+        format!("{head} · {sizes} sizes")
+    }
+}
+
+fn show_library_menu(state: &State) -> bool {
+    state.shelf.is_some()
+        || !state.libraries.mine.pieces.is_empty()
+        || !state.libraries.labs.is_empty()
+}
+
+fn shelf_checked(state: &State, gas: bool) -> bool {
+    state.query.trim().is_empty() && state.gas_line == gas
 }
 
 /// The size with `key` set to `value` that keeps most of `current`.
@@ -651,6 +738,7 @@ impl App {
             Action::GasLine(on) => {
                 self.equipment.gas_line = on;
                 self.equipment.category = Filter::default();
+                self.equipment.query.clear();
             }
             Action::Repeat(on) => self.equipment.repeat = on,
             Action::InsertReducer => {
@@ -1204,7 +1292,7 @@ impl App {
         // library, and its content when the library is the same.
         let label = |e: &Entry| {
             let d = &e.definition;
-            let mut out = title(d).to_owned();
+            let mut out = family_title(d, entries);
             let same_id = || {
                 entries
                     .iter()
@@ -1244,17 +1332,18 @@ impl App {
             Filter(None)
         };
         let scope = |gas: bool, name: &'static str| {
-            let on = state.gas_line == gas;
+            let on = shelf_checked(state, gas);
             reshiki::accessibility::button(
                 format!(
                     "equipment-shelf-{}",
                     if gas { "gas-line" } else { "glassware" }
                 ),
                 name,
-                text(name).size(11),
+                text(name).size(12).width(Length::Fill).center(),
             )
             .checked(on)
-            .padding([3, 8])
+            .width(Length::Fill)
+            .padding([4, 6])
             .style(segment(on))
             .on_press(Message::Equipment(Action::GasLine(gas)))
         };
@@ -1278,13 +1367,14 @@ impl App {
         let mut body = column![
             row![
                 section("Equipment").width(Length::Fill),
-                container(row![scope(false, "Glassware"), scope(true, "Gas line")].spacing(2))
-                    .padding(2)
-                    .style(segment_track),
                 command("Done", Message::Equipment(Action::Close)),
             ]
             .spacing(6)
             .align_y(Alignment::Center),
+            container(row![scope(false, "Glassware"), scope(true, "Gas line")].spacing(2))
+                .padding(2)
+                .width(Length::Fill)
+                .style(segment_track),
             crate::appearance::text_input("Search names and keywords…", &state.query)
                 .on_input(|s| Message::Equipment(Action::Search(s)))
                 .size(12)
@@ -1292,8 +1382,9 @@ impl App {
             chips.wrap().vertical_spacing(4),
         ]
         .spacing(8);
-        // The library list matters only once pieces come from more than one.
-        if state.shelf.is_some() || entries.iter().any(|e| e.source != Source::BuiltIn) {
+        // The library list matters once the user has pieces of their own or a
+        // linked lab folder.
+        if show_library_menu(state) {
             let shelves = libraries.shelves();
             let shelf = shelves.iter().find(|s| s.source == state.shelf).cloned();
             body = body.push(
@@ -1314,8 +1405,14 @@ impl App {
             let sizes: Vec<&Entry> = (entries.iter())
                 .filter(|e| e.in_library(library) && e.definition.family == d.family)
                 .collect();
-            let mut card = column![text(title(d)).size(14)].spacing(8);
-            for (key, values) in options(&sizes) {
+            let choices = options(&sizes);
+            let mut heading = column![text(family_title(d, entries)).size(14)].spacing(2);
+            let fixed = fixed_specs(d, &choices);
+            if !fixed.is_empty() {
+                heading = heading.push(text(fixed).size(12).style(muted_text));
+            }
+            let mut card = column![heading].spacing(8);
+            for (key, values) in choices {
                 let current = d.variant.get(&key).cloned().unwrap_or_default();
                 let choices = row(values.iter().filter_map(|value| {
                     let on = *value == current;
@@ -1447,15 +1544,11 @@ impl App {
                 None => families.push(vec![e]),
             }
         }
-        let count: usize = families.iter().map(Vec::len).sum();
+        let sizes: usize = families.iter().map(Vec::len).sum();
         body = body.push(horizontal_line()).push(
-            text(if count == 1 {
-                "1 piece".to_owned()
-            } else {
-                format!("{count} pieces")
-            })
-            .size(11)
-            .style(muted_text),
+            text(browser_count(families.len(), sizes))
+                .size(11)
+                .style(muted_text),
         );
         let theme = self.tab.doc.canvas_theme;
         let wanted = armed.map(|d| d.variant.clone()).unwrap_or_default();

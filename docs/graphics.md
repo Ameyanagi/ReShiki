@@ -351,13 +351,14 @@ ground-glass joints, or use an adapter to connect two sizes.
    shows fittings, valves, tubing and tube furnaces.
 2. Search by name or keyword in English or Japanese (`round`, `Liebig`,
    `ナス`, `丸底`, `29/42`), or click a category such as **Condensers**. A
-   search covers both shelves.
-3. Click a card. The piece follows the pointer. If it comes in several sizes,
-   the card above the list shows one row per option, such as **Volume**,
-   **Joint** or **Outlet**; click a value to switch the size and keep the
-   other choices. Click the drawing to place it and return to **Select** and
-   **Properties**, with the piece selected. Turn on **Keep placing** to place
-   several copies, then press Esc to stop.
+   search covers both shelves; clicking **Glassware** or **Gas line** clears
+   the search and switches to that shelf.
+3. Click a card. The piece follows the pointer. The card above the list shows
+   its fixed specifications and, when it comes in several sizes, one row per
+   option such as **Volume**, **Joint** or **Outlet**; click a value to switch
+   the size and keep the other choices. Click the drawing to place it and
+   return to **Select** and **Properties**, with the piece selected. Turn on
+   **Keep placing** to place several copies, then press Esc to stop.
 
 Gas-line valves, regulators and instruments offer **Exterior** and **Section**
 views. Ball and needle valves have selectable positions; check and relief valves

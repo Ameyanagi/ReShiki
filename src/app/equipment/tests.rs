@@ -1368,6 +1368,15 @@ fn add_clips_clips_the_selected_assembly_in_one_undo_step() {
 #[test]
 fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out() {
     let gas = |id: &str| gas_line(&builtin::find(id).unwrap());
+    let gas_count = builtin::catalogue().iter().filter(|d| gas_line(d)).count();
+    let glassware_count = builtin::catalogue().len() - gas_count;
+    assert_eq!((glassware_count, gas_count), (190, 103));
+    for d in builtin::catalogue()
+        .iter()
+        .filter(|d| d.family == "compression-bulkhead-union-bored-through")
+    {
+        assert!(gas_line(d), "{}", d.id);
+    }
     for id in [
         "reshiki/compression-union-1-4",
         "reshiki/compression-bulkhead-union-bored-through-1-4",
@@ -1376,6 +1385,8 @@ fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out
         "reshiki/mass-flow-controller",
         "reshiki/quartz-work-tube-600-32",
         "reshiki/tube-furnace-32",
+        "reshiki/tube-furnace-vertical-32",
+        "reshiki/tube-furnace-body-32",
     ] {
         assert!(gas(id), "{id}");
     }
@@ -1403,6 +1414,13 @@ fn a_family_offers_one_control_per_variant_field_and_keeps_the_other_values() {
     assert!(choices[1].1.contains(&String::new()), "the standard outlet");
     assert_eq!(option_name("volume_ml"), "Volume");
     assert_eq!(option_name("filter_diameter"), "Filter diameter");
+    assert_eq!(option_name("tube_od"), "Tube OD");
+    assert_eq!(option_name("hose_id"), "Hose ID");
+    assert_eq!(option_name("work_tube_od"), "Work tube OD");
+    assert_eq!(option_name("od"), "OD");
+    assert_eq!(option_name("id"), "ID");
+    assert_eq!(option_name("side"), "Side");
+    assert_eq!(option_name("rod"), "Rod");
     assert_eq!(option_value("volume_ml", "50"), "50 mL");
     assert_eq!(option_value("outlet", ""), "Standard");
     // Changing the volume keeps the outlet.
@@ -1470,13 +1488,26 @@ fn every_size_is_reachable_when_sizes_add_different_fields() {
 fn switching_shelves_resets_the_category_and_arming_by_option_keeps_the_family() {
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    assert!(shelf_checked(&app.equipment, false));
+    assert!(!shelf_checked(&app.equipment, true));
     let _ = app.update(Message::Equipment(Action::Category(Filter(Some(
         Category::Condenser,
     )))));
     let _ = app.update(Message::Equipment(Action::GasLine(true)));
     assert!(app.equipment.gas_line);
     assert_eq!(app.equipment.category, Filter::default());
+    assert!(!shelf_checked(&app.equipment, false));
+    assert!(shelf_checked(&app.equipment, true));
+    // Active search covers both shelves, so neither shelf segment is checked;
+    // clicking either shelf clears the search and switches to that shelf.
+    let _ = app.update(Message::Equipment(Action::Search("flask".into())));
+    assert!(!shelf_checked(&app.equipment, false));
+    assert!(!shelf_checked(&app.equipment, true));
+    let _ = app.equipment_panel();
     let _ = app.update(Message::Equipment(Action::GasLine(false)));
+    assert!(app.equipment.query.is_empty());
+    assert!(!app.equipment.gas_line);
+    assert!(shelf_checked(&app.equipment, false));
     let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/liebig-15"))));
     let _ = app.equipment_panel();
     let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/liebig-29"))));
@@ -1484,6 +1515,86 @@ fn switching_shelves_resets_the_category_and_arming_by_option_keeps_the_family()
         app.equipment.armed.as_ref().unwrap().id,
         "reshiki/liebig-29"
     );
+}
+
+#[test]
+fn browser_labels_counts_fixed_specs_and_library_menu_visibility() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    // Addition chip covers all addition glassware, not just stoppers.
+    assert_eq!(Filter(Some(Category::Addition)).chip(), "Addition");
+    // Count line distinguishes families (pieces) from total sizes when they differ.
+    assert_eq!(browser_count(0, 0), "0 pieces");
+    assert_eq!(browser_count(1, 1), "1 piece");
+    assert_eq!(browser_count(3, 3), "3 pieces");
+    assert_eq!(browser_count(1, 4), "1 piece · 4 sizes");
+    assert_eq!(browser_count(3, 6), "3 pieces · 6 sizes");
+    assert_eq!(browser_count(0, 1), "0 pieces · 1 size");
+    // Fixed specs stay visible under the armed heading and vanish when empty.
+    let entries = &app.equipment.libraries.entries;
+    let fixed_for = |id: &str| {
+        let d = builtin::find(id).unwrap();
+        let sizes: Vec<&Entry> = (entries.iter())
+            .filter(|e| e.definition.family == d.family)
+            .collect();
+        fixed_specs(&d, &options(&sizes))
+    };
+    assert_eq!(fixed_for("reshiki/schlenk-flask-100-15"), "100 mL");
+    assert_eq!(fixed_for("reshiki/red-29-15"), "29/42 · 15/25");
+    assert_eq!(
+        fixed_for("reshiki/gas-pressure-reducing-regulator-1-4-npt"),
+        "1/4 in NPT · Downstream control"
+    );
+    assert_eq!(fixed_for("reshiki/rbf-100-15"), "");
+    assert_eq!(fixed_for("reshiki/balloon"), "");
+    // Colliding family titles are disambiguated by their family suffix.
+    let nozzle = builtin::find("reshiki/work-tube-end-seal-32").unwrap();
+    let compression = builtin::find("reshiki/work-tube-end-seal-compression-32-1-4").unwrap();
+    assert_eq!(family_title(&nozzle, entries), "Work-tube end seal");
+    assert_eq!(
+        family_title(&compression, entries),
+        "Work-tube end seal · compression"
+    );
+    let mut by_name: BTreeMap<String, String> = BTreeMap::new();
+    for e in entries {
+        let name = family_title(&e.definition, entries);
+        if let Some(prev) = by_name.insert(name.clone(), e.definition.family.clone()) {
+            assert_eq!(
+                prev, e.definition.family,
+                "duplicate card name {name:?} for {prev} and {}",
+                e.definition.family
+            );
+        }
+    }
+    // Library menu appears whenever My pieces has copies (even of built-ins) or a lab is linked.
+    assert!(!show_library_menu(&app.equipment));
+    let copy = builtin::find("reshiki/rbf-100-15").unwrap();
+    app.equipment.libraries.mine.pieces = vec![copy.clone()];
+    app.equipment.libraries.index();
+    assert!(
+        app.equipment
+            .libraries
+            .entries
+            .iter()
+            .all(|e| e.source == Source::BuiltIn)
+    );
+    assert!(show_library_menu(&app.equipment));
+    let _ = app.equipment_panel();
+    app.equipment.libraries.mine.pieces.clear();
+    app.equipment.libraries.labs.push((
+        PathBuf::from("/labs/Empty lab"),
+        reshiki::piece_library::Folder {
+            pieces: vec![copy],
+            problems: vec![],
+        },
+    ));
+    app.equipment.libraries.index();
+    assert!(show_library_menu(&app.equipment));
+    app.equipment.libraries.labs.clear();
+    app.equipment.libraries.index();
+    assert!(!show_library_menu(&app.equipment));
+    app.equipment.shelf = Some(Source::BuiltIn);
+    assert!(show_library_menu(&app.equipment));
 }
 
 /// Opt-in real-renderer captures of the Equipment browser for review evidence.
