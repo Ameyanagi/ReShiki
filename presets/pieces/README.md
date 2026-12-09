@@ -40,7 +40,7 @@ Each shape has an `id`, a `layer`, a `material`, a `role` and a `path` in SVG pa
 
 - `layer`: `back`, `body`, `inner` or `front`. A setup paints every back layer, then the glass, then the inner layers, then the body details, then every front layer, so one clamp finger passes behind a neck and the other in front.
 - `depth` (−8 to 8) orders shapes within a layer across a setup.
-- `material`: `glass`, `frosted`, `ptfe`, `rubber`, `plastic`, `metal`, `porcelain`, `cork`, `paper`, `silica`, `sand`, `liquid` or `ink` (painted like outlines, for a stopcock bore). `color` overrides the paint.
+- `material`: `glass`, `frosted`, `ptfe`, `rubber`, `plastic`, `metal`, `porcelain`, `cork`, `paper`, `silica`, `sand`, `liquid` or `ink` (painted like outlines, for a stopcock bore). `color` overrides the paint. Filled `frosted` shapes without `color` (and not `style: "shaded"`) automatically receive 45° ground-glass hatching at full size and a flat pale-grey tint in browser cards.
 - `role`: Body-layer `glass` shapes join one silhouette, like fused glass. `solid` paints a fill and an outline, and `fill` paints the interior by itself. Use `detail` for a 0.4 pt line. Preview format 0 also supports `outline` (a 0.6 pt line) and `fine` (a 0.25 pt line for micro tubing, bellows and packing). Liquid regions must sit inside the glass.
 - `style`: `line` or `shaded` limits a shape to one style, such as a highlight.
 - `detail`: optional `full` (canvas/export only) or `card` (simplified icon interior in browser cards only); omit to draw in both.

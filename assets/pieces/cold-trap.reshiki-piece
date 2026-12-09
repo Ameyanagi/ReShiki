@@ -67,7 +67,7 @@
       "depth": 1,
       "material": "ink",
       "role": "detail",
-      "path": "M-6.2 -50.5L-6.2 68.0L6.2 68.0L6.2 -50.5"
+      "path": "M-6.2 -50.5V68.0M6.2 -50.5V68.0"
     },
     {
       "id": "flange-seam",

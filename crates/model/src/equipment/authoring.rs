@@ -360,7 +360,11 @@ impl Draft {
         }
         let values = eval::resolve(&self.definition, &Values::new()).ok()?;
         let evaluated = eval::evaluate(&self.definition, &values).ok()?;
-        let mut shapes: Vec<_> = evaluated.shapes.iter().collect();
+        let mut shapes: Vec<_> = evaluated
+            .shapes
+            .iter()
+            .filter(|s| s.shape.detail != Some(ShapeDetail::Card))
+            .collect();
         let pass = |s: &eval::Drawn<'_>| {
             if s.shape.role == Role::Glass && s.shape.layer == Layer::Body {
                 plan::Pass::Glass

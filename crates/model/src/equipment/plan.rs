@@ -454,7 +454,10 @@ fn piece(
             (Role::Fill, _) | (_, Material::Ink) => Ink::Fill,
             _ => Ink::FillStroke(Weight::Outline),
         };
-        let auto_frosted = s.material == Material::Frosted && s.role.filled() && s.color.is_none();
+        let auto_frosted = s.material == Material::Frosted
+            && s.role.filled()
+            && s.color.is_none()
+            && s.style != Some(StyleKind::Shaded);
         let color = if auto_frosted && settings.card {
             Some(CARD_FROSTED_RGB)
         } else {

@@ -80,6 +80,57 @@ impl<Message> canvas::Program<Message> for TemplateThumbnail<'_> {
 /// and diagonal framing for needle-thin tubes and pipettes.
 pub struct EquipmentThumbnail<'a>(pub &'a Document);
 
+/// Tight world bounds of equipment card primitives without `scene::bounds`'s
+/// 4 pt document halo, so needle-thin tubes keep their true aspect ratio.
+fn tight_card_bounds(prims: &[reshiki::scene::Primitive]) -> (World, World) {
+    fn visit(p: &reshiki::scene::Primitive, lo: &mut World, hi: &mut World, any: &mut bool) {
+        match p {
+            reshiki::scene::Primitive::Path {
+                commands, style, ..
+            } => {
+                let r = style.width() * 0.5;
+                let mut include = |pt: World| {
+                    if *any {
+                        lo.x = lo.x.min(pt.x - r);
+                        lo.y = lo.y.min(pt.y - r);
+                        hi.x = hi.x.max(pt.x + r);
+                        hi.y = hi.y.max(pt.y + r);
+                    } else {
+                        *lo = World::new(pt.x - r, pt.y - r);
+                        *hi = World::new(pt.x + r, pt.y + r);
+                        *any = true;
+                    }
+                };
+                for cmd in commands {
+                    match *cmd {
+                        reshiki::graphics::PathCommand::Move(p)
+                        | reshiki::graphics::PathCommand::Line(p) => include(p),
+                        reshiki::graphics::PathCommand::Cubic(a, b, c) => {
+                            include(a);
+                            include(b);
+                            include(c);
+                        }
+                        reshiki::graphics::PathCommand::Close => {}
+                    }
+                }
+            }
+            reshiki::scene::Primitive::Opacity { alpha, primitive } if *alpha > 0. => {
+                visit(primitive, lo, hi, any);
+            }
+            _ => {}
+        }
+    }
+    let (mut lo, mut hi, mut any) = (World::default(), World::default(), false);
+    for p in prims {
+        visit(p, &mut lo, &mut hi, &mut any);
+    }
+    if any {
+        (lo, hi)
+    } else {
+        reshiki::scene::bounds(prims)
+    }
+}
+
 pub(crate) fn equipment_card_primitives(doc: &Document) -> Vec<reshiki::scene::Primitive> {
     let mut prims: Vec<reshiki::scene::Primitive> = doc
         .graphics
@@ -90,7 +141,7 @@ pub(crate) fn equipment_card_primitives(doc: &Document) -> Vec<reshiki::scene::P
     if prims.is_empty() {
         return reshiki::scene::primitives(doc);
     }
-    let (lo, hi) = reshiki::scene::bounds(&prims);
+    let (lo, hi) = tight_card_bounds(&prims);
     let (w, h) = ((hi.x - lo.x).max(0.01), (hi.y - lo.y).max(0.01));
     let angle_deg = if h > w * 8.0 {
         Some(35.0_f32)
@@ -113,6 +164,22 @@ pub(crate) fn equipment_card_primitives(doc: &Document) -> Vec<reshiki::scene::P
     prims
 }
 
+pub(crate) fn equipment_thumbnail_camera(
+    prims: &[reshiki::scene::Primitive],
+    bounds: Rectangle,
+) -> Camera {
+    let (lo, hi) = tight_card_bounds(prims);
+    let pad = 5.0_f32;
+    let avail_w = (bounds.width - 2. * pad).max(1.);
+    let avail_h = (bounds.height - 2. * pad).max(1.);
+    Camera {
+        center: World::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5),
+        zoom: (avail_w / (hi.x - lo.x).max(18.0))
+            .min(avail_h / (hi.y - lo.y).max(18.0))
+            .min(2.2),
+    }
+}
+
 impl<Message> canvas::Program<Message> for EquipmentThumbnail<'_> {
     type State = PreviewState;
     fn draw(
@@ -128,16 +195,7 @@ impl<Message> canvas::Program<Message> for EquipmentThumbnail<'_> {
                 layered::Frame::new(renderer, bounds.size()).with_canvas(self.0.canvas_theme);
             frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::WHITE);
             let prims = equipment_card_primitives(self.0);
-            let (lo, hi) = reshiki::scene::bounds(&prims);
-            let pad = 5.0_f32;
-            let avail_w = (bounds.width - 2. * pad).max(1.);
-            let avail_h = (bounds.height - 2. * pad).max(1.);
-            let camera = Camera {
-                center: World::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5),
-                zoom: (avail_w / (hi.x - lo.x).max(18.0))
-                    .min(avail_h / (hi.y - lo.y).max(18.0))
-                    .min(2.2),
-            };
+            let camera = equipment_thumbnail_camera(&prims, bounds);
             draw_primitives(&mut frame, &prims, camera, bounds, 0.8);
             frame.finish()
         })
@@ -1698,5 +1756,81 @@ impl canvas::Program<crate::app::Message> for OwnedDrawingPreview {
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         DrawingPreview(&self.0).draw(state, renderer, theme, bounds, cursor)
+    }
+}
+
+#[cfg(test)]
+mod equipment_thumbnail_tests {
+    use super::{Document, World, equipment_card_primitives, equipment_thumbnail_camera};
+    use iced::{Rectangle, Size};
+    use reshiki::equipment::{builtin, placed};
+
+    fn piece_doc(id: &str) -> Document {
+        let mut doc = Document::default();
+        let def = builtin::find(id).unwrap();
+        let mm = placed::world_per_mm(&doc, placed::DEFAULT_PT_PER_MM);
+        let g = placed::graphic(1, def, World::default(), mm);
+        doc.graphics.push(g);
+        doc
+    }
+
+    fn aspect(prims: &[reshiki::scene::Primitive]) -> (f32, f32) {
+        let (lo, hi) = super::tight_card_bounds(prims);
+        ((hi.x - lo.x).max(0.01), (hi.y - lo.y).max(0.01))
+    }
+
+    #[test]
+    fn needle_thin_vertical_and_horizontal_pieces_rotate_diagonally_in_cards() {
+        let tall = piece_doc("reshiki/nmr-tube");
+        let raw_tall = placed::card_primitives(tall.graphics.first().unwrap(), tall.canvas_theme);
+        let (rw, rh) = aspect(&raw_tall);
+        assert!(
+            rh > rw * 8.0,
+            "expected needle-thin vertical piece ({rw} x {rh})"
+        );
+        let (cw, ch) = aspect(&equipment_card_primitives(&tall));
+        assert!(
+            cw > rw * 2.0,
+            "diagonal framing should widen tall piece ({cw} vs {rw})"
+        );
+        assert!(
+            ch < rh,
+            "diagonal framing should shorten tall piece ({ch} vs {rh})"
+        );
+
+        let wide = piece_doc("reshiki/compression-tube-120-1-4");
+        let raw_wide = placed::card_primitives(wide.graphics.first().unwrap(), wide.canvas_theme);
+        let (ww, wh) = aspect(&raw_wide);
+        assert!(
+            ww > wh * 5.0,
+            "expected needle-thin horizontal piece ({ww} x {wh})"
+        );
+        let (_, ch) = aspect(&equipment_card_primitives(&wide));
+        assert!(
+            ch > wh * 2.0,
+            "diagonal framing should heighten wide piece ({ch} vs {wh})"
+        );
+    }
+
+    #[test]
+    fn ordinary_piece_stays_upright_camera_clamps_small_parts_and_non_equipment_falls_back() {
+        let flask = piece_doc("reshiki/rbf-100-15");
+        let raw = placed::card_primitives(flask.graphics.first().unwrap(), flask.canvas_theme);
+        let card = equipment_card_primitives(&flask);
+        assert_eq!(aspect(&raw), aspect(&card));
+
+        let tiny = piece_doc("reshiki/keck-clip-10");
+        let tiny_prims = equipment_card_primitives(&tiny);
+        let card_bounds = Rectangle::new(iced::Point::ORIGIN, Size::new(76.0, 92.0));
+        let tiny_cam = equipment_thumbnail_camera(&tiny_prims, card_bounds);
+        assert!(
+            tiny_cam.zoom <= 2.2 + 1e-6 && tiny_cam.zoom > 1.0,
+            "small fittings zoom in while respecting 2.2 clamp (got {})",
+            tiny_cam.zoom
+        );
+
+        let mut plain = Document::default();
+        plain.add_atom("C", World::new(0., 0.));
+        assert!(!equipment_card_primitives(&plain).is_empty());
     }
 }

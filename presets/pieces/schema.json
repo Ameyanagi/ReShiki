@@ -149,7 +149,8 @@
             "sand",
             "liquid",
             "ink"
-          ]
+          ],
+          "description": "Filled frosted shapes without an explicit color (and not style: shaded) are automatically hatched at 45° at full size and tinted flat pale grey in browser cards."
         },
         "color": {
           "type": "array",
@@ -331,7 +332,8 @@
             "sand",
             "liquid",
             "ink"
-          ]
+          ],
+          "description": "Filled frosted shapes without an explicit color (and not style: shaded) are automatically hatched at 45° at full size and tinted flat pale grey in browser cards."
         },
         "color": {
           "type": "array",

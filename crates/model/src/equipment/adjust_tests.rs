@@ -618,10 +618,27 @@ fn clicking_a_cow_moves_both_side_receivers_and_keeps_the_largest_receiver_ancho
         for ((receiver, outlet, sign), ((before, before_x, before_y), _)) in
             sides.into_iter().zip(initial)
         {
-            let point = port(&doc, cow, outlet).point;
+            let outlet_port = port(&doc, cow, outlet);
+            let neck_port = port(&doc, receiver, "neck");
+            let point = outlet_port.point;
             assert!(
                 ((point[0] - middle[0]) / mm - sign * expected_dx).abs() < 1e-2,
                 "{state} {outlet}: {point:?}"
+            );
+            let (off, turn) = residual(&outlet_port, &neck_port);
+            assert!(
+                off < 1e-3 && turn < 1e-3,
+                "{state} {outlet}: residual {off} mm, {turn}° (neck {:?} vs outlet {:?})",
+                neck_port.point,
+                outlet_port.point
+            );
+            let dir_dot =
+                neck_port.dir[0] * outlet_port.dir[0] + neck_port.dir[1] * outlet_port.dir[1];
+            assert!(
+                (dir_dot + 1.0).abs() < 1e-5,
+                "{state} {outlet}: neck dir {:?} not opposite outlet dir {:?}",
+                neck_port.dir,
+                outlet_port.dir
             );
             let (at, x, y) = frame(&doc, receiver);
             if state == "r2" {
@@ -635,6 +652,14 @@ fn clicking_a_cow_moves_both_side_receivers_and_keeps_the_largest_receiver_ancho
                 assert!(
                     at.distance(before) > 1e-2,
                     "{state} {outlet} should swing with cow"
+                );
+                // Side outlet swings from ±38° in r2 to ±30° in r1/r3 (8° rotation).
+                let cos_turn = f64::from(x.x * before_x.x + x.y * before_x.y)
+                    / (f64::from(x.distance(Point::default()))
+                        * f64::from(before_x.distance(Point::default())));
+                assert!(
+                    (cos_turn.clamp(-1., 1.).acos().to_degrees() - 8.0).abs() < 0.05,
+                    "{state} {outlet}: expected 8° swing"
                 );
             }
         }
