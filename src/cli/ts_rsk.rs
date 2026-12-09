@@ -558,6 +558,9 @@ fn build(
     Ok(start)
 }
 
+/// The separated species a 2→2 run optimized, with their energies.
+type Separated = (Vec<Species>, EndpointResult);
+
 /// A 2→2 search starts, as in the desktop, from its reactants' encounter
 /// complex: the reactants are optimized at the search's level first, then
 /// the complex in the drawing for this route and level is reused, or one is
@@ -572,7 +575,7 @@ fn encounter_start(
     threads: u32,
     cancel: &Cancel,
     diagnostics: &mut dyn FnMut(String),
-) -> Result<(Option<Start>, (Vec<Species>, EndpointResult)), String> {
+) -> Result<(Option<Start>, Separated), String> {
     let mut batch = Batch::new(doc, frozen.arrow, species, task, frozen.search.level)
         .map_err(|_| "Review the reaction species before calculating its barrier".to_owned())?;
     let separated = run_batch(
