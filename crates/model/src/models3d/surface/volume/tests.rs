@@ -258,22 +258,39 @@ fn density_integrates_to_the_occupied_electron_count_and_pairs_with_dense_esp() 
     );
 
     let potential = Potential::new(&frame, &orbitals, &canceled).unwrap();
-    let (fields, placed) = surface_esp(lattice, density, iso, &potential, 2, &canceled).unwrap();
+    let (fields, placed) =
+        surface_esp(lattice, density.clone(), iso, &potential, 2, &canceled).unwrap();
     let mut volume = volume(Vec::from(fields));
     volume.geometry = Arc::new(frame);
     volume.placed = Some(placed);
     let mut volume: Volume = serde_json::from_slice(&serde_json::to_vec(&volume).unwrap()).unwrap();
-    let (density, esp) = volume.pair(0, 1).unwrap();
-    assert_eq!(density.data().kind, Kind::Density);
+    let (density_field, esp) = volume.pair(0, 1).unwrap();
+    assert_eq!(density_field.data().kind, Kind::Density);
     assert_eq!(esp.data().kind, Kind::Potential);
-    assert!(density.data().lattice.covers(esp.data().lattice));
+    let cropped = density_field.data().lattice;
+    assert!(cropped.covers(esp.data().lattice));
+    assert_ne!(cropped.size, lattice.size);
+    let [nx, ny, _] = lattice.size;
+    let lower: [usize; 3] = std::array::from_fn(|i| {
+        ((cropped.origin[i] - lattice.origin[i]) / f64::from(step)).round() as usize
+    });
+    assert!(
+        density
+            .iter()
+            .enumerate()
+            .filter(|&(_, &value)| value >= 0.5 * iso)
+            .all(|(i, _)| {
+                let node = [i % nx, i / nx % ny, i / (nx * ny)];
+                (0..3).all(|j| (lower[j]..lower[j] + cropped.size[j]).contains(&node[j]))
+            })
+    );
     let origin = esp.data().lattice.origin.map(|v| v / ANGSTROM_PER_BOHR);
     let first = potential.values(&[origin], 1, &canceled).unwrap()[0] as f32;
     assert_eq!(esp.data().values[0], first);
     assert_eq!(volume.mapping(0), Some((0, 1)));
     assert_eq!(volume.mapping(1), Some((0, 1)));
 
-    for iso in [iso, 2. * iso] {
+    for iso in [0.5 * iso, iso, 2. * iso] {
         volume.placed.as_mut().unwrap().iso = iso;
         volume.validate().unwrap();
         let meshes = volume.build().unwrap().meshes(1).unwrap();

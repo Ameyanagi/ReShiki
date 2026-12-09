@@ -6,10 +6,12 @@ use reshiki_qcdata::{ANGSTROM_PER_BOHR, esp::Potential};
 
 use super::{Esp, Field, FieldData, Kind, Lattice, Look, Placement};
 
-// Coarser grids exceeded 2% interpolation error on the GFN2 butadiene surface.
+// A 2× grid exceeded 3% interpolation error on the cropped GFN2 butadiene surface.
 const ESP_STEP_FACTOR: f64 = 1.;
+// Leave isovalue-slider room down to half the placed value.
+const DENSITY_CROP_LEVEL: f32 = 0.5;
 
-/// A density field, its ESP field, and a placement for this isovalue.
+/// A cropped density field, its ESP field, and a placement for this isovalue.
 /// The placement indexes the returned fields in order.
 /// A node exactly on a charged nucleus yields positive infinity, which the field rejects.
 pub fn surface_esp(
@@ -23,6 +25,7 @@ pub fn surface_esp(
     if !iso.is_finite() || iso <= 0. {
         return Err("The density isovalue must be finite and positive".into());
     }
+    let (lattice, density) = crop_density(lattice, density, iso * DENSITY_CROP_LEVEL)?;
     let density = Field::try_from(FieldData {
         label: "Electron density".into(),
         kind: Kind::Density,
@@ -77,4 +80,49 @@ pub fn surface_esp(
         }),
     };
     Ok(([Arc::new(density), Arc::new(esp)], placed))
+}
+
+fn crop_density(
+    lattice: Lattice,
+    density: Vec<f32>,
+    cutoff: f32,
+) -> Result<(Lattice, Vec<f32>), &'static str> {
+    if lattice.sample_count() != Some(density.len()) {
+        return Err("The cube field has an invalid voxel grid or sample count");
+    }
+    let [nx, ny, _] = lattice.size;
+    let mut lower = lattice.size;
+    let mut upper = [0; 3];
+    for (i, &value) in density.iter().enumerate() {
+        if !value.is_finite() {
+            return Err("The cube field contains a non-finite sample");
+        }
+        if value >= cutoff {
+            let node = [i % nx, i / nx % ny, i / (nx * ny)];
+            for axis in 0..3 {
+                lower[axis] = lower[axis].min(node[axis].saturating_sub(1));
+                upper[axis] = upper[axis].max((node[axis] + 1).min(lattice.size[axis] - 1));
+            }
+        }
+    }
+    if lower == lattice.size {
+        return Ok((lattice, density));
+    }
+    let size = std::array::from_fn(|i| upper[i] - lower[i] + 1);
+    if size == lattice.size {
+        return Ok((lattice, density));
+    }
+    let mut cropped = Vec::with_capacity(size.iter().product());
+    for z in lower[2]..=upper[2] {
+        for y in lower[1]..=upper[1] {
+            let start = lower[0] + nx * (y + ny * z);
+            cropped.extend_from_slice(&density[start..start + size[0]]);
+        }
+    }
+    let lattice = Lattice {
+        origin: lattice.point(lower.map(|n| n as f64)),
+        size,
+        ..lattice
+    };
+    Ok((lattice, cropped))
 }
