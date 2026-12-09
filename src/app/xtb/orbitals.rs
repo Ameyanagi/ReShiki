@@ -73,6 +73,7 @@ pub(crate) enum Action {
         for_selection: bool,
     },
     ToggleDiagramPicture(u64, u8, usize),
+    DescribeDiagramLevel(u64, u8, usize),
     EditDiagram(u64, DiagramEdit),
     /// Show or fold the isovalue, look, opacity and colors.
     Appearance(bool),
@@ -918,6 +919,9 @@ impl App {
             Action::PlaceDiagram { for_selection } => self.xtb_mo_place(for_selection),
             Action::ToggleDiagramPicture(id, column, index) => {
                 self.xtb_mo_toggle_picture(id, column, index)
+            }
+            Action::DescribeDiagramLevel(id, column, index) => {
+                self.xtb_mo_describe_level(id, column, index);
             }
             Action::EditDiagram(id, edit) => self.xtb_mo_edit(id, edit),
             Action::RemoveFrontier => {

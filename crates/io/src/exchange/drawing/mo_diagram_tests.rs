@@ -145,6 +145,39 @@ fn grouped_mo_diagram_cdxml_preserves_each_level_label_and_bar() {
 }
 
 #[test]
+fn frontier_labels_match_the_scene_in_cdxml() {
+    use crate::graphics::MoLayout;
+
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk"
+    ))
+    .unwrap();
+    let graphic = &mut doc.graphics[0];
+    graphic.mo.as_mut().unwrap().layout = MoLayout::Frontier;
+    let (parts, labels) = graphic.mo_parts(&doc.drawing_style);
+    assert_eq!(parts.iter().filter(|part| part.style.flat_caps).count(), 7);
+    let xml = write(&doc, Options::default()).unwrap();
+    let reopened = crate::chemistry::cdxml::import_cdxml(&xml)
+        .unwrap()
+        .document;
+    let text: Vec<_> = reopened
+        .annotations
+        .iter()
+        .map(|label| label.text.as_str())
+        .collect();
+    assert_eq!(
+        text,
+        labels
+            .iter()
+            .map(|label| label.text.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert!(text.contains(&"HOMO  −8.91"));
+    assert!(text.contains(&"LUMO  1.63"));
+    assert!(!text.iter().any(|label| label.starts_with("HOMO−")));
+}
+
+#[test]
 fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
     let doc = diagram();
     doc.validate().unwrap();

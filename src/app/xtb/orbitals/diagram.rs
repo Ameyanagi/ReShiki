@@ -217,6 +217,13 @@ impl App {
             return;
         }
         if let Some(mo) = diagram(&self.tab.doc, id)
+            && mo.layout == MoLayout::Frontier
+            && self.xtb_mo_result(mo).is_none()
+        {
+            self.xtb_mo_describe_level(id, column, index);
+            return;
+        }
+        if let Some(mo) = diagram(&self.tab.doc, id)
             && let Some(stored) = self.xtb_mo_result(mo)
             && let Some(spectrum) = mo.columns.get(usize::from(column))
             && let Some(orbitals) = &stored.result.orbitals
@@ -236,6 +243,17 @@ impl App {
             self.tab.xtb.orbitals.pending = None;
         }
         self.xtb_mo_toggle_picture(id, column, index);
+    }
+
+    pub(super) fn xtb_mo_describe_level(&mut self, id: u64, column: u8, index: usize) {
+        if self.tab.selected.as_slice() == [id]
+            && let Some(mo) = diagram(&self.tab.doc, id)
+            && mo.layout == MoLayout::Frontier
+            && let Some(description) = mo.level_description(column, index)
+        {
+            self.status = description;
+            self.error = false;
+        }
     }
 
     pub(super) fn xtb_mo_toggle_picture(&mut self, id: u64, column: u8, index: usize) {

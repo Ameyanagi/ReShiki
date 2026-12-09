@@ -3200,7 +3200,7 @@ impl App {
                 row![
                     text("Layout").size(11).width(Length::Fill),
                     crate::appearance::pick_list(
-                        [MoLayout::Aligned, MoLayout::Grouped],
+                        [MoLayout::Aligned, MoLayout::Grouped, MoLayout::Frontier],
                         Some(mo.layout),
                         move |layout| send(DiagramEdit::Restyle(layout)),
                     ),
@@ -3208,6 +3208,23 @@ impl App {
                 .spacing(4)
                 .align_y(Alignment::Center),
             );
+        }
+        if mo.layout == reshiki::graphics::MoLayout::Frontier {
+            body = body.push(text("Orbital levels").size(11));
+            for (column, index) in mo.visible_levels() {
+                if let Some(description) = mo.level_description(column, index) {
+                    body = body.push(
+                        accessible_command(
+                            format!("mo-diagram-level-{id}-{column}-{index}"),
+                            description.clone(),
+                            description,
+                        )
+                        .on_press(Message::Xtb(xtb::Action::Orbitals(
+                            orbitals::Action::DescribeDiagramLevel(id, column, index),
+                        ))),
+                    );
+                }
+            }
         }
         Some(body.spacing(8).into())
     }

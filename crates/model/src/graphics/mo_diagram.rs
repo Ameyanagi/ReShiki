@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::{BracketSides, Graphic, GraphicKind, GraphicStyle, LinePattern, PathCommand};
 use crate::{
     document::{
-        Annotation, Document, MO_AXIS_BREAKS, MO_ENERGY_AXES, MO_GROUPED_LAYOUT, MO_LAYOUT_STYLES,
-        Point, text_angle,
+        Annotation, Document, MO_AXIS_BREAKS, MO_ENERGY_AXES, MO_FRONTIER_LABELS,
+        MO_GROUPED_LAYOUT, MO_LAYOUT_STYLES, Point, text_angle,
     },
     models3d::{self, Model3d, surface::Figure},
     orbital_levels::{Column, DEGENERATE_EV},
@@ -30,6 +30,7 @@ pub enum MoLayout {
     Legacy,
     Aligned,
     Grouped,
+    Frontier,
 }
 
 impl MoLayout {
@@ -44,6 +45,7 @@ impl std::fmt::Display for MoLayout {
             Self::Legacy => "Original",
             Self::Aligned => "Aligned",
             Self::Grouped => "Grouped",
+            Self::Frontier => "Frontier labels",
         })
     }
 }
@@ -205,6 +207,7 @@ impl MoDiagram {
 
     pub(crate) fn file_version(&self) -> u32 {
         match self.layout {
+            MoLayout::Frontier => MO_FRONTIER_LABELS,
             MoLayout::Grouped => MO_GROUPED_LAYOUT,
             MoLayout::Aligned => MO_LAYOUT_STYLES,
             MoLayout::Legacy if BrokenAxis::new(self).is_some() => MO_AXIS_BREAKS,
@@ -265,6 +268,25 @@ impl MoDiagram {
         let below = occupied.saturating_sub(1).saturating_sub(*group.end());
         let above = group.start().saturating_sub(occupied);
         Some((self.below.max(below as u8), self.above.max(above as u8)))
+    }
+
+    /// Visible orbital identities in top-to-bottom order within each column.
+    pub fn visible_levels(&self) -> impl Iterator<Item = (u8, usize)> + '_ {
+        self.columns.iter().enumerate().flat_map(|(column, c)| {
+            shown_levels(c, self.below, self.above)
+                .rev()
+                .map(move |index| (column as u8, index))
+        })
+    }
+
+    /// Full name and energy for a displayed level, even when its label is hidden.
+    pub fn level_description(&self, column: u8, index: usize) -> Option<String> {
+        let c = self.columns.get(usize::from(column))?;
+        if !shown_levels(c, self.below, self.above).contains(&index) {
+            return None;
+        }
+        let energy = *c.energies_ev.get(index)?;
+        Some(format!("{}, {} eV", c.name(index), signed(energy)))
     }
 
     /// Hit a level bar or label using the default drawing style.
@@ -788,7 +810,7 @@ impl Layout {
         let font = style.text_style();
         let em = font.size();
         let aligned = !mo.layout.is_legacy();
-        let grouped = mo.layout == MoLayout::Grouped;
+        let grouped = matches!(mo.layout, MoLayout::Grouped);
         let tick_size = em * 0.82;
         let closed =
             mo.columns.len() == 1 && mo.columns.first().is_some_and(|c| c.label.is_empty());
@@ -1222,17 +1244,35 @@ impl Layout {
                 // A shared label can represent several bars. Place the whole
                 // set's electrons together and keep one position per bar.
                 let side = aligned && g.has_side_electrons(source, em);
+                let unlabeled_side = side && first_label.is_none();
                 if side {
+                    if unlabeled_side {
+                        label_end += em * 0.99;
+                    }
                     let anchor = Point::new(label_end - em * 0.44, g.label_y);
                     side_electrons.push((c.index, *g.levels.start(), anchor));
                     label_end += (level_count(&g.levels) - 1) as f32 * em * SIDE_ELECTRON_STEP_EM;
                 }
-                if let Some(&(index, _)) = g.labels.first() {
+                if let Some(index) = g
+                    .labels
+                    .first()
+                    .map(|&(index, _)| index)
+                    .or_else(|| unlabeled_side.then_some(*g.levels.end()))
+                {
                     let bar_y = g.bar_y(index);
                     let nearby = aligned && label_x - right <= em * 0.85;
-                    if (bar_y - g.label_y).abs() > 0.5 || (!nearby && label_x - right > em * 0.7) {
+                    if unlabeled_side
+                        || (bar_y - g.label_y).abs() > 0.5
+                        || (!nearby && label_x - right > em * 0.7)
+                    {
                         let from = Point::new(right + em * 0.12, bar_y);
-                        let to = Point::new(label_x - em * 0.22, g.label_y);
+                        let to_x = if unlabeled_side {
+                            // End just before the electron marks for a hidden label.
+                            label_x + em * 0.25
+                        } else {
+                            label_x - em * 0.22
+                        };
+                        let to = Point::new(to_x, g.label_y);
                         let leader = if nearby {
                             vec![from, to]
                         } else {
@@ -1254,7 +1294,7 @@ impl Layout {
                             centre: Point::new(c.picture_x, g.bar_y(orbital)),
                             connector: Point::new(
                                 label_end + em * 0.28,
-                                if first_label.is_some() {
+                                if first_label.is_some() || unlabeled_side {
                                     g.label_y
                                 } else {
                                     g.bar_y(orbital)
@@ -1711,6 +1751,11 @@ fn shared_rows(
     closed: bool,
     frontiers: [Option<Location>; 2],
 ) -> (Vec<Vec<Group>>, Vec<f64>) {
+    let label_neighbors = match mo.layout {
+        MoLayout::Legacy => closed,
+        MoLayout::Aligned | MoLayout::Grouped => true,
+        MoLayout::Frontier => false,
+    };
     let mut groups = vec![];
     for (column, c) in mo.columns.iter().enumerate() {
         let shown = shown_levels(c, mo.below, mo.above);
@@ -1722,7 +1767,8 @@ fn shared_rows(
                 .into_iter()
                 .flatten()
                 .find_map(|(i, index)| (i == column && levels.contains(&index)).then_some(index));
-            if let Some(group) = group(c, levels, frontier, closed, mo.layout.is_legacy()) {
+            if let Some(group) = group(c, levels, frontier, label_neighbors, mo.layout.is_legacy())
+            {
                 groups.push((column, group, frontier.is_some()));
             }
         }
@@ -1759,7 +1805,7 @@ fn group(
     c: &Column,
     levels: RangeInclusive<usize>,
     frontier: Option<usize>,
-    closed: bool,
+    label_neighbors: bool,
     legacy: bool,
 ) -> Option<Group> {
     let mut labelled: Vec<_> = [c.homo(), c.lumo()]
@@ -1774,7 +1820,7 @@ fn group(
     };
     let label_index = labelled.first().copied().unwrap_or(nearest_gap);
     let energy = *c.energies_ev.get(frontier.unwrap_or(label_index))?;
-    if (closed || !legacy) && labelled.is_empty() {
+    if label_neighbors && labelled.is_empty() {
         labelled.push(label_index);
     }
     let count = level_count(&levels);
