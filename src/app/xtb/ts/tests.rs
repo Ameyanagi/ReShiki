@@ -4387,7 +4387,7 @@ fn a_profile_keeps_the_saddles_level_after_species_at_another() {
     assert!(app.tab.xtb.run.is_none(), "species only: {}", app.status);
     let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
     assert!(answer.batch.is_some(), "the water species are shown");
-    let endpoint = answer.endpoint_energy.unwrap();
+    let (_, endpoint) = answer.search_energies.unwrap();
     assert!((endpoint - gas).abs() > 1e-3, "the path's product differs");
     send(
         &mut app,
