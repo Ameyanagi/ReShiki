@@ -204,6 +204,7 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
                 name.to_owned()
             };
             Field::try_from(FieldData {
+                surface_iso: None,
                 label,
                 kind: if gradient && i > 0 {
                     Kind::Gradient

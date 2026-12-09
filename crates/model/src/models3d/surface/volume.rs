@@ -104,7 +104,7 @@ impl Lattice {
         }
     }
 
-    fn point(self, p: [f64; 3]) -> [f64; 3] {
+    pub(super) fn point(self, p: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| {
             self.origin[i] + (0..3).map(|j| p[j] * self.axes[j][i]).sum::<f64>()
         })
@@ -183,6 +183,9 @@ pub struct FieldData {
     pub label: String,
     pub kind: Kind,
     pub lattice: Lattice,
+    /// For a potential sampled around one density isovalue, absent nodes are negative zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_iso: Option<f32>,
     #[serde(with = "samples_wire")]
     pub values: Vec<f32>,
 }
@@ -225,7 +228,15 @@ impl TryFrom<FieldData> for Field {
         if data.lattice.sample_count() != Some(data.values.len()) {
             return Err("The cube field has an invalid voxel grid or sample count");
         }
+        if let Some(iso) = data.surface_iso
+            && (data.kind != Kind::Potential || !iso.is_finite() || iso <= 0.)
+        {
+            return Err("The surface ESP field has an invalid isovalue");
+        }
         let mut hash = Sha256::new();
+        if let Some(iso) = data.surface_iso {
+            hash.update(iso.to_le_bytes());
+        }
         for n in data.lattice.size {
             hash.update((n as u64).to_le_bytes());
         }
@@ -280,12 +291,41 @@ impl Field {
     /// Trilinear interpolation in grid coordinates. Roundoff at the outer
     /// faces is clamped to the first or last sample.
     fn sample(&self, point: [f64; 3]) -> f32 {
-        let [nx, ny, _] = self.data.lattice.size;
-        let point: [(usize, f64); 3] = std::array::from_fn(|i| {
+        self.interpolate(self.cell(point))
+    }
+
+    fn cell(&self, point: [f64; 3]) -> [(usize, f64); 3] {
+        std::array::from_fn(|i| {
             let p = point[i].clamp(0., (self.data.lattice.size[i] - 1) as f64);
             let lower = (p as usize).min(self.data.lattice.size[i] - 2);
             (lower, p - lower as f64)
-        });
+        })
+    }
+
+    fn surface_cell(&self, point: [f32; 3]) -> Option<[(usize, f64); 3]> {
+        let [nx, ny, _] = self.data.lattice.size;
+        let offsets = mesh::lattice_offsets(self.data.lattice.size);
+        let [x, y, z] = self.cell(point.map(f64::from));
+        // Either cell sharing a grid face gives the same interpolated value.
+        let cells = |(i, t)| std::iter::once((i, t)).chain((i > 0 && t == 0.).then(|| (i - 1, 1.)));
+        for x in cells(x) {
+            for y in cells(y) {
+                for z in cells(z) {
+                    let base = x.0 + nx * (y.0 + ny * z.0);
+                    if offsets
+                        .iter()
+                        .all(|&d| self.data.values[base + d].to_bits() != (-0.0_f32).to_bits())
+                    {
+                        return Some([x, y, z]);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn interpolate(&self, point: [(usize, f64); 3]) -> f32 {
+        let [nx, ny, _] = self.data.lattice.size;
         let [(x, fx), (y, fy), (z, fz)] = point;
         let at = |dx, dy, dz| f64::from(self.data.values[x + dx + nx * (y + dy + ny * (z + dz))]);
         let lerp = |a, b, t| (1. - t) * a + t * b;
@@ -487,7 +527,11 @@ impl Volume {
         (density != potential
             && matches!(a.data.kind, Kind::Density | Kind::Scalar)
             && matches!(b.data.kind, Kind::Potential | Kind::Scalar)
-            && b.data.lattice.covers(a.data.lattice))
+            && if b.data.surface_iso.is_some() {
+                b.data.lattice == a.data.lattice
+            } else {
+                b.data.lattice.covers(a.data.lattice)
+            })
         .then_some((a, b))
     }
 
@@ -524,7 +568,13 @@ impl Volume {
     fn build_placement(&self, placed: Placement) -> Option<Build> {
         let field = Arc::clone(self.fields.get(placed.field)?);
         let esp = match placed.esp {
-            Some(esp) => Some(Arc::clone(self.pair(placed.field, esp.field)?.1)),
+            Some(esp) => {
+                let field = self.pair(placed.field, esp.field)?.1;
+                if field.data.surface_iso.is_some_and(|iso| iso != placed.iso) {
+                    return None;
+                }
+                Some(Arc::clone(field))
+            }
             None => None,
         };
         (placed.iso.is_finite() && placed.iso > 0.).then_some(Build {
@@ -600,52 +650,86 @@ impl Build {
             mesh.triangles.retain(|_| phase.next() == Some(&true));
             mesh.positive = vec![true; mesh.triangles.len()];
         }
-        for point in &mut mesh.positions {
-            *point = lattice.point(point.map(f64::from)).map(|v| v as f32);
+        let sparse = self
+            .esp
+            .as_ref()
+            .filter(|esp| esp.data.surface_iso.is_some());
+        // For sparse ESP, keep exact grid faces through simplification and sampling.
+        if sparse.is_none() {
+            transform_mesh(&mut mesh, lattice, determinant, inverse);
         }
-        // The inverse transpose transforms lattice normals into Cartesian ones.
-        for normal in &mut mesh.normals {
-            let n: [f64; 3] =
-                std::array::from_fn(|i| (0..3).map(|j| inverse[j][i] * f64::from(normal[j])).sum());
-            let length = n[0].hypot(n[1]).hypot(n[2]);
-            if length > 0. {
-                *normal = n.map(|v| (v / length) as f32);
-            }
-        }
-        if determinant < 0. {
-            for triangle in &mut mesh.triangles {
-                triangle.swap(1, 2);
-            }
-        }
-        let normal = mesh::simplify(&mesh, draw::DETAIL[0]);
-        let turning = mesh::simplify(&normal, draw::turning_detail(atoms));
+        let allows = |point| sparse.is_none_or(|esp| esp.surface_cell(point).is_some());
+        let normal = mesh::simplify_where(&mesh, draw::DETAIL[0], allows);
+        let turning = mesh::simplify_where(&normal, draw::turning_detail(atoms), allows);
         let mut meshes = [normal, turning];
         if let Some(esp) = self.esp {
             let grid = esp.data.lattice;
-            let (_, inverse) = grid
+            let (_, grid_inverse) = grid
                 .interchange()
                 .ok_or("The ESP cube axes are degenerate")?;
             let mut limit = None;
             for mesh in &mut meshes {
-                let values: Vec<_> = mesh
+                let values = mesh
                     .positions
                     .iter()
-                    .map(|point| {
-                        let offset: [f64; 3] =
-                            std::array::from_fn(|i| f64::from(point[i]) - grid.origin[i]);
-                        esp.sample(inverse.map(|row| (0..3).map(|i| row[i] * offset[i]).sum()))
+                    .map(|&point| {
+                        if esp.data.surface_iso.is_some() {
+                            esp.surface_cell(point).map(|cell| esp.interpolate(cell))
+                        } else {
+                            let offset: [f64; 3] =
+                                std::array::from_fn(|i| f64::from(point[i]) - grid.origin[i]);
+                            Some(esp.sample(
+                                grid_inverse.map(|row| (0..3).map(|i| row[i] * offset[i]).sum()),
+                            ))
+                        }
                     })
-                    .collect();
-                let limit = *limit.get_or_insert_with(|| {
-                    let peak = values.iter().map(|v| v.abs()).fold(0., f32::max);
-                    if peak > 0. { peak } else { 0.001 }
-                });
-                mesh.esp = Some(mesh::EspSamples { values, limit });
+                    .collect::<Option<_>>()
+                    .ok_or("The ESP grid does not cover the density surface")?;
+                if esp.data.surface_iso.is_some() {
+                    transform_mesh(mesh, lattice, determinant, inverse);
+                }
+                assign_esp(mesh, values, &mut limit);
             }
         }
         Ok(Arc::new(meshes))
     }
 }
+
+fn transform_mesh(
+    mesh: &mut mesh::Mesh,
+    lattice: Lattice,
+    determinant: f64,
+    inverse: [[f64; 3]; 3],
+) {
+    for point in &mut mesh.positions {
+        *point = lattice.point(point.map(f64::from)).map(|v| v as f32);
+    }
+    // The inverse transpose transforms lattice normals into Cartesian ones.
+    for normal in &mut mesh.normals {
+        let n: [f64; 3] =
+            std::array::from_fn(|i| (0..3).map(|j| inverse[j][i] * f64::from(normal[j])).sum());
+        let length = n[0].hypot(n[1]).hypot(n[2]);
+        if length > 0. {
+            *normal = n.map(|v| (v / length) as f32);
+        }
+    }
+    if determinant < 0. {
+        for triangle in &mut mesh.triangles {
+            triangle.swap(1, 2);
+        }
+    }
+}
+
+fn assign_esp(mesh: &mut mesh::Mesh, values: Vec<f32>, limit: &mut Option<f32>) {
+    let limit = *limit.get_or_insert_with(|| {
+        let peak = values.iter().map(|v| v.abs()).fold(0., f32::max);
+        if peak > 0. { peak } else { 0.001 }
+    });
+    mesh.esp = Some(mesh::EspSamples { values, limit });
+}
+
+mod surface_esp;
+pub use surface_esp::surface_esp;
 
 pub fn esp_labels(limit: f32) -> [String; 3] {
     let amount = if (0.001..1000.).contains(&limit) {

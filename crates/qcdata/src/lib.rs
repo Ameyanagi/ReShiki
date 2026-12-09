@@ -6,6 +6,7 @@ mod basis;
 mod capabilities;
 /// Serde codecs for compact floating-point arrays.
 pub mod compact;
+pub mod esp;
 mod excited;
 mod frame;
 mod irc;

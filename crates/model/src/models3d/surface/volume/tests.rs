@@ -14,6 +14,7 @@ fn field(label: &str, kind: Kind, lattice: Lattice, f: impl Fn([f64; 3]) -> f32)
         .collect();
     Arc::new(
         Field::try_from(FieldData {
+            surface_iso: None,
             label: label.into(),
             kind,
             lattice,
@@ -208,4 +209,128 @@ fn import_keeps_a_lattice_within_budget() {
         size: [3, 4, 5],
     };
     assert_eq!(grid.for_import(3 * 4 * 5), Some(grid));
+}
+
+#[test]
+fn density_integrates_to_the_occupied_electron_count_and_esp_covers_the_mesh() {
+    use reshiki_qcdata::{
+        ANGSTROM_PER_BOHR, BasisSet, Beta, OrbitalSet, Orbitals, Shell, esp::Potential,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    let mut frame = (*volume(Vec::new()).geometry).clone();
+    frame.numbers = vec![4];
+    frame.positions_angstrom = vec![[0.013, -0.05, 0.12]];
+    let orbitals = Orbitals {
+        basis: Some(BasisSet {
+            shells: (0..=1)
+                .map(|l| Shell {
+                    atom: 0,
+                    l,
+                    pure: false,
+                    exponents_per_bohr2: vec![0.8, 2.],
+                    coefficients: vec![1., 0.3],
+                })
+                .collect(),
+        }),
+        core_electrons: vec![],
+        alpha: OrbitalSet {
+            energies_hartree: vec![-1., -0.5],
+            occupations: vec![2., 2.],
+            symmetries: vec![],
+            rows: vec![0, 1],
+            coefficients: vec![1., 0., 0., 0., 0., 0.6, 0.8, 0.],
+        },
+        beta: Beta::Restricted,
+    };
+    let canceled = AtomicBool::new(false);
+    let iso = 0.001;
+    let step = 0.17;
+    let sample = |max| {
+        super::super::density_volume(&frame, &orbitals, iso, step, max, 2, &canceled).unwrap()
+    };
+    assert!(sample(27).is_none());
+    let (lattice, density) = sample(200_000).unwrap();
+    let electrons = density.iter().copied().map(f64::from).sum::<f64>()
+        * (f64::from(step) / ANGSTROM_PER_BOHR).powi(3);
+    assert!(
+        (electrons - 4.).abs() < 0.04,
+        "density integrates to {electrons}"
+    );
+
+    let potential = Potential::new(&frame, &orbitals, &canceled).unwrap();
+    let (fields, placed) = surface_esp(lattice, density, iso, &potential, 2, &canceled).unwrap();
+    let mut volume = volume(Vec::from(fields));
+    volume.geometry = Arc::new(frame);
+    volume.placed = Some(placed);
+    let volume: Volume = serde_json::from_slice(&serde_json::to_vec(&volume).unwrap()).unwrap();
+    volume.validate().unwrap();
+    let [density, esp] = &volume.fields[..] else {
+        panic!("expected two fields")
+    };
+    let missing = |v: f32| v.to_bits() == (-0.0_f32).to_bits();
+    assert!(esp.data.values.iter().copied().any(missing));
+
+    let size = lattice.size;
+    let grid = mesh::Grid {
+        origin: [0.; 3],
+        step: 1.,
+        size,
+    };
+    let raw = mesh::isosurface_lattice(grid, iso, &density.data.values).unwrap();
+    let allows = |p| esp.surface_cell(p).is_some();
+    let reduced = mesh::simplify_where(&raw, 200, allows);
+    assert!(reduced.triangles.len() < raw.triangles.len());
+    let offsets = mesh::lattice_offsets(size);
+    for mesh in [&raw, &reduced] {
+        assert!(!mesh.positions.is_empty());
+        for &point in &mesh.positions {
+            let [(x, _), (y, _), (z, _)] = esp
+                .surface_cell(point)
+                .expect("covered interpolation stencil");
+            let base = x + size[0] * (y + size[1] * z);
+            assert!(offsets.iter().all(|d| !missing(esp.data.values[base + d])));
+        }
+    }
+
+    let full_points: Vec<_> = (0..density.data.values.len())
+        .map(|i| {
+            lattice
+                .point(
+                    [i % size[0], i / size[0] % size[1], i / (size[0] * size[1])].map(|n| n as f64),
+                )
+                .map(|v| v / ANGSTROM_PER_BOHR)
+        })
+        .collect();
+    let dense = Field::try_from(FieldData {
+        values: potential
+            .values(&full_points, 2, &canceled)
+            .unwrap()
+            .into_iter()
+            .map(|v| v as f32)
+            .collect(),
+        surface_iso: None,
+        ..esp.data.clone()
+    })
+    .unwrap();
+    for (&value, &full) in esp.data.values.iter().zip(&dense.data.values) {
+        assert!(missing(value) || value == full);
+    }
+    let meshes = volume.build().unwrap().meshes(1).unwrap();
+    let samples = meshes[0].esp.as_ref().unwrap();
+    assert_eq!(
+        samples.limit,
+        samples.values.iter().map(|v| v.abs()).fold(0., f32::max)
+    );
+    for mesh in meshes.iter() {
+        for (&p, &v) in mesh
+            .positions
+            .iter()
+            .zip(&mesh.esp.as_ref().unwrap().values)
+        {
+            let grid =
+                std::array::from_fn(|i| (f64::from(p[i]) - lattice.origin[i]) / f64::from(step));
+            assert!((dense.sample(grid) - v).abs() < 1e-7);
+        }
+    }
 }
