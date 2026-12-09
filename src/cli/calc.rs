@@ -117,21 +117,20 @@ pub(super) fn run(
             }),
         );
     }
+    let frame = crate::qcdata::Frame {
+        numbers: geometry.numbers,
+        positions_angstrom: geometry.positions,
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: computed.settings.charge,
+        multiplicity: computed.settings.uhf + 1,
+        drawing_atoms: vec![],
+    };
     if command.localize {
         let orbitals = computed
             .orbitals
             .clone()
             .ok_or_else(|| failed("the xTB worker returned no orbitals"))?;
-        let multiplicity = computed.settings.uhf + 1;
-        let frame = crate::qcdata::Frame {
-            numbers: geometry.numbers.clone(),
-            positions_angstrom: geometry.positions.clone(),
-            isotopes: vec![],
-            masses_amu: vec![],
-            charge: computed.settings.charge,
-            multiplicity,
-            drawing_atoms: vec![],
-        };
         let cutoff = (command.scf.clone().unwrap_or_default())
             .primitive_cutoff(command.method, command.conventions);
         result.insert("ibos".into(), ibos(&frame, orbitals, cutoff));
@@ -146,12 +145,11 @@ pub(super) fn run(
             reshiki_xtb_worker::protocol::Method::Gxtb => "g-xTB",
             reshiki_xtb_worker::protocol::Method::Gfnff => "GFN-FF",
         };
-        let cubes = super::cube::write(
-            &request.dir,
-            (&geometry.numbers, &geometry.positions),
+        let (cubes, grid) = super::cube::write(
+            request,
+            &frame,
             orbitals,
-            &request.orbitals,
-            request.spacing,
+            command.threads as usize,
             method,
             err,
         )
@@ -171,6 +169,22 @@ pub(super) fn run(
             })
             .collect();
         result.insert("cubes".into(), json!(listed));
+        if let Some(grid) = grid {
+            for (key, file, unit) in [
+                ("density_cube", super::cube::DENSITY_FILE, "bohr^-3"),
+                ("esp_cube", super::cube::ESP_FILE, "hartree/e"),
+            ] {
+                result.insert(
+                    key.into(),
+                    json!({
+                        "file": request.dir.join(file).to_string_lossy(),
+                        "unit": unit,
+                        "spacing_bohr": grid.spacing_bohr,
+                        "points": grid.points,
+                    }),
+                );
+            }
+        }
     }
     writeln!(out, "{}", serde_json::Value::Object(result)).map_err(CliError::Stdout)?;
     if computed.near_degenerate {
@@ -293,6 +307,7 @@ pub(super) fn compute(
             &request.dir,
             &request.orbitals,
             request.spacing,
+            request.esp,
             &open.positions,
             opened.uhf > 0,
         )

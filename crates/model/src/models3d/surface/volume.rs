@@ -4,7 +4,7 @@
 #![allow(clippy::indexing_slicing)]
 
 mod surface_esp;
-pub use surface_esp::surface_esp;
+pub use surface_esp::{crop_density, surface_esp};
 
 use super::{Look, Snapshot, draw, mesh};
 use reshiki_qcdata::Frame;
@@ -108,7 +108,8 @@ impl Lattice {
         }
     }
 
-    pub(super) fn point(self, p: [f64; 3]) -> [f64; 3] {
+    /// The position in Å of lattice coordinates `p`, in units of the axes.
+    pub fn point(self, p: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| {
             self.origin[i] + (0..3).map(|j| p[j] * self.axes[j][i]).sum::<f64>()
         })

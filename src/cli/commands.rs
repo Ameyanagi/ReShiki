@@ -741,7 +741,7 @@ const CALC: CommandSpec = CommandSpec {
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
     [--thermo-temperature K] [--gradient] [--wbo]
-    [--cube DIR [--orbitals LIST] [--spacing BOHR]] [--localize ibo] FILE.xyz",
+    [--cube DIR [--orbitals LIST] [--spacing BOHR] [--esp]] [--localize ibo] FILE.xyz",
     options: &[
         OptionSpec {
             flag: "--task",
@@ -794,7 +794,7 @@ const CALC: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--orbitals",
             value: Some("LIST"),
-            help: "Orbitals for --cube: HOMO, LUMO, HOMO-1, LUMO+2 or MO numbers, comma-separated.",
+            help: "Orbitals for --cube: HOMO, LUMO, HOMO-1, LUMO+2 or MO numbers, comma-separated. None by default with --esp.",
             default: Some(|| json!("HOMO,LUMO")),
             sets: None,
             equivalent: None,
@@ -802,7 +802,15 @@ const CALC: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--spacing",
             value: Some("BOHR"),
-            help: "Cube grid spacing, 0.05 to 1 bohr. Defaults to 0.25, coarser for large boxes.",
+            help: "Cube grid spacing, 0.05 to 1 bohr. Defaults to 0.25, coarser for large orbital boxes.",
+            default: None,
+            sets: None,
+            equivalent: None,
+        },
+        OptionSpec {
+            flag: "--esp",
+            value: None,
+            help: "With --cube, also write density.cube (bohr^-3) and esp.cube (hartree/e) on one grid. Not for gfnff.",
             default: None,
             sets: None,
             equivalent: None,
