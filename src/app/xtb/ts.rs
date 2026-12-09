@@ -40,15 +40,7 @@ use std::time::Duration;
 
 pub(super) mod card;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-mod encounter;
-
-/// Whether `atom` is in a 2→2 search's encounter complex, a model a
-/// reaction species never runs in.
-pub(in crate::app) fn in_encounter_complex(doc: &Document, atom: u64) -> bool {
-    doc.models
-        .iter()
-        .any(|model| model.encounter.is_some() && model.linked_atoms.contains(&atom))
-}
+use reshiki::ts_search::encounter;
 pub(super) mod energy;
 pub(in crate::app) mod export;
 pub(in crate::app) mod irc;
@@ -1162,17 +1154,16 @@ impl App {
         let Some(live) = run.ts.as_mut() else {
             return;
         };
-        let complex = run
+        let models = run
             .generated
             .as_ref()
             .map(reshiki::calculation_model::CalculationModel::model)
             .into_iter()
-            .chain(tab.doc.models.iter().filter(|model| model.contains(atom)))
-            .find(|model| live.request.encounter_fits(model, frame));
-        live.request.placed_hydrogens = complex
-            .and_then(|model| model.encounter.as_ref())
-            .map(|complex| complex.hydrogen_moves.clone())
-            .unwrap_or_default();
+            .chain(tab.doc.models.iter().filter(|model| model.contains(atom)));
+        live.request.placed_hydrogens =
+            encounter::placed_hydrogens(models, frame, |model, frame| {
+                live.request.encounter_fits(model, frame)
+            });
     }
 
     pub(super) fn xtb_ts_event(&mut self, serial: u64, event: Event) -> Task<Message> {

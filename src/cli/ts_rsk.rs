@@ -1,12 +1,16 @@
 //! Run a drawing's reaction using the desktop calculation and storage pipeline.
 use super::{ERROR_PREFIX, WARNING_PREFIX, args::TsRsk, host::CliError, io};
 use crate::{
-    calculation_model::{self, Start},
+    calculation_model::{
+        self, CalculationModel, Start,
+        stages::{self, Decision},
+    },
     calculation_result::{self, CalcTask, StoreDecision, StoreInput},
     document::{Document, History, View},
     graphics::EnergyUnit,
+    models3d::Model3d,
     naming,
-    qcdata::{CalcResult, XtbMethod},
+    qcdata::{CalcResult, Frame, XtbMethod},
     reaction_energy::{self, Batch, EndpointResult, StartError, Step, StopReason},
     reaction_profile::{self as profile, path},
     reactions::{
@@ -15,8 +19,8 @@ use crate::{
     },
     science::Freshness,
     transaction,
-    ts_search::{self, DiscoveredPath, SearchPath, ThermoScope, launch, orbitals},
-    xtb_data::{Level, arrow, ts::assess_result},
+    ts_search::{self, DiscoveredPath, SearchPath, ThermoScope, encounter, launch, orbitals},
+    xtb_data::{Level, arrow, species::Species, ts::assess_result},
 };
 use reshiki_xtb_jobs::Failure;
 use reshiki_xtb_worker::client::Cancel;
@@ -147,7 +151,7 @@ fn calculate(
     let mut unverified = None;
     let fallback = if let Some(search) = reviewed.search {
         summary.verdict = "No transition state stored";
-        let frozen = launch::prepare(
+        let mut frozen = launch::prepare(
             &doc,
             arrow_id,
             search.plan,
@@ -163,15 +167,28 @@ fn calculate(
             |atoms| labels.names.for_atoms(&doc, atoms),
         )
         .map_err(CliError::Failed)?;
-        let start = build(
-            &doc,
-            &frozen.search.plan.start_atoms,
-            (frozen.charge, frozen.unpaired),
-            CalcTask::Energy,
-            threads,
-            &cancel,
-            diagnostics,
-        )
+        let start = if frozen.search.plan.shape == (2, 2) {
+            encounter_start(
+                &mut doc,
+                &mut frozen,
+                (reviewed.species.clone(), endpoint_task),
+                command,
+                &labels,
+                threads,
+                &cancel,
+                diagnostics,
+            )
+        } else {
+            build(
+                &doc,
+                &frozen.search.plan.start_atoms,
+                (frozen.charge, frozen.unpaired),
+                CalcTask::Energy,
+                threads,
+                &cancel,
+                diagnostics,
+            )
+        }
         .map_err(CliError::Failed)?;
         match ts_search::run(
             &start.launch,
@@ -287,7 +304,7 @@ fn calculate(
                 run_batch(
                     &mut doc,
                     &mut batch,
-                    command,
+                    (command, false),
                     &labels,
                     threads,
                     &cancel,
@@ -476,6 +493,91 @@ fn build(
     Ok(start)
 }
 
+/// A 2→2 search starts, as in the desktop, from its reactants' encounter
+/// complex: the reactants are optimized at the search's level first, then
+/// the complex in the drawing for this route and level is reused, or one is
+/// built from those geometries.
+#[allow(clippy::too_many_arguments)]
+fn encounter_start(
+    doc: &mut Document,
+    frozen: &mut launch::Frozen,
+    (species, task): (Vec<Species>, CalcTask),
+    command: &TsRsk,
+    labels: &ProfileLabels,
+    threads: u32,
+    cancel: &Cancel,
+    diagnostics: &mut dyn FnMut(String),
+) -> Result<Start, String> {
+    let request = &frozen.search;
+    let mut batch = Batch::new(doc, frozen.arrow, species, task, request.level)
+        .map_err(|_| "Review the reaction species before calculating its barrier".to_owned())?;
+    run_batch(
+        doc,
+        &mut batch,
+        (command, true),
+        labels,
+        threads,
+        cancel,
+        diagnostics,
+    )?;
+    let atoms = &request.plan.start_atoms;
+    let state = (frozen.charge, frozen.unpaired);
+    let fits = |model: &Model3d, frame: &Frame| {
+        encounter::fits(
+            model,
+            &request.plan,
+            request.level,
+            request.free_energy,
+            frame,
+        )
+    };
+    let launch = |staged| match stages::decide(doc, atoms, state.0, state.1, true, staged, false) {
+        Ok(Decision::Ready(launch)) => Some(launch),
+        _ => None,
+    };
+    let (launch, staged) = match launch(None)
+        .filter(|launch| encounter::reuses_complex(doc, atoms, launch, fits))
+    {
+        Some(launch) => (launch, None),
+        None => {
+            let reactants = batch
+                .reactant_frames(doc)
+                .ok_or("the reactants have no optimized geometry at this level")?;
+            let model = encounter::model(
+                doc,
+                &reactants,
+                &request.plan,
+                request.level,
+                request.free_energy,
+            )
+            .map_err(|error| format!("Can't build the encounter complex: {error}"))?;
+            let staged = CalculationModel::new(doc, model, None);
+            let launch = launch(Some(&staged)).ok_or("Can't start from the encounter complex")?;
+            (launch, Some(staged))
+        }
+    };
+    let models = staged.iter().map(CalculationModel::model).chain(
+        doc.models
+            .iter()
+            .filter(|model| atoms.first().is_some_and(|&atom| model.contains(atom))),
+    );
+    frozen.search.placed_hydrogens = encounter::placed_hydrogens(models, &launch.frame, fits);
+    let (count, limit) = (launch.frame.numbers.len(), CalcTask::Energy.limit());
+    if count > limit {
+        return Err(format!(
+            "xTB allows {limit} atoms for this calculation; the structure has {count}."
+        ));
+    }
+    for note in stages::build_notes(doc, &launch, staged.as_ref()) {
+        warn(diagnostics, note);
+    }
+    Ok(Start {
+        launch,
+        staged,
+        notes: Vec::new(),
+    })
+}
+
 fn store(
     doc: &mut Document,
     input: StoreInput<'_>,
@@ -651,10 +753,12 @@ impl ProfileLabels {
     }
 }
 
+/// `for_search`: the species a 2→2 search starts from, whose own models
+/// leave its encounter complex in the drawing, as in the desktop.
 fn run_batch(
     doc: &mut Document,
     batch: &mut Batch,
-    command: &TsRsk,
+    (command, for_search): (&TsRsk, bool),
     labels: &ProfileLabels,
     threads: u32,
     cancel: &Cancel,
@@ -728,7 +832,10 @@ fn run_batch(
                 pushed: false,
                 segments: &[],
                 energy_arrow: Some(arrow_id),
-                withheld: false,
+                withheld: for_search
+                    && staged
+                        .as_ref()
+                        .is_some_and(|model| model.replaces_encounter()),
             },
             command.keep_stereo_change,
             diagnostics,

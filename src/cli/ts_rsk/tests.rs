@@ -10,6 +10,10 @@ const DRAWING: &[u8] = include_bytes!("../../../tests/fixtures/octatriene-energy
 const CLAISEN: &[u8] = include_bytes!(
     "../../../tests/fixtures/transition-state-endpoints/claisen-allyl-vinyl-ether.rsk"
 );
+#[cfg(feature = "test-fixtures")]
+const SN2: &[u8] = include_bytes!(
+    "../../../tests/fixtures/transition-state-endpoints/sn2-chloride-bromomethane.rsk"
+);
 const ETHANE: &[u8] =
     include_bytes!("../../../tests/fixtures/transition-state-endpoints/ethane-linked-profile.rsk");
 
@@ -361,6 +365,70 @@ fn endpoint_only_exit_one_saves_two_minima_and_refreshes_the_linked_profile() {
             "../../../tests/fixtures/transition-state-endpoints/ethane-desktop-save.rsk"
         ),
     );
+}
+
+/// Cl⁻ + CH₃Br → CH₃Cl + Br⁻ with no 3D models: `ts --rsk` runs the 2→2
+/// search as Calculate → Run does, from both reactants' encounter complex,
+/// which stays in the drawing with the result.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_two_to_two_search_starts_from_the_encounter_complex() {
+    let doc = sn2_search(SN2, &[]);
+    let search = doc
+        .science
+        .results
+        .iter()
+        .find_map(|stored| crate::xtb_data::ts::saved_search(&stored.result))
+        .expect("the search is stored");
+    assert_eq!(search.arrow, Some(19));
+    let complex = doc
+        .models
+        .iter()
+        .find(|model| model.encounter.is_some())
+        .expect("the encounter complex stays in the drawing");
+    assert!([1, 2, 3].iter().all(|id| complex.linked_atoms.contains(id)));
+}
+
+/// The same search at another solvent: each reactant inside the saved
+/// complex is optimized in a model of its own, as in the desktop, and the
+/// search runs again.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_two_to_two_rerun_optimizes_each_reactant_outside_the_complex() {
+    let gas = serde_json::to_vec(&sn2_search(SN2, &[])).unwrap();
+    let doc = sn2_search(&gas, &["--solvent", "water"]);
+    for atom in [1, 2] {
+        assert!(
+            doc.science.results.iter().any(|stored| {
+                let crate::qcdata::Settings::Xtb(settings) = &stored.result.settings else {
+                    return false;
+                };
+                stored.result.task == crate::qcdata::Task::Optimize
+                    && settings
+                        .solvent
+                        .as_ref()
+                        .is_some_and(|solvent| solvent.name == "water")
+                    && doc
+                        .science
+                        .attachment(stored.attachment)
+                        .is_some_and(|link| link.atoms.contains(&Some(atom)))
+            }),
+            "reactant of atom {atom} optimized in water"
+        );
+    }
+    let searches = doc
+        .science
+        .results
+        .iter()
+        .filter_map(|stored| crate::xtb_data::ts::saved_search(&stored.result))
+        .count();
+    assert_eq!(searches, 2, "the water search is stored beside the gas one");
+}
+
+#[cfg(feature = "test-fixtures")]
+fn sn2_search(bytes: &[u8], flags: &[&str]) -> Document {
+    let flags = [&["--arrow", "19", "--accept-proposed"], flags].concat();
+    serde_json::from_slice(&saved_by_cli(bytes, &flags, crate::cli::SUCCESS)).unwrap()
 }
 
 #[cfg(feature = "test-fixtures")]

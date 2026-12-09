@@ -1045,20 +1045,12 @@ impl App {
         let decision = if run.reaction.is_some()
             && !encounter
             && run.generated.is_none()
-            && ts::in_encounter_complex(doc, atom)
+            && reshiki::calculation_model::in_encounter_complex(doc, atom)
         {
             if run.model.is_some() {
                 Err(LaunchError::Science(science::ScienceError::Fragments))
             } else {
-                match reshiki::geometry::metal_cluster_start(doc, &run.atoms) {
-                    Ok(Some(mut model)) => {
-                        model.display = reshiki::models3d::Display::Both;
-                        let model = CalculationModel::new(doc, model, None);
-                        Ok(Decision::Cluster(Box::new(model)))
-                    }
-                    Ok(None) => Ok(Decision::Generate(Default::default())),
-                    Err(error) => Err(LaunchError::Cluster(error)),
-                }
+                stages::species_in_complex(doc, &run.atoms)
             }
         } else {
             // A run the user starts and a 2→2 search take the whole model,
@@ -1079,11 +1071,9 @@ impl App {
         if let Some(request) = request
             && run.generated.is_none()
             && !matches!(&decision, Ok(Decision::Ready(launch))
-            if launch.atoms.iter().flatten().count() == run.atoms.len()
-                && run.atoms.iter().all(|id| launch.atoms.contains(&Some(*id)))
-                && doc.models.iter().any(|model| {
-                    model.contains(atom) && request.encounter_fits(model, &launch.frame)
-                }))
+            if reshiki::ts_search::encounter::reuses_complex(doc, &run.atoms, launch, |model, frame| {
+                request.encounter_fits(model, frame)
+            }))
         {
             return self.xtb_ts_encounter();
         }

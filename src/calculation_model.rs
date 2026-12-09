@@ -39,6 +39,14 @@ pub fn model_note(note: &str) -> String {
     note
 }
 
+/// Whether `atom` is in a 2→2 search's encounter complex, a model a
+/// reaction species never runs in.
+pub fn in_encounter_complex(doc: &Document, atom: u64) -> bool {
+    doc.models
+        .iter()
+        .any(|model| model.encounter.is_some() && model.linked_atoms.contains(&atom))
+}
+
 /// A generated model and the models it can replace when its result is stored.
 pub struct CalculationModel {
     model: models3d::Model3d,

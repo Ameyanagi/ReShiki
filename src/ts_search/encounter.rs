@@ -1,21 +1,23 @@
 //! The encounter complex a 2→2 search starts from: the two reactants'
 //! optimized geometries, placed for the planned bond changes and added to
 //! the drawing as one 3D model.
-use crate::app::xtb::level::Level;
-use reshiki::document::Document;
-use reshiki::models3d::{Display, EncounterComplex, ForceField, Hydrogen, Model3d, Placed};
-use reshiki::qcdata;
-use reshiki::reactions::ts_plan::TsPlan;
+use crate::document::Document;
+use crate::models3d::{Display, EncounterComplex, ForceField, Hydrogen, Model3d, Placed};
+use crate::qcdata;
+pub use crate::reaction_energy::ReactantFrame;
+use crate::reactions::ts_plan::TsPlan;
+use crate::science::Launch;
+use crate::xtb_data::Level;
 use reshiki_optimize::ANGSTROM_PER_BOHR;
 use std::collections::BTreeSet;
 
 /// Shown on the complex in Properties; [`Model3d::encounter`] identifies it.
-pub(super) const NOTE: &str = "Encounter complex of the reactants for the transition-state search";
+pub const NOTE: &str = "Encounter complex of the reactants for the transition-state search";
 
 /// Whether `model`, launched as `frame`, is an encounter complex placed for
 /// this route and level and not yet reacted: no forming bond made, no
 /// breaking bond broken, each placed hydrogen still nearer its donor.
-pub(super) fn fits(
+pub fn fits(
     model: &Model3d,
     plan: &TsPlan,
     level: Level,
@@ -77,6 +79,37 @@ pub(super) fn fits(
         }
 }
 
+/// Whether `launch`, the whole model holding `atoms`, is an encounter
+/// complex already in the drawing that `fits` the search, so the search
+/// starts from it instead of a new one.
+pub fn reuses_complex(
+    doc: &Document,
+    atoms: &[u64],
+    launch: &Launch,
+    fits: impl Fn(&Model3d, &qcdata::Frame) -> bool,
+) -> bool {
+    launch.atoms.iter().flatten().count() == atoms.len()
+        && atoms.iter().all(|id| launch.atoms.contains(&Some(*id)))
+        && doc.models.iter().any(|model| {
+            atoms.first().is_some_and(|&atom| model.contains(atom)) && fits(model, &launch.frame)
+        })
+}
+
+/// The moved hydrogens, (donor, hydrogen, acceptor) frame indices, of the
+/// first of `models` that `fits` the search launched as `frame`: the search
+/// moves them as placed.
+pub fn placed_hydrogens<'a>(
+    mut models: impl Iterator<Item = &'a Model3d>,
+    frame: &qcdata::Frame,
+    fits: impl Fn(&Model3d, &qcdata::Frame) -> bool,
+) -> Vec<[usize; 3]> {
+    models
+        .find(|model| fits(model, frame))
+        .and_then(|model| model.encounter.as_ref())
+        .map(|complex| complex.hydrogen_moves.clone())
+        .unwrap_or_default()
+}
+
 fn canonical(pairs: &[(usize, usize)]) -> Vec<[usize; 2]> {
     let mut pairs: Vec<_> = pairs.iter().map(|&(a, b)| [a.min(b), a.max(b)]).collect();
     pairs.sort_unstable();
@@ -86,9 +119,9 @@ fn canonical(pairs: &[(usize, usize)]) -> Vec<[usize; 2]> {
 /// One model of both reactants, each `(frame, drawing atom of each frame
 /// atom)`, with molecule B turned to meet A for the plan's bond changes,
 /// recording the route and the reactants' `level`.
-pub(super) fn model(
+pub fn model(
     doc: &Document,
-    reactants: &[super::energy::ReactantFrame],
+    reactants: &[ReactantFrame],
     plan: &TsPlan,
     level: Level,
     free_energy: bool,
@@ -147,7 +180,7 @@ pub(super) fn model(
         let (Some(donor), Some(acceptor)) = (index(donor), index(acceptor)) else {
             return Err("a moved hydrogen's atoms are not in the reactants".into());
         };
-        let hydrogen = reshiki::ts_search::free_hydrogens(&numbers, &bonds, &used, donor)
+        let hydrogen = super::free_hydrogens(&numbers, &bonds, &used, donor)
             .next()
             .ok_or("the hydrogen donor has no free hydrogen")?;
         used.insert(hydrogen);
