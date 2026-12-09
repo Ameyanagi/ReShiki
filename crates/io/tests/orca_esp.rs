@@ -101,3 +101,50 @@ fn time_xtb_esp() {
         1e3 * start.elapsed().as_secs_f64()
     );
 }
+
+/// GFN2-xTB valence densities, closed and open shell, against PySCF's `int1e_rinv`
+/// (scripts/esp_pyscf_reference.py, which first checks Tr(P·S)).
+#[test]
+fn xtb_potentials_agree_with_pyscf() {
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        frame: reshiki_qcdata::Frame,
+        orbitals: reshiki_qcdata::Orbitals,
+    }
+    for (name, fixture, reference) in [
+        (
+            "water",
+            include_str!("fixtures/pyscf-esp/water-gfn2.json"),
+            include_str!("fixtures/pyscf-esp/water-gfn2-esp.txt"),
+        ),
+        (
+            "methyl",
+            include_str!("fixtures/pyscf-esp/methyl-gfn2.json"),
+            include_str!("fixtures/pyscf-esp/methyl-gfn2-esp.txt"),
+        ),
+    ] {
+        let Fixture { frame, orbitals } = serde_json::from_str(fixture).unwrap();
+        let canceled = AtomicBool::new(false);
+        let potential = Potential::new(&frame, &orbitals, &canceled).unwrap();
+        let (points, reference): (Vec<_>, Vec<f64>) = reference
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| {
+                let [x, y, z, value] = line
+                    .split_whitespace()
+                    .map(|word| word.parse::<f64>().unwrap())
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .unwrap();
+                ([x, y, z], value)
+            })
+            .unzip();
+        assert_eq!(points.len(), 16);
+        let values = potential.values(&points, 2, &canceled, &|_| {}).unwrap();
+        assert_eq!(values.len(), reference.len());
+        for (value, reference) in values.iter().zip(&reference) {
+            let error = (value - reference).abs();
+            assert!(error < 1e-4, "{name}: {value} vs PySCF {reference}");
+        }
+    }
+}
