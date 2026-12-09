@@ -128,7 +128,9 @@ pub fn surface_esp(
     Ok(([Arc::new(density), Arc::new(esp)], placed))
 }
 
-fn crop_density(
+/// The density on the smallest sub-lattice holding every node at or above `cutoff`,
+/// plus one node on each side where the lattice has one.
+pub fn crop_density(
     lattice: Lattice,
     density: Vec<f32>,
     cutoff: f32,

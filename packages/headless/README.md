@@ -48,6 +48,45 @@ const png = await renderPng(mol, "mol", { maxWidth: 800, maxHeight: 600 });
 const id = await inchi(mol, "mol");
 ```
 
+### Electrostatic potential on a density surface
+
+Pass a single-field Gaussian cube for the electron density and one for the
+electrostatic potential. When a header identifies the field, for example with
+`Electron density` or `Electrostatic potential` in its comment lines, it must
+match the argument. For unidentified fields, including cubes identified only by
+an ORCA filename, the function uses the argument position and returns a
+message in `warnings`. The cubes must describe the same atoms, and the ESP
+lattice must cover the density lattice. The steps and axes can differ. Large
+grids use the desktop cube reader's sample limit and may be downsampled before
+rendering.
+
+```js
+import { renderEsp } from "@ameyanagi/reshiki-headless";
+
+const density = await fetch("density.cube").then((response) => response.text());
+const potential = await fetch("esp.cube").then((response) => response.text());
+const { svg, mesh, warnings } = await renderEsp(density, potential, {
+  iso: 0.002,
+  rangeEhPerE: 0.05,
+  mesh: true,
+});
+```
+
+`renderEsp` accepts text or `Uint8Array` inputs. It defaults to a density
+isovalue of 0.002 bohr⁻³ and a colour range of ±0.05 Eₕ/e for every molecule.
+Both settings accept finite positive overrides. The SVG uses the desktop
+ramp (negative red, zero grey, positive blue) and shows the fixed range in
+its legend. Potential outside the range uses the end colour.
+
+With `mesh: true`, the result includes a JSON-serializable `mesh` object with
+`schemaVersion: 1`, `iso`, `rangeEhPerE`, `units`, `vertices`, `faces` and
+`esp`. The vertices are in the input's model coordinates in ångströms.
+Faces are outward-wound triangles of zero-based vertex indices. Each vertex
+has one interpolated, unclamped ESP in Eₕ/e. The mesh uses the same vertices
+and faces as the SVG. A viewer can derive normals from the faces.
+
+### Loading and formats
+
 Each function loads the module on its first call, from `reshiki_web_bg.wasm`
 next to the package's JavaScript. Bundlers such as Vite and webpack follow
 that `new URL(..., import.meta.url)` reference. To load it from somewhere else,
@@ -64,6 +103,7 @@ await init(new URL("/assets/reshiki_web_bg.wasm", location.href));
 | `read(data, format)`                               | `{ drawing, warnings }`: the native drawing (`rsk`) and the import warnings.  |
 | `convert(data, from, to, { svgText })`             | The structure or drawing in another format.                                   |
 | `renderSvg(data, format, { svgText, theme })`      | The editor's SVG preview, with a transparent surround.                        |
+| `renderEsp(densityCube, espCube, options)`         | A fixed-scale SVG of the mapped density surface and an optional JSON mesh.    |
 | `openScene(data, format, { result })`              | A calculation's molecule and orbitals, drawn at any rotation (below).         |
 | `renderPng(data, format, { maxWidth, maxHeight })` | The editor's PNG preview on white, scaled to fit (1600 × 1000 by default).    |
 | `smiles(data, format)`                             | The canonical SMILES.                                                         |
