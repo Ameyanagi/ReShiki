@@ -187,7 +187,7 @@ fn validate_atoms(
     {
         return Err(Error::Invalid("invalid explicit atomic masses".into()));
     }
-    let n_electrons = electrons(numbers, charge) - core;
+    let n_electrons = electrons(numbers, charge).saturating_sub(core);
     let unpaired = i64::from(multiplicity) - 1;
     if unpaired < 0 || n_electrons < unpaired || (n_electrons - unpaired) % 2 != 0 {
         return Err(Error::Invalid(
