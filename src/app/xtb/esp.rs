@@ -8,7 +8,7 @@ use iced::{
 };
 use reshiki::{
     models3d::surface::volume::{ComputedEsp, Field, Volume},
-    qcdata::{CalcResult, Frame, Orbitals, Settings, XtbMethod, esp::occupied_rows},
+    qcdata::{CalcResult, Frame, Settings, XtbMethod},
     science,
 };
 use std::sync::{
@@ -21,15 +21,17 @@ use reshiki::browser_worker::Cancel;
 #[cfg(not(target_arch = "wasm32"))]
 use {
     iced::futures::{StreamExt, channel::mpsc, stream},
-    reshiki::qcdata::{ANGSTROM_PER_BOHR, Beta, OrbitalSet, esp::Occupied},
+    reshiki::qcdata::{
+        ANGSTROM_PER_BOHR, Beta, OrbitalSet, Orbitals,
+        esp::{Occupied, has_complete_rows, occupied_rows},
+    },
     reshiki_xtb_worker::client::Cancel,
     std::{collections::BTreeMap, path::Path},
 };
 
 const GFN_FF_HINT: &str =
     "GFN-FF has no electron density for an ESP. Rerun with GFN2-xTB or g-xTB.";
-const MISSING_RESULT: &str = "The ESP can't be rebuilt because its calculation is gone.";
-const MISSING_ROWS: &str = "The ESP can't be rebuilt because occupied orbitals are missing.";
+const MISSING_ORBITALS: &str = "The saved calculation has no orbital data";
 
 #[cfg(not(target_arch = "wasm32"))]
 const ISO: f32 = 0.001;
@@ -41,6 +43,7 @@ pub(crate) enum Action {
     Progress(u64, Progress),
     Done(u64, Result<Output, String>),
     Cancel,
+    Rebuild(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -227,7 +230,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(result.settings, Settings::Xtb(_))
             && let Some(hint) = super::unavailable()
-            && needs_worker(orbitals)
+            && !has_complete_rows(orbitals)
         {
             return Err(hint.into());
         }
@@ -249,10 +252,11 @@ impl App {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.tab.xtb.esp.is_none() && self.xtb_esp_target(&shown).is_ok() {
-                    return self.xtb_esp_begin(
+                    return self.xtb_esp_start(
                         shown.stored.row,
                         Arc::clone(&shown.stored.result),
                         Arc::clone(shown.frame),
+                        None,
                     );
                 }
             }
@@ -270,7 +274,18 @@ impl App {
                 };
                 if let Some(rebuild) = &active.rebuild {
                     if active.matches(self) {
-                        self.xtb_esp_install(rebuild, outcome);
+                        let result = match outcome {
+                            Ok(Output::Rebuild(fields)) => self.xtb_esp_install(rebuild, fields),
+                            Err(error) => Err(error),
+                            #[cfg(not(target_arch = "wasm32"))]
+                            Ok(Output::Place(..)) => return Task::none(),
+                        };
+                        if let Err(error) = result {
+                            self.tab.xtb.esp_notes.push((
+                                rebuild.clone(),
+                                format!("Could not rebuild the ESP surface ({error})"),
+                            ));
+                        }
                     }
                 } else {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -278,7 +293,17 @@ impl App {
                         self.status = "Finish the current edit, then show the ESP surface.".into();
                         self.error = false;
                     } else if let Some((index, result, minimal_basis)) = active.target(self) {
-                        self.xtb_esp_place(index, result, minimal_basis, outcome);
+                        match outcome {
+                            Ok(Output::Place(placement)) => {
+                                self.xtb_esp_place(index, result, minimal_basis, *placement);
+                            }
+                            Err(error) => {
+                                self.status =
+                                    format!("Could not calculate the ESP surface: {error}");
+                                self.error = true;
+                            }
+                            Ok(Output::Rebuild(_)) => {}
+                        }
                     } else {
                         self.status = "ESP calculation canceled".into();
                         self.error = false;
@@ -296,6 +321,23 @@ impl App {
                         self.status = "ESP calculation canceled".into();
                         self.error = false;
                     }
+                }
+            }
+            Action::Rebuild(index) => {
+                if self.tab.xtb.esp.is_none()
+                    && let Some((row, result, rebuild)) = self.esp_rebuild_target(index)
+                {
+                    self.tab.xtb.esp_notes.retain(|(attempt, _)| {
+                        attempt.model != index
+                            || attempt.recipe != rebuild.recipe
+                            || !Arc::ptr_eq(&attempt.geometry, &rebuild.geometry)
+                    });
+                    return self.xtb_esp_start(
+                        row,
+                        result,
+                        Arc::clone(&rebuild.geometry),
+                        Some(rebuild),
+                    );
                 }
             }
         }
@@ -334,87 +376,55 @@ impl App {
         index: usize,
         result: usize,
         minimal_basis: bool,
-        outcome: Result<Output, String>,
+        (volume, orbitals): (Volume, Option<Orbitals>),
     ) {
-        match outcome {
-            Ok(Output::Place(placement)) => {
-                let (volume, orbitals) = *placement;
-                let before = self.tab.doc.clone();
-                if self.attach_volume(index, volume) {
-                    if let Some(orbitals) = orbitals
-                        && let Some(stored) = self.tab.doc.science.results.get_mut(result)
-                    {
-                        Arc::make_mut(&mut stored.result).orbitals = Some(orbitals);
-                    }
-                    self.changed(before);
-                    if !self.error {
-                        self.tab.history.set_last_operation("Place ESP surface");
-                        self.status = if minimal_basis {
-                            "Placed the ESP surface · qualitative (minimal basis)"
-                        } else {
-                            "Placed the ESP surface"
-                        }
-                        .into();
-                    }
+        let before = self.tab.doc.clone();
+        if self.attach_volume(index, volume) {
+            if let Some(orbitals) = orbitals
+                && let Some(stored) = self.tab.doc.science.results.get_mut(result)
+            {
+                Arc::make_mut(&mut stored.result).orbitals = Some(orbitals);
+            }
+            self.changed(before);
+            if !self.error {
+                self.tab.history.set_last_operation("Place ESP surface");
+                self.status = if minimal_basis {
+                    "Placed the ESP surface · qualitative (minimal basis)"
+                } else {
+                    "Placed the ESP surface"
                 }
+                .into();
             }
-            Err(error) => {
-                self.status = format!("Could not calculate the ESP surface: {error}");
-                self.error = true;
-            }
-            Ok(Output::Rebuild(_)) => {}
         }
     }
 
-    fn xtb_esp_install(&mut self, rebuild: &Rebuild, outcome: Result<Output, String>) {
-        let error = match outcome {
-            Ok(Output::Rebuild(fields)) => {
-                if let Some(volume) = self
-                    .tab
-                    .doc
-                    .models
-                    .get_mut(rebuild.model)
-                    .and_then(|model| model.volume.as_mut())
-                {
-                    volume.fields = fields.into();
-                }
-                match reshiki::models3d::validate(&self.tab.doc) {
-                    Ok(()) => {
-                        self.invalidate_cube_sync();
-                        return;
-                    }
-                    Err(error) => {
-                        if let Some(volume) = self
-                            .tab
-                            .doc
-                            .models
-                            .get_mut(rebuild.model)
-                            .and_then(|model| model.volume.as_mut())
-                        {
-                            volume.fields.clear();
-                        }
-                        error
-                    }
-                }
-            }
-            Err(error) => error,
-            #[cfg(not(target_arch = "wasm32"))]
-            Ok(Output::Place(..)) => return,
-        };
-        self.tab.xtb.esp_notes.push((
-            rebuild.clone(),
-            format!("Could not rebuild the ESP surface ({error})"),
-        ));
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn xtb_esp_begin(
+    fn xtb_esp_install(
         &mut self,
-        row: u64,
-        result: Arc<CalcResult>,
-        frame: Arc<Frame>,
-    ) -> Task<Message> {
-        self.xtb_esp_start(row, result, frame, None)
+        rebuild: &Rebuild,
+        fields: [Arc<Field>; 2],
+    ) -> Result<(), String> {
+        let available = self.tab.doc.free_cube_samples();
+        let Some(slot) = self
+            .tab
+            .doc
+            .models
+            .get_mut(rebuild.model)
+            .and_then(|model| model.volume.as_mut())
+        else {
+            return Ok(());
+        };
+        let mut volume = slot.clone();
+        volume.fields = fields.into();
+        volume.validate()?;
+        if volume.sample_count() > available {
+            return Err("The drawing has reached its cube sample limit".into());
+        }
+        *slot = volume.clone();
+        self.tab.doc.restore_esp_fields(&volume);
+        self.tab.saved.restore_esp_fields(&volume);
+        self.tab.history.restore_esp_fields(&volume);
+        self.invalidate_cube_sync();
+        Ok(())
     }
 
     fn xtb_esp_start(
@@ -445,7 +455,7 @@ impl App {
             Task::perform(
                 async move {
                     let rebuild = rebuild.ok_or("The saved ESP recipe is missing")?;
-                    let orbitals = result.orbitals.as_ref().ok_or(MISSING_ROWS)?;
+                    let orbitals = result.orbitals.as_ref().ok_or(MISSING_ORBITALS)?;
                     reshiki::browser_render::cube::esp_fields(
                         &frame,
                         orbitals,
@@ -520,22 +530,12 @@ impl App {
             .models
             .iter()
             .enumerate()
-            .find_map(|(model, entry)| {
-                let volume = entry.volume.as_ref().filter(|v| v.needs_esp_fields())?;
-                let recipe = volume.computed.as_ref()?;
-                if self.esp_rebuild_note(model, volume).is_some() {
+            .find_map(|(index, model)| {
+                let volume = model.volume.as_ref()?;
+                if self.esp_rebuild_note(index, volume).is_some() {
                     return None;
                 }
-                let stored = self.esp_rebuild_result(volume, recipe).ok()?;
-                Some((
-                    stored.row,
-                    Arc::clone(&stored.result),
-                    Rebuild {
-                        model,
-                        geometry: Arc::clone(&volume.geometry),
-                        recipe: recipe.clone(),
-                    },
-                ))
+                self.esp_rebuild_target(index)
             });
         if let Some((row, result, rebuild)) = next {
             self.xtb_esp_start(row, result, Arc::clone(&rebuild.geometry), Some(rebuild))
@@ -544,24 +544,21 @@ impl App {
         }
     }
 
-    fn esp_rebuild_result(
-        &self,
-        volume: &Volume,
-        recipe: &ComputedEsp,
-    ) -> Result<&science::Stored, &'static str> {
-        let mut error = MISSING_RESULT;
-        let frame = volume.geometry.hash();
-        for stored in self.tab.doc.science.results.iter().rev() {
-            if stored.result.frame != frame || science::result_key(&stored.result) != recipe.result
-            {
-                continue;
-            }
-            if stored.result.orbitals.as_ref().is_some_and(complete_rows) {
-                return Ok(stored);
-            }
-            error = MISSING_ROWS;
+    fn esp_rebuild_target(&self, index: usize) -> Option<(u64, Arc<CalcResult>, Rebuild)> {
+        let volume = self.tab.doc.models.get(index)?.volume.as_ref()?;
+        if !volume.needs_esp_fields() {
+            return None;
         }
-        Err(error)
+        let stored = self.tab.doc.science.esp_result(volume).ok()?;
+        Some((
+            stored.row,
+            Arc::clone(&stored.result),
+            Rebuild {
+                model: index,
+                geometry: Arc::clone(&volume.geometry),
+                recipe: volume.computed.clone()?,
+            },
+        ))
     }
 
     fn esp_rebuild_note(&self, index: usize, volume: &Volume) -> Option<&str> {
@@ -588,18 +585,32 @@ impl App {
         {
             return self.esp_progress_line();
         }
-        let note = self
-            .esp_rebuild_note(index, volume)
-            .or_else(|| {
-                self.esp_rebuild_result(volume, volume.computed.as_ref()?)
-                    .err()
-            })
+        let result = self.tab.doc.science.esp_result(volume);
+        let previous = self.esp_rebuild_note(index, volume);
+        let note = previous
+            .or(result.as_ref().err().copied())
             .unwrap_or("Waiting to rebuild the ESP surface…");
+        let retry = (previous.is_some() && result.is_ok()).then(|| {
+            crate::app::workspace::accessible_command("xtb-esp-rebuild", "Rebuild ESP", "Rebuild")
+                .on_press_maybe(
+                    self.tab
+                        .xtb
+                        .esp
+                        .is_none()
+                        .then_some(send(Action::Rebuild(index))),
+                )
+        });
         Some(
-            text(note)
-                .size(12)
-                .style(crate::app::workspace::muted_text)
-                .into(),
+            row![
+                text(note)
+                    .size(12)
+                    .width(Length::Fill)
+                    .style(crate::app::workspace::muted_text)
+            ]
+            .extend(retry.map(Element::from))
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
         )
     }
 
@@ -613,8 +624,10 @@ impl App {
         let message = match active.progress {
             Progress::Orbitals => "Computing orbitals…".into(),
             Progress::Density if cfg!(target_arch = "wasm32") => "Rebuilding ESP surface…".into(),
-            Progress::Density => "Electron density…".into(),
-            Progress::Potential(percent) => format!("Electrostatic potential… {percent}%"),
+            Progress::Density => "Computing electron density…".into(),
+            Progress::Potential(percent) => {
+                format!("Computing electrostatic potential… {percent}%")
+            }
         };
         Some(
             row![
@@ -637,20 +650,6 @@ impl App {
     }
 }
 
-fn complete_rows(orbitals: &Orbitals) -> bool {
-    let available = |spin, index| {
-        let set = match (&orbitals.beta, spin) {
-            (reshiki::qcdata::Beta::Unrestricted(beta), reshiki::qcdata::Spin::Beta) => beta,
-            _ => &orbitals.alpha,
-        };
-        set.rows.binary_search(&index).is_ok()
-    };
-    let mut rows = occupied_rows(orbitals).peekable();
-    orbitals.basis.is_some()
-        && rows.peek().is_some()
-        && rows.all(|(spin, index)| available(spin, index))
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 fn rebuild_fields(
     frame: &Frame,
@@ -659,31 +658,13 @@ fn rebuild_fields(
     cancel: &Cancel,
     report: &(dyn Fn(Progress) + Sync),
 ) -> Result<[Arc<Field>; 2], String> {
-    let orbitals = result.orbitals.as_ref().ok_or(MISSING_ROWS)?;
+    let orbitals = result.orbitals.as_ref().ok_or(MISSING_ORBITALS)?;
     recipe
         .sample(frame, orbitals, cancel.flag(), &|n| {
             report(Progress::Potential(n))
         })?
         .map(|(fields, _)| fields)
         .ok_or_else(|| "The saved ESP grid is too large".into())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn needs_worker(orbitals: &Orbitals) -> bool {
-    let missing = |set: &OrbitalSet, occupations: &[f64]| {
-        (!set.energies_hartree.is_empty() && occupations.is_empty())
-            || occupations
-                .iter()
-                .enumerate()
-                .any(|(i, &n)| n > 0. && set.rows.binary_search(&(i as u32)).is_err())
-    };
-    orbitals.basis.is_none()
-        || missing(&orbitals.alpha, &orbitals.alpha.occupations)
-        || match &orbitals.beta {
-            Beta::Restricted => false,
-            Beta::SameOrbitals { occupations } => missing(&orbitals.alpha, occupations),
-            Beta::Unrestricted(beta) => missing(beta, &beta.occupations),
-        }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

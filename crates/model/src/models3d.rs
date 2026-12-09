@@ -2070,7 +2070,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             ));
         }
         cube_samples += volume.sample_count();
-        if cube_samples > surface::volume::MAX_VALUES * 2 {
+        if cube_samples > surface::volume::MAX_DRAWING_VALUES {
             return Err("The drawing has reached its cube sample limit".into());
         }
     }

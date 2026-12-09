@@ -92,7 +92,11 @@ pub enum Edit {
     Release,
 }
 
-fn matching(tab: &DocumentTab, incoming: &Volume) -> Option<(usize, Arc<reshiki::qcdata::Frame>)> {
+fn matching(
+    tab: &DocumentTab,
+    incoming: &Volume,
+    snapshot_only: bool,
+) -> Option<(usize, Arc<reshiki::qcdata::Frame>)> {
     tab.doc
         .models
         .iter()
@@ -101,11 +105,14 @@ fn matching(tab: &DocumentTab, incoming: &Volume) -> Option<(usize, Arc<reshiki:
             if model.cell.is_some() || (model.volume.is_none() && !model.is_file_derived()) {
                 return None;
             }
+            if model.volume.as_ref().is_some_and(Volume::needs_esp_fields) != snapshot_only {
+                return None;
+            }
             let points = model.in_frame_order(model.points(&tab.doc)?);
             if model
                 .volume
                 .as_ref()
-                .is_some_and(|volume| volume.needs_esp_fields() || !volume.matches(&points))
+                .is_some_and(|volume| !volume.matches(&points))
             {
                 return None;
             }
@@ -124,13 +131,13 @@ impl App {
         else {
             return Task::none();
         };
-        let target = matching(&self.tab, &incoming)
-            .map(|(index, geometry)| (self.tab.id, index, geometry))
-            .or_else(|| {
-                self.strip().find_map(|t| {
-                    matching(t, &incoming).map(|(index, geometry)| (t.id, index, geometry))
-                })
-            });
+        let tabs =
+            || std::iter::once(&self.tab).chain(self.strip().filter(|t| t.id != self.tab.id));
+        let target = tabs().find_map(|tab| {
+            matching(tab, &incoming, false).map(|(index, geometry)| (tab.id, index, geometry))
+        });
+        let separate_esp =
+            target.is_none() && tabs().any(|tab| matching(tab, &incoming, true).is_some());
         let index = if let Some((id, index, geometry)) = target {
             if let Some(tab) = self.tab_index(id) {
                 self.select_tab(tab);
@@ -163,7 +170,11 @@ impl App {
             .update(super::inspector::Action::ModelControls(true));
         self.error = false;
         self.file_opened(path);
-        self.status = format!("Opened {name} · Cube surfaces in 3D model controls");
+        self.status = if separate_esp {
+            format!("Opened {name} in a new tab · ESP is showing a snapshot")
+        } else {
+            format!("Opened {name} · Cube surfaces in 3D model controls")
+        };
         for warning in cube.warnings {
             self.status.push_str(" · ");
             self.status.push_str(&warning);

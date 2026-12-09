@@ -423,7 +423,7 @@ pub(in crate::models3d) fn view_signature_on(
     if let Some(volume) = cube_volume(doc, model)
         && let Some(placement) = volume.placed
     {
-        if volume.needs_esp_fields() || volume.computed_only() {
+        if volume.computed_only() {
             bytes.extend(serde_json::to_vec(&(placement, &volume.computed)).unwrap_or_default());
         } else if let Some(build) = volume.build() {
             bytes.extend(serde_json::to_vec(&(placement, build.identity())).unwrap_or_default());

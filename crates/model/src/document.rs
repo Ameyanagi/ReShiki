@@ -1,5 +1,6 @@
 use crate::{
     generic::Generic,
+    models3d::surface::volume::{MAX_DRAWING_VALUES, Volume},
     typography::{TextFormat, TextStyle},
 };
 use serde::{Deserialize, Serialize};
@@ -794,6 +795,7 @@ impl Document {
             crate::models3d::refresh_surface_snapshot(self, model);
             if let Some(volume) = &mut model.volume
                 && volume.computed_only()
+                && saved.science.esp_result(volume).is_ok()
             {
                 volume.fields.clear();
             }
@@ -806,6 +808,39 @@ impl Document {
             mo.refresh_snapshots(self);
         }
         saved
+    }
+
+    /// The drawing's remaining budget for resident cube samples.
+    pub fn free_cube_samples(&self) -> usize {
+        MAX_DRAWING_VALUES.saturating_sub(
+            self.models
+                .iter()
+                .filter_map(|model| model.volume.as_ref())
+                .map(Volume::sample_count)
+                .sum(),
+        )
+    }
+
+    /// Share a rebuilt grid with picture-only copies of the same ESP.
+    pub fn restore_esp_fields(&mut self, source: &Volume) {
+        self.restored_esp_fields(source).for_each(|_| ());
+    }
+
+    fn restored_esp_fields<'a>(
+        &'a mut self,
+        source: &'a Volume,
+    ) -> impl Iterator<Item = &'a Volume> {
+        let mut available = self.free_cube_samples();
+        let samples = source.sample_count();
+        self.models.iter_mut().filter_map(move |model| {
+            let volume = model.volume.as_mut()?;
+            if samples <= available && volume.restore_esp_fields(source) {
+                available -= samples;
+                Some(&*volume)
+            } else {
+                None
+            }
+        })
     }
 
     /// Copy the cube surface snapshots into a document going to an isolated renderer.
@@ -851,24 +886,7 @@ impl Document {
                 .or_default()
                 .push((orbital.spin, orbital.index));
         }
-        let esp_keys: HashSet<_> = self
-            .models
-            .iter()
-            .filter_map(|model| model.volume.as_ref()?.computed.as_ref())
-            .map(|esp| esp.result.as_str())
-            .collect();
-        if !esp_keys.is_empty() {
-            for stored in &self.science.results {
-                let key = crate::science::result_key(&stored.result);
-                if esp_keys.contains(key.as_str())
-                    && let Some(orbitals) = &stored.result.orbitals
-                {
-                    pins.entry(key)
-                        .or_default()
-                        .extend(reshiki_qcdata::esp::occupied_rows(orbitals));
-                }
-            }
-        }
+        self.science.pin_esp_rows(self, &mut pins);
         pins
     }
 
@@ -1781,15 +1799,18 @@ impl SharedPayloads {
             .map(|p| (p, false))
             .chain(Self::cube_payloads(doc).map(|p| (p, true)))
         {
-            let entry = self.held.entry(address).or_insert((0, bytes));
-            if entry.0 == 0 {
-                self.bytes += bytes;
-                if cube {
-                    self.cube_bytes += bytes;
-                }
-            }
-            entry.0 += 1;
+            self.hold_payload(address, bytes, cube);
         }
+    }
+    fn hold_payload(&mut self, address: usize, bytes: usize, cube: bool) {
+        let entry = self.held.entry(address).or_insert((0, bytes));
+        if entry.0 == 0 {
+            self.bytes += bytes;
+            if cube {
+                self.cube_bytes += bytes;
+            }
+        }
+        entry.0 += 1;
     }
     fn release(&mut self, doc: &Document) {
         if !doc.science.is_empty() {
@@ -2146,6 +2167,17 @@ impl History {
         &self,
     ) -> impl DoubleEndedIterator<Item = &Document> + ExactSizeIterator + Clone {
         self.redo.iter()
+    }
+    /// Cache the rebuilt grids in undo and redo snapshots with the same recipe.
+    pub fn restore_esp_fields(&mut self, source: &Volume) {
+        for frame in self.undo.frames.iter_mut().chain(&mut self.redo.frames) {
+            for volume in frame.document.restored_esp_fields(source) {
+                for (address, bytes) in volume.payloads() {
+                    self.shared.hold_payload(address, bytes, true);
+                }
+            }
+        }
+        self.cap();
     }
     pub fn commit(&mut self, before: Document, after: &Document) -> bool {
         self.commit_continuing(before, after, false)

@@ -1962,11 +1962,7 @@ fn same_drawing(a: &Document, b: &Document) -> bool {
         && a.graphics == b.graphics
         && a.groups == b.groups
         && a.reactions == b.reactions
-        && a.models.len() == b.models.len()
-        && a.models
-            .iter()
-            .zip(&b.models)
-            .all(|(a, b)| same_model(a, b))
+        && a.models == b.models
         && a.generic == b.generic
         && a.abbreviations == b.abbreviations
         && a.ring_fills == b.ring_fills
@@ -1974,28 +1970,6 @@ fn same_drawing(a: &Document, b: &Document) -> bool {
         && a.depth_appearance == b.depth_appearance
         && a.atoms.len() == b.atoms.len()
         && a.atoms.iter().zip(&b.atoms).all(|(a, b)| same_atom(a, b))
-}
-
-fn same_model(a: &reshiki::models3d::Model3d, b: &reshiki::models3d::Model3d) -> bool {
-    if a == b {
-        return true;
-    }
-    let Some((va, vb)) = a.volume.as_ref().zip(b.volume.as_ref()) else {
-        return false;
-    };
-    let (empty, full, sample) = if va.needs_esp_fields() && vb.computed_only() {
-        (a, b, vb)
-    } else if vb.needs_esp_fields() && va.computed_only() {
-        (b, a, va)
-    } else {
-        return false;
-    };
-    // A rebuilt pure ESP has the same saved form as its picture-only model.
-    let mut empty = empty.clone();
-    if let Some(volume) = &mut empty.volume {
-        volume.fields.clone_from(&sample.fields);
-    }
-    &empty == full
 }
 
 /// Compares bonds without their computed CIP label; listing every field makes a

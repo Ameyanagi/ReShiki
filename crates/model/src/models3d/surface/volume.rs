@@ -19,6 +19,7 @@ thread_local! {
 
 /// Limit samples across all fields stored with one model (32 MB as f32).
 pub const MAX_VALUES: usize = 8_000_000;
+pub(crate) const MAX_DRAWING_VALUES: usize = MAX_VALUES * 2;
 pub const MAX_FIELDS: usize = 64;
 pub const MAX_PANELS: usize = 8;
 
@@ -427,13 +428,26 @@ impl Volume {
         self.fields.is_empty() && self.computed.is_some()
     }
 
-    /// Saving can discard the full grid when there are no imported fields.
+    /// This volume owns only its computed pair, either as grids or as a picture.
     pub fn computed_only(&self) -> bool {
-        self.fields.len() == 2
+        matches!(self.fields.len(), 0 | 2)
             && self
                 .computed
                 .as_ref()
                 .is_some_and(|esp| (esp.density, esp.potential) == (0, 1))
+    }
+
+    pub(crate) fn restore_esp_fields(&mut self, source: &Self) -> bool {
+        if source.fields.len() == 2
+            && source.computed_only()
+            && self.needs_esp_fields()
+            && self.computed == source.computed
+            && self.geometry == source.geometry
+        {
+            self.fields.clone_from(&source.fields);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn field_label(&self, index: usize) -> Option<&str> {
@@ -448,7 +462,8 @@ impl Volume {
         }
     }
 
-    pub(crate) fn sample_count(&self) -> usize {
+    /// Number of resident grid samples.
+    pub fn sample_count(&self) -> usize {
         self.fields.iter().map(|f| f.data.values.len()).sum()
     }
 
