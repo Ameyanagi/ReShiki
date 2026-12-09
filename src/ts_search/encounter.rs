@@ -4,15 +4,12 @@
 use crate::document::Document;
 use crate::models3d::{Display, EncounterComplex, ForceField, Hydrogen, Model3d, Placed};
 use crate::qcdata;
+pub use crate::reaction_energy::ReactantFrame;
 use crate::reactions::ts_plan::TsPlan;
 use crate::science::Launch;
 use crate::xtb_data::Level;
 use reshiki_optimize::ANGSTROM_PER_BOHR;
 use std::collections::BTreeSet;
-use std::sync::Arc;
-
-/// A reactant's optimized frame and the drawing atom of each frame atom.
-pub type ReactantFrame = (Arc<qcdata::Frame>, Vec<Option<u64>>);
 
 /// Shown on the complex in Properties; [`Model3d::encounter`] identifies it.
 pub const NOTE: &str = "Encounter complex of the reactants for the transition-state search";

@@ -536,7 +536,7 @@ fn encounter_start(
         _ => None,
     };
     let (launch, staged) = match launch(None)
-        .filter(|launch| encounter::reuses_complex(doc, atoms, launch, &fits))
+        .filter(|launch| encounter::reuses_complex(doc, atoms, launch, fits))
     {
         Some(launch) => (launch, None),
         None => {

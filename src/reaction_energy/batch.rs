@@ -108,7 +108,7 @@ impl Batch {
 
     /// Each reactant's optimized geometry, with the drawing atom of each
     /// frame atom.
-    pub fn reactant_frames(&self, doc: &Document) -> Option<Vec<(Arc<Frame>, Vec<Option<u64>>)>> {
+    pub fn reactant_frames(&self, doc: &Document) -> Option<Vec<super::ReactantFrame>> {
         self.species
             .iter()
             .zip(&self.inputs)

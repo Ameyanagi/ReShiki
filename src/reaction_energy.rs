@@ -33,6 +33,9 @@ pub fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {
     delta.is_finite().then_some(delta)
 }
 
+/// A reactant's optimized frame and the drawing atom of each frame atom.
+pub type ReactantFrame = (Arc<Frame>, Vec<Option<u64>>);
+
 /// Electronic and optional Gibbs reaction energies in kcal/mol.
 #[derive(Debug, PartialEq)]
 pub struct Totals {
