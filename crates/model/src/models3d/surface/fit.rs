@@ -156,6 +156,17 @@ pub fn region(
     min_area: f32,
     min_width: f32,
 ) -> Vec<PathCommand> {
+    region_with_smoothing(contours, error, min_area, min_width, 0.)
+}
+
+/// Fits a region after smoothing small turns over `radius` drawing units.
+pub(super) fn region_with_smoothing(
+    contours: &[Vec<[f32; 2]>],
+    error: f32,
+    min_area: f32,
+    min_width: f32,
+    radius: f32,
+) -> Vec<PathCommand> {
     #[cfg(test)]
     STROKE.set(false);
     struct Contour {
@@ -236,15 +247,52 @@ pub fn region(
         input[i].dropped = orphan || ancestor_dropped || sliver;
     }
     let mut out = Vec::new();
+    let radius = f64::from(radius);
     for contour in &input {
         if !contour.dropped
             && (!contour.hole
                 || contour.twice_area.abs() >= f64::from(min_width) * contour.perimeter)
         {
-            out.extend(guarded(&contour.points, error, true));
+            // A small loop has no room for a local smoothing window.
+            let smoothed = (radius > 0. && contour.perimeter >= 12. * radius)
+                .then(|| smooth_contour(&contour.points, radius));
+            let points = smoothed
+                .as_deref()
+                .filter(|points| !intersects(points, true))
+                .unwrap_or(&contour.points);
+            out.extend(guarded(points, error, true));
         }
     }
     out
+}
+
+fn smooth_contour(points: &[V], radius: f64) -> Vec<V> {
+    let mut arc = vec![0.; points.len() + 1];
+    for (i, &point) in points.iter().enumerate() {
+        arc[i + 1] = arc[i] + (points[(i + 1) % points.len()] - point).length();
+    }
+    let perimeter = arc[points.len()];
+    let sample = |distance: f64| {
+        let distance = distance.rem_euclid(perimeter);
+        let i = arc[..points.len()].partition_point(|&at| at <= distance) - 1;
+        let a = points[i];
+        let b = points[(i + 1) % points.len()];
+        a + (b - a) * ((distance - arc[i]) / (arc[i + 1] - arc[i]))
+    };
+    points
+        .iter()
+        .zip(&arc)
+        .map(|(&point, &at)| {
+            let before = sample(at - radius);
+            let after = sample(at + radius);
+            // Use an arc-length window so dense and sparse facets smooth alike.
+            // Retain sharp turns where lobes or atom cutouts meet.
+            let weight = ((point - before).unit().dot((after - point).unit()) + 0.5).clamp(0., 1.);
+            let near = sample(at - radius / 2.) + sample(at + radius / 2.);
+            let average = (before + after + near * 4. + point * 6.) * (1. / 16.);
+            point + (average - point) * weight
+        })
+        .collect()
 }
 
 /// Whether `outer` encloses `inner`: their boxes nest, and more sampled
