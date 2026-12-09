@@ -29,6 +29,7 @@ fn diagram() -> Document {
                 result,
                 spin: Spin::Alpha,
                 index: 1,
+                localized: false,
             },
             iso: 0.05,
             look: Default::default(),

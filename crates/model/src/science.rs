@@ -1516,6 +1516,40 @@ pub fn figure_result<'a>(
     figure_result_for(doc, model, &model.surface.as_ref()?.orbital)
 }
 
+/// The orbital rows a placed figure needs kept with its result: its own, or
+/// every occupied row for a localized orbital, which is rebuilt from them.
+pub fn figure_rows(
+    science: &Science,
+    orbital: &crate::models3d::surface::OrbitalRef,
+) -> Vec<(Spin, u32)> {
+    if !orbital.localized {
+        return vec![(orbital.spin, orbital.index)];
+    }
+    (science.results.iter())
+        .find(|stored| result_key(&stored.result) == orbital.result)
+        .and_then(|stored| stored.result.orbitals.as_ref())
+        .map_or_else(Vec::new, |orbitals| occupied_rows(orbitals).collect())
+}
+
+/// Every row with electrons: α (or shared) rows, then unrestricted β rows.
+pub fn occupied_rows(
+    orbitals: &reshiki_qcdata::Orbitals,
+) -> impl Iterator<Item = (Spin, u32)> + '_ {
+    fn rows(
+        spin: Spin,
+        set: &reshiki_qcdata::OrbitalSet,
+    ) -> impl Iterator<Item = (Spin, u32)> + '_ {
+        (set.occupations.iter().zip(0..))
+            .filter(|&(&q, _)| q > 1e-4)
+            .map(move |(_, i)| (spin, i))
+    }
+    let beta = match &orbitals.beta {
+        Beta::Unrestricted(beta) => Some(beta),
+        _ => None,
+    };
+    rows(Spin::Alpha, &orbitals.alpha).chain(beta.into_iter().flat_map(|b| rows(Spin::Beta, b)))
+}
+
 pub(crate) fn figure_result_for<'a>(
     doc: &'a Document,
     model: &crate::models3d::Model3d,
@@ -1546,11 +1580,18 @@ pub(crate) fn figure_result_for<'a>(
     let newest = matches.next()?;
     let keeps = |stored: &Stored| {
         stored.result.orbitals.as_ref().is_some_and(|orbitals| {
-            let set = match (&orbitals.beta, orbital.spin) {
-                (Beta::Unrestricted(beta), Spin::Beta) => beta,
-                _ => &orbitals.alpha,
+            let kept = |(spin, index): (Spin, u32)| {
+                let set = match (&orbitals.beta, spin) {
+                    (Beta::Unrestricted(beta), Spin::Beta) => beta,
+                    _ => &orbitals.alpha,
+                };
+                set.rows.binary_search(&index).is_ok()
             };
-            set.rows.binary_search(&orbital.index).is_ok()
+            if orbital.localized {
+                occupied_rows(orbitals).all(kept)
+            } else {
+                kept((orbital.spin, orbital.index))
+            }
         })
     };
     if keeps(newest.1) {
@@ -1604,7 +1645,7 @@ pub(crate) fn for_figures_from(
                 .push(model.linked_atoms.iter().copied().collect());
             pins.entry(orbital.result.clone())
                 .or_default()
-                .push((orbital.spin, orbital.index));
+                .extend(figure_rows(source, orbital));
         }
     }
     source.pin_esp_rows(doc, &mut pins);

@@ -1278,7 +1278,8 @@ fn an_mo_picture_beyond_either_range_limit_does_not_change_the_drawing() {
 #[test]
 fn an_mo_picture_requires_its_spin_level_in_the_resolved_result() {
     for column in 0..=1 {
-        let mut orbitals = worker_rows(&[3, 4]);
+        // Every occupied row, as the tab asks for them to localize.
+        let mut orbitals = worker_rows(&[0, 1, 2, 3, 4]);
         orbitals.alpha.occupations = vec![1., 1., 1., 1., 0., 0.];
         orbitals.beta = Beta::Unrestricted(orbitals.alpha.clone());
         let mut app = tab_with_orbitals(orbitals.clone());
@@ -1641,4 +1642,170 @@ fn native_mo_paste_and_delete(cross_theme: bool) {
     let _ = app.update(Message::Delete);
     assert_eq!(app.tab.doc.graphics.len(), 1);
     assert_eq!(app.tab.doc.models.len(), 2);
+}
+
+#[test]
+fn localized_orbitals_list_place_and_keep_every_occupied_row() {
+    let mut app = tab();
+    computed(&mut app);
+    let key = key(&app);
+    let _ = app.xtb_orbitals_sync();
+    assert_eq!(
+        app.tab.xtb.orbitals.localizing.as_deref(),
+        Some(key.as_str())
+    );
+    let basis = worker_orbitals().basis.unwrap();
+    act(
+        &mut app,
+        Action::Localizing(key.clone(), super::localized::water_for_test(basis)),
+    );
+    assert_eq!(app.tab.xtb.orbitals.localizing, None);
+    let target = app.xtb_orbital_target().unwrap();
+    assert_eq!(app.xtb_ibo_label(&key, 2).as_deref(), Some("σ O1–H2"));
+    // The two oxygen lone pairs are numbered apart.
+    assert_eq!(app.xtb_ibo_label(&key, 1).as_deref(), Some("n O1 (2)"));
+    // Each occupied canonical level reads as its localized parts.
+    let column = &target.columns[0];
+    assert!(app.xtb_makeup(&target, column, 3).is_some());
+    assert!(
+        app.xtb_makeup(&target, column, 4).is_none(),
+        "virtual levels have no makeup"
+    );
+
+    // Two clicks from the tab: Localized, then an orbital.
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::ChooseIbo(0));
+    let shown = app.display_document().models[0]
+        .surface
+        .clone()
+        .expect("a preview");
+    assert!(shown.orbital.localized);
+    assert_eq!(
+        (shown.orbital.index, shown.orbital.result.as_str()),
+        (0, key.as_str())
+    );
+    assert!(
+        app.tab.doc.models[0].surface.is_none(),
+        "previews leave the drawing alone"
+    );
+    act(&mut app, Action::HoverIbo(0, true));
+    assert!(!app.xtb_ibo_highlight().is_empty());
+    // Entering the next row before leaving this one keeps the next row's rings.
+    act(&mut app, Action::HoverIbo(1, true));
+    act(&mut app, Action::HoverIbo(0, false));
+    assert_eq!(app.tab.xtb.orbitals.hover, Some(1));
+
+    // Place keeps every occupied row, which a reopened file localizes again.
+    let frames = app.tab.history.frames();
+    act(&mut app, Action::Place);
+    assert_eq!(app.tab.history.frames(), frames + 1);
+    let placed = app.tab.doc.models[0].surface.clone().unwrap();
+    assert!(placed.orbital.localized);
+    assert_eq!(
+        app.tab.doc.file_version(),
+        reshiki::document::LOCALIZED_ORBITALS
+    );
+    let stored = app.tab.doc.science.results[0].result.clone();
+    let kept = stored.orbitals.as_ref().unwrap();
+    assert_eq!(kept.alpha.rows, [0, 1, 2, 3]);
+    let (_, row) = app.xtb_ibo_row(&key, 0).unwrap();
+    assert_eq!(row, [0., 0., 0., 1., 0., 0.]);
+
+    // Choosing a canonical level turns the placed figure back into one.
+    act(&mut app, Action::Homo);
+    let placed = app.tab.doc.models[0].surface.clone().unwrap();
+    assert!(!placed.orbital.localized);
+    assert_eq!(placed.orbital.index, 3);
+}
+
+#[test]
+fn localized_mode_hides_the_canonical_mo_diagram_toggle() {
+    let mut app = tab();
+    computed(&mut app);
+    act(
+        &mut app,
+        Action::PlaceDiagram {
+            for_selection: false,
+        },
+    );
+    let basis = worker_orbitals().basis.unwrap();
+    let ibos = super::localized::water_for_test(basis);
+    let key = key(&app);
+    act(&mut app, Action::Localizing(key, ibos));
+    let target = app.xtb_orbital_target().unwrap();
+    let choice = app.xtb_orbital_choice(&target);
+    assert!(app.xtb_diagram_toggle(&target, &choice).is_some());
+
+    // The diagram holds canonical levels, not the localized orbital on screen.
+    act(&mut app, Action::Localized(true));
+    let target = app.xtb_orbital_target().unwrap();
+    assert_eq!(app.xtb_diagram_toggle(&target, &choice), None);
+}
+
+#[test]
+fn a_result_kept_without_its_occupied_rows_says_why_it_cannot_localize() {
+    // A light save kept only the placed canonical orbital's row.
+    let mut app = tab_with_orbitals(worker_rows(&[3]));
+    let key = key(&app);
+    let _ = app.xtb_orbitals_sync();
+    let state = &app.tab.xtb.orbitals;
+    if super::super::available() {
+        assert!(state.computing.is_some(), "the engine recomputes the rows");
+        assert!(app.xtb_ibos(&key).is_none());
+    } else {
+        assert!(state.computing.is_none());
+        assert_eq!(state.localizing, None);
+        assert!(
+            matches!(app.xtb_ibos(&key), Some(Err(e)) if e == super::localized::ROWS_MISSING),
+            "without the engine the list says why and what to do"
+        );
+    }
+}
+
+/// Drag frame times of a placed canonical HOMO and a placed localized orbital,
+/// each with its mesh built. Run in release with `--ignored --nocapture`.
+#[tokio::test]
+#[ignore = "Placed orbital drag timing on a headless renderer"]
+async fn manual_placed_ibo_drag() {
+    for localized in [false, true] {
+        let mut app = tab();
+        computed(&mut app);
+        let key = key(&app);
+        if localized {
+            let basis = worker_orbitals().basis.unwrap();
+            let ibos = super::localized::water_for_test(basis);
+            act(&mut app, Action::Localizing(key.clone(), ibos));
+            act(&mut app, Action::Localized(true));
+            act(&mut app, Action::ChooseIbo(0));
+        }
+        act(&mut app, Action::Place);
+        let doc = app.tab.doc.clone();
+        let model = &doc.models[0];
+        let figure = model.surface.as_ref().unwrap();
+        assert_eq!(figure.orbital.localized, localized);
+        let orbitals = worker_orbitals();
+        let ibo = app.xtb_ibo_row(&key, 0);
+        let (basis, row) = match &ibo {
+            Some((basis, row)) if localized => (basis, row.as_slice()),
+            _ => compute::row(&orbitals, figure.orbital.spin, 3).unwrap(),
+        };
+        let points: Vec<[f32; 3]> = model
+            .points(&doc)
+            .unwrap()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        let meshes = compute::meshes(basis, row, &points, figure.iso);
+        act(
+            &mut app,
+            Action::Built(surface::draw::key(&doc, model).unwrap(), meshes),
+        );
+        assert!(has_surface(&app.tab.doc));
+        let name = if localized {
+            "placed_ibo"
+        } else {
+            "placed_homo"
+        };
+        crate::canvas::performance::time_model_drag(&app.tab.doc, name).await;
+    }
 }
