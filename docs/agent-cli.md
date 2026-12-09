@@ -1444,10 +1444,11 @@ one entry per occupied track (one per occupied spin for open shells that share
 spatial orbitals): `track` (the `tracks` id), `spin`, `weights` (squared
 overlaps keyed by the localized track's `rank`, those below 0.001 left out)
 and `sum` over all of them. The sum is reported as is: the localized orbitals
-span the occupied space the calculation returned at that frame, so a level that
-tracking carries across the Fermi level sums below 1. `status` is `not_run` or
-`unavailable` when the path has no localized orbitals, and `unavailable` when it
-keeps no coefficients (a light save).
+span the occupied space at that frame, so a row sums to 1 unless tracking mixed
+occupied and virtual parts into that level, which lowers it. A level that
+simply swaps across the Fermi level joins or leaves `rows`. `status` is
+`not_run` when the path was never localized, and `unavailable` when
+localization failed or the path keeps no coefficients (a light save).
 
 With `--coefficients`, each frame also has `basis` and `coefficients` (track id to
 its AO row), and each localized track its rows per frame.

@@ -120,14 +120,18 @@ pub struct TrackMakeup {
 impl WalshDiagram {
     /// The makeup of each occupied canonical track at `sample` (geometry `xyz`,
     /// Å) from the IBO tracks, in the metric the localization used. `None`
-    /// without orbital or IBO coefficients, as in light saves. Rows are not
-    /// normalized: the IBOs span the worker's occupied space, and canonical
-    /// tracking may rotate a near-degenerate block across the Fermi level.
+    /// unless the path is both localized and followed, and without orbital or
+    /// IBO coefficients, as in light saves. Rows are not normalized: the IBOs
+    /// span the worker's occupied space, and canonical tracking may mix
+    /// occupied and virtual parts within one level.
     pub fn ibo_makeup(
         &self,
         sample: usize,
         xyz: &[[f64; 3]],
     ) -> Result<Option<Vec<TrackMakeup>>, Error> {
+        if self.ibos.is_empty() || self.tracks.is_empty() {
+            return Ok(None);
+        }
         let frame = self.frames.get(sample).ok_or_else(super::invalid)?;
         let Some(basis) = &frame.basis else {
             return Ok(None);

@@ -325,20 +325,20 @@ pub fn json(
 
 /// Each occupied canonical track at `sample` as a mix of the localized tracks:
 /// squared overlaps keyed by IBO rank, as the localization's metric gives them,
-/// and their sum as is. `unavailable` without coefficients, as in light saves.
+/// and their sum as is. `unavailable` without coefficients, as in light saves,
+/// and `not_run` for a path that kept them but was never localized.
 fn ibo_weights(d: &crate::qcdata::walsh::WalshDiagram, path: &IrcPath, sample: usize) -> Value {
-    match d.ibo_status() {
-        IboStatus::NotRun => return json!({"status": "not_run"}),
-        IboStatus::Unavailable => return json!({"status": "unavailable"}),
-        IboStatus::Complete => {}
-    }
-    let xyz = (d.frames.get(sample))
+    let frame = d.frames.get(sample);
+    let xyz = frame
         .and_then(|f| path.orbital_frame(f.path_index))
         .map(|f| f.positions_angstrom);
     let rows = match xyz.map(|xyz| d.ibo_makeup(sample, &xyz)) {
         Some(Ok(Some(rows))) => rows,
         Some(Err(error)) => {
             return json!({"status": "unavailable", "reason": localized::plain(&error.to_string())});
+        }
+        _ if d.ibo_status() == IboStatus::NotRun && frame.is_some_and(|f| f.basis.is_some()) => {
+            return json!({"status": "not_run"});
         }
         _ => return json!({"status": "unavailable"}),
     };

@@ -1985,21 +1985,45 @@ fn the_cli_reports_the_diels_alder_localized_orbitals() {
         .map(|(_, w)| w.as_f64().unwrap())
         .sum();
     assert!(pi > 0.95, "{row}");
-    // A light save keeps no coefficients to weigh.
-    path.orbitals
-        .publish(std::sync::Arc::new(path.orbitals.get().unwrap().light()));
-    let (plot, _) = report::plot(path, forming, View::Energy).unwrap();
-    let light = report::json(
-        &plot,
-        path,
-        (forming, &search.breaking_bonds),
-        (View::Energy, false, None),
-        false,
-    );
-    assert_eq!(
-        light["frames"][0]["ibo_weights"],
-        serde_json::json!({"status": "unavailable"})
-    );
+    // `sum` covers the weights below 0.001 that `weights` leaves out, which
+    // here add up to more than its rounding in at least one row.
+    let d = path.orbitals.get().unwrap();
+    let xyz = path
+        .orbital_frame(d.frames[0].path_index)
+        .unwrap()
+        .positions_angstrom;
+    let full = d.ibo_makeup(0, &xyz).unwrap().unwrap();
+    let mut hidden = 0.;
+    for (makeup, row) in full.iter().zip(rows) {
+        let sum: f64 = makeup.weights.iter().sum();
+        assert!((row["sum"].as_f64().unwrap() - sum).abs() < 1e-6, "{row}");
+        hidden = f64::max(hidden, makeup.weights.iter().filter(|&&w| w < 1e-3).sum());
+    }
+    assert!(hidden > 1e-5, "{hidden}");
+    // Light saves keep no coefficients to weigh, localized or not; a path
+    // that keeps them but was never localized has not run.
+    let mut canonical = (*d).clone();
+    canonical.ibos.clear();
+    canonical.ibo_warning = None;
+    for (diagram, status) in [
+        (canonical.clone(), "not_run"),
+        (canonical.light(), "unavailable"),
+        (d.light(), "unavailable"),
+    ] {
+        path.orbitals.publish(std::sync::Arc::new(diagram));
+        let (plot, _) = report::plot(path, forming, View::Energy).unwrap();
+        let json = report::json(
+            &plot,
+            path,
+            (forming, &search.breaking_bonds),
+            (View::Energy, false, None),
+            false,
+        );
+        assert_eq!(
+            json["frames"][0]["ibo_weights"],
+            serde_json::json!({"status": status})
+        );
+    }
 }
 
 #[test]
