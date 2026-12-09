@@ -1234,6 +1234,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         selection_inspector_inset: 0.,
         nmr: None,
         locant_highlight: &[],
+        point_highlight: vec![],
         problem_atom: None,
         reaction_preview: None,
         reviewing_pair: false,

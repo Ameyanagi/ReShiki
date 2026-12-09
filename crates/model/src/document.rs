@@ -418,11 +418,13 @@ pub const MO_GROUPED_LAYOUT: u32 = 54;
 pub const MO_FRONTIER_LABELS: u32 = 55;
 /// Computed ESP surfaces linked to their calculation result.
 pub const COMPUTED_ESP: u32 = 56;
+/// Placed IBO-style localized orbitals of a single calculation.
+pub const LOCALIZED_ORBITALS: u32 = 57;
 /// The route and level saved on a 2→2 search's encounter complex.
-pub const ENCOUNTER_COMPLEXES: u32 = 57;
+pub const ENCOUNTER_COMPLEXES: u32 = 58;
 /// A 2→2 search's separated-reactant reference and its profile's
 /// encounter-complex barrier.
-pub const SEPARATED_REACTANTS: u32 = 58;
+pub const SEPARATED_REACTANTS: u32 = 59;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -500,8 +502,9 @@ pub const SEPARATED_REACTANTS: u32 = 58;
 /// | 54 | Placed MO diagrams with side-by-side groups of nearby levels. |
 /// | 55 | Placed MO diagrams with labels limited to frontier levels. |
 /// | 56 | Computed electrostatic potential surfaces. |
-/// | 57 | The route and level of a 2→2 search's encounter complex. |
-/// | 58 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
+/// | 57 | Placed IBO-style localized orbitals of a single calculation. |
+/// | 58 | The route and level of a 2→2 search's encounter complex. |
+/// | 59 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
 pub const VERSION: u32 = SEPARATED_REACTANTS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
@@ -891,7 +894,7 @@ impl Document {
             let orbital = &figure.orbital;
             pins.entry(orbital.result.clone())
                 .or_default()
-                .push((orbital.spin, orbital.index));
+                .extend(crate::science::figure_rows(&self.science, orbital));
         }
         self.science.pin_esp_rows(self, &mut pins);
         pins
@@ -1120,6 +1123,11 @@ impl Document {
             .map(crate::graphics::MoDiagram::file_version)
             .max()
             .unwrap_or(0);
+        let localized_floor = if self.orbital_figures().any(|(_, f)| f.orbital.localized) {
+            LOCALIZED_ORBITALS
+        } else {
+            0
+        };
         let encounter_floor = if self
             .graphics
             .iter()
@@ -1144,6 +1152,7 @@ impl Document {
             .max(pair_floor)
             .max(level_floor)
             .max(mo_floor)
+            .max(localized_floor)
             .max(encounter_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.

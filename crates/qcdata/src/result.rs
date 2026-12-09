@@ -711,6 +711,23 @@ pub enum XtbConventions {
     Xtb68,
 }
 
+impl XtbSettings {
+    /// The SCF's primitive-pair overlap screening: a pair of Gaussians with
+    /// exponents a, b at distance r is skipped when ab·r²/(a+b) exceeds it.
+    /// As axtb sets it: `integral_cutoff_xtb` for axtb conventions, tblite's
+    /// `integral_cutoff` for xtb 6.8, the fixed `INTCUT` for g-xTB.
+    pub fn primitive_cutoff(&self) -> f64 {
+        let accuracy = self.accuracy.unwrap_or(1.);
+        match (self.method, self.conventions) {
+            (XtbMethod::GXtb, _) => 25.,
+            (_, XtbConventions::Axtb) => (25. - 10. * accuracy.log10()).max(20.),
+            (_, XtbConventions::Xtb68) => {
+                (25. - 10. * accuracy.clamp(1e-4, 1e3).log10()).clamp(5., 25.)
+            }
+        }
+    }
+}
+
 impl XtbConventions {
     fn is_default(&self) -> bool {
         *self == Self::default()

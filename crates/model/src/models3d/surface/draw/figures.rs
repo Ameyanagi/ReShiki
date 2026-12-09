@@ -42,6 +42,7 @@ pub(super) fn place(model: &mut Model3d, result: &CalcResult) {
             result: science::result_key(result),
             spin: Spin::Alpha,
             index: 0,
+            localized: false,
         },
         iso: 0.05,
         look: Look::new(Fill::Solid, false, 100).unwrap(),

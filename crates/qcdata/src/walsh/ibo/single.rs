@@ -2,7 +2,7 @@
 //! occupied MO, or path frame's occupied track, from the localized orbitals.
 use super::super::{OrbitalFrame, WalshDiagram, overlap};
 use super::{IboCharacter, channels, occupied_rows};
-use crate::{Error, Spin};
+use crate::{Beta, Error, Frame, OrbitalSet, Orbitals, Spin};
 
 /// One localized orbital: its spin (none for a restricted pair), electrons,
 /// character, per-atom electron populations and AO coefficients in the
@@ -31,6 +31,57 @@ pub struct MoMakeup {
 pub struct Localized {
     pub orbitals: Vec<LocalOrbital>,
     pub makeup: Vec<MoMakeup>,
+}
+
+/// [`localize_geometry`] of a stored or recomputed result at its own geometry.
+/// `orbitals` may keep only some rows but needs every occupied one; the rest
+/// are left at zero, since only occupied rows are localized or weighed.
+pub fn localize_orbitals(
+    frame: &Frame,
+    orbitals: &Orbitals,
+    symbols: &[&str],
+    primitive_cutoff: f64,
+) -> Result<Localized, Error> {
+    let n = (orbitals.basis.as_ref())
+        .ok_or_else(super::invalid)?
+        .shells
+        .iter()
+        .map(crate::Shell::n_functions)
+        .sum::<usize>();
+    let full = |set: &OrbitalSet| {
+        let mut coefficients = vec![0.; n * n];
+        for (k, &row) in set.rows.iter().enumerate() {
+            let row = row as usize;
+            (coefficients.get_mut(row * n..(row + 1) * n))
+                .zip(set.coefficients.get(k * n..(k + 1) * n))
+                .ok_or_else(super::invalid)
+                .map(|(to, from)| to.copy_from_slice(from))?;
+        }
+        let missing = (set.occupations.iter().enumerate())
+            .any(|(i, &q)| q > 1e-4 && set.rows.binary_search(&(i as u32)).is_err());
+        if missing {
+            return Err(Error::Invalid(
+                "Localizing needs every occupied orbital".into(),
+            ));
+        }
+        Ok(OrbitalSet {
+            rows: (0..n as u32).collect(),
+            coefficients,
+            ..set.clone()
+        })
+    };
+    let mut whole = orbitals.clone();
+    whole.alpha = full(&orbitals.alpha)?;
+    if let Beta::Unrestricted(beta) = &orbitals.beta {
+        whole.beta = Beta::Unrestricted(full(beta)?);
+    }
+    let xyz = &frame.positions_angstrom;
+    localize_geometry(
+        OrbitalFrame::from_worker(0, 0., frame, whole)?,
+        xyz,
+        symbols,
+        primitive_cutoff,
+    )
 }
 
 /// Localize the occupied space of `frame` at `xyz` (Å), as the path IBOs do at

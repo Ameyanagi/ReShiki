@@ -381,6 +381,7 @@ fn moving_and_resizing_a_both_view_keeps_results_and_orbital_panels_attached() {
             result: result_key(&full),
             spin: Spin::Alpha,
             index: 3,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -454,6 +455,7 @@ fn figure_result_and_pinning_follow_the_model_across_paste() {
             result: result_key(&full),
             spin: Spin::Alpha,
             index: 3,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -497,6 +499,7 @@ fn a_repeated_calculation_leaves_a_placed_figure_on_its_pinned_result() {
             result: result_key(&full),
             spin: Spin::Alpha,
             index: 3,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -625,6 +628,55 @@ fn pin_orbital_uses_separate_beta_rows_only_for_unrestricted_orbitals() {
 }
 
 #[test]
+fn a_placed_localized_orbital_keeps_every_occupied_row() {
+    use crate::models3d::surface::{Figure, OrbitalRef};
+
+    let (mut doc, oxygen) = water();
+    let start = launch(&doc, oxygen, 0, 1).unwrap();
+    let full = result(&start.frame, Task::Hessian, true);
+    let key = result_key(&full);
+    let occupied: Vec<u32> = (full.orbitals.as_ref().unwrap().alpha.occupations.iter())
+        .zip(0..)
+        .filter(|&(&q, _)| q > 0.)
+        .map(|(_, i)| i)
+        .collect();
+    assert!(occupied.len() > 1);
+    add_result(&mut doc, &start, full);
+    let figure = |localized| Figure {
+        orbital: OrbitalRef {
+            result: key.clone(),
+            spin: Spin::Alpha,
+            index: 1,
+            localized,
+        },
+        iso: 0.05,
+        look: Default::default(),
+        snapshot: None,
+    };
+    doc.models[0].surface = Some(figure(false));
+    assert!(doc.file_version() < crate::document::LOCALIZED_ORBITALS);
+    assert!(
+        serde_json::to_value(figure(false)).unwrap()["orbital"]
+            .get("localized")
+            .is_none()
+    );
+
+    doc.models[0].surface = Some(figure(true));
+    assert_eq!(doc.file_version(), crate::document::LOCALIZED_ORBITALS);
+    let rows: Vec<_> = occupied.iter().map(|&i| (Spin::Alpha, i)).collect();
+    assert_eq!(doc.orbital_pins()[&key], rows);
+    let saved = doc.current().science;
+    let orbitals = saved.results[0].result.orbitals.as_ref().unwrap();
+    assert_eq!(orbitals.alpha.rows, occupied);
+    let value = serde_json::to_value(figure(true)).unwrap();
+    assert_eq!(value["orbital"]["localized"], true);
+    assert_eq!(
+        serde_json::from_value::<Figure>(value).unwrap(),
+        figure(true)
+    );
+}
+
+#[test]
 fn saved_with_pins_keeps_an_xtb_row_and_its_basis() {
     use crate::models3d::surface::{Figure, OrbitalRef};
 
@@ -640,6 +692,7 @@ fn saved_with_pins_keeps_an_xtb_row_and_its_basis() {
             result: key.clone(),
             spin: Spin::Alpha,
             index: 4,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -1649,6 +1702,7 @@ fn clipboard_figures_keep_only_their_linked_results_and_pinned_rows() {
             result: key.clone(),
             spin: Spin::Alpha,
             index: 4,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -1695,6 +1749,7 @@ fn remapping_ids_refreshes_only_matching_surface_snapshot_signatures() {
             result: key,
             spin: Spin::Alpha,
             index: 0,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
