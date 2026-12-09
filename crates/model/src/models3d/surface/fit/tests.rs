@@ -1,5 +1,5 @@
 use super::{PathCommand, Point};
-use super::{closed, open, region, runs};
+use super::{closed, open, region, region_with_smoothing, runs};
 use std::time::{Duration, Instant};
 
 type DPoint = [f64; 2];
@@ -929,6 +929,29 @@ fn region_drops_small_area_and_keeps_its_neighbour() {
     assert!(nonzero_contains(&paths, [5.0, 5.0]));
     assert!(!nonzero_contains(&paths, [20.03, 0.03]));
     assert_vertices_within(&neighbour, &commands, 0.1);
+}
+
+#[test]
+fn esp_region_removes_small_waves_from_a_closed_contour() {
+    let points = (0..192)
+        .map(|i| {
+            let angle = std::f32::consts::TAU * i as f32 / 192.;
+            let radius = 18. + 0.26 * (32. * angle).cos();
+            [radius * angle.cos(), radius * angle.sin()]
+        })
+        .collect();
+    let paths = flatten(&region_with_smoothing(&[points], 0.06, 0., 0., 3.5));
+    assert_eq!(paths.len(), 1);
+    assert!(paths[0].closed);
+    let (near, far) = paths[0]
+        .points
+        .iter()
+        .map(|[x, y]| x.hypot(*y))
+        .fold((f64::INFINITY, 0.0_f64), |(near, far), r| {
+            (near.min(r), far.max(r))
+        });
+    assert!(far - near < 0.25, "radial spread {}", far - near);
+    assert!(near > 17.5 && far < 18.5);
 }
 
 #[test]
