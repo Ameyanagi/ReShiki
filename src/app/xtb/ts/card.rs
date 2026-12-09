@@ -684,6 +684,19 @@ impl App {
         }
     }
 
+    /// A 2→2 reaction's energies from the separated species, as its card
+    /// shows them.
+    pub(in crate::app::xtb) fn xtb_separated_reaction(
+        &self,
+        arrow: u64,
+    ) -> Option<reshiki::reaction_energy::Totals> {
+        let doc = &self.tab.doc;
+        review::two_to_two(doc, arrow)
+            .then(|| self.xtb_resolve_reaction(doc, arrow, None).batch)
+            .flatten()
+            .map(|batch| batch.totals)
+    }
+
     /// Open the saved saddle's imaginary mode without applying its geometry.
     pub(in crate::app::xtb) fn xtb_ts_animate(&mut self, result: Arc<CalcResult>) -> Task<Message> {
         if self.xtb_running() || self.tab.busy || !super::is_ts(&result) {

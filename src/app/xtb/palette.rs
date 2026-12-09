@@ -129,7 +129,7 @@ pub(crate) struct Palette {
     picks: RefCell<Vec<(PickKey, Option<usize>)>>,
     hovered_bond: Option<hover::Preview>,
     /// The reaction and its species calculation level, if the overview has one.
-    reaction_energy: Option<(u64, Option<Level>)>,
+    pub(super) reaction_energy: Option<(u64, Option<Level>)>,
 }
 
 struct Step {
@@ -444,6 +444,35 @@ impl App {
         }
         let energy = self.xtb_path_endpoint_energy(result)?;
         Some((shown, energy))
+    }
+
+    /// The reaction ΔE and ΔG the results panel shows from a search while no
+    /// species summary does, with the line that names them. A 2→2 search
+    /// gives them from the separated species, as its card does, not from
+    /// the encounter complexes at the path's ends.
+    pub(super) fn xtb_palette_path_reaction(
+        &self,
+        arrow: u64,
+    ) -> Option<(Shown<'_>, f64, Option<f64>, String)> {
+        let (shown, energy) = self.xtb_palette_path_energy(arrow)?;
+        let result = &shown.stored.result;
+        let (energy, gibbs, line) = match self.xtb_separated_reaction(arrow) {
+            Some(totals) => (
+                totals.energy,
+                totals.gibbs,
+                format!("{} · separated species", totals.level.label()),
+            ),
+            None => (
+                energy,
+                ts::view::reaction_gibbs_kcal(result),
+                format!(
+                    "{} · {}",
+                    ts::view::method_name(result),
+                    results::solvent(result)
+                ),
+            ),
+        };
+        Some((shown, energy, gibbs, line))
     }
 
     fn xtb_path_endpoint_energy(&self, result: &Arc<CalcResult>) -> Option<f64> {

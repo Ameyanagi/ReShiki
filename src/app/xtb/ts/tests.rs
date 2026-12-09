@@ -3612,6 +3612,42 @@ fn a_two_to_two_search_adds_its_encounter_complex_once() {
     assert_eq!(complex_models(&app, reactants), 1);
 }
 
+/// Right after a 2→2 search, the results panel above the card gives the
+/// card's reaction energy from the separated species and names them, not
+/// the encounter complexes' difference at the path's ends.
+#[test]
+fn the_results_panel_gives_a_two_to_two_reaction_energy_as_the_card_does() {
+    let (app, arrow, ..) = two_to_two_search();
+    let (shown, level) = app
+        .tab
+        .xtb
+        .palette
+        .reaction_energy
+        .expect("the panel offers the reaction energy");
+    assert_eq!(shown, arrow);
+    assert!(
+        level
+            .and_then(|level| app.xtb_reaction_energy_for_dock(arrow, level))
+            .is_none(),
+        "no species summary is shown yet"
+    );
+    let card = app
+        .xtb_resolve_reaction(&app.tab.doc, arrow, None)
+        .batch
+        .expect("the card reads the separated species")
+        .totals;
+    let (_, energy, gibbs, label) = app
+        .xtb_palette_path_reaction(arrow)
+        .expect("the panel shows the search");
+    assert!(
+        (energy - card.energy).abs() < 1e-9,
+        "{energy} vs {}",
+        card.energy
+    );
+    assert_eq!(gibbs, card.gibbs);
+    assert!(label.ends_with(" · separated species"), "{label}");
+}
+
 /// A g-xTB refinement moves the hydrogen its parent search moved, even
 /// when another hydrogen on the donor is nearer the acceptor.
 #[test]
