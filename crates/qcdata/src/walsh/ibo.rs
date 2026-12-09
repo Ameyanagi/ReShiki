@@ -9,7 +9,9 @@ mod localize;
 mod pairs;
 mod path;
 mod single;
-pub use single::{LocalOrbital, Localized, MoMakeup, TrackMakeup, localize_geometry};
+pub use single::{
+    LocalOrbital, Localized, MoMakeup, TrackMakeup, localize_geometry, localize_orbitals,
+};
 #[cfg(test)]
 mod tests;
 

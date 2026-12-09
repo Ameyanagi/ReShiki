@@ -29,13 +29,18 @@ pub struct Panel {
     pub caption: String,
 }
 
-/// A zero-based orbital index in a stored result's spin spectrum.
+/// A zero-based orbital index in a stored result's spin spectrum, or the
+/// rank of one of its localized orbitals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrbitalRef {
     pub result: String,
     pub spin: Spin,
     pub index: u32,
+    /// `index` ranks the result's IBO-style localized orbitals in
+    /// `walsh::localize_orbitals` order, rebuilt from its occupied rows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub localized: bool,
 }
 
 /// The saved vector surface for one view of the model.

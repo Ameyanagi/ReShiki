@@ -86,6 +86,7 @@ fn picture(result: &str, column: u8, spin: Spin, index: u32) -> MoPicture {
                 result: result.into(),
                 spin,
                 index,
+                localized: false,
             },
             iso: 0.07,
             look: Default::default(),

@@ -636,6 +636,7 @@ fn diffuse(frame: &EnergyProfileGeometry, half: f32) -> Figure {
             result: key,
             spin: reshiki::qcdata::Spin::Alpha,
             index: 0,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),

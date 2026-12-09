@@ -213,6 +213,7 @@ fn figure(key: &str, (iso, look): (f32, Look)) -> Figure {
             result: key.into(),
             spin: Spin::Alpha,
             index: 0,
+            localized: false,
         },
         iso,
         look,
