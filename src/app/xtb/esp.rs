@@ -93,21 +93,42 @@ impl Rebuild {
 }
 
 impl Active {
-    fn matches(&self, app: &App) -> bool {
+    fn entry<'a>(&self, app: &'a App) -> Option<(usize, &'a science::Stored)> {
         if self.epoch != app.tab.file_epoch {
-            return false;
+            return None;
         }
-        let matches_result = |stored: &science::Stored| {
-            self.row == stored.row && self.result.as_ptr() == Arc::as_ptr(&stored.result)
-        };
+        app.tab
+            .doc
+            .science
+            .results
+            .iter()
+            .enumerate()
+            .find(|(_, stored)| {
+                self.row == stored.row && self.result.as_ptr() == Arc::as_ptr(&stored.result)
+            })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn target(&self, app: &App) -> Option<(usize, usize, bool)> {
+        let entry = self.entry(app)?;
+        let shown = app.xtb_result(entry)?;
+        Some((
+            app.xtb_esp_target(&shown).ok()?,
+            shown.index,
+            matches!(shown.stored.result.settings, Settings::Xtb(_)),
+        ))
+    }
+
+    fn matches(&self, app: &App) -> bool {
         if let Some(rebuild) = &self.rebuild {
-            rebuild.volume(app).is_some() && app.tab.doc.science.results.iter().any(matches_result)
-        } else {
-            app.xtb_failed().is_none()
-                && app.xtb_shown().is_some_and(|shown| {
-                    matches_result(shown.stored) && app.xtb_esp_target(&shown).is_ok()
-                })
+            return rebuild.volume(app).is_some() && self.entry(app).is_some();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.target(app).is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        false
     }
 }
 
@@ -117,6 +138,24 @@ impl Drop for Active {
         self.cancel.cancel();
         #[cfg(target_arch = "wasm32")]
         self.cancel.stop();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct Reply {
+    serial: u64,
+    tx: mpsc::UnboundedSender<Action>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.tx.unbounded_send(Action::Done(
+                self.serial,
+                Err("The calculation stopped unexpectedly".into()),
+            ));
+        }
     }
 }
 
@@ -164,9 +203,6 @@ impl App {
         if cfg!(target_arch = "wasm32") {
             return Err("ESP surfaces are calculated in the desktop app.".into());
         }
-        if let Some(hint) = super::unavailable() {
-            return Err(hint.into());
-        }
         let index = self
             .xtb_esp_model(shown)
             .ok_or("The molecule has no current 3D model to show ESP on.")?;
@@ -182,10 +218,18 @@ impl App {
                     .into(),
             );
         }
-        if result.orbitals.as_ref().is_none_or(|orbitals| {
-            orbitals.basis.is_none() && !matches!(result.settings, Settings::Xtb(_))
-        }) {
+        let Some(orbitals) = &result.orbitals else {
             return Err("This result has no orbital data for an ESP surface.".into());
+        };
+        if orbitals.basis.is_none() && !matches!(result.settings, Settings::Xtb(_)) {
+            return Err("This result has no orbital data for an ESP surface.".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(result.settings, Settings::Xtb(_))
+            && let Some(hint) = super::unavailable()
+            && needs_worker(orbitals)
+        {
+            return Err(hint.into());
         }
         Ok(index)
     }
@@ -193,7 +237,7 @@ impl App {
     pub(super) fn xtb_esp_action(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Toggle => {
-                if self.xtb_failed().is_some() || self.tab.busy || self.tab.optimization.is_some() {
+                if self.xtb_failed().is_some() || !self.xtb_drawing_idle() {
                     return Task::none();
                 }
                 let Some(shown) = self.xtb_shown() else {
@@ -216,7 +260,6 @@ impl App {
             Action::Progress(serial, progress) => {
                 if let Some(active) = &mut self.tab.xtb.esp
                     && active.serial == serial
-                    && active.epoch == self.tab.file_epoch
                 {
                     active.progress = active.progress.max(progress);
                 }
@@ -225,12 +268,20 @@ impl App {
                 let Some(active) = self.tab.xtb.esp.take_if(|job| job.serial == serial) else {
                     return Task::none();
                 };
-                if active.matches(self) {
-                    if let Some(rebuild) = &active.rebuild {
+                if let Some(rebuild) = &active.rebuild {
+                    if active.matches(self) {
                         self.xtb_esp_install(rebuild, outcome);
+                    }
+                } else {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if !self.xtb_drawing_idle() {
+                        self.status = "Finish the current edit, then show the ESP surface.".into();
+                        self.error = false;
+                    } else if let Some((index, result, minimal_basis)) = active.target(self) {
+                        self.xtb_esp_place(index, result, minimal_basis, outcome);
                     } else {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        self.xtb_esp_place(outcome);
+                        self.status = "ESP calculation canceled".into();
+                        self.error = false;
                     }
                 }
             }
@@ -251,16 +302,24 @@ impl App {
         Task::none()
     }
 
-    fn xtb_esp_remove(&mut self, index: usize) {
+    pub(in crate::app) fn xtb_esp_remove(&mut self, index: usize) {
+        if !self.xtb_drawing_idle() {
+            return;
+        }
         let before = self.tab.doc.clone();
         let Some(model) = self.tab.doc.models.get_mut(index) else {
             return;
         };
-        if let Some(volume) = &mut model.volume {
-            volume.remove_computed();
-            if volume.fields.is_empty() {
-                model.volume = None;
-            }
+        let Some(volume) = model
+            .volume
+            .as_mut()
+            .filter(|volume| volume.computed.is_some())
+        else {
+            return;
+        };
+        volume.remove_computed();
+        if volume.fields.is_empty() {
+            model.volume = None;
         }
         self.changed(before);
         if !self.error {
@@ -270,14 +329,13 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn xtb_esp_place(&mut self, outcome: Result<Output, String>) {
-        let Some(shown) = self.xtb_shown() else {
-            return;
-        };
-        let Ok(index) = self.xtb_esp_target(&shown) else {
-            return;
-        };
-        let result = shown.index;
+    fn xtb_esp_place(
+        &mut self,
+        index: usize,
+        result: usize,
+        minimal_basis: bool,
+        outcome: Result<Output, String>,
+    ) {
         match outcome {
             Ok(Output::Place(placement)) => {
                 let (volume, orbitals) = *placement;
@@ -291,7 +349,12 @@ impl App {
                     self.changed(before);
                     if !self.error {
                         self.tab.history.set_last_operation("Place ESP surface");
-                        self.status = "Placed the ESP surface (qualitative, minimal basis)".into();
+                        self.status = if minimal_basis {
+                            "Placed the ESP surface · qualitative (minimal basis)"
+                        } else {
+                            "Placed the ESP surface"
+                        }
+                        .into();
                     }
                 }
             }
@@ -403,8 +466,10 @@ impl App {
                 let spawned = std::thread::Builder::new()
                     .name("xtb-esp".into())
                     .spawn(move || {
+                        let reply = Reply { serial, tx };
                         let report = |progress| {
-                            if tx
+                            if reply
+                                .tx
                                 .unbounded_send(Action::Progress(serial, progress))
                                 .is_err()
                             {
@@ -422,7 +487,7 @@ impl App {
                                 })
                                 .map(|placement| Output::Place(Box::new(placement)))
                         };
-                        let _ = tx.unbounded_send(Action::Done(serial, outcome));
+                        let _ = reply.tx.unbounded_send(Action::Done(serial, outcome));
                     });
                 if let Err(error) = spawned {
                     let _ = failed.unbounded_send(Action::Done(serial, Err(error.to_string())));
@@ -433,12 +498,21 @@ impl App {
         }
     }
 
+    pub(in crate::app) fn xtb_esp_cancel(&mut self) {
+        if let Some(active) = self.tab.xtb.esp.take()
+            && active.rebuild.is_none()
+        {
+            self.status = "ESP calculation canceled".into();
+            self.error = false;
+        }
+    }
+
     pub(in crate::app) fn xtb_esp_sync(&mut self) -> Task<Message> {
         if let Some(active) = &self.tab.xtb.esp {
             if active.matches(self) {
                 return Task::none();
             }
-            self.tab.xtb.esp = None;
+            self.xtb_esp_cancel();
         }
         let next = self
             .tab
@@ -592,6 +666,24 @@ fn rebuild_fields(
         })?
         .map(|(fields, _)| fields)
         .ok_or_else(|| "The saved ESP grid is too large".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn needs_worker(orbitals: &Orbitals) -> bool {
+    let missing = |set: &OrbitalSet, occupations: &[f64]| {
+        (!set.energies_hartree.is_empty() && occupations.is_empty())
+            || occupations
+                .iter()
+                .enumerate()
+                .any(|(i, &n)| n > 0. && set.rows.binary_search(&(i as u32)).is_err())
+    };
+    orbitals.basis.is_none()
+        || missing(&orbitals.alpha, &orbitals.alpha.occupations)
+        || match &orbitals.beta {
+            Beta::Restricted => false,
+            Beta::SameOrbitals { occupations } => missing(&orbitals.alpha, occupations),
+            Beta::Unrestricted(beta) => missing(beta, &beta.occupations),
+        }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
