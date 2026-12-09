@@ -102,12 +102,21 @@ impl Frame {
 
     /// Check atom and spin metadata, finite positions, drawing IDs, and size limits.
     pub fn validate(&self) -> Result<(), Error> {
+        self.validate_valence(0)
+    }
+
+    /// [`Frame::validate`] with the spin checked against the electrons outside
+    /// `core`. Orbitals that leave `core` electrons out, as xTB's valence basis
+    /// does, resolve the spin of the rest; an odd core (neutral CeF₃: 85
+    /// electrons, an even valence) then pairs with a singlet.
+    pub fn validate_valence(&self, core: i64) -> Result<(), Error> {
         validate_atoms(
             &self.numbers,
             &self.isotopes,
             &self.masses_amu,
             self.charge,
             self.multiplicity,
+            core,
         )?;
         if self.positions_angstrom.len() != self.numbers.len()
             || self
@@ -155,6 +164,7 @@ fn validate_atoms(
     masses_amu: &[f64],
     charge: i32,
     multiplicity: u32,
+    core: i64,
 ) -> Result<(), Error> {
     let n = numbers.len();
     if n > MAX_FRAME_ATOMS {
@@ -177,7 +187,7 @@ fn validate_atoms(
     {
         return Err(Error::Invalid("invalid explicit atomic masses".into()));
     }
-    let n_electrons = electrons(numbers, charge);
+    let n_electrons = electrons(numbers, charge) - core;
     let unpaired = i64::from(multiplicity) - 1;
     if unpaired < 0 || n_electrons < unpaired || (n_electrons - unpaired) % 2 != 0 {
         return Err(Error::Invalid(
@@ -275,6 +285,7 @@ impl Trajectory {
             &self.masses_amu,
             self.charge,
             self.multiplicity,
+            0,
         )?;
         let width = self.numbers.len() * 3;
         if !self.positions_angstrom.is_empty()

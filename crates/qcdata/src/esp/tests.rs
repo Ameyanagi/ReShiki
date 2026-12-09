@@ -201,6 +201,50 @@ fn occupied_rows_follow_spin_and_sparse_storage() {
     );
 }
 
+/// Neutral CeF₃ from xTB (#1705): 85 electrons, an odd 55-electron Ce core and
+/// a closed shell of 24 valence electrons, so restricted orbitals and a singlet.
+#[test]
+fn an_odd_core_valence_closed_shell_gives_a_density() {
+    let frame = Frame {
+        numbers: vec![58, 9, 9, 9],
+        positions_angstrom: vec![
+            [0., 0., 0.],
+            [2.15, 0., 0.],
+            [-1.075, 1.862, 0.],
+            [-1.075, -1.862, 0.],
+        ],
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: vec![],
+    };
+    let mut orbitals = Orbitals {
+        basis: Some(BasisSet {
+            shells: (0..4).map(|atom| shell(atom, 0)).collect(),
+        }),
+        core_electrons: vec![55, 2, 2, 2],
+        alpha: OrbitalSet {
+            energies_hartree: vec![-1., -0.5, 0.5, 1.],
+            occupations: vec![2., 2., 0., 0.],
+            symmetries: vec![],
+            rows: vec![0, 1],
+            coefficients: vec![1., 0., 0., 0., 0., 1., 0., 0.],
+        },
+        beta: Beta::Restricted,
+    };
+    // The frame alone counts all 85 electrons, which a singlet cannot hold.
+    assert!(frame.validate().is_err());
+    assert_eq!(Occupied::new(&frame, &orbitals).unwrap().rows.len(), 2);
+    let potential = Potential::new(&frame, &orbitals, &AtomicBool::new(false)).unwrap();
+    assert_eq!(potential.nuclei[0].1, 3., "Ce's valence charge");
+
+    // All-electron orbitals keep the all-electron spin rule.
+    orbitals.core_electrons.clear();
+    let error = Occupied::new(&frame, &orbitals).err().unwrap().to_string();
+    assert!(error.contains("spin multiplicity disagree"), "{error}");
+}
+
 #[test]
 fn diffuse_d_pair_keeps_its_coulomb_integral() {
     let exponent = 1e-8;

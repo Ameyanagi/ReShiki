@@ -64,7 +64,9 @@ pub struct Occupied<'a> {
 
 impl<'a> Occupied<'a> {
     pub fn new(frame: &Frame, orbitals: &'a Orbitals) -> Result<Self, Error> {
-        frame.validate()?;
+        // The orbitals fix the spin of the electrons they describe.
+        let core = orbitals.core_electrons.iter().map(|&c| i64::from(c)).sum();
+        frame.validate_valence(core)?;
         orbitals.validate(frame)?;
         let n = orbitals
             .basis
