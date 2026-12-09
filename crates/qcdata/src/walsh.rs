@@ -12,7 +12,7 @@ pub use ibo::{
     IboChange, IboCharacter, IboKind, IboPoint, IboStatus, IboTrack, LocalOrbital, Localized,
     MoMakeup, TrackMakeup, localize_geometry,
 };
-mod overlap;
+pub(crate) mod overlap;
 pub mod symmetry;
 mod tracking;
 pub use tracking::{
