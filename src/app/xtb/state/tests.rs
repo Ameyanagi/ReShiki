@@ -297,12 +297,6 @@ fn failures_name_the_atom_the_limit_and_the_spin() {
         title,
         "This molecule has 812 atoms. The limit is 500 atoms."
     );
-    let (title, detail) = Failure::Spin { valence: 0 }.explain(XtbMethod::Gfn2Xtb, &[]);
-    assert_eq!(
-        title,
-        "xTB's valence model gives 0 unpaired electrons for this molecule, which its full electron count cannot have."
-    );
-    assert!(detail.contains("Use g-xTB, or GFN-FF"));
     let (title, detail) = Failure::Scf("SCF did not converge in 250 iterations".into())
         .explain(XtbMethod::Gfn2Xtb, &[]);
     assert_eq!(title, "The SCF did not converge.");

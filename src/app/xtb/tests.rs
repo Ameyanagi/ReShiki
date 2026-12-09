@@ -656,6 +656,97 @@ fn an_energy_stores_the_worker_charges_bond_orders_and_orbital_levels() {
     assert_eq!(settings.accuracy, Some(0.5));
     assert_eq!(settings.electronic_temperature_k, Some(500.));
     assert_eq!(settings.max_iterations, Some(400));
+    assert!(matches!(
+        &app.tab.xtb.outcome,
+        Some(Outcome::Done { notes, .. }) if !notes.iter().any(|note| note.contains("in its core"))
+    ));
+    let frame = app.tab.doc.science.frame(&stored.frame).unwrap();
+    assert!(!results::method_line(stored, frame).contains("valence"));
+}
+
+/// Neutral CeF₃ as drawn has 85 electrons, a doublet. GFN2 keeps Ce's 4f
+/// electron in its core, so its closed valence shell (uhf 0) is stored on the
+/// doublet frame, and the run warns about the valence count.
+#[test]
+fn an_odd_core_energy_stores_the_doublet_and_warns() {
+    const CEF3: [[f64; 3]; 4] = [
+        [0., 0., 0.],
+        [2.15, 0., 0.],
+        [-1.075, 1.862, 0.],
+        [-1.075, -1.862, 0.],
+    ];
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let ce = app.tab.doc.add_atom("Ce", Point::default());
+    for i in 0..3 {
+        let f = app.tab.doc.add_atom("F", Point::new(28. * i as f32, 28.));
+        app.tab.doc.add_bond(ce, f, 1, "plain");
+    }
+    app.tab.selected = vec![ce];
+    app.xtb.settings.task = CalcTask::Energy;
+    send(&mut app, Action::Run);
+    let _ = app.finish_model(CEF3.map(|[x, y, z]| Point3 { x, y, z }).to_vec(), vec![]);
+    let launch = app.tab.xtb.run.as_ref().and_then(|run| run.launch.clone());
+    let launch = launch.unwrap_or_else(|| panic!("the worker starts: {}", app.status));
+    assert_eq!(
+        (launch.frame.numbers.as_slice(), launch.frame.multiplicity),
+        ([58, 9, 9, 9].as_slice(), 2)
+    );
+    assert_eq!(
+        app.xtb_job().unwrap().uhf,
+        1,
+        "the card's all-electron spin goes to the worker"
+    );
+
+    let mut computed = run::example_computed(-30.2, 4.1);
+    let occupied = [2.; 12];
+    computed.orbitals = Some(
+        serde_json::from_value(serde_json::json!({
+            "core_electrons": [55, 2, 2, 2],
+            "alpha": {
+                "energies_hartree": (0..14).map(|i| -0.8 + 0.06 * f64::from(i)).collect::<Vec<_>>(),
+                "occupations": occupied.iter().chain(&[0., 0.]).collect::<Vec<_>>()
+            },
+            "beta": "restricted"
+        }))
+        .expect("orbital levels"),
+    );
+    event(
+        &mut app,
+        Event::Done(Ok(Arc::new(Report {
+            engine: run::example_engine(),
+            energy: computed.energy,
+            computed,
+            converged: true,
+            positions: CEF3.to_vec(),
+            steps: 0,
+            optimizers: vec![],
+            energies: vec![-30.2],
+            path: vec![],
+            evaluations: vec![],
+        }))),
+    );
+    let stored = &app
+        .tab
+        .doc
+        .science
+        .results
+        .first()
+        .unwrap_or_else(|| panic!("stored: {}", app.status))
+        .result;
+    let frame = app.tab.doc.science.frame(&stored.frame).unwrap();
+    assert_eq!(frame.multiplicity, 2);
+    assert!(
+        results::method_line(stored, frame)
+            .contains("multiplicity 2 · 0 unpaired valence electrons (xTB)"),
+        "{}",
+        results::method_line(stored, frame)
+    );
+    assert!(matches!(
+        &app.tab.xtb.outcome,
+        Some(Outcome::Done { notes, .. }) if notes.iter().any(|note| note
+            == "GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons.")
+    ));
 }
 
 #[test]

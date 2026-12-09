@@ -286,6 +286,14 @@ pub(super) fn compute(
     let (mut session, hello) =
         Session::start(&executable, limits, &cancel).map_err(calculation_error)?;
     let opened = session.open(&open, &cancel).map_err(calculation_error)?;
+    if let Some(warning) = crate::xtb_data::valence_spin_warning(
+        open.method.xtb_method(),
+        &open.numbers,
+        &opened.core_electrons,
+        opened.uhf,
+    ) {
+        let _ = writeln!(err, "reshiki: {warning}");
+    }
     if let Some(request) = &command.cube {
         // The worker's resolved spin, which decides the cube names; its
         // valence electron count need not share the total count's parity.

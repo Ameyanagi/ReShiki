@@ -40,6 +40,10 @@ mod cube;
 #[path = "xtb/ibo.rs"]
 mod ibo;
 
+#[cfg(feature = "xtb")]
+#[path = "xtb/odd_core.rs"]
+mod odd_core;
+
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_reshiki"))
 }

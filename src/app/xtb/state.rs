@@ -87,13 +87,6 @@ impl FailureDetails for Failure {
                 "The calculation stopped unexpectedly. Your drawing is safe.".into(),
                 "Run again, or copy the details for a bug report.".into(),
             ),
-            Self::Spin { valence } => (
-                format!(
-                    "xTB's valence model gives {valence} unpaired electron{} for this molecule, which its full electron count cannot have.",
-                    if *valence == 1 { "" } else { "s" }
-                ),
-                "GFN2-xTB keeps the lanthanides' f electrons in the core. Use g-xTB, or GFN-FF for a closed shell.".into(),
-            ),
             Self::Other(message) => (capitalized(message), String::new()),
         }
     }

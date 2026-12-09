@@ -218,7 +218,10 @@ impl Orbitals {
         }
 
         let alpha_max_occupation = if matches!(self.beta, Beta::Restricted) {
-            if frame.multiplicity != 1 {
+            // A closed valence shell over an odd core (xTB's Ce) leaves the
+            // molecule, counted over all electrons, a doublet.
+            let odd_core = self.core_electrons.iter().sum::<u32>() % 2 == 1;
+            if frame.multiplicity != 1 && !(odd_core && frame.multiplicity == 2) {
                 return Err(Error::Invalid(
                     "restricted orbitals require a singlet".into(),
                 ));
@@ -425,6 +428,27 @@ mod tests {
             beta: Beta::Restricted,
         };
         (frame, orbitals)
+    }
+
+    #[test]
+    fn restricted_orbitals_take_a_doublet_only_over_an_odd_core() {
+        // Neutral CeF₃: 85 electrons, GFN2's cores [55, 2, 2, 2] leave a
+        // closed shell of 24 valence electrons.
+        let (mut frame, mut orbitals) = orbitals();
+        frame.numbers = vec![58, 9, 9, 9];
+        frame.positions_angstrom = vec![[0.0; 3], [2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        orbitals.core_electrons = vec![55, 2, 2, 2];
+        for multiplicity in [1, 2] {
+            frame.multiplicity = multiplicity;
+            orbitals.validate(&frame).unwrap();
+        }
+        frame.multiplicity = 4;
+        assert!(orbitals.validate(&frame).is_err());
+        orbitals.core_electrons = vec![54, 2, 2, 2];
+        frame.multiplicity = 2;
+        assert!(orbitals.validate(&frame).is_err());
+        orbitals.core_electrons.clear();
+        assert!(orbitals.validate(&frame).is_err());
     }
 
     #[test]

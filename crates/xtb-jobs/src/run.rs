@@ -114,6 +114,31 @@ impl From<&Computed> for Evaluation {
     }
 }
 
+/// Opens `open` on `session`. An odd core (GFN2 keeps Ce's 4f electron)
+/// gives the valence electrons the other parity from the molecule's full
+/// count, so the worker refuses `open.uhf`: the nearest valence spin, one
+/// fewer unpaired or 1 for 0, then opens on a fresh worker. The caller warns
+/// with the returned core electrons and spin.
+pub fn open_valence(
+    executable: &Path,
+    limits: Limits,
+    session: &mut Session,
+    open: &mut Open,
+    cancel: &Cancel,
+) -> Result<protocol::Opened, Error> {
+    match session.open(open, cancel) {
+        Err(Error::Engine {
+            kind: ErrorKind::Input,
+            message,
+        }) if message.contains("same parity as the valence electron count") => {
+            open.uhf = open.uhf.map(|uhf| uhf.checked_sub(1).unwrap_or(1));
+            (*session, _) = Session::start(executable, limits, cancel)?;
+            session.open(open, cancel)
+        }
+        opened => opened,
+    }
+}
+
 pub fn run(
     executable: &Path,
     job: Job,
@@ -147,33 +172,8 @@ pub fn run(
         threads: job.threads,
         heap_bytes: limits.heap_bytes,
     };
-    match session.open(&open, cancel) {
-        Ok(_) => {}
-        Err(Error::Engine {
-            kind: ErrorKind::Input,
-            message,
-        }) if message.contains("same parity as the valence electron count") => {
-            drop(session);
-            let probe = || {
-                let (mut session, _) = Session::start(executable, limits, cancel)?;
-                let opened = session.open(&Open { uhf: None, ..open }, cancel)?;
-                session.close(cancel)?;
-                Ok::<_, Error>(opened.uhf)
-            };
-            let reason = match probe() {
-                Ok(valence) if valence % 2 != job.uhf % 2 => Failure::Spin { valence },
-                _ => Failure::Other(message.clone()),
-            };
-            return Err(with_worker_error(
-                Error::Engine {
-                    kind: ErrorKind::Input,
-                    message,
-                },
-                reason,
-            ));
-        }
-        Err(error) => return Err(worker_failure(error)),
-    }
+    let mut open = open;
+    open_valence(executable, limits, &mut session, &mut open, cancel).map_err(worker_failure)?;
 
     let mut path = Vec::new();
     let mut evaluations = Vec::new();
