@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-cross-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-union-cross",
   "variant": {
     "connection": "1/8 in compression"
@@ -102,7 +102,7 @@
       "id": "section-body-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M1.8307 1.8307L4.111 4.111M-4.111 1.8307L-1.8307 4.111M-4.111 -4.111L-1.8307 -1.8307M1.8307 -4.111L4.111 -1.8307",
       "when": {
         "view": [
@@ -242,7 +242,7 @@
       "id": "right-section-socket-wall",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M13.35 1.5875L22.35 1.5875M13.35 -1.5875L22.35 -1.5875",
       "when": {
         "view": [
@@ -250,25 +250,6 @@
         ]
       },
       "depth": 3
-    },
-    {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M15.35 -5.2L20.07 -5.2L19.6 -4.58L15.6 -4.58Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "right-section-ferrules",
@@ -292,7 +273,7 @@
       "id": "right-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M14.6 4.4L15.79 3.6L16.518 4.4L17.19 3.6M14.6 -4.4L15.79 -3.6L16.518 -4.4L17.19 -3.6",
       "when": {
         "view": [
@@ -432,7 +413,7 @@
       "id": "down-section-socket-wall",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-1.5875 13.35L-1.5875 22.35M1.5875 13.35L1.5875 22.35",
       "when": {
         "view": [
@@ -440,25 +421,6 @@
         ]
       },
       "depth": 3
-    },
-    {
-      "id": "down-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M5.2 15.35L5.2 20.07L4.58 19.6L4.58 15.6Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "down-section-ferrules",
@@ -482,7 +444,7 @@
       "id": "down-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-4.4 14.6L-3.6 15.79L-4.4 16.518L-3.6 17.19M4.4 14.6L3.6 15.79L4.4 16.518L3.6 17.19",
       "when": {
         "view": [
@@ -622,7 +584,7 @@
       "id": "left-section-socket-wall",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-13.35 -1.5875L-22.35 -1.5875M-13.35 1.5875L-22.35 1.5875",
       "when": {
         "view": [
@@ -630,25 +592,6 @@
         ]
       },
       "depth": 3
-    },
-    {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-15.35 5.2L-20.07 5.2L-19.6 4.58L-15.6 4.58Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "left-section-ferrules",
@@ -672,7 +615,7 @@
       "id": "left-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-14.6 -4.4L-15.79 -3.6L-16.518 -4.4L-17.19 -3.6M-14.6 4.4L-15.79 3.6L-16.518 4.4L-17.19 3.6",
       "when": {
         "view": [
@@ -812,7 +755,7 @@
       "id": "up-section-socket-wall",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M1.5875 -13.35L1.5875 -22.35M-1.5875 -13.35L-1.5875 -22.35",
       "when": {
         "view": [
@@ -820,25 +763,6 @@
         ]
       },
       "depth": 3
-    },
-    {
-      "id": "up-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-5.2 -15.35L-5.2 -20.07L-4.58 -19.6L-4.58 -15.6Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "up-section-ferrules",
@@ -862,7 +786,7 @@
       "id": "up-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M4.4 -14.6L3.6 -15.79L4.4 -16.518L3.6 -17.19M-4.4 -14.6L-3.6 -15.79L-4.4 -16.518L-3.6 -17.19",
       "when": {
         "view": [

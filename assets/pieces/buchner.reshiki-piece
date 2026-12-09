@@ -1,59 +1,77 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/buchner",
- "revision": 1,
- "family": "buchner",
- "variant": {},
- "names": {
-  "en": "Büchner funnel",
-  "ja": "ブフナーロート"
- },
- "category": "filtration",
- "keywords": [
-  "buchner",
-  "filtration"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "body",
-   "material": "porcelain",
-   "role": "solid",
-   "id": "shape-1",
-   "path": "M-42 -46L-40 -42L-40 0Q-40 6 -30 8L-7 14L-7 56L-5 62L5 62L7 56L7 14L30 8Q40 6 40 0L40 -42L42 -46Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/buchner",
+  "revision": 2,
+  "family": "buchner",
+  "variant": {},
+  "names": {
+    "en": "Büchner funnel",
+    "ja": "ブフナーロート"
   },
-  {
-   "layer": "body",
-   "material": "porcelain",
-   "role": "fill",
-   "color": [
-    84,
-    76,
-    65
-   ],
-   "id": "shape-3",
-   "path": "M-37 -10.6H37V-9.4H-37Z"
-  }
- ],
- "joints": [
-  {
-   "id": "stem",
-   "gender": "M",
-   "at": [
-    0,
-    22
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "kind": "plug",
-   "family": "stopper",
-   "size_mm": 8
-  }
- ]
+  "category": "filtration",
+  "keywords": [
+    "buchner",
+    "filtration"
+  ],
+  "credits": {
+    "author": "ReShiki"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "buchner-body",
+      "layer": "body",
+      "depth": 0,
+      "material": "porcelain",
+      "color": [
+        247,
+        243,
+        234
+      ],
+      "role": "solid",
+      "path": "M-42 -46H42V-42.5H40V-1Q40 6 30 9L7 15V55L-7 63V15L-30 9Q-40 6 -40 -1V-42.5H-42Z"
+    },
+    {
+      "id": "rim-detail",
+      "layer": "body",
+      "depth": 1,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-40 -42.5H40"
+    },
+    {
+      "id": "perforated-plate",
+      "layer": "body",
+      "depth": 2,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-39.4 -10H39.4M-39.4 -6.8H39.4"
+    },
+    {
+      "id": "plate-holes",
+      "layer": "body",
+      "depth": 3,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-30 -10V-6.8M-24 -10V-6.8M-18 -10V-6.8M-12 -10V-6.8M-6 -10V-6.8M0 -10V-6.8M6 -10V-6.8M12 -10V-6.8M18 -10V-6.8M24 -10V-6.8M30 -10V-6.8"
+    }
+  ],
+  "joints": [
+    {
+      "id": "stem",
+      "gender": "M",
+      "at": [
+        0,
+        22
+      ],
+      "dir": [
+        0,
+        1
+      ],
+      "kind": "plug",
+      "family": "stopper",
+      "size_mm": 8
+    }
+  ]
 }

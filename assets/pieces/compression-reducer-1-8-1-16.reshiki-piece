@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-reducer-1-8-1-16",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-reducer",
   "variant": {
     "tube": "1/8 in OD",
@@ -75,7 +75,7 @@
       "layer": "front",
       "depth": -1,
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M-14.48 -4.256L-12.48 -5.6L-5.98 -5.6L-4.98 -4.256L-4.98 -2.1875L-2.48 -2.1875L-1.93 -5.2L6.83 -5.2L7.43 -0.7937L14.03 -0.7937L14.48 -0.6437M14.48 0.6437L14.03 0.7937L7.43 0.7937L6.83 5.2L-1.93 5.2L-2.48 2.1875L-4.98 2.1875L-4.98 4.256L-5.98 5.6L-12.48 5.6L-14.48 4.256",
       "when": {
         "view": [
@@ -88,7 +88,7 @@
       "layer": "front",
       "depth": -1,
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-12.48 -5.6L-12.48 -1.5875M-4.98 -4.256L-4.98 4.256M-1.93 -5.2L-1.93 -2.1875M-1.93 2.1875L-1.93 5.2",
       "when": {
         "view": [
@@ -172,7 +172,7 @@
       "layer": "front",
       "depth": -1,
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M6.83 -0.381L14.48 -0.381M6.83 0.381L14.48 0.381",
       "when": {
         "view": [

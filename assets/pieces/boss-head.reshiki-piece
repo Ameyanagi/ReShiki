@@ -1,101 +1,130 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/boss-head",
- "revision": 1,
- "family": "boss-head",
- "variant": {},
- "names": {
-  "en": "Boss head",
-  "ja": "ムッフ"
- },
- "category": "holding",
- "keywords": [
-  "boss head",
-  "holding"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "back",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    154,
-    163,
-    170
-   ],
-   "id": "shape-1",
-   "path": "M-10 -15L10 -15A3 3 0 0 1 13 -12L13 12A3 3 0 0 1 10 15L-10 15A3 3 0 0 1 -13 12L-13 -12A3 3 0 0 1 -10 -15Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/boss-head",
+  "revision": 2,
+  "family": "boss-head",
+  "variant": {},
+  "names": {
+    "en": "Boss head",
+    "ja": "ムッフ"
   },
-  {
-   "layer": "back",
-   "material": "metal",
-   "role": "fill",
-   "color": [
-    154,
-    163,
-    170
-   ],
-   "id": "shape-2",
-   "path": "M0.01 -15A0.01 0.01 0 0 1 -0.01 -15A0.01 0.01 0 0 1 0.01 -15Z"
+  "category": "holding",
+  "keywords": [
+    "boss head",
+    "holding"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "back",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    154,
-    163,
-    170
-   ],
-   "id": "shape-3",
-   "path": "M-2.5 -27L2.5 -27A1.5 1.5 0 0 1 4 -25.5L4 -16.5A1.5 1.5 0 0 1 2.5 -15L-2.5 -15A1.5 1.5 0 0 1 -4 -16.5L-4 -25.5A1.5 1.5 0 0 1 -2.5 -27Z"
-  },
-  {
-   "layer": "back",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    154,
-    163,
-    170
-   ],
-   "id": "shape-4",
-   "path": "M-7 -31L7 -31A2 2 0 0 1 9 -29L9 -28A2 2 0 0 1 7 -26L-7 -26A2 2 0 0 1 -9 -28L-9 -29A2 2 0 0 1 -7 -31Z"
-  },
-  {
-   "layer": "back",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    154,
-    163,
-    170
-   ],
-   "id": "shape-5",
-   "path": "M14.5 -4L21.5 -4A1.5 1.5 0 0 1 23 -2.5L23 2.5A1.5 1.5 0 0 1 21.5 4L14.5 4A1.5 1.5 0 0 1 13 2.5L13 -2.5A1.5 1.5 0 0 1 14.5 -4Z"
-  }
- ],
- "holds": [
-  {
-   "id": "stand-rod",
-   "kind": "slider",
-   "from": [
-    0,
-    -6
-   ],
-   "to": [
-    0,
-    6
-   ],
-   "diameter_mm": [
-    8,
-    16
-   ]
-  }
- ]
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "block",
+      "layer": "back",
+      "depth": 0,
+      "material": "metal",
+      "color": [
+        174,
+        182,
+        190
+      ],
+      "role": "solid",
+      "path": "M-12 -14A3 3 0 0 1 -9 -17H9A3 3 0 0 1 12 -14V14A3 3 0 0 1 9 17H-9A3 3 0 0 1 -12 14Z"
+    },
+    {
+      "id": "v-grooves",
+      "layer": "back",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-12 -7L-5 -2V2L-12 7M12 -5.5H4V5.5H12"
+    },
+    {
+      "id": "top-screw-shaft",
+      "layer": "back",
+      "depth": 0,
+      "material": "metal",
+      "color": [
+        202,
+        209,
+        216
+      ],
+      "role": "solid",
+      "path": "M-1.6 -27H1.6A0.8 0.8 0 0 1 2.4 -26.2V-17.3A0.8 0.8 0 0 1 1.6 -16.5H-1.6A0.8 0.8 0 0 1 -2.4 -17.3V-26.2A0.8 0.8 0 0 1 -1.6 -27Z"
+    },
+    {
+      "id": "top-screw-head",
+      "layer": "back",
+      "depth": 1,
+      "material": "metal",
+      "color": [
+        186,
+        194,
+        202
+      ],
+      "role": "solid",
+      "path": "M-7.3 -32.5H7.3A2.2 2.2 0 0 1 9.5 -30.3V-28.9A2.2 2.2 0 0 1 7.3 -26.7H-7.3A2.2 2.2 0 0 1 -9.5 -28.9V-30.3A2.2 2.2 0 0 1 -7.3 -32.5Z"
+    },
+    {
+      "id": "top-knurl",
+      "layer": "back",
+      "depth": 2,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-5 -32V-27M0 -32V-27M5 -32V-27"
+    },
+    {
+      "id": "right-screw-shaft",
+      "layer": "back",
+      "depth": 0,
+      "material": "metal",
+      "color": [
+        202,
+        209,
+        216
+      ],
+      "role": "solid",
+      "path": "M12.8 -2.4H19.7A0.8 0.8 0 0 1 20.5 -1.6V1.6A0.8 0.8 0 0 1 19.7 2.4H12.8A0.8 0.8 0 0 1 12 1.6V-1.6A0.8 0.8 0 0 1 12.8 -2.4Z"
+    },
+    {
+      "id": "right-screw-head",
+      "layer": "back",
+      "depth": 1,
+      "material": "metal",
+      "color": [
+        186,
+        194,
+        202
+      ],
+      "role": "solid",
+      "path": "M22 -9H23.6A2 2 0 0 1 25.6 -7V7A2 2 0 0 1 23.6 9H22A2 2 0 0 1 20 7V-7A2 2 0 0 1 22 -9Z"
+    },
+    {
+      "id": "right-knurl",
+      "layer": "back",
+      "depth": 2,
+      "material": "ink",
+      "role": "fine",
+      "path": "M20.5 -4.5H25.1M20.5 0H25.1M20.5 4.5H25.1"
+    }
+  ],
+  "holds": [
+    {
+      "id": "stand-rod",
+      "kind": "slider",
+      "from": [
+        0,
+        -6
+      ],
+      "to": [
+        0,
+        6
+      ],
+      "diameter_mm": [
+        8,
+        16
+      ]
+    }
+  ]
 }
