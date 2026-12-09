@@ -812,7 +812,12 @@ fn gfn2_levels(worker: &Path, frame: &Frame, cancel: &Cancel) -> CalcResult {
         .unwrap();
     session.close(cancel).unwrap();
     computed
-        .to_calc_result(frame, reshiki::qcdata::Task::Energy, &hello.engine, None)
+        .to_calc_result(
+            frame,
+            reshiki::qcdata::Task::Energy,
+            hello.engine.as_ref().unwrap(),
+            None,
+        )
         .unwrap()
 }
 
