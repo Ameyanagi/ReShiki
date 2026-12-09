@@ -157,7 +157,7 @@ fn weights_use_the_scf_overlap_screening() {
             "0",
         ][..],
         &["--accuracy", "100", "--etemp", "0"],
-        &["--conventions", "xtb-6.8"],
+        &["--conventions", "xtb-6.8", "--etemp", "0"],
     ] {
         let result = localize(h2, extra);
         let rows = result["ibos"]["mo_weights"].as_array().unwrap();
