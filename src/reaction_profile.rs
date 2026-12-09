@@ -13,7 +13,9 @@ use crate::reactions::{self, Reaction, Role, review::balanced_hydrogen};
 use crate::science::Freshness;
 use crate::xtb_data::arrow::{bound_arrow, current_plan, saved_search_stale};
 use crate::xtb_data::species::Species;
-use crate::xtb_data::ts::{is_ts, method_name, optimized_reactant_energy, saved_search};
+use crate::xtb_data::ts::{
+    card_answer, is_ts, method_name, optimized_reactant_energy, saved_search,
+};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -209,18 +211,32 @@ pub fn arrow_profile<'b>(
     ))
 }
 
-/// The newest search saved for `arrow` whose atoms still bind to it, as
-/// the card finds it, and whether the drawing has changed since it ran.
+/// The search a reaction card answers for `arrow` from the saved results:
+/// the newest one whose atoms still bind to it, or that search's parent when
+/// its linked refinement found no reliable barrier; and whether the drawing
+/// has changed since it ran.
 pub fn saved_arrow_search(doc: &Document, arrow: u64) -> Option<(&Arc<CalcResult>, bool)> {
-    doc.science.results.iter().rev().find_map(|stored| {
+    let latest = doc.science.results.iter().rev().find_map(|stored| {
         let result = &stored.result;
         let link = doc.science.attachment(stored.attachment)?;
-        let search = saved_search(result).filter(|search| search.arrow == Some(arrow))?;
-        (is_ts(result) && bound_arrow(doc, arrow, &link.atoms).is_some()).then(|| {
-            let stale = link.freshness(doc) == Freshness::Stale || saved_search_stale(doc, search);
-            (result, stale)
-        })
-    })
+        let bound = saved_search(result).is_some_and(|search| search.arrow == Some(arrow))
+            && is_ts(result)
+            && bound_arrow(doc, arrow, &link.atoms).is_some();
+        bound.then_some(result)
+    })?;
+    let (result, _) = card_answer(doc, arrow, latest);
+    Some((result, saved_stale(doc, result)))
+}
+
+/// Whether the drawing has changed since the saved search `result` ran.
+pub fn saved_stale(doc: &Document, result: &Arc<CalcResult>) -> bool {
+    doc.science
+        .results
+        .iter()
+        .find(|stored| Arc::ptr_eq(&stored.result, result))
+        .and_then(|stored| doc.science.attachment(stored.attachment))
+        .is_none_or(|link| link.freshness(doc) == Freshness::Stale)
+        || saved_search(result).is_none_or(|search| saved_search_stale(doc, search))
 }
 
 /// Build an arrow profile from the resolved energies and saved geometry of a search.

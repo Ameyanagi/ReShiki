@@ -867,7 +867,37 @@ fn run_batch(
             .map_err(|reason| reason.to_string())?
         {
             Step::Reused => continue,
-            Step::Complete(endpoints) => return Ok(endpoints),
+            Step::Complete(endpoints) => {
+                // As in the desktop after a species batch, a current 2→2
+                // search whose reference these species now are saves them,
+                // so a reopened card reads what a profile drew from them.
+                let updates: Vec<_> = reaction_energy::separated_updates(
+                    doc,
+                    batch.arrow(),
+                    |search| profile::saved_stale(doc, search),
+                    |search| {
+                        reaction_energy::separated_batch(
+                            doc,
+                            search,
+                            [(batch.species(), endpoints.clone())],
+                        )
+                    },
+                )
+                .into_iter()
+                .map(|(search, update)| (Arc::clone(search), update))
+                .collect();
+                for (search, update) in updates {
+                    if let Err(reason) = update.record_separated(&mut doc.science, &search) {
+                        warn(
+                            diagnostics,
+                            format!(
+                                "Could not save the reaction energy with the drawing. {reason}"
+                            ),
+                        );
+                    }
+                }
+                return Ok(endpoints);
+            }
             Step::Run {
                 atoms,
                 config,

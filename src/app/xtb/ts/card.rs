@@ -594,20 +594,8 @@ impl App {
         let ArrowResult::Found(result) = latest else {
             return (latest, None);
         };
-        let linked = super::refine::linked_pair(doc, result).filter(|pair| {
-            pair.iter().all(|result| {
-                doc.science
-                    .results
-                    .iter()
-                    .find(|stored| Arc::ptr_eq(&stored.result, result))
-                    .and_then(|stored| doc.science.attachment(stored.attachment))
-                    .is_some_and(|link| super::bound_arrow(doc, arrow, &link.atoms).is_some())
-            })
-        });
-        let answer = linked
-            .filter(|pair| !view::presentation(pair[1], None).reliable())
-            .map_or(latest, |pair| ArrowResult::Found(pair[0]));
-        (answer, linked)
+        let (answer, linked) = reshiki::xtb_data::ts::card_answer(doc, arrow, result);
+        (ArrowResult::Found(answer), linked)
     }
 
     pub(super) fn xtb_resolve_reaction<'a>(

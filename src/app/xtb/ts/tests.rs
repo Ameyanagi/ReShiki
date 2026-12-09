@@ -3648,6 +3648,32 @@ fn the_results_panel_gives_a_two_to_two_reaction_energy_as_the_card_does() {
     assert!(label.ends_with(" · separated species"), "{label}");
 }
 
+/// A verified g-xTB refinement of a 2→2 search with no g-xTB species: the
+/// card gives its reaction energy from the optimized complex, and the
+/// results panel names it the same way.
+#[test]
+fn the_results_panel_names_a_complex_reaction_energy_as_the_card_does() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let (_, refined) = refine_with_gxtb(&mut app, arrow);
+    assert!(
+        app.xtb_separated_reaction(arrow).is_none(),
+        "no g-xTB species"
+    );
+    assert_eq!(
+        app.xtb_ts_reference(&refined, Some(arrow)),
+        Some(view::OPTIMIZED_COMPLEX),
+        "the card's reference"
+    );
+    let (shown, _, _, label) = app
+        .xtb_palette_path_reaction(arrow)
+        .expect("the panel shows the refinement");
+    assert!(Arc::ptr_eq(&shown.stored.result, &refined));
+    assert!(
+        label.ends_with(&format!(" · {}", view::OPTIMIZED_COMPLEX)),
+        "{label}"
+    );
+}
+
 /// A g-xTB refinement moves the hydrogen its parent search moved, even
 /// when another hydrogen on the donor is nearer the acceptor.
 #[test]

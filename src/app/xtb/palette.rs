@@ -462,15 +462,19 @@ impl App {
                 totals.gibbs,
                 format!("{} · separated species", totals.level.label()),
             ),
-            None => (
-                energy,
-                ts::view::reaction_gibbs_kcal(result),
-                format!(
+            // Named as on the card, which gives a reaction between
+            // complexes as from the optimized complex.
+            None => {
+                let mut line = format!(
                     "{} · {}",
                     ts::view::method_name(result),
                     results::solvent(result)
-                ),
-            ),
+                );
+                if let Some(reference) = self.xtb_ts_reference(result, Some(arrow)) {
+                    line = format!("{line} · {reference}");
+                }
+                (energy, ts::view::reaction_gibbs_kcal(result), line)
+            }
         };
         Some((shown, energy, gibbs, line))
     }

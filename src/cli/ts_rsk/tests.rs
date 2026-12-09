@@ -613,6 +613,159 @@ fn a_failed_solvent_rerun_keeps_the_gas_profile() {
     assert_eq!(failed.graphics, gas.graphics, "the gas profile stays");
 }
 
+/// A verified gas search with its linked profile and the saddle as its
+/// zero, then a g-xTB refinement of it that found no reliable saddle, then
+/// the search in water. The card stays on the gas parent, so the command
+/// line keeps the three states and their zero through the water species,
+/// and the water saddle takes the zero after them.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_failed_refinement_leaves_the_profile_on_its_parent() {
+    let mut gas = sn2_with_linked_profile();
+    gas.graphics
+        .iter_mut()
+        .find_map(|graphic| graphic.energy_profile.as_deref_mut())
+        .map(|figure| assert!(figure.set_zero(1)))
+        .unwrap();
+    let parent = gas
+        .science
+        .results
+        .iter()
+        .rev()
+        .find(|stored| crate::xtb_data::ts::saved_search(&stored.result).is_some())
+        .unwrap()
+        .clone();
+    let mut failed = (*parent.result).clone();
+    let crate::qcdata::Settings::Xtb(settings) = &mut failed.settings else {
+        unreachable!()
+    };
+    settings.method = XtbMethod::GXtb;
+    let run = failed.run.as_mut().unwrap();
+    let search = run.transition_state.as_mut().unwrap();
+    search.method = XtbMethod::GXtb;
+    search.refined_from = parent.result.transition_state_id();
+    search.saddle_converged = false;
+    let mut refinement = parent;
+    refinement.result = Arc::new(failed);
+    gas.science.results.push(refinement);
+
+    let (water, _) = sn2_search(&serde_json::to_vec(&gas).unwrap(), &["--solvent", "water"]);
+    let figure = water
+        .graphics
+        .iter()
+        .find_map(|graphic| graphic.energy_profile.as_deref())
+        .unwrap();
+    assert_eq!(figure.states.len(), 3);
+    assert_eq!(
+        figure.reference.as_ref().and_then(|zero| zero.state),
+        Some(1),
+        "the saddle stays the zero"
+    );
+    let (answer, _) = profile::saved_arrow_search(&gas, 19).unwrap();
+    assert!(
+        crate::xtb_data::ts::saved_search(answer).is_some_and(|s| s.refined_from.is_none()),
+        "the card answers the parent"
+    );
+}
+
+/// A drawing whose 2→2 search was saved without its separated species, as
+/// before they were saved, with a linked profile. The species run again at
+/// the same level and the search fails: the command line draws the profile
+/// from those species and saves them with the search, as the desktop does,
+/// so the reopened card reads the barrier the profile shows. No option
+/// makes a search fail on demand, so this runs the species step the failed
+/// path runs, on species already at that level.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_failed_same_level_rerun_saves_the_reference_its_profile_shows() {
+    let mut doc = sn2_with_linked_profile();
+    let stored = doc
+        .science
+        .results
+        .iter_mut()
+        .rev()
+        .find(|stored| crate::xtb_data::ts::saved_search(&stored.result).is_some())
+        .unwrap();
+    let mut search = (*stored.result).clone();
+    search
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap()
+        .separated_reactants_hartree = None;
+    stored.result = Arc::new(search);
+    let search = Arc::clone(&stored.result);
+    assert!(reaction_energy::saved_separated_barrier(&search).is_none());
+
+    let Command::TsRsk(command) = parsed(&[
+        "--rsk",
+        "in.rsk",
+        "--force",
+        "--arrow",
+        "19",
+        "--accept-proposed",
+    ])
+    .unwrap() else {
+        panic!("expected drawing mode")
+    };
+    // Species names come from the naming worker, as in the command line.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _names = runtime.enter();
+    let reaction = select_arrow(&doc, Some(19)).unwrap();
+    let (_, reviewed) = review_arrow(&doc, &reaction, &command, &mut |_| {}).unwrap();
+    let labels = ProfileLabels {
+        names: SpeciesNames::collect(&doc, [&reaction]),
+        unit: EnergyUnit::default(),
+    };
+    let level = Level::gas(XtbMethod::Gfn2Xtb);
+    let mut batch = Batch::new(
+        &doc,
+        19,
+        reviewed.species.clone(),
+        CalcTask::Optimize,
+        level,
+    )
+    .unwrap_or_else(|_| panic!("the species batch starts"));
+    let mut warnings = Vec::new();
+    let endpoints = run_batch(
+        &mut doc,
+        &mut batch,
+        (&command, false),
+        &labels,
+        1,
+        &Cancel::default(),
+        &mut |line| warnings.push(line),
+    )
+    .unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    labels.refresh_arrow(&mut doc, 19, None, Some((&reviewed.species, &endpoints)));
+
+    let reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+    // The search the card answers, the newest.
+    let search = reopened
+        .science
+        .results
+        .iter()
+        .rev()
+        .find(|stored| crate::xtb_data::ts::saved_search(&stored.result).is_some())
+        .unwrap();
+    let (barrier, _) = reaction_energy::saved_separated_barrier(&search.result)
+        .expect("the reopened card's separated barrier");
+    let figure = reopened
+        .graphics
+        .iter()
+        .find_map(|graphic| graphic.energy_profile.as_deref())
+        .unwrap();
+    assert_eq!(figure.states.len(), 3);
+    assert!(
+        (figure.states[1].energy_kcal - figure.states[0].energy_kcal - barrier).abs() < 1e-6,
+        "{} vs {barrier}",
+        figure.states[1].energy_kcal - figure.states[0].energy_kcal
+    );
+}
+
 /// The SN2 search, then again with a profile linked to its arrow.
 #[cfg(feature = "test-fixtures")]
 fn sn2_with_linked_profile() -> Document {

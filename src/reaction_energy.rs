@@ -232,6 +232,45 @@ pub fn separated_batch<'a>(
         .map(|(_, result)| result)
 }
 
+/// After a species batch on `arrow`: each current 2→2 search there whose
+/// separated reference, as `separated` gives it, differs from the one saved
+/// with it, paired with that reference to save. `stale` says whether the
+/// drawing has changed since a search ran. The desktop and the command line
+/// both save these, so a reopened card reads the reference a profile drew.
+pub fn separated_updates<'a>(
+    doc: &'a Document,
+    arrow: u64,
+    stale: impl Fn(&Arc<CalcResult>) -> bool,
+    separated: impl Fn(&CalcResult) -> Option<EndpointResult>,
+) -> Vec<(&'a Arc<CalcResult>, EndpointResult)> {
+    if !crate::xtb_data::arrow::current_plan(doc, arrow).is_ok_and(|plan| plan.shape == (2, 2)) {
+        return Vec::new();
+    }
+    doc.science
+        .results
+        .iter()
+        .filter_map(|stored| {
+            let saved =
+                saved_search(&stored.result).filter(|search| search.arrow == Some(arrow))?;
+            if stale(&stored.result) {
+                return None;
+            }
+            let batch = separated(&stored.result)?;
+            // Every species feeds the saved ΔE, a product alone too.
+            let energies = saved
+                .independent_endpoints
+                .as_ref()
+                .map(|saved| (saved.energy_kcal, saved.gibbs_kcal));
+            let fresh = (
+                batch.totals.energy,
+                batch.totals.gibbs.filter(|_| saved.free_energy),
+            );
+            (saved.separated_reactants_hartree != batch.totals.reactants || energies != Some(fresh))
+                .then_some((&stored.result, batch))
+        })
+        .collect()
+}
+
 /// The separated reactants saved with a 2→2 search (hartree); a
 /// free-energy search's only with a Gibbs energy.
 pub fn saved_reactants(search: &CalcResult) -> Option<(f64, Option<f64>)> {

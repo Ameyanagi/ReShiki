@@ -448,32 +448,12 @@ impl App {
         // A current 2→2 search whose reference these species now are saves
         // them, so a reopened drawing gives the card the same barrier as the
         // profile.
-        for (search, batch) in doc
-            .science
-            .results
-            .iter()
-            .filter(|stored| {
-                super::saved_search(&stored.result).and_then(|search| search.arrow) == Some(arrow)
-                    && super::review::two_to_two(doc, arrow)
-                    && !self.xtb_ts_result_stale_in(doc, &stored.result)
-            })
-            .filter_map(|stored| {
-                let saved = super::saved_search(&stored.result)?;
-                let batch = self.xtb_separated_batch(doc, arrow, &stored.result)?;
-                // Every species feeds the saved ΔE, a product alone too.
-                let energies = saved
-                    .independent_endpoints
-                    .as_ref()
-                    .map(|saved| (saved.energy_kcal, saved.gibbs_kcal));
-                let fresh = (
-                    batch.totals.energy,
-                    batch.totals.gibbs.filter(|_| saved.free_energy),
-                );
-                (saved.separated_reactants_hartree != batch.totals.reactants
-                    || energies != Some(fresh))
-                .then_some((&stored.result, batch))
-            })
-        {
+        for (search, batch) in reshiki::reaction_energy::separated_updates(
+            doc,
+            arrow,
+            |result| self.xtb_ts_result_stale_in(doc, result),
+            |result| self.xtb_separated_batch(doc, arrow, result),
+        ) {
             if let Err(reason) = batch.record_separated(&mut next.science, search) {
                 save_error.get_or_insert(reason);
             }
