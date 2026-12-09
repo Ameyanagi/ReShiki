@@ -4241,7 +4241,8 @@ fn a_command_line_two_to_two_opens_as_the_desktop_saves_it() {
     graphic["energy_profile"]["source"] = arrow.into();
     graphic["energy_profile"]["source_key"] =
         reshiki::reaction_profile::source_key(&first, &reaction).into();
-    let mut input = serde_json::from_slice::<serde_json::Value>(&first.file_json().unwrap()).unwrap();
+    let mut input =
+        serde_json::from_slice::<serde_json::Value>(&first.file_json().unwrap()).unwrap();
     input["graphics"].as_array_mut().unwrap().push(graphic);
     let mut saved = Document::from_native_file(&run(&serde_json::to_vec(&input).unwrap())).unwrap();
     let linked = saved
