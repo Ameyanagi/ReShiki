@@ -7,7 +7,7 @@ use super::{
     io,
 };
 use crate::calculation_result::{CalcTask, JobConfig, job_for_frame};
-use crate::{calculation_model, geometry::Client, science};
+use crate::{calculation_model, geometry::Client, reactions::review, science};
 use reshiki_xtb_jobs::{
     Failure,
     conformers::{self, KCAL_PER_HARTREE, RequestError, Search},
@@ -93,15 +93,18 @@ pub(super) async fn run(
             .check_atoms(ids.len())
             .map_err(|error| failed(&error))?;
         let (drawn_charge, drawn_multiplicity) = science::drawn_state(&doc, atom);
+        let charge = request.charge.unwrap_or(drawn_charge);
         // Refuse an open shell for GFN-FF before building the model, like the desktop.
         let method = request.config.minimizer.effective_method(request.method);
         let unpaired = request.uhf.unwrap_or(drawn_multiplicity - 1);
         if !reshiki_xtb_jobs::method::accepts_spin(method, unpaired) {
-            return Err(closed_shell(
-                request.uhf.is_none() && drawn_multiplicity.is_multiple_of(2),
-            ));
+            let protons: i64 = review::counts(&doc, &ids)
+                .map_err(CliError::Failed)?
+                .iter()
+                .map(|(&(element, _), &count)| i64::from(element) * count)
+                .sum();
+            return Err(closed_shell((protons - i64::from(charge)) % 2 != 0));
         }
-        let charge = request.charge.unwrap_or(drawn_charge);
         let cancel = Cancel::default();
         let start =
             calculation_model::start(&doc, &ids, charge, request.uhf, threads, &cancel, |_| {})

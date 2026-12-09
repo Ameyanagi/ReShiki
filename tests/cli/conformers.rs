@@ -310,6 +310,8 @@ fn conformers_reports_content_errors_and_refuses_gfnff_solvent() {
         ("[CH3]", &[][..], true),
         ("O", &["--uhf", "2"][..], false),
         ("O", &["--uhf", "1"][..], false),
+        ("[CH3]", &["--uhf", "1"][..], true),
+        ("[CH3]", &["--charge", "1"][..], false),
     ] {
         let mut args = vec![
             "conformers",
