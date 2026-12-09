@@ -393,7 +393,16 @@ impl DocumentTab {
     }
 
     /// Records `saved` as the drawing's saved state.
-    pub(super) fn mark_saved(&mut self, saved: Document) {
+    pub(super) fn mark_saved(&mut self, mut saved: Document) {
+        for volume in self
+            .doc
+            .models
+            .iter()
+            .filter_map(|model| model.volume.as_ref())
+            .filter(|volume| volume.computed_only() && !volume.fields.is_empty())
+        {
+            saved.restore_esp_fields(volume);
+        }
         self.saved = saved;
         self.forget_unsaved();
     }

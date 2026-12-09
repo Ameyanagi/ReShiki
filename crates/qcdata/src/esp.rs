@@ -8,9 +8,53 @@ use std::{
 };
 
 use crate::{
-    ANGSTROM_PER_BOHR, BasisSet, Beta, Error, Frame, MAX_COEFFICIENTS, OrbitalSet, Orbitals,
+    ANGSTROM_PER_BOHR, BasisSet, Beta, Error, Frame, MAX_COEFFICIENTS, OrbitalSet, Orbitals, Spin,
 };
 use integrals::{Pair, prepare, shell_pair};
+
+/// Coefficient rows that contribute to the density. Shared beta occupations
+/// use the alpha coefficients and therefore pin those rows only once.
+pub fn occupied_rows(orbitals: &Orbitals) -> impl Iterator<Item = (Spin, u32)> + '_ {
+    let (shared, beta) = match &orbitals.beta {
+        Beta::Restricted => (&[][..], &[][..]),
+        Beta::SameOrbitals { occupations } => (occupations.as_slice(), &[][..]),
+        Beta::Unrestricted(set) => (&[][..], set.occupations.as_slice()),
+    };
+    let alpha = &orbitals.alpha.occupations;
+    (0..alpha.len().max(shared.len()))
+        .filter(move |&i| {
+            alpha.get(i).is_some_and(|&n| n > 0.) || shared.get(i).is_some_and(|&n| n > 0.)
+        })
+        .map(|i| (Spin::Alpha, i as u32))
+        .chain(
+            beta.iter()
+                .enumerate()
+                .filter(|&(_, &n)| n > 0.)
+                .map(|(i, _)| (Spin::Beta, i as u32)),
+        )
+}
+
+/// Whether a validated orbital result has the basis and occupied rows needed for ESP.
+pub fn has_complete_rows(orbitals: &Orbitals) -> bool {
+    let occupations_known = |set: &OrbitalSet, occupations: &[f64]| {
+        set.energies_hartree.is_empty() || !occupations.is_empty()
+    };
+    let alpha = &orbitals.alpha;
+    let beta_known = match &orbitals.beta {
+        Beta::Restricted => true,
+        Beta::SameOrbitals { occupations } => occupations_known(alpha, occupations),
+        Beta::Unrestricted(beta) => occupations_known(beta, &beta.occupations),
+    };
+    let mut rows = occupied_rows(orbitals).peekable();
+    orbitals.basis.is_some()
+        && occupations_known(alpha, &alpha.occupations)
+        && beta_known
+        && rows.peek().is_some()
+        && rows.all(|(spin, row)| match (&orbitals.beta, spin) {
+            (Beta::Unrestricted(beta), Spin::Beta) => beta.rows.binary_search(&row).is_ok(),
+            _ => alpha.rows.binary_search(&row).is_ok(),
+        })
+}
 
 /// The basis and complete set of occupied rows, with occupations in electrons.
 pub struct Occupied<'a> {

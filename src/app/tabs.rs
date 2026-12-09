@@ -377,7 +377,6 @@ impl App {
         self.xtb_keep_bond_hover(None);
         self.xtb_clear_bond_hover();
         self.xtb_clear_palette_status(None);
-        #[cfg(not(target_arch = "wasm32"))]
         self.xtb_esp_cancel();
         self.pause_optimization();
         if self.style_menu.is_some() {

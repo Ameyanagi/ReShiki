@@ -20,10 +20,11 @@ fn summary() -> App {
 
 fn stage(app: &mut App) -> u64 {
     let shown = app.xtb_shown().unwrap();
-    let task = app.xtb_esp_begin(
+    let task = app.xtb_esp_start(
         shown.stored.row,
         Arc::clone(&shown.stored.result),
         Arc::clone(shown.frame),
+        None,
     );
     drop(task);
     app.tab.xtb.esp.as_ref().unwrap().serial
@@ -39,6 +40,11 @@ fn sample(app: &App) -> Volume {
         &|_| {},
     )
     .unwrap()
+    .0
+}
+
+fn completion(volume: Volume) -> Result<Output, String> {
+    Ok(Output::Place(Box::new((volume, None))))
 }
 
 #[tokio::test]
@@ -79,13 +85,13 @@ fn completion_checks_the_serial_epoch_and_result() {
     let volume = sample(&app);
     let before = app.tab.doc.clone();
     let serial = stage(&mut app);
-    let _ = app.update(send(Action::Done(serial + 1, Ok(Box::new(volume.clone())))));
+    let _ = app.update(send(Action::Done(serial + 1, completion(volume.clone()))));
     assert_eq!(app.tab.doc, before);
     assert!(app.tab.xtb.esp.is_some());
 
     let serial = stage(&mut app);
     app.tab.file_epoch += 1;
-    let _ = app.update(send(Action::Done(serial, Ok(Box::new(volume.clone())))));
+    let _ = app.update(send(Action::Done(serial, completion(volume.clone()))));
     assert_eq!(app.tab.doc, before);
     assert!(app.tab.xtb.esp.is_none());
 
@@ -93,7 +99,7 @@ fn completion_checks_the_serial_epoch_and_result() {
     let shown = app.xtb_shown().unwrap();
     let index = shown.index;
     app.tab.doc.science.results[index].result = Arc::new((*shown.stored.result).clone());
-    let _ = app.update(send(Action::Done(serial, Ok(Box::new(volume.clone())))));
+    let _ = app.update(send(Action::Done(serial, completion(volume.clone()))));
     assert_eq!(app.tab.doc, before);
     assert!(app.tab.xtb.esp.is_none());
 
@@ -104,7 +110,7 @@ fn completion_checks_the_serial_epoch_and_result() {
     assert!(cancel.is_cancelled());
     let _ = app.update(Message::Tab(
         tab,
-        Box::new(send(Action::Done(serial, Ok(Box::new(volume))))),
+        Box::new(send(Action::Done(serial, completion(volume)))),
     ));
     app.select_tab(0);
     assert_eq!(app.tab.doc, before);
@@ -118,7 +124,7 @@ fn selection_can_change_until_the_jobs_geometry_is_edited() {
     let cancel = app.tab.xtb.esp.as_ref().unwrap().cancel.clone();
     app.set_selection(vec![other]);
     assert!(app.xtb_shown().is_none());
-    app.xtb_esp_sync();
+    drop(app.xtb_esp_sync());
     assert_eq!(app.tab.xtb.esp.as_ref().unwrap().serial, serial);
     assert!(!cancel.is_cancelled());
 
@@ -130,7 +136,7 @@ fn selection_can_change_until_the_jobs_geometry_is_edited() {
         .collect();
     positions[0][0] += 0.1;
     assert!(model.set_frame_positions(&positions));
-    app.xtb_esp_sync();
+    drop(app.xtb_esp_sync());
     assert!(app.tab.xtb.esp.is_none());
     assert!(cancel.is_cancelled());
     assert_eq!(app.status, "ESP calculation canceled");
@@ -147,7 +153,7 @@ fn completion_during_an_open_edit_is_dropped() {
     assert!(app.tab.xtb.esp.is_some());
 
     let before = app.tab.doc.clone();
-    let _ = app.update(send(Action::Done(serial, Ok(Box::new(volume)))));
+    let _ = app.update(send(Action::Done(serial, completion(volume))));
     assert!(app.tab.xtb.esp.is_none());
     assert_eq!(app.tab.doc, before);
     assert_eq!(
@@ -171,8 +177,8 @@ fn an_imported_result_can_finish_while_the_reaction_view_is_open() {
     let serial = stage(&mut app);
     app.tab.xtb.palette.view = View::Reaction;
     assert!(app.xtb_shown().is_none());
-    app.xtb_esp_sync();
-    let _ = app.update(send(Action::Done(serial, Ok(Box::new(volume)))));
+    drop(app.xtb_esp_sync());
+    let _ = app.update(send(Action::Done(serial, completion(volume))));
     assert_eq!(app.status, "Placed the ESP surface");
     assert!(app.tab.doc.models[0].volume.is_some());
 }
@@ -289,7 +295,13 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
             .contains("Computed ESP surfaces")
     );
     let mut invalid = reopened.models[0].volume.clone().unwrap();
-    invalid.computed.as_mut().unwrap().potential = invalid.fields.len();
+    invalid.computed.as_mut().unwrap().potential = 2;
+    assert!(invalid.validate().is_err());
+    let mut invalid = reopened.models[0].volume.clone().unwrap();
+    invalid.placed.as_mut().unwrap().esp.as_mut().unwrap().field = 0;
+    assert!(invalid.validate().is_err());
+    let mut invalid = reopened.models[0].volume.clone().unwrap();
+    invalid.computed = None;
     assert!(invalid.validate().is_err());
     let svg = reshiki::scene::svg(&reopened);
     assert!(svg.contains("0 kcal/mol"));
@@ -309,6 +321,407 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     assert_eq!(app.tab.doc.models[0].volume.as_ref(), Some(&volume));
     let _ = app.update(Message::Redo);
     assert!(app.tab.doc.models[0].volume.is_none());
+}
+
+fn saved_surface(app: &mut App) -> (Volume, Vec<u8>) {
+    use reshiki::models3d::surface::{Fill, volume::Panel};
+    let mut volume = sample(app);
+    let recipe = volume.computed.as_mut().unwrap();
+    recipe.step *= 1.25;
+    let shown = app.xtb_shown().unwrap();
+    let (fields, mut placed) = recipe
+        .sample(
+            shown.frame,
+            shown.stored.result.orbitals.as_ref().unwrap(),
+            Cancel::default().flag(),
+            &|_| {},
+        )
+        .unwrap()
+        .unwrap();
+    volume.fields = fields.into();
+    placed.iso *= 0.8;
+    placed.look.fill = Fill::Shaded;
+    placed.esp.as_mut().unwrap().limit = Some(0.04);
+    volume.placed = Some(placed);
+    volume.panels.push(Panel {
+        placement: placed,
+        snapshot: None,
+    });
+    assert!(app.place_volume(0, volume.clone()), "{}", app.status);
+    (volume, app.tab.doc.file_json().unwrap())
+}
+
+fn open(app: &mut App, bytes: &[u8]) -> Task<Message> {
+    let reopened = Document::from_native_file(bytes).unwrap();
+    app.update(Message::FilePrepared(Some((
+        "saved-esp.rsk".into(),
+        Ok(crate::app::files::Prepared::Native(
+            Box::new(reopened),
+            None,
+        )),
+    ))))
+}
+
+async fn finish_rebuild(app: &mut App, task: Task<Message>) {
+    let mut stream = into_stream(task).unwrap();
+    while let Some(action) = stream.next().await {
+        if let RuntimeAction::Output(message) = action {
+            let done = matches!(&message, Message::Tab(_, message) if matches!(
+                &**message, Message::Xtb(super::super::Action::Esp(Action::Done(..)))
+            ));
+            let next = app.update(message);
+            if done && let Some(mut meshes) = into_stream(next) {
+                while let Some(action) = meshes.next().await {
+                    if let RuntimeAction::Output(
+                        message @ Message::Cube(crate::app::cube::Action::Built(..)),
+                    ) = action
+                    {
+                        drop(app.update(message));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn reopens_the_surface_and_panel_pictures_before_rebuilding_the_same_fields() {
+    let mut app = summary();
+    let (original, bytes) = saved_surface(&mut app);
+    let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(wire["models"][0]["volume"].get("fields").is_none());
+    let mut with_fields = app.tab.doc.current();
+    with_fields.models[0].volume.as_mut().unwrap().fields = original.fields.clone();
+    let full_bytes = serde_json::to_vec_pretty(&with_fields).unwrap().len();
+    assert!(
+        bytes.len() * 4 < full_bytes * 3,
+        "{} vs {full_bytes}",
+        bytes.len()
+    );
+
+    let mut reopened = App::new().0;
+    let task = open(&mut reopened, &bytes);
+    let doc = &reopened.tab.doc;
+    let volume = doc.models[0].volume.as_ref().unwrap();
+    assert_eq!(volume.computed, original.computed);
+    assert!(volume.fields.is_empty());
+    assert!(volume.snapshot.is_some());
+    assert!(volume.panels[0].snapshot.is_some());
+    assert_eq!(volume.placed, original.placed);
+    assert_eq!(volume.panels[0].placement, original.panels[0].placement);
+    let orbitals = doc.science.results[0].result.orbitals.as_ref().unwrap();
+    assert_eq!(orbitals.alpha.rows, [0, 1, 2, 3]);
+    assert!(has_complete_rows(orbitals));
+    let pictures = reshiki::scene::primitives(doc)
+        .into_iter()
+        .filter(
+            |p| matches!(p, reshiki::scene::Primitive::Surface { groups } if !groups.is_empty()),
+        )
+        .count();
+    assert_eq!(pictures, 2);
+    let svg = reshiki::scene::svg(doc);
+    assert!(svg.contains("0 kcal/mol") && svg.contains("Electron density"));
+    assert!(!reopened.dirty());
+    let saved_before_rebuild = doc.current();
+    let mut earlier = doc.clone();
+    earlier.models[0].offset.x += 1.;
+    assert!(reopened.tab.history.commit(earlier, &reopened.tab.doc));
+    let history = reopened.tab.history.frames();
+    let revision = reopened.tab.revision;
+    finish_rebuild(&mut reopened, task).await;
+
+    let rebuilt = reopened.tab.doc.models[0].volume.as_ref().unwrap();
+    let key = reshiki::models3d::surface::draw::key(&reopened.tab.doc, &reopened.tab.doc.models[0])
+        .unwrap();
+    assert!(reshiki::models3d::surface::draw::registered(key).is_some());
+    assert_eq!(rebuilt.fields, original.fields);
+    assert_eq!(rebuilt.placed, original.placed);
+    assert_eq!(rebuilt.panels[0].placement, original.panels[0].placement);
+    assert_eq!(reopened.tab.history.frames(), history);
+    assert_eq!(reopened.tab.revision, revision);
+    assert!(!reopened.dirty());
+    assert_eq!(
+        reopened.tab.saved.models[0].volume.as_ref().unwrap().fields,
+        original.fields
+    );
+    let earlier = reopened.tab.history.undo_frames().next().unwrap();
+    assert_eq!(
+        earlier.models[0].volume.as_ref().unwrap().fields,
+        original.fields
+    );
+    assert_ne!(earlier.models[0].offset, reopened.tab.doc.models[0].offset);
+    reopened
+        .tab
+        .mark_saved(Document::from_native_file(&bytes).unwrap());
+    assert!(!reopened.dirty());
+    let saved_after_rebuild = reopened.tab.doc.current();
+    assert!(
+        saved_after_rebuild.models == saved_before_rebuild.models
+            && saved_after_rebuild.science == saved_before_rebuild.science,
+        "the saved ESP or calculation changed after rebuilding"
+    );
+}
+
+#[test]
+fn mixed_volumes_keep_all_fields_and_placement_indices() {
+    let mut app = summary();
+    let computed = sample(&app);
+    let mut mixed = Volume {
+        fields: vec![computed.fields[0].clone()],
+        computed: None,
+        ..computed.clone()
+    };
+    mixed.placed = mixed.placement(0);
+    mixed.attach(computed).unwrap();
+    assert!(app.place_volume(0, mixed.clone()));
+
+    let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let volume = reopened.models[0].volume.as_ref().unwrap();
+    assert_eq!(volume.fields, mixed.fields);
+    assert_eq!(volume.computed, mixed.computed);
+    assert_eq!(volume.placed, mixed.placed);
+    assert!(
+        reopened.science.results[0]
+            .result
+            .orbitals
+            .as_ref()
+            .unwrap()
+            .alpha
+            .rows
+            .is_empty()
+    );
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test]
+async fn placing_a_recomputed_esp_keeps_its_rows_through_save_and_rebuild() {
+    let app = summary();
+    let shown = app.xtb_shown().unwrap();
+    let result = shown.stored.result.light(&[]);
+    let rows = merge_rows(
+        result.orbitals.as_ref().unwrap(),
+        shown.stored.result.orbitals.clone().unwrap(),
+    )
+    .unwrap();
+    let volume = sample(&app);
+    place_save_and_rebuild(app, result, volume, rows).await;
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test]
+#[ignore = "Needs the desktop helper in RESHIKI_INCHI_HELPER"]
+async fn real_xtb_esp_keeps_its_rows_through_save_and_rebuild() {
+    let app = summary();
+    let exe = std::env::var_os("RESHIKI_INCHI_HELPER").unwrap();
+    let worker = Path::new(&exe);
+    let frame = app.xtb_shown().unwrap().frame;
+    let cancel = Cancel::default();
+    let result = gfn2_levels(worker, frame, &cancel);
+    let (volume, rows) = calculate(worker, &result, frame, &cancel, &|_| {}).unwrap();
+    place_save_and_rebuild(app, result, volume, rows.unwrap()).await;
+}
+
+#[cfg(feature = "xtb")]
+async fn place_save_and_rebuild(
+    mut app: App,
+    missing_rows: CalcResult,
+    volume: Volume,
+    rows: Orbitals,
+) {
+    let index = app.xtb_shown().unwrap().index;
+    app.tab.doc.science.results[index].result = Arc::new(missing_rows);
+    let before = app.tab.doc.clone();
+    let serial = stage(&mut app);
+    let steps = app.tab.history.frames();
+    let original = volume.fields.clone();
+    let outcome = Ok(Output::Place(Box::new((volume, Some(rows)))));
+    drop(app.update(send(Action::Done(serial, outcome))));
+    assert!(has_complete_rows(
+        app.tab.doc.science.results[index]
+            .result
+            .orbitals
+            .as_ref()
+            .unwrap()
+    ));
+    assert_eq!(app.tab.history.frames(), steps + 1);
+    let bytes = app.tab.doc.file_json().unwrap();
+    drop(app.update(Message::Undo));
+    assert_eq!(app.tab.doc, before);
+
+    let mut reopened = App::new().0;
+    let task = open(&mut reopened, &bytes);
+    assert!(
+        reopened.tab.doc.models[0]
+            .volume
+            .as_ref()
+            .unwrap()
+            .needs_esp_fields()
+    );
+    finish_rebuild(&mut reopened, task).await;
+    assert_eq!(
+        reopened.tab.doc.models[0].volume.as_ref().unwrap().fields,
+        original
+    );
+}
+
+#[tokio::test]
+async fn clipboard_keeps_the_calculation_and_rebuilds_the_pasted_esp() {
+    let mut source = summary();
+    let (volume, _) = saved_surface(&mut source);
+    let copied = source.native_copy_snapshot();
+    // The copy transport filters calculation data again before serializing.
+    let copied = Document {
+        science: science::for_figures(&copied),
+        ..copied
+    }
+    .current();
+    assert!(copied.models[0].volume.as_ref().unwrap().needs_esp_fields());
+    assert_eq!(copied.science.results.len(), 1);
+
+    let mut destination = App::new().0;
+    let atom = destination.tab.doc.add_atom("Ne", Point::default());
+    let text = format!(
+        "{}{}",
+        reshiki::editing::CLIPBOARD_PREFIX,
+        serde_json::to_string(&copied).unwrap()
+    );
+    let task = destination.update(Message::Pasted(Some(text)));
+    assert!(!destination.error, "{}", destination.status);
+    let model = &destination.tab.doc.models[0];
+    assert!(!model.linked_atoms.contains(&atom));
+    assert!(model.volume.as_ref().unwrap().needs_esp_fields());
+    finish_rebuild(&mut destination, task).await;
+    assert_eq!(
+        destination.tab.doc.models[0]
+            .volume
+            .as_ref()
+            .unwrap()
+            .fields,
+        volume.fields
+    );
+}
+
+#[test]
+fn saving_keeps_the_grids_if_the_result_cannot_rebuild_them() {
+    let mut app = summary();
+    let (original, _) = saved_surface(&mut app);
+    let doc = app.tab.doc.clone();
+    let mut missing = doc.clone();
+    missing.science.results.clear();
+    let mut light = doc.clone();
+    let stored = &mut light.science.results[0].result;
+    *stored = Arc::new(stored.light(&[]));
+    let mut other_frame = doc;
+    let geometry = &mut other_frame.models[0].volume.as_mut().unwrap().geometry;
+    Arc::make_mut(geometry).positions_angstrom[0][0] += 0.00001;
+
+    for unrebuildable in [missing, light, other_frame] {
+        let bytes = unrebuildable.file_json().unwrap();
+        let reopened = Document::from_native_file(&bytes).unwrap();
+        let volume = reopened.models[0].volume.as_ref().unwrap();
+        assert_eq!(volume.fields, original.fields);
+        assert!(reopened.science.esp_result(volume).is_err());
+    }
+}
+
+#[test]
+fn missing_results_or_rows_keep_the_picture_and_explain_why_it_cannot_rebuild() {
+    let mut app = summary();
+    let (_, bytes) = saved_surface(&mut app);
+    let saved = Document::from_native_file(&bytes).unwrap();
+    for (results, expected) in [
+        (
+            false,
+            "The ESP can't be rebuilt because its calculation is gone.",
+        ),
+        (
+            true,
+            "The ESP can't be rebuilt because occupied orbitals are missing.",
+        ),
+    ] {
+        let mut doc = saved.clone();
+        if results {
+            let stored = &mut doc.science.results[0].result;
+            *stored = Arc::new(stored.light(&[]));
+        } else {
+            doc.science.results.clear();
+        }
+        let mut reopened = App::new().0;
+        drop(open(&mut reopened, &doc.file_json().unwrap()));
+        let volume = reopened.tab.doc.models[0].volume.as_ref().unwrap();
+        assert!(volume.snapshot.is_some());
+        assert!(volume.fields.is_empty());
+        assert!(reopened.tab.xtb.esp.is_none());
+        assert_eq!(
+            reopened.tab.doc.science.esp_result(volume).unwrap_err(),
+            expected,
+        );
+        assert!(reopened.xtb_esp_rebuild_controls(0).is_some());
+        assert!(reshiki::scene::svg(&reopened.tab.doc).contains("0 kcal/mol"));
+    }
+}
+
+#[test]
+fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
+    let mut app = summary();
+    let (original, bytes) = saved_surface(&mut app);
+    let late = || Ok(Output::Rebuild(original.fields.clone().try_into().unwrap()));
+    let mut reopened = App::new().0;
+    drop(open(&mut reopened, &bytes));
+    let active = reopened.tab.xtb.esp.as_ref().unwrap();
+    let serial = active.serial;
+    let cancel = active.cancel.clone();
+    drop(reopened.update(send(Action::Cancel)));
+    assert!(cancel.is_cancelled());
+    drop(reopened.update(send(Action::Done(serial, late()))));
+    assert!(reopened.tab.xtb.esp.is_none());
+    let volume = reopened.tab.doc.models[0].volume.as_ref().unwrap();
+    assert!(volume.needs_esp_fields());
+    assert_eq!(
+        reopened.esp_rebuild_note(0, volume),
+        Some("ESP rebuild canceled.")
+    );
+    drop(reopened.update(send(Action::Rebuild(0))));
+    let retry = reopened.tab.xtb.esp.as_ref().unwrap().serial;
+    assert_ne!(retry, serial);
+    drop(reopened.update(send(Action::Done(
+        retry,
+        Err("test rebuild failure".into()),
+    ))));
+    let volume = reopened.tab.doc.models[0].volume.as_ref().unwrap();
+    assert!(
+        reopened
+            .esp_rebuild_note(0, volume)
+            .unwrap()
+            .contains("test rebuild failure")
+    );
+    drop(reopened.update(send(Action::Rebuild(0))));
+    assert!(reopened.tab.xtb.esp.is_some());
+
+    let mut reopened = App::new().0;
+    drop(open(&mut reopened, &bytes));
+    let active = reopened.tab.xtb.esp.as_ref().unwrap();
+    let serial = active.serial;
+    let cancel = active.cancel.clone();
+    reopened.tab.doc.models[0]
+        .volume
+        .as_mut()
+        .unwrap()
+        .computed
+        .as_mut()
+        .unwrap()
+        .step *= 1.25;
+    drop(reopened.update(send(Action::Done(serial, late()))));
+    assert!(cancel.is_cancelled());
+    assert_ne!(reopened.tab.xtb.esp.as_ref().unwrap().serial, serial);
+    assert!(
+        reopened.tab.doc.models[0]
+            .volume
+            .as_ref()
+            .unwrap()
+            .needs_esp_fields()
+    );
 }
 
 #[test]
@@ -378,20 +791,13 @@ fn an_unwinding_worker_reports_a_completion() {
 }
 
 #[cfg(feature = "xtb")]
-#[test]
-#[ignore = "Needs the desktop helper in RESHIKI_INCHI_HELPER and computes a full caffeine ESP"]
-fn caffeine_from_real_xtb_levels() {
+fn gfn2_levels(worker: &Path, frame: &Frame, cancel: &Cancel) -> CalcResult {
     use reshiki_xtb_worker::{
         client::{Limits, Session},
         protocol::{Compute, Method, Open, OrbitalOutput, Units},
     };
-    let exe = std::env::var_os("RESHIKI_INCHI_HELPER").unwrap();
-    let worker = Path::new(&exe);
-    let xyz = include_str!("../../../../tests/fixtures/xtb/caffeine.xyz");
-    let frame = Arc::new(reshiki::qc_input::parse_xyz(xyz).unwrap());
-    let cancel = Cancel::default();
     let limits = Limits::default();
-    let (mut session, _) = Session::start(worker, limits, &cancel).unwrap();
+    let (mut session, hello) = Session::start(worker, limits, cancel).unwrap();
     session
         .open(
             &Open {
@@ -408,7 +814,7 @@ fn caffeine_from_real_xtb_levels() {
                 threads: 1,
                 heap_bytes: limits.heap_bytes,
             },
-            &cancel,
+            cancel,
         )
         .unwrap();
     let computed = session
@@ -417,25 +823,52 @@ fn caffeine_from_real_xtb_levels() {
                 orbitals: OrbitalOutput::Levels,
                 ..Compute::default()
             },
-            &cancel,
+            cancel,
         )
         .unwrap();
-    session.close(&cancel).unwrap();
+    session.close(cancel).unwrap();
+    computed
+        .to_calc_result(
+            frame,
+            reshiki::qcdata::Task::Energy,
+            hello.engine.as_ref().unwrap(),
+            None,
+        )
+        .unwrap()
+}
 
-    let app = summary();
-    let mut result = (*app.xtb_shown().unwrap().stored.result).clone();
-    result.frame = frame.hash();
-    result.input_frame = None;
-    result.orbitals = computed.orbitals;
+#[cfg(feature = "xtb")]
+#[test]
+#[ignore = "Needs the desktop helper in RESHIKI_INCHI_HELPER and computes a full caffeine ESP"]
+fn caffeine_from_real_xtb_levels() {
+    let exe = std::env::var_os("RESHIKI_INCHI_HELPER").unwrap();
+    let worker = Path::new(&exe);
+    let xyz = include_str!("../../../../tests/fixtures/xtb/caffeine.xyz");
+    let frame = Arc::new(reshiki::qc_input::parse_xyz(xyz).unwrap());
+    let cancel = Cancel::default();
+    let mut result = gfn2_levels(worker, &frame, &cancel);
     assert!(result.orbitals.as_ref().unwrap().alpha.rows.is_empty());
     let start = std::time::Instant::now();
-    let volume = calculate(worker, &result, &frame, &cancel, &|_| {}).unwrap();
+    let (volume, orbitals) = calculate(worker, &result, &frame, &cancel, &|_| {}).unwrap();
+    let orbitals = orbitals.unwrap();
+    assert!(has_complete_rows(&orbitals));
     volume.validate().unwrap();
+    let rows = occupied_rows(&orbitals).count();
+    let aos: usize = orbitals
+        .basis
+        .as_ref()
+        .unwrap()
+        .shells
+        .iter()
+        .map(reshiki::qcdata::Shell::n_functions)
+        .sum();
+    result.orbitals = Some(orbitals);
     eprintln!(
-        "{} atoms, density {:?}, ESP {:?}, time {:.2?}",
+        "{} atoms, density {:?}, ESP {:?}, {rows} rows × {aos} AOs, {} added result bytes, time {:.2?}",
         frame.numbers.len(),
         volume.fields[0].data().lattice.size,
         volume.fields[1].data().lattice.size,
+        result.heavy_bytes(),
         start.elapsed()
     );
 }

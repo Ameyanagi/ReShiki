@@ -452,6 +452,67 @@ impl Science {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Find the saved calculation that can regenerate this volume's grids.
+    pub fn esp_result(
+        &self,
+        volume: &crate::models3d::surface::volume::Volume,
+    ) -> Result<&Stored, &'static str> {
+        let recipe = volume
+            .computed
+            .as_ref()
+            .ok_or("The saved ESP recipe is missing")?;
+        let mut missing = "The ESP can't be rebuilt because its calculation is gone.";
+        let frame = volume.geometry.hash();
+        for stored in self.results.iter().rev() {
+            if stored.result.frame != frame || result_key(&stored.result) != recipe.result {
+                continue;
+            }
+            if stored
+                .result
+                .orbitals
+                .as_ref()
+                .is_some_and(reshiki_qcdata::esp::has_complete_rows)
+            {
+                return Ok(stored);
+            }
+            missing = "The ESP can't be rebuilt because occupied orbitals are missing.";
+        }
+        Err(missing)
+    }
+
+    pub(crate) fn pin_esp_rows(
+        &self,
+        doc: &Document,
+        pins: &mut HashMap<String, Vec<(Spin, u32)>>,
+    ) {
+        let keys: HashSet<_> = doc
+            .models
+            .iter()
+            .filter_map(|model| {
+                model
+                    .volume
+                    .as_ref()
+                    .filter(|volume| volume.computed_only())?
+                    .computed
+                    .as_ref()
+            })
+            .map(|esp| esp.result.as_str())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        for stored in &self.results {
+            let key = result_key(&stored.result);
+            if keys.contains(key.as_str())
+                && let Some(orbitals) = &stored.result.orbitals
+            {
+                pins.entry(key)
+                    .or_default()
+                    .extend(reshiki_qcdata::esp::occupied_rows(orbitals));
+            }
+        }
+    }
+
     /// The sorted drawing atoms of an attachment's molecule.
     fn molecule_key(&self, attachment: u64) -> Vec<u64> {
         let mut key: Vec<u64> = self
@@ -1523,19 +1584,30 @@ pub(crate) fn for_figures_from(
     stationary: &[&crate::graphics::MoDiagram],
 ) -> Science {
     let mut molecules = HashMap::<&str, Vec<HashSet<u64>>>::new();
-    let mut pins = HashMap::<&str, Vec<_>>::new();
+    let mut pins = HashMap::<String, Vec<_>>::new();
     for model in &doc.models {
+        if let Some(esp) = model
+            .volume
+            .as_ref()
+            .and_then(|volume| volume.computed.as_ref())
+        {
+            molecules
+                .entry(&esp.result)
+                .or_default()
+                .push(model.linked_atoms.iter().copied().collect());
+        }
         for figure in model.figures() {
             let orbital = &figure.orbital;
             molecules
                 .entry(&orbital.result)
                 .or_default()
                 .push(model.linked_atoms.iter().copied().collect());
-            pins.entry(&orbital.result)
+            pins.entry(orbital.result.clone())
                 .or_default()
                 .push((orbital.spin, orbital.index));
         }
     }
+    source.pin_esp_rows(doc, &mut pins);
     for mo in doc
         .graphics
         .iter()
@@ -1554,7 +1626,7 @@ pub(crate) fn for_figures_from(
                         .or_default()
                         .push(model.linked_atoms.iter().copied().collect());
                 }
-                pins.entry(&orbital.result)
+                pins.entry(orbital.result.clone())
                     .or_default()
                     .push((orbital.spin, orbital.index));
             }

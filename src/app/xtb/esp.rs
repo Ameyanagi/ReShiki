@@ -2,61 +2,61 @@
 
 use super::palette::Shown;
 use crate::app::{App, Message};
-use iced::Task;
+use iced::{
+    Alignment, Element, Length, Task,
+    widget::{row, text},
+};
 use reshiki::{
-    qcdata::{Settings, XtbMethod},
+    models3d::surface::volume::{ComputedEsp, Field, Volume},
+    qcdata::{CalcResult, Frame, Settings, XtbMethod},
     science,
 };
+use std::sync::{
+    Arc, Weak,
+    atomic::{AtomicU64, Ordering},
+};
 
+#[cfg(target_arch = "wasm32")]
+use reshiki::browser_worker::Cancel;
 #[cfg(not(target_arch = "wasm32"))]
 use {
     iced::futures::{StreamExt, channel::mpsc, stream},
-    iced::widget::{row, text},
-    iced::{Alignment, Element, Length},
-    reshiki::{
-        models3d::surface::{
-            density_volume,
-            volume::{ComputedEsp, Volume, surface_esp},
-        },
-        qcdata::{
-            ANGSTROM_PER_BOHR, Beta, CalcResult, Frame, OrbitalSet, Orbitals,
-            esp::{Occupied, Potential, worker_count},
-        },
+    reshiki::qcdata::{
+        ANGSTROM_PER_BOHR, Beta, OrbitalSet, Orbitals,
+        esp::{Occupied, has_complete_rows, occupied_rows},
     },
     reshiki_xtb_worker::client::Cancel,
-    std::{
-        path::Path,
-        sync::{
-            Arc, Weak,
-            atomic::{AtomicU64, Ordering},
-        },
-    },
+    std::{collections::BTreeMap, path::Path},
 };
 
 const GFN_FF_HINT: &str =
     "GFN-FF has no electron density for an ESP. Rerun with GFN2-xTB or g-xTB.";
+const MISSING_ORBITALS: &str = "The saved calculation has no orbital data";
 
 #[cfg(not(target_arch = "wasm32"))]
 const ISO: f32 = 0.001;
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_DENSITY_SAMPLES: usize = 1_000_000;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Toggle,
     #[cfg(not(target_arch = "wasm32"))]
     Progress(u64, Progress),
-    #[cfg(not(target_arch = "wasm32"))]
-    Done(u64, Result<Box<Volume>, String>),
-    #[cfg(not(target_arch = "wasm32"))]
+    Done(u64, Result<Output, String>),
     Cancel,
+    Rebuild(usize),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Output {
+    #[cfg(not(target_arch = "wasm32"))]
+    Place(Box<(Volume, Option<Orbitals>)>),
+    Rebuild([Arc<Field>; 2]),
 }
 
 pub(super) fn send(action: Action) -> Message {
     Message::Xtb(super::Action::Esp(action))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Progress {
     Orbitals,
@@ -64,24 +64,43 @@ pub(crate) enum Progress {
     Potential(u8),
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(in crate::app) struct Active {
     serial: u64,
     epoch: u64,
     row: u64,
     result: Weak<CalcResult>,
+    rebuild: Option<Rebuild>,
     cancel: Cancel,
     progress: Progress,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(in crate::app) struct Rebuild {
+    model: usize,
+    geometry: Arc<Frame>,
+    recipe: ComputedEsp,
+}
+
+impl Rebuild {
+    fn matches(&self, model: usize, volume: &Volume) -> bool {
+        self.model == model
+            && Arc::ptr_eq(&self.geometry, &volume.geometry)
+            && volume.computed.as_ref() == Some(&self.recipe)
+            && volume.needs_esp_fields()
+    }
+
+    fn volume<'a>(&self, app: &'a App) -> Option<&'a Volume> {
+        let volume = app.tab.doc.models.get(self.model)?.volume.as_ref()?;
+        self.matches(self.model, volume).then_some(volume)
+    }
+}
+
 impl Active {
-    fn target(&self, app: &App) -> Option<(usize, bool)> {
+    fn entry<'a>(&self, app: &'a App) -> Option<(usize, &'a science::Stored)> {
         if self.epoch != app.tab.file_epoch {
             return None;
         }
-        let entry = app
-            .tab
+        app.tab
             .doc
             .science
             .results
@@ -89,20 +108,39 @@ impl Active {
             .enumerate()
             .find(|(_, stored)| {
                 self.row == stored.row && self.result.as_ptr() == Arc::as_ptr(&stored.result)
-            })?;
+            })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn target(&self, app: &App) -> Option<(usize, usize, bool)> {
+        let entry = self.entry(app)?;
         let shown = app.xtb_result(entry)?;
-        let index = app.xtb_esp_target(&shown).ok()?;
         Some((
-            index,
+            app.xtb_esp_target(&shown).ok()?,
+            shown.index,
             matches!(shown.stored.result.settings, Settings::Xtb(_)),
         ))
     }
+
+    fn matches(&self, app: &App) -> bool {
+        if let Some(rebuild) = &self.rebuild {
+            return rebuild.volume(app).is_some() && self.entry(app).is_some();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.target(app).is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Active {
     fn drop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
         self.cancel.cancel();
+        #[cfg(target_arch = "wasm32")]
+        self.cancel.stop();
     }
 }
 
@@ -192,7 +230,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if matches!(result.settings, Settings::Xtb(_))
             && let Some(hint) = super::unavailable()
-            && needs_worker(orbitals)
+            && !has_complete_rows(orbitals)
         {
             return Err(hint.into());
         }
@@ -214,10 +252,11 @@ impl App {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if self.tab.xtb.esp.is_none() && self.xtb_esp_target(&shown).is_ok() {
-                    return self.xtb_esp_begin(
+                    return self.xtb_esp_start(
                         shown.stored.row,
                         Arc::clone(&shown.stored.result),
                         Arc::clone(shown.frame),
+                        None,
                     );
                 }
             }
@@ -229,43 +268,78 @@ impl App {
                     active.progress = active.progress.max(progress);
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
             Action::Done(serial, outcome) => {
-                let Some(active) = self.tab.xtb.esp.as_ref().filter(|job| job.serial == serial)
-                else {
+                let Some(active) = self.tab.xtb.esp.take_if(|job| job.serial == serial) else {
                     return Task::none();
                 };
-                if !self.xtb_drawing_idle() {
-                    self.tab.xtb.esp = None;
-                    self.status = "Finish the current edit, then show the ESP surface.".into();
-                    self.error = false;
-                    return Task::none();
-                }
-                let Some((index, minimal_basis)) = active.target(self) else {
-                    self.xtb_esp_cancel();
-                    return Task::none();
-                };
-                self.tab.xtb.esp = None;
-                match outcome {
-                    Ok(volume) => {
-                        if self.place_volume(index, *volume) {
-                            self.tab.history.set_last_operation("Place ESP surface");
-                            self.status = if minimal_basis {
-                                "Placed the ESP surface · qualitative (minimal basis)"
-                            } else {
-                                "Placed the ESP surface"
-                            }
-                            .into();
+                if let Some(rebuild) = &active.rebuild {
+                    if active.matches(self) {
+                        let result = match outcome {
+                            Ok(Output::Rebuild(fields)) => self.xtb_esp_install(rebuild, fields),
+                            Err(error) => Err(error),
+                            #[cfg(not(target_arch = "wasm32"))]
+                            Ok(Output::Place(..)) => return Task::none(),
+                        };
+                        if let Err(error) = result {
+                            self.tab.xtb.esp_notes.push((
+                                rebuild.clone(),
+                                format!("Could not rebuild the ESP surface ({error})"),
+                            ));
                         }
                     }
-                    Err(error) => {
-                        self.status = format!("Could not calculate the ESP surface: {error}");
-                        self.error = true;
+                } else {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if !self.xtb_drawing_idle() {
+                        self.status = "Finish the current edit, then show the ESP surface.".into();
+                        self.error = false;
+                    } else if let Some((index, result, minimal_basis)) = active.target(self) {
+                        match outcome {
+                            Ok(Output::Place(placement)) => {
+                                self.xtb_esp_place(index, result, minimal_basis, *placement);
+                            }
+                            Err(error) => {
+                                self.status =
+                                    format!("Could not calculate the ESP surface: {error}");
+                                self.error = true;
+                            }
+                            Ok(Output::Rebuild(_)) => {}
+                        }
+                    } else {
+                        self.status = "ESP calculation canceled".into();
+                        self.error = false;
                     }
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            Action::Cancel => self.xtb_esp_cancel(),
+            Action::Cancel => {
+                if let Some(active) = self.tab.xtb.esp.take() {
+                    if let Some(rebuild) = &active.rebuild {
+                        self.tab
+                            .xtb
+                            .esp_notes
+                            .push((rebuild.clone(), "ESP rebuild canceled.".into()));
+                    } else {
+                        self.status = "ESP calculation canceled".into();
+                        self.error = false;
+                    }
+                }
+            }
+            Action::Rebuild(index) => {
+                if self.tab.xtb.esp.is_none()
+                    && let Some((row, result, rebuild)) = self.esp_rebuild_target(index)
+                {
+                    self.tab.xtb.esp_notes.retain(|(attempt, _)| {
+                        attempt.model != index
+                            || attempt.recipe != rebuild.recipe
+                            || !Arc::ptr_eq(&attempt.geometry, &rebuild.geometry)
+                    });
+                    return self.xtb_esp_start(
+                        row,
+                        result,
+                        Arc::clone(&rebuild.geometry),
+                        Some(rebuild),
+                    );
+                }
+            }
         }
         Task::none()
     }
@@ -297,19 +371,68 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(in crate::app) fn xtb_esp_cancel(&mut self) {
-        if self.tab.xtb.esp.take().is_some() {
-            self.status = "ESP calculation canceled".into();
-            self.error = false;
+    fn xtb_esp_place(
+        &mut self,
+        index: usize,
+        result: usize,
+        minimal_basis: bool,
+        (volume, orbitals): (Volume, Option<Orbitals>),
+    ) {
+        let before = self.tab.doc.clone();
+        if self.attach_volume(index, volume) {
+            if let Some(orbitals) = orbitals
+                && let Some(stored) = self.tab.doc.science.results.get_mut(result)
+            {
+                Arc::make_mut(&mut stored.result).orbitals = Some(orbitals);
+            }
+            self.changed(before);
+            if !self.error {
+                self.tab.history.set_last_operation("Place ESP surface");
+                self.status = if minimal_basis {
+                    "Placed the ESP surface · qualitative (minimal basis)"
+                } else {
+                    "Placed the ESP surface"
+                }
+                .into();
+            }
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn xtb_esp_begin(
+    fn xtb_esp_install(
+        &mut self,
+        rebuild: &Rebuild,
+        fields: [Arc<Field>; 2],
+    ) -> Result<(), String> {
+        let available = self.tab.doc.free_cube_samples();
+        let Some(slot) = self
+            .tab
+            .doc
+            .models
+            .get_mut(rebuild.model)
+            .and_then(|model| model.volume.as_mut())
+        else {
+            return Ok(());
+        };
+        let mut volume = slot.clone();
+        volume.fields = fields.into();
+        volume.validate()?;
+        if volume.sample_count() > available {
+            return Err("The drawing has reached its cube sample limit".into());
+        }
+        *slot = volume.clone();
+        self.tab.doc.restore_esp_fields(&volume);
+        self.tab.saved.restore_esp_fields(&volume);
+        self.tab.history.restore_esp_fields(&volume);
+        self.invalidate_cube_sync();
+        Ok(())
+    }
+
+    fn xtb_esp_start(
         &mut self,
         row: u64,
         result: Arc<CalcResult>,
         frame: Arc<Frame>,
+        rebuild: Option<Rebuild>,
     ) -> Task<Message> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -319,55 +442,188 @@ impl App {
             epoch: self.tab.file_epoch,
             row,
             result: Arc::downgrade(&result),
+            progress: if rebuild.is_some() {
+                Progress::Density
+            } else {
+                Progress::Orbitals
+            },
+            rebuild: rebuild.clone(),
             cancel: cancel.clone(),
-            progress: Progress::Orbitals,
         });
-        let events = stream::once(async move {
-            let (tx, rx) = mpsc::unbounded();
-            let failed = tx.clone();
-            let spawned = std::thread::Builder::new()
-                .name("xtb-esp".into())
-                .spawn(move || {
-                    let reply = Reply { serial, tx };
-                    let outcome = std::env::current_exe()
-                        .map_err(|error| error.to_string())
-                        .and_then(|worker| {
-                            calculate(&worker, &result, &frame, &cancel, &|progress| {
-                                if reply
-                                    .tx
-                                    .unbounded_send(Action::Progress(serial, progress))
-                                    .is_err()
-                                {
-                                    cancel.cancel();
-                                }
-                            })
-                        });
-                    let _ = reply
-                        .tx
-                        .unbounded_send(Action::Done(serial, outcome.map(Box::new)));
-                });
-            if let Err(error) = spawned {
-                let _ = failed.unbounded_send(Action::Done(serial, Err(error.to_string())));
-            }
-            rx
-        });
-        Task::run(events.flatten(), send)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(in crate::app) fn xtb_esp_sync(&mut self) {
-        if let Some(active) = &self.tab.xtb.esp
-            && active.target(self).is_none()
+        #[cfg(target_arch = "wasm32")]
         {
-            self.xtb_esp_cancel();
+            Task::perform(
+                async move {
+                    let rebuild = rebuild.ok_or("The saved ESP recipe is missing")?;
+                    let orbitals = result.orbitals.as_ref().ok_or(MISSING_ORBITALS)?;
+                    reshiki::browser_render::cube::esp_fields(
+                        &frame,
+                        orbitals,
+                        &rebuild.recipe,
+                        &cancel,
+                    )
+                    .await
+                    .map(Output::Rebuild)
+                },
+                move |outcome| send(Action::Done(serial, outcome)),
+            )
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let events = stream::once(async move {
+                let (tx, rx) = mpsc::unbounded();
+                let failed = tx.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("xtb-esp".into())
+                    .spawn(move || {
+                        let reply = Reply { serial, tx };
+                        let report = |progress| {
+                            if reply
+                                .tx
+                                .unbounded_send(Action::Progress(serial, progress))
+                                .is_err()
+                            {
+                                cancel.cancel();
+                            }
+                        };
+                        let outcome = if let Some(rebuild) = rebuild {
+                            rebuild_fields(&frame, &result, &rebuild.recipe, &cancel, &report)
+                                .map(Output::Rebuild)
+                        } else {
+                            std::env::current_exe()
+                                .map_err(|error| error.to_string())
+                                .and_then(|worker| {
+                                    calculate(&worker, &result, &frame, &cancel, &report)
+                                })
+                                .map(|placement| Output::Place(Box::new(placement)))
+                        };
+                        let _ = reply.tx.unbounded_send(Action::Done(serial, outcome));
+                    });
+                if let Err(error) = spawned {
+                    let _ = failed.unbounded_send(Action::Done(serial, Err(error.to_string())));
+                }
+                rx
+            });
+            Task::run(events.flatten(), send)
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app) fn xtb_esp_cancel(&mut self) {
+        if let Some(active) = self.tab.xtb.esp.take()
+            && active.rebuild.is_none()
+        {
+            self.status = "ESP calculation canceled".into();
+            self.error = false;
+        }
+    }
+
+    pub(in crate::app) fn xtb_esp_sync(&mut self) -> Task<Message> {
+        if let Some(active) = &self.tab.xtb.esp {
+            if active.matches(self) {
+                return Task::none();
+            }
+            self.xtb_esp_cancel();
+        }
+        let next = self
+            .tab
+            .doc
+            .models
+            .iter()
+            .enumerate()
+            .find_map(|(index, model)| {
+                let volume = model.volume.as_ref()?;
+                if self.esp_rebuild_note(index, volume).is_some() {
+                    return None;
+                }
+                self.esp_rebuild_target(index)
+            });
+        if let Some((row, result, rebuild)) = next {
+            self.xtb_esp_start(row, result, Arc::clone(&rebuild.geometry), Some(rebuild))
+        } else {
+            Task::none()
+        }
+    }
+
+    fn esp_rebuild_target(&self, index: usize) -> Option<(u64, Arc<CalcResult>, Rebuild)> {
+        let volume = self.tab.doc.models.get(index)?.volume.as_ref()?;
+        if !volume.needs_esp_fields() {
+            return None;
+        }
+        let stored = self.tab.doc.science.esp_result(volume).ok()?;
+        Some((
+            stored.row,
+            Arc::clone(&stored.result),
+            Rebuild {
+                model: index,
+                geometry: Arc::clone(&volume.geometry),
+                recipe: volume.computed.clone()?,
+            },
+        ))
+    }
+
+    fn esp_rebuild_note(&self, index: usize, volume: &Volume) -> Option<&str> {
+        self.tab
+            .xtb
+            .esp_notes
+            .iter()
+            .find(|(rebuild, _)| rebuild.matches(index, volume))
+            .map(|(_, note)| note.as_str())
+    }
+
+    pub(in crate::app) fn xtb_esp_rebuild_controls(
+        &self,
+        index: usize,
+    ) -> Option<Element<'_, Message>> {
+        let volume = self.tab.doc.models.get(index)?.volume.as_ref()?;
+        if self
+            .tab
+            .xtb
+            .esp
+            .as_ref()
+            .and_then(|job| job.rebuild.as_ref())
+            .is_some_and(|rebuild| rebuild.matches(index, volume))
+        {
+            return self.esp_progress_line();
+        }
+        let result = self.tab.doc.science.esp_result(volume);
+        let previous = self.esp_rebuild_note(index, volume);
+        let note = previous
+            .or(result.as_ref().err().copied())
+            .unwrap_or("Waiting to rebuild the ESP surface…");
+        let retry = (previous.is_some() && result.is_ok()).then(|| {
+            crate::app::workspace::accessible_command("xtb-esp-rebuild", "Rebuild ESP", "Rebuild")
+                .on_press_maybe(
+                    self.tab
+                        .xtb
+                        .esp
+                        .is_none()
+                        .then_some(send(Action::Rebuild(index))),
+                )
+        });
+        Some(
+            row![
+                text(note)
+                    .size(12)
+                    .width(Length::Fill)
+                    .style(crate::app::workspace::muted_text)
+            ]
+            .extend(retry.map(Element::from))
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .into(),
+        )
+    }
+
     pub(super) fn xtb_esp_progress(&self) -> Option<Element<'_, Message>> {
-        let progress = self.tab.xtb.esp.as_ref()?.progress;
-        let message = match progress {
+        self.tab.xtb.esp.as_ref()?.rebuild.is_none().then_some(())?;
+        self.esp_progress_line()
+    }
+
+    fn esp_progress_line(&self) -> Option<Element<'_, Message>> {
+        let active = self.tab.xtb.esp.as_ref()?;
+        let message = match active.progress {
             Progress::Orbitals => "Computing orbitals…".into(),
+            Progress::Density if cfg!(target_arch = "wasm32") => "Rebuilding ESP surface…".into(),
             Progress::Density => "Computing electron density…".into(),
             Progress::Potential(percent) => {
                 format!("Computing electrostatic potential… {percent}%")
@@ -378,7 +634,11 @@ impl App {
                 text(message).size(12).width(Length::Fill),
                 crate::app::workspace::accessible_command(
                     "xtb-esp-cancel",
-                    "Cancel ESP calculation",
+                    if active.rebuild.is_some() {
+                        "Cancel ESP rebuild"
+                    } else {
+                        "Cancel ESP calculation"
+                    },
                     "Cancel"
                 )
                 .on_press(send(Action::Cancel)),
@@ -391,21 +651,20 @@ impl App {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn needs_worker(orbitals: &Orbitals) -> bool {
-    let missing = |set: &OrbitalSet, occupations: &[f64]| {
-        (!set.energies_hartree.is_empty() && occupations.is_empty())
-            || occupations
-                .iter()
-                .enumerate()
-                .any(|(i, &n)| n > 0. && set.rows.binary_search(&(i as u32)).is_err())
-    };
-    orbitals.basis.is_none()
-        || missing(&orbitals.alpha, &orbitals.alpha.occupations)
-        || match &orbitals.beta {
-            Beta::Restricted => false,
-            Beta::SameOrbitals { occupations } => missing(&orbitals.alpha, occupations),
-            Beta::Unrestricted(beta) => missing(beta, &beta.occupations),
-        }
+fn rebuild_fields(
+    frame: &Frame,
+    result: &CalcResult,
+    recipe: &ComputedEsp,
+    cancel: &Cancel,
+    report: &(dyn Fn(Progress) + Sync),
+) -> Result<[Arc<Field>; 2], String> {
+    let orbitals = result.orbitals.as_ref().ok_or(MISSING_ORBITALS)?;
+    recipe
+        .sample(frame, orbitals, cancel.flag(), &|n| {
+            report(Progress::Potential(n))
+        })?
+        .map(|(fields, _)| fields)
+        .ok_or_else(|| "The saved ESP grid is too large".into())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -415,7 +674,7 @@ fn calculate(
     frame: &Arc<Frame>,
     cancel: &Cancel,
     report: &(dyn Fn(Progress) + Sync),
-) -> Result<Volume, String> {
+) -> Result<(Volume, Option<Orbitals>), String> {
     if cancel.is_cancelled() {
         return Err("ESP calculation canceled".into());
     }
@@ -423,66 +682,101 @@ fn calculate(
         .orbitals
         .as_ref()
         .ok_or("This result has no orbital levels")?;
-    let recomputed;
-    let orbitals = match Occupied::new(frame, stored) {
-        Ok(_) => stored,
+    let updated = match Occupied::new(frame, stored) {
+        Ok(_) => None,
         Err(error) if !matches!(result.settings, Settings::Xtb(_)) => return Err(error.to_string()),
         Err(_) => {
-            let beta = match &stored.beta {
-                Beta::Restricted => &[][..],
-                Beta::SameOrbitals { occupations } => occupations,
-                Beta::Unrestricted(set) => &set.occupations,
-            };
-            let rows = (0..stored.alpha.occupations.len().max(beta.len()))
-                .filter(|&i| {
-                    stored.alpha.occupations.get(i).is_some_and(|&n| n > 0.)
-                        || beta.get(i).is_some_and(|&n| n > 0.)
-                })
-                .map(|i| i as u32)
-                .collect();
-            recomputed = reshiki_xtb_jobs::orbitals::recompute_with_worker(
+            let mut rows: Vec<_> = occupied_rows(stored).map(|(_, row)| row).collect();
+            rows.sort_unstable();
+            rows.dedup();
+            let recomputed = reshiki_xtb_jobs::orbitals::recompute_with_worker(
                 worker, result, frame, rows, cancel,
             )?;
-            &recomputed
+            Some(merge_rows(stored, recomputed)?)
         }
     };
-    report(Progress::Density);
-    let workers = worker_count(usize::MAX).saturating_sub(1).max(1);
-    let flag = cancel.flag();
-    let mut step = (0.25 * ANGSTROM_PER_BOHR) as f32;
-    for _ in 0..5 {
-        if let Some((lattice, density)) = density_volume(
-            frame,
-            orbitals,
-            ISO,
-            step,
-            MAX_DENSITY_SAMPLES,
-            workers,
-            flag,
-        )? {
-            report(Progress::Potential(0));
-            let potential = Potential::new(frame, orbitals, flag).map_err(|e| e.to_string())?;
-            let (fields, placed) =
-                surface_esp(lattice, density, ISO, &potential, workers, flag, &|n| {
-                    report(Progress::Potential(n));
-                })?;
-            return Ok(Volume {
-                geometry: Arc::clone(frame),
-                fields: fields.into(),
-                placed: Some(placed),
-                snapshot: None,
-                panels: vec![],
-                computed: Some(ComputedEsp {
-                    result: science::result_key(result),
-                    iso: ISO,
-                    density: 0,
-                    potential: 1,
-                }),
-            });
+    // Sample with the same precision the native file keeps for coefficients.
+    let mut orbitals = updated.as_ref().unwrap_or(stored).clone();
+    let beta = match &mut orbitals.beta {
+        Beta::Unrestricted(beta) => Some(beta),
+        _ => None,
+    };
+    for set in std::iter::once(&mut orbitals.alpha).chain(beta) {
+        for value in &mut set.coefficients {
+            *value = f64::from(*value as f32);
         }
-        step *= 1.25;
+    }
+    report(Progress::Density);
+    let mut recipe = ComputedEsp {
+        result: science::result_key(result),
+        iso: ISO,
+        step: (0.25 * ANGSTROM_PER_BOHR) as f32,
+        density: 0,
+        potential: 1,
+    };
+    for _ in 0..5 {
+        if let Some((fields, placed)) = recipe.sample(frame, &orbitals, cancel.flag(), &|n| {
+            report(Progress::Potential(n));
+        })? {
+            return Ok((
+                Volume {
+                    geometry: Arc::clone(frame),
+                    fields: fields.into(),
+                    placed: Some(placed),
+                    snapshot: None,
+                    panels: vec![],
+                    computed: Some(recipe),
+                },
+                updated,
+            ));
+        }
+        recipe.step *= 1.25;
     }
     Err("The molecule is too large for the ESP grid.".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn merge_rows(stored: &Orbitals, recomputed: Orbitals) -> Result<Orbitals, String> {
+    let basis = recomputed
+        .basis
+        .ok_or("The xTB worker returned no orbital basis")?;
+    if stored.basis.as_ref().is_some_and(|stored| stored != &basis)
+        || std::mem::discriminant(&stored.beta) != std::mem::discriminant(&recomputed.beta)
+    {
+        return Err("The recomputed orbitals differ from the stored basis or spin channels".into());
+    }
+    let mut orbitals = stored.clone();
+    let aos = basis
+        .shells
+        .iter()
+        .map(reshiki::qcdata::Shell::n_functions)
+        .sum();
+    let merge = |stored: &mut OrbitalSet, recomputed: OrbitalSet| {
+        let rows: BTreeMap<_, _> = recomputed
+            .rows
+            .into_iter()
+            .zip(recomputed.coefficients.chunks_exact(aos))
+            .chain(
+                stored
+                    .rows
+                    .iter()
+                    .copied()
+                    .zip(stored.coefficients.chunks_exact(aos)),
+            )
+            .collect();
+        let (indices, coefficients) = rows.into_iter().unzip::<_, _, Vec<_>, Vec<_>>();
+        stored.rows = indices;
+        stored.coefficients = coefficients.into_iter().flatten().copied().collect();
+    };
+    merge(&mut orbitals.alpha, recomputed.alpha);
+    if let (Beta::Unrestricted(stored), Beta::Unrestricted(recomputed)) =
+        (&mut orbitals.beta, recomputed.beta)
+    {
+        merge(stored, recomputed);
+    }
+    orbitals.basis = Some(basis);
+    orbitals.core_electrons = recomputed.core_electrons;
+    Ok(orbitals)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

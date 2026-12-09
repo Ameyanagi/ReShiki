@@ -157,12 +157,16 @@ fn cube_geometry_matches(doc: &Document, model: &Model3d, volume: &volume::Volum
 
 /// A cube surface that still matches the atoms of the displayed model.
 pub fn volume_build(doc: &Document, model: &Model3d) -> Option<volume::Build> {
+    cube_volume(doc, model)?.build()
+}
+
+fn cube_volume<'a>(doc: &Document, model: &'a Model3d) -> Option<&'a volume::Volume> {
     if !supported(model) || model.display == crate::models3d::Display::TwoD {
         return None;
     }
     let volume = model.volume.as_ref()?;
-    let build = volume.build()?;
-    cube_geometry_matches(doc, model, volume)?.then_some(build)
+    volume.placed?;
+    cube_geometry_matches(doc, model, volume)?.then_some(volume)
 }
 
 /// The mesh identity of the model's placed surface and geometry.
@@ -416,10 +420,14 @@ pub(in crate::models3d) fn view_signature_on(
     });
     let mut bytes =
         serde_json::to_vec(&(WithoutSnapshot(model), canvas, points)).unwrap_or_default();
-    if let Some(build) = volume_build(doc, model)
-        && let Some(placement) = model.volume.as_ref().and_then(|v| v.placed)
+    if let Some(volume) = cube_volume(doc, model)
+        && let Some(placement) = volume.placed
     {
-        bytes.extend(serde_json::to_vec(&(placement, build.identity())).unwrap_or_default());
+        if volume.computed_only() {
+            bytes.extend(serde_json::to_vec(&(placement, &volume.computed)).unwrap_or_default());
+        } else if let Some(build) = volume.build() {
+            bytes.extend(serde_json::to_vec(&(placement, build.identity())).unwrap_or_default());
+        }
     }
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -493,9 +501,10 @@ fn matching_frame_result<'a>(
 }
 
 pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Meshes> {
-    if let Some(build) = volume_build(doc, model) {
-        registered(volume_key(&build))
-    } else if let Some(figure) = &model.surface {
+    if let Some(volume) = cube_volume(doc, model) {
+        return registered(volume_key(&volume.build()?));
+    }
+    if let Some(figure) = &model.surface {
         if figure.orbital.result.starts_with(PATH_ORBITAL) {
             return path_registered(&figure.orbital.result).filter(|_| supported(model));
         }
@@ -511,13 +520,16 @@ pub(in crate::models3d) fn matching_snapshot<'a>(
     doc: &Document,
     model: &'a Model3d,
 ) -> Option<(&'a super::Snapshot, CanvasTheme)> {
-    let cube = volume_build(doc, model).is_some();
-    let saved = if cube {
-        model.volume.as_ref()?.snapshot.as_ref()
+    let cube = cube_volume(doc, model);
+    let saved = if let Some(volume) = cube {
+        volume.snapshot.as_ref()
     } else {
         model.surface.as_ref()?.snapshot.as_ref()
     }?;
-    if !saved.reach.is_finite() || saved.reach <= 0. || (!cube && !figure_ready(doc, model)) {
+    if !saved.reach.is_finite()
+        || saved.reach <= 0.
+        || (cube.is_none() && !figure_ready(doc, model))
+    {
         return None;
     }
     let canvas = doc.canvas_theme;
@@ -527,16 +539,16 @@ pub(in crate::models3d) fn matching_snapshot<'a>(
     // A saved orbital's signature identifies its original paint as well as
     // its geometry. Reuse that geometry when only its canvas changed.
     let other = canvas.toggled();
-    (!cube && saved.view == view_signature_on(doc, model, other)).then_some((saved, other))
+    (cube.is_none() && saved.view == view_signature_on(doc, model, other)).then_some((saved, other))
 }
 
 /// The manual range, or the range measured on the cached isosurface.
 pub fn esp_limit(doc: &Document, model: &Model3d) -> Option<f32> {
-    let esp = model.volume.as_ref()?.placed?.esp?;
-    let key = volume_key(&volume_build(doc, model)?);
+    let volume = cube_volume(doc, model)?;
+    let esp = volume.placed?.esp?;
     esp.limit
         .or_else(|| {
-            registered(key)?
+            registered(volume_key(&volume.build()?))?
                 .first()?
                 .esp
                 .as_ref()

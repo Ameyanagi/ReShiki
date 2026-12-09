@@ -2,9 +2,49 @@
 
 use std::sync::{Arc, atomic::AtomicBool};
 
-use reshiki_qcdata::{ANGSTROM_PER_BOHR, esp::Potential};
+use reshiki_qcdata::{
+    ANGSTROM_PER_BOHR, Frame, Orbitals,
+    esp::{Potential, worker_count},
+};
 
-use super::{Esp, Field, FieldData, Kind, Lattice, Look, Placement};
+use super::{ComputedEsp, Esp, Field, FieldData, Kind, Lattice, Look, Placement};
+
+const MAX_DENSITY_SAMPLES: usize = 1_000_000;
+pub(super) const DENSITY_LABEL: &str = "Electron density";
+pub(super) const POTENTIAL_LABEL: &str = "Electrostatic potential";
+type SampledEsp = ([Arc<Field>; 2], Placement);
+
+impl ComputedEsp {
+    /// Sample this recipe, or return no fields if the density grid exceeds its cap.
+    pub fn sample(
+        &self,
+        frame: &Frame,
+        orbitals: &Orbitals,
+        canceled: &AtomicBool,
+        progress: &(dyn Fn(u8) + Sync),
+    ) -> Result<Option<SampledEsp>, String> {
+        let workers = worker_count(usize::MAX).saturating_sub(1).max(1);
+        let Some((lattice, density)) = super::super::density_volume(
+            frame,
+            orbitals,
+            self.iso,
+            self.step,
+            MAX_DENSITY_SAMPLES,
+            workers,
+            canceled,
+        )?
+        else {
+            return Ok(None);
+        };
+        progress(0);
+        let potential =
+            Potential::new(frame, orbitals, canceled).map_err(|error| error.to_string())?;
+        surface_esp(
+            lattice, density, self.iso, &potential, workers, canceled, progress,
+        )
+        .map(Some)
+    }
+}
 
 // About this many ESP points. Smaller boxes use the density step: a 2× step reached
 // 4.5% interpolation error on butadiene (100k nodes). Larger ones scale the step so
@@ -25,13 +65,13 @@ pub fn surface_esp(
     workers: usize,
     canceled: &AtomicBool,
     progress: &(dyn Fn(u8) + Sync),
-) -> Result<([Arc<Field>; 2], Placement), String> {
+) -> Result<SampledEsp, String> {
     if !iso.is_finite() || iso <= 0. {
         return Err("The density isovalue must be finite and positive".into());
     }
     let (lattice, density) = crop_density(lattice, density, iso * DENSITY_CROP_LEVEL)?;
     let density = Field::try_from(FieldData {
-        label: "Electron density".into(),
+        label: DENSITY_LABEL.into(),
         kind: Kind::Density,
         lattice,
         values: density,
@@ -67,7 +107,7 @@ pub fn surface_esp(
         .map(|v| v as f32)
         .collect();
     let esp = Field::try_from(FieldData {
-        label: "Electrostatic potential".into(),
+        label: POTENTIAL_LABEL.into(),
         kind: Kind::Potential,
         lattice: esp_lattice,
         values,

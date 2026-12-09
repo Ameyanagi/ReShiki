@@ -92,13 +92,20 @@ pub enum Edit {
     Release,
 }
 
-fn matching(tab: &DocumentTab, incoming: &Volume) -> Option<(usize, Arc<reshiki::qcdata::Frame>)> {
+fn matching(
+    tab: &DocumentTab,
+    incoming: &Volume,
+    snapshot_only: bool,
+) -> Option<(usize, Arc<reshiki::qcdata::Frame>)> {
     tab.doc
         .models
         .iter()
         .enumerate()
         .find_map(|(index, model)| {
             if model.cell.is_some() || (model.volume.is_none() && !model.is_file_derived()) {
+                return None;
+            }
+            if model.volume.as_ref().is_some_and(Volume::needs_esp_fields) != snapshot_only {
                 return None;
             }
             let points = model.in_frame_order(model.points(&tab.doc)?);
@@ -124,13 +131,13 @@ impl App {
         else {
             return Task::none();
         };
-        let target = matching(&self.tab, &incoming)
-            .map(|(index, geometry)| (self.tab.id, index, geometry))
-            .or_else(|| {
-                self.strip().find_map(|t| {
-                    matching(t, &incoming).map(|(index, geometry)| (t.id, index, geometry))
-                })
-            });
+        let tabs =
+            || std::iter::once(&self.tab).chain(self.strip().filter(|t| t.id != self.tab.id));
+        let target = tabs().find_map(|tab| {
+            matching(tab, &incoming, false).map(|(index, geometry)| (tab.id, index, geometry))
+        });
+        let separate_esp =
+            target.is_none() && tabs().any(|tab| matching(tab, &incoming, true).is_some());
         let index = if let Some((id, index, geometry)) = target {
             if let Some(tab) = self.tab_index(id) {
                 self.select_tab(tab);
@@ -163,7 +170,11 @@ impl App {
             .update(super::inspector::Action::ModelControls(true));
         self.error = false;
         self.file_opened(path);
-        self.status = format!("Opened {name} · Cube surfaces in 3D model controls");
+        self.status = if separate_esp {
+            format!("Opened {name} separately · matching ESP is a snapshot")
+        } else {
+            format!("Opened {name} · Cube surfaces in 3D model controls")
+        };
         for warning in cube.warnings {
             self.status.push_str(" · ");
             self.status.push_str(&warning);
@@ -173,6 +184,14 @@ impl App {
 
     pub(super) fn place_volume(&mut self, index: usize, incoming: Volume) -> bool {
         let before = self.tab.doc.clone();
+        if !self.attach_volume(index, incoming) {
+            return false;
+        }
+        self.changed(before);
+        !self.error
+    }
+
+    pub(super) fn attach_volume(&mut self, index: usize, incoming: Volume) -> bool {
         let Some(model) = self.tab.doc.models.get_mut(index) else {
             return false;
         };
@@ -189,8 +208,7 @@ impl App {
             models3d::set_display(&mut self.tab.doc, index, Display::ThreeD);
         }
         models3d::require_version(&mut self.tab.doc);
-        self.changed(before);
-        !self.error
+        true
     }
 
     pub(super) fn cube_sync(&mut self) -> Task<Message> {
@@ -242,6 +260,10 @@ impl App {
             },
             move |outcome| Message::Cube(Action::Built(key, outcome)),
         )
+    }
+
+    pub(super) fn invalidate_cube_sync(&mut self) {
+        self.cubes.synced = None;
     }
 
     pub(super) fn cube_action(&mut self, action: Action) -> Task<Message> {
@@ -419,6 +441,25 @@ impl App {
     ) -> Option<Element<'_, Message>> {
         let model = self.tab.doc.models.get(index)?;
         let volume = model.volume.as_ref()?;
+        let remove_esp = || {
+            super::workspace::accessible_command(
+                "cube.esp.remove",
+                "Remove ESP surface",
+                "Remove ESP surface",
+            )
+            .on_press_maybe(
+                (enabled && self.xtb_drawing_idle())
+                    .then_some(Message::Cube(Action::Edit(index, Edit::RemoveComputed))),
+            )
+        };
+        if volume.needs_esp_fields() {
+            let rebuild = self.xtb_esp_rebuild_controls(index)?;
+            return Some(if summary {
+                rebuild
+            } else {
+                column![rebuild, remove_esp()].spacing(6).into()
+            });
+        }
         let active = volume
             .placed
             .filter(|p| {
@@ -615,16 +656,7 @@ impl App {
             controls = controls.push(place("cube.place", "Place surface", Edit::Field(0)));
         }
         if !summary && volume.computed.is_some() {
-            controls = controls.push(
-                super::workspace::accessible_command(
-                    "cube.esp.remove",
-                    "Remove ESP surface",
-                    "Remove ESP surface",
-                )
-                .on_press_maybe(
-                    (enabled && self.xtb_drawing_idle()).then(|| edit(Edit::RemoveComputed)),
-                ),
-            );
+            controls = controls.push(remove_esp());
         }
         Some(controls.into())
     }

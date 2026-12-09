@@ -55,6 +55,7 @@ fn removing_computed_esp_keeps_imported_fields_and_remaps_their_panels() {
     computed.computed = Some(ComputedEsp {
         result: "0123456789abcdef".into(),
         iso: 0.001,
+        step: 0.13,
         density: 0,
         potential: 1,
     });
