@@ -1,0 +1,77 @@
+{
+  "frame": {
+    "charge": 0,
+    "multiplicity": 2,
+    "numbers": [6, 1, 1, 1],
+    "positions_angstrom": [
+      [0.0, 0.0, 0.0],
+      [1.079, 0.0, 0.0],
+      [-0.5395, 0.93444, 0.0],
+      [-0.5395, -0.93444, 0.0]
+    ]
+  },
+  "orbitals": {
+    "alpha": {
+      "coefficients": "f32:AcQAO/8TkACZmrS0QWRgAD0bGwFdaAD9gYG1vvsA1rlkI+IA1a4ODp39XADy2NjHX/4AdNjYbZQAPmtra07iXQCBgYFdXeIAUPHxRw7vAHTkf1RAAFSIiIgomCUAQUJC+yWYAIkxMRr14AKAgIBXEAbA+np62AYQGOjY2BIWiYAJIcOW7ACxHh4eGI4JAH7+/q4JjoD0XFy/NKSbvr6+tb8wJb4+PqWwv6avvj6cJCW/piakPzYAmL+/v7c/L6W/Pj6mL7+krj+/",
+      "energies_hartree": [
+        -0.5688537182262144, -0.4724198755684642, -0.4724198277096537, -0.3313036590948399,
+        0.10997784649266758, 0.27835869117142903, 0.27835946426079583
+      ],
+      "occupations": [1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+      "rows": [0, 1, 2, 3, 4, 5, 6]
+    },
+    "basis": {
+      "shells": [
+        {
+          "atom": 0,
+          "coefficients": [
+            -0.011984117470270441, -0.054720525391234835, 0.5805587176131011, 0.47700799761076446
+          ],
+          "exponents_per_bohr2": [
+            51.04936309557991, 8.791122740688754, 0.7064042225892982, 0.26922813413411617
+          ],
+          "l": 0,
+          "pure": false
+        },
+        {
+          "atom": 0,
+          "coefficients": [
+            0.05713170255282434, 0.285745551514126, 0.5517873105272779, 0.263231492413013
+          ],
+          "exponents_per_bohr2": [
+            5.82636561408, 1.5106896018720002, 0.53256483288, 0.21202323690600003
+          ],
+          "l": 1,
+          "pure": false
+        },
+        {
+          "atom": 1,
+          "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721],
+          "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+          "l": 0,
+          "pure": false
+        },
+        {
+          "atom": 2,
+          "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721],
+          "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+          "l": 0,
+          "pure": false
+        },
+        {
+          "atom": 3,
+          "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721],
+          "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+          "l": 0,
+          "pure": false
+        }
+      ]
+    },
+    "beta": {
+      "same_orbitals": {
+        "occupations": [1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+      }
+    },
+    "core_electrons": [2, 0, 0, 0]
+  }
+}

@@ -1242,7 +1242,37 @@ fn calc_writes_cubes_only_for_the_orbitals_task() {
             dir: "out".into(),
             orbitals: vec!["HOMO".into(), "LUMO".into()],
             spacing: None,
+            esp: false,
         }))
+    );
+    // --esp alone writes only the density and potential; named orbitals still come.
+    assert_eq!(
+        cube(&[
+            "calc", "--task", "orbitals", "--cube", "out", "--esp", "w.xyz"
+        ]),
+        Ok(Some(CubeRequest {
+            dir: "out".into(),
+            orbitals: vec![],
+            spacing: None,
+            esp: true,
+        }))
+    );
+    assert_eq!(
+        cube(&[
+            "calc",
+            "--method",
+            "gxtb",
+            "--task",
+            "orbitals",
+            "--cube",
+            "out",
+            "--esp",
+            "--orbitals",
+            "HOMO",
+            "w.xyz",
+        ])
+        .map(|cube| cube.map(|cube| (cube.orbitals, cube.esp))),
+        Ok(Some((vec!["HOMO".into()], true)))
     );
     assert_eq!(
         cube(&[
@@ -1263,6 +1293,7 @@ fn calc_writes_cubes_only_for_the_orbitals_task() {
             // and leading zeros go.
             orbitals: vec!["HOMO-1".into(), "7".into(), "lumo+2".into()],
             spacing: Some(0.4),
+            esp: false,
         }))
     );
     for (tokens, error) in [
@@ -1272,7 +1303,18 @@ fn calc_writes_cubes_only_for_the_orbitals_task() {
         ),
         (
             &["calc", "--task", "orbitals", "--orbitals", "HOMO", "w.xyz"],
-            "--orbitals and --spacing need --cube DIR",
+            "--orbitals, --spacing and --esp need --cube DIR",
+        ),
+        (
+            &["calc", "--task", "orbitals", "--esp", "w.xyz"],
+            "--orbitals, --spacing and --esp need --cube DIR",
+        ),
+        (
+            &[
+                "calc", "--method", "gfnff", "--task", "orbitals", "--cube", "out", "--esp",
+                "w.xyz",
+            ],
+            "--esp needs --method gfn2 or gxtb; GFN-FF has no electron density",
         ),
         (
             &[
