@@ -891,7 +891,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 }
                 Action::Orbitals(
                     super::xtb::orbitals::Action::Computed(..)
-                    | super::xtb::orbitals::Action::Built(..),
+                    | super::xtb::orbitals::Action::Built(..)
+                    | super::xtb::orbitals::Action::Localizing(..),
                 ) => Some(Completion::Xtb),
                 Action::Orbitals(..) => None,
                 #[cfg(not(target_arch = "wasm32"))]

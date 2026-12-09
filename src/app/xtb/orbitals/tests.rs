@@ -1686,8 +1686,12 @@ fn localized_orbitals_list_place_and_keep_every_occupied_row() {
         app.tab.doc.models[0].surface.is_none(),
         "previews leave the drawing alone"
     );
-    act(&mut app, Action::HoverIbo(Some(0)));
+    act(&mut app, Action::HoverIbo(0, true));
     assert!(!app.xtb_ibo_highlight().is_empty());
+    // Entering the next row before leaving this one keeps the next row's rings.
+    act(&mut app, Action::HoverIbo(1, true));
+    act(&mut app, Action::HoverIbo(0, false));
+    assert_eq!(app.tab.xtb.orbitals.hover, Some(1));
 
     // Place keeps every occupied row, which a reopened file localizes again.
     let frames = app.tab.history.frames();

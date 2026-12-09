@@ -69,16 +69,14 @@ fn spin_prefix(spin: Option<Spin>) -> &'static str {
 
 /// Whether `orbitals` keeps the basis and every occupied row.
 fn whole(orbitals: &qcdata::Orbitals) -> bool {
-    let kept = |set: &qcdata::OrbitalSet| {
-        (set.occupations.iter().zip(0..))
-            .all(|(&q, i)| q <= 1e-4 || set.rows.binary_search(&i).is_ok())
-    };
     orbitals.basis.is_some()
-        && kept(&orbitals.alpha)
-        && match &orbitals.beta {
-            Beta::Unrestricted(beta) => kept(beta),
-            _ => true,
-        }
+        && science::occupied_rows(orbitals).all(|(spin, row)| {
+            let set = match (spin, &orbitals.beta) {
+                (Spin::Beta, Beta::Unrestricted(beta)) => beta,
+                _ => &orbitals.alpha,
+            };
+            set.rows.binary_search(&row).is_ok()
+        })
 }
 
 fn localize(frame: &qcdata::Frame, orbitals: &qcdata::Orbitals, cutoff: f64) -> Outcome {
@@ -103,10 +101,12 @@ impl App {
         state.ibos.iter().find(|(k, _)| k == key).map(|(_, o)| o)
     }
 
-    /// The list shows localized orbitals: as switched, else when the placed
-    /// figure is one.
+    /// The list shows localized orbitals of an xTB result: as switched, else
+    /// when the placed figure is one.
     pub(super) fn xtb_localized_shown(&self, target: &Target) -> bool {
-        self.tab.xtb.orbitals.localized.unwrap_or_else(|| {
+        let xtb = (self.xtb_orbital_stored())
+            .is_some_and(|(_, stored)| matches!(stored.result.settings, Settings::Xtb(_)));
+        xtb && self.tab.xtb.orbitals.localized.unwrap_or_else(|| {
             (target.placed.as_ref()).is_some_and(|figure| figure.orbital.localized)
         })
     }
@@ -244,7 +244,10 @@ impl App {
             let rows = science::figure_rows(&self.tab.doc.science, &figure.orbital);
             self.xtb_orbital_pin(&target, &rows, |placed| *placed = figure);
         }
-        self.tab.xtb.orbitals.ibo = Some((target.key, rank));
+        let state = &mut self.tab.xtb.orbitals;
+        // A canonical level still being computed no longer replaces it.
+        state.pending = None;
+        state.ibo = Some((target.key, rank));
     }
 
     /// The hovered localized orbital's atoms where the canvas draws them.
@@ -309,8 +312,8 @@ impl App {
                 .on_press_maybe(live.then(|| send(Action::ChooseIbo(rank))));
                 list = list.push(
                     mouse_area(button)
-                        .on_enter(send(Action::HoverIbo(Some(rank))))
-                        .on_exit(send(Action::HoverIbo(None))),
+                        .on_enter(send(Action::HoverIbo(rank, true)))
+                        .on_exit(send(Action::HoverIbo(rank, false))),
                 );
             }
         }

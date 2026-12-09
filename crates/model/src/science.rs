@@ -1471,7 +1471,9 @@ pub fn figure_rows(
 }
 
 /// Every row with electrons: α (or shared) rows, then unrestricted β rows.
-fn occupied_rows(orbitals: &reshiki_qcdata::Orbitals) -> impl Iterator<Item = (Spin, u32)> + '_ {
+pub fn occupied_rows(
+    orbitals: &reshiki_qcdata::Orbitals,
+) -> impl Iterator<Item = (Spin, u32)> + '_ {
     fn rows(
         spin: Spin,
         set: &reshiki_qcdata::OrbitalSet,

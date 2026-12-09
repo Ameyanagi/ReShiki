@@ -85,7 +85,8 @@ pub(crate) enum Action {
     /// A localized orbital, by its rank in the list.
     ChooseIbo(usize),
     /// The pointer over a localized orbital in the list.
-    HoverIbo(Option<usize>),
+    /// Pointing at (true) or leaving (false) localized orbital `rank`.
+    HoverIbo(usize, bool),
     Localizing(String, localized::Outcome),
 }
 
@@ -840,7 +841,13 @@ impl App {
             .and_then(|o| levels::columns(o).first().and_then(|c| c.occupied))
             .unwrap_or(0) as u32;
         // Every occupied row, which localizing needs, and virtual ones around the gap.
+        let occupied: Vec<u32> = result
+            .orbitals
+            .iter()
+            .flat_map(|o| science::occupied_rows(o).map(|(_, row)| row))
+            .collect();
         let mut rows: Vec<u32> = (0..(frontier + AROUND).min(levels))
+            .chain(occupied)
             .chain(wanted.into_iter().filter(|&row| row < levels))
             .collect();
         rows.sort_unstable();
@@ -931,7 +938,14 @@ impl App {
                 state.hover = None;
             }
             Action::ChooseIbo(rank) => self.xtb_ibo_choose(rank),
-            Action::HoverIbo(rank) => self.tab.xtb.orbitals.hover = rank,
+            Action::HoverIbo(rank, true) => self.tab.xtb.orbitals.hover = Some(rank),
+            Action::HoverIbo(rank, false) => {
+                self.tab
+                    .xtb
+                    .orbitals
+                    .hover
+                    .take_if(|hovered| *hovered == rank);
+            }
             Action::Localizing(key, outcome) => self.xtb_ibos_done(key, outcome),
             Action::Column(column) => {
                 let Some(target) = self.xtb_orbital_target() else {
@@ -1356,6 +1370,10 @@ impl App {
 
     /// The row of the chosen orbital is at hand: Place can keep it.
     fn xtb_orbital_ready(&self, target: &Target, choice: &Choice) -> bool {
+        if self.xtb_localized_shown(target) {
+            return (self.xtb_ibo_chosen(target))
+                .is_some_and(|rank| self.xtb_ibo_row(&target.key, rank).is_some());
+        }
         let spin = target.columns[choice.column].spin;
         let Some(model) = target.model else {
             return false;
