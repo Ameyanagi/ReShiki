@@ -1657,3 +1657,42 @@ async fn manual_equipment_browser_renderer_evidence() {
     let _ = app.update(Message::Equipment(Action::GasLine(true)));
     snapshot(&mut app, &mut renderer, "04-gas-line.png");
 }
+
+#[test]
+fn every_built_in_size_is_reachable_through_the_option_rows() {
+    let (app, _) = App::new();
+    let entries = &app.equipment.libraries.entries;
+    let mut families: Vec<&str> = entries
+        .iter()
+        .map(|e| e.definition.family.as_str())
+        .collect();
+    families.sort();
+    families.dedup();
+    let mut unreachable = Vec::new();
+    for family in families {
+        let sizes: Vec<&Entry> = (entries.iter())
+            .filter(|e| e.definition.family == family)
+            .collect();
+        let choices = options(&sizes);
+        // A card arms the closest size to nothing armed: the first.
+        let mut seen = vec![sizes[0].key.clone()];
+        let mut queue = vec![sizes[0]];
+        while let Some(at) = queue.pop() {
+            for (key, values) in &choices {
+                for value in values {
+                    let next = with_value(&sizes, &at.definition.variant, key, value).unwrap();
+                    if !seen.contains(&next.key) {
+                        seen.push(next.key.clone());
+                        queue.push(next);
+                    }
+                }
+            }
+        }
+        unreachable.extend(
+            (sizes.iter())
+                .filter(|e| !seen.contains(&e.key))
+                .map(|e| e.definition.id.clone()),
+        );
+    }
+    assert!(unreachable.is_empty(), "{unreachable:?}");
+}
