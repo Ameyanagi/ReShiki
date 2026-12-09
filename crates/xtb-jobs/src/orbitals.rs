@@ -1,6 +1,7 @@
 //! Recompute the coefficient rows of a stored xTB result.
 use reshiki_qcdata::{self as qcdata, CalcResult, Frame, Orbitals};
 use reshiki_xtb_worker::client::Cancel;
+use std::path::Path;
 
 /// The settings and worker method that recompute `result`, or why it cannot be.
 pub fn method(
@@ -28,14 +29,25 @@ pub fn recompute(
     rows: Vec<u32>,
     cancel: &Cancel,
 ) -> Result<Orbitals, String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    recompute_with_worker(&exe, result, frame, rows, cancel)
+}
+
+/// Recompute orbital rows using the worker hosted by this executable.
+pub fn recompute_with_worker(
+    executable: &Path,
+    result: &CalcResult,
+    frame: &Frame,
+    rows: Vec<u32>,
+    cancel: &Cancel,
+) -> Result<Orbitals, String> {
     use reshiki_xtb_worker::client::{Limits, Session};
     use reshiki_xtb_worker::protocol::{Compute, Open, OrbitalOutput, ScfSettings, Units};
 
     let (settings, method) = method(result)?;
     let limits = Limits::default();
-    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let (mut session, _) =
-        Session::start(&exe, limits, cancel).map_err(|error| error.to_string())?;
+        Session::start(executable, limits, cancel).map_err(|error| error.to_string())?;
     let open = Open {
         numbers: frame.numbers.clone(),
         positions: frame.positions_angstrom.clone(),

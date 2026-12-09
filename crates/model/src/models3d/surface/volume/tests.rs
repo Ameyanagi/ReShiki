@@ -38,7 +38,58 @@ fn volume(fields: Vec<Arc<Field>>) -> Volume {
         placed: None,
         snapshot: None,
         panels: vec![],
+        computed: None,
     }
+}
+
+#[test]
+fn removing_computed_esp_keeps_imported_fields_and_remaps_their_panels() {
+    let grid = Lattice {
+        origin: [0.; 3],
+        axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        size: [2; 3],
+    };
+    let density = field("Density", Kind::Density, grid, |p| p[0] as f32);
+    let potential = field("Potential", Kind::Potential, grid, |p| p[1] as f32);
+    let mut computed = volume(vec![density.clone(), potential.clone()]);
+    computed.computed = Some(ComputedEsp {
+        result: "0123456789abcdef".into(),
+        iso: 0.001,
+        step: 0.13,
+        density: 0,
+        potential: 1,
+    });
+    computed.placed = computed.placement(0);
+    let mut merged = volume(vec![density.clone()]);
+    merged.attach(computed).unwrap();
+    let placed = merged.placed.unwrap();
+    let esp = placed.esp.unwrap();
+    assert_eq!((placed.field, esp.field), (1, 2));
+    assert_eq!(merged.esp_units(esp), EspUnits::KcalPerMol);
+    merged.panels.push(Panel {
+        placement: placed,
+        snapshot: None,
+    });
+
+    merged.attach(volume(vec![potential.clone()])).unwrap();
+    assert_eq!(merged.placed.unwrap().field, 3);
+    let mut imported = merged.placement(0).unwrap();
+    imported.esp = Some(Esp {
+        field: 3,
+        limit: None,
+    });
+    merged.panels.push(Panel {
+        placement: imported,
+        snapshot: None,
+    });
+    merged.remove_computed();
+    merged.validate().unwrap();
+    assert_eq!(merged.fields, vec![density, potential]);
+    assert_eq!(merged.placed.unwrap().field, 1);
+    assert_eq!(merged.panels.len(), 1);
+    let esp = merged.panels[0].placement.esp.unwrap();
+    assert_eq!(esp.field, 1);
+    assert_eq!(merged.esp_units(esp), EspUnits::Atomic);
 }
 
 #[test]
@@ -258,8 +309,16 @@ fn density_integrates_to_the_occupied_electron_count_and_pairs_with_dense_esp() 
     );
 
     let potential = Potential::new(&frame, &orbitals, &canceled).unwrap();
-    let (fields, placed) =
-        surface_esp(lattice, density.clone(), iso, &potential, 2, &canceled).unwrap();
+    let (fields, placed) = surface_esp(
+        lattice,
+        density.clone(),
+        iso,
+        &potential,
+        2,
+        &canceled,
+        &|_| {},
+    )
+    .unwrap();
     let mut volume = volume(Vec::from(fields));
     volume.geometry = Arc::new(frame);
     volume.placed = Some(placed);
@@ -296,7 +355,7 @@ fn density_integrates_to_the_occupied_electron_count_and_pairs_with_dense_esp() 
             })
     );
     let origin = esp.data().lattice.origin.map(|v| v / ANGSTROM_PER_BOHR);
-    let first = potential.values(&[origin], 1, &canceled).unwrap()[0] as f32;
+    let first = potential.values(&[origin], 1, &canceled, &|_| {}).unwrap()[0] as f32;
     assert_eq!(esp.data().values[0], first);
     assert_eq!(volume.mapping(0), Some((0, 1)));
     assert_eq!(volume.mapping(1), Some((0, 1)));
@@ -320,8 +379,16 @@ fn density_integrates_to_the_occupied_electron_count_and_pairs_with_dense_esp() 
         axes: [[0.02, 0., 0.], [0., 0.02, 0.], [0., 0., 0.02]],
         size: [60; 3],
     };
-    let ([_, esp], _) =
-        surface_esp(fine, vec![1.; 60 * 60 * 60], iso, &potential, 2, &canceled).unwrap();
+    let ([_, esp], _) = surface_esp(
+        fine,
+        vec![1.; 60 * 60 * 60],
+        iso,
+        &potential,
+        2,
+        &canceled,
+        &|_| {},
+    )
+    .unwrap();
     let coarse = esp.data().lattice;
     assert_eq!(coarse.size, [47; 3]);
     assert!(coarse.covers(fine));

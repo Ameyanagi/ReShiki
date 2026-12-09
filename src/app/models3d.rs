@@ -1390,7 +1390,11 @@ impl App {
 impl App {
     /// Style, look and view of the selected molecule's model while it is shown.
     pub(super) fn model_section(&self) -> Option<Element<'_, Message>> {
-        let model = self.selected_existing_model()?;
+        if self.tab.doc.models.is_empty() {
+            return None;
+        }
+        let index = self.selected_model()?.1?;
+        let model = self.tab.doc.models.get(index)?;
         if model.display == Display::TwoD {
             return None;
         }
@@ -1492,7 +1496,7 @@ impl App {
             .into()
         };
         let mut body = column![].spacing(10);
-        if let Some(controls) = self.cube_controls(model, enabled && !stale) {
+        if let Some(controls) = self.cube_controls(index, enabled && !stale, false) {
             body = body.push(controls);
         }
         body = body.push(field("Style", styles.into()));

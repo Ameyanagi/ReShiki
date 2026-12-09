@@ -1777,6 +1777,8 @@ fn placement_bounds(
 }
 
 /// The document version a drawing's models need: none without models,
+/// [`crate::document::ENCOUNTER_COMPLEXES`] for a 2→2 search's encounter
+/// complex, [`crate::document::COMPUTED_ESP`] for computed ESP surfaces,
 /// [`crate::document::CUBE_SURFACES`] for sampled cube fields,
 /// [`crate::document::MODEL_POLISH`] for generated chemistry or label settings,
 /// [`crate::document::ORTEP`] for thermal ellipsoid settings,
@@ -1785,6 +1787,13 @@ fn placement_bounds(
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
     if models.iter().any(|model| model.encounter.is_some()) {
         return Some(crate::document::ENCOUNTER_COMPLEXES);
+    }
+    if models
+        .iter()
+        .filter_map(|model| model.volume.as_ref())
+        .any(|volume| volume.computed.is_some())
+    {
+        return Some(crate::document::COMPUTED_ESP);
     }
     if models.iter().any(|model| model.volume.is_some()) {
         return Some(crate::document::CUBE_SURFACES);
@@ -2100,8 +2109,14 @@ pub fn validate(doc: &Document) -> Result<(), String> {
     let mut cube_samples = 0;
     for volume in doc.models.iter().filter_map(|m| m.volume.as_ref()) {
         volume.validate()?;
+        if volume.computed.is_some() && doc.version < crate::document::COMPUTED_ESP {
+            return Err(format!(
+                "Computed ESP surfaces need document version {} or later",
+                crate::document::COMPUTED_ESP
+            ));
+        }
         cube_samples += volume.sample_count();
-        if cube_samples > surface::volume::MAX_VALUES * 2 {
+        if cube_samples > surface::volume::MAX_DRAWING_VALUES {
             return Err("The drawing has reached its cube sample limit".into());
         }
     }
@@ -3315,14 +3330,14 @@ fn cube_panel_model(model: &Model3d, panel: &surface::volume::Panel) -> Model3d 
 pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     let cubes = model.volume.iter().flat_map(|volume| {
         volume.panels.iter().filter_map(|panel| {
-            let label = &volume.fields.get(panel.placement.field)?.data().label;
+            let label = volume.field_label(panel.placement.field)?;
             Some((cube_panel_model(model, panel), label))
         })
     });
     let mut items = model
         .panels
         .iter()
-        .map(|panel| (panel_model(model, &panel.figure), &panel.caption))
+        .map(|panel| (panel_model(model, &panel.figure), panel.caption.as_str()))
         .chain(cubes)
         .peekable();
     if items.peek().is_none() {
@@ -3367,6 +3382,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
             // A stale result or another geometry hides the panel and its caption.
             if !surface::draw::figure_ready(doc, &small)
                 && surface::draw::volume_build(doc, &small).is_none()
+                && surface::draw::matching_snapshot(doc, &small).is_none()
             {
                 return None;
             }
@@ -3389,7 +3405,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
             };
             let caption = Primitive::Text {
                 position: Point::new(x - width / 2., panel_bottom + size * 0.4),
-                text: caption.clone(),
+                text: caption.to_owned(),
                 size,
                 color: doc.canvas_theme.color([24, 24, 24]),
                 style: style.clone(),
@@ -3870,7 +3886,17 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
     if model.surface.is_none() && !cube {
         return;
     }
-    let Some(meshes) = surface::draw::meshes(doc, model) else {
+    let computed = cube && model.volume.as_ref().is_some_and(|v| v.computed.is_some());
+    if computed && surface::draw::matching_snapshot(doc, model).is_some() {
+        return;
+    }
+    let meshes = surface::draw::meshes(doc, model).or_else(|| {
+        computed.then_some(())?;
+        // A save can race the background mesher just after placement or an iso edit.
+        let build = surface::draw::volume_build(doc, model)?;
+        build.meshes(model.atoms.len() + model.hydrogens.len()).ok()
+    });
+    let Some(meshes) = meshes else {
         return;
     };
     let resting = model.turning.then(|| Model3d {
@@ -3878,13 +3904,15 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
         ..model.clone()
     });
     let render_model = resting.as_ref().unwrap_or(model);
+    let esp_limit = surface::draw::esp_limit(doc, render_model)
+        .or_else(|| meshes.first()?.esp.as_ref().map(|samples| samples.limit));
     let snapshot = View::with_meshes(doc, render_model, Some(meshes)).and_then(|view| {
         let (_, primitive) =
             view.live_surface(doc, render_model, &ModelPaint::new(doc, render_model))?;
         // Even when occluded, the mesh still sets the projection scale.
         let primitive = primitive.unwrap_or_else(|| Primitive::Surface { groups: vec![] });
         Some(surface::Snapshot {
-            esp_limit: surface::draw::esp_limit(doc, render_model),
+            esp_limit,
             shapes: surface::snapshot::encode(&primitive, view.origin)?,
             view: surface::draw::view_signature(doc, render_model),
             reach: view.reach,
@@ -3909,7 +3937,7 @@ fn push_model(doc: &Document, model: &Model3d, out: &mut Vec<Primitive>) -> Opti
 
 /// The potential scale shares the model's bounds, so it travels with figures
 /// in the drawing and in vector or raster exports.
-type LegendStyle = (u32, u32, [u8; 3]);
+type LegendStyle = (u32, u32, surface::volume::EspUnits, [u8; 3]);
 
 thread_local! {
     static CUBE_LEGENDS: std::cell::RefCell<Vec<(LegendStyle, Vec<Primitive>)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -3918,12 +3946,19 @@ thread_local! {
 }
 
 fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec<Primitive> {
+    let Some(units) = model
+        .volume
+        .as_ref()
+        .and_then(|volume| Some(volume.esp_units(volume.placed?.esp?)))
+    else {
+        return vec![];
+    };
     let Some(limit) = surface::draw::esp_limit(doc, model) else {
         return vec![];
     };
     let width = hi.x - lo.x;
     let color = doc.canvas_theme.color([24, 24, 24]);
-    let key = (width.to_bits(), limit.to_bits(), color);
+    let key = (width.to_bits(), limit.to_bits(), units, color);
     let mut ink = CUBE_LEGENDS.with_borrow_mut(|cache| {
         if let Some(i) = cache.iter().position(|(style, _)| *style == key) {
             let item = cache.remove(i);
@@ -3931,7 +3966,7 @@ fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec
             cache.push(item);
             return ink;
         }
-        let ink = cube_legend_ink(width, limit, color);
+        let ink = cube_legend_ink(width, limit, units, color);
         if cache.len() == 16 {
             cache.remove(0);
         }
@@ -3956,12 +3991,17 @@ fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec
     ink
 }
 
-fn cube_legend_ink(width: f32, limit: f32, color: [u8; 3]) -> Vec<Primitive> {
+fn cube_legend_ink(
+    width: f32,
+    limit: f32,
+    units: surface::volume::EspUnits,
+    color: [u8; 3],
+) -> Vec<Primitive> {
     #[cfg(any(test, feature = "canvas-metrics"))]
     CUBE_LEGEND_BUILDS.set(CUBE_LEGEND_BUILDS.get() + 1);
     let middle = 0.;
     let style = crate::typography::TextStyle::default();
-    let labels = surface::volume::esp_labels(limit);
+    let labels = surface::volume::esp_labels(limit, units);
     let unit_widths = labels
         .each_ref()
         .map(|label| crate::style::styled_text_width(label, 1., &style));

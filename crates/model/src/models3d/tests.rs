@@ -6,7 +6,7 @@ use crate::{editing, scene, transaction};
 #[test]
 fn cube_legend_labels_fit_without_colliding() {
     for (width, limit, one_row) in [(180., 0.049, true), (56., 0.049, false), (28., 2e-6, false)] {
-        let ink = cube_legend_ink(width, limit, [24; 3]);
+        let ink = cube_legend_ink(width, limit, surface::volume::EspUnits::Atomic, [24; 3]);
         let boxes: Vec<_> = ink
             .iter()
             .filter_map(|item| {

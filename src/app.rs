@@ -669,6 +669,8 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         self.agent_forget_tab(self.tab.id);
         self.tab.file_epoch = self.next_epoch();
+        self.tab.xtb.esp = None;
+        self.tab.xtb.esp_notes.clear();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.tab.xtb.stop_path_orbitals();
         self.tab.stereo_notes.clear();
@@ -1309,6 +1311,7 @@ impl App {
                 self.github_follow(),
                 follow,
                 self.accessibility_refresh(),
+                tagged(self.xtb_esp_sync(), self.tab.id),
             ]);
         }
         // A touch can confirm its mouse press and move/release together. Each
@@ -1409,6 +1412,7 @@ impl App {
             self.xtb_path_orbitals_sync(),
             self.xtb_uv_sync(),
             self.path_animation_meshes(),
+            tagged(self.xtb_esp_sync(), self.tab.id),
             self.cube_sync(),
         ]);
         // Any message may change the drawing, some (previews, background

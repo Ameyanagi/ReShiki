@@ -1099,6 +1099,7 @@ fn placed_cube_figure() -> Document {
         placed: None,
         snapshot: None,
         panels: vec![],
+        computed: None,
     };
     let mut mapped = volume.placement(0).unwrap();
     mapped.esp = Some(Esp {

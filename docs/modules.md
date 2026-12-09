@@ -247,6 +247,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/conformers/pipeline.rs`: Stream the shared conformer search's progress to the Calculate card.
 - `src/app/xtb/conformers/search.rs`: A conformer search as the app runs it
 - `src/app/xtb/conformers/view.rs`: The card's Conformers fields, the Conformers tab and its footer.
+- `src/app/xtb/esp.rs`: Compute and place a density-mapped ESP surface from the Summary tab.
 - `src/app/xtb/history.rs`: Name the calculation or attached geometry restored by drawing history.
 - `src/app/xtb/level.rs`: The drawing's calculation level
 - `src/app/xtb/orbitals.rs`: The results palette's Orbitals tab

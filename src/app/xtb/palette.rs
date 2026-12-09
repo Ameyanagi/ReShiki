@@ -509,7 +509,10 @@ impl App {
         self.xtb_result(entry).is_some_and(|shown| !shown.stale)
     }
 
-    fn xtb_result<'a>(&'a self, (index, stored): (usize, &'a Stored)) -> Option<Shown<'a>> {
+    pub(super) fn xtb_result<'a>(
+        &'a self,
+        (index, stored): (usize, &'a Stored),
+    ) -> Option<Shown<'a>> {
         let doc = &self.tab.doc;
         let science = &doc.science;
         let link = science.attachment(stored.attachment)?;
