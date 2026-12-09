@@ -482,3 +482,44 @@ fn open_shell_mos_mix_only_ibos_of_their_spin() {
     }
     assert!(l.orbitals.iter().all(|o| o.occupation == 1.));
 }
+
+#[test]
+fn a_result_keeping_only_its_occupied_rows_localizes_as_the_full_one() {
+    let mol = Molecule::fixture("water");
+    let s = &mol.frame.channels[0];
+    let n = s.occupations.len();
+    let frame = crate::Frame {
+        numbers: vec![8, 1, 1],
+        positions_angstrom: mol.xyz.clone(),
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: vec![],
+    };
+    let symbols = ["O", "H", "H"];
+    // The four occupied rows and the LUMO, as a saved file keeps them.
+    let kept = |rows: Vec<u32>| crate::Orbitals {
+        basis: mol.frame.basis.clone(),
+        core_electrons: vec![2, 0, 0],
+        alpha: crate::OrbitalSet {
+            energies_hartree: s.energies_hartree.clone(),
+            occupations: s.occupations.clone(),
+            symmetries: vec![],
+            coefficients: (rows.iter())
+                .flat_map(|&r| &s.coefficients[r as usize * n..(r as usize + 1) * n])
+                .map(|&c| f64::from(c))
+                .collect(),
+            rows,
+        },
+        beta: crate::Beta::Restricted,
+    };
+    let l = super::localize_orbitals(&frame, &kept(vec![0, 1, 2, 3, 4]), &symbols, 25.).unwrap();
+    let full = mol.localize_geometry();
+    assert_eq!(l, full);
+    let err = super::localize_orbitals(&frame, &kept(vec![0, 1, 3, 4]), &symbols, 25.);
+    assert_eq!(
+        err.unwrap_err().to_string(),
+        "Localizing needs every occupied orbital"
+    );
+}

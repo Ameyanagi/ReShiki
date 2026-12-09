@@ -449,6 +449,17 @@ impl App {
                 Tone::Muted,
             ));
         }
+        let mut esp_model = None;
+        if view == View::Summary {
+            let placed = self.xtb_esp_placed(&shown);
+            let progress = self.xtb_esp_progress();
+            if progress.is_none() {
+                esp_model = placed;
+            }
+            dock = dock
+                .push(self.xtb_esp_button(&shown, placed.is_some(), inspector))
+                .extend(progress);
+        }
         let mut content = column![].spacing(4);
         if view != View::Path {
             content =
@@ -510,9 +521,9 @@ impl App {
                 .into()
         };
         let footer = if inspector {
-            self.xtb_footer(&shown, view, None)
+            self.xtb_footer(&shown, view, None, esp_model)
         } else {
-            responsive(move |size| self.xtb_footer(&shown, view, Some(size.width)))
+            responsive(move |size| self.xtb_footer(&shown, view, Some(size.width), esp_model))
                 .height(Length::Shrink)
                 .into()
         };
@@ -1055,15 +1066,55 @@ impl App {
         .into()
     }
 
+    fn xtb_esp_button(
+        &self,
+        shown: &Shown<'_>,
+        placed: bool,
+        inspector: bool,
+    ) -> Element<'static, Message> {
+        let label = if placed {
+            "Remove ESP surface"
+        } else {
+            "ESP surface"
+        };
+        let problem = if placed {
+            None
+        } else {
+            self.xtb_esp_target(shown).err()
+        };
+        let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
+        let button = reshiki::accessibility::button(
+            "xtb-esp-surface",
+            label,
+            text(label).size(12).wrapping(wrapping(inspector)),
+        )
+        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+        .style(crate::appearance::outline)
+        .on_press_maybe(
+            (enabled && problem.is_none())
+                .then(|| super::super::esp::send(super::super::esp::Action::Toggle)),
+        );
+        if let Some(problem) = problem {
+            hover_hint(
+                button.value(problem.clone()),
+                problem,
+                tooltip::Position::Bottom,
+            )
+            .into()
+        } else {
+            button.into()
+        }
+    }
+
     fn xtb_footer<'a>(
         &'a self,
         shown: &Shown<'a>,
         view: View,
         bottom_width: Option<f32>,
+        esp_model: Option<usize>,
     ) -> Element<'a, Message> {
         let inspector = bottom_width.is_none();
         let mut actions = row![].spacing(10).align_y(Alignment::Center);
-        let mut esp_controls = None;
         let command = |id, name, label| {
             reshiki::accessibility::button(
                 id,
@@ -1113,47 +1164,6 @@ impl App {
                                 .then(|| send(Action::PlaceCharges)),
                         ),
                     );
-                let placed = self.xtb_esp_placed(shown);
-                let label = if placed.is_some() {
-                    "Remove ESP surface"
-                } else {
-                    "ESP surface"
-                };
-                let problem = placed
-                    .is_none()
-                    .then(|| self.xtb_esp_target(shown).err())
-                    .flatten();
-                let enabled = self.xtb_drawing_idle();
-                let enabled = enabled && self.tab.xtb.esp.is_none();
-                let button = command("xtb-esp-surface", label, label)
-                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                    .style(crate::appearance::outline)
-                    .on_press_maybe(
-                        (enabled && problem.is_none())
-                            .then(|| super::super::esp::send(super::super::esp::Action::Toggle)),
-                    );
-                let button: Element<'_, Message> = if let Some(problem) = problem {
-                    hover_hint(
-                        button.value(problem.clone()),
-                        problem,
-                        tooltip::Position::Top,
-                    )
-                    .into()
-                } else {
-                    button.into()
-                };
-                actions = actions.push(button);
-                esp_controls = placed.and_then(|index| self.cube_controls(index, enabled, true));
-                if !inspector {
-                    esp_controls = esp_controls.map(|controls| {
-                        container(scrollable(controls).height(Length::Shrink))
-                            .max_height(DETAILS_HEIGHT)
-                            .into()
-                    });
-                }
-                if let Some(progress) = self.xtb_esp_progress() {
-                    esp_controls = Some(progress);
-                }
             }
             View::UvVis | View::Vibrations | View::Steps | View::Orbitals => {}
             View::Conformers => {
@@ -1169,6 +1179,17 @@ impl App {
                 );
             }
         }
+        let esp_controls = esp_model.and_then(|index| {
+            let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
+            let controls = self.cube_controls(index, enabled, true)?;
+            Some(if inspector {
+                controls
+            } else {
+                container(scrollable(controls).height(Length::Shrink))
+                    .max_height(DETAILS_HEIGHT)
+                    .into()
+            })
+        });
         let (saved, extra) = self.xtb_sizes(shown);
         let keep = shown.stored.keep_full;
         let storage = match view {

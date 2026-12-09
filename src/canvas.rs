@@ -68,7 +68,7 @@ pub(crate) use bond_text_tests::bond_text_drag_edits;
 #[cfg(test)]
 pub(crate) mod label_click_tests;
 #[cfg(test)]
-mod performance;
+pub(crate) mod performance;
 #[cfg(test)]
 pub(crate) use performance::{
     linked_mo_release, mo_thumbnail_pixels, placed_figure_releases, placed_figures,
@@ -934,6 +934,9 @@ pub struct MoleculeCanvas<'a> {
     pub(crate) nmr: Option<nmr::Context<'a>>,
     /// Session-only feedback from the hovered locant in a chemical name.
     pub(crate) locant_highlight: &'a [u64],
+    /// Drawing points ringed the same way: a hovered localized orbital's
+    /// atoms on its 3D model.
+    pub(crate) point_highlight: Vec<reshiki::document::Point>,
     /// The atom a failed 3D build names, ringed until the drawing changes.
     pub(crate) problem_atom: Option<u64>,
     /// Outlines what takes part in a reaction until the next edit.
@@ -1013,6 +1016,7 @@ impl<'a> MoleculeCanvas<'a> {
             selection_inspector_inset: 0.,
             nmr: None,
             locant_highlight: &[],
+            point_highlight: vec![],
             problem_atom: None,
             reaction_preview: None,
             optimizer: None,
@@ -1222,11 +1226,11 @@ impl canvas::Program<Edit> for MoleculeCanvas<'_> {
         .with_canvas(self.doc.canvas_theme)
         .with_text_cache(&state.text);
         self.draw_paper(&mut frame, state, paper, cursor);
-        for &id in self.locant_highlight {
-            let Some(atom) = self.doc.atom(id).filter(|_| self.doc.atom_visible(id)) else {
-                continue;
-            };
-            let point = self.camera.screen(atom.position, paper);
+        let atoms = (self.locant_highlight.iter())
+            .filter_map(|&id| self.doc.atom(id).filter(|_| self.doc.atom_visible(id)))
+            .map(|atom| atom.position);
+        for position in atoms.chain(self.point_highlight.iter().copied()) {
+            let point = self.camera.screen(position, paper);
             frame.fill(
                 &Path::circle(point, 11.),
                 Color {

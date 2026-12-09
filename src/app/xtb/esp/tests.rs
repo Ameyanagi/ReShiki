@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::drawing_polish_qa::Ui;
 use crate::app::xtb::{View, orbitals::tests as orbitals, palette};
 use crate::app::{atom_text, cube};
 use iced::advanced::{renderer::Headless, widget::operation};
@@ -45,6 +46,38 @@ fn sample(app: &App) -> Volume {
 
 fn completion(volume: Volume) -> Result<Output, String> {
     Ok(Output::Place(Box::new((volume, None))))
+}
+
+#[tokio::test]
+async fn esp_surface_is_visible_above_the_summary_footer_in_both_docks() {
+    let size = Size::new(1280., 820.);
+    for inspector in [true, false] {
+        let mut app = summary();
+        let _ = app.update(Message::WindowSize(size));
+        app.xtb.dock.inspector = inspector;
+        app.xtb_reveal_results_dock();
+        let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+        let snapshot = ui.semantics(&app);
+        let node = |id| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("missing {id} with inspector={inspector}"))
+        };
+        let esp = node("xtb-esp-surface");
+        assert!(esp.enabled);
+        let visible = esp.visible_bounds.expect("ESP surface is visible");
+        assert!(
+            (visible.width - esp.bounds.width).abs() < 0.01
+                && (visible.height - esp.bounds.height).abs() < 0.01,
+            "ESP surface is clipped with inspector={inspector}"
+        );
+        assert!(
+            esp.bounds.y + esp.bounds.height <= node("xtb-copy-methods").bounds.y,
+            "ESP surface sits in the Summary footer with inspector={inspector}"
+        );
+    }
 }
 
 #[tokio::test]
