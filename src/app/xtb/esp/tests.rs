@@ -496,24 +496,40 @@ fn mixed_volumes_keep_all_fields_and_placement_indices() {
 #[cfg(feature = "xtb")]
 #[tokio::test]
 async fn placing_a_recomputed_esp_keeps_its_rows_through_save_and_rebuild() {
-    let mut app = summary();
+    let app = summary();
     let shown = app.xtb_shown().unwrap();
-    let index = shown.index;
-    let (missing_rows, volume, rows) = if let Some(exe) = std::env::var_os("RESHIKI_INCHI_HELPER") {
-        let worker = Path::new(&exe);
-        let cancel = Cancel::default();
-        let result = gfn2_levels(worker, shown.frame, &cancel);
-        let (volume, rows) = calculate(worker, &result, shown.frame, &cancel, &|_| {}).unwrap();
-        (result, volume, rows.unwrap())
-    } else {
-        let result = shown.stored.result.light(&[]);
-        let rows = merge_rows(
-            result.orbitals.as_ref().unwrap(),
-            shown.stored.result.orbitals.clone().unwrap(),
-        )
-        .unwrap();
-        (result, sample(&app), rows)
-    };
+    let result = shown.stored.result.light(&[]);
+    let rows = merge_rows(
+        result.orbitals.as_ref().unwrap(),
+        shown.stored.result.orbitals.clone().unwrap(),
+    )
+    .unwrap();
+    let volume = sample(&app);
+    place_save_and_rebuild(app, result, volume, rows).await;
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test]
+#[ignore = "Needs the desktop helper in RESHIKI_INCHI_HELPER"]
+async fn real_xtb_esp_keeps_its_rows_through_save_and_rebuild() {
+    let app = summary();
+    let exe = std::env::var_os("RESHIKI_INCHI_HELPER").unwrap();
+    let worker = Path::new(&exe);
+    let frame = app.xtb_shown().unwrap().frame;
+    let cancel = Cancel::default();
+    let result = gfn2_levels(worker, frame, &cancel);
+    let (volume, rows) = calculate(worker, &result, frame, &cancel, &|_| {}).unwrap();
+    place_save_and_rebuild(app, result, volume, rows.unwrap()).await;
+}
+
+#[cfg(feature = "xtb")]
+async fn place_save_and_rebuild(
+    mut app: App,
+    missing_rows: CalcResult,
+    volume: Volume,
+    rows: Orbitals,
+) {
+    let index = app.xtb_shown().unwrap().index;
     app.tab.doc.science.results[index].result = Arc::new(missing_rows);
     let before = app.tab.doc.clone();
     let serial = stage(&mut app);

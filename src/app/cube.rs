@@ -171,7 +171,7 @@ impl App {
         self.error = false;
         self.file_opened(path);
         self.status = if separate_esp {
-            format!("Opened {name} in a new tab · ESP is showing a snapshot")
+            format!("Opened {name} separately · matching ESP is a snapshot")
         } else {
             format!("Opened {name} · Cube surfaces in 3D model controls")
         };
