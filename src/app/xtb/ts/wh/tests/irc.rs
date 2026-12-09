@@ -1952,6 +1952,54 @@ fn the_cli_reports_the_diels_alder_localized_orbitals() {
         );
     }
     assert!(ibos["listed"].as_u64().unwrap() >= 3);
+    // Every frame splits each doubly occupied track over the localized ones;
+    // the HOMO at the start (butadiene's π₂) is all π bonds.
+    let frames = json["frames"].as_array().unwrap();
+    for frame in frames {
+        let weights = &frame["ibo_weights"];
+        assert_eq!(weights["status"], "complete");
+        let occupied = frame["channels"][0]["occupations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|q| q.as_f64().unwrap() > 1.)
+            .count();
+        let rows = weights["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), occupied);
+        for row in rows {
+            let sum = row["sum"].as_f64().unwrap();
+            assert!(sum > 0.5 && sum < 1. + 1e-4, "{row}");
+        }
+    }
+    let homo = frames[0]["homo"].as_u64().unwrap();
+    let rows = frames[0]["ibo_weights"]["rows"].as_array().unwrap();
+    let row = rows
+        .iter()
+        .find(|r| json["tracks"][r["track"].as_u64().unwrap() as usize]["levels"][0] == homo)
+        .unwrap();
+    let pi: f64 = (row["weights"].as_object().unwrap().iter())
+        .filter(|(rank, _)| {
+            let rank: usize = rank.parse().unwrap();
+            tracks[rank - 1]["changes"][0]["kind"] == "pi"
+        })
+        .map(|(_, w)| w.as_f64().unwrap())
+        .sum();
+    assert!(pi > 0.95, "{row}");
+    // A light save keeps no coefficients to weigh.
+    path.orbitals
+        .publish(std::sync::Arc::new(path.orbitals.get().unwrap().light()));
+    let (plot, _) = report::plot(path, forming, View::Energy).unwrap();
+    let light = report::json(
+        &plot,
+        path,
+        (forming, &search.breaking_bonds),
+        (View::Energy, false, None),
+        false,
+    );
+    assert_eq!(
+        light["frames"][0]["ibo_weights"],
+        serde_json::json!({"status": "unavailable"})
+    );
 }
 
 #[test]

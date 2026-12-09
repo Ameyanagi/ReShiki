@@ -148,6 +148,9 @@ pub fn json(
                         .collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
             });
+            if let Some(map) = frame.as_object_mut() {
+                map.insert("ibo_weights".into(), ibo_weights(d, path, k));
+            }
             if coefficients && let Some(map) = frame.as_object_mut() {
                 map.insert("basis".into(), json!(f.basis));
                 map.insert(
@@ -317,6 +320,41 @@ pub fn json(
         "crossings": crossings,
         "symmetry": symmetry,
         "ibos": ibos,
+    })
+}
+
+/// Each occupied canonical track at `sample` as a mix of the localized tracks:
+/// squared overlaps keyed by IBO rank, as the localization's metric gives them,
+/// and their sum as is. `unavailable` without coefficients, as in light saves.
+fn ibo_weights(d: &crate::qcdata::walsh::WalshDiagram, path: &IrcPath, sample: usize) -> Value {
+    match d.ibo_status() {
+        IboStatus::NotRun => return json!({"status": "not_run"}),
+        IboStatus::Unavailable => return json!({"status": "unavailable"}),
+        IboStatus::Complete => {}
+    }
+    let xyz = (d.frames.get(sample))
+        .and_then(|f| path.orbital_frame(f.path_index))
+        .map(|f| f.positions_angstrom);
+    let rows = match xyz.map(|xyz| d.ibo_makeup(sample, &xyz)) {
+        Some(Ok(Some(rows))) => rows,
+        Some(Err(error)) => {
+            return json!({"status": "unavailable", "reason": localized::plain(&error.to_string())});
+        }
+        _ => return json!({"status": "unavailable"}),
+    };
+    let round = |w: f64| (w * 1e6).round() / 1e6;
+    json!({
+        "status": "complete",
+        "rows": rows.iter().map(|r| json!({
+            "track": r.track,
+            "spin": r.spin,
+            "sum": round(r.weights.iter().sum()),
+            // Ranks as `ibos.tracks` numbers them; weights below 0.001 are left out.
+            "weights": (r.weights.iter().enumerate())
+                .filter(|&(_, &w)| w >= 1e-3)
+                .map(|(rank, &w)| ((rank + 1).to_string(), json!(round(w))))
+                .collect::<serde_json::Map<_, _>>(),
+        })).collect::<Vec<_>>(),
     })
 }
 
