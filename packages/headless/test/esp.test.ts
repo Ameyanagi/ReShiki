@@ -57,6 +57,10 @@ test("ESP maps different extrema on the same fixed scale and clips only the SVG 
   expect(narrowResult.svg).not.toContain(positive);
   expect(wideResult.svg).toContain(negative);
   expect(wideResult.svg).toContain(positive);
+  const contours = wideResult.svg.match(
+    /<g clip-path="url\(#[^"]*reshiki-surface-[^"]+\)">([^]*?)<\/g>/,
+  )?.[1];
+  expect(contours?.match(/<path /g)?.length).toBeGreaterThan(32);
   const mesh = wideResult.mesh!;
   expect(Math.min(...mesh.esp)).toBeLessThan(-0.05);
   expect(Math.max(...mesh.esp)).toBeGreaterThan(0.05);
@@ -68,6 +72,15 @@ test("ESP maps different extrema on the same fixed scale and clips only the SVG 
   expect(overridden.mesh).toEqual({ ...mesh, rangeEhPerE: 0.2 });
   const svgOnly = await renderEsp(density, wide);
   expect(svgOnly).toEqual({ svg: wideResult.svg });
+});
+
+test("the ESP rim follows the complete fitted surface boundary", async () => {
+  const { svg } = await renderEsp(density, potential);
+  const contour = svg.match(
+    /<clipPath id="[^"]*reshiki-surface-[^"]+" clipPathUnits="userSpaceOnUse"><path d="([^"]+)"/,
+  )?.[1];
+  expect(contour).toBeTruthy();
+  expect(svg).toContain(`<path d="${contour}" fill="none" stroke-linejoin="round"`);
 });
 
 function verifyMesh(mesh: EspMesh, field: (x: number, y: number, z: number) => number) {

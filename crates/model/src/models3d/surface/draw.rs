@@ -28,6 +28,11 @@ pub const DETAIL: [usize; 2] = [20_000, 4_000];
 /// drawing units.
 pub(super) const FIT_ERROR: f32 = 0.04;
 const TONE_FIT_ERROR: f32 = 0.75;
+// ESP outlines trace the fitted fill. Allow a sub-pixel fit at ordinary
+// drawing scale so the stroke does not pick out the mesh's small corners.
+const ESP_FIT_ERROR: f32 = 0.25;
+// Include the neutral midpoint and both ends of the fixed colour ramp.
+const ESP_TONES: usize = 97;
 pub(super) const MIN_AREA: f32 = 0.05;
 pub(super) const MIN_WIDTH: f32 = 0.12;
 const MIN_RUN: f32 = 1.;
@@ -1213,7 +1218,7 @@ impl Prepared {
         };
         let mut tones = phase_tone_counts(look, &colors, backdrop, fade);
         if mapped.is_some() {
-            tones = vec![if model.turning { 12 } else { 33 }];
+            tones = vec![if model.turning { 12 } else { ESP_TONES }];
         } else if model.turning {
             tones.truncate(1);
             for count in &mut tones {
@@ -1298,6 +1303,11 @@ impl Prepared {
         // Layers fit independently: in parallel. A sign and depth's first
         // layer is its outline; later ones are tone contours under a clip.
         let layers = &self.visible.layers;
+        let outline_error = if self.mapped {
+            ESP_FIT_ERROR
+        } else {
+            FIT_ERROR
+        };
         let fitted = if self.turning {
             layers
                 .iter()
@@ -1313,7 +1323,7 @@ impl Prepared {
                         let (a, b) = (&layers[i - 1], &layers[i]);
                         (a.depth, a.orbital, a.positive) != (b.depth, b.orbital, b.positive)
                     };
-                    let error = if first { FIT_ERROR } else { TONE_FIT_ERROR };
+                    let error = if first { outline_error } else { TONE_FIT_ERROR };
                     fit::region(&layers[i].region, error, MIN_AREA, MIN_WIDTH)
                 },
             )
@@ -1373,7 +1383,16 @@ impl Prepared {
                 }
             }
             if let Some(outline) = outline {
-                let paths = fit::runs(&self.visible.rims[depth], FIT_ERROR, MIN_RUN);
+                let paths = if self.mapped && !self.turning {
+                    // Trace the same closed contour that clips the colours.
+                    // Separate mesh rims can leave isolated fragments inside it.
+                    fills
+                        .iter()
+                        .flat_map(|fill| fill.region.iter().cloned())
+                        .collect()
+                } else {
+                    fit::runs(&self.visible.rims[depth], FIT_ERROR, MIN_RUN)
+                };
                 if !paths.is_empty() {
                     strokes.push(SurfaceStroke { paths, outline });
                 }
