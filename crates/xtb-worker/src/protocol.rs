@@ -738,11 +738,17 @@ impl Computed {
         }
         // The frame counts every electron and uhf only the valence ones; an
         // odd core, which only stored orbitals show, puts them one apart.
-        let odd_core = self.orbitals.as_ref().is_some_and(|orbitals| {
-            orbitals.core_electrons.iter().sum::<u32>() % 2 == 1
-        });
+        let odd_core = self
+            .orbitals
+            .as_ref()
+            .is_some_and(|orbitals| orbitals.core_electrons.iter().sum::<u32>() % 2 == 1);
         if self.settings.uhf.checked_add(1) != Some(frame.multiplicity)
-            && !(odd_core && self.settings.uhf.abs_diff(frame.multiplicity.saturating_sub(1)) == 1)
+            && !(odd_core
+                && self
+                    .settings
+                    .uhf
+                    .abs_diff(frame.multiplicity.saturating_sub(1))
+                    == 1)
         {
             return Err(Error::Unsupported(format!(
                 "the xTB valence spin (uhf {}) differs from the frame multiplicity {}; this cannot be stored yet",

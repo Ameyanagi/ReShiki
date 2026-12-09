@@ -436,7 +436,8 @@ mod tests {
         // closed shell of 24 valence electrons.
         let (mut frame, mut orbitals) = orbitals();
         frame.numbers = vec![58, 9, 9, 9];
-        frame.positions_angstrom = vec![[0.0; 3], [2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
+        frame.positions_angstrom =
+            vec![[0.0; 3], [2.0, 0.0, 0.0], [-2.0, 0.0, 0.0], [0.0, 2.0, 0.0]];
         orbitals.core_electrons = vec![55, 2, 2, 2];
         for multiplicity in [1, 2] {
             frame.multiplicity = multiplicity;
