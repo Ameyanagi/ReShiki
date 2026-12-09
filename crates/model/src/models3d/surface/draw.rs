@@ -1253,6 +1253,8 @@ impl Prepared {
         };
         let visible = if model.turning {
             visible::visible_while_turning(&input)
+        } else if mapped.is_some() {
+            visible::visible_esp(&input)
         } else {
             visible::visible(&input)
         };

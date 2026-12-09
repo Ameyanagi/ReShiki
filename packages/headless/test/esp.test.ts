@@ -74,13 +74,19 @@ test("ESP maps different extrema on the same fixed scale and clips only the SVG 
   expect(svgOnly).toEqual({ svg: wideResult.svg });
 });
 
-test("the ESP rim follows the complete fitted surface boundary", async () => {
+test("the ESP rim follows the fitted surface boundary without retracing it", async () => {
   const { svg } = await renderEsp(density, potential);
   const contour = svg.match(
     /<clipPath id="[^"]*reshiki-surface-[^"]+" clipPathUnits="userSpaceOnUse"><path d="([^"]+)"/,
   )?.[1];
   expect(contour).toBeTruthy();
   expect(svg).toContain(`<path d="${contour}" fill="none" stroke-linejoin="round"`);
+  // The sphere used to contain a line followed by its exact reverse.
+  for (const [, first, second] of contour!.matchAll(/(?=l([^a-z]+)l([^a-z]+))/g)) {
+    const [dx, dy] = first.trim().split(/\s+/).map(Number);
+    const [backX, backY] = second.trim().split(/\s+/).map(Number);
+    expect(Math.hypot(dx + backX, dy + backY)).toBeGreaterThan(0);
+  }
 });
 
 function verifyMesh(mesh: EspMesh, field: (x: number, y: number, z: number) => number) {
