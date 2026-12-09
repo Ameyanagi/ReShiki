@@ -21,6 +21,9 @@ pub fn density_volume(
     workers: usize,
     canceled: &AtomicBool,
 ) -> Result<Option<(Lattice, Vec<f32>)>, String> {
+    if canceled.load(Ordering::Relaxed) {
+        return Err("Density calculation canceled".into());
+    }
     if !iso.is_finite() || iso <= 0. {
         return Err("The density isovalue must be finite and positive".into());
     }

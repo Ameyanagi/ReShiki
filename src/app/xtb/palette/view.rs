@@ -1063,6 +1063,7 @@ impl App {
     ) -> Element<'a, Message> {
         let inspector = bottom_width.is_none();
         let mut actions = row![].spacing(10).align_y(Alignment::Center);
+        let mut esp_controls = None;
         let command = |id, name, label| {
             reshiki::accessibility::button(
                 id,
@@ -1112,6 +1113,49 @@ impl App {
                                 .then(|| send(Action::PlaceCharges)),
                         ),
                     );
+                let placed = self.xtb_esp_placed(shown);
+                let label = if placed.is_some() {
+                    "Remove ESP surface"
+                } else {
+                    "ESP surface"
+                };
+                let problem = placed
+                    .is_none()
+                    .then(|| self.xtb_esp_target(shown).err())
+                    .flatten();
+                let enabled = self.xtb_drawing_idle();
+                #[cfg(not(target_arch = "wasm32"))]
+                let enabled = enabled && self.tab.xtb.esp.is_none();
+                let button = command("xtb-esp-surface", label, label)
+                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                    .style(crate::appearance::outline)
+                    .on_press_maybe(
+                        (enabled && problem.is_none())
+                            .then(|| super::super::esp::send(super::super::esp::Action::Toggle)),
+                    );
+                let button: Element<'_, Message> = if let Some(problem) = problem {
+                    hover_hint(
+                        button.value(problem.clone()),
+                        problem,
+                        tooltip::Position::Top,
+                    )
+                    .into()
+                } else {
+                    button.into()
+                };
+                actions = actions.push(button);
+                esp_controls = placed.and_then(|index| self.cube_controls(index, enabled, true));
+                if !inspector {
+                    esp_controls = esp_controls.map(|controls| {
+                        container(scrollable(controls).height(Length::Shrink))
+                            .max_height(DETAILS_HEIGHT)
+                            .into()
+                    });
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(progress) = self.xtb_esp_progress() {
+                    esp_controls = Some(progress);
+                }
             }
             View::UvVis | View::Vibrations | View::Steps | View::Orbitals => {}
             View::Conformers => {
@@ -1185,8 +1229,10 @@ impl App {
             footer_note(format!("Not saved in the file ({}).", results::size(bytes)))
         });
         let Some(width) = bottom_width else {
-            return column![actions.wrap(), sizes]
+            return column![actions.wrap()]
                 .spacing(6)
+                .extend(esp_controls)
+                .push(sizes)
                 .extend(note)
                 .into();
         };
@@ -1204,11 +1250,14 @@ impl App {
                 .width(Length::Fill)
                 .center_y(action_height)
                 .clip(true),
+        ]
+        .extend(esp_controls)
+        .push(
             container(sizes)
                 .width(Length::Fill)
                 .padding([2, 0])
                 .clip(true),
-        ]
+        )
         .spacing(4);
         column![main]
             .extend(note.map(|note| container(note).clip(true).into()))

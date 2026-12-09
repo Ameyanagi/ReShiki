@@ -112,7 +112,7 @@ fn cartesian_d_orbital_matches_its_pure_combination() {
         };
         Potential::new(&frame, &orbitals, &canceled)
             .unwrap()
-            .values(&points, 1, &canceled)
+            .values(&points, 1, &canceled, &|_| {})
             .unwrap()
     };
     // The normalized xy component is identical in both bases. The pure m=0
@@ -184,7 +184,7 @@ fn occupied_rows_follow_spin_and_sparse_storage() {
     );
     assert!(
         potential
-            .values(&[[1.; 3]], 2, &AtomicBool::new(true))
+            .values(&[[1.; 3]], 2, &AtomicBool::new(true), &|_| {})
             .is_err()
     );
 }

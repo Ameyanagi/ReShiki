@@ -828,6 +828,10 @@ fn completion(message: &Message) -> Option<Completion> {
             match action {
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::Event(..) | Action::Search(..) => Some(Completion::Xtb),
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::Esp(
+                    super::xtb::esp::Action::Progress(..) | super::xtb::esp::Action::Done(..),
+                ) => Some(Completion::Xtb),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 Action::TsEvent(..)
                 | Action::Ts(super::xtb::ts::Action::Walsh(
@@ -885,7 +889,9 @@ fn completion(message: &Message) -> Option<Completion> {
                     | super::xtb::ts::orbital_diagram::Action::Labels(..)
                     | super::xtb::ts::orbital_diagram::Action::Settle,
                 )) => Some(Completion::Xtb),
-                Action::Conformers(..) | Action::Palette(..) | Action::Ts(..) => None,
+                Action::Conformers(..) | Action::Esp(..) | Action::Palette(..) | Action::Ts(..) => {
+                    None
+                }
                 Action::Vibrations(super::xtb::VibrationsAction::CaptionCopied(..)) => {
                     Some(Completion::Clipboard)
                 }
