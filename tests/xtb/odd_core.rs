@@ -40,3 +40,16 @@ fn an_odd_core_calculation_warns_about_its_valence_spin() {
         );
     }
 }
+
+/// Without an odd core, a spin of the wrong parity is the caller's mistake:
+/// it stays refused instead of being moved.
+#[test]
+fn a_wrong_spin_without_an_odd_core_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("in.xyz"), WATER).unwrap();
+    let args = ["calculate", "--uhf", "1", "in.xyz"];
+    let output = headless::run_cli(dir.path(), &args, b"", Duration::from_secs(120));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("valence electron count"), "{stderr}");
+}

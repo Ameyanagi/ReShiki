@@ -117,8 +117,9 @@ impl From<&Computed> for Evaluation {
 /// Opens `open` on `session`. An odd core (GFN2 keeps Ce's 4f electron)
 /// gives the valence electrons the other parity from the molecule's full
 /// count, so the worker refuses `open.uhf`: the nearest valence spin, one
-/// fewer unpaired or 1 for 0, then opens on a fresh worker. The caller warns
-/// with the returned core electrons and spin.
+/// fewer unpaired or 1 for 0, then opens on a fresh worker. Over an even core
+/// the first refusal stands. The caller warns with the returned core electrons
+/// and spin.
 pub fn open_valence(
     executable: &Path,
     limits: Limits,
@@ -131,20 +132,84 @@ pub fn open_valence(
             kind: ErrorKind::Input,
             message,
         }) if message.contains("same parity as the valence electron count") => {
-            open.uhf = open.uhf.map(|uhf| uhf.checked_sub(1).unwrap_or(1));
+            let asked = open.uhf;
+            open.uhf = asked.map(|uhf| uhf.checked_sub(1).unwrap_or(1));
             (*session, _) = Session::start(executable, limits, cancel)?;
-            session.open(open, cancel)
+            let opened = session.open(open, cancel)?;
+            // Only an odd core splits the parities; an even one means the
+            // spin asked for was wrong, and stays refused.
+            if opened.core_electrons.iter().sum::<u32>() % 2 == 0 {
+                open.uhf = asked;
+                return Err(Error::Engine {
+                    kind: ErrorKind::Input,
+                    message,
+                });
+            }
+            Ok(opened)
         }
         opened => opened,
     }
+}
+
+/// Warns when an odd core puts the method's valence spin, `uhf` unpaired
+/// electrons, a parity away from the molecule's full electron count: "GFN2-xTB
+/// keeps Ce's 4f electron in its core: calculated as 0 unpaired valence
+/// electrons." `core` is per atom. Only GFN2's Ce, Nd, Sm, Gd, Dy, Er and Yb
+/// have odd cores, each holding the 4f electrons beyond xenon's 54.
+pub fn valence_spin_warning(
+    method: XtbMethod,
+    numbers: &[u8],
+    core: &[u32],
+    uhf: u32,
+) -> Option<String> {
+    if core.iter().sum::<u32>() % 2 == 0 {
+        return None;
+    }
+    let mut odd: Vec<(u8, u32)> = numbers
+        .iter()
+        .zip(core)
+        .filter(|(_, core)| *core % 2 == 1)
+        .map(|(&z, &core)| (z, core))
+        .collect();
+    odd.sort_unstable();
+    odd.dedup();
+    let symbol = |z: u8| {
+        reshiki_model::editing::ELEMENTS
+            .get(usize::from(z).wrapping_sub(1))
+            .copied()
+            .unwrap_or("?")
+    };
+    let held = match odd.as_slice() {
+        [(z, 55)] => format!("{}'s 4f electron", symbol(*z)),
+        [(z, _)] => format!("{}'s 4f electrons", symbol(*z)),
+        _ => {
+            let symbols: Vec<_> = odd.iter().map(|(z, _)| symbol(*z)).collect();
+            format!("the 4f electrons of {}", symbols.join(" and "))
+        }
+    };
+    let plural = if uhf == 1 { "" } else { "s" };
+    Some(format!(
+        "{} keeps {held} in its core: calculated as {uhf} unpaired valence electron{plural}.",
+        method.label()
+    ))
 }
 
 pub fn run(
     executable: &Path,
     job: Job,
     cancel: &Cancel,
-    mut on_event: impl FnMut(Event),
+    on_event: impl FnMut(Event),
 ) -> Result<Report, Failure> {
+    run_with_spin(executable, job, cancel, on_event).map(|(report, _)| report)
+}
+
+/// [`run`], with [`valence_spin_warning`] for the spin the worker ran at.
+pub fn run_with_spin(
+    executable: &Path,
+    job: Job,
+    cancel: &Cancel,
+    mut on_event: impl FnMut(Event),
+) -> Result<(Report, Option<String>), Failure> {
     let limits = Limits::default();
     let (mut session, hello) =
         Session::start(executable, limits, cancel).map_err(worker_failure)?;
@@ -173,7 +238,14 @@ pub fn run(
         heap_bytes: limits.heap_bytes,
     };
     let mut open = open;
-    open_valence(executable, limits, &mut session, &mut open, cancel).map_err(worker_failure)?;
+    let opened = open_valence(executable, limits, &mut session, &mut open, cancel)
+        .map_err(worker_failure)?;
+    let spin_warning = valence_spin_warning(
+        job.method.xtb_method(),
+        &open.numbers,
+        &opened.core_electrons,
+        opened.uhf,
+    );
 
     let mut path = Vec::new();
     let mut evaluations = Vec::new();
@@ -245,7 +317,7 @@ pub fn run(
         Some(last) => *last = energy,
         None => energies.push(energy),
     }
-    Ok(Report {
+    let report = Report {
         engine,
         computed,
         energy,
@@ -256,7 +328,8 @@ pub fn run(
         energies,
         path,
         evaluations,
-    })
+    };
+    Ok((report, spin_warning))
 }
 
 /// Keep optimizer provenance in the existing saved method text.
@@ -763,5 +836,36 @@ mod tests {
             if energies == [-4.])
         );
         assert!(batch.flush().is_none());
+    }
+
+    #[test]
+    fn an_odd_core_warns_with_the_element_and_the_valence_spin() {
+        assert_eq!(
+            valence_spin_warning(XtbMethod::Gfn2Xtb, &[58, 9, 9, 9], &[55, 2, 2, 2], 0).as_deref(),
+            Some(
+                "GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons."
+            )
+        );
+        assert_eq!(
+            valence_spin_warning(XtbMethod::Gfn2Xtb, &[60, 58, 58, 8], &[57, 55, 55, 2], 1)
+                .as_deref(),
+            Some(
+                "GFN2-xTB keeps the 4f electrons of Ce and Nd in its core: calculated as 1 unpaired valence electron."
+            )
+        );
+        // Even cores, as in water or Ce₂O₃, keep both counts' parity.
+        assert_eq!(
+            valence_spin_warning(XtbMethod::Gfn2Xtb, &[8, 1, 1], &[2, 0, 0], 0),
+            None
+        );
+        assert_eq!(
+            valence_spin_warning(
+                XtbMethod::Gfn2Xtb,
+                &[58, 58, 8, 8, 8],
+                &[55, 55, 2, 2, 2],
+                0
+            ),
+            None
+        );
     }
 }
