@@ -275,7 +275,10 @@ fn desktop_octatriene_independent_endpoints() {
         json!(saved_search(stored).unwrap().independent_endpoints),
     );
     let read = EndpointResult::from_search(&doc, stored).unwrap();
-    assert_eq!(read.totals, endpoint.totals);
+    let saved = |totals: &Totals| (totals.level, totals.energy, totals.gibbs);
+    assert_eq!(saved(&read.totals), saved(&endpoint.totals));
+    // The separated reactants are saved apart, with a 2→2 search.
+    assert_eq!(read.totals.reactants, None);
     assert_eq!(read.frames, endpoint.frames);
 }
 
