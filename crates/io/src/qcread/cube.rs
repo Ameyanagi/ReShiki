@@ -225,26 +225,48 @@ pub fn read(name: &str, bytes: &[u8]) -> Result<Cube, Error> {
     })
 }
 
-/// One orbital as a Gaussian cube, the inverse of [`read`]: coordinates in bohr, the
-/// MO-index form so it opens as an orbital, `values` with the first axis fastest (as
-/// in [`Lattice`]) written with the third axis fastest, six per line.
+/// One orbital as a Gaussian cube, the inverse of [`read`], in the MO-index form so
+/// it opens as an orbital. See [`write_scalar`] for the layout.
 pub fn write_orbital(
+    comments: [&str; 2],
+    atoms: (&[u8], &[[f64; 3]]),
+    lattice: &Lattice,
+    index: u32,
+    values: &[f32],
+) -> String {
+    write(comments, atoms, lattice, Some(index), values)
+}
+
+/// One scalar field, such as a density or potential, as a Gaussian cube: coordinates in
+/// bohr, `values` with the first axis fastest (as in [`Lattice`]) written with the
+/// third axis fastest, six per line. The comments name the field for [`read`].
+pub fn write_scalar(
+    comments: [&str; 2],
+    atoms: (&[u8], &[[f64; 3]]),
+    lattice: &Lattice,
+    values: &[f32],
+) -> String {
+    write(comments, atoms, lattice, None, values)
+}
+
+fn write(
     comments: [&str; 2],
     (numbers, positions): (&[u8], &[[f64; 3]]),
     lattice: &Lattice,
-    index: u32,
+    index: Option<u32>,
     values: &[f32],
 ) -> String {
     use std::fmt::Write;
     let [nx, ny, nz] = lattice.size;
     assert_eq!(values.len(), nx * ny * nz, "one value per lattice point");
     let bohr = |p: [f64; 3]| p.map(|v| v / ANGSTROM_PER_BOHR);
-    let mut out = String::new();
+    let mut out = String::with_capacity(values.len() * 13 + 1024);
     for comment in comments {
         let _ = writeln!(out, "{}", comment.lines().next().unwrap_or_default());
     }
     let [x, y, z] = bohr(lattice.origin);
-    let atoms = -(numbers.len() as i64);
+    // A negative count announces the MO-index line.
+    let atoms = numbers.len() as i64 * if index.is_some() { -1 } else { 1 };
     let _ = writeln!(out, "{atoms:5} {x:12.6} {y:12.6} {z:12.6}");
     for (n, axis) in lattice.size.iter().zip(lattice.axes) {
         let [x, y, z] = bohr(axis);
@@ -255,7 +277,9 @@ pub fn write_orbital(
         let charge = f64::from(number);
         let _ = writeln!(out, "{number:5} {charge:12.6} {x:12.6} {y:12.6} {z:12.6}");
     }
-    let _ = writeln!(out, "{:5} {index:5}", 1);
+    if let Some(index) = index {
+        let _ = writeln!(out, "{:5} {index:5}", 1);
+    }
     for i in 0..nx {
         for j in 0..ny {
             for k in 0..nz {

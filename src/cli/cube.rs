@@ -1,12 +1,20 @@
 //! `calc --task orbitals --cube DIR`: chosen orbitals as Gaussian cube files. ψ comes
-//! from the app's orbital field, over the box its orbital surfaces use.
-use crate::models3d::surface::{mesh::MAX_FIXED_SAMPLES, orbital, volume::MAX_VALUES};
+//! from the app's orbital field, over the box its orbital surfaces use. With `--esp`,
+//! the density and its electrostatic potential share one lattice.
+use super::args::CubeRequest;
+use crate::models3d::surface::{
+    density_volume,
+    mesh::MAX_FIXED_SAMPLES,
+    orbital,
+    volume::{MAX_VALUES, crop_density},
+};
 use crate::orbital_levels::columns;
-use crate::qcdata::{ANGSTROM_PER_BOHR, Orbitals};
+use crate::qcdata::{ANGSTROM_PER_BOHR, Frame, Orbitals, esp::Potential};
 use crate::qcread::cube;
 use std::{
     io::{self, Write},
     path::Path,
+    sync::{atomic::AtomicBool, mpsc},
 };
 
 /// Grid spacing in bohr without `--spacing`.
@@ -17,6 +25,20 @@ const CUTOFF: f32 = 0.01;
 const MAX_AXIS: usize = 1024;
 /// The smallest margin the box keeps around the atoms, in Å.
 const MARGIN: f64 = 3.;
+
+/// `--esp` file names.
+pub(super) const DENSITY_FILE: &str = "density.cube";
+pub(super) const ESP_FILE: &str = "esp.cube";
+/// The `--esp` box ends one node past the last density at or above this (bohr⁻³). It
+/// drops about 3e-6 of the electrons (8e-5 of benzene's 30), a tenth of what a
+/// 0.25 bohr grid misses anyway.
+const DENSITY_FLOOR: f32 = 1e-6;
+
+/// The lattice `density.cube` and `esp.cube` share.
+pub(super) struct EspGrid {
+    pub(super) spacing_bohr: f64,
+    pub(super) points: [usize; 3],
+}
 
 /// One orbital's cube file.
 pub(super) struct Cube {
@@ -39,21 +61,26 @@ pub(super) fn preflight(
     dir: &Path,
     names: &[String],
     spacing: Option<f64>,
+    esp: bool,
     positions: &[[f64; 3]],
     open_shell: bool,
 ) -> Result<usize, String> {
-    for name in names.iter().filter(|name| name.parse::<u32>().is_err()) {
-        let stem = name.to_ascii_lowercase();
-        let files = if open_shell {
-            vec![format!("alpha-{stem}.cube"), format!("beta-{stem}.cube")]
-        } else {
-            vec![format!("{stem}.cube")]
-        };
-        for file in files {
-            let path = dir.join(file);
-            if std::fs::symlink_metadata(&path).is_ok() {
-                return Err(format!("{} already exists", path.display()));
+    let orbital_files = names
+        .iter()
+        .filter(|name| name.parse::<u32>().is_err())
+        .flat_map(|name| {
+            let stem = name.to_ascii_lowercase();
+            if open_shell {
+                vec![format!("alpha-{stem}.cube"), format!("beta-{stem}.cube")]
+            } else {
+                vec![format!("{stem}.cube")]
             }
+        });
+    let esp_files = esp.then_some([DENSITY_FILE, ESP_FILE].map(String::from));
+    for file in orbital_files.chain(esp_files.into_iter().flatten()) {
+        let path = dir.join(file);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(format!("{} already exists", path.display()));
         }
     }
     let step = spacing.unwrap_or(SPACING) * ANGSTROM_PER_BOHR;
@@ -70,29 +97,30 @@ pub(super) fn preflight(
         .map(|(lo, hi)| 1. + ((hi - lo + 2. * MARGIN) / step).ceil())
         .product::<f64>()
         .min(MAX_VALUES as f64) as usize;
-    let files = names.len() * if open_shell { 2 } else { 1 };
+    let files = names.len() * if open_shell { 2 } else { 1 } + if esp { 2 } else { 0 };
     // Twelve characters per value, six values to a line.
     Ok(files * points * 73 / 6)
 }
 
 /// Writes one cube per named orbital and spin into `dir`, sampled `spacing` bohr
 /// apart. Without `spacing`, [`SPACING`] coarsens until the app's reader opens the
-/// cube at full resolution and no axis passes [`MAX_AXIS`]. Each cube goes to a
+/// cube at full resolution and no axis passes [`MAX_AXIS`]. With `--esp`, [`esp_cubes`]
+/// adds the density and its potential on up to `threads` threads. Each cube goes to a
 /// staging folder in `dir` as it is made; all are published at the end by [`publish`].
 pub(super) fn write(
-    dir: &Path,
-    atoms: (&[u8], &[[f64; 3]]),
+    request: &CubeRequest,
+    frame: &Frame,
     orbitals: &Orbitals,
-    names: &[String],
-    spacing: Option<f64>,
+    threads: usize,
     method: &str,
     err: &mut dyn Write,
-) -> Result<Vec<Cube>, String> {
+) -> Result<(Vec<Cube>, Option<EspGrid>), String> {
+    let dir = request.dir.as_path();
     // A folder this run creates goes again when the run fails.
     let created = std::fs::symlink_metadata(dir).is_err();
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-    let written = stage_and_publish(dir, atoms, orbitals, names, spacing, method, err);
+    let written = stage_and_publish(request, frame, orbitals, threads, method, err);
     if written.is_err() && created {
         std::fs::remove_dir(dir).ok();
     }
@@ -101,14 +129,24 @@ pub(super) fn write(
 
 /// [`write`] once `dir` exists; the staging folder goes when this returns.
 fn stage_and_publish(
-    dir: &Path,
-    atoms: (&[u8], &[[f64; 3]]),
+    request: &CubeRequest,
+    frame: &Frame,
     orbitals: &Orbitals,
-    names: &[String],
-    spacing: Option<f64>,
+    threads: usize,
     method: &str,
     err: &mut dyn Write,
-) -> Result<Vec<Cube>, String> {
+) -> Result<(Vec<Cube>, Option<EspGrid>), String> {
+    let CubeRequest {
+        dir,
+        orbitals: names,
+        spacing,
+        esp,
+    } = request;
+    let (dir, spacing) = (dir.as_path(), *spacing);
+    let atoms = (
+        frame.numbers.as_slice(),
+        frame.positions_angstrom.as_slice(),
+    );
     let staging = tempfile::Builder::new()
         .prefix(".reshiki-cubes-")
         .tempdir_in(dir)
@@ -200,7 +238,42 @@ fn stage_and_publish(
             });
         }
     }
-    let files: Vec<&str> = cubes.iter().map(|cube| cube.file.as_str()).collect();
+    let grid = esp
+        .then(|| {
+            let spacing = spacing.unwrap_or(SPACING);
+            let (lattice, density, potential) = esp_cubes(frame, orbitals, spacing, threads, err)?;
+            // The second line must not say "density" in esp.cube: readers name the
+            // field from it first.
+            for (file, what, unit, values) in [
+                (DENSITY_FILE, "electron density", "bohr^-3", density),
+                (
+                    ESP_FILE,
+                    "electrostatic potential",
+                    "hartree/e from the nuclei and",
+                    potential,
+                ),
+            ] {
+                let text = cube::write_scalar(
+                    [
+                        &format!("ReShiki {method} {what}"),
+                        &format!("{unit} spin-summed valence electrons"),
+                    ],
+                    atoms,
+                    &lattice,
+                    &values,
+                );
+                std::fs::write(staging.path().join(file), text)
+                    .map_err(|error| format!("cannot write {file}: {error}"))?;
+            }
+            Ok::<_, String>(EspGrid {
+                spacing_bohr: spacing,
+                points: lattice.size,
+            })
+        })
+        .transpose()?;
+    let files: Vec<&str> = (cubes.iter().map(|cube| cube.file.as_str()))
+        .chain(grid.iter().flat_map(|_| [DENSITY_FILE, ESP_FILE]))
+        .collect();
     if publish(staging.path(), dir, &files, |from, to| {
         std::fs::hard_link(from, to)
     })? {
@@ -211,7 +284,93 @@ fn stage_and_publish(
             dir.display()
         );
     }
-    Ok(cubes)
+    Ok((cubes, grid))
+}
+
+/// The spin-summed density and its electrostatic potential at every node of one
+/// lattice, `spacing` bohr apart, over the box where the density reaches
+/// [`DENSITY_FLOOR`]. Each node is calculated directly, nothing interpolated. Progress
+/// goes to `err` in tenths.
+fn esp_cubes(
+    frame: &Frame,
+    orbitals: &Orbitals,
+    spacing: f64,
+    workers: usize,
+    err: &mut dyn Write,
+) -> Result<
+    (
+        crate::models3d::surface::volume::Lattice,
+        Vec<f32>,
+        Vec<f32>,
+    ),
+    String,
+> {
+    let canceled = AtomicBool::new(false);
+    let step = (spacing * ANGSTROM_PER_BOHR) as f32;
+    let (lattice, density) = density_volume(
+        frame,
+        orbitals,
+        DENSITY_FLOOR,
+        step,
+        MAX_VALUES,
+        workers,
+        &canceled,
+    )?
+    .ok_or_else(|| {
+        format!("the density box needs more than {MAX_FIXED_SAMPLES} points before cropping at {spacing} bohr; raise --spacing")
+    })?;
+    // The sampled box is generous (about 1e-12 at its faces); crop it to the floor.
+    let (lattice, density) = crop_density(lattice, density, DENSITY_FLOOR)?;
+    let potential =
+        Potential::new(frame, orbitals, &canceled).map_err(|error| error.to_string())?;
+    let [nx, ny, nz] = lattice.size;
+    let points: Vec<[f64; 3]> = (0..density.len())
+        .map(|i| {
+            lattice
+                .point([i % nx, i / nx % ny, i / (nx * ny)].map(|n| n as f64))
+                .map(|v| v / ANGSTROM_PER_BOHR)
+        })
+        .collect();
+    let _ = writeln!(
+        err,
+        "reshiki: electrostatic potential at {} points ({nx}×{ny}×{nz})",
+        points.len()
+    );
+    // Workers report out of order from their own threads; this thread prints.
+    let (sender, receiver) = mpsc::channel();
+    let values = std::thread::scope(|scope| {
+        let job = scope.spawn(|| {
+            let sender = sender;
+            potential.values(&points, workers, &canceled, &|percent| {
+                let _ = sender.send(percent);
+            })
+        });
+        let mut shown = 0;
+        for percent in receiver {
+            if percent / 10 > shown / 10 {
+                shown = percent;
+                let _ = writeln!(
+                    err,
+                    "reshiki: electrostatic potential {}%",
+                    percent / 10 * 10
+                );
+            }
+        }
+        job.join()
+    })
+    .map_err(|_| "the electrostatic potential calculation stopped unexpectedly".to_string())?
+    .map_err(|error| error.to_string())?;
+    if values.iter().any(|value| !value.is_finite()) {
+        return Err(
+            "a grid node falls on a nucleus, where the potential is infinite; try a slightly different --spacing"
+                .into(),
+        );
+    }
+    Ok((
+        lattice,
+        density,
+        values.into_iter().map(|v| v as f32).collect(),
+    ))
 }
 
 /// Puts the staged `files` into `dir` without replacing a file. `link` fails where a
