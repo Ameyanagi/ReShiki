@@ -697,6 +697,23 @@ fn calculate_hydrogenation_returns_energy_and_explains_the_barrier() {
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
+fn calculation_only_hydrogen_keeps_desktop_batch_status() {
+    use crate::app::xtb::ts::tests::{assert_batch_status, batch_capture, configure_batch_capture};
+
+    let (doc, arrow) = hydrogenation(true, Some("H₂"), false);
+    let mut app = app(doc, arrow);
+    configure_batch_capture(&mut app);
+    calculate_hydrogenation(&mut app, arrow);
+    for index in 0..3 {
+        assert_batch_status(&app, &batch_capture("hydrogen", "job", index));
+        finish_fake_energy_term(&mut app);
+    }
+    assert_batch_status(&app, &batch_capture("hydrogen", "final", 0));
+    assert_eq!(app.tab.doc.science.results.len(), 2);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
 fn carbonyl_hydrogenation_with_barrier_off_also_starts_without_a_sheet() {
     let (doc, arrow) = hydrogenation(true, Some("H₂"), false);
     let mut app = app(doc, arrow);
@@ -1527,7 +1544,7 @@ fn edit_map_hands_off_the_inferred_proposal_without_editing_the_drawing() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
 fn an_ambiguous_added_species_map_can_skip_its_barrier_and_keep_the_scheme_open() {
-    let (doc, plan) = scheme::plan::Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let before = doc.clone();
     let mut app = self::app(doc, plan.arrows[0]);
     app.tab.selected = plan.arrows;
@@ -1579,7 +1596,7 @@ async fn next_scheme_review(task: Task<Message>) -> Message {
 #[tokio::test]
 async fn a_balanced_hydrogenation_without_catalyst_keeps_the_scheme_energy() {
     for free_energy in [false, true] {
-        let (doc, plan) = scheme::plan::Plan::example();
+        let (doc, plan) = scheme::plan::example();
         let before = doc.clone();
         let second = plan.arrows[1];
         let mut app = self::app(doc, second);
@@ -1656,7 +1673,7 @@ async fn a_balanced_hydrogenation_without_catalyst_keeps_the_scheme_energy() {
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[tokio::test]
 async fn a_failed_map_continues_to_the_next_barrier_review() {
-    let (doc, plan) = scheme::plan::Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let first = plan.arrows[0];
     let second = plan.arrows[1];
     let mut app = self::app(doc.clone(), first);

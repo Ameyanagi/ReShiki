@@ -1,6 +1,6 @@
 use super::*;
 use crate::canvas_theme::CanvasTheme;
-use crate::document::{CALCULATIONS, MO_ENERGY_AXES};
+use crate::document::{CALCULATIONS, MO_LAYOUT_STYLES};
 use crate::graphics::{Graphic, GraphicStyle, MoDiagram, MoPicture};
 use crate::models3d::{
     Labels, balls_and_sticks, frame, primitives,
@@ -132,6 +132,15 @@ fn mo_diagram_document() -> Document {
     doc
 }
 
+/// Whether the diagram's HOMO label is drawn, inside its level's group.
+fn draws_homo_label(doc: &Document) -> bool {
+    crate::scene::primitives(doc).iter().any(|primitive| {
+        matches!(primitive, Primitive::MoLevel { primitives, .. } if primitives.iter().any(
+            |p| matches!(p, Primitive::Text { text, .. } if text.starts_with("HOMO"))
+        ))
+    })
+}
+
 fn mo_surfaces(doc: &Document) -> usize {
     crate::scene::primitives(doc)
         .iter()
@@ -209,7 +218,7 @@ fn mo_diagram_pictures_draw_with_an_unsupported_source_style() {
 fn mo_diagram_pictures_draw_live_and_saved_after_reopening() {
     let _guard = lock_registry();
     let doc = mo_diagram_document();
-    assert_eq!(doc.file_version(), MO_ENERGY_AXES);
+    assert_eq!(doc.file_version(), MO_LAYOUT_STYLES);
     assert_eq!(mo_surfaces(&doc), 0);
     register_mo_picture(&doc, 0);
     assert_eq!(mo_surfaces(&doc), 1);
@@ -257,9 +266,7 @@ fn mo_diagram_pictures_draw_live_and_saved_after_reopening() {
     let mut stale = reopened.clone();
     stale.atoms[0].isotope = 13;
     assert_eq!(mo_surfaces(&stale), 0);
-    assert!(crate::scene::primitives(&stale).iter().any(|primitive| {
-        matches!(primitive, Primitive::Text { text, .. } if text.starts_with("HOMO"))
-    }));
+    assert!(draws_homo_label(&stale));
     let mut missing = reopened;
     missing.science.results.clear();
     assert_eq!(mo_surfaces(&missing), 0);
@@ -459,7 +466,7 @@ fn mo_diagram_pictures_pin_rows_and_carry_referenced_science() {
     assert!(orbitals.basis.is_none());
     let mut without_science = levels_only;
     without_science.science = Default::default();
-    assert_eq!(without_science.file_version(), MO_ENERGY_AXES);
+    assert_eq!(without_science.file_version(), MO_LAYOUT_STYLES);
 }
 
 #[test]
@@ -520,9 +527,7 @@ fn mo_diagram_copied_alone_becomes_static_without_pictures() {
     );
     assert_eq!(copy.pictures.len(), 2);
     assert_eq!(mo_surfaces(&pasted), 0);
-    assert!(crate::scene::primitives(&pasted).iter().any(|primitive| {
-        matches!(primitive, Primitive::Text { text, .. } if text.starts_with("HOMO"))
-    }));
+    assert!(draws_homo_label(&pasted));
     pasted.validate().unwrap();
 }
 

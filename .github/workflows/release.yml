@@ -244,7 +244,9 @@ jobs:
     # Windows arm64 xTB package checks alone took 56 minutes in PR #1495, before
     # the shipped-executable, pipe, renderer and nightly tests. Give it the same
     # 150-minute budget as Windows x64, keeping every check enabled.
-    timeout-minutes: ${{ (startsWith(matrix.artifact, 'macos') || startsWith(matrix.artifact, 'windows')) && 150 || 100 }}
+    # macOS gets 180: its fat-LTO dist compile alone ranged from 60 to 141 minutes
+    # across the 12-04 to 12-09 nightlies, and two runs hit 150.
+    timeout-minutes: ${{ startsWith(matrix.artifact, 'macos') && 180 || startsWith(matrix.artifact, 'windows') && 150 || 100 }}
     strategy:
       fail-fast: false
       matrix:

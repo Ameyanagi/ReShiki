@@ -1,43 +1,100 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/dewar",
- "revision": 1,
- "family": "dewar",
- "variant": {},
- "names": {
-  "en": "Dewar flask",
-  "ja": "デュワー瓶"
- },
- "category": "heating",
- "keywords": [
-  "dewar",
-  "heating and cooling"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "grounded": true,
- "shapes": [
-  {
-   "layer": "front",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    184,
-    195,
-    202
-   ],
-   "id": "shape-1",
-   "path": "M-40 0L-40 120A10 10 0 0 0 -30 130L30 130A10 10 0 0 0 40 120L40 0Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/dewar",
+  "revision": 2,
+  "family": "dewar",
+  "variant": {},
+  "names": {
+    "en": "Dewar flask",
+    "ja": "デュワー瓶"
   },
-  {
-   "layer": "front",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-2",
-   "path": "M-35 4L-35 122L35 122L35 4"
-  }
- ]
+  "category": "heating",
+  "keywords": [
+    "dewar",
+    "heating and cooling"
+  ],
+  "credits": {
+    "author": "ReShiki"
+  },
+  "units": "mm",
+  "grounded": true,
+  "shapes": [
+    {
+      "id": "dewar-cavity-back",
+      "layer": "back",
+      "depth": 0,
+      "material": "glass",
+      "role": "fill",
+      "path": "M-34 2V114A8 8 0 0 0 -26 122H26A8 8 0 0 0 34 114V2Z"
+    },
+    {
+      "id": "dewar-cryo-back",
+      "layer": "back",
+      "depth": 1,
+      "material": "glass",
+      "color": [
+        228,
+        241,
+        250
+      ],
+      "role": "fill",
+      "path": "M-33.5 22H33.5V114A7.5 7.5 0 0 1 26 121.5H-26A7.5 7.5 0 0 1 -33.5 114Z"
+    },
+    {
+      "id": "dewar-cryo-veil",
+      "layer": "front",
+      "depth": 0,
+      "material": "liquid",
+      "color": [
+        140,
+        198,
+        238
+      ],
+      "role": "fill",
+      "path": "M-33.5 22H33.5V114A7.5 7.5 0 0 1 26 121.5H-26A7.5 7.5 0 0 1 -33.5 114Z"
+    },
+    {
+      "id": "dewar-cryo-surface",
+      "layer": "front",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-33.5 22Q0 24.5 33.5 22"
+    },
+    {
+      "id": "dewar-base",
+      "layer": "front",
+      "depth": 1,
+      "material": "rubber",
+      "color": [
+        72,
+        76,
+        82
+      ],
+      "role": "solid",
+      "path": "M-33.5 129H33.5A1.5 1.5 0 0 1 35 130.5V132A1.5 1.5 0 0 1 33.5 133.5H-33.5A1.5 1.5 0 0 1 -35 132V130.5A1.5 1.5 0 0 1 -33.5 129Z"
+    },
+    {
+      "id": "dewar-jacket-wall",
+      "layer": "front",
+      "depth": 2,
+      "material": "metal",
+      "color": [
+        208,
+        215,
+        222
+      ],
+      "role": "solid",
+      "path": "M-41 0H-34V114A8 8 0 0 0 -26 122H26A8 8 0 0 0 34 114V0H41V118A11 11 0 0 1 30 129H-30A11 11 0 0 1 -41 118Z"
+    },
+    {
+      "id": "dewar-vacuum-seam",
+      "layer": "front",
+      "depth": 3,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-37.5 8V114M37.5 8V114"
+    }
+  ]
 }

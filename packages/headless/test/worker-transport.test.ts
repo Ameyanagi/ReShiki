@@ -1,7 +1,7 @@
 // No generated module is imported: these exercise the public wrapper and real
 // transport/handler with isolated stand-ins, even before a Wasm build.
 import { expect, test } from "bun:test";
-import { createApi } from "../src/api.js";
+import { createApi, PLAYING } from "../src/api.js";
 import { createFigureWorker } from "../src/figure-worker.js";
 import { createWorkerHandler } from "../src/worker-handler.js";
 import type { SceneView } from "../src/index.js";
@@ -22,11 +22,13 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
   // Each path scene call in order, and the progress its builds report.
   const calls: string[] = [];
   const progress: { remaining: number; nearer: boolean }[] = [];
-  // How far each build looked past the frame drawn last, and when it ran.
+  // How far each build looked past the frame drawn last, how many samples it
+  // kept, and when it ran.
   const aheads: number[] = [];
+  const keeps: number[] = [];
   const builtAt: number[] = [];
-  // Called while a build runs, to act in the middle of one.
-  const hooks: { onBuild?: () => void } = {};
+  // Called while a build or a render runs, to act in the middle of one.
+  const hooks: { onBuild?: () => void; onRender?: () => void } = {};
   const module = { customCompiledModule: true };
   let operation: ((name: string, args: unknown[], fonts: number[]) => unknown) | undefined;
   const wasmFor = (main = false) => {
@@ -61,11 +63,13 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
           render: (view: string) => {
             views.push(view);
             calls.push(`render ${text}`);
+            hooks.onRender?.();
             return text;
           },
-          build: (ahead: number) => {
+          build: (ahead: number, keep: number) => {
             calls.push(`build ${text}`);
             aheads.push(ahead);
+            keeps.push(keep);
             builtAt.push(Date.now());
             hooks.onBuild?.();
             return JSON.stringify(progress.shift() ?? { remaining: 0, nearer: false });
@@ -128,6 +132,7 @@ function setup(options: Record<string, unknown> = {}, failedStarts = 0) {
     calls,
     progress,
     aheads,
+    keeps,
     builtAt,
     hooks,
     setOperation: (value: typeof operation) => {
@@ -645,7 +650,70 @@ test("without a worker a path builds only the sample of the frame drawn last", a
   const path = await worker.api.openScene("path");
   await path.showOrbital("HOMO");
   await settled(worker.calls);
-  expect(worker.aheads).toEqual([30]);
+  expect(worker.aheads).toEqual([2]);
+  expect(worker.keeps).toEqual([2]);
+});
+
+test("a played path builds each frame's sample between frames, then the rest", async () => {
+  const run = setup({ idleDelay: 300 });
+  run.progress.push({ remaining: 1, nearer: true }, { remaining: 0, nearer: true });
+  const scene = await run.api.openScene("path");
+  let built = 0;
+  scene.addEventListener("built", () => (built += 1));
+  await scene.showOrbital("HOMO");
+  await settled(run.calls);
+  // Before playback, the neighbours' build waits for a quiet worker.
+  expect(run.calls).toEqual(["show path"]);
+  // A frame drawn during a build goes next; the following build does not
+  // wait for a quiet worker.
+  let frame: Promise<unknown> | undefined;
+  run.hooks.onBuild = () => {
+    run.hooks.onBuild = undefined;
+    frame = scene.render({ frame: 2 });
+  };
+  scene[PLAYING](true);
+  await settled(run.calls);
+  await frame;
+  await settled(run.calls);
+  // The last build looks again at the frame drawn during the first.
+  expect(run.calls).toEqual(["show path", "build path", "render path", "build path", "build path"]);
+  // Each frame's own sample only, keeping every sample built.
+  expect(run.aheads).toEqual([0, 0, 0]);
+  expect(run.keeps).toEqual([30, 30, 30]);
+  expect(built).toBe(2);
+  // Paused, it builds the rest of the path once the worker is quiet again.
+  scene[PLAYING](false);
+  await scene.render({ frame: 3 });
+  await pause(20);
+  expect(run.calls.slice(-1)).toEqual(["render path"]);
+  await pause(400);
+  expect(run.calls.slice(-1)).toEqual(["build path"]);
+  expect([run.aheads.at(-1), run.keeps.at(-1)]).toEqual([30, 30]);
+  await scene.close();
+});
+
+test("a closed playing path drops its queued build", async () => {
+  const run = setup({ idleDelay: 300 });
+  run.progress.push({ remaining: 1, nearer: true });
+  const scene = await run.api.openScene("path");
+  await scene.showOrbital("HOMO");
+  // A frame drawn during the first build runs before the next build, and the
+  // scene closes while it renders.
+  let frame: Promise<unknown> | undefined;
+  let closed: Promise<void> | undefined;
+  run.hooks.onBuild = () => {
+    run.hooks.onBuild = undefined;
+    frame = scene.render({ frame: 2 }).catch(() => {});
+  };
+  run.hooks.onRender = () => {
+    run.hooks.onRender = undefined;
+    closed = scene.close();
+  };
+  scene[PLAYING](true);
+  await settled(run.calls);
+  await frame;
+  await closed;
+  expect(run.calls).toEqual(["show path", "build path", "render path"]);
 });
 
 test("an orbital change refused during a build leaves that build's news", async () => {
@@ -724,6 +792,34 @@ test("background jobs leave no abort listener behind", async () => {
   for (let i = 0; i < 25; i++) {
     await renderer.run("buildScene", [1], { pin: 0, background: true, signal });
   }
+  expect(listeners.size).toBe(0);
+});
+
+test("queued jobs leave no abort listener behind, timed out or run", async () => {
+  const listeners = new Set<unknown>();
+  const signal = {
+    addEventListener: (_: string, listener: unknown) => listeners.add(listener),
+    removeEventListener: (_: string, listener: unknown) => listeners.delete(listener),
+  };
+  let release: (() => void) | undefined;
+  const renderer = createFigureWorker({
+    module: () => ({}),
+    direct: (operation: string) =>
+      operation === "slow" ? new Promise<number>((resolve) => (release = () => resolve(1))) : 1,
+    fonts: [],
+    createWorker: () => {
+      throw new Error("unused");
+    },
+    available: () => false,
+    queueTimeout: 50,
+  });
+  const slow = renderer.run("slow", [], { pin: 0, signal });
+  while (!release) await pause();
+  const waiting = [1, 2, 3].map(() => renderer.run("buildScene", [1], { pin: 0, signal }));
+  const outcomes = await Promise.allSettled(waiting);
+  expect(outcomes.map((outcome) => outcome.status)).toEqual(["rejected", "rejected", "rejected"]);
+  release!();
+  await slow;
   expect(listeners.size).toBe(0);
 });
 

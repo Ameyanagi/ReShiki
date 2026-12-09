@@ -25,7 +25,7 @@ pub use energy_profile::{
 };
 pub use heads::PathHeads;
 pub use ir_figure::{BandShape, Columns, Frame, IrFigure, Journal, YAxis};
-pub use mo_diagram::{MoDiagram, MoPicture};
+pub use mo_diagram::{MoDiagram, MoLayout, MoPicture};
 pub use panel::{Divider, Panel, TitlePlace};
 pub use path::{MIN_CLOSED_NODES, MIN_OPEN_NODES, PathHandle, PathNodeType, PathSummary};
 pub use path_animation::{PathAnimation, PathOrbital, StillFrame};

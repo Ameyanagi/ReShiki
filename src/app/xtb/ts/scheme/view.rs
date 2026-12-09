@@ -1,5 +1,5 @@
 //! A single setup sheet and the multistep reaction's progress and Path result.
-use super::run::{StepOptions, StepStatus, StepValue};
+use super::run::{StepOptions, StepStatus, StepValue, minimum_label};
 use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State, send};
 use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style, relaxation_stroke};
 use crate::app::help::{Placement, modal};
@@ -233,7 +233,7 @@ impl App {
             line(format!("{} unique species · shared species are calculated once", state.plan.species.len()), Tone::Muted),
             line("Free energies use frequencies at 298.15 K. For a barrier, review the atom map when prompted.", Tone::Muted),
         ].spacing(10);
-        if state.plan.endpoint_warning {
+        if state.endpoint_warning {
             content = content.push(line(super::super::review::ENDPOINT_WARNING, Tone::Warning));
         }
         if state.plan.cycle.is_some() && state.work.steps.is_empty() {
@@ -255,7 +255,7 @@ impl App {
                 text(format!(
                     "Step {} · {}",
                     index + 1,
-                    state.plan.step_label(index)
+                    super::plan::step_label(&state.plan, index)
                 ))
                 .size(13),
                 row![energy, barrier].spacing(18).wrap().vertical_spacing(5),
@@ -292,7 +292,7 @@ impl App {
         }
         let level = self.xtb_level();
         content = content.push(level::block(level, level::Use::Scheme, idle));
-        let run = if state.plan.endpoint_warning {
+        let run = if state.endpoint_warning {
             "Continue".into()
         } else {
             level.button(title)
@@ -346,7 +346,7 @@ impl App {
                     }
                     .to_owned()
                 },
-                |s| s.plan.title()
+                |s| super::plan::title(&s.plan)
             ))
             .size(14)
         ]
@@ -372,7 +372,7 @@ impl App {
                     .plan
                     .steps
                     .iter()
-                    .any(|step| step.skipped_barrier().is_some())
+                    .any(|step| super::plan::skipped_barrier(step).is_some())
                 {
                     content = content.push(line(state.completion_summary(), Tone::Warning));
                 }
@@ -524,7 +524,7 @@ impl App {
                                         .chain(&step.products)
                                         .any(|term| term.species == index)
                             });
-                    if !used && state.plan.detached_reference() != Some(index) {
+                    if !used && super::plan::detached_reference(&state.plan) != Some(index) {
                         continue;
                     }
                     let status = if progress.species == Some(index) {
@@ -566,7 +566,7 @@ impl App {
                         text(format!(
                             "Step {} · {}",
                             index + 1,
-                            state.plan.step_label(index)
+                            super::plan::step_label(&state.plan, index)
                         ))
                         .size(12),
                         line(status, tone),
@@ -661,7 +661,7 @@ impl App {
                 text(format!(
                     "Step {} · {}",
                     index + 1,
-                    state.plan.step_label(index)
+                    super::plan::step_label(&state.plan, index)
                 ))
                 .size(12)
             ]
@@ -700,7 +700,7 @@ impl App {
                         } else if position + 1 == path.order.len() {
                             "Product".to_owned()
                         } else {
-                            path.minima.get(node)?.label(&self.tab.doc, index, position)
+                            minimum_label(path.minima.get(node)?, &self.tab.doc, index, position)
                         })
                     };
                     for pair in path.order.array_windows::<2>() {

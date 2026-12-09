@@ -8,6 +8,8 @@ use super::test_fixtures::{
 use super::*;
 use reshiki_optimize::ts::Reached;
 
+mod desktop_report;
+
 fn launch() -> Launch {
     Launch {
         frame: Arc::new(Frame {

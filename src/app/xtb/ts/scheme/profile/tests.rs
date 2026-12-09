@@ -1,10 +1,14 @@
+use super::super::plan::{RestingState, sum_energy};
 use super::*;
 use crate::app::xtb::ts::scheme::{
-    State,
+    self as scheme, State,
     run::{SpeciesValue, StepOptions, StepValue},
 };
 use reshiki::graphics::{BracketSides, EnergyProfileModels, GraphicKind};
+use reshiki::graphics::{EnergyProfileStateKind as Kind, EnergyProfileStep};
+use reshiki::qcdata::{Frame, KCAL_PER_HARTREE};
 use reshiki::qcdata::{Task, Thermo, Vibrations};
+use reshiki::reaction_profile::{path::build, profile_geometry_from_frames};
 use std::cell::Cell;
 
 fn report(plan: &Plan) -> Report {
@@ -114,7 +118,7 @@ fn energies(figure: &EnergyProfile) -> Vec<f64> {
 }
 
 fn app() -> App {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let result = report(&plan);
     let (mut app, _) = App::new();
     app.tab.doc = doc.clone();
@@ -125,6 +129,7 @@ fn app() -> App {
     app.tab.xtb.scheme = Some(State {
         options: vec![StepOptions::default(); plan.steps.len()],
         plan,
+        endpoint_warning: false,
         level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
         sheet: false,
         original: None,
@@ -190,7 +195,7 @@ fn legacy_profile(doc: &Document, arrows: &[u64]) -> EnergyProfile {
 
 #[test]
 fn two_steps_use_one_inventory_for_energies_labels_and_models() {
-    let (doc, mut plan) = Plan::example();
+    let (doc, mut plan) = scheme::plan::example();
     let report = report(&plan);
     let figure = build(&doc, &plan, &report, false, EnergyUnit::KcalPerMol).unwrap();
     assert_eq!(energies(&figure), [0., 10., -5., 15., -8.]);
@@ -335,7 +340,7 @@ fn free_barriers_choose_available_electronic_levels_and_saddles() {
 
 #[test]
 fn missing_species_energy_prevents_building_the_profile() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let mut report = report(&plan);
     let product = plan.steps.last().unwrap().products[0].species;
     let value = report
@@ -350,7 +355,7 @@ fn missing_species_energy_prevents_building_the_profile() {
 
 #[test]
 fn overall_uses_available_step_deltas_after_a_barrier_failure() {
-    let (_, plan) = Plan::example();
+    let (_, plan) = scheme::plan::example();
     let mut report = report(&plan);
     report.species.clear();
     let first = report.steps[0].as_mut().unwrap();
@@ -375,7 +380,7 @@ fn overall_uses_available_step_deltas_after_a_barrier_failure() {
 
 #[test]
 fn failed_saddle_energy_does_not_create_a_fallback_barrier() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let mut report = report(&plan);
     let mut result = (*report.species[0].result).clone();
     result.energy_hartree = Some(-0.5);
@@ -406,7 +411,7 @@ fn failed_saddle_energy_does_not_create_a_fallback_barrier() {
 
 #[test]
 fn saddle_models_include_inventory_spectators_and_keep_changing_bonds() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let mut report = report(&plan);
     let species = plan.steps[0].reactants[0].species;
     let mut reactant = (*report.species(species).unwrap().frame).clone();
@@ -422,14 +427,13 @@ fn saddle_models_include_inventory_spectators_and_keep_changing_bonds() {
         product: product.hash(),
     });
     let ([_, original, _], _) =
-        thumbnails::profile_geometry_from_frames(&result, &reactant, &saddle, &product).unwrap();
-    assert_eq!(
-        side_geometry(&plan, &report, [], Some(original.clone())),
-        Some(original.clone())
-    );
+        profile_geometry_from_frames(&result, &reactant, &saddle, &product).unwrap();
     let value = report.steps[0].as_mut().unwrap();
     value.ts = Some(Arc::new(result));
     value.frames = vec![Arc::new(reactant), Arc::new(saddle), Arc::new(product)];
+    let single = Plan::single(&doc, plan.arrows[0]).unwrap();
+    let single = build(&doc, &single, &report, false, EnergyUnit::KcalPerMol).unwrap();
+    assert_eq!(single.states[1].geometry.as_ref(), Some(&original));
     let figure = build(&doc, &plan, &report, false, EnergyUnit::KcalPerMol).unwrap();
     let geometry = figure.states[1].geometry.as_ref().unwrap();
     assert_eq!(geometry.frame.numbers, [6, 6, 8, 1, 1]);
@@ -442,7 +446,7 @@ fn saddle_models_include_inventory_spectators_and_keep_changing_bonds() {
 
 #[test]
 fn placed_figure_numbers_a_lone_transition_state_by_its_step() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let mut report = report(&plan);
     report.steps[0].as_mut().unwrap().barrier = None;
     let figure = build(&doc, &plan, &report, false, EnergyUnit::KcalPerMol).unwrap();
@@ -457,7 +461,7 @@ fn placed_figure_numbers_a_lone_transition_state_by_its_step() {
 
 #[test]
 fn unavailable_saddles_do_not_hide_completed_minima_or_create_zero_barriers() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let mut report = report(&plan);
     report.steps[1].as_mut().unwrap().barrier = None;
     report.steps[1].as_mut().unwrap().error = Some("Saddle not verified".into());
@@ -943,6 +947,7 @@ fn discovered_minimum_splits_an_arrow_and_the_unverified_gap_survives_reopen() {
             .scheme
             .as_ref()
             .unwrap()
+            .plan
             .follows(&app.tab.doc, &p)
     );
     app.xtb_place_path_profile(PathSource::Scheme);
@@ -992,7 +997,7 @@ fn failed_or_missing_ts_results_are_gaps_in_both_energy_profiles() {
         }),
         None,
     ] {
-        let (doc, plan) = Plan::example();
+        let (doc, plan) = scheme::plan::example();
         let mut report = report(&plan);
         let result = report.species[0].result.clone();
         for value in report.steps.iter_mut().flatten() {
@@ -1024,7 +1029,7 @@ fn failed_or_missing_ts_results_are_gaps_in_both_energy_profiles() {
 
 #[test]
 fn energy_only_warnings_and_missing_ts_thermochemistry_do_not_invent_connection_failures() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = scheme::plan::example();
     let mut report = report(&plan);
     for value in report.steps.iter_mut().flatten() {
         value.transition_state_requested = false;
@@ -1121,7 +1126,7 @@ fn unverified_fallback_connections_stay_visibly_separate_after_native_reopen() {
 
 #[test]
 fn a_resting_state_caption_sets_the_zero_with_the_carried_inventory() {
-    let (mut doc, plan) = Plan::example();
+    let (mut doc, plan) = scheme::plan::example();
     let atoms = doc.reactions[0].products[0].atoms.clone();
     let fragment = reshiki::editing::analysis_document(&doc, &atoms);
     let prepared = reshiki::chemistry::document::prepare(&fragment).unwrap();
@@ -1143,7 +1148,7 @@ fn a_resting_state_caption_sets_the_zero_with_the_carried_inventory() {
 
 #[test]
 fn an_incompatible_detached_resting_state_explains_the_inventory_mismatch() {
-    let (mut doc, plan) = Plan::example();
+    let (mut doc, plan) = scheme::plan::example();
     let oxygen = doc.add_atom("O", Point::new(25., 80.));
     let (mut app, _) = App::new();
     app.tab.doc = doc;
@@ -1173,7 +1178,7 @@ fn an_incompatible_detached_resting_state_explains_the_inventory_mismatch() {
 
 #[test]
 fn detached_resting_state_uses_its_own_energy_without_entering_the_steps() {
-    let (mut doc, start) = Plan::example();
+    let (mut doc, start) = scheme::plan::example();
     // A separately drawn conformer has its own calculation and energy.
     let arrow = start.arrows[0];
     let ethanol = doc.reactions[0].reactants[0].atoms.clone();
@@ -1183,7 +1188,7 @@ fn detached_resting_state_uses_its_own_energy_without_entering_the_steps() {
     let resting = reshiki::editing::append(&mut doc, &drawn, Point::new(10., 120.));
     reshiki::reactions::set_resting_state(&mut doc, &resting, true);
     let plan = Plan::single(&doc, arrow).unwrap();
-    let reference = plan.detached_reference().unwrap();
+    let reference = scheme::plan::detached_reference(&plan).unwrap();
     let step = &plan.steps[0];
     assert_eq!(plan.species.len(), 2);
     assert_ne!(plan.species[0].key, plan.species[reference].key);
@@ -1263,7 +1268,7 @@ fn reference_summary_uses_only_saddles_reachable_from_the_zero() {
 
 #[test]
 fn a_mark_in_another_reaction_leaves_this_path_current() {
-    let (mut doc, path) = Plan::example();
+    let (mut doc, path) = scheme::plan::example();
     let unrelated = doc.add_atom("C", Point::new(900., 900.));
     let product = doc.add_atom("C", Point::new(1100., 900.));
     let arrow = doc.next_id();
@@ -1288,7 +1293,10 @@ fn a_mark_in_another_reaction_leaves_this_path_current() {
     reshiki::reactions::set_resting_state(&mut doc, &[unrelated], true);
     assert!(path.current(&doc));
     assert!(profile::source_current(&doc, &profile));
-    assert!(!reshiki::reactions::review::scheme::arrow_has_resting_state(&doc, path.arrows[0]));
+    assert!(!reshiki::xtb_data::arrow::arrow_has_resting_state(
+        &doc,
+        path.arrows[0]
+    ));
     assert!(
         Plan::single(&doc, path.arrows[0])
             .unwrap()
@@ -1339,7 +1347,7 @@ fn adding_or_removing_a_resting_reference_makes_placed_profiles_stale() {
 
 #[test]
 fn one_marked_arrow_keeps_its_reaction_card() {
-    let (mut doc, path) = Plan::example();
+    let (mut doc, path) = scheme::plan::example();
     let atoms = doc.reactions[0].reactants[0].atoms.clone();
     reshiki::reactions::set_resting_state(&mut doc, &atoms, true);
     let mut app = app();
@@ -1371,7 +1379,7 @@ fn live_zero_tracks_the_same_label_after_a_step_expands() {
 
 #[test]
 fn the_detached_zero_includes_the_energy_of_the_complement() {
-    let (mut doc, path) = Plan::example();
+    let (mut doc, path) = scheme::plan::example();
     let arrow = path.arrows[0];
     let mut terms = doc.reactions[0].products.clone();
     terms.push(reshiki::reactions::Participant {
@@ -1391,7 +1399,11 @@ fn the_detached_zero_includes_the_energy_of_the_complement() {
     doc.reactions[0].reactants = terms.clone();
     doc.reactions[0].products = terms;
     let plan = Plan::single(&doc, arrow).unwrap();
-    assert!(plan.detached_reference().is_some(), "{:?}", plan.notes);
+    assert!(
+        scheme::plan::detached_reference(&plan).is_some(),
+        "{:?}",
+        plan.notes
+    );
     let profile = build(&doc, &plan, &report(&plan), false, EnergyUnit::KcalPerMol).unwrap();
     assert_eq!(energies(&profile), [3., 13., 3.]);
     assert!(profile::source_current(&doc, &profile));

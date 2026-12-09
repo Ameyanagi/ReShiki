@@ -3166,34 +3166,67 @@ impl App {
         } else {
             row![text("Not linked: reruns leave it unchanged").size(11)]
         };
-        Some(
-            column![
-                section("MO diagram"),
-                stepper(
-                    "Levels below HOMO",
-                    ["mo-diagram-below-less", "mo-diagram-below-more"],
-                    mo.below,
-                    DiagramEdit::Below
+        let mut body = column![
+            section("MO diagram"),
+            stepper(
+                "Levels below HOMO",
+                ["mo-diagram-below-less", "mo-diagram-below-more"],
+                mo.below,
+                DiagramEdit::Below
+            ),
+            stepper(
+                "Levels above LUMO",
+                ["mo-diagram-above-less", "mo-diagram-above-more"],
+                mo.above,
+                DiagramEdit::Above
+            ),
+            link,
+            accessible_command(
+                "mo-diagram-remove-pictures",
+                "Remove pictures",
+                "Remove pictures"
+            )
+            .on_press_maybe((!mo.pictures.is_empty()).then(|| send(DiagramEdit::RemovePictures))),
+        ];
+        if mo.layout == reshiki::graphics::MoLayout::Legacy {
+            body = body.push(
+                accessible_command("mo-diagram-restyle", "Restyle MO diagram", "Restyle").on_press(
+                    send(DiagramEdit::Restyle(reshiki::graphics::MoLayout::Aligned)),
                 ),
-                stepper(
-                    "Levels above LUMO",
-                    ["mo-diagram-above-less", "mo-diagram-above-more"],
-                    mo.above,
-                    DiagramEdit::Above
-                ),
-                link,
-                accessible_command(
-                    "mo-diagram-remove-pictures",
-                    "Remove pictures",
-                    "Remove pictures"
-                )
-                .on_press_maybe(
-                    (!mo.pictures.is_empty()).then(|| send(DiagramEdit::RemovePictures))
-                ),
-            ]
-            .spacing(8)
-            .into(),
-        )
+            );
+        } else {
+            use reshiki::graphics::MoLayout;
+            body = body.push(
+                row![
+                    text("Layout").size(11).width(Length::Fill),
+                    crate::appearance::pick_list(
+                        [MoLayout::Aligned, MoLayout::Grouped, MoLayout::Frontier],
+                        Some(mo.layout),
+                        move |layout| send(DiagramEdit::Restyle(layout)),
+                    ),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            );
+        }
+        if mo.layout == reshiki::graphics::MoLayout::Frontier {
+            body = body.push(text("Orbital levels").size(11));
+            for (column, index) in mo.visible_levels() {
+                if let Some(description) = mo.level_description(column, index) {
+                    body = body.push(
+                        accessible_command(
+                            format!("mo-diagram-level-{id}-{column}-{index}"),
+                            description.clone(),
+                            description,
+                        )
+                        .on_press(Message::Xtb(xtb::Action::Orbitals(
+                            orbitals::Action::DescribeDiagramLevel(id, column, index),
+                        ))),
+                    );
+                }
+            }
+        }
+        Some(body.spacing(8).into())
     }
 
     /// Returns the Import tab's focus task. `None` lets update_inner's

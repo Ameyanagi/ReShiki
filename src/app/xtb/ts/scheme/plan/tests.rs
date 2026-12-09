@@ -1,6 +1,8 @@
 use super::*;
 use reshiki::arrows::{ArrowStyle, Preset};
 use reshiki::document::Arrow;
+use reshiki::reaction_profile::plan::Level;
+use reshiki::reactions;
 
 #[path = "naming_tests.rs"]
 mod naming_tests;
@@ -127,9 +129,9 @@ fn order_comes_from_shared_drawn_species_and_balance_is_calculation_only() {
         assert!(species.calculation.arrows.is_empty());
         assert!(species.calculation.reactions.is_empty());
     }
-    let review = plan.review_document(0, &doc).unwrap();
+    let review = review_document(&plan, 0, &doc).unwrap();
     assert_eq!(review.reactions[0].products.len(), 2);
-    assert!(plan.steps.iter().all(Step::has_added_copies));
+    assert!(plan.steps.iter().all(has_added_copies));
     assert_eq!(doc, before);
     assert!(plan.current(&doc));
 }
@@ -144,7 +146,7 @@ fn detached_step_preserves_shared_atom_provenance() {
     doc.atom_mut(shared[0]).unwrap().map_origin = reshiki::document::MapOrigin::User;
     let plan = Plan::read(&doc, &initial.arrows).unwrap();
     for index in 0..plan.arrows.len() {
-        let detached = plan.review_document(index, &doc).unwrap();
+        let detached = review_document(&plan, index, &doc).unwrap();
         for &id in &shared {
             let atom = detached.atom(id).unwrap();
             assert_eq!(atom.map_origin, doc.atom(id).unwrap().map_origin);
@@ -297,36 +299,6 @@ fn a_shared_spectator_does_not_create_a_branch() {
 }
 
 #[test]
-fn spectator_cancellation_counts_coefficients_and_preserves_an_excess() {
-    let drawn = |species, atom, coefficient| DrawnTerm {
-        species,
-        atoms: vec![atom],
-        coefficient,
-        label: String::new(),
-    };
-    let mut source = Step {
-        arrow: 10,
-        reactants: Vec::new(),
-        products: Vec::new(),
-        notes: Vec::new(),
-        drawn_reactants: vec![drawn(0, 1, 1), drawn(2, 3, 2)],
-        drawn_products: vec![drawn(1, 2, 1), drawn(2, 4, 1)],
-    };
-    let no_neighbors = PathSides::default();
-    let (reactants, products) = path_sides(&source, &no_neighbors, &no_neighbors).unwrap();
-    assert!(reactants.contains(&vec![3]));
-    assert!(!products.contains(&vec![4]));
-    source.drawn_products[1].coefficient = 2;
-    let (reactants, products) = path_sides(&source, &no_neighbors, &no_neighbors).unwrap();
-    assert!(!reactants.contains(&vec![3]));
-    assert!(!products.contains(&vec![4]));
-    source.drawn_products[0].species = 0;
-    let (reactants, products) = path_sides(&source, &no_neighbors, &no_neighbors).unwrap();
-    assert_eq!(reactants, BTreeSet::from([vec![1], vec![3]]));
-    assert_eq!(products, BTreeSet::from([vec![2], vec![4]]));
-}
-
-#[test]
 fn spectator_cancellation_keeps_the_link_in_either_copy_creation_order() {
     for shared_created_first in [true, false] {
         let mut doc = Document::default();
@@ -389,74 +361,6 @@ fn a_fully_canceled_carried_molecule_can_be_the_only_link() {
             .count(),
         2
     );
-}
-
-#[test]
-fn surviving_copy_links_take_precedence_over_fully_canceled_shortcuts() {
-    let drawn = |species, atom| DrawnTerm {
-        species,
-        atoms: vec![atom],
-        coefficient: 1,
-        label: String::new(),
-    };
-    let row = |arrow, drawn_reactants, drawn_products| Step {
-        arrow,
-        drawn_reactants,
-        drawn_products,
-        reactants: Vec::new(),
-        products: Vec::new(),
-        notes: Vec::new(),
-    };
-    let source = row(
-        1,
-        vec![drawn(0, 10), drawn(2, 20), drawn(3, 30)],
-        vec![drawn(1, 11), drawn(2, 21), drawn(2, 22), drawn(3, 31)],
-    );
-    let middle = row(2, vec![drawn(2, 21)], vec![drawn(4, 40)]);
-    let last = row(
-        3,
-        vec![drawn(4, 40), drawn(3, 31)],
-        vec![drawn(5, 50), drawn(3, 32)],
-    );
-    assert_eq!(
-        order(&[source, middle, last]).unwrap(),
-        (vec![0, 1, 2], false)
-    );
-}
-
-#[test]
-fn fully_canceled_links_keep_matching_instances_on_both_sides() {
-    let drawn = |species, atom| DrawnTerm {
-        species,
-        atoms: vec![atom],
-        coefficient: 1,
-        label: String::new(),
-    };
-    let row = |arrow, drawn_reactants, drawn_products| Step {
-        arrow,
-        drawn_reactants,
-        drawn_products,
-        reactants: Vec::new(),
-        products: Vec::new(),
-        notes: Vec::new(),
-    };
-    let source = row(
-        1,
-        vec![drawn(0, 10), drawn(2, 20), drawn(3, 30)],
-        vec![drawn(1, 11), drawn(2, 21), drawn(3, 31)],
-    );
-    let mut target = row(
-        2,
-        vec![drawn(4, 40), drawn(3, 31), drawn(2, 21)],
-        vec![drawn(5, 50), drawn(3, 32), drawn(2, 22)],
-    );
-    for _ in 0..2 {
-        assert_eq!(
-            order(&[source.clone(), target.clone()]).unwrap(),
-            (vec![0, 1], false)
-        );
-        target.drawn_reactants.reverse();
-    }
 }
 
 #[test]
@@ -540,13 +444,13 @@ fn exactly_one_copy_of_a_drawn_species_can_balance_and_keeps_original_maps() {
         "separate drawn copies share one calculation input"
     );
     assert_eq!(plan.steps[0].reactants[0].coefficient, 2);
-    assert!(plan.steps.iter().all(Step::has_added_copies));
+    assert!(plan.steps.iter().all(has_added_copies));
     assert!(
         plan.notes
             .iter()
             .any(|note| { note == "Balanced by adding another copy of compound 1 to step 1." })
     );
-    let review = plan.review_document(0, &doc).unwrap();
+    let review = review_document(&plan, 0, &doc).unwrap();
     assert_eq!(review.reactions[0].reactants.len(), 2);
     assert_eq!(review.atom(formaldehyde[0]).unwrap().map_num, 1);
     let copied = &review.reactions[0].reactants[1].atoms;
@@ -660,51 +564,11 @@ fn source_snapshot_ignores_calculation_models_and_detects_chemistry_and_map_edit
     );
     doc.atom_mut(id).unwrap().map_num = 12;
     assert!(!plan.current(&doc));
-    assert!(plan.review_document(0, &doc).is_err());
+    assert!(review_document(&plan, 0, &doc).is_err());
     doc.atom_mut(id).unwrap().map_num = 0;
     assert!(plan.current(&doc));
     doc.atom_mut(id).unwrap().isotope = 13;
     assert!(!plan.current(&doc));
-}
-
-#[test]
-fn every_supported_builtin_is_a_single_ready_molecule() {
-    let candidates = chemistry::candidates().unwrap();
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|species| species.label.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "water",
-            "hydrogen chloride",
-            "ammonia",
-            "methanol",
-            "hydrogen bromide",
-            "nitrogen",
-            "carbon dioxide",
-            "hydrogen",
-        ]
-    );
-    assert_eq!(
-        candidates
-            .iter()
-            .map(|species| species.formula.as_str())
-            .collect::<Vec<_>>(),
-        ["H2O", "ClH", "H3N", "CH4O", "BrH", "N2", "CO2", "H2"]
-    );
-    for species in candidates {
-        assert!(species.atoms.is_empty());
-        assert!(species.instances.is_empty());
-        assert_eq!((species.charge, species.multiplicity), (0, 1));
-        let ids: Vec<_> = species
-            .calculation
-            .atoms
-            .iter()
-            .map(|atom| atom.id)
-            .collect();
-        assert_eq!(reactions::molecules(&species.calculation, &ids).len(), 1);
-    }
 }
 
 #[test]
@@ -725,8 +589,8 @@ fn compound_numbers_belong_to_drawn_instances_while_the_calculation_is_shared() 
     assert_eq!(plan.endpoint_label(0, false), "1");
     assert_eq!(plan.endpoint_label(0, true), "2");
     assert_eq!(plan.endpoint_label(1, true), "3");
-    assert_eq!(plan.step_label(1), "2 → 3");
-    assert_eq!(plan.title(), "1 → 2 → 3");
+    assert_eq!(step_label(&plan, 1), "2 → 3");
+    assert_eq!(title(&plan), "1 → 2 → 3");
 }
 
 #[test]
@@ -758,11 +622,6 @@ fn neutral_hydrogen_chloride_cannot_fix_a_charge_difference() {
         320.,
     );
     let plan = Plan::read(&doc, &[first, second]).unwrap();
-    assert!(
-        !chemistry::difference(&plan.species, &plan.steps[0])
-            .unwrap()
-            .is_zero()
-    );
     assert!(
         plan.steps[0]
             .notes

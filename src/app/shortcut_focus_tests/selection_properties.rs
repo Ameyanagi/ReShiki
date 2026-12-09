@@ -1,5 +1,55 @@
 //! The new Properties contexts use the real app's keyboard and semantic paths.
 use super::*;
+
+#[tokio::test]
+async fn frontier_diagram_levels_have_names_and_keyboard_actions() {
+    use reshiki::{document::Document, graphics::MoLayout};
+
+    let (mut app, _) = App::new();
+    app.tab.doc = Document::from_json(include_bytes!(
+        "../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk"
+    ))
+    .unwrap();
+    let graphic = &mut app.tab.doc.graphics[0];
+    graphic.mo.as_deref_mut().unwrap().layout = MoLayout::Frontier;
+    let id = graphic.id;
+    app.set_selection(vec![id]);
+    app.inspector_open = true;
+    app.inspector_tab = InspectorTab::Properties;
+    let mut ui = Ui::with_backend(Some("tiny-skia")).await;
+    let _ = app.update(Message::WindowSize(ui.viewport.size()));
+    let drawing = app.tab.doc.clone();
+    let snapshot = ui.semantics(&app);
+    assert!(snapshot.duplicate_ids.is_empty());
+    let levels: Vec<_> = snapshot
+        .nodes
+        .iter()
+        .filter(|node| node.id.starts_with(&format!("mo-diagram-level-{id}-")))
+        .collect();
+    assert_eq!(levels.len(), 7);
+    assert!(
+        levels
+            .iter()
+            .all(|level| level.enabled && level.name.ends_with(" eV"))
+    );
+    let hidden = format!("mo-diagram-level-{id}-0-17");
+    assert_eq!(
+        levels.iter().find(|node| node.id == hidden).unwrap().name,
+        "HOMO−2, −10.70 eV"
+    );
+    ui.focus_control(&mut app, &hidden).await;
+    assert_eq!(ui.focused(&app), [hidden]);
+    ui.key(
+        &mut app,
+        Key::Named(Named::Enter),
+        Code::Enter,
+        Modifiers::empty(),
+        None,
+    )
+    .await;
+    assert_eq!(app.status, "HOMO−2, −10.70 eV");
+    assert_eq!(app.tab.doc, drawing);
+}
 use crate::app::inspector::{Action, Section};
 use crate::canvas::Tool;
 use reshiki::document::Point;

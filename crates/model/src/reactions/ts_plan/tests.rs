@@ -53,7 +53,7 @@ fn assign(
     arrow
 }
 
-fn claisen() -> (Document, u64, BTreeMap<u32, u64>) {
+pub(in crate::reactions) fn claisen() -> (Document, u64, BTreeMap<u32, u64>) {
     let mut doc = Document::default();
     let atoms = [("C", 1), ("C", 2), ("O", 3), ("C", 4), ("C", 5), ("C", 6)];
     let left = molecule(

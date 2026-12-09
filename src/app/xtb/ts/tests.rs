@@ -17,6 +17,41 @@ fn send(app: &mut App, action: XtbAction) {
     let _ = app.update(Message::Xtb(action));
 }
 
+pub(super) fn configure_batch_capture(app: &mut App) {
+    app.appearance.energy_unit = Default::default();
+    app.xtb.settings.threads = 2;
+    app.xtb_set_level(Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb));
+}
+
+pub(super) fn batch_capture(case: &str, event: &str, index: usize) -> serde_json::Value {
+    include_str!("../../../reaction_energy/tests/desktop-batch-capture.txt")
+        .lines()
+        .filter_map(|line| {
+            let (label, json) = line.split_once('\t')?;
+            if label != case {
+                return None;
+            }
+            let mut value: serde_json::Value = serde_json::from_str(json).unwrap();
+            value.as_object_mut()?.remove(event)
+        })
+        .nth(index)
+        .unwrap_or_else(|| panic!("Missing batch capture {case} {event} {index}"))
+}
+
+pub(super) fn assert_batch_status(app: &App, captured: &serde_json::Value) {
+    let expected = captured["status"]
+        .as_str()
+        .unwrap()
+        .replace("⌘Z", &crate::app::shortcuts::undo_key());
+    if let Some(prefix) = expected.strip_suffix(" · 0.0 s") {
+        let (actual, elapsed) = app.status.rsplit_once(" · ").unwrap();
+        assert_eq!(actual, prefix);
+        assert!(elapsed.strip_suffix(" s").unwrap().parse::<f64>().is_ok());
+    } else {
+        assert_eq!(app.status, expected);
+    }
+}
+
 /// Calculate as a user does: the first run of a map stops at its review.
 fn calculate(app: &mut App, arrow: u64) {
     send(app, XtbAction::Ts(Action::Calculate(arrow)));
@@ -155,6 +190,7 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
     assert!(!app.error, "{}", app.status);
     let arrow = app.tab.doc.arrows[0].id;
     select(&mut app, arrow);
+    configure_batch_capture(&mut app);
     let task = app.update(Message::Xtb(XtbAction::Ts(Action::Calculate(arrow))));
     let mut mapping = iced_runtime::task::into_stream(task).unwrap();
     while !app.ts_review_visible() {
@@ -184,7 +220,7 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
     let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
     assert!(!answer.presentation.as_ref().unwrap().reliable());
     assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
-    let pending_search_energy = answer.endpoint_energy;
+    let pending_search_energy = answer.search_energies.map(|(_, energy)| energy);
     let search_energy = view::reaction_energy_kcal(answer.result.unwrap()).unwrap();
     let refusal = Some("The transition-state refinement did not converge.");
     assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
@@ -203,7 +239,8 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
     let before = std::mem::replace(&mut app.tab.doc, lighter);
     app.changed(before);
 
-    for _ in 0..2 {
+    for index in 0..2 {
+        assert_batch_status(&app, &batch_capture("octatriene", "job", index));
         if app.tab.model_job.is_some() {
             finish_octatriene_model(&mut app);
         }
@@ -225,6 +262,12 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
             app.tab.xtb.outcome,
             Some(crate::app::xtb::Outcome::Review(_))
         ) {
+            let review = batch_capture("octatriene", "review", 0);
+            assert_batch_status(&app, &review);
+            assert_eq!(
+                app.tab.xtb.energy_state.progress().as_deref(),
+                review["progress"].as_str()
+            );
             send(&mut app, XtbAction::ApplyAnyway);
         }
     }
@@ -235,6 +278,7 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
     assert_ne!(independent_energy, search_energy);
     app.xtb_place_energy_profile(Some(arrow));
     assert_octatriene_profile(&app, independent_energy);
+    assert_batch_status(&app, &batch_capture("octatriene", "final", 0));
 
     let bytes = app.tab.doc.file_json().unwrap();
     let stamp: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -251,7 +295,7 @@ async fn octatriene_profile_uses_independent_endpoints_after_an_unverified_searc
     let reopened_energy = answer
         .batch
         .map(|batch| batch.totals.energy)
-        .or(answer.endpoint_energy);
+        .or(answer.search_energies.map(|(_, energy)| energy));
     assert_eq!(reopened_energy, Some(independent_energy));
 
     // Remove the existing figure so placement must read the saved result.
@@ -319,10 +363,10 @@ fn verified_combined_search_keeps_its_path_energy_without_an_endpoint_batch() {
     assert!(answer.presentation.unwrap().reliable());
     assert!(answer.batch.is_none());
     assert_eq!(
-        answer.endpoint_energy,
+        answer.search_energies.map(|(_, energy)| energy),
         view::reaction_energy_kcal(answer.result.unwrap())
     );
-    assert!(answer.endpoint_energy.is_some());
+    assert!(answer.search_energies.map(|(_, energy)| energy).is_some());
 }
 
 #[test]

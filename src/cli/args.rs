@@ -8,10 +8,17 @@ use super::{
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
-use crate::qcdata::Spin;
+use crate::{
+    graphics::EnergyUnit,
+    qcdata::{Spin, XtbMethod},
+};
 use reshiki_io::{
     orbital_scene::{DEFAULT_ISO, ISO_RANGE, Pick, Shown, Theme, View},
     qc_input::{Job, Program, Refinement, builtin_templates, recommended_templates},
+};
+use reshiki_xtb_jobs::conformers::{
+    BASE_SEED, Config as ConformerConfig, DEFAULT_REPRESENTATIVES, DEFAULT_STARTS,
+    DEFAULT_WINDOW_KCAL, Diversity, MAX_CONCURRENT_JOBS, Minimizer, Request as ConformerRequest,
 };
 use reshiki_xtb_worker::protocol::{
     Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
@@ -32,7 +39,9 @@ pub(crate) enum Command {
     Info,
     Version,
     Calc(Calc),
+    Conformers(Conformers),
     Ts(Ts),
+    TsRsk(TsRsk),
     PathOrbitals(PathOrbitals),
     Calculate(Calculate),
     ReadOutput(ReadOutput),
@@ -79,6 +88,8 @@ pub(crate) struct Calc {
     pub(crate) thermo_temperature_k: Option<f64>,
     pub(crate) threads: u32,
     pub(crate) cube: Option<CubeRequest>,
+    /// `--localize ibo`: IBO-style localized orbitals and each occupied MO's makeup.
+    pub(crate) localize: bool,
 }
 
 /// `calc --task orbitals --cube DIR`: which orbitals, how finely sampled.
@@ -97,6 +108,17 @@ pub(crate) enum CalcTask {
     Gradient,
     Hessian,
     Orbitals,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Conformers {
+    pub(crate) input: Input,
+    pub(crate) request: ConformerRequest,
+    pub(crate) solvent: Option<Solvent>,
+    pub(crate) threads: u32,
+    pub(crate) output: PathBuf,
+    pub(crate) json: Option<PathBuf>,
+    pub(crate) force: bool,
 }
 
 /// `ts`: mapped XYZ endpoints, or one XYZ with directed bond changes.
@@ -123,6 +145,23 @@ pub(crate) struct Ts {
     pub(crate) keep_endpoints: bool,
     pub(crate) out_dir: Option<PathBuf>,
     pub(crate) json: Option<PathBuf>,
+}
+
+/// `ts --rsk`: one native drawing and the choices for saving its search.
+#[derive(Debug, PartialEq)]
+pub(crate) struct TsRsk {
+    pub(crate) input: PathBuf,
+    pub(crate) output: PathBuf,
+    pub(crate) force: bool,
+    pub(crate) arrow: Option<u64>,
+    pub(crate) method: Option<XtbMethod>,
+    /// Some(None) selects the gas phase instead of the saved solvent.
+    pub(crate) solvent: Option<Option<&'static str>>,
+    pub(crate) unit: EnergyUnit,
+    pub(crate) accept_proposed: bool,
+    pub(crate) pins: Vec<(u64, u64)>,
+    pub(crate) keep_stereo_change: bool,
+    pub(crate) keep_full: bool,
 }
 
 impl Ts {
@@ -372,7 +411,9 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "skill" => skill(&options(spec, rest)?),
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
+        "ts" if has_rsk_option(spec, rest) => ts_rsk(&options(&commands::TS_RSK, rest)?),
         "ts" => ts(&options(spec, rest)?),
+        "conformers" => conformers(&options(spec, rest)?),
         "path-orbitals" => path_orbitals(&options(spec, rest)?),
         "calculate" => calculate(&options(spec, rest)?),
         "read-output" => read_output(&options(spec, rest)?),
@@ -458,32 +499,7 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
         Some(Some("gfn2")) => Some(SolventCorrection::Gfn2),
         _ => return Err("--solvent-correction must be gfn2".into()),
     };
-    let solvent = match (&options.alpb, &options.gbsa) {
-        (Some(_), Some(_)) => return Err("--alpb and --gbsa cannot be combined".into()),
-        (None, None) => {
-            if correction.is_some() {
-                return Err("--solvent-correction needs --alpb or --gbsa".into());
-            }
-            None
-        }
-        (alpb, gbsa) => {
-            let (model, name) = match (alpb, gbsa) {
-                (Some(name), _) => (SolventModel::Alpb, name),
-                (_, Some(name)) => (SolventModel::Gbsa, name),
-                _ => return Err("a solvent name is required".into()),
-            };
-            let name = name
-                .to_str()
-                .filter(|name| !name.trim().is_empty())
-                .ok_or("the solvent name must be nonempty UTF-8 text")?;
-            Some(Solvent {
-                model,
-                name: name.into(),
-                state: SolvationState::Gsolv,
-                correction,
-            })
-        }
-    };
+    let solvent = solvent(options, correction)?;
     let thermo_temperature_k = options
         .thermo_temperature
         .as_deref()
@@ -576,6 +592,12 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
                 .transpose()?,
         }),
     };
+    let localize = match options.localize.as_deref().map(OsStr::to_str) {
+        None => false,
+        Some(Some("ibo")) if task == CalcTask::Orbitals => true,
+        Some(Some("ibo")) => return Err("--localize needs --task orbitals".into()),
+        _ => return Err("--localize must be ibo".into()),
+    };
     Ok(Calc {
         file,
         task,
@@ -590,6 +612,7 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
         thermo_temperature_k,
         threads,
         cube,
+        localize,
     })
 }
 
@@ -791,6 +814,38 @@ fn scf_settings(options: &Options, accuracy: Option<f64>) -> Result<Option<ScfSe
     )
 }
 
+fn solvent(
+    options: &Options,
+    correction: Option<SolventCorrection>,
+) -> Result<Option<Solvent>, String> {
+    Ok(match (&options.alpb, &options.gbsa) {
+        (Some(_), Some(_)) => return Err("--alpb and --gbsa cannot be combined".into()),
+        (None, None) => {
+            if correction.is_some() {
+                return Err("--solvent-correction needs --alpb or --gbsa".into());
+            }
+            None
+        }
+        (alpb, gbsa) => {
+            let (model, name) = match (alpb, gbsa) {
+                (Some(name), _) => (SolventModel::Alpb, name),
+                (_, Some(name)) => (SolventModel::Gbsa, name),
+                _ => return Err("a solvent name is required".into()),
+            };
+            let name = name
+                .to_str()
+                .filter(|name| !name.trim().is_empty())
+                .ok_or("the solvent name must be nonempty UTF-8 text")?;
+            Some(Solvent {
+                model,
+                name: name.into(),
+                state: SolvationState::Gsolv,
+                correction,
+            })
+        }
+    })
+}
+
 fn charge(value: Option<&OsStr>) -> Result<i32, &'static str> {
     optional_integer("--charge", value)
         .map(|charge| charge.unwrap_or_default())
@@ -800,6 +855,221 @@ fn charge(value: Option<&OsStr>) -> Result<i32, &'static str> {
 fn uhf(value: Option<&OsStr>) -> Result<Option<u32>, &'static str> {
     optional_integer("--uhf", value)
         .map_err(|_| "--uhf must be a nonnegative whole number in the unsigned 32-bit range")
+}
+
+/// Find the mode switch without interpreting XYZ option values as flags.
+fn has_rsk_option(spec: &CommandSpec, tokens: &[OsString]) -> bool {
+    let mut tokens = tokens.iter();
+    while let Some(token) = tokens.next() {
+        if token == "--" {
+            break;
+        }
+        if token == "--rsk" {
+            return true;
+        }
+        if spec
+            .options
+            .iter()
+            .any(|option| token == option.flag && option.value.is_some())
+        {
+            tokens.next();
+        }
+    }
+    false
+}
+
+fn ts_rsk(options: &Options) -> Result<Command, String> {
+    if options.input.is_some() {
+        return Err("ts --rsk takes one drawing, supplied after --rsk".into());
+    }
+    let file_path = |value: &OsStr| {
+        let path = Path::new(value);
+        path.extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(crate::compatibility::is_native_extension)
+            .then(|| path.to_owned())
+    };
+    let input = options
+        .rsk
+        .as_deref()
+        .and_then(file_path)
+        .ok_or("ts --rsk needs a drawing file (.rsk)")?;
+    let output = match options.output.as_deref() {
+        Some(path) => file_path(path).ok_or("-o needs a drawing file (.rsk)")?,
+        None if options.force => input.clone(),
+        None => return Err("ts --rsk needs -o OUT.rsk or --force to save in place".into()),
+    };
+    let id = |text: &str| text.parse::<u64>().ok().filter(|&id| id > 0);
+    let arrow = option_text("--arrow", options.arrow.as_deref())?
+        .map(|text| id(text).ok_or("--arrow needs a positive drawing arrow ID"))
+        .transpose()?;
+    let pins = options
+        .pins
+        .iter()
+        .map(|pin| {
+            pin.to_str()
+                .and_then(|text| text.split_once(':'))
+                .and_then(|(a, b)| Some((id(a)?, id(b)?)))
+                .filter(|(a, b)| a != b)
+                .ok_or_else(|| {
+                    format!(
+                        "--pin needs two distinct positive drawing atom IDs as A:B, got `{}`",
+                        pin.to_string_lossy()
+                    )
+                })
+        })
+        .collect::<Result<_, _>>()?;
+    let method = match option_text("--method", options.method.as_deref())? {
+        None => None,
+        Some("gfn2") => Some(XtbMethod::Gfn2Xtb),
+        Some("gxtb") => Some(XtbMethod::GXtb),
+        Some("gfnff") => Some(XtbMethod::GfnFf),
+        _ => return Err("--method must be gfn2, gxtb or gfnff".into()),
+    };
+    let solvent = option_text("--solvent", options.solvent.as_deref())?
+        .map(|name| {
+            if name.eq_ignore_ascii_case("gas") {
+                return Ok(None);
+            }
+            crate::science::SOLVENTS
+                .into_iter()
+                .find(|solvent| solvent.eq_ignore_ascii_case(name))
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "--solvent must be gas or one of {}",
+                        crate::science::SOLVENTS.join(", ")
+                    )
+                })
+        })
+        .transpose()?;
+    let unit = option_text("--unit", options.unit.as_deref())?
+        .map(|name| {
+            EnergyUnit::ALL
+                .into_iter()
+                .find(|unit| unit.label().eq_ignore_ascii_case(name))
+                .ok_or("--unit must be kcal/mol, kJ/mol or eV")
+        })
+        .transpose()?
+        .unwrap_or_default();
+    Ok(Command::TsRsk(TsRsk {
+        input,
+        output,
+        force: options.force,
+        arrow,
+        method,
+        solvent,
+        unit,
+        accept_proposed: options.accept_proposed,
+        pins,
+        keep_stereo_change: options.keep_stereo_change,
+        keep_full: options.keep_full,
+    }))
+}
+
+fn conformers(options: &Options) -> Result<Command, String> {
+    let mut input = input("conformers", options)?;
+    if options.from.is_none()
+        && let Source::File(path) = &input.source
+        && ["sdf", "sd"]
+            .iter()
+            .any(|ext| extension(path).eq_ignore_ascii_case(ext))
+    {
+        input.format = "mol".into();
+    }
+    let minimizer = match option_text("--minimizer", options.minimizer.as_deref())? {
+        None | Some("mmff94s") => Minimizer::Mmff94s,
+        Some("mmff94") => Minimizer::Mmff94,
+        Some("uff") => Minimizer::Uff,
+        Some("gfnff") => Minimizer::GfnFf,
+        Some("gfn2") => Minimizer::Gfn2,
+        _ => return Err("--minimizer must be mmff94s, mmff94, uff, gfnff or gfn2".into()),
+    };
+    let method = match option_text("--method", options.method.as_deref())? {
+        None | Some("gfn2") => crate::qcdata::XtbMethod::Gfn2Xtb,
+        Some("gxtb") => crate::qcdata::XtbMethod::GXtb,
+        Some("gfnff") => crate::qcdata::XtbMethod::GfnFf,
+        _ => return Err("--method must be gfn2, gxtb or gfnff".into()),
+    };
+    let solvent = solvent(options, None)?;
+    if solvent.is_some()
+        && !reshiki_xtb_jobs::method::supports_solvent(minimizer.effective_method(method))
+    {
+        return Err("GFN-FF does not support --alpb or --gbsa".into());
+    }
+    let diversity = match option_text("--diversity", options.diversity.as_deref())? {
+        None => Diversity::default(),
+        Some(label) => Diversity::ALL
+            .into_iter()
+            .find(|choice| choice.label() == label)
+            .ok_or("--diversity must be fine, normal or coarse")?,
+    };
+    let window = match option_text("--window", options.window.as_deref())? {
+        None => DEFAULT_WINDOW_KCAL,
+        Some(value) => value
+            .parse()
+            .map_err(|_| "--window must be a number in kcal/mol")?,
+    };
+    let representatives = integer(
+        "--representatives",
+        options.representatives.as_deref(),
+        DEFAULT_REPRESENTATIVES,
+    )?;
+    let mut config = ConformerConfig::new(
+        integer("--starts", options.starts.as_deref(), DEFAULT_STARTS)?,
+        minimizer,
+        diversity,
+        window,
+        representatives,
+        integer("--per-cluster", options.per_cluster.as_deref(), 1)?,
+    )?;
+    let seed = integer("--seed", options.seed.as_deref(), BASE_SEED)?;
+    if !(0..=reshiki_io::geometry::GENERATION_SEED_MAX).contains(&seed) {
+        return Err(format!(
+            "--seed must be from 0 to {}",
+            reshiki_io::geometry::GENERATION_SEED_MAX
+        ));
+    }
+    config.seed = seed;
+    let keep = integer("--keep", options.keep.as_deref(), DEFAULT_REPRESENTATIVES)?;
+    if keep == 0 {
+        return Err("--keep must be at least 1".into());
+    }
+    let threads = optional_integer("--threads", options.threads.as_deref())?;
+    if threads.is_some_and(|n| !(1..=MAX_CONCURRENT_JOBS).contains(&n)) {
+        return Err(format!("--threads must be from 1 to {MAX_CONCURRENT_JOBS}"));
+    }
+    let output = options
+        .output
+        .as_deref()
+        .filter(|path| !path.is_empty() && *path != "-")
+        .map(PathBuf::from)
+        .ok_or("conformers needs -o OUT.xyz")?;
+    let json = options
+        .json_file
+        .as_deref()
+        .map(|path| {
+            (!path.is_empty() && path != "-")
+                .then(|| PathBuf::from(path))
+                .ok_or("--json needs a file path")
+        })
+        .transpose()?;
+    Ok(Command::Conformers(Conformers {
+        input,
+        request: ConformerRequest {
+            config,
+            method,
+            object: optional_integer("--object", options.object.as_deref())?,
+            charge: optional_integer("--charge", options.charge.as_deref())?,
+            uhf: uhf(options.uhf.as_deref())?,
+            keep: Some(keep),
+        },
+        solvent,
+        threads: reshiki_xtb_jobs::threads(threads.unwrap_or_default()),
+        output,
+        json,
+        force: options.force,
+    }))
 }
 
 fn ts(options: &Options) -> Result<Command, String> {
@@ -1291,6 +1561,15 @@ struct Options {
     title: Option<OsString>,
     extra: Option<OsString>,
     uhf: Option<OsString>,
+    object: Option<OsString>,
+    minimizer: Option<OsString>,
+    starts: Option<OsString>,
+    window: Option<OsString>,
+    representatives: Option<OsString>,
+    diversity: Option<OsString>,
+    per_cluster: Option<OsString>,
+    keep: Option<OsString>,
+    seed: Option<OsString>,
     conventions: Option<OsString>,
     task: Option<OsString>,
     alpb: Option<OsString>,
@@ -1311,8 +1590,16 @@ struct Options {
     workers: Option<OsString>,
     remap_hydrogens: bool,
     keep_endpoints: bool,
+    rsk: Option<OsString>,
+    arrow: Option<OsString>,
+    pins: Vec<OsString>,
+    unit: Option<OsString>,
+    accept_proposed: bool,
+    keep_stereo_change: bool,
+    keep_full: bool,
     out_dir: Option<OsString>,
     cube: Option<OsString>,
+    localize: Option<OsString>,
     orbitals: Option<OsString>,
     spacing: Option<OsString>,
     json_file: Option<OsString>,
@@ -1367,7 +1654,7 @@ fn parse_options(
             return Err(foreign_option(command, token));
         };
         let name = option.flag;
-        if !matches!(name, "--scf-retry" | "--form" | "--break") && seen.contains(&name) {
+        if !matches!(name, "--scf-retry" | "--form" | "--break" | "--pin") && seen.contains(&name) {
             return Err(format!("{name} given more than once"));
         }
         seen.push(name);
@@ -1413,6 +1700,15 @@ fn parse_options(
                 "--title" => options.title = Some(value),
                 "--extra" => options.extra = Some(value),
                 "--uhf" => options.uhf = Some(value),
+                "--object" => options.object = Some(value),
+                "--minimizer" => options.minimizer = Some(value),
+                "--starts" => options.starts = Some(value),
+                "--window" => options.window = Some(value),
+                "--representatives" => options.representatives = Some(value),
+                "--diversity" => options.diversity = Some(value),
+                "--per-cluster" => options.per_cluster = Some(value),
+                "--keep" => options.keep = Some(value),
+                "--seed" => options.seed = Some(value),
                 "--conventions" => options.conventions = Some(value),
                 "--task" => options.task = Some(value),
                 "--alpb" => options.alpb = Some(value),
@@ -1424,6 +1720,10 @@ fn parse_options(
                 "--max-iter" => options.max_iter = Some(value),
                 "--scf-retry" => options.scf_retry.push(value),
                 "--threads" => options.threads = Some(value),
+                "--rsk" => options.rsk = Some(value),
+                "--arrow" => options.arrow = Some(value),
+                "--pin" => options.pins.push(value),
+                "--unit" => options.unit = Some(value),
                 "--reactant" => options.reactant = Some(value),
                 "--product" => options.product = Some(value),
                 "--hessian" => options.hessian = Some(value),
@@ -1433,6 +1733,7 @@ fn parse_options(
                 "--workers" => options.workers = Some(value),
                 "--out-dir" => options.out_dir = Some(value),
                 "--cube" => options.cube = Some(value),
+                "--localize" => options.localize = Some(value),
                 "--orbitals" => options.orbitals = Some(value),
                 "--spacing" => options.spacing = Some(value),
                 "--json" => options.json_file = Some(value),
@@ -1462,6 +1763,9 @@ fn parse_options(
                 "--wbo" => options.wbo = true,
                 "--remap-hydrogens" => options.remap_hydrogens = true,
                 "--keep-endpoints" => options.keep_endpoints = true,
+                "--accept-proposed" => options.accept_proposed = true,
+                "--keep-stereo-change" => options.keep_stereo_change = true,
+                "--keep-full" => options.keep_full = true,
                 "--light" => options.light = true,
                 "--coefficients" => options.coefficients = true,
                 _ => {}
@@ -1591,6 +1895,9 @@ fn input(command: &str, options: &Options) -> Result<Input, String> {
 }
 
 fn unsupported_crystal_input(command: &str, format: &str) -> String {
+    if (command, format) == ("conformers", "xyz") {
+        return "conformers needs bonds and does not accept XYZ input".into();
+    }
     format!(
         "{command} does not support crystal input ({format}); supported input formats: {}",
         input_formats().join(", ")

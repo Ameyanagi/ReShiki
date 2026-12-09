@@ -969,13 +969,10 @@ impl App {
         })
     }
     fn changed(&mut self, before: Document) {
-        self.changed_with_reaction_row(before, None);
-    }
-    fn changed_with_reaction_row(&mut self, before: Document, reaction: Option<u64>) {
         if self.tab.doc != before {
             self.tab.erase_stroke = false;
         }
-        self.reconcile_edit(before, false, None, reaction);
+        self.reconcile_edit(before, false, None);
     }
     fn changed_continuing(&mut self, before: Document, continuing: bool) {
         self.changed_continuing_anchored(before, continuing, None);
@@ -986,61 +983,45 @@ impl App {
         continuing: bool,
         anchor: Option<u64>,
     ) {
-        self.reconcile_edit(before, continuing, anchor, None);
+        self.reconcile_edit(before, continuing, anchor);
     }
-    fn reconcile_edit(
-        &mut self,
-        before: Document,
-        continuing: bool,
-        anchor: Option<u64>,
-        reaction: Option<u64>,
-    ) {
+    fn reconcile_edit(&mut self, before: Document, continuing: bool, anchor: Option<u64>) {
         self.prepare_document_change(self.tab.doc != before);
         use reshiki::transaction;
-        let result = transaction::prepare_edit(&mut self.tab.doc, before, |doc, before| {
-            match (anchor, reaction) {
-                (Some(id), _) => transaction::reconcile_with_layout_anchor(doc, before, id),
-                (None, Some(arrow)) => transaction::reconcile_with_reaction_row(doc, before, arrow),
-                (None, None) => transaction::reconcile(doc, before),
-            }
-        });
-        let reconciled = match result {
-            Ok(reconciled) => reconciled,
-            Err(rejection) => {
-                self.error = true;
-                self.status = match rejection {
-                    reshiki::transaction::Rejection::Reactions(error) => error,
-                    reshiki::transaction::Rejection::Invalid(error) => {
-                        format!("Edit canceled: {error}")
-                    }
-                };
-                // The rollback removed whatever the edit added and had selected.
-                let ids: std::collections::HashSet<_> = self.tab.doc.object_ids().collect();
-                self.tab.selected.retain(|id| ids.contains(id));
-                return;
+        let result =
+            transaction::prepare_edit(&mut self.tab.doc, before, |doc, before| match anchor {
+                Some(id) => transaction::reconcile_with_layout_anchor(doc, before, id),
+                None => transaction::reconcile(doc, before),
+            });
+        match result {
+            Ok(reconciled) => self.commit_changed(reconciled, continuing),
+            Err(rejection) => self.reject_edit(rejection),
+        }
+    }
+    fn reject_edit(&mut self, rejection: reshiki::transaction::Rejection) {
+        self.error = true;
+        self.status = match rejection {
+            reshiki::transaction::Rejection::Reactions(error) => error,
+            reshiki::transaction::Rejection::Invalid(error) => {
+                format!("Edit canceled: {error}")
             }
         };
-        self.commit_changed(reconciled, continuing);
+        // The rollback removed whatever the edit added and had selected.
+        let ids: std::collections::HashSet<_> = self.tab.doc.object_ids().collect();
+        self.tab.selected.retain(|id| ids.contains(id));
     }
     fn try_replace_document(
         &mut self,
         mut candidate: Document,
         selected: Vec<u64>,
     ) -> Result<(), String> {
-        if candidate == self.tab.doc {
+        let Some((reconciled, changed)) =
+            reshiki::transaction::reconcile_replacement(&mut candidate, &self.tab.doc)
+                .map_err(|error| error.message().to_owned())?
+        else {
             self.tab.selected = selected;
             return Ok(());
-        }
-        let before = self.tab.doc.clone();
-        use reshiki::transaction;
-        let reconciled = transaction::prepare_edit(&mut candidate, before, transaction::reconcile)
-            .map_err(|error| error.message().to_owned())?;
-        let changed = candidate != *reconciled.before();
-        // Reference edits used to reconcile twice (a preflight, then changed).
-        // Only the caption pass is not idempotent: run again, it detaches a
-        // linked caption that the first pass moved while its molecule stayed.
-        // Keep that pass so caption links come out as before.
-        reshiki::molecule_names::reconcile(&mut candidate, reconciled.before());
+        };
         if changed {
             self.tab.erase_stroke = false;
         }

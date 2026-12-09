@@ -672,18 +672,54 @@ pub fn closure(doc: &Document, ids: &[u64]) -> Vec<u64> {
     out
 }
 
+fn upright_piece_area(g: &Graphic) -> f32 {
+    let lx = f64::from(g.axis_x.distance(Point::default()));
+    let ly = f64::from(g.axis_y.distance(Point::default()));
+    if lx <= 1e-6 || ly <= 1e-6 {
+        return 0.;
+    }
+    let ux = [f64::from(g.axis_x.x) / lx, f64::from(g.axis_x.y) / lx];
+    let uy = [f64::from(g.axis_y.x) / ly, f64::from(g.axis_y.y) / ly];
+    let o = [f64::from(g.origin.x), f64::from(g.origin.y)];
+    let plan = super::placed::plan(g);
+    let (mut min_u, mut max_u) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_v, mut max_v) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut visit = |p: [f64; 2]| {
+        let d = [p[0] - o[0], p[1] - o[1]];
+        let u = d[0] * ux[0] + d[1] * ux[1];
+        let v = d[0] * uy[0] + d[1] * uy[1];
+        min_u = min_u.min(u);
+        max_u = max_u.max(u);
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    };
+    for item in plan.iter() {
+        for seg in &item.path {
+            match *seg {
+                super::geometry::Seg::Move(p) | super::geometry::Seg::Line(p) => visit(p),
+                super::geometry::Seg::Cubic(c1, c2, p) => {
+                    visit(c1);
+                    visit(c2);
+                    visit(p);
+                }
+                super::geometry::Seg::Close => {}
+            }
+        }
+    }
+    if min_u.is_finite() && max_u.is_finite() && min_v.is_finite() && max_v.is_finite() {
+        ((max_u - min_u) * (max_v - min_v)) as f32
+    } else {
+        0.
+    }
+}
+
 /// The piece that stays when an assembly is pulled apart: a grounded piece
 /// such as the stand, else the biggest vessel (a piece that holds liquid),
 /// else the biggest piece.
 fn anchor(doc: &Document, members: &BTreeSet<u64>) -> Option<u64> {
     let rank = |g: &Graphic| {
-        let (lo, hi) = g.shape_bounds();
         let d = g.piece.as_ref()?.linked.as_ref()?;
-        Some((
-            d.grounded,
-            !d.liquids.is_empty(),
-            (hi.x - lo.x) * (hi.y - lo.y),
-        ))
+        Some((d.grounded, !d.liquids.is_empty(), upright_piece_area(g)))
     };
     doc.graphics
         .iter()
@@ -899,7 +935,12 @@ pub fn compression_reducer(s: &Port, m: &Port) -> Option<Arc<Definition>> {
     Some(adapter(s, m)?.0)
 }
 
-fn plug_mates(family: PlugFamily, size: f64, other: PlugFamily, other_size: f64) -> bool {
+pub(super) fn plug_mates(
+    family: PlugFamily,
+    size: f64,
+    other: PlugFamily,
+    other_size: f64,
+) -> bool {
     family == other
         && if matches!(
             family,

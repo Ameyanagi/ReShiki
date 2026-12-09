@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-tee-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-tee",
   "variant": {
     "connection": "1/8 in compression",
@@ -154,7 +154,7 @@
       "id": "left-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-15.12 4.87775L-16.08 3.674L-17.04 4.87775L-18 3.674M-15.12 -4.87775L-16.08 -3.674L-17.04 -4.87775L-18 -3.674",
       "when": {
         "view": [
@@ -162,25 +162,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-16.04 5.3L-20.76 5.3L-20.16 4.5L-16.64 4.5Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "right-neck",
@@ -293,7 +274,7 @@
       "id": "right-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M15.12 -4.87775L16.08 -3.674L17.04 -4.87775L18 -3.674M15.12 4.87775L16.08 3.674L17.04 4.87775L18 3.674",
       "when": {
         "view": [
@@ -301,25 +282,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M16.04 -5.3L20.76 -5.3L20.16 -4.5L16.64 -4.5Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "branch-neck",
@@ -432,7 +394,7 @@
       "id": "branch-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M4.87775 15.12L3.674 16.08L4.87775 17.04L3.674 18M-4.87775 15.12L-3.674 16.08L-4.87775 17.04L-3.674 18",
       "when": {
         "view": [
@@ -440,25 +402,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "branch-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M5.3 16.04L5.3 20.76L4.5 20.16L4.5 16.64Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "section-fluid-opening",
@@ -476,7 +419,7 @@
       "id": "section-fluid-walls",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-22.4 -1.5875L-11.9 -1.5875L-11.9 -1.143L11.9 -1.143L11.9 -1.5875L22.4 -1.5875M22.4 1.5875L11.9 1.5875L11.9 1.143L1.143 1.143L1.143 11.9L1.5875 11.9L1.5875 22.4M-22.4 1.5875L-11.9 1.5875L-11.9 1.143L-1.143 1.143L-1.143 11.9L-1.5875 11.9L-1.5875 22.4",
       "when": {
         "view": [
@@ -489,7 +432,7 @@
       "id": "section-material-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-12.6 -3.65L-10.793 -1.843M-12.6 1.843L-10.793 3.65M-8.7516 -3.65L-6.9446 -1.843M-8.7516 1.843L-6.9446 3.65M-4.9032 -3.65L-3.0962 -1.843M-4.9032 1.843L-3.0962 3.65M-1.0548 -3.65L0.7522 -1.843M-1.0548 1.843L0.7522 3.65M2.7936 -3.65L4.6006 -1.843M2.7936 1.843L4.6006 3.65M6.642 -3.65L8.449 -1.843M6.642 1.843L8.449 3.65M10.4904 -3.65L12.2974 -1.843M10.4904 1.843L12.2974 3.65",
       "when": {
         "view": [

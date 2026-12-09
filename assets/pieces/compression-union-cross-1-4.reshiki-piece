@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-cross-1-4",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-union-cross",
   "variant": {
     "connection": "1/4 in compression"
@@ -252,25 +252,6 @@
       "depth": 3
     },
     {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M17.425 -7.2L24.645 -7.2L24.175 -6.58L17.675 -6.58Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "right-section-ferrules",
       "layer": "front",
       "material": "metal",
@@ -440,25 +421,6 @@
         ]
       },
       "depth": 3
-    },
-    {
-      "id": "down-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M7.2 17.425L7.2 24.645L6.58 24.175L6.58 17.675Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "down-section-ferrules",
@@ -632,25 +594,6 @@
       "depth": 3
     },
     {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-17.425 7.2L-24.645 7.2L-24.175 6.58L-17.675 6.58Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "left-section-ferrules",
       "layer": "front",
       "material": "metal",
@@ -820,25 +763,6 @@
         ]
       },
       "depth": 3
-    },
-    {
-      "id": "up-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-7.2 -17.425L-7.2 -24.645L-6.58 -24.175L-6.58 -17.675Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "up-section-ferrules",

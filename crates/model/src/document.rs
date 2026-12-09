@@ -409,11 +409,17 @@ pub const MO_ENERGY_AXES: u32 = 50;
 pub const INDEPENDENT_ENDPOINTS: u32 = 51;
 /// Placed MO diagram frames sized for a marked break in the energy axis.
 pub const MO_AXIS_BREAKS: u32 = 52;
+/// Placed MO diagrams with an explicitly chosen level layout.
+pub const MO_LAYOUT_STYLES: u32 = 53;
+/// Placed MO diagrams with side-by-side groups of nearby levels.
+pub const MO_GROUPED_LAYOUT: u32 = 54;
+/// Placed MO diagrams with labels limited to frontier levels.
+pub const MO_FRONTIER_LABELS: u32 = 55;
 /// The route and level saved on a 2→2 search's encounter complex.
-pub const ENCOUNTER_COMPLEXES: u32 = 53;
+pub const ENCOUNTER_COMPLEXES: u32 = 56;
 /// A 2→2 search's separated-reactant reference and its profile's
 /// encounter-complex barrier.
-pub const SEPARATED_REACTANTS: u32 = 54;
+pub const SEPARATED_REACTANTS: u32 = 57;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -487,8 +493,11 @@ pub const SEPARATED_REACTANTS: u32 = 54;
 /// | 50 | Placed MO diagram frames sized for the linear energy layout. |
 /// | 51 | Independently optimized endpoint energies and geometries saved with transition-state searches. |
 /// | 52 | Compact placed MO diagram frames with a marked break in the energy axis. |
-/// | 53 | The route and level of a 2→2 search's encounter complex. |
-/// | 54 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
+/// | 53 | Placed MO diagrams with an explicitly chosen level layout. |
+/// | 54 | Placed MO diagrams with side-by-side groups of nearby levels. |
+/// | 55 | Placed MO diagrams with labels limited to frontier levels. |
+/// | 56 | The route and level of a 2→2 search's encounter complex. |
+/// | 57 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
 pub const VERSION: u32 = SEPARATED_REACTANTS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.

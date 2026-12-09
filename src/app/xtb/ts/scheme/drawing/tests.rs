@@ -3,7 +3,7 @@ use crate::app::xtb::{
     self,
     ts::scheme::{
         State,
-        plan::Plan,
+        plan::{self, Plan},
         run::{self, DiscoveredGap, DiscoveredMinimum, DiscoveredSegment, StepOptions, StepValue},
     },
 };
@@ -91,7 +91,7 @@ fn report(path: DiscoveredPath, arrow: u64) -> Report {
 
 #[test]
 fn ordered_minima_become_editable_structures_with_shared_explicit_roles() {
-    let (original, _) = Plan::example();
+    let (original, _) = plan::example();
     let mut discovered = path(3);
     discovered.order = vec![2, 0, 1];
     discovered.segments[0].reactant = 2;
@@ -433,7 +433,7 @@ fn imported_physical_atom_order_ignores_auxiliary_attachment_anchors() {
 }
 
 fn app() -> App {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let result = report(path(3), plan.arrows[0]);
     let (mut app, _) = App::new();
     app.tab.busy = false;
@@ -445,6 +445,7 @@ fn app() -> App {
     app.tab.xtb.scheme = Some(State {
         options: vec![StepOptions::default(); plan.steps.len()],
         plan,
+        endpoint_warning: false,
         level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
         sheet: false,
         original: None,
@@ -524,9 +525,14 @@ fn single_arrow_path_plots_its_complexes_and_keeps_a_gap_without_placing_anythin
         reason: "No further step found within the search limit".into(),
     });
     let original = doc.clone();
-    let profile =
-        super::super::profile::build(&doc, &plan, &report(path, arrow), false, Default::default())
-            .unwrap();
+    let profile = reshiki::reaction_profile::path::build(
+        &doc,
+        &plan,
+        &report(path, arrow),
+        false,
+        Default::default(),
+    )
+    .unwrap();
     assert_eq!(profile.steps.len(), 2);
     assert!(profile.steps[0].transition.is_some());
     assert!(profile.steps[1].unresolved && profile.steps[1].transition.is_none());

@@ -18,7 +18,8 @@ pub mod sheet;
 pub mod species;
 #[doc(hidden)]
 pub use arrow::{
-    Candidate, Card, Choices, Review, ReviewedArrow, Search, accept, barrier_available, review,
+    Candidate, Card, Choices, Review, ReviewedArrow, Search, accept, barrier_available,
+    proposal_needs_review, review,
 };
 
 #[cfg(test)]
@@ -42,6 +43,14 @@ pub fn path_images(points: &str) -> Result<usize, String> {
         .ok_or_else(|| {
             format!("Enter a whole number from {MIN_PATH_POINTS} to {MAX_TS_IMAGES} for the path points.")
         })
+}
+
+pub fn addition_note(label: &str, coefficient: u32) -> String {
+    if coefficient == 1 {
+        format!("Balanced by adding {label}")
+    } else {
+        format!("Balanced by adding {coefficient} {label}")
+    }
 }
 
 pub fn hydrogen_note(ambiguity: Ambiguity) -> &'static str {
@@ -121,6 +130,26 @@ pub fn formula(counts: &Counts) -> String {
             } else {
                 format!("{symbol}{count}")
             }
+        })
+        .collect()
+}
+
+/// Set atom counts as subscripts while retaining isotope numbers in brackets.
+pub fn display_formula(formula: &str) -> String {
+    let mut isotope = false;
+    formula
+        .chars()
+        .map(|character| {
+            match character {
+                '[' => isotope = true,
+                ']' => isotope = false,
+                '0'..='9' if !isotope => {
+                    return char::from_u32(character as u32 - '0' as u32 + '₀' as u32)
+                        .unwrap_or(character);
+                }
+                _ => {}
+            }
+            character
         })
         .collect()
 }
@@ -229,6 +258,12 @@ pub fn inputs(doc: &Document, reaction: &Reaction) -> Result<(Vec<Input>, (usize
     }
     let shape = (left.len() - products, products);
     Ok((left, shape))
+}
+
+/// The coefficient of calculation-only H₂ when it balances the drawn reaction.
+pub fn balanced_hydrogen(doc: &Document, reaction: &Reaction) -> Option<u32> {
+    hydrogen_conditions(doc, reaction).next()?;
+    species::added_hydrogen(&species::inputs(doc, reaction).ok()?.0)
 }
 
 pub fn plan(

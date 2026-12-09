@@ -86,6 +86,11 @@ pub fn unpaired_electrons(numbers: &[u8], charge: i32, unpaired: u32) -> u32 {
     unpaired + u32::from((electrons - i64::from(unpaired)).rem_euclid(2) != 0)
 }
 
+pub fn spin_note(unpaired: u32) -> String {
+    let plural = if unpaired == 1 { "" } else { "s" };
+    format!("Odd electron count: calculated with {unpaired} unpaired electron{plural}")
+}
+
 /// A fixed per-coordinate offset in Å so an exactly symmetric start can leave a saddle.
 fn nudge(index: usize, axis: usize) -> f64 {
     let hash = (3 * index as u64 + axis as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);

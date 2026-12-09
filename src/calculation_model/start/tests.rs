@@ -107,7 +107,7 @@ impl Input {
             &self.doc,
             &self.atoms,
             self.charge,
-            self.unpaired,
+            Some(self.unpaired),
             self.threads,
             cancel,
             progress,

@@ -8,6 +8,8 @@ pub(super) mod dense;
 mod localize;
 mod pairs;
 mod path;
+mod single;
+pub use single::{LocalOrbital, Localized, MoMakeup, TrackMakeup, localize_geometry};
 #[cfg(test)]
 mod tests;
 

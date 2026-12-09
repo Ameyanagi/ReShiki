@@ -20,6 +20,7 @@ Commands:
   analyze         Print molecular properties as one JSON line
   predict-nmr     Print predicted NMR shifts as one JSON line
   calculate       Print a compact xTB calculation summary as one JSON line
+  conformers      Search for conformers and write a ranked XYZ ensemble
   read-output     Print quantum chemistry job summaries and calculated values as one JSON line
   export-input    Write a quantum-chemistry input from an XYZ structure
   name            Print the systematic name of a structure
@@ -46,8 +47,8 @@ Examples:
 
 Output:
   stdout carries only the result: a file, a text report, one JSON line, or one receipt
-  line with --receipt. With -o FILE and no --receipt it stays empty, except
-  render-orbital, which prints one JSON line after writing the image.
+  line with --receipt. With -o FILE and no --receipt it usually stays empty.
+  conformers and ts --rsk print text summaries. render-orbital prints one JSON line.
   Warnings and errors go to stderr.
 
 Exit status:
@@ -286,6 +287,47 @@ Options:
   --fix N,N,...              Fix unique XYZ atom numbers during optimization, counting from 1.
 ```
 
+### reshiki --cli conformers
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli conformers (INPUT | - | --smiles S) [--from FORMAT] [--object ID]
+    [--minimizer mmff94s|mmff94|uff|gfnff|gfn2] [--method gfn2|gxtb|gfnff]
+    [--alpb NAME | --gbsa NAME] [--charge N] [--uhf N]
+    [--starts N] [--window KCAL] [--representatives N] [--diversity fine|normal|coarse] [--per-cluster 1|3]
+    [--keep N] [--seed N] [--threads N] -o OUT.xyz [--json REPORT.json] [--force]
+
+Search one molecule with the same defaults as Calculate → Conformers.
+Only available in builds with xTB. The search needs bonds and does not accept XYZ input.
+Read standard input with - and --from FORMAT, as for convert.
+The default is gas phase. GFN-FF requires closed shells and runs in the gas phase.
+XYZ and JSON contain the same ranked conformers, lowest energy first.
+A short summary goes to stdout and notes go to stderr.
+The default ETKDG base seed is 5395275.
+
+Options:
+  --smiles S             Read SMILES text instead of a structure file or standard input.
+  --from FORMAT          Choose the input format.
+  --object ID            Select one molecule by atom or molecule group ID.
+  --minimizer METHOD     Minimize starts with mmff94s (default), mmff94, uff, gfnff or gfn2.
+  --method METHOD        Re-rank with gfn2 (default), gxtb or gfnff. An xTB minimizer sets the method for the whole search.
+  --alpb NAME            Use the ALPB solvent model.
+  --gbsa NAME            Use the GBSA solvent model.
+  --charge N             Override the drawn molecular charge.
+  --uhf N                Override the drawn number of unpaired electrons.
+  --starts N             Generate 1 to 300 starts (default 100).
+  --window KCAL          Keep starts within 0.1 to 100 kcal/mol of the lowest minimized start (default 15).
+  --representatives N    Re-rank up to this many representatives (1 to 60, default 20).
+  --diversity LEVEL      Set the clustering threshold to fine, normal (default) or coarse.
+  --per-cluster N        Re-rank the lowest 1 (default) or 3 starts from each cluster.
+  --keep N               Write up to N of the lowest ranked conformers (default 20).
+  --seed N               Set the nonnegative ETKDG base seed. The default is the desktop card's fixed seed.
+  --threads N            Run 1 to 8 xTB jobs concurrently. Auto uses available CPUs, up to 8.
+  -o OUT.xyz             Write the ranked conformers as a multi-frame XYZ file. Required.
+  --json REPORT.json     Write a JSON report with the conformers and search details.
+  --force                Replace existing output files.
+```
+
 ### reshiki --cli read-output
 
 ```text
@@ -393,7 +435,7 @@ Usage: reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gf
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
     [--thermo-temperature K] [--gradient] [--wbo]
-    [--cube DIR [--orbitals LIST] [--spacing BOHR]] FILE.xyz
+    [--cube DIR [--orbitals LIST] [--spacing BOHR]] [--localize ibo] FILE.xyz
 
 Options:
   --task TASK                  Calculate energy (default), gradient, hessian or orbitals.
@@ -404,6 +446,7 @@ Options:
   --cube DIR                   With --task orbitals, write each chosen orbital as a Gaussian cube in DIR.
   --orbitals LIST              Orbitals for --cube: HOMO, LUMO, HOMO-1, LUMO+2 or MO numbers, comma-separated.
   --spacing BOHR               Cube grid spacing, 0.05 to 1 bohr. Defaults to 0.25, coarser for large boxes.
+  --localize METHOD            With --task orbitals, ibo adds IBO-style localized orbitals and each occupied MO's share of them.
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
   --conventions MODE           Use axtb (default) or xtb-6.8 conventions.
@@ -416,6 +459,12 @@ Options:
   --max-iter N                 Set the SCF iteration limit (default 250).
   --scf-retry K[:N]            Retry at K kelvin (optional N iterations). No rung may go below an explicitly given --etemp.
   --threads N                  Use 1 to 64 worker threads (default 1).
+
+--localize ibo adds an "ibos" object. Its orbitals are the IBO-style localized
+orbitals (lone pairs, bonds, π systems) with atom populations and AO coefficients.
+Each mo_weights row splits one occupied MO over them: weights sum to 1 over the
+MO's own spin, and mo is its row in orbitals (0-based), as the MO diagram numbers it.
+Virtual MOs, the LUMO and above, have no weights.
 
 Use calculate for the compact calculation summary.
 See docs/xtb-worker.md (Command line)
@@ -478,6 +527,33 @@ Examples:
   reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz
   reshiki --cli ts --alpb water --reactant complex.xyz --form 1-6 --break 1-2 --charge -1
   reshiki --cli ts --refine gxtb --from results --out-dir refined
+
+Drawing mode
+
+Usage: reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
+    [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+
+Run one arrow as the desktop Calculate card does. The drawing's saved method
+and solvent are used, with GFN2-xTB in the gas phase as the initial level.
+Resting-state schemes require the desktop app. Warnings go to stderr.
+
+Options:
+  --rsk SCHEME.rsk             Run a drawing.
+  --arrow ID                   Select an arrow ID.
+  -o OUT.rsk                   Save to this file.
+  --force                      Replace an existing output. Without -o, save in place.
+  --accept-proposed            Accept an ambiguous proposed map or a drawn transition-state endpoint.
+  --pin A:B                    Pin drawing atom IDs.
+  --keep-stereo-change         Allow stereo changes.
+  --keep-full                  Save full results.
+  --method METHOD              Override the method.
+  --solvent NAME               Override the solvent.
+  --unit UNIT                  Choose the energy unit.
+
+Exit 0 for a verified transition state or discovered route, 1 for a calculation
+failure, unverified candidate or endpoint-only result, and 2 for usage or
+review errors. The drawing is saved only when there is a result to store.
 ```
 
 ### reshiki --cli path-orbitals
@@ -1197,7 +1273,7 @@ Extensions accepted by `file_open` and `file_save`; a dash means unsupported.
 | --- | --- |
 | `operation_api` | 2 |
 | `engine_protocol` | 1 |
-| `document` | 54 |
+| `document` | 57 |
 
 ## Proposal
 

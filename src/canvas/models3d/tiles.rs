@@ -259,6 +259,9 @@ fn held(primitive: &Primitive) -> usize {
             Primitive::Clip { primitives, .. }
             | Primitive::Rotated { primitives, .. }
             | Primitive::Halo { primitives, .. } => all(primitives),
+            Primitive::MoLevel { level, primitives } => {
+                size_of_val(level.as_ref()) + level.label.capacity() + all(primitives)
+            }
             Primitive::Opacity { primitive, .. } => held(primitive),
             // Only its handle: the boxes that count their images (IRC and
             // vibration) draw a model alone, which holds no pictures.

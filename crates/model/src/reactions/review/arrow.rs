@@ -87,6 +87,8 @@ pub struct Choices {
 pub struct Candidate<'a> {
     document: Cow<'a, Document>,
     run: Result<ReviewedArrow, String>,
+    mapping_uncertain: bool,
+    energy_fallback: bool,
 }
 
 impl Candidate<'_> {
@@ -98,6 +100,23 @@ impl Candidate<'_> {
     #[doc(hidden)]
     pub fn run(&self) -> Result<&ReviewedArrow, &str> {
         self.run.as_ref().map_err(String::as_str)
+    }
+
+    /// Whether Calculate fell back to the energy review, as the desktop
+    /// dialog's `needs_review` checks. A transition-state sheet with a valid
+    /// map and no bond changes still allows map edits.
+    #[doc(hidden)]
+    pub fn is_energy_mode(&self) -> bool {
+        self.energy_fallback
+    }
+
+    /// Whether the atom mapping is uncertain or failed.
+    /// The desktop dialog's `needs_review` also considers the first run,
+    /// prior acceptance, hydrogen transfers, explicit review of pins,
+    /// unmapped isotope hydrogen, endpoint warnings, and input validation.
+    #[doc(hidden)]
+    pub fn mapping_uncertain(&self) -> bool {
+        self.mapping_uncertain
     }
 }
 
@@ -128,6 +147,21 @@ pub fn review(doc: &Document, arrow: u64, choices: Choices) -> Review<'_> {
     match review_arrow(doc, arrow, choices) {
         Ok(candidate) => Review::Arrow(Box::new(candidate)),
         Err(reason) => Review::Refused(reason),
+    }
+}
+
+/// Whether the mapping is pending, failed, or has an uncertain proposal.
+#[doc(hidden)]
+pub fn proposal_needs_review(mapping: &Mapping) -> bool {
+    match mapping {
+        Mapping::Drawing => false,
+        Mapping::Proposed(proposal) => {
+            !proposal.complete
+                || proposal.multiple_best
+                || proposal.unmatched_reactants != 0
+                || proposal.unmatched_products != 0
+        }
+        Mapping::Finding | Mapping::Failed(_) => true,
     }
 }
 
@@ -227,7 +261,12 @@ fn review_arrow(doc: &Document, arrow: u64, choices: Choices) -> Result<Candidat
         choices.card.free_energy,
         energy_alone,
     );
-    Ok(Candidate { document, run })
+    Ok(Candidate {
+        document,
+        run,
+        mapping_uncertain: proposal_needs_review(&sheet.mapping),
+        energy_fallback: sheet.energy_fallback && sheet.mode == Mode::Energy,
+    })
 }
 
 #[doc(hidden)]

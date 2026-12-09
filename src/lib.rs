@@ -55,6 +55,8 @@ pub mod browser_worker;
 #[doc(hidden)]
 pub mod calculation_model;
 #[doc(hidden)]
+pub mod calculation_result;
+#[doc(hidden)]
 pub mod calculation_stereo;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
@@ -77,6 +79,9 @@ pub(crate) mod native_process;
 pub mod office_addin;
 pub mod path_orbitals;
 pub mod printing;
+#[doc(hidden)]
+pub mod reaction_energy;
+pub mod reaction_profile;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[doc(hidden)]
 pub mod ts_search;

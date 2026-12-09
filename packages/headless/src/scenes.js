@@ -26,7 +26,7 @@ export function createScenes(wasm) {
     showOrbitals: (id, shown) => scene(id).show(shown),
     renderScene: (id, view) => scene(id).render(view),
     // One reaction-path sample of the shown orbitals: { remaining, nearer }.
-    buildScene: (id, ahead) => JSON.parse(scene(id).build(ahead)),
+    buildScene: (id, ahead, keep) => JSON.parse(scene(id).build(ahead, keep)),
     closeScene(id) {
       scenes.get(id)?.free();
       scenes.delete(id);

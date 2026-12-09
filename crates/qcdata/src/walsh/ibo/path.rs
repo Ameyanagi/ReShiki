@@ -35,7 +35,8 @@ impl WalshDiagram {
                 .filter(|xyz| xyz.len() == atoms && xyz.iter().flatten().all(|x| x.is_finite()))
                 .ok_or_else(invalid)?;
             let basis = frame.basis.as_ref().ok_or_else(invalid)?;
-            let s = overlap::matrix(basis, &xyz, basis, &xyz, &canceled)?;
+            let cutoff = self.primitive_cutoff.unwrap_or(overlap::UNSCREENED);
+            let s = overlap::screened(basis, &xyz, basis, &xyz, cutoff, &canceled)?;
             let ao_atom: Vec<_> = basis
                 .shells
                 .iter()

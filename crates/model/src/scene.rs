@@ -44,6 +44,13 @@ pub enum Primitive {
         primitive: Box<Primitive>,
     },
     Picture(Box<crate::graphics::Graphic>),
+    /// A placed MO diagram level's ink: vector export groups it under the
+    /// level's orbital, over a transparent box a reader can click; other
+    /// backends draw `primitives` alone.
+    MoLevel {
+        level: Box<crate::graphics::mo_diagram::MoLevel>,
+        primitives: Vec<Primitive>,
+    },
     /// Text runs ([`Primitive::Text`]) turned `angle` degrees clockwise
     /// about `pivot`.
     Rotated {
@@ -1513,6 +1520,11 @@ pub fn label_ink_boxes(runs: &[Primitive]) -> Vec<(Point, Point)> {
                     .map(|(lo, hi)| (position.offset(lo.x, lo.y), position.offset(hi.x, hi.y))),
             ),
             Primitive::Opacity { alpha, primitive } if *alpha > 0. => collect(primitive, boxes),
+            Primitive::MoLevel { primitives, .. } => {
+                for run in primitives {
+                    collect(run, boxes);
+                }
+            }
             // The upright box around each turned glyph box.
             Primitive::Rotated {
                 pivot,
@@ -3168,12 +3180,19 @@ pub(crate) fn glow_primitive(
 const GLOW_ALPHA: f32 = 0.9;
 /// `primitive` at `opacity`, or as it is when opaque.
 fn see_through(primitive: Primitive, opacity: Option<f32>) -> Primitive {
-    match opacity {
-        Some(alpha) => Primitive::Opacity {
+    match (opacity, primitive) {
+        // Each stroke fades on its own, so overlaps composite as before.
+        (Some(_), Primitive::MoLevel { level, primitives }) => Primitive::MoLevel {
+            level,
+            primitives: (primitives.into_iter())
+                .map(|p| see_through(p, opacity))
+                .collect(),
+        },
+        (Some(alpha), primitive) => Primitive::Opacity {
             alpha,
             primitive: Box::new(primitive),
         },
-        None => primitive,
+        (None, primitive) => primitive,
     }
 }
 /// `commands` filled with `gradient` from its start color into `fill`, in
@@ -3411,27 +3430,34 @@ fn push_junctions(
         use crate::graphics::PathCommand;
         let mut batches: std::collections::BTreeMap<u32, Vec<PathCommand>> = Default::default();
         for (bond_index, points) in junction.parts {
-            let parts = crate::crossings::cut(
-                vec![Primitive::Polygon(points)],
-                crossing_gaps
-                    .get(bond_index)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-            );
+            let gaps = crossing_gaps
+                .get(bond_index)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let outline = Primitive::Polygon(points);
             let parts = if let Some(bond) = doc.bonds.get(bond_index) {
-                opacity.bond_parts(doc, bond, parts)
+                let rounded_cut = !gaps.is_empty() && bond.display == "plain";
+                let cut = crate::crossings::cut_bond(outline, gaps, rounded_cut);
+                opacity.bond_parts(doc, bond, cut, rounded_cut)
             } else {
-                parts
+                crate::crossings::cut(vec![outline], gaps)
             };
             for part in parts {
                 let (alpha, part) = take_opacity(part);
-                if let Primitive::Polygon(points) = part
+                if let Primitive::Polygon(points) = &part
                     && let Some(first) = points.first()
                 {
                     let commands = batches.entry(alpha.to_bits()).or_default();
                     commands.push(PathCommand::Move(*first));
                     commands.extend(points.iter().skip(1).copied().map(PathCommand::Line));
                     commands.push(PathCommand::Close);
+                } else if let Primitive::Path {
+                    commands,
+                    filled: true,
+                    ..
+                } = part
+                {
+                    batches.entry(alpha.to_bits()).or_default().extend(commands);
                 }
             }
         }
@@ -3659,7 +3685,11 @@ fn push_arrows_and_annotations(
         options.paint(a.id, out, |out| push_annotation(out, a, cell_text));
     }
 }
-fn push_annotation(out: &mut Vec<Primitive>, a: &crate::document::Annotation, cell_text: bool) {
+pub(crate) fn push_annotation(
+    out: &mut Vec<Primitive>,
+    a: &crate::document::Annotation,
+    cell_text: bool,
+) {
     let layout = if cell_text {
         crate::typography::cell_layout(&a.text, &a.format)
     } else {
@@ -3899,6 +3929,7 @@ fn bond_frame<'a>(scene: BondScene<'a, '_>, b: &Bond) -> Option<BondFrame<'a>> {
 struct BondPiece {
     primitive: Primitive,
     depth: Option<projected_bonds::RailDepth>,
+    flat_cut: bool,
 }
 impl BondPiece {
     /// A non-rail piece, painted with the bond's own depth.
@@ -3906,6 +3937,7 @@ impl BondPiece {
         Self {
             primitive,
             depth: None,
+            flat_cut: false,
         }
     }
 }
@@ -3990,7 +4022,7 @@ fn push_bond(
     if let Some(length) = frame.head {
         head(&mut pieces, tip, ux, uy, length);
     }
-    finish_bond_paint(scene, out, b, bond_index, bond_start, pieces, ink_sources);
+    finish_bond_paint(scene, out, b, bond_index, pieces, ink_sources);
     collect_joined_outlines(scene, out, joined, bond_start, b);
     recolor_bond(out, bond_start, b);
 }
@@ -4002,7 +4034,6 @@ fn finish_bond_paint(
     out: &mut Vec<Primitive>,
     b: &Bond,
     bond_index: usize,
-    bond_start: usize,
     pieces: Vec<BondPiece>,
     ink_sources: Option<&mut Vec<(DepthField, Vec<Primitive>)>>,
 ) {
@@ -4016,24 +4047,35 @@ fn finish_bond_paint(
             sources.push((field, vec![piece.primitive.clone()]));
         }
     }
-    if !scene.opacity.has_visibility() {
+    let gaps = scene
+        .crossing_gaps
+        .get(bond_index)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let has_visibility = scene.opacity.has_visibility();
+    if gaps.is_empty() && !has_visibility {
         out.extend(pieces.into_iter().map(|piece| piece.primitive));
-        cut_bond_crossings(scene, out, bond_index, bond_start);
-    } else {
-        for BondPiece { primitive, depth } in pieces {
-            let cut = crate::crossings::cut(
-                vec![primitive],
+        return;
+    }
+    let round_cuts = !gaps.is_empty() && b.display == "plain";
+    for BondPiece {
+        primitive,
+        depth,
+        flat_cut,
+    } in pieces
+    {
+        let rounded_cut = round_cuts && !flat_cut;
+        let cut = crate::crossings::cut_bond(primitive, gaps, rounded_cut);
+        if !has_visibility {
+            out.extend(cut);
+        } else if let Some(rail) = depth {
+            out.extend(
                 scene
-                    .crossing_gaps
-                    .get(bond_index)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
+                    .opacity
+                    .rail_parts(scene.doc, b, &rail, cut, rounded_cut),
             );
-            if let Some(rail) = depth {
-                out.extend(scene.opacity.rail_parts(scene.doc, b, &rail, cut));
-            } else {
-                out.extend(scene.opacity.bond_parts(scene.doc, b, cut));
-            }
+        } else {
+            out.extend(scene.opacity.bond_parts(scene.doc, b, cut, rounded_cut));
         }
     }
 }
@@ -4342,7 +4384,11 @@ fn push_bond_rails(
                 },
             )
         };
-        pieces.push(BondPiece { primitive, depth });
+        pieces.push(BondPiece {
+            primitive,
+            depth,
+            flat_cut: false,
+        });
     }
     if b.order == 4
         && !arcs.contains(b.a, b.b)
@@ -4451,18 +4497,6 @@ fn stroked_outline(
     }
     parts
 }
-fn cut_bond_crossings(
-    scene: BondScene<'_, '_>,
-    out: &mut Vec<Primitive>,
-    bond_index: usize,
-    bond_start: usize,
-) {
-    let BondScene { crossing_gaps, .. } = scene;
-    if let Some(gaps) = crossing_gaps.get(bond_index).filter(|g| !g.is_empty()) {
-        let bond_primitives = out.drain(bond_start..).collect();
-        out.extend(crate::crossings::cut(bond_primitives, gaps));
-    }
-}
 fn collect_joined_outlines(
     scene: BondScene<'_, '_>,
     out: &mut Vec<Primitive>,
@@ -4475,7 +4509,7 @@ fn collect_joined_outlines(
         use crate::graphics::PathCommand;
         let mut secondary = Vec::new();
         for primitive in out.drain(bond_start..) {
-            let (alpha, primitive) = take_opacity(primitive);
+            let (alpha, mut primitive) = take_opacity(primitive);
             if let Primitive::Polygon(points) = primitive {
                 if let Some(first) = points.first() {
                     let commands = joined.fills.entry((b.color, alpha.to_bits())).or_default();
@@ -4483,6 +4517,19 @@ fn collect_joined_outlines(
                     commands.extend(points.iter().skip(1).copied().map(PathCommand::Line));
                     commands.push(PathCommand::Close);
                 }
+            } else if let Primitive::Path {
+                commands,
+                style,
+                filled: true,
+            } = &mut primitive
+                && style.width_pt == 0.
+            {
+                // Cap contours and adjoining outlines share one fill.
+                joined
+                    .fills
+                    .entry((b.color, alpha.to_bits()))
+                    .or_default()
+                    .append(commands);
             } else if let Primitive::Polyline { points, width, .. } = &primitive
                 && let &[first, last] = points.as_slice()
             {
@@ -4572,11 +4619,14 @@ pub(crate) fn dative_head_length(span: f32) -> f32 {
 fn head(pieces: &mut Vec<BondPiece>, tip: Point, ux: f32, uy: f32, length: f32) {
     let half = length * DATIVE_HEAD_HALF_WIDTH / DATIVE_HEAD_LENGTH;
     let base = tip.offset(-ux * length, -uy * length);
-    pieces.push(BondPiece::plain(Primitive::Polygon(vec![
-        tip,
-        base.offset(-uy * half, ux * half),
-        base.offset(uy * half, -ux * half),
-    ])));
+    pieces.push(BondPiece {
+        flat_cut: true,
+        ..BondPiece::plain(Primitive::Polygon(vec![
+            tip,
+            base.offset(-uy * half, ux * half),
+            base.offset(uy * half, -ux * half),
+        ]))
+    });
 }
 /// The corners of a [`Primitive::Polyline`]'s ink: its butt ends and the
 /// tips of the mitres within the limit, where the bond outlines had theirs.
@@ -4635,6 +4685,11 @@ pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
             Primitive::Picture(g) => {
                 let (lo, hi) = g.bounds();
                 points.extend([lo, hi]);
+            }
+            Primitive::MoLevel { primitives, .. } => {
+                let (lo, hi) = bounds(primitives);
+                let pad = STYLE.world(4.);
+                points.extend([lo.offset(pad, pad), hi.offset(-pad, -pad)]);
             }
             Primitive::Rotated {
                 pivot,

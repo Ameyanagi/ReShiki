@@ -1,79 +1,179 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/hotplate",
- "revision": 1,
- "family": "hotplate",
- "variant": {},
- "names": {
-  "en": "Stirrer hotplate",
-  "ja": "ホットスターラー"
- },
- "category": "heating",
- "keywords": [
-  "hotplate",
-  "heating and cooling"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "grounded": true,
- "shapes": [
-  {
-   "layer": "back",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    215,
-    220,
-    224
-   ],
-   "id": "shape-1",
-   "path": "M-78 0L78 0A2 2 0 0 1 80 2L80 8A2 2 0 0 1 78 10L-78 10A2 2 0 0 1 -80 8L-80 2A2 2 0 0 1 -78 0Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/hotplate",
+  "revision": 2,
+  "family": "hotplate",
+  "variant": {},
+  "names": {
+    "en": "Stirrer hotplate",
+    "ja": "ホットスターラー"
   },
-  {
-   "layer": "back",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    154,
-    163,
-    170
-   ],
-   "id": "shape-2",
-   "path": "M-81 10L81 10A5 5 0 0 1 86 15L86 67A5 5 0 0 1 81 72L-81 72A5 5 0 0 1 -86 67L-86 15A5 5 0 0 1 -81 10Z"
+  "category": "heating",
+  "keywords": [
+    "hotplate",
+    "heating and cooling"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "back",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    215,
-    220,
-    224
-   ],
-   "id": "shape-3",
-   "path": "M-41 42A9 9 0 0 1 -59 42A9 9 0 0 1 -41 42Z"
-  },
-  {
-   "layer": "back",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    215,
-    220,
-    224
-   ],
-   "id": "shape-4",
-   "path": "M59 42A9 9 0 0 1 41 42A9 9 0 0 1 59 42Z"
-  },
-  {
-   "layer": "back",
-   "material": "ink",
-   "role": "solid",
-   "id": "shape-5",
-   "path": "M-20 30L20 30A2 2 0 0 1 22 32L22 50A2 2 0 0 1 20 52L-20 52A2 2 0 0 1 -22 50L-22 32A2 2 0 0 1 -20 30Z"
-  }
- ]
+  "units": "mm",
+  "grounded": true,
+  "shapes": [
+    {
+      "id": "feet",
+      "layer": "back",
+      "depth": 0,
+      "material": "rubber",
+      "color": [
+        72,
+        76,
+        82
+      ],
+      "role": "solid",
+      "path": "M-64.2 67H-51.8A1.8 1.8 0 0 1 -50 68.8V69.7A1.8 1.8 0 0 1 -51.8 71.5H-64.2A1.8 1.8 0 0 1 -66 69.7V68.8A1.8 1.8 0 0 1 -64.2 67ZM51.8 67H64.2A1.8 1.8 0 0 1 66 68.8V69.7A1.8 1.8 0 0 1 64.2 71.5H51.8A1.8 1.8 0 0 1 50 69.7V68.8A1.8 1.8 0 0 1 51.8 67Z"
+    },
+    {
+      "id": "neck",
+      "layer": "back",
+      "depth": 0,
+      "material": "metal",
+      "color": [
+        172,
+        180,
+        188
+      ],
+      "role": "solid",
+      "path": "M-66 8.5H66V13H-66Z"
+    },
+    {
+      "id": "top-plate",
+      "layer": "back",
+      "depth": 1,
+      "material": "porcelain",
+      "color": [
+        248,
+        249,
+        250
+      ],
+      "role": "solid",
+      "path": "M-71.8 0H71.8A2.2 2.2 0 0 1 74 2.2V6.3A2.2 2.2 0 0 1 71.8 8.5H-71.8A2.2 2.2 0 0 1 -74 6.3V2.2A2.2 2.2 0 0 1 -71.8 0Z"
+    },
+    {
+      "id": "chassis",
+      "layer": "back",
+      "depth": 1,
+      "material": "metal",
+      "color": [
+        220,
+        225,
+        230
+      ],
+      "role": "solid",
+      "path": "M-72 13H72L80 62A5 5 0 0 1 75 67H-75A5 5 0 0 1 -80 62Z"
+    },
+    {
+      "id": "panel",
+      "layer": "back",
+      "depth": 2,
+      "material": "metal",
+      "color": [
+        236,
+        240,
+        243
+      ],
+      "role": "solid",
+      "path": "M-62 22H62A4 4 0 0 1 66 26V54A4 4 0 0 1 62 58H-62A4 4 0 0 1 -66 54V26A4 4 0 0 1 -62 22Z"
+    },
+    {
+      "id": "knob-heat",
+      "layer": "back",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        244,
+        246,
+        248
+      ],
+      "role": "solid",
+      "path": "M-48.5 41A10.5 10.5 0 1 0 -27.5 41A10.5 10.5 0 1 0 -48.5 41Z"
+    },
+    {
+      "id": "knob-stir",
+      "layer": "back",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        244,
+        246,
+        248
+      ],
+      "role": "solid",
+      "path": "M27.5 41A10.5 10.5 0 1 0 48.5 41A10.5 10.5 0 1 0 27.5 41Z"
+    },
+    {
+      "id": "knob-marks",
+      "layer": "back",
+      "depth": 4,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-44.2 41A6.2 6.2 0 1 0 -31.8 41A6.2 6.2 0 1 0 -44.2 41ZM-38 41L-33 35.5M31.8 41A6.2 6.2 0 1 0 44.2 41A6.2 6.2 0 1 0 31.8 41ZM38 41L42.5 35.5"
+    },
+    {
+      "id": "dial-ticks",
+      "layer": "back",
+      "depth": 4,
+      "material": "ink",
+      "role": "fine",
+      "detail": "full",
+      "path": "M-46.627 49.627L-48.182 51.182M-50.2 41L-52.4 41M-46.627 32.373L-48.182 30.818M-38 28.8L-38 26.6M-29.373 32.373L-27.818 30.818M-25.8 41L-23.6 41M-29.373 49.627L-27.818 51.182M29.373 49.627L27.818 51.182M25.8 41L23.6 41M29.373 32.373L27.818 30.818M38 28.8L38 26.6M46.627 32.373L48.182 30.818M50.2 41L52.4 41M46.627 49.627L48.182 51.182"
+    },
+    {
+      "id": "led-heat",
+      "layer": "back",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        226,
+        122,
+        62
+      ],
+      "role": "solid",
+      "path": "M-16.6 34A2.6 2.6 0 1 0 -11.4 34A2.6 2.6 0 1 0 -16.6 34Z"
+    },
+    {
+      "id": "led-stir",
+      "layer": "back",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        86,
+        168,
+        108
+      ],
+      "role": "solid",
+      "path": "M11.4 34A2.6 2.6 0 1 0 16.6 34A2.6 2.6 0 1 0 11.4 34Z"
+    },
+    {
+      "id": "power-switch",
+      "layer": "back",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        108,
+        114,
+        122
+      ],
+      "role": "solid",
+      "path": "M-4 43H4A1.5 1.5 0 0 1 5.5 44.5V50A1.5 1.5 0 0 1 4 51.5H-4A1.5 1.5 0 0 1 -5.5 50V44.5A1.5 1.5 0 0 1 -4 43Z"
+    },
+    {
+      "id": "switch-split",
+      "layer": "back",
+      "depth": 4,
+      "material": "ink",
+      "role": "fine",
+      "path": "M0 43V51.5"
+    }
+  ]
 }

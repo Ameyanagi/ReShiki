@@ -2,14 +2,94 @@
 use super::species::{display_formula, drawn_name, species_formula};
 use crate::{
     document::Document,
-    qcdata::{MappedAtom, TransitionStateContext, TransitionStateMapping},
+    qcdata::{
+        CalcResult, MappedAtom, TransitionStateContext, TransitionStateMapping, TransitionStateRun,
+    },
     reactions::{
-        self, Participant, Reaction, Role,
-        ts_plan::{DihydrogenMapping, Side, TsPlan},
+        self, Participant, Reaction, Role, review,
+        ts_plan::{self, DihydrogenMapping, Side, TsPlan, TsPlanError},
     },
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+
+/// Whether the arrow can take reaction roles.
+pub use crate::reactions::review::scheme::reaction_arrow as is_reaction_arrow;
+
+pub use crate::reactions::review::scheme::{
+    arrow_has_resting_state, path_resting_states, preview as scheme_preview,
+};
+
+/// The arrow if the launch atoms still belong to one of its drawn endpoints,
+/// or to a 2→2 search's encounter complex of both reactants.
+pub fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
+    if !is_reaction_arrow(doc, arrow) {
+        return None;
+    }
+    let reaction = crate::reaction_mapping::reaction(doc, arrow).ok()?;
+    let mut linked = atoms.iter().flatten().peekable();
+    linked.peek()?;
+    let side = |side: &[crate::reactions::Participant]| {
+        linked.clone().all(|id| {
+            side.iter()
+                .any(|participant| participant.atoms.contains(id))
+        })
+    };
+    let complex = reaction.reactants.len() == 2 && side(&reaction.reactants);
+    (complex
+        || reaction
+            .reactants
+            .iter()
+            .chain(&reaction.products)
+            .any(|participant| linked.clone().all(|id| participant.atoms.contains(id))))
+    .then_some(arrow)
+}
+
+/// The arrow's review plan, including hydrogen supplied by the drawn conditions.
+pub fn current_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
+    let drawn = ts_plan::plan_for_review(doc, arrow);
+    if drawn.is_ok() {
+        return drawn;
+    }
+    let Ok(reaction) = reactions::preview(doc, arrow) else {
+        return drawn;
+    };
+    if review::hydrogen_conditions(doc, &reaction).next().is_none() {
+        return drawn;
+    }
+    let (inputs, _) = review::species::inputs(doc, &reaction).map_err(TsPlanError::Unsupported)?;
+    review::species::review_plan(doc, arrow, &inputs)
+}
+
+/// Whether the recorded search still describes the arrow and both drawn endpoints.
+pub fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
+    let (Some(arrow), Some(context)) = (search.arrow, &search.context) else {
+        return true;
+    };
+    let Ok(reaction) = crate::reaction_mapping::reaction(doc, arrow) else {
+        return true;
+    };
+    let Ok(plan) = current_plan(doc, arrow) else {
+        return true;
+    };
+    // Fresh means the saved route still fits the drawing: the same bonds
+    // change and each atom gives and gets as many H. Which donor fed which
+    // acceptor was the run's own choice, pinned or by least motion, and is
+    // not solved again here.
+    let drawn = mapping(doc, &plan);
+    drawn.formed != search.mapping.formed
+        || drawn.broken != search.mapping.broken
+        || !same_hydrogen_sites(&drawn, &search.mapping)
+        || context.reactant_chemistry != endpoint_chemistry(doc, reaction, Role::Reactant)
+        || context.product_chemistry != endpoint_chemistry(doc, reaction, Role::Product)
+}
+
+/// The current TS arrow eligible for reaction-row placement.
+pub fn placement_arrow(doc: &Document, result: &CalcResult) -> Option<u64> {
+    let search = super::ts::saved_search(result)?;
+    let arrow = search.arrow?;
+    (!saved_search_stale(doc, search)).then_some(arrow)
+}
 
 pub fn mapping(doc: &Document, plan: &TsPlan) -> TransitionStateMapping {
     let (formed, broken) = match plan.start {

@@ -9,6 +9,7 @@ Commands:
   analyze         Print molecular properties as one JSON line
   predict-nmr     Print predicted NMR shifts as one JSON line
   calculate       Print a compact xTB calculation summary as one JSON line
+  conformers      Search for conformers and write a ranked XYZ ensemble
   read-output     Print quantum chemistry job summaries and calculated values as one JSON line
   export-input    Write a quantum-chemistry input from an XYZ structure
   name            Print the systematic name of a structure
@@ -35,8 +36,8 @@ Examples:
 
 Output:
   stdout carries only the result: a file, a text report, one JSON line, or one receipt
-  line with --receipt. With -o FILE and no --receipt it stays empty, except
-  render-orbital, which prints one JSON line after writing the image.
+  line with --receipt. With -o FILE and no --receipt it usually stays empty.
+  conformers and ts --rsk print text summaries. render-orbital prints one JSON line.
   Warnings and errors go to stderr.
 
 Exit status:
