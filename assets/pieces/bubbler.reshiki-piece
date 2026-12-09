@@ -1,134 +1,132 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/bubbler",
- "revision": 1,
- "family": "bubbler",
- "variant": {},
- "names": {
-  "en": "Oil bubbler",
-  "ja": "バブラー"
- },
- "category": "addition",
- "keywords": [
-  "bubbler",
-  "addition and gas"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-1",
-   "path": "M-11 -70L-11 40A11 11 0 0 0 11 40L11 -70Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/bubbler",
+  "revision": 2,
+  "family": "bubbler",
+  "variant": {},
+  "names": {
+    "en": "Oil bubbler",
+    "ja": "バブラー"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-2",
-   "path": "M11 -69L4 -76L4 -84L-4 -84L-4 -76L-11 -69Z"
+  "category": "addition",
+  "keywords": [
+    "bubbler",
+    "addition and gas"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-3",
-   "path": "M3.4 -81L3.4 -91L4.7 -91L3.4 -95.5L4.7 -95.5L3.4 -100L4.6 -100L3.2 -104L-3.2 -104L-4.6 -100L-3.4 -100L-4.7 -95.5L-3.4 -95.5L-4.7 -91L-3.4 -91L-3.4 -81Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-4",
-   "path": "M-9 -57.6L-22 -57.6L-22 -50.4L-9 -50.4Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-5",
-   "path": "M-19 -57.4L-29 -57.4L-29 -58.7L-33.5 -57.4L-33.5 -58.7L-38 -57.4L-38 -58.6L-42 -57.2L-42 -50.8L-38 -49.4L-38 -50.6L-33.5 -49.3L-33.5 -50.6L-29 -49.3L-29 -50.6L-19 -50.6Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-6",
-   "path": "M-2.6 -54L-2.6 42"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-7",
-   "path": "M2.6 -54L2.6 42"
-  }
- ],
- "joints": [
-  {
-   "id": "barb-1",
-   "gender": "M",
-   "at": [
-    0,
-    -104
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "kind": "plug",
-   "family": "hose",
-   "size_mm": 7
-  },
-  {
-   "id": "barb-2",
-   "gender": "M",
-   "at": [
-    -42,
-    -54
-   ],
-   "dir": [
-    -1,
-    0
-   ],
-   "kind": "plug",
-   "family": "hose",
-   "size_mm": 7
-  }
- ],
- "params": [
-  {
-   "id": "fill",
-   "names": {
-    "en": "Liquid level"
-   },
-   "kind": "fill",
-   "liquid": "body",
-   "default": 0
-  },
-  {
-   "id": "liquid-color",
-   "names": {
-    "en": "Liquid color"
-   },
-   "kind": "color",
-   "liquid": "body",
-   "default": [
-    79,
-    143,
-    208
-   ]
-  }
- ],
- "liquids": [
-  {
-   "id": "body",
-   "region": "M -9.7 -70 L -9.7 38.7 L -9.64686 39.71393 L -9.48803 40.71674 L -9.22525 41.69746 L -8.86139 42.64535 L -8.40045 43.55 L -7.84746 44.40152 L -7.2085 45.19057 L -6.49057 45.9085 L -5.70152 46.54746 L -4.85 47.10045 L -3.94535 47.56139 L -2.99746 47.92525 L -2.01674 48.18803 L -1.01393 48.34686 L 0 48.4 L 1.01393 48.34686 L 2.01674 48.18803 L 2.99746 47.92525 L 3.94535 47.56139 L 4.85 47.10045 L 5.70152 46.54746 L 6.49057 45.9085 L 7.2085 45.19057 L 7.84746 44.40152 L 8.40045 43.55 L 8.86139 42.64535 L 9.22525 41.69746 L 9.48803 40.71674 L 9.64686 39.71393 L 9.7 38.7 L 9.7 -70 Z"
-  }
- ]
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "body",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-12.5 -70.0L-12.5 38.0A12.5 12.5 0 0 0 12.5 38.0L12.5 -70.0C12.5 -77.0 4.5 -78.0 4.5 -84.0L4.5 -88.0H-4.5L-4.5 -84.0C-4.5 -78.0 -12.5 -77.0 -12.5 -70.0Z"
+    },
+    {
+      "id": "barb-top",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M3.2 -86L3.2 -91.18L4.25 -91.18L3.05 -94.553L4.25 -94.553L3.05 -97.927L4.25 -97.927L3.05 -101.3L3.85 -101.3L2.4 -104.5L-2.4 -104.5L-3.85 -101.3L-3.05 -101.3L-4.25 -97.927L-3.05 -97.927L-4.25 -94.553L-3.05 -94.553L-4.25 -91.18L-3.2 -91.18L-3.2 -86Z"
+    },
+    {
+      "id": "side-stub",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-22.5 -57.5H-10.5V-50.5H-22.5Z"
+    },
+    {
+      "id": "barb-side",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-21 -57.2L-26.18 -57.2L-26.18 -58.25L-29.553 -57.05L-29.553 -58.25L-32.927 -57.05L-32.927 -58.25L-36.3 -57.05L-36.3 -57.85L-39.5 -56.4L-39.5 -51.6L-36.3 -50.15L-36.3 -50.95L-32.927 -49.75L-32.927 -50.95L-29.553 -49.75L-29.553 -50.95L-26.18 -49.75L-26.18 -50.8L-21 -50.8Z"
+    },
+    {
+      "id": "dip-tube",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-2.6 -85.0L-2.6 -46.0C-6.2 -44.0 -6.2 -32.0 -2.6 -30.0L-2.6 37.5H2.6L2.6 -30.0C6.2 -32.0 6.2 -44.0 2.6 -46.0L2.6 -85.0"
+    },
+    {
+      "id": "bubbles",
+      "layer": "inner",
+      "depth": 2,
+      "material": "ink",
+      "role": "fine",
+      "detail": "full",
+      "path": "M4.1 31A1.4 1.4 0 1 0 6.9 31A1.4 1.4 0 1 0 4.1 31ZM6.1 24.5A1.1 1.1 0 1 0 8.3 24.5A1.1 1.1 0 1 0 6.1 24.5Z"
+    }
+  ],
+  "joints": [
+    {
+      "id": "barb-1",
+      "kind": "plug",
+      "family": "hose",
+      "gender": "M",
+      "size_mm": 7,
+      "at": [
+        0.0,
+        -104.5
+      ],
+      "dir": [
+        0.0,
+        -1.0
+      ]
+    },
+    {
+      "id": "barb-2",
+      "kind": "plug",
+      "family": "hose",
+      "gender": "M",
+      "size_mm": 7,
+      "at": [
+        -39.5,
+        -54.0
+      ],
+      "dir": [
+        -1.0,
+        0.0
+      ]
+    }
+  ],
+  "params": [
+    {
+      "id": "fill",
+      "names": {
+        "en": "Oil level",
+        "ja": "オイル液面"
+      },
+      "kind": "fill",
+      "liquid": "body",
+      "default": 0.32
+    },
+    {
+      "id": "liquid-color",
+      "names": {
+        "en": "Liquid color",
+        "ja": "液の色"
+      },
+      "kind": "color",
+      "liquid": "body",
+      "default": [
+        230,
+        206,
+        134
+      ]
+    }
+  ],
+  "liquids": [
+    {
+      "id": "body",
+      "region": "M-11.4 -24.0L-11.4 38.0A11.4 11.4 0 0 0 11.4 38.0L11.4 -24.0Z"
+    }
+  ]
 }

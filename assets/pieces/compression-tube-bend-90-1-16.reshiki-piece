@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-tube-bend-90-1-16",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-tube",
   "variant": {
     "geometry": "90° bend",
@@ -115,7 +115,7 @@
       "id": "tube-wall",
       "layer": "body",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M0 -0.79375H60M0 0.79375H60",
       "depth": 2,
       "part": "inlet"
@@ -124,7 +124,7 @@
       "id": "tube-wall-bend",
       "layer": "body",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M60 -0.79375A12.79375 12.79375 0 0 1 72.79375 12M60 0.79375A11.20625 11.20625 0 0 1 71.20625 12",
       "depth": 2,
       "part": "bend-offset"
@@ -133,7 +133,7 @@
       "id": "tube-wall-outlet",
       "layer": "body",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M72.79375 12V64M71.20625 12V64",
       "depth": 2,
       "part": "outlet"
@@ -142,7 +142,7 @@
       "id": "section-wall",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M0 -0.54375H60M0 0.54375H60",
       "when": {
         "view": [
@@ -156,7 +156,7 @@
       "id": "section-wall-bend",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M60 -0.54375A12.54375 12.54375 0 0 1 72.54375 12M60 0.54375A11.45625 11.45625 0 0 1 71.45625 12",
       "when": {
         "view": [
@@ -170,7 +170,7 @@
       "id": "section-wall-outlet",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M72.54375 12V64M71.45625 12V64",
       "when": {
         "view": [
@@ -184,7 +184,7 @@
       "id": "rim-edges",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M0 -0.79375V-0.54375M0 0.54375V0.79375",
       "depth": 2,
       "part": "inlet"
@@ -193,7 +193,7 @@
       "id": "rim-edges-outlet",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M71.20625 64H71.45625M72.54375 64H72.79375",
       "depth": 2,
       "part": "outlet"

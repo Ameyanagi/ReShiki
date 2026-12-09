@@ -929,3 +929,72 @@ fn tube_ends_are_two_different_plugs() {
         "Joint \"b\" needs a positive size."
     );
 }
+
+#[test]
+fn card_mode_uses_flat_joints_and_icon_level_interiors() {
+    let dimroth = super::builtin::find("reshiki/dimroth-15").unwrap();
+    let instance = Instance::new(&dimroth, Affine::scale(SCALE, [0., 0.]));
+    let full = paint_plan(std::slice::from_ref(&instance), Settings::default()).unwrap();
+    let card = paint_plan(
+        std::slice::from_ref(&instance),
+        Settings {
+            card: true,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let hatch_lines = |paths: &[PlanPath]| {
+        paths
+            .iter()
+            .filter(|p| {
+                p.material == Material::Frosted
+                    && p.ink == Ink::Stroke(Weight::Hatch)
+                    && p.style == Some(StyleKind::Line)
+            })
+            .count()
+    };
+    assert!(hatch_lines(&full) >= 2, "full view hatches taper joints");
+    assert_eq!(
+        hatch_lines(&card),
+        0,
+        "card view uses flat unhatched joints"
+    );
+    // Card view swaps full 20-turn fine coil for simplified 6-turn detail coil.
+    assert!(full.iter().any(|p| p.ink == Ink::Stroke(Weight::Fine)));
+    assert!(!card.iter().any(|p| p.ink == Ink::Stroke(Weight::Fine)));
+    let full_points: usize = full.iter().map(|p| p.path.len()).sum();
+    let card_points: usize = card.iter().map(|p| p.path.len()).sum();
+    assert!(card_points < full_points, "{card_points} vs {full_points}");
+}
+
+#[test]
+fn drip_tip_extends_unseated_cone_and_rejects_sockets() {
+    let dimroth = super::builtin::find("reshiki/dimroth-15").unwrap();
+    let mut inst = Instance::new(&dimroth, Affine::scale(SCALE, [0., 0.]));
+    let max_y = |paths: &[PlanPath]| {
+        paths
+            .iter()
+            .flat_map(|p| flatten(&p.path))
+            .flat_map(|(pts, _)| pts)
+            .map(|p| p[1])
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let unseated_y = max_y(&paint_plan(std::slice::from_ref(&inst), Settings::default()).unwrap());
+    inst.seated.insert("bottom".into());
+    let seated_y = max_y(&paint_plan(&[inst], Settings::default()).unwrap());
+    assert!(
+        unseated_y > seated_y + 20. * SCALE,
+        "unseated cone extends into bevelled drip tip ({unseated_y} vs {seated_y})"
+    );
+    let err = rejects(|v| v["joints"][0]["drip_tip"] = json!(true));
+    assert!(err.contains("drip tip"), "{err}");
+}
+
+#[test]
+fn fine_role_requires_preview_format_zero() {
+    let err = rejects(|v| {
+        v["format_version"] = json!(1);
+        v["shapes"][0]["role"] = json!("fine");
+    });
+    assert!(err.contains("preview"), "{err}");
+}

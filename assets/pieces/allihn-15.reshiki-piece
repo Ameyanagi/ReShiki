@@ -1,158 +1,180 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/allihn-15",
- "revision": 1,
- "family": "allihn",
- "variant": {
-  "joint": "15/25"
- },
- "names": {
-  "en": "Allihn condenser",
-  "ja": "アリーン冷却管"
- },
- "category": "condenser",
- "keywords": [
-  "allihn",
-  "condensers"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "shapes": [
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-1",
-   "path": "M-5 -11.6L-5 -3.4L5 -3.4L5 -11.6Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/allihn-15",
+  "revision": 2,
+  "family": "allihn",
+  "variant": {
+    "joint": "15/25"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-2",
-   "path": "M5 -4L5 -203L-5 -203L-5 -4Z"
+  "names": {
+    "en": "Allihn condenser",
+    "ja": "アリーン冷却管"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-3",
-   "path": "M5 -16L12 -26L12 -166L5 -176L-5 -176L-12 -166L-12 -26L-5 -16Z"
+  "category": "condenser",
+  "keywords": [
+    "allihn",
+    "condensers"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-4",
-   "path": "M-6.5 -202.2L-6.5 -200L6.5 -200L6.5 -202.2Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-5",
-   "path": "M8 -34.6L20 -34.6L20 -33.3L24.5 -34.6L24.5 -33.3L29 -34.6L29 -33.4L33 -34.8L33 -41.2L29 -42.6L29 -41.4L24.5 -42.7L24.5 -41.4L20 -42.7L20 -41.4L8 -41.4Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-6",
-   "path": "M8 -160.6L20 -160.6L20 -159.3L24.5 -160.6L24.5 -159.3L29 -160.6L29 -159.4L33 -160.8L33 -167.2L29 -168.6L29 -167.4L24.5 -168.7L24.5 -167.4L20 -168.7L20 -167.4L8 -167.4Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-7",
-   "path": "M5 -176L5 -168.48A9 9 0 0 1 5 -153.52L5 -138.48A9 9 0 0 1 5 -123.52L5 -108.48A9 9 0 0 1 5 -93.52L5 -78.48A9 9 0 0 1 5 -63.52L5 -48.48A9 9 0 0 1 5 -33.52L5 -26"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-8",
-   "path": "M-5 -176L-5 -168.48A9 9 0 0 0 -5 -153.52L-5 -138.48A9 9 0 0 0 -5 -123.52L-5 -108.48A9 9 0 0 0 -5 -93.52L-5 -78.48A9 9 0 0 0 -5 -63.52L-5 -48.48A9 9 0 0 0 -5 -33.52L-5 -26"
-  }
- ],
- "joints": [
-  {
-   "id": "bottom",
-   "gender": "M",
-   "at": [
-    0,
-    0
-   ],
-   "dir": [
-    0,
-    1
-   ],
-   "kind": "taper",
-   "size": "15/25",
-   "draw": "standard"
-  },
-  {
-   "id": "top",
-   "gender": "F",
-   "at": [
-    0,
-    -231
-   ],
-   "dir": [
-    0,
-    -1
-   ],
-   "kind": "taper",
-   "size": "15/25",
-   "draw": "standard"
-  },
-  {
-   "id": "barb-1",
-   "gender": "M",
-   "at": [
-    33,
-    -38
-   ],
-   "dir": [
-    1,
-    0
-   ],
-   "kind": "plug",
-   "family": "hose",
-   "size_mm": 7
-  },
-  {
-   "id": "barb-2",
-   "gender": "M",
-   "at": [
-    33,
-    -164
-   ],
-   "dir": [
-    1,
-    0
-   ],
-   "kind": "plug",
-   "family": "hose",
-   "size_mm": 7
-  }
- ],
- "holds": [
-  {
-   "id": "jacket",
-   "kind": "grip",
-   "from": [
-    0,
-    -46
-   ],
-   "to": [
-    0,
-    -156
-   ],
-   "diameter_mm": 24
-  }
- ]
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "stem",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-6.5 -2.0V-203H6.5V-2.0Z"
+    },
+    {
+      "id": "jacket",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-6.5 -16L-15 -26L-15 -172L-6.5 -182H6.5L15 -172L15 -26L6.5 -16Z"
+    },
+    {
+      "id": "barb-bot",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M13 -34.9L17.81 -34.9L17.81 -33.9L21.307 -35.05L21.307 -33.9L24.803 -35.05L24.803 -33.9L28.3 -35.05L28.3 -34.3L31.5 -35.65L31.5 -40.35L28.3 -41.7L28.3 -40.95L24.803 -42.1L24.803 -40.95L21.307 -42.1L21.307 -40.95L17.81 -42.1L17.81 -41.1L13 -41.1Z"
+    },
+    {
+      "id": "barb-top",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M13 -156.9L17.81 -156.9L17.81 -155.9L21.307 -157.05L21.307 -155.9L24.803 -157.05L24.803 -155.9L28.3 -157.05L28.3 -156.3L31.5 -157.65L31.5 -162.35L28.3 -163.7L28.3 -162.95L24.803 -164.1L24.803 -162.95L21.307 -164.1L21.307 -162.95L17.81 -164.1L17.81 -163.1L13 -163.1Z"
+    },
+    {
+      "id": "coolant",
+      "layer": "inner",
+      "depth": -1,
+      "material": "glass",
+      "color": [
+        216,
+        239,
+        249
+      ],
+      "role": "fill",
+      "path": "M-4.6 -16L-14.4 -26L-14.4 -172L-4.6 -182H4.6L14.4 -172L14.4 -26L4.6 -16ZM12 -36.2L30.7 -36.47L30.7 -39.53L12 -39.8ZM12 -158.2L30.7 -158.47L30.7 -161.53L12 -161.8Z"
+    },
+    {
+      "id": "bulbs-white-full",
+      "layer": "inner",
+      "depth": 0,
+      "material": "glass",
+      "role": "fill",
+      "detail": "full",
+      "path": "M4.6 -182L4.6 -159.866A8.6 8.6 0 0 1 4.6 -145.334L4.6 -133.066A8.6 8.6 0 0 1 4.6 -118.534L4.6 -106.266A8.6 8.6 0 0 1 4.6 -91.734L4.6 -79.466A8.6 8.6 0 0 1 4.6 -64.934L4.6 -52.666A8.6 8.6 0 0 1 4.6 -38.134L4.6 -16L-4.6 -16L-4.6 -38.134A8.6 8.6 0 0 1 -4.6 -52.666L-4.6 -64.934A8.6 8.6 0 0 1 -4.6 -79.466L-4.6 -91.734A8.6 8.6 0 0 1 -4.6 -106.266L-4.6 -118.534A8.6 8.6 0 0 1 -4.6 -133.066L-4.6 -145.334A8.6 8.6 0 0 1 -4.6 -159.866L-4.6 -182Z"
+    },
+    {
+      "id": "bulbs-stroke-full",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "detail": "full",
+      "path": "M4.6 -182L4.6 -159.866A8.6 8.6 0 0 1 4.6 -145.334L4.6 -133.066A8.6 8.6 0 0 1 4.6 -118.534L4.6 -106.266A8.6 8.6 0 0 1 4.6 -91.734L4.6 -79.466A8.6 8.6 0 0 1 4.6 -64.934L4.6 -52.666A8.6 8.6 0 0 1 4.6 -38.134L4.6 -16M-4.6 -182L-4.6 -159.866A8.6 8.6 0 0 0 -4.6 -145.334L-4.6 -133.066A8.6 8.6 0 0 0 -4.6 -118.534L-4.6 -106.266A8.6 8.6 0 0 0 -4.6 -91.734L-4.6 -79.466A8.6 8.6 0 0 0 -4.6 -64.934L-4.6 -52.666A8.6 8.6 0 0 0 -4.6 -38.134L-4.6 -16"
+    },
+    {
+      "id": "bulbs-white-card",
+      "layer": "inner",
+      "depth": 0,
+      "material": "glass",
+      "role": "fill",
+      "detail": "card",
+      "path": "M4.6 -182L4.6 -151.537A9.116 9.116 0 0 1 4.6 -135.796L4.6 -106.87A9.116 9.116 0 0 1 4.6 -91.13L4.6 -62.204A9.116 9.116 0 0 1 4.6 -46.463L4.6 -16L-4.6 -16L-4.6 -46.463A9.116 9.116 0 0 1 -4.6 -62.204L-4.6 -91.13A9.116 9.116 0 0 1 -4.6 -106.87L-4.6 -135.796A9.116 9.116 0 0 1 -4.6 -151.537L-4.6 -182Z"
+    },
+    {
+      "id": "bulbs-stroke-card",
+      "layer": "inner",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "detail": "card",
+      "path": "M4.6 -182L4.6 -151.537A9.116 9.116 0 0 1 4.6 -135.796L4.6 -106.87A9.116 9.116 0 0 1 4.6 -91.13L4.6 -62.204A9.116 9.116 0 0 1 4.6 -46.463L4.6 -16M-4.6 -182L-4.6 -151.537A9.116 9.116 0 0 0 -4.6 -135.796L-4.6 -106.87A9.116 9.116 0 0 0 -4.6 -91.13L-4.6 -62.204A9.116 9.116 0 0 0 -4.6 -46.463L-4.6 -16"
+    }
+  ],
+  "joints": [
+    {
+      "id": "bottom",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "M",
+      "at": [
+        0,
+        0
+      ],
+      "dir": [
+        0,
+        1
+      ],
+      "draw": "standard",
+      "drip_tip": true
+    },
+    {
+      "id": "top",
+      "kind": "taper",
+      "size": "15/25",
+      "gender": "F",
+      "at": [
+        0,
+        -231.0
+      ],
+      "dir": [
+        0,
+        -1
+      ],
+      "draw": "standard"
+    },
+    {
+      "id": "barb-1",
+      "kind": "plug",
+      "family": "hose",
+      "gender": "M",
+      "size_mm": 7,
+      "at": [
+        31.5,
+        -38.0
+      ],
+      "dir": [
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "id": "barb-2",
+      "kind": "plug",
+      "family": "hose",
+      "gender": "M",
+      "size_mm": 7,
+      "at": [
+        31.5,
+        -160.0
+      ],
+      "dir": [
+        1.0,
+        0.0
+      ]
+    }
+  ],
+  "holds": [
+    {
+      "id": "jacket",
+      "kind": "grip",
+      "from": [
+        0,
+        -42.0
+      ],
+      "to": [
+        0,
+        -156.0
+      ],
+      "diameter_mm": 30.0
+    }
+  ]
 }

@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-needle-valve-1-4",
-  "revision": 1,
+  "revision": 2,
   "family": "gas-needle-valve",
   "variant": {
     "connection": "1/4 in compression"
@@ -159,25 +159,6 @@
       "depth": 5
     },
     {
-      "id": "inlet-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-16.5 7.2 L-22 7.2 L-23.3 5.9 L-17.5 5.9 Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "outlet-neck",
       "layer": "front",
       "material": "metal",
@@ -310,25 +291,6 @@
       "depth": 5
     },
     {
-      "id": "outlet-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M16.5 -7.2 L22 -7.2 L23.3 -5.9 L17.5 -5.9 Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "inlet-exterior-back-seam",
       "layer": "front",
       "material": "ink",
@@ -415,25 +377,6 @@
           "section"
         ]
       }
-    },
-    {
-      "id": "body-upper-face",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-10.5 -8.8L10.5 -8.8L11.7 -7.6L-11.7 -7.6Z",
-      "depth": 1,
-      "color": [
-        237,
-        242,
-        245
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "style": "shaded"
     },
     {
       "id": "body-seams",
@@ -652,21 +595,6 @@
         70
       ],
       "part": "handle"
-    },
-    {
-      "id": "handwheel-highlight",
-      "layer": "front",
-      "material": "plastic",
-      "role": "fill",
-      "path": "M-6.8 -31.2L6.8 -31.2L6.8 -30.3L-6.8 -30.3Z",
-      "depth": 7,
-      "color": [
-        91,
-        105,
-        119
-      ],
-      "part": "handle",
-      "style": "shaded"
     },
     {
       "id": "handwheel-grip",

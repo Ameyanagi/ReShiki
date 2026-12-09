@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use super::BondChangeKind;
-use super::render::{draw_document, draw_document_with_minimum_stroke};
+use super::render::{draw_document, draw_document_with_minimum_stroke, draw_primitives};
 use super::{BondChangeMark, Camera, Document, World, draw_bond_changes, layered};
 use iced::widget::canvas::{self, Action, Geometry, Path, Stroke};
 use iced::{Color, Event, Point, Rectangle, Renderer, Theme, mouse};
@@ -72,6 +72,75 @@ impl<Message> canvas::Program<Message> for TemplateThumbnail<'_> {
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
         self.draw_with_margin(state, renderer, bounds, 0.)
+    }
+}
+
+/// Portrait browser-card thumbnail for a lab equipment piece: flat unhatched
+/// joints, card-level interior detail, comfortable zoom on small fittings,
+/// and diagonal framing for needle-thin tubes and pipettes.
+pub struct EquipmentThumbnail<'a>(pub &'a Document);
+
+pub(crate) fn equipment_card_primitives(doc: &Document) -> Vec<reshiki::scene::Primitive> {
+    let mut prims: Vec<reshiki::scene::Primitive> = doc
+        .graphics
+        .iter()
+        .filter(|g| g.piece.is_some())
+        .flat_map(|g| reshiki::equipment::placed::card_primitives(g, doc.canvas_theme))
+        .collect();
+    if prims.is_empty() {
+        return reshiki::scene::primitives(doc);
+    }
+    let (lo, hi) = reshiki::scene::bounds(&prims);
+    let (w, h) = ((hi.x - lo.x).max(0.01), (hi.y - lo.y).max(0.01));
+    let angle_deg = if h > w * 8.0 {
+        Some(35.0_f32)
+    } else if w > h * 5.0 {
+        Some(-50.0_f32)
+    } else {
+        None
+    };
+    if let Some(deg) = angle_deg
+        && let [only] = doc.graphics.as_slice()
+        && only.piece.is_some()
+    {
+        let mut rotated = only.clone();
+        let (sin, cos) = deg.to_radians().sin_cos();
+        let rot = |v: World| World::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+        rotated.axis_x = rot(rotated.axis_x);
+        rotated.axis_y = rot(rotated.axis_y);
+        prims = reshiki::equipment::placed::card_primitives(&rotated, doc.canvas_theme);
+    }
+    prims
+}
+
+impl<Message> canvas::Program<Message> for EquipmentThumbnail<'_> {
+    type State = PreviewState;
+    fn draw(
+        &self,
+        state: &PreviewState,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        state.draw(self.0, None, bounds.size(), 0., || {
+            let mut frame =
+                layered::Frame::new(renderer, bounds.size()).with_canvas(self.0.canvas_theme);
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::WHITE);
+            let prims = equipment_card_primitives(self.0);
+            let (lo, hi) = reshiki::scene::bounds(&prims);
+            let pad = 5.0_f32;
+            let avail_w = (bounds.width - 2. * pad).max(1.);
+            let avail_h = (bounds.height - 2. * pad).max(1.);
+            let camera = Camera {
+                center: World::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5),
+                zoom: (avail_w / (hi.x - lo.x).max(18.0))
+                    .min(avail_h / (hi.y - lo.y).max(18.0))
+                    .min(2.2),
+            };
+            draw_primitives(&mut frame, &prims, camera, bounds, 0.8);
+            frame.finish()
+        })
     }
 }
 

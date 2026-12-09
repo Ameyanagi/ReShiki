@@ -677,7 +677,12 @@ pub fn closure(doc: &Document, ids: &[u64]) -> Vec<u64> {
 /// else the biggest piece.
 fn anchor(doc: &Document, members: &BTreeSet<u64>) -> Option<u64> {
     let rank = |g: &Graphic| {
-        let (lo, hi) = g.shape_bounds();
+        let mut upright = g.clone();
+        let scale = g.axis_x.distance(Point::default());
+        upright.origin = Point::default();
+        upright.axis_x = Point::new(scale, 0.);
+        upright.axis_y = Point::new(0., scale);
+        let (lo, hi) = upright.shape_bounds();
         let d = g.piece.as_ref()?.linked.as_ref()?;
         Some((
             d.grounded,

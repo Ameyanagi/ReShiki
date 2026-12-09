@@ -344,11 +344,15 @@
           "maxItems": 3
         },
         "role": {
-          "enum": ["glass", "solid", "fill", "detail", "outline"],
-          "description": "glass joins the piece's one silhouette; solid is filled and outlined; fill has no outline; detail is a 0.4 pt stroke; outline is a 0.6 pt stroke, available only in preview format 0."
+          "enum": ["glass", "solid", "fill", "detail", "outline", "fine"],
+          "description": "glass joins the piece's one silhouette; solid is filled and outlined; fill has no outline; detail is a 0.4 pt stroke; outline (0.6 pt) and fine (0.25 pt) strokes are available only in preview format 0."
         },
         "style": {
           "enum": ["line", "shaded"]
+        },
+        "detail": {
+          "enum": ["full", "card"],
+          "description": "When omitted, drawn everywhere. full: drawn at full size only. card: simplified icon interior drawn only in browser cards."
         },
         "path": {
           "type": "string",
@@ -465,6 +469,10 @@
             "draw": {
               "enum": ["standard", "none"],
               "description": "standard: ReShiki draws the ground joint. none: a cone that is not ground glass (a septum, a sleeve) draws its own end; sockets are always standard."
+            },
+            "drip_tip": {
+              "type": "boolean",
+              "description": "Draw a bevelled glass drip tip extending below an unseated standard male cone."
             }
           }
         },

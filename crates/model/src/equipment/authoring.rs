@@ -105,6 +105,7 @@ impl JointKind {
                 part: None,
                 poses: BTreeMap::new(),
                 draw: *draw,
+                drip_tip: false,
             },
             Self::Plug {
                 family,
@@ -235,6 +236,7 @@ impl Draft {
                         Role::Detail
                     },
                     style: None,
+                    detail: None,
                     path: path(&inverse.map(&commands(&g.commands()))),
                     part: None,
                     when: BTreeMap::new(),
