@@ -909,6 +909,7 @@ fn mlip_failed_hybrid_fallback_is_accepted_while_unexpected_method_is_rejected()
         device: protocol::MlipDevice::Cpu,
         low_memory: false,
         electronic_properties: Some(reshiki_qcdata::XtbMethod::Gfn2Xtb),
+        cell_ang: None,
     });
     let mut result = computed(None);
     result.method = Method::Mlip;

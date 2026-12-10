@@ -1,22 +1,38 @@
-//! Publication-grade interactive 3D viewport for ReShiki 3D Studio:
-//! - Multi-ring smooth radial sphere shading + depth fog + crisp silhouette rim
-//! - Shaded 3D cylindrical bonds (single / double / triple) + PBC image bonds
-//! - Translucent shaded coordination polyhedra (PbI6, TiO6, etc.)
-//! - Depth-sorted periodic unit cell wireframe (back edges dimmed, front edges crisp)
-//! - Properly centered haloed atom labels + frozen badges + force vector arrows
-//! - Viewport-aware `Fit` + optional ReShiki Figure Look (resvg) preview
+//! Interactive 3D viewport for ReShiki 3D Studio powered directly by ReShiki's
+//! native `models3d` + `resvg` (`ModelImage`) renderer — guaranteeing visual
+//! parity with ReShiki's "Show as 3D" mode (radial-gradient shading, crisp
+//! CYLview Flat / Glossy looks, depth sorting, periodic crossing bonds via
+//! `Model3d::with_cell`, unit cell edges, and translucent supercell repeats).
+//!
+//! Default ergonomics:
+//! - Arrow (`Select`): Left-drag orbits 3D view, Left-click selects atom(s)
+//! - `BoxSelect` (`S`/`V`) & `Lasso` (`L`): Square marquee or freehand EvenOdd lasso
+//! - Middle-drag (scroll wheel click): Pans the 3D view from any tool
+//! - Right-click: Opens native ReShiki context menu at cursor (never mutates atoms)
 use super::icons::StudioIcon;
-use super::structure::{Lattice, Structure, add3, cross3, dot3, element_info, len3, scale3, sub3};
+use super::structure::{
+    ElementGeometry, FragmentKind, Lattice, RenderSceneOptions, Structure, add3, cross3, dot3,
+    element_info, len3, scale3, sub3,
+};
 use iced::mouse;
-use iced::widget::canvas::{self, Action as CanvasAction, Frame, Geometry, Path, Stroke, Text};
+use iced::time::Instant;
+use iced::widget::canvas::{
+    self, Action as CanvasAction, Fill, Frame, Geometry, LineCap, LineDash, LineJoin, Path, Stroke,
+    Text, fill,
+};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, Vector};
 use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
 use reshiki::models3d;
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Select,
+    BoxSelect,
+    Lasso,
     Atom,
+    AddValence,
     Bond,
     Fragment,
     Move,
@@ -25,9 +41,12 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub(super) const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 10] = [
         Self::Select,
+        Self::BoxSelect,
+        Self::Lasso,
         Self::Atom,
+        Self::AddValence,
         Self::Bond,
         Self::Fragment,
         Self::Move,
@@ -37,20 +56,26 @@ impl Tool {
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Select => "Select",
-            Self::Atom => "Add atom",
+            Self::Select => "Rotate / Select",
+            Self::BoxSelect => "Box select",
+            Self::Lasso => "Lasso select",
+            Self::Atom => "Element fragment",
+            Self::AddValence => "Add valence (+H)",
             Self::Bond => "Bond",
-            Self::Fragment => "Fragment",
+            Self::Fragment => "Functional group",
             Self::Move => "Move",
-            Self::Measure => "Measure",
+            Self::Measure => "Measure & modify",
             Self::Erase => "Erase",
         }
     }
 
     pub(super) fn icon(self) -> StudioIcon {
         match self {
-            Self::Select => StudioIcon::Select,
+            Self::Select => StudioIcon::Arrow,
+            Self::BoxSelect => StudioIcon::BoxSelect,
+            Self::Lasso => StudioIcon::Lasso,
             Self::Atom => StudioIcon::Atom,
+            Self::AddValence => StudioIcon::AddValence,
             Self::Bond => StudioIcon::Bond,
             Self::Fragment => StudioIcon::Fragment,
             Self::Move => StudioIcon::Move,
@@ -62,15 +87,26 @@ impl Tool {
     pub(super) fn hint(self) -> &'static str {
         match self {
             Self::Select => {
-                "Click atoms to select (Shift+click for distance/angle/dihedral) · Drag background to orbit"
+                "Drag: rotate 3D · Click atom: select · Middle-drag: move · Right-click: menu"
             }
-            Self::Atom => "Click an atom to attach a new atom, or click space to place",
+            Self::BoxSelect => {
+                "Drag: box select (Shift adds) · Middle-drag: move · Right-click: menu"
+            }
+            Self::Lasso => {
+                "Drag: freehand lasso select (Shift adds) · Middle-drag: move · Right-click: menu"
+            }
+            Self::Atom => {
+                "Click H: substitute fragment · Click atom: attach (Alt+click: replace) · Click space: depth plane"
+            }
+            Self::AddValence => {
+                "Click any atom to add one valence H along its optimal open VSEPR direction"
+            }
             Self::Bond => "Click two atoms to create or cycle bond order (1 → 2 → 3)",
             Self::Fragment => {
-                "Click an atom (or H to replace) to attach the active functional group"
+                "Pick a functional group in Build, then click H, an atom, or empty space to attach"
             }
-            Self::Move => "Drag an atom to reposition it in the view plane",
-            Self::Measure => "Click 2 atoms for distance, 3 for angle, 4 for dihedral",
+            Self::Move => "Drag an atom (or selection) to reposition in the view plane",
+            Self::Measure => "Click 2–4 atoms to measure & edit bond length, angle, or dihedral",
             Self::Erase => "Click an atom to delete it",
         }
     }
@@ -128,14 +164,22 @@ impl LabelMode {
             Self::Indices => "#Idx",
         }
     }
+
+    pub(super) fn to_model3d_labels(self) -> models3d::Labels {
+        match self {
+            Self::None | Self::Indices => models3d::Labels::None,
+            Self::Heteroatoms => models3d::Labels::Heteroatoms,
+            Self::Elements => models3d::Labels::All,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Camera3d {
     /// Unit quaternion `[w, x, y, z]`.
     pub rotation: [f32; 4],
-    /// Pixels per Ångström at the reference plane.
-    pub scale: f32,
+    /// Relative zoom multiplier (`1.0` fits cleanly inside the viewport).
+    pub zoom: f32,
     /// Pan offset in screen pixels.
     pub pan: [f32; 2],
     /// Perspective strength (`0.0` orthographic .. `0.45` perspective).
@@ -148,7 +192,7 @@ impl Default for Camera3d {
         q = models3d::turn(q, -38.0, 24.0, false);
         Self {
             rotation: normalize_quat(q),
-            scale: 56.0,
+            zoom: 1.0,
             pan: [0.0, 0.0],
             perspective: 0.14,
         }
@@ -170,8 +214,8 @@ impl Camera3d {
         }
     }
 
-    /// Oblique crystallographic slab view (~16° above side elevation) showing all terrace
-    /// layers, upright adsorbates, hexagonal cell box, and widely separated a / b / c axes.
+    /// Oblique crystallographic slab view (~16° above side elevation) framing the terrace layers
+    /// and upright adsorbate generously without wasting space on empty vacuum.
     pub(super) fn slab_default() -> Self {
         let yaw = (12.0_f32).to_radians() * 0.5;
         let qz = [yaw.cos(), 0.0, 0.0, yaw.sin()];
@@ -179,8 +223,8 @@ impl Camera3d {
         let qx = [pitch.cos(), pitch.sin(), 0.0, 0.0];
         Self {
             rotation: normalize_quat(quat_mul(qx, qz)),
-            scale: 52.0,
-            pan: [0.0, 0.0],
+            zoom: 1.24,
+            pan: [0.0, 6.0],
             perspective: 0.0,
         }
     }
@@ -189,37 +233,81 @@ impl Camera3d {
         self.perspective < 0.01
     }
 
-    /// Fit the structure (including periodic cell & supercell repeats) generously to the
-    /// usable viewport area, framing occupied slab layers prominently without wasting space on empty vacuum.
+    /// Reset zoom and pan so the structure fits cleanly in the viewport (computing projected
+    /// occupied-slab and repeated-cell bounds dynamically so slabs stay generously framed
+    /// with full clearance below the top HUD).
     pub(super) fn fit(&mut self, structure: &Structure, repeat: [u8; 3], viewport: Size) {
-        self.pan = [0.0, 0.0];
-        let center = fit_center(structure, None, repeat);
-        let mut max_rx = 1.4_f64;
-        let mut max_ry = 1.4_f64;
-        for atom in &structure.atoms {
-            let rel = self.rotate_vec(sub3(atom.xyz, center));
-            let (_, _, vdw) = element_info(&atom.element);
-            let pad = f64::from(vdw) * 0.55;
-            max_rx = max_rx.max(rel[0].abs() + pad);
-            max_ry = max_ry.max(rel[1].abs() + pad);
-        }
-        if let Some(cell) = &structure.cell {
-            let scaled = cell.scaled(repeat);
-            // For slabs with tall vacuum, fit around the occupied slab + adsorbate + lower vacuum
-            // so the catalytic surface & adsorbate fill ~45% of the viewport cleanly.
-            let corner_weight = if structure.is_slab() { 0.58 } else { 1.0 };
-            for corner in scaled.corners() {
-                let rel = self.rotate_vec(sub3(corner, center));
-                max_rx = max_rx.max(rel[0].abs() * corner_weight + 0.45);
-                max_ry = max_ry.max(rel[1].abs() * corner_weight + 0.45);
+        if structure.is_slab()
+            && let Some(cell) = structure.cell
+        {
+            let rx_n = f64::from(repeat[0].clamp(1, 4));
+            let ry_n = f64::from(repeat[1].clamp(1, 4));
+            let rz_n = f64::from(repeat[2].clamp(1, 4));
+            let mut corners = Vec::with_capacity(8);
+            for ix in [0.0, rx_n] {
+                for iy in [0.0, ry_n] {
+                    for iz in [0.0, rz_n] {
+                        corners.push(cell.cartesian([ix, iy, iz]));
+                    }
+                }
             }
+            let cell_mid = cell.cartesian([rx_n * 0.5, ry_n * 0.5, rz_n * 0.5]);
+            let mut reach = 2.0_f64;
+            let mut min_x = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for &c in &corners {
+                let rel = sub3(c, cell_mid);
+                reach = reach.max(len3(rel));
+                let r = self.rotate_vec(rel);
+                min_x = min_x.min(r[0]);
+                max_x = max_x.max(r[0]);
+                min_y = min_y.min(r[1]);
+                max_y = max_y.max(r[1]);
+            }
+            let mut occ_min_y = f64::INFINITY;
+            let mut occ_max_y = f64::NEG_INFINITY;
+            for atom in &structure.atoms {
+                let rel = sub3(atom.xyz, cell_mid);
+                reach = reach.max(len3(rel));
+                let r = self.rotate_vec(rel);
+                occ_min_y = occ_min_y.min(r[1]);
+                occ_max_y = occ_max_y.max(r[1]);
+            }
+            let vw = f64::from(viewport.width.max(480.0));
+            let vh = f64::from(viewport.height.max(360.0));
+            let avail = (vw - 72.0).min(vh - 96.0).max(160.0);
+            // Match `models3d` base fit scale (`0.44 * avail / reach` px per Å).
+            let base_px_per_ang = (0.44 * avail / reach).max(1.0);
+            let span_x = (max_x - min_x).max(1.0);
+            let span_y = (max_y - min_y).max(1.0);
+            let zoom_w = (vw - 96.0) / (span_x * base_px_per_ang);
+            let zoom_h = (vh - 106.0) / (span_y * base_px_per_ang);
+            let zoom = zoom_w.min(zoom_h).clamp(1.0, 1.52);
+            let px_per_ang = base_px_per_ang * zoom;
+            // Bias toward centering the occupied slab and adsorbate while keeping the top cell edge
+            // below the top HUD and the bottom vertex above the footer.
+            let desired_cy_ang = if occ_min_y.is_finite() && occ_max_y.is_finite() {
+                0.65 * (occ_min_y + occ_max_y) * 0.5 + 0.35 * (min_y + max_y) * 0.5
+            } else {
+                (min_y + max_y) * 0.5
+            };
+            let ideal_pan_y = desired_cy_ang * px_per_ang;
+            let min_pan_y = 62.0 - vh * 0.5 + max_y * px_per_ang;
+            let max_pan_y = (vh - 44.0) - vh * 0.5 + min_y * px_per_ang;
+            let pan_y = if min_pan_y <= max_pan_y {
+                ideal_pan_y.clamp(min_pan_y, max_pan_y)
+            } else {
+                0.5 * (min_pan_y + max_pan_y)
+            };
+            let pan_x = -(min_x + max_x) * 0.5 * px_per_ang;
+            self.zoom = zoom as f32;
+            self.pan = [pan_x as f32, pan_y as f32];
+        } else {
+            self.pan = [0.0, 0.0];
+            self.zoom = 1.0;
         }
-        let avail_w = (viewport.width - 84.0).max(240.0);
-        let avail_h = (viewport.height - 116.0).max(220.0);
-        let fill = if structure.is_slab() { 0.48 } else { 0.42 };
-        let sx = (avail_w * fill) / (max_rx as f32).max(0.5);
-        let sy = (avail_h * fill) / (max_ry as f32).max(0.5);
-        self.scale = sx.min(sy).clamp(12.0, 150.0);
     }
 
     pub(super) fn look_along_direction(&mut self, dir: [f64; 3]) {
@@ -228,93 +316,46 @@ impl Camera3d {
             return;
         }
         let target = scale3(dir, 1.0 / l);
-        let z = [0.0, 0.0, 1.0];
-        let dot = (target[0] * z[0] + target[1] * z[1] + target[2] * z[2]).clamp(-1.0, 1.0);
-        let q = if dot > 0.9999 {
-            [1.0_f32, 0.0, 0.0, 0.0]
-        } else if dot < -0.9999 {
-            [0.0_f32, 0.0, 1.0, 0.0]
-        } else {
-            let axis = [
-                target[1] * z[2] - target[2] * z[1],
-                target[2] * z[0] - target[0] * z[2],
-                target[0] * z[1] - target[1] * z[0],
-            ];
-            let al = len3(axis);
-            let half = dot.acos() * 0.5;
-            let s = half.sin() / al.max(1e-9);
-            [
-                half.cos() as f32,
-                (axis[0] * s) as f32,
-                (axis[1] * s) as f32,
-                (axis[2] * s) as f32,
-            ]
-        };
-        self.rotation = normalize_quat(q);
-        self.pan = [0.0, 0.0];
+        let z_axis = [0.0_f64, 0.0, 1.0];
+        let d = dot3(target, z_axis).clamp(-1.0, 1.0);
+        if d > 0.9999 {
+            self.rotation = [1.0, 0.0, 0.0, 0.0];
+            return;
+        }
+        if d < -0.9999 {
+            self.rotation = [0.0, 0.0, 1.0, 0.0];
+            return;
+        }
+        let axis = cross3(target, z_axis);
+        let axis_len = len3(axis).max(1e-9);
+        let angle = d.acos();
+        let half = (angle * 0.5) as f32;
+        let s = half.sin() / (axis_len as f32);
+        self.rotation = normalize_quat([
+            half.cos(),
+            (axis[0] as f32) * s,
+            (axis[1] as f32) * s,
+            (axis[2] as f32) * s,
+        ]);
     }
 
     pub(super) fn rotate_vec(&self, v: [f64; 3]) -> [f64; 3] {
-        let [w, x, y, z] = self.rotation.map(f64::from);
-        let [vx, vy, vz] = v;
-        let tx = 2.0 * (y * vz - z * vy);
-        let ty = 2.0 * (z * vx - x * vz);
-        let tz = 2.0 * (x * vy - y * vx);
-        [
-            vx + w * tx + (y * tz - z * ty),
-            vy + w * ty + (z * tx - x * tz),
-            vz + w * tz + (x * ty - y * tx),
-        ]
+        quat_rotate(self.rotation, v)
     }
 
     pub(super) fn unrotate_vec(&self, v: [f64; 3]) -> [f64; 3] {
-        let [w, x, y, z] = self.rotation.map(f64::from);
-        let inv = [w, -x, -y, -z];
-        let [vx, vy, vz] = v;
-        let tx = 2.0 * (inv[2] * vz - inv[3] * vy);
-        let ty = 2.0 * (inv[3] * vx - inv[1] * vz);
-        let tz = 2.0 * (inv[1] * vy - inv[2] * vx);
-        [
-            vx + inv[0] * tx + (inv[2] * tz - inv[3] * ty),
-            vy + inv[0] * ty + (inv[3] * tx - inv[1] * tz),
-            vz + inv[0] * tz + (inv[1] * ty - inv[2] * tx),
-        ]
-    }
-
-    pub(super) fn project(
-        &self,
-        world: [f64; 3],
-        center: [f64; 3],
-        bounds: Rectangle,
-    ) -> ([f32; 3], f32) {
-        let rel = sub3(world, center);
-        let rot = self.rotate_vec(rel);
-        let persp_dist = 28.0_f64;
-        let depth_factor = if self.perspective > 0.001 {
-            let denom = (persp_dist - rot[2] * f64::from(self.perspective) * 1.35).max(5.0);
-            (persp_dist / denom) as f32
-        } else {
-            1.0
-        };
-        let eff_scale = self.scale * depth_factor;
-        let sx = bounds.width * 0.5 + self.pan[0] + (rot[0] as f32) * eff_scale;
-        let sy = bounds.height * 0.5 + self.pan[1] - (rot[1] as f32) * eff_scale;
-        ([sx, sy, rot[2] as f32], depth_factor)
+        let [w, x, y, z] = self.rotation;
+        quat_rotate([w, -x, -y, -z], v)
     }
 }
 
-fn fit_center(structure: &Structure, cell_override: Option<Lattice>, repeat: [u8; 3]) -> [f64; 3] {
-    let active_cell = cell_override.or(structure.cell);
-    if let Some(cell) = active_cell {
-        let cell_c = cell.scaled(repeat).center();
-        if structure.is_slab() && !structure.atoms.is_empty() {
-            // Center prominently on the occupied slab & adsorbate so empty top vacuum doesn't shrink the terrace.
-            let com = structure.center_of_mass();
-            return [cell_c[0], cell_c[1], com[2] * 0.80 + cell_c[2] * 0.20];
-        }
-        return cell_c;
+fn normalize_quat(q: [f32; 4]) -> [f32; 4] {
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if n > 1e-6 {
+        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
     }
-    structure.center_of_mass()
 }
 
 fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -326,180 +367,667 @@ fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-fn normalize_quat(q: [f32; 4]) -> [f32; 4] {
-    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if n > 1e-6 && n.is_finite() {
-        [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
-    } else {
-        [1.0, 0.0, 0.0, 0.0]
-    }
+fn quat_rotate(q: [f32; 4], v: [f64; 3]) -> [f64; 3] {
+    let [w, qx, qy, qz] = q.map(f64::from);
+    let u = [qx, qy, qz];
+    let t = scale3(cross3(u, v), 2.0);
+    add3(v, add3(scale3(t, w), cross3(u, t)))
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ClickMods {
+    additive: bool,
+    alt: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum ViewportEvent {
     Orbit(f32, f32, bool),
+    EndOrbit,
     Pan(f32, f32),
     Zoom(f32),
-    ClickAtom { index: usize, shift: bool },
-    ClickEmpty { world: [f64; 3] },
-    BeginAtomDrag { index: usize },
-    DragAtom { index: usize, delta_world: [f64; 3] },
-    EndAtomDrag,
+    ClickAtom {
+        index: usize,
+        additive: bool,
+        alt: bool,
+    },
+    DoubleClickAtom {
+        index: usize,
+        additive: bool,
+        triple: bool,
+    },
+    ClickEmpty {
+        world: [f64; 3],
+        snap_anchor: Option<usize>,
+        additive: bool,
+    },
+    ContextMenu {
+        pos: Point,
+        atom: Option<usize>,
+    },
+    SelectRegion {
+        indices: Vec<usize>,
+        additive: bool,
+    },
     HoverAtom(Option<usize>),
+    BeginAtomDrag {
+        index: usize,
+    },
+    DragAtom {
+        index: usize,
+        delta_world: [f64; 3],
+    },
+    EndAtomDrag,
 }
 
-#[derive(Debug, Default)]
-pub(super) struct ViewportState {
-    drag: Option<DragMode>,
-    last_pos: Option<Point>,
-    press_pos: Option<Point>,
-    moved: bool,
-    modifiers: iced::keyboard::Modifiers,
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum DragMode {
+    Pending { pan: bool, press_mods: ClickMods },
     Orbit,
     Pan,
     MoveAtom(usize),
+    BoxSelect { start: Point, current: Point },
+    LassoSelect { points: Vec<Point> },
+    RightPending,
+}
+
+/// Cached native ReShiki 3D scene (`ModelImage` + exact projected atom positions & radii).
+#[derive(Clone, Debug)]
+struct CachedNativeScene {
+    key: u64,
+    image: crate::canvas::ModelImage,
+    image_1x: crate::canvas::ModelImage,
+    lo: reshiki::document::Point,
+    hi: reshiki::document::Point,
+    image_lo: reshiki::document::Point,
+    atom_pos: Vec<reshiki::document::Point>,
+    atom_z: Vec<f32>,
+    atom_radius: Vec<f32>,
+    center: [f64; 3],
+    reach: f32,
+    units_per_angstrom: f32,
+}
+
+impl CachedNativeScene {
+    fn screen_transform(&self, bounds: Rectangle, camera: &Camera3d) -> (Point, f32) {
+        let span_x = (self.hi.x - self.lo.x).max(1.0);
+        let span_y = (self.hi.y - self.lo.y).max(1.0);
+        let avail_w = (bounds.width - 72.0).max(80.0);
+        let avail_h = (bounds.height - 96.0).max(80.0);
+        let mut base_fit = (avail_w / span_x).min(avail_h / span_y);
+        // Prevent a tiny 1-atom or diatomic structure from inflating to a 300px sphere that
+        // leaves no room around it for building new fragments.
+        let max_base_px_per_ang = 68.0_f32;
+        if self.units_per_angstrom > 0.01 {
+            base_fit = base_fit.min(max_base_px_per_ang / self.units_per_angstrom);
+        }
+        // Tiled drawing renders only visible <= 512px tiles, so high zoom stays sharp & flicker-free.
+        let px_per_unit = (base_fit * camera.zoom).clamp(0.15, 64.0);
+        let origin = Point::new(
+            bounds.width * 0.5 + camera.pan[0] - span_x * 0.5 * px_per_unit,
+            bounds.height * 0.5 + camera.pan[1] - span_y * 0.5 * px_per_unit,
+        );
+        (origin, px_per_unit)
+    }
+
+    fn atom_screen(
+        &self,
+        idx: usize,
+        origin: Point,
+        px_per_unit: f32,
+    ) -> Option<(Point, f32, f32)> {
+        let p = self.atom_pos.get(idx)?;
+        let z = self.atom_z.get(idx).copied().unwrap_or(0.0);
+        let r = self.atom_radius.get(idx).copied().unwrap_or(5.0);
+        Some((
+            Point::new(
+                origin.x + (p.x - self.lo.x) * px_per_unit,
+                origin.y + (p.y - self.lo.y) * px_per_unit,
+            ),
+            (r * px_per_unit).max(3.5),
+            z,
+        ))
+    }
+
+    fn perspective_factor(&self, camera: &Camera3d, rot_z: f64) -> f64 {
+        if camera.perspective > 0.005 {
+            let cam_z =
+                f64::from(self.reach * (1.2 + 9.0 * (1.0 - camera.perspective.clamp(0.0, 0.45))));
+            cam_z / (cam_z - rot_z).max(0.25)
+        } else {
+            1.0
+        }
+    }
+
+    /// Project any arbitrary 3D world point (Å) using the exact same camera & scale as native `models3d`.
+    fn project_world(
+        &self,
+        xyz: [f64; 3],
+        camera: &Camera3d,
+        origin: Point,
+        px_per_unit: f32,
+    ) -> (Point, f32) {
+        let rel = camera.rotate_vec(sub3(xyz, self.center));
+        let f = self.perspective_factor(camera, rel[2]) as f32;
+        let cx = (self.lo.x + self.hi.x) * 0.5;
+        let cy = (self.lo.y + self.hi.y) * 0.5;
+        let dx = cx + (rel[0] as f32) * self.units_per_angstrom * f;
+        let dy = cy - (rel[1] as f32) * self.units_per_angstrom * f;
+        (
+            Point::new(
+                origin.x + (dx - self.lo.x) * px_per_unit,
+                origin.y + (dy - self.lo.y) * px_per_unit,
+            ),
+            rel[2] as f32,
+        )
+    }
+
+    /// Exact inverse of `project_world` onto the camera-facing plane at depth `rot_z` (Å).
+    fn unproject_to_depth(
+        &self,
+        screen: Point,
+        rot_z: f64,
+        camera: &Camera3d,
+        origin: Point,
+        px_per_unit: f32,
+    ) -> [f64; 3] {
+        let cx = (self.lo.x + self.hi.x) * 0.5;
+        let cy = (self.lo.y + self.hi.y) * 0.5;
+        let center_screen = Point::new(
+            origin.x + (cx - self.lo.x) * px_per_unit,
+            origin.y + (cy - self.lo.y) * px_per_unit,
+        );
+        let f = self.perspective_factor(camera, rot_z);
+        let px_per_ang = (f64::from(self.units_per_angstrom * px_per_unit) * f).max(1e-3);
+        let rx = f64::from(screen.x - center_screen.x) / px_per_ang;
+        let ry = f64::from(-(screen.y - center_screen.y)) / px_per_ang;
+        add3(self.center, camera.unrotate_vec([rx, ry, rot_z]))
+    }
+}
+
+#[derive(Default)]
+pub struct ViewportState {
+    drag: Option<DragMode>,
+    pressed_button: Option<mouse::Button>,
+    last_pos: Option<Point>,
+    press_pos: Option<Point>,
+    cursor_pos: Option<Point>,
+    moved: bool,
+    modifiers: iced::keyboard::Modifiers,
+    last_click: Option<(Instant, usize, Point, u8)>,
+    scene_cache: RefCell<Option<CachedNativeScene>>,
 }
 
 pub(super) struct Viewport<'a> {
     pub structure: &'a Structure,
-    /// Optional read-only trajectory frame coordinate preview (used while scrubbing Compute frames).
+    pub state_id: u64,
+    pub image_owner: u64,
+    pub compute_result_rev: u64,
+    pub preview_frame_id: Option<usize>,
     pub preview_coords: Option<&'a [[f64; 3]]>,
-    /// Optional read-only trajectory frame cell preview.
     pub preview_cell: Option<Lattice>,
     pub camera: Camera3d,
     pub selection: &'a [usize],
     pub hover: Option<usize>,
     pub bond_anchor: Option<usize>,
     pub tool: Tool,
+    pub active_element: &'a str,
+    pub active_geometry: ElementGeometry,
+    pub active_fragment: FragmentKind,
     pub render_style: RenderStyle,
+    pub look: models3d::Look,
     pub label_mode: LabelMode,
     pub repeat: [u8; 3],
     pub copy_opacity: f32,
     pub show_cell: bool,
     pub show_hydrogens: bool,
     pub show_polyhedra: bool,
+    pub miller_preview: Option<(i32, i32, i32)>,
+    pub adsorbate_preview: Option<([f64; 3], [f64; 3], String)>,
+    pub suppress_placement_ghost: bool,
     pub force_vectors: Option<&'a [[f64; 3]]>,
-    pub figure_preview: Option<&'a crate::canvas::ModelImage>,
     pub canvas_theme: CanvasTheme,
     pub color_theme: ColorTheme,
 }
 
-impl Viewport<'_> {
-    fn atom_xyz(&self, idx: usize) -> Option<[f64; 3]> {
-        if let Some(coords) = self.preview_coords
-            && let Some(&xyz) = coords.get(idx)
-        {
-            return Some(xyz);
-        }
-        self.structure.atoms.get(idx).map(|a| a.xyz)
-    }
+/// Depth-guided placement result shared identically by ghost preview and click commit.
+struct EmptyPlacement {
+    world: [f64; 3],
+    anchor_world: [f64; 3],
+    snap_anchor: Option<usize>,
+}
 
+impl Viewport<'_> {
     fn active_cell(&self) -> Option<Lattice> {
         self.preview_cell.or(self.structure.cell)
     }
 
-    fn pick_atom(&self, cursor: Point, bounds: Rectangle) -> Option<usize> {
-        let center = fit_center(self.structure, self.preview_cell, self.repeat);
-        let mut best: Option<(usize, f32)> = None;
+    fn effective_show_hydrogens(&self) -> bool {
+        self.show_hydrogens || self.structure.atoms.iter().all(|a| a.element == "H")
+    }
+
+    fn atom_xyz(&self, idx: usize) -> Option<[f64; 3]> {
+        if let Some(coords) = self.preview_coords
+            && let Some(&p) = coords.get(idx)
+        {
+            return Some(p);
+        }
+        self.structure.atoms.get(idx).map(|a| a.xyz)
+    }
+
+    fn scene_key(&self, turning: bool) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.state_id.hash(&mut h);
+        self.structure.atoms.len().hash(&mut h);
+        self.structure.bonds.len().hash(&mut h);
+        self.compute_result_rev.hash(&mut h);
+        self.preview_frame_id.hash(&mut h);
+        self.preview_coords.is_some().hash(&mut h);
+        self.preview_cell.is_some().hash(&mut h);
+        for v in self.camera.rotation {
+            v.to_bits().hash(&mut h);
+        }
+        self.camera.perspective.to_bits().hash(&mut h);
+        (self.render_style as u8).hash(&mut h);
+        (self.look as u8).hash(&mut h);
+        (self.label_mode.to_model3d_labels() as u8).hash(&mut h);
+        self.repeat.hash(&mut h);
+        self.copy_opacity.to_bits().hash(&mut h);
+        self.show_cell.hash(&mut h);
+        self.show_hydrogens.hash(&mut h);
+        self.canvas_theme.is_dark().hash(&mut h);
+        (self.color_theme as u8).hash(&mut h);
+        turning.hash(&mut h);
+        h.finish()
+    }
+
+    fn ensure_scene(&self, state: &ViewportState, turning: bool) -> Option<CachedNativeScene> {
+        if self.structure.atoms.is_empty() {
+            return None;
+        }
+        let key = self.scene_key(turning);
+        if let Some(cached) = state.scene_cache.borrow().as_ref()
+            && cached.key == key
+        {
+            return Some(cached.clone());
+        }
+        let opts = RenderSceneOptions {
+            coords_override: self.preview_coords,
+            cell_override: self.preview_cell,
+            rotation: self.camera.rotation,
+            repeat: self.repeat,
+            copy_opacity: self.copy_opacity,
+            show_cell: self.show_cell,
+            show_hydrogens: self.show_hydrogens,
+            style: self.render_style.to_model3d_style(),
+            look: self.look,
+            labels: self.label_mode.to_model3d_labels(),
+            perspective: self.camera.perspective,
+            turning,
+            canvas_theme: self.canvas_theme,
+            color_theme: self.color_theme,
+        };
+        let doc = self.structure.to_reshiki_document(opts);
+        let model = doc.models.first()?;
+        let (lo, hi) = models3d::frame(&doc, model)?;
+        // Call `models3d::primitives` directly (faster than full document `scene::primitives`).
+        let mut prims = models3d::primitives(&doc);
+        // Cap Studio crystallographic a/b/c cell axis labels (and their matching `Primitive::Halo`)
+        // to refined UI size (~15 px fitted) and nudge them slightly outward from the cell center
+        // so `c` never interrupts a cell edge or leaves an orphaned halo cutout.
+        let frame_cx = (lo.x + hi.x) * 0.5;
+        let frame_cy = (lo.y + hi.y) * 0.5;
+        let adjust_axis_label = |p: &mut reshiki::scene::Primitive| -> bool {
+            if let reshiki::scene::Primitive::Text {
+                position,
+                text,
+                size,
+                ..
+            } = p
+                && matches!(text.as_str(), "a" | "b" | "c")
+            {
+                *size = (*size).min(5.6);
+                let vx = position.x - frame_cx;
+                let vy = position.y - frame_cy;
+                let vl = (vx * vx + vy * vy).sqrt();
+                if vl > 1.0 {
+                    let nudge = if text == "c" { 5.2 } else { 3.2 };
+                    position.x += (vx / vl) * nudge;
+                    position.y += (vy / vl) * nudge;
+                }
+                true
+            } else {
+                false
+            }
+        };
+        for prim in &mut prims {
+            if let reshiki::scene::Primitive::Halo { radius, primitives } = prim {
+                let mut touched = false;
+                for inner in primitives.iter_mut() {
+                    if adjust_axis_label(inner) {
+                        touched = true;
+                    }
+                }
+                if touched {
+                    *radius = (*radius).min(5.6 * 0.15);
+                }
+            } else {
+                adjust_axis_label(prim);
+            }
+        }
+        // Expand image raster bounds slightly if axis labels extend past the rotation-invariant
+        // `frame` square, while keeping `lo..hi` fixed so rotation never pumps scale or center.
+        let (p_lo, p_hi) = reshiki::scene::bounds(&prims);
+        let image_lo =
+            reshiki::document::Point::new(lo.x.min(p_lo.x - 4.0), lo.y.min(p_lo.y - 4.0));
+        let image_hi =
+            reshiki::document::Point::new(hi.x.max(p_hi.x + 4.0), hi.y.max(p_hi.y + 4.0));
+        let image =
+            crate::canvas::ModelImage::new(prims, image_lo, image_hi).owned(self.image_owner);
+        let image_1x = image.clone().turning();
+
+        let xyzs: Vec<[f32; 3]> = (0..self.structure.atoms.len())
+            .filter_map(|i| self.atom_xyz(i).map(|p| p.map(|v| v as f32)))
+            .collect();
+        let atom_pos = models3d::project(&doc, model, &xyzs)?;
+        let viewed = models3d::viewed(&doc, model);
+        let atom_z: Vec<f32> = viewed.iter().map(|(_, p)| p[2]).collect();
+        let reach = models3d::view_reach(&doc, model).unwrap_or(2.0).max(0.05);
+        let units_per_angstrom = 0.44 * model.size / reach;
+
+        let center = if let (Some(xyz0), Some((_, rot0))) = (self.atom_xyz(0), viewed.first()) {
+            let unrot = self.camera.unrotate_vec([
+                f64::from(rot0[0]),
+                f64::from(rot0[1]),
+                f64::from(rot0[2]),
+            ]);
+            sub3(xyz0, unrot)
+        } else {
+            self.structure.center_of_mass()
+        };
+
+        // Match native `models3d` projected perspective-scaled ball radii 1:1.
+        let mut atom_radius = vec![0.25 * units_per_angstrom; self.structure.atoms.len()];
+        if let Some((balls, _)) = models3d::balls_and_sticks(&doc, model) {
+            let show_h = self.effective_show_hydrogens();
+            let mut ball_iter = balls.into_iter();
+            for (i, atom) in self.structure.atoms.iter().enumerate() {
+                if !show_h && atom.element == "H" {
+                    continue;
+                }
+                if self.render_style != RenderStyle::Wireframe
+                    && let Some((_, r)) = ball_iter.next()
+                    && let Some(slot) = atom_radius.get_mut(i)
+                {
+                    *slot = r;
+                }
+            }
+        }
+
+        let built = CachedNativeScene {
+            key,
+            image,
+            image_1x,
+            lo,
+            hi,
+            image_lo,
+            atom_pos,
+            atom_z,
+            atom_radius,
+            center,
+            reach,
+            units_per_angstrom,
+        };
+        *state.scene_cache.borrow_mut() = Some(built.clone());
+        Some(built)
+    }
+
+    fn pick_atom(&self, state: &ViewportState, cursor: Point, bounds: Rectangle) -> Option<usize> {
+        let turning = matches!(state.drag, Some(DragMode::Orbit | DragMode::MoveAtom(_)));
+        let scene = self.ensure_scene(state, turning)?;
+        let (origin, px_per_unit) = scene.screen_transform(bounds, &self.camera);
+        let show_h = self.effective_show_hydrogens();
+
+        // Pass 1: exact visible-ball hit (front-most z wins).
+        let mut direct_hit: Option<(usize, f32)> = None;
+        // Pass 2: soft hit margin fallback if cursor is within 4px of a small atom.
+        let mut margin_hit: Option<(usize, f32)> = None;
         for (i, atom) in self.structure.atoms.iter().enumerate() {
-            if !self.show_hydrogens && atom.element == "H" {
+            if !show_h && atom.element == "H" {
                 continue;
             }
-            let xyz = self.atom_xyz(i).unwrap_or(atom.xyz);
-            let (p, df) = self.camera.project(xyz, center, bounds);
-            let r = self.atom_screen_radius(&atom.element, df).max(11.0);
-            let dx = cursor.x - p[0];
-            let dy = cursor.y - p[1];
-            if dx * dx + dy * dy <= r * r {
-                let closer = best.is_none_or(|(_, z)| p[2] > z);
-                if closer {
-                    best = Some((i, p[2]));
+            let Some((p, r, z)) = scene.atom_screen(i, origin, px_per_unit) else {
+                continue;
+            };
+            let dx = cursor.x - p.x;
+            let dy = cursor.y - p.y;
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r * r {
+                if direct_hit.is_none_or(|(_, bz)| z > bz) {
+                    direct_hit = Some((i, z));
+                }
+            } else {
+                let pad_r = r.max(8.5) + 4.0;
+                if d2 <= pad_r * pad_r && margin_hit.is_none_or(|(_, bz)| z > bz) {
+                    margin_hit = Some((i, z));
                 }
             }
         }
-        best.map(|(i, _)| i)
+        direct_hit.or(margin_hit).map(|(idx, _)| idx)
     }
 
-    /// High-contrast VESTA/Jmol-inspired 3D palette where every key organic & inorganic
-    /// element is immediately distinguishable (distinct N blue, Cs cyan-teal, I plum-magenta).
-    fn atom_rgb(&self, symbol: &str) -> [u8; 3] {
-        let dark = self.canvas_theme.is_dark();
-        if self.color_theme.is_publication() {
-            match symbol {
-                "C" => return if dark { [122, 130, 142] } else { [80, 88, 100] },
-                "H" => {
-                    return if dark {
-                        [224, 232, 240]
-                    } else {
-                        [238, 242, 248]
-                    };
-                }
-                "N" => return [52, 116, 224],
-                "O" => return [222, 54, 54],
-                "S" => return [218, 174, 42],
-                "P" => return [232, 126, 36],
-                "F" => return [92, 198, 126],
-                "Cl" => return [48, 176, 84],
-                "Br" => return [166, 48, 48],
-                "I" => return [156, 54, 168],
-                "Cs" => return [34, 158, 168],
-                "Pb" => return [92, 106, 124],
-                "Pt" => return [118, 138, 162],
-                "Ti" => return [96, 150, 186],
-                "Na" => return [122, 92, 214],
-                "Fe" => return [208, 104, 46],
-                "Si" => return [204, 162, 118],
-                _ => {}
+    fn atoms_in_box(
+        &self,
+        state: &ViewportState,
+        a: Point,
+        b: Point,
+        bounds: Rectangle,
+    ) -> Vec<usize> {
+        let Some(scene) = self.ensure_scene(state, false) else {
+            return Vec::new();
+        };
+        let (origin, px_per_unit) = scene.screen_transform(bounds, &self.camera);
+        let show_h = self.effective_show_hydrogens();
+        let min_x = a.x.min(b.x);
+        let max_x = a.x.max(b.x);
+        let min_y = a.y.min(b.y);
+        let max_y = a.y.max(b.y);
+        let mut out = Vec::new();
+        for (i, atom) in self.structure.atoms.iter().enumerate() {
+            if !show_h && atom.element == "H" {
+                continue;
+            }
+            if let Some((p, _, _)) = scene.atom_screen(i, origin, px_per_unit)
+                && p.x >= min_x
+                && p.x <= max_x
+                && p.y >= min_y
+                && p.y <= max_y
+            {
+                out.push(i);
             }
         }
-        let theme_3d = if self.color_theme.is_publication() {
-            ColorTheme::Vesta
+        out
+    }
+
+    fn atoms_in_lasso(
+        &self,
+        state: &ViewportState,
+        polygon: &[Point],
+        bounds: Rectangle,
+    ) -> Vec<usize> {
+        if polygon.len() < 3 {
+            return Vec::new();
+        }
+        let Some(scene) = self.ensure_scene(state, false) else {
+            return Vec::new();
+        };
+        let (origin, px_per_unit) = scene.screen_transform(bounds, &self.camera);
+        let show_h = self.effective_show_hydrogens();
+        let mut out = Vec::new();
+        for (i, atom) in self.structure.atoms.iter().enumerate() {
+            if !show_h && atom.element == "H" {
+                continue;
+            }
+            if let Some((p, _, _)) = scene.atom_screen(i, origin, px_per_unit)
+                && point_in_polygon(p, polygon)
+            {
+                out.push(i);
+            }
+        }
+        out
+    }
+
+    /// Thoughtful depth-plane calculation for placing a fragment in empty 3D space using the
+    /// exact perspective inverse of `models3d`:
+    /// - Empty structure → snaps directly to `[0, 0, 0]` (origin).
+    /// - Selection active → camera-facing plane through the selection centroid.
+    /// - Otherwise → camera-facing plane through nearest atom (within 85px) or structure centroid.
+    /// - Magnetic bond snap (when a single non-saturated atom is selected and cursor is within 2.55 Å):
+    ///   preview AND commit use the exact same cursor-directed bond position.
+    fn compute_empty_placement(
+        &self,
+        state: &ViewportState,
+        cursor: Point,
+        bounds: Rectangle,
+    ) -> EmptyPlacement {
+        if self.structure.atoms.is_empty() {
+            return EmptyPlacement {
+                world: [0.0, 0.0, 0.0],
+                anchor_world: [0.0, 0.0, 0.0],
+                snap_anchor: None,
+            };
+        }
+        let Some(scene) = self.ensure_scene(state, false) else {
+            return EmptyPlacement {
+                world: [0.0, 0.0, 0.0],
+                anchor_world: [0.0, 0.0, 0.0],
+                snap_anchor: None,
+            };
+        };
+        let (origin, px_per_unit) = scene.screen_transform(bounds, &self.camera);
+        let show_h = self.effective_show_hydrogens();
+
+        let mut anchor_world = if !self.selection.is_empty() {
+            let mut sum = [0.0; 3];
+            let mut cnt = 0usize;
+            for &idx in self.selection {
+                if let Some(xyz) = self.atom_xyz(idx) {
+                    sum = add3(sum, xyz);
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                scale3(sum, 1.0 / (cnt as f64))
+            } else {
+                scene.center
+            }
         } else {
-            self.color_theme
-        };
-        theme_3d.element_color(symbol, self.canvas_theme)
-    }
-
-    fn atom_world_radius(&self, symbol: &str) -> f64 {
-        let (_, cov, vdw) = element_info(symbol);
-        let is_slab_metal =
-            self.structure.is_slab() && matches!(symbol, "Pt" | "Au" | "Ag" | "Cu" | "Pd" | "Ni");
-        let r_ang = match self.render_style {
-            RenderStyle::BallAndStick => {
-                if is_slab_metal {
-                    (cov * 0.46).clamp(0.36, 0.70)
-                } else {
-                    (cov * 0.44).clamp(0.22, 0.78)
+            let mut nearest: Option<(usize, f32)> = None;
+            for (i, atom) in self.structure.atoms.iter().enumerate() {
+                if !show_h && atom.element == "H" {
+                    continue;
+                }
+                if let Some((p, _, _)) = scene.atom_screen(i, origin, px_per_unit) {
+                    let dist = p.distance(cursor);
+                    if dist < 85.0 && nearest.is_none_or(|(_, d)| dist < d) {
+                        nearest = Some((i, dist));
+                    }
                 }
             }
-            RenderStyle::Stick => 0.145,
-            RenderStyle::SpaceFilling => vdw * 0.78,
-            RenderStyle::Wireframe => 0.09,
+            nearest
+                .and_then(|(idx, _)| self.atom_xyz(idx))
+                .unwrap_or(scene.center)
         };
-        f64::from(r_ang)
+
+        let anchor_rot = self.camera.rotate_vec(sub3(anchor_world, scene.center));
+        let mut world =
+            scene.unproject_to_depth(cursor, anchor_rot[2], &self.camera, origin, px_per_unit);
+
+        let mut snap_anchor = None;
+        if self.selection.len() == 1
+            && let Some(&sel_idx) = self.selection.first()
+            && let Some(sel_atom) = self.structure.atoms.get(sel_idx)
+            && let Some(sel_xyz) = self.atom_xyz(sel_idx)
+        {
+            let diff = sub3(world, sel_xyz);
+            let dist = len3(diff);
+            // Snap only when selected atom is a replaceable H or has remaining open valence.
+            let can_snap = sel_atom.element == "H"
+                || self
+                    .structure
+                    .remaining_valence(sel_idx)
+                    .is_none_or(|r| r >= 1);
+            if can_snap && dist > 0.35 && dist <= 2.55 {
+                let target_el = match self.tool {
+                    Tool::Fragment => match self.active_fragment {
+                        FragmentKind::Hydroxyl | FragmentKind::Water => "O",
+                        FragmentKind::Amino | FragmentKind::Nitro => "N",
+                        _ => "C",
+                    },
+                    _ => self.active_element,
+                };
+                let order = if self.tool == Tool::Atom {
+                    self.active_geometry.attach_bond_order(target_el)
+                } else {
+                    1
+                };
+                if sel_atom.element == "H" {
+                    world = sel_xyz;
+                } else {
+                    let ideal =
+                        Structure::ideal_attach_distance(&sel_atom.element, target_el, order);
+                    world = add3(sel_xyz, scale3(diff, ideal / dist));
+                }
+                anchor_world = sel_xyz;
+                snap_anchor = Some(sel_idx);
+            }
+        }
+
+        EmptyPlacement {
+            world,
+            anchor_world,
+            snap_anchor,
+        }
     }
 
-    fn atom_screen_radius(&self, symbol: &str, depth_factor: f32) -> f32 {
-        (self.atom_world_radius(symbol) as f32 * self.camera.scale * depth_factor).clamp(3.0, 96.0)
-    }
-
-    fn screen_to_world_plane(&self, cursor: Point, bounds: Rectangle) -> [f64; 3] {
-        let center = fit_center(self.structure, self.preview_cell, self.repeat);
-        let inv = 1.0 / self.camera.scale.max(1.0);
-        let rx = f64::from((cursor.x - bounds.width * 0.5 - self.camera.pan[0]) * inv);
-        let ry = f64::from(-(cursor.y - bounds.height * 0.5 - self.camera.pan[1]) * inv);
-        add3(center, self.camera.unrotate_vec([rx, ry, 0.0]))
-    }
-
-    fn screen_delta_to_world(&self, dx: f32, dy: f32) -> [f64; 3] {
-        let inv = 1.0 / self.camera.scale.max(1.0);
+    fn screen_delta_to_world(
+        &self,
+        state: &ViewportState,
+        bounds: Rectangle,
+        atom_idx: usize,
+        dx: f32,
+        dy: f32,
+    ) -> [f64; 3] {
+        let px_per_ang = self.ensure_scene(state, true).map_or(45.0, |scene| {
+            let (_, px_per_unit) = scene.screen_transform(bounds, &self.camera);
+            let rot_z = f64::from(scene.atom_z.get(atom_idx).copied().unwrap_or(0.0));
+            let f = scene.perspective_factor(&self.camera, rot_z);
+            (f64::from(scene.units_per_angstrom * px_per_unit) * f).max(4.0)
+        });
         self.camera
-            .unrotate_vec([f64::from(dx * inv), f64::from(-dy * inv), 0.0])
+            .unrotate_vec([f64::from(dx) / px_per_ang, f64::from(-dy) / px_per_ang, 0.0])
     }
+}
+
+/// Even-odd ray-casting point-in-polygon test matching `FillRule::EvenOdd`.
+pub(super) fn point_in_polygon(p: Point, polygon: &[Point]) -> bool {
+    let n = polygon.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        if let (Some(pi), Some(pj)) = (polygon.get(i), polygon.get(j)) {
+            let crosses = ((pi.y > p.y) != (pj.y > p.y))
+                && (p.x < (pj.x - pi.x) * (p.y - pi.y) / ((pj.y - pi.y) + 1e-9) + pi.x);
+            if crosses {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
 }
 
 impl canvas::Program<ViewportEvent> for Viewport<'_> {
@@ -513,7 +1041,11 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         cursor: mouse::Cursor,
     ) -> Option<CanvasAction<ViewportEvent>> {
         if let iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m)) = event {
+            let alt_changed = state.modifiers.alt() != m.alt();
             state.modifiers = *m;
+            if alt_changed && self.tool == Tool::Atom && state.cursor_pos.is_some() {
+                return Some(CanvasAction::request_redraw());
+            }
             return None;
         }
         let iced::Event::Mouse(mouse_event) = event else {
@@ -531,110 +1063,366 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                 let factor = (1.0 + dy).clamp(0.75, 1.35);
                 Some(CanvasAction::publish(ViewportEvent::Zoom(factor)).and_capture())
             }
-            mouse::Event::ButtonPressed(mouse::Button::Right | mouse::Button::Middle) => {
+            mouse::Event::ButtonPressed(mouse::Button::Middle) => {
                 let pos = cursor.position_in(bounds)?;
-                state.drag = Some(DragMode::Pan);
+                state.pressed_button = Some(mouse::Button::Middle);
                 state.last_pos = Some(pos);
                 state.press_pos = Some(pos);
+                state.cursor_pos = Some(pos);
                 state.moved = false;
+                // Middle scroll-wheel click+drag pans (moves) the 3D view universally.
+                state.drag = Some(DragMode::Pan);
+                Some(CanvasAction::capture())
+            }
+            mouse::Event::ButtonPressed(mouse::Button::Right) => {
+                let pos = cursor.position_in(bounds)?;
+                state.pressed_button = Some(mouse::Button::Right);
+                state.last_pos = Some(pos);
+                state.press_pos = Some(pos);
+                state.cursor_pos = Some(pos);
+                state.moved = false;
+                // Right-click opens context menu on release without mutating atoms.
+                state.drag = Some(DragMode::RightPending);
                 Some(CanvasAction::capture())
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let pos = cursor.position_in(bounds)?;
+                state.pressed_button = Some(mouse::Button::Left);
                 state.last_pos = Some(pos);
                 state.press_pos = Some(pos);
+                state.cursor_pos = Some(pos);
                 state.moved = false;
-                if state.modifiers.shift() && self.pick_atom(pos, bounds).is_none() {
-                    state.drag = Some(DragMode::Pan);
+                let shift = state.modifiers.shift();
+                let cmd = state.modifiers.command();
+                let press_mods = ClickMods {
+                    additive: shift || cmd,
+                    alt: state.modifiers.alt(),
+                };
+                // Snapshot modifier intent on press and defer Pan/Orbit latch until 4 px drag,
+                // so Shift+click and Cmd+click pick/toggle atoms cleanly while drags still pan.
+                if cmd {
+                    state.drag = Some(DragMode::Pending {
+                        pan: true,
+                        press_mods,
+                    });
                     return Some(CanvasAction::capture());
                 }
-                if self.tool == Tool::Move
-                    && let Some(idx) = self.pick_atom(pos, bounds)
-                {
-                    state.drag = Some(DragMode::MoveAtom(idx));
-                    return Some(
-                        CanvasAction::publish(ViewportEvent::BeginAtomDrag { index: idx })
-                            .and_capture(),
-                    );
+                match self.tool {
+                    Tool::Select => {
+                        state.drag = Some(DragMode::Pending {
+                            pan: shift,
+                            press_mods,
+                        });
+                        Some(CanvasAction::capture())
+                    }
+                    Tool::BoxSelect => {
+                        state.drag = Some(DragMode::BoxSelect {
+                            start: pos,
+                            current: pos,
+                        });
+                        Some(CanvasAction::capture())
+                    }
+                    Tool::Lasso => {
+                        state.drag = Some(DragMode::LassoSelect { points: vec![pos] });
+                        Some(CanvasAction::capture())
+                    }
+                    Tool::Move => {
+                        if let Some(idx) = self.pick_atom(state, pos, bounds) {
+                            state.drag = Some(DragMode::MoveAtom(idx));
+                            Some(
+                                CanvasAction::publish(ViewportEvent::BeginAtomDrag { index: idx })
+                                    .and_capture(),
+                            )
+                        } else {
+                            state.drag = Some(DragMode::Pending {
+                                pan: shift,
+                                press_mods,
+                            });
+                            Some(CanvasAction::capture())
+                        }
+                    }
+                    Tool::Atom
+                    | Tool::AddValence
+                    | Tool::Bond
+                    | Tool::Fragment
+                    | Tool::Measure
+                    | Tool::Erase => {
+                        state.drag = Some(DragMode::Pending {
+                            pan: false,
+                            press_mods,
+                        });
+                        Some(CanvasAction::capture())
+                    }
                 }
-                state.drag = Some(DragMode::Orbit);
-                Some(CanvasAction::capture())
             }
             mouse::Event::CursorMoved { .. } => {
-                let Some(pos) = cursor.position_in(bounds) else {
+                let clamped_pos = cursor.position().map(|p| {
+                    Point::new(
+                        (p.x - bounds.x).clamp(0.0, bounds.width),
+                        (p.y - bounds.y).clamp(0.0, bounds.height),
+                    )
+                });
+                let in_pos = cursor.position_in(bounds);
+                if state.drag.is_some()
+                    && let (Some(pos), Some(last)) = (in_pos.or(clamped_pos), state.last_pos)
+                {
+                    state.cursor_pos = Some(pos);
+                    let press_origin = state.press_pos.unwrap_or(last);
+                    let dx = pos.x - last.x;
+                    let dy = pos.y - last.y;
+                    let moved_enough = press_origin.distance(pos) >= 4.0;
+                    if moved_enough {
+                        state.moved = true;
+                        state.last_click = None;
+                    }
+                    state.last_pos = Some(pos);
+                    // Promote Pending to Pan or Orbit once the 4 px drag threshold is crossed.
+                    if moved_enough && let Some(DragMode::Pending { pan, .. }) = state.drag {
+                        let total_dx = pos.x - press_origin.x;
+                        let total_dy = pos.y - press_origin.y;
+                        state.drag = Some(if pan { DragMode::Pan } else { DragMode::Orbit });
+                        return if pan {
+                            Some(
+                                CanvasAction::publish(ViewportEvent::Pan(total_dx, total_dy))
+                                    .and_capture(),
+                            )
+                        } else {
+                            Some(
+                                CanvasAction::publish(ViewportEvent::Orbit(
+                                    total_dx,
+                                    total_dy,
+                                    state.modifiers.alt(),
+                                ))
+                                .and_capture(),
+                            )
+                        };
+                    }
+                    match &mut state.drag {
+                        Some(DragMode::Pending { .. }) => {
+                            return Some(CanvasAction::capture());
+                        }
+                        Some(DragMode::BoxSelect { current, .. }) => {
+                            *current = pos;
+                            return Some(CanvasAction::request_redraw().and_capture());
+                        }
+                        Some(DragMode::LassoSelect { points }) => {
+                            if points.last().is_none_or(|prev| prev.distance(pos) >= 3.0) {
+                                points.push(pos);
+                            }
+                            return Some(CanvasAction::request_redraw().and_capture());
+                        }
+                        Some(DragMode::Orbit) => {
+                            if !state.moved {
+                                return Some(CanvasAction::capture());
+                            }
+                            return Some(
+                                CanvasAction::publish(ViewportEvent::Orbit(
+                                    dx,
+                                    dy,
+                                    state.modifiers.alt(),
+                                ))
+                                .and_capture(),
+                            );
+                        }
+                        Some(DragMode::Pan) => {
+                            if !state.moved {
+                                return Some(CanvasAction::capture());
+                            }
+                            return Some(
+                                CanvasAction::publish(ViewportEvent::Pan(dx, dy)).and_capture(),
+                            );
+                        }
+                        Some(DragMode::MoveAtom(index)) => {
+                            if !state.moved {
+                                return Some(CanvasAction::capture());
+                            }
+                            let idx = *index;
+                            let delta_world =
+                                self.screen_delta_to_world(state, bounds, idx, dx, dy);
+                            return Some(
+                                CanvasAction::publish(ViewportEvent::DragAtom {
+                                    index: idx,
+                                    delta_world,
+                                })
+                                .and_capture(),
+                            );
+                        }
+                        Some(DragMode::RightPending) => {
+                            return Some(CanvasAction::capture());
+                        }
+                        None => {}
+                    }
+                }
+                let Some(pos) = in_pos else {
+                    state.cursor_pos = None;
                     if self.hover.is_some() && state.drag.is_none() {
                         return Some(CanvasAction::publish(ViewportEvent::HoverAtom(None)));
                     }
                     return None;
                 };
-                if let (Some(mode), Some(last)) = (state.drag, state.last_pos) {
-                    let dx = pos.x - last.x;
-                    let dy = pos.y - last.y;
-                    let moved_enough = state.press_pos.is_some_and(|p| p.distance(pos) >= 3.5);
-                    if moved_enough {
-                        state.moved = true;
-                    }
-                    state.last_pos = Some(pos);
-                    if !state.moved {
-                        return Some(CanvasAction::capture());
-                    }
-                    return match mode {
-                        DragMode::Orbit => Some(
-                            CanvasAction::publish(ViewportEvent::Orbit(
-                                dx,
-                                dy,
-                                state.modifiers.alt(),
-                            ))
-                            .and_capture(),
-                        ),
-                        DragMode::Pan => {
-                            Some(CanvasAction::publish(ViewportEvent::Pan(dx, dy)).and_capture())
-                        }
-                        DragMode::MoveAtom(index) => {
-                            let delta_world = self.screen_delta_to_world(dx, dy);
-                            Some(
-                                CanvasAction::publish(ViewportEvent::DragAtom {
-                                    index,
-                                    delta_world,
-                                })
-                                .and_capture(),
-                            )
-                        }
-                    };
-                }
-                let picked = self.pick_atom(pos, bounds);
+                state.cursor_pos = Some(pos);
+                let picked = self.pick_atom(state, pos, bounds);
                 if picked != self.hover {
                     return Some(CanvasAction::publish(ViewportEvent::HoverAtom(picked)));
                 }
+                if matches!(
+                    self.tool,
+                    Tool::Atom | Tool::Fragment | Tool::AddValence | Tool::Bond
+                ) {
+                    return Some(CanvasAction::request_redraw());
+                }
                 None
             }
-            mouse::Event::ButtonReleased(
-                mouse::Button::Left | mouse::Button::Right | mouse::Button::Middle,
-            ) => {
-                let drag = state.drag.take();
-                let was_moved = state.moved;
-                state.last_pos = None;
-                state.press_pos = None;
-                state.moved = false;
-                if let Some(DragMode::MoveAtom(_)) = drag {
-                    return Some(CanvasAction::publish(ViewportEvent::EndAtomDrag).and_capture());
+            mouse::Event::ButtonReleased(btn) => {
+                // Only process releases matching a press that originated in this canvas.
+                if state.pressed_button != Some(*btn) {
+                    return None;
                 }
-                if !was_moved && let Some(pos) = cursor.position_in(bounds) {
-                    if let Some(index) = self.pick_atom(pos, bounds) {
-                        return Some(
-                            CanvasAction::publish(ViewportEvent::ClickAtom {
-                                index,
-                                shift: state.modifiers.shift(),
+                state.pressed_button = None;
+                let drag = state.drag.take();
+                let press_pos = state.press_pos.take();
+                let last_clamped = state.last_pos.take();
+                let release_pos = cursor.position_in(bounds).or(last_clamped);
+                let was_moved = state.moved
+                    || press_pos
+                        .zip(release_pos)
+                        .is_some_and(|(a, b)| a.distance(b) >= 4.0);
+                state.moved = false;
+                let cur_additive = state.modifiers.shift() || state.modifiers.command();
+
+                match (*btn, drag) {
+                    (mouse::Button::Right, Some(DragMode::RightPending)) if !was_moved => {
+                        if let Some(pos) = release_pos {
+                            let atom = self.pick_atom(state, pos, bounds);
+                            Some(
+                                CanvasAction::publish(ViewportEvent::ContextMenu { pos, atom })
+                                    .and_capture(),
+                            )
+                        } else {
+                            Some(CanvasAction::capture())
+                        }
+                    }
+                    (mouse::Button::Middle, _) => {
+                        // Middle button ONLY pans — never fires click edits.
+                        Some(CanvasAction::capture())
+                    }
+                    (mouse::Button::Left, Some(DragMode::MoveAtom(_))) => {
+                        Some(CanvasAction::publish(ViewportEvent::EndAtomDrag).and_capture())
+                    }
+                    (mouse::Button::Left, Some(DragMode::BoxSelect { start, current }))
+                        if was_moved =>
+                    {
+                        let end = release_pos.unwrap_or(current);
+                        let indices = self.atoms_in_box(state, start, end, bounds);
+                        Some(
+                            CanvasAction::publish(ViewportEvent::SelectRegion {
+                                indices,
+                                additive: cur_additive,
                             })
                             .and_capture(),
-                        );
+                        )
                     }
-                    let world = self.screen_to_world_plane(pos, bounds);
-                    return Some(
-                        CanvasAction::publish(ViewportEvent::ClickEmpty { world }).and_capture(),
-                    );
+                    (mouse::Button::Left, Some(DragMode::LassoSelect { mut points }))
+                        if was_moved =>
+                    {
+                        if let Some(end) = release_pos {
+                            points.push(end);
+                        }
+                        let indices = self.atoms_in_lasso(state, &points, bounds);
+                        Some(
+                            CanvasAction::publish(ViewportEvent::SelectRegion {
+                                indices,
+                                additive: cur_additive,
+                            })
+                            .and_capture(),
+                        )
+                    }
+                    (mouse::Button::Left, Some(DragMode::Orbit)) if was_moved => {
+                        Some(CanvasAction::publish(ViewportEvent::EndOrbit).and_capture())
+                    }
+                    (mouse::Button::Left, Some(DragMode::Pan)) => {
+                        // Latched pan never falls through to click actions.
+                        Some(CanvasAction::capture())
+                    }
+                    (mouse::Button::Left, ref mode) if !was_moved => {
+                        let mods = match mode {
+                            Some(DragMode::Pending { press_mods, .. }) => *press_mods,
+                            _ => ClickMods {
+                                additive: cur_additive,
+                                alt: state.modifiers.alt(),
+                            },
+                        };
+                        if let Some(pos) = cursor.position_in(bounds) {
+                            let is_construction = matches!(
+                                self.tool,
+                                Tool::Atom
+                                    | Tool::AddValence
+                                    | Tool::Bond
+                                    | Tool::Fragment
+                                    | Tool::Erase
+                            );
+                            if is_construction && mods.additive {
+                                // Modified click in construction/erase tools never mutates geometry.
+                                state.last_click = None;
+                                return Some(CanvasAction::capture());
+                            }
+                            if let Some(index) = self.pick_atom(state, pos, bounds) {
+                                if self.tool == Tool::Select && !mods.alt {
+                                    let now = Instant::now();
+                                    let repeat_count = state
+                                        .last_click
+                                        .filter(|&(t, prev_idx, prev_pos, _)| {
+                                            prev_idx == index
+                                                && now.duration_since(t).as_millis() <= 380
+                                                && prev_pos.distance(pos) < 4.5
+                                        })
+                                        .map_or(1, |(_, _, _, c)| c.saturating_add(1));
+                                    if repeat_count >= 2 {
+                                        let triple = repeat_count >= 3;
+                                        state.last_click = if triple {
+                                            None
+                                        } else {
+                                            Some((now, index, pos, repeat_count))
+                                        };
+                                        return Some(
+                                            CanvasAction::publish(ViewportEvent::DoubleClickAtom {
+                                                index,
+                                                additive: mods.additive,
+                                                triple,
+                                            })
+                                            .and_capture(),
+                                        );
+                                    }
+                                    state.last_click = Some((now, index, pos, 1));
+                                } else {
+                                    state.last_click = None;
+                                }
+                                Some(
+                                    CanvasAction::publish(ViewportEvent::ClickAtom {
+                                        index,
+                                        additive: mods.additive,
+                                        alt: mods.alt,
+                                    })
+                                    .and_capture(),
+                                )
+                            } else {
+                                state.last_click = None;
+                                let placement = self.compute_empty_placement(state, pos, bounds);
+                                Some(
+                                    CanvasAction::publish(ViewportEvent::ClickEmpty {
+                                        world: placement.world,
+                                        snap_anchor: placement.snap_anchor,
+                                        additive: mods.additive,
+                                    })
+                                    .and_capture(),
+                                )
+                            }
+                        } else {
+                            Some(CanvasAction::capture())
+                        }
+                    }
+                    _ => Some(CanvasAction::capture()),
                 }
-                drag.map(|_| CanvasAction::capture())
             }
             _ => None,
         }
@@ -649,11 +1437,14 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         if !cursor.is_over(bounds) {
             return mouse::Interaction::default();
         }
-        match state.drag {
+        match &state.drag {
             Some(DragMode::Orbit | DragMode::Pan | DragMode::MoveAtom(_)) => {
                 mouse::Interaction::Grabbing
             }
-            None => {
+            Some(DragMode::BoxSelect { .. } | DragMode::LassoSelect { .. }) => {
+                mouse::Interaction::Crosshair
+            }
+            _ => {
                 if self.hover.is_some() {
                     match self.tool {
                         Tool::Move => mouse::Interaction::Grab,
@@ -661,8 +1452,13 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     }
                 } else {
                     match self.tool {
-                        Tool::Atom | Tool::Fragment => mouse::Interaction::Crosshair,
-                        _ => mouse::Interaction::Grab,
+                        Tool::BoxSelect
+                        | Tool::Lasso
+                        | Tool::Atom
+                        | Tool::AddValence
+                        | Tool::Fragment => mouse::Interaction::Crosshair,
+                        Tool::Select => mouse::Interaction::default(),
+                        _ => mouse::Interaction::default(),
                     }
                 }
             }
@@ -671,7 +1467,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
 
     fn draw(
         &self,
-        _state: &Self::State,
+        state: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
@@ -681,1319 +1477,1031 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         let bg_rgb = self.canvas_theme.background();
         let bg = Color::from_rgb8(bg_rgb[0], bg_rgb[1], bg_rgb[2]);
         let dark = self.canvas_theme.is_dark();
+        let accent = theme.palette().primary;
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), bg);
         draw_backdrop_dots(&mut frame, bounds.size(), dark);
 
-        // Optional ReShiki Figure Look (resvg publication tile preview)
-        if let Some(image) = self.figure_preview {
-            let pad = 42.0_f32;
-            let avail_w = (bounds.width - 2.0 * pad).max(40.0);
-            let avail_h = (bounds.height - 2.0 * pad).max(40.0);
-            let scale = (avail_w.min(avail_h) / 210.0).clamp(0.45, 3.2);
-            let origin = Point::new(
-                bounds.width * 0.5 - 95.0 * scale,
-                bounds.height * 0.5 - 95.0 * scale,
+        let turning =
+            matches!(state.drag, Some(DragMode::Orbit | DragMode::MoveAtom(_))) && state.moved;
+        if let Some(scene) = self.ensure_scene(state, turning) {
+            let (origin, px_per_unit) = scene.screen_transform(bounds, &self.camera);
+            let show_h = self.effective_show_hydrogens();
+
+            if self.show_polyhedra {
+                draw_polyhedra(&mut frame, self, &scene, origin, px_per_unit);
+            }
+
+            // Draw via <= 512×512 (<= 1 MB) tiles so Iced ALWAYS uploads synchronously on the
+            // same frame — zero white flash / flicker while rotating, panning, or zooming.
+            let draw_origin = Point::new(
+                origin.x + (scene.image_lo.x - scene.lo.x) * px_per_unit,
+                origin.y + (scene.image_lo.y - scene.lo.y) * px_per_unit,
             );
-            image.draw(&mut frame, origin, scale, self.canvas_theme);
-            draw_axes_triad(
-                &mut frame,
-                &self.camera,
-                bounds.size(),
-                dark,
-                self.structure.cell,
-            );
-            return vec![frame.into_geometry()];
-        }
-
-        let active_cell = self.active_cell();
-        let center = fit_center(self.structure, self.preview_cell, self.repeat);
-
-        // Depth-sorted scene list: cell edges, polyhedron faces, shaded cylinders, and spheres.
-        enum DrawItem {
-            CellEdge {
-                z: f32,
-                p1: Point,
-                p2: Point,
-                color: Color,
-                width: f32,
-                dashed: bool,
-                label: Option<(&'static str, Color)>,
-            },
-            PolyFace {
-                z: f32,
-                pts: [Point; 3],
-                fill: Color,
-                edge: Color,
-            },
-            Bond {
-                z: f32,
-                p1: Point,
-                p2: Point,
-                c1: Color,
-                c2: Color,
-                width: f32,
-                order: u8,
-                alpha: f32,
-                pbc_half: bool,
-            },
-            Atom {
-                pos: [f32; 3],
-                radius: f32,
-                color: Color,
-                symbol: String,
-                index: Option<usize>,
-                selected: bool,
-                hovered: bool,
-                anchor: bool,
-                frozen: bool,
-                alpha: f32,
-            },
-        }
-
-        let mut items: Vec<DrawItem> =
-            Vec::with_capacity(self.structure.atoms.len() * 3 + self.structure.bonds.len() + 32);
-        let projected: Vec<([f32; 3], f32)> = self
-            .structure
-            .atoms
-            .iter()
-            .enumerate()
-            .map(|(i, a)| {
-                let xyz = self.atom_xyz(i).unwrap_or(a.xyz);
-                self.camera.project(xyz, center, bounds)
-            })
-            .collect();
-
-        // Depth range for subtle atmospheric depth cueing
-        let mut z_min = f32::INFINITY;
-        let mut z_max = f32::NEG_INFINITY;
-        for (p, _) in &projected {
-            z_min = z_min.min(p[2]);
-            z_max = z_max.max(p[2]);
-        }
-        if !z_min.is_finite() {
-            z_min = 0.0;
-            z_max = 0.0;
-        }
-        let z_span = (z_max - z_min).max(3.5);
-        let depth_fog = |z: f32| -> f32 {
-            // Subtle atmospheric depth cueing (front crisp, far-back gently receded)
-            let norm = ((z_max - z) / z_span).clamp(0.0, 1.0);
-            norm * 0.26
-        };
-
-        // 1. Unit cell wireframe edges (depth-sorted with atoms and polyhedra)
-        if self.show_cell
-            && let Some(cell) = &active_cell
-        {
-            let mut push_cell = |lat: &Lattice, outer_supercell: bool| {
-                let corners = lat.corners();
-                let proj_c: [([f32; 3], f32); 8] =
-                    corners.map(|c| self.camera.project(c, center, bounds));
-                let z_mid_cell: f32 = proj_c.iter().map(|(p, _)| p[2]).sum::<f32>() / 8.0;
-                let neutral = if dark {
-                    Color::from_rgba(0.68, 0.76, 0.85, if outer_supercell { 0.30 } else { 0.56 })
-                } else {
-                    Color::from_rgba(0.24, 0.30, 0.38, if outer_supercell { 0.26 } else { 0.52 })
-                };
-                type CellEdgeSpec = (usize, usize, Option<(&'static str, Color)>);
-                let edges: [CellEdgeSpec; 12] = [
-                    (0, 1, Some(("a", Color::from_rgb8(212, 72, 72)))),
-                    (0, 2, Some(("b", Color::from_rgb8(46, 158, 96)))),
-                    (0, 4, Some(("c", Color::from_rgb8(58, 120, 218)))),
-                    (1, 3, None),
-                    (1, 5, None),
-                    (2, 3, None),
-                    (2, 6, None),
-                    (3, 7, None),
-                    (4, 5, None),
-                    (4, 6, None),
-                    (5, 7, None),
-                    (6, 7, None),
-                ];
-                for (i, j, axis) in edges {
-                    let (Some(&c1), Some(&c2)) = (corners.get(i), corners.get(j)) else {
-                        continue;
-                    };
-                    let (Some(&(ep1, _)), Some(&(ep2, _))) = (proj_c.get(i), proj_c.get(j)) else {
-                        continue;
-                    };
-                    let edge_z = (ep1[2] + ep2[2]) * 0.5;
-                    let is_back = edge_z < z_mid_cell - 0.05;
-                    let (color, width, axis_label) = match axis {
-                        Some((lbl, c)) if !outer_supercell => (c, 1.9, Some((lbl, c))),
-                        _ => (
-                            if is_back {
-                                with_alpha(neutral, 0.58)
-                            } else {
-                                neutral
-                            },
-                            if outer_supercell { 1.0 } else { 1.25 },
-                            None,
-                        ),
-                    };
-                    // Subdivide cell edges into depth-sorted segments and clip segments
-                    // inside the 3D sphere of any atom sitting on that edge.
-                    let segs: usize = if outer_supercell { 4 } else { 12 };
-                    let mid_seg = segs / 2;
-                    for s in 0..segs {
-                        let t0 = s as f64 / segs as f64;
-                        let t1 = (s + 1) as f64 / segs as f64;
-                        let w0 = add3(c1, scale3(sub3(c2, c1), t0));
-                        let w1 = add3(c1, scale3(sub3(c2, c1), t1));
-                        let wmid = scale3(add3(w0, w1), 0.5);
-                        let inside_atom = !outer_supercell
-                            && self.structure.atoms.iter().enumerate().any(|(ai, atom)| {
-                                let xyz = self.atom_xyz(ai).unwrap_or(atom.xyz);
-                                let r = self.atom_world_radius(&atom.element) * 1.04;
-                                len3(sub3(wmid, xyz)) < r
-                            });
-                        if inside_atom {
-                            continue;
-                        }
-                        let (sp1, _) = self.camera.project(w0, center, bounds);
-                        let (sp2, _) = self.camera.project(w1, center, bounds);
-                        let z = (sp1[2] + sp2[2]) * 0.5 - 0.18;
-                        items.push(DrawItem::CellEdge {
-                            z,
-                            p1: Point::new(sp1[0], sp1[1]),
-                            p2: Point::new(sp2[0], sp2[1]),
-                            color,
-                            width,
-                            dashed: is_back && axis_label.is_none(),
-                            label: (s == mid_seg).then_some(axis_label).flatten(),
-                        });
-                    }
-                }
-            };
-            push_cell(cell, false);
-            if self.repeat != [1, 1, 1] {
-                let supercell = cell.scaled(self.repeat);
-                push_cell(&supercell, true);
-            }
-        }
-
-        // 2. Translucent coordination polyhedra (home cell and ghost supercell repeats).
-        if self.show_polyhedra
-            && let Some(cell) = &active_cell
-        {
-            let polys = self.structure.coordination_polyhedra();
-            let light_dir = normalize3([-0.45, 0.55, 0.70]);
-            let r = self.repeat.map(|v| v.clamp(1, 5));
-            let total_cells = usize::from(r[0]) * usize::from(r[1]) * usize::from(r[2]);
-            let ghost_poly_alpha = self.copy_opacity.clamp(0.14, 0.78) * 0.54;
-            for ix in 0..r[0] {
-                for iy in 0..r[1] {
-                    for iz in 0..r[2] {
-                        let is_home = ix == 0 && iy == 0 && iz == 0;
-                        if !is_home && total_cells > 36 {
-                            continue;
-                        }
-                        let shift = if is_home {
-                            [0.0, 0.0, 0.0]
-                        } else {
-                            cell.cartesian([f64::from(ix), f64::from(iy), f64::from(iz)])
-                        };
-                        for poly in &polys {
-                            let rgb = self.atom_rgb(&poly.center_element);
-                            // Give polyhedra a crisp cool slate-teal mineral tint with strong directional Lambert contrast
-                            // Directional Lambert shading separates adjacent octahedron facets.
-                            let raw_c = blend_color(
-                                Color::from_rgb8(rgb[0], rgb[1], rgb[2]),
-                                Color::from_rgb8(74, 128, 152),
-                                0.38,
-                            );
-                            let base_c = if is_home {
-                                raw_c
-                            } else {
-                                desaturate(raw_c, 0.35)
-                            };
-                            for &[v0, v1, v2] in &poly.faces {
-                                let w0 = add3(v0, shift);
-                                let w1 = add3(v1, shift);
-                                let w2 = add3(v2, shift);
-                                let r0 = self.camera.rotate_vec(sub3(w0, center));
-                                let r1 = self.camera.rotate_vec(sub3(w1, center));
-                                let r2 = self.camera.rotate_vec(sub3(w2, center));
-                                let n = normalize3(cross3(sub3(r1, r0), sub3(r2, r0)));
-                                let shade = (dot3(n, light_dir).abs() * 0.76 + 0.22) as f32;
-                                let (p0, _) = self.camera.project(w0, center, bounds);
-                                let (p1, _) = self.camera.project(w1, center, bounds);
-                                let (p2, _) = self.camera.project(w2, center, bounds);
-                                let z = (p0[2] + p1[2] + p2[2]) / 3.0;
-                                let face_a = if is_home {
-                                    if dark { 0.34 } else { 0.28 }
-                                } else {
-                                    ghost_poly_alpha
-                                };
-                                let fill = Color {
-                                    r: (base_c.r * shade + 0.05).clamp(0.0, 1.0),
-                                    g: (base_c.g * shade + 0.07).clamp(0.0, 1.0),
-                                    b: (base_c.b * shade + 0.10).clamp(0.0, 1.0),
-                                    a: face_a,
-                                };
-                                let edge = with_alpha(
-                                    darken(base_c, 0.36),
-                                    if is_home {
-                                        0.72
-                                    } else {
-                                        ghost_poly_alpha * 1.55
-                                    },
-                                );
-                                items.push(DrawItem::PolyFace {
-                                    z,
-                                    pts: [
-                                        Point::new(p0[0], p0[1]),
-                                        Point::new(p1[0], p1[1]),
-                                        Point::new(p2[0], p2[1]),
-                                    ],
-                                    fill,
-                                    edge,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Primary atoms
-        for (i, atom) in self.structure.atoms.iter().enumerate() {
-            if !self.show_hydrogens && atom.element == "H" {
-                continue;
-            }
-            let Some(&(pos, df)) = projected.get(i) else {
-                continue;
-            };
-            let radius = self.atom_screen_radius(&atom.element, df);
-            let rgb = self.atom_rgb(&atom.element);
-            let raw_color = Color::from_rgb8(rgb[0], rgb[1], rgb[2]);
-            let color = blend_color(raw_color, bg, depth_fog(pos[2]));
-            items.push(DrawItem::Atom {
-                pos,
-                radius,
-                color,
-                symbol: atom.element.clone(),
-                index: Some(i),
-                selected: self.selection.contains(&i),
-                hovered: self.hover == Some(i),
-                anchor: self.bond_anchor == Some(i),
-                frozen: atom.frozen,
-                alpha: 1.0,
-            });
-        }
-
-        // 4. Primary bonds (split into 3D surface-trimmed halves so struts never protrude over foreground spheres)
-        if self.render_style != RenderStyle::SpaceFilling {
-            let base_w = match self.render_style {
-                RenderStyle::BallAndStick => 0.115,
-                RenderStyle::Stick => 0.165,
-                RenderStyle::Wireframe => 0.048,
-                RenderStyle::SpaceFilling => 0.0,
-            };
-            for bond in &self.structure.bonds {
-                let (Some(a), Some(b)) = (
-                    self.structure.atoms.get(bond.a),
-                    self.structure.atoms.get(bond.b),
-                ) else {
-                    continue;
-                };
-                if !self.show_hydrogens && (a.element == "H" || b.element == "H") {
-                    continue;
-                }
-                let xyz_a = self.atom_xyz(bond.a).unwrap_or(a.xyz);
-                let xyz_b = self.atom_xyz(bond.b).unwrap_or(b.xyz);
-                let d_vec = sub3(xyz_b, xyz_a);
-                let d_len = len3(d_vec);
-                if d_len < 1e-4 || (active_cell.is_some() && d_len > 4.2) {
-                    continue;
-                }
-                let u3 = scale3(d_vec, 1.0 / d_len);
-                let ra_w = self.atom_world_radius(&a.element) * 0.86;
-                let rb_w = self.atom_world_radius(&b.element) * 0.86;
-                if d_len <= ra_w + rb_w {
-                    continue;
-                }
-                let surf_a = add3(xyz_a, scale3(u3, ra_w));
-                let surf_b = sub3(xyz_b, scale3(u3, rb_w));
-                let mid_3d = scale3(add3(surf_a, surf_b), 0.5);
-                let (pa, dfa) = self.camera.project(surf_a, center, bounds);
-                let (pm, dfm) = self.camera.project(mid_3d, center, bounds);
-                let (pb, dfb) = self.camera.project(surf_b, center, bounds);
-
-                let rgb1 = self.atom_rgb(&a.element);
-                let rgb2 = self.atom_rgb(&b.element);
-                let is_metal_strut = self.structure.is_slab()
-                    && a.element == b.element
-                    && matches!(a.element.as_str(), "Pt" | "Au" | "Ag" | "Cu" | "Pd" | "Ni");
-                let w_mult = if is_metal_strut { 0.48 } else { 1.0 };
-                let alpha = if is_metal_strut { 0.68 } else { 1.0 };
-
-                let z1 = (pa[2] + pm[2]) * 0.5;
-                let c1 = blend_color(
-                    Color::from_rgb8(rgb1[0], rgb1[1], rgb1[2]),
-                    bg,
-                    depth_fog(z1),
+            if turning {
+                scene.image_1x.draw_tiled(
+                    &mut frame,
+                    draw_origin,
+                    px_per_unit,
+                    bounds,
+                    self.canvas_theme,
                 );
-                let w1 = (base_w * w_mult * self.camera.scale * (dfa + dfm) * 0.5).clamp(1.4, 18.0);
-                items.push(DrawItem::Bond {
-                    z: z1,
-                    p1: Point::new(pa[0], pa[1]),
-                    p2: Point::new(pm[0], pm[1]),
-                    c1,
-                    c2: c1,
-                    width: w1,
-                    order: bond.order,
-                    alpha,
-                    pbc_half: false,
-                });
-
-                let z2 = (pm[2] + pb[2]) * 0.5;
-                let c2 = blend_color(
-                    Color::from_rgb8(rgb2[0], rgb2[1], rgb2[2]),
-                    bg,
-                    depth_fog(z2),
-                );
-                let w2 = (base_w * w_mult * self.camera.scale * (dfm + dfb) * 0.5).clamp(1.4, 18.0);
-                items.push(DrawItem::Bond {
-                    z: z2,
-                    p1: Point::new(pm[0], pm[1]),
-                    p2: Point::new(pb[0], pb[1]),
-                    c1: c2,
-                    c2,
-                    width: w2,
-                    order: bond.order,
-                    alpha,
-                    pbc_half: false,
-                });
-            }
-
-            // Shortened PBC-crossing stubs (suppressed when coordination polyhedra already show periodic cages)
-            if active_cell.is_some() && !(self.show_polyhedra && self.structure.has_polyhedra()) {
-                let is_slab = self.structure.is_slab();
-                for pb in self.structure.periodic_image_bonds() {
-                    if !self.show_hydrogens && (pb.el1 == "H" || pb.el2 == "H") {
-                        continue;
-                    }
-                    // Suppress dense M-M periodic fringe stubs on metallic slabs.
-                    if is_slab
-                        && pb.el1 == pb.el2
-                        && matches!(pb.el1.as_str(), "Pt" | "Au" | "Cu" | "Pd" | "Ag" | "Ni")
-                    {
-                        continue;
-                    }
-                    let stub_end = add3(pb.p1, scale3(sub3(pb.p2, pb.p1), 0.36));
-                    let (p1, df1) = self.camera.project(pb.p1, center, bounds);
-                    let (p2, df2) = self.camera.project(stub_end, center, bounds);
-                    let z = (p1[2] + p2[2]) * 0.5 - 0.02;
-                    let rgb1 = self.atom_rgb(&pb.el1);
-                    let rgb2 = self.atom_rgb(&pb.el2);
-                    let width =
-                        (base_w * 0.72 * self.camera.scale * (df1 + df2) * 0.5).clamp(1.2, 11.0);
-                    items.push(DrawItem::Bond {
-                        z,
-                        p1: Point::new(p1[0], p1[1]),
-                        p2: Point::new(p2[0], p2[1]),
-                        c1: Color::from_rgb8(rgb1[0], rgb1[1], rgb1[2]),
-                        c2: Color::from_rgb8(rgb2[0], rgb2[1], rgb2[2]),
-                        width,
-                        order: 1,
-                        alpha: 0.48,
-                        pbc_half: true,
-                    });
-                }
-            }
-        }
-
-        // 5. Ghosted supercell repeat copies (desaturated, clean translucent spheres)
-        if let Some(cell) = &active_cell
-            && self.repeat != [1, 1, 1]
-        {
-            let r = self.repeat.map(|v| v.clamp(1, 5));
-            let total_ghosts = self
-                .structure
-                .atoms
-                .len()
-                .saturating_mul(usize::from(r[0]) * usize::from(r[1]) * usize::from(r[2]));
-            let draw_ghost_bonds =
-                total_ghosts <= 400 && self.render_style != RenderStyle::SpaceFilling;
-            let alpha = self.copy_opacity.clamp(0.14, 0.78);
-            for ix in 0..r[0] {
-                for iy in 0..r[1] {
-                    for iz in 0..r[2] {
-                        if ix == 0 && iy == 0 && iz == 0 {
-                            continue;
-                        }
-                        let shift = cell.cartesian([f64::from(ix), f64::from(iy), f64::from(iz)]);
-                        let mut shifted_proj: Vec<([f32; 3], f32)> =
-                            Vec::with_capacity(self.structure.atoms.len());
-                        for (i, atom) in self.structure.atoms.iter().enumerate() {
-                            let xyz = self.atom_xyz(i).unwrap_or(atom.xyz);
-                            let p = self.camera.project(add3(xyz, shift), center, bounds);
-                            shifted_proj.push(p);
-                            if !self.show_hydrogens && atom.element == "H" {
-                                continue;
-                            }
-                            let rgb = self.atom_rgb(&atom.element);
-                            // Desaturate ghost copies toward background so the primary cell stands out.
-                            let ghost_c = blend_color(
-                                desaturate(Color::from_rgb8(rgb[0], rgb[1], rgb[2]), 0.38),
-                                bg,
-                                0.18,
-                            );
-                            let radius = self.atom_screen_radius(&atom.element, p.1) * 0.88;
-                            items.push(DrawItem::Atom {
-                                pos: p.0,
-                                radius,
-                                color: ghost_c,
-                                symbol: atom.element.clone(),
-                                index: None,
-                                selected: false,
-                                hovered: false,
-                                anchor: false,
-                                frozen: false,
-                                alpha,
-                            });
-                        }
-                        if draw_ghost_bonds {
-                            for bond in &self.structure.bonds {
-                                let (Some(a), Some(b)) = (
-                                    self.structure.atoms.get(bond.a),
-                                    self.structure.atoms.get(bond.b),
-                                ) else {
-                                    continue;
-                                };
-                                if len3(sub3(b.xyz, a.xyz)) > 4.2 {
-                                    continue;
-                                }
-                                let (Some(&(p1, df1)), Some(&(p2, df2))) =
-                                    (shifted_proj.get(bond.a), shifted_proj.get(bond.b))
-                                else {
-                                    continue;
-                                };
-                                let rgb1 = self.atom_rgb(&a.element);
-                                let rgb2 = self.atom_rgb(&b.element);
-                                let width = (0.095 * self.camera.scale * (df1 + df2) * 0.5)
-                                    .clamp(1.2, 12.0);
-                                items.push(DrawItem::Bond {
-                                    z: (p1[2] + p2[2]) * 0.5 - 0.015,
-                                    p1: Point::new(p1[0], p1[1]),
-                                    p2: Point::new(p2[0], p2[1]),
-                                    c1: Color::from_rgb8(rgb1[0], rgb1[1], rgb1[2]),
-                                    c2: Color::from_rgb8(rgb2[0], rgb2[1], rgb2[2]),
-                                    width,
-                                    order: 1,
-                                    alpha: alpha * 0.85,
-                                    pbc_half: false,
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Back-to-front depth sort (NaN-safe, zero unwrap)
-        items.sort_by(|a, b| {
-            let za = match a {
-                DrawItem::CellEdge { z, .. }
-                | DrawItem::PolyFace { z, .. }
-                | DrawItem::Bond { z, .. } => *z,
-                DrawItem::Atom { pos, .. } => pos[2],
-            };
-            let zb = match b {
-                DrawItem::CellEdge { z, .. }
-                | DrawItem::PolyFace { z, .. }
-                | DrawItem::Bond { z, .. } => *z,
-                DrawItem::Atom { pos, .. } => pos[2],
-            };
-            za.total_cmp(&zb)
-        });
-
-        let accent = theme.palette().primary;
-        let frozen_color = if dark {
-            Color::from_rgb8(116, 186, 245)
-        } else {
-            Color::from_rgb8(36, 112, 196)
-        };
-        let rim = if dark {
-            Color::from_rgba(0.04, 0.05, 0.07, 0.82)
-        } else {
-            Color::from_rgba(0.14, 0.18, 0.24, 0.68)
-        };
-
-        struct PendingLabel {
-            z: f32,
-            pos: Point,
-            text: String,
-            fg: Color,
-            halo: Color,
-            font_px: f32,
-            priority: bool,
-        }
-        let mut pending_labels: Vec<PendingLabel> = Vec::new();
-        let mut axis_labels: Vec<(Point, &'static str, Color)> = Vec::new();
-
-        let home_cell_center = active_cell.map(|c| {
-            let (pc, _) = self.camera.project(c.center(), center, bounds);
-            Point::new(pc[0], pc[1])
-        });
-        let is_slab_scene = self.structure.is_slab();
-
-        for item in &items {
-            match item {
-                DrawItem::CellEdge {
-                    p1,
-                    p2,
-                    color,
-                    width,
-                    dashed,
-                    label,
-                    ..
-                } => {
-                    if *dashed {
-                        draw_dashed_line(&mut frame, *p1, *p2, *color, *width);
-                    } else {
-                        frame.stroke(
-                            &Path::line(*p1, *p2),
-                            Stroke::default().with_width(*width).with_color(*color),
-                        );
-                    }
-                    if let Some((lbl, c)) = label {
-                        // Offset axis label away from home cell center to avoid overlapping atoms.
-                        let mid = Point::new(p1.x * 0.48 + p2.x * 0.52, p1.y * 0.48 + p2.y * 0.52);
-                        let (ox, oy) = if let Some(hc) = home_cell_center {
-                            let vx = mid.x - hc.x;
-                            let vy = mid.y - hc.y;
-                            let vl = (vx * vx + vy * vy).sqrt().max(1.0);
-                            (vx / vl * 15.0, vy / vl * 15.0)
-                        } else {
-                            (10.0, -10.0)
-                        };
-                        axis_labels.push((Point::new(mid.x + ox, mid.y + oy), *lbl, *c));
-                    }
-                }
-                DrawItem::PolyFace {
-                    pts, fill, edge, ..
-                } => {
-                    let tri = Path::new(|b| {
-                        b.move_to(pts[0]);
-                        b.line_to(pts[1]);
-                        b.line_to(pts[2]);
-                        b.close();
-                    });
-                    frame.fill(&tri, *fill);
-                    frame.stroke(&tri, Stroke::default().with_width(1.0).with_color(*edge));
-                }
-                DrawItem::Bond {
-                    p1,
-                    p2,
-                    c1,
-                    c2,
-                    width,
-                    order,
-                    alpha,
-                    pbc_half,
-                    ..
-                } => {
-                    draw_shaded_cylinder_bond(
-                        &mut frame,
-                        *p1,
-                        *p2,
-                        with_alpha(*c1, *alpha),
-                        with_alpha(*c2, *alpha),
-                        *width,
-                        *order,
-                        *pbc_half,
-                        dark,
-                    );
-                }
-                DrawItem::Atom {
-                    pos,
-                    radius,
-                    color,
-                    symbol,
-                    index,
-                    selected,
-                    hovered,
-                    anchor,
-                    frozen,
-                    alpha,
-                } => {
-                    let pt = Point::new(pos[0], pos[1]);
-                    if *selected || *anchor {
-                        let ring_color = if *anchor {
-                            Color::from_rgb8(225, 160, 52)
-                        } else {
-                            accent
-                        };
-                        frame.stroke(
-                            &Path::circle(pt, *radius + 4.5),
-                            Stroke::default().with_width(2.5).with_color(ring_color),
-                        );
-                    } else if *hovered {
-                        frame.stroke(
-                            &Path::circle(pt, *radius + 3.2),
-                            Stroke::default()
-                                .with_width(1.6)
-                                .with_color(with_alpha(accent, 0.7)),
-                        );
-                    }
-                    if *frozen {
-                        frame.stroke(
-                            &Path::circle(pt, *radius + 2.4),
-                            Stroke::default()
-                                .with_width(2.1)
-                                .with_color(with_alpha(frozen_color, *alpha)),
-                        );
-                    }
-
-                    draw_shaded_sphere(&mut frame, pt, *radius, *color, rim, *alpha, dark);
-
-                    // Collect atom label for front-to-back decluttered rendering
-                    if let Some(idx) = index {
-                        let label_text = match self.label_mode {
-                            LabelMode::None => None,
-                            LabelMode::Heteroatoms => {
-                                let is_slab_metal = is_slab_scene
-                                    && !*selected
-                                    && !*hovered
-                                    && matches!(
-                                        symbol.as_str(),
-                                        "Pt" | "Au" | "Ag" | "Cu" | "Pd" | "Ni"
-                                    );
-                                (symbol != "C" && symbol != "H" && !is_slab_metal)
-                                    .then(|| symbol.clone())
-                            }
-                            LabelMode::Elements => Some(symbol.clone()),
-                            LabelMode::Indices => Some(format!("{symbol}{}", idx + 1)),
-                        };
-                        if let Some(lbl) = label_text {
-                            let lum = 0.299 * color.r + 0.587 * color.g + 0.114 * color.b;
-                            let fg = if lum > 0.57 {
-                                Color::from_rgb8(18, 24, 32)
-                            } else {
-                                Color::from_rgb8(250, 252, 255)
-                            };
-                            let halo = if lum > 0.57 {
-                                Color::from_rgba(1.0, 1.0, 1.0, 0.85)
-                            } else {
-                                Color::from_rgba(0.03, 0.05, 0.08, 0.80)
-                            };
-                            let font_px = if *radius > 16.0 { 11.5 } else { 9.5 };
-                            let label_pos =
-                                Point::new(pt.x + *radius * 0.03, pt.y + *radius * 0.06);
-                            pending_labels.push(PendingLabel {
-                                z: pos[2],
-                                pos: label_pos,
-                                text: lbl,
-                                fg,
-                                halo,
-                                font_px,
-                                priority: *selected || *hovered,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        // Front-to-back decluttered atom labels (front/selected atoms always win, dense slabs stay clean)
-        pending_labels.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then_with(|| b.z.total_cmp(&a.z))
-        });
-        let mut drawn_label_pts: Vec<Point> = Vec::with_capacity(pending_labels.len());
-        for lbl in &pending_labels {
-            let collides =
-                !lbl.priority && drawn_label_pts.iter().any(|p| p.distance(lbl.pos) < 17.5);
-            if collides {
-                continue;
-            }
-            drawn_label_pts.push(lbl.pos);
-            for (ox, oy) in [(-0.9, 0.0), (0.9, 0.0), (0.0, -0.9), (0.0, 0.9)] {
-                frame.fill_text(Text {
-                    content: lbl.text.clone(),
-                    position: Point::new(lbl.pos.x + ox, lbl.pos.y + oy),
-                    color: lbl.halo,
-                    size: iced::Pixels(lbl.font_px),
-                    align_x: iced::widget::text::Alignment::Center,
-                    align_y: iced::alignment::Vertical::Center,
-                    ..Text::default()
-                });
-            }
-            frame.fill_text(Text {
-                content: lbl.text.clone(),
-                position: lbl.pos,
-                color: lbl.fg,
-                size: iced::Pixels(lbl.font_px),
-                align_x: iced::widget::text::Alignment::Center,
-                align_y: iced::alignment::Vertical::Center,
-                ..Text::default()
-            });
-        }
-
-        // Crisp pill-haloed crystallographic a / b / c labels (never collide with lines or ghost atoms)
-        let lbl_pill_bg = if dark {
-            Color::from_rgba(0.10, 0.12, 0.16, 0.88)
-        } else {
-            Color::from_rgba(1.0, 1.0, 1.0, 0.90)
-        };
-        for (pos, lbl, col) in axis_labels {
-            frame.fill(&Path::circle(pos, 8.5), lbl_pill_bg);
-            frame.stroke(
-                &Path::circle(pos, 8.5),
-                Stroke::default()
-                    .with_width(1.0)
-                    .with_color(with_alpha(col, 0.55)),
-            );
-            frame.fill_text(Text {
-                content: lbl.into(),
-                position: pos,
-                color: col,
-                size: iced::Pixels(11.0),
-                align_x: iced::widget::text::Alignment::Center,
-                align_y: iced::alignment::Vertical::Center,
-                ..Text::default()
-            });
-        }
-
-        // Screen-space rim-anchored atomic force arrows (proportional length, laterally de-overlapped).
-        if let Some(forces) = self.force_vectors {
-            let f_color = Color::from_rgb8(230, 114, 24);
-            let f_halo = if dark {
-                Color::from_rgba(0.05, 0.06, 0.08, 0.78)
             } else {
-                Color::from_rgba(1.0, 1.0, 1.0, 0.85)
+                scene.image.draw_tiled(
+                    &mut frame,
+                    draw_origin,
+                    px_per_unit,
+                    bounds,
+                    self.canvas_theme,
+                );
+            }
+
+            // Live translucent Miller (hkl) cleavage plane preview over the bulk unit cell.
+            if let Some(hkl) = self.miller_preview
+                && self.show_cell
+            {
+                draw_miller_plane_preview(
+                    &mut frame,
+                    self,
+                    &scene,
+                    origin,
+                    px_per_unit,
+                    hkl,
+                    accent,
+                    dark,
+                );
+            }
+
+            // Live Surface Adsorbate site preview on Cell page for slabs.
+            if let Some((surf_xyz, base_xyz, ref tag)) = self.adsorbate_preview {
+                let (p_surf, _) = scene.project_world(surf_xyz, &self.camera, origin, px_per_unit);
+                let (p_base, _) = scene.project_world(base_xyz, &self.camera, origin, px_per_unit);
+                let dashed_site = Stroke {
+                    style: canvas::Style::Solid(Color { a: 0.85, ..accent }),
+                    width: 1.8,
+                    line_cap: LineCap::Round,
+                    line_dash: LineDash {
+                        segments: &[4.0, 3.0],
+                        offset: 0,
+                    },
+                    ..Stroke::default()
+                };
+                frame.stroke(&Path::line(p_surf, p_base), dashed_site);
+                frame.fill(&Path::circle(p_surf, 4.0), Color { a: 0.35, ..accent });
+                frame.fill(&Path::circle(p_base, 7.0), Color { a: 0.24, ..accent });
+                frame.stroke(
+                    &Path::circle(p_base, 7.0),
+                    Stroke::default().with_color(accent).with_width(1.6),
+                );
+                let tag_w = ghost_tag_width(tag);
+                draw_ghost_tag(
+                    &mut frame,
+                    Point::new(p_base.x - tag_w - 12.0, p_base.y - 16.0),
+                    tag,
+                    dark,
+                );
+            }
+
+            // Subtle double/triple bond-order indicators so Bond-tool `1 → 2 → 3` edits are visible.
+            if self.render_style != RenderStyle::SpaceFilling {
+                draw_multiple_bond_accents(
+                    &mut frame,
+                    self,
+                    &scene,
+                    origin,
+                    px_per_unit,
+                    show_h,
+                    dark,
+                );
+            }
+
+            draw_steric_clashes(&mut frame, self, &scene, origin, px_per_unit);
+
+            let frozen_color = if dark {
+                Color::from_rgb8(116, 186, 245)
+            } else {
+                Color::from_rgb8(36, 112, 196)
             };
-            let max_mag = forces.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
-            let mut drew_any = false;
-            if max_mag >= 0.005 {
-                // Draw largest force vectors first so smaller collinear vectors nudge out of the way.
-                let mut ordered: Vec<(usize, [f64; 3], f64)> = forces
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &f)| (i, f, len3(f)))
-                    .filter(|(_, _, m)| *m >= max_mag * 0.10)
-                    .collect();
-                ordered.sort_by(|a, b| b.2.total_cmp(&a.2));
-                let mut drawn_segs: Vec<(Point, Point)> = Vec::with_capacity(ordered.len());
 
-                for (i, fvec, mag) in ordered {
-                    let Some(xyz) = self.atom_xyz(i) else {
-                        continue;
-                    };
-                    let sym = self
-                        .structure
-                        .atoms
-                        .get(i)
-                        .map_or("C", |a| a.element.as_str());
-                    let dir = scale3(fvec, 1.0 / mag);
-                    let (p0, df0) = self.camera.project(xyz, center, bounds);
-                    let (p_dir, _) = self.camera.project(add3(xyz, dir), center, bounds);
-                    let sdx = p_dir[0] - p0[0];
-                    let sdy = p_dir[1] - p0[1];
-                    let slen = (sdx * sdx + sdy * sdy).sqrt();
-                    if slen < 1.5 {
-                        continue;
-                    }
-                    let ux = sdx / slen;
-                    let uy = sdy / slen;
-                    let rim_px = self.atom_screen_radius(sym, df0) + 2.5;
-                    let shaft_px = (54.0 * (mag / max_mag) as f32).clamp(12.0, 54.0);
-                    let mut a = Point::new(p0[0] + ux * rim_px, p0[1] + uy * rim_px);
-                    let mut b = Point::new(a.x + ux * shaft_px, a.y + uy * shaft_px);
+            // Front-to-back order for overlays; skip occluded labels in SpaceFilling.
+            let mut atom_order: Vec<usize> = (0..self.structure.atoms.len()).collect();
+            atom_order.sort_by(|&a, &b| {
+                let za = scene.atom_z.get(a).copied().unwrap_or(0.0);
+                let zb = scene.atom_z.get(b).copied().unwrap_or(0.0);
+                za.total_cmp(&zb)
+            });
 
-                    // Nudge secondary arrows laterally if their start or tip overlaps an existing arrow.
-                    let overlaps = drawn_segs.iter().any(|&(sa, sb)| {
-                        point_seg_dist(a, sa, sb) < 10.0 || point_seg_dist(b, sa, sb) < 10.0
-                    });
-                    if overlaps {
-                        let nx = -uy;
-                        let ny = ux;
-                        a = Point::new(a.x + nx * 9.0, a.y + ny * 9.0);
-                        b = Point::new(b.x + nx * 9.0, b.y + ny * 9.0);
-                    }
-                    drawn_segs.push((a, b));
-
+            for i in atom_order {
+                let Some(atom) = self.structure.atoms.get(i) else {
+                    continue;
+                };
+                if !show_h && atom.element == "H" {
+                    continue;
+                }
+                let Some((p, r, z)) = scene.atom_screen(i, origin, px_per_unit) else {
+                    continue;
+                };
+                if atom.frozen {
                     frame.stroke(
-                        &Path::line(a, b),
+                        &Path::circle(p, r + 3.0),
+                        Stroke::default().with_color(frozen_color).with_width(2.0),
+                    );
+                }
+                if self.selection.contains(&i) {
+                    frame.fill(&Path::circle(p, r + 5.0), Color { a: 0.14, ..accent });
+                    frame.stroke(
+                        &Path::circle(p, r + 2.8),
+                        Stroke::default().with_color(accent).with_width(2.2),
+                    );
+                } else if self.hover == Some(i) {
+                    frame.stroke(
+                        &Path::circle(p, r + 2.6),
                         Stroke::default()
-                            .with_width(5.0)
-                            .with_color(f_halo)
-                            .with_line_cap(canvas::LineCap::Round),
+                            .with_color(Color { a: 0.65, ..accent })
+                            .with_width(1.6),
                     );
+                }
+                if self.bond_anchor == Some(i) {
                     frame.stroke(
-                        &Path::line(a, b),
+                        &Path::circle(p, r + 5.5),
                         Stroke::default()
-                            .with_width(2.6)
-                            .with_color(f_color)
-                            .with_line_cap(canvas::LineCap::Round),
+                            .with_color(Color::from_rgb8(245, 158, 11))
+                            .with_width(2.0),
                     );
-                    let tip_path = Path::new(|pb| {
-                        pb.move_to(Point::new(b.x + ux * 2.0, b.y + uy * 2.0));
-                        pb.line_to(Point::new(
-                            b.x - ux * 8.0 - uy * 4.6,
-                            b.y - uy * 8.0 + ux * 4.6,
-                        ));
-                        pb.line_to(Point::new(
-                            b.x - ux * 8.0 + uy * 4.6,
-                            b.y - uy * 8.0 - ux * 4.6,
-                        ));
-                        pb.close();
-                    });
-                    frame.stroke(
-                        &tip_path,
-                        Stroke::default().with_width(2.0).with_color(f_halo),
-                    );
-                    frame.fill(&tip_path, f_color);
-                    drew_any = true;
+                }
+
+                // Labels: `#Idx` always draws on top; in SpaceFilling, native labels are suppressed
+                // so we draw clean front-surface halo labels only when not occluded by a closer ball.
+                let show_overlay_label = match self.label_mode {
+                    LabelMode::Indices => Some(format!("{}{}", atom.element, i + 1)),
+                    LabelMode::Heteroatoms
+                        if self.render_style == RenderStyle::SpaceFilling
+                            && !matches!(atom.element.as_str(), "C" | "H") =>
+                    {
+                        Some(atom.element.clone())
+                    }
+                    LabelMode::Elements if self.render_style == RenderStyle::SpaceFilling => {
+                        Some(atom.element.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(label) = show_overlay_label {
+                    let z_scale = scene.units_per_angstrom * px_per_unit;
+                    let zi_px = z * z_scale;
+                    let occluded = self.render_style == RenderStyle::SpaceFilling
+                        && self.structure.atoms.iter().enumerate().any(|(j, other)| {
+                            if j == i || (!show_h && other.element == "H") {
+                                return false;
+                            }
+                            if let Some((pj, rj, zj)) = scene.atom_screen(j, origin, px_per_unit) {
+                                let d = p.distance(pj);
+                                if d >= rj * 0.96 {
+                                    return false;
+                                }
+                                // Compare front sphere surfaces in consistent screen-pixel depth units.
+                                let zj_front = zj * z_scale + (rj * rj - d * d).max(0.0).sqrt();
+                                zj_front > zi_px + r * 0.92
+                            } else {
+                                false
+                            }
+                        });
+                    if !occluded {
+                        let font_sz = if self.render_style == RenderStyle::SpaceFilling {
+                            (r * 0.44).clamp(13.0, 20.0)
+                        } else {
+                            11.5
+                        };
+                        draw_halo_label(&mut frame, p, &label, font_sz, dark);
+                    }
                 }
             }
-            if drew_any {
-                draw_force_legend(&mut frame, bounds.size(), max_mag, f_color, dark);
+
+            // On-canvas measurement overlay (distance / angle / dihedral).
+            if self.selection.len() >= 2 && matches!(self.tool, Tool::Measure | Tool::Select) {
+                draw_measurement_overlay(
+                    &mut frame,
+                    self,
+                    &scene,
+                    origin,
+                    px_per_unit,
+                    accent,
+                    dark,
+                );
             }
+
+            // Bond rubber-band line from bond anchor to cursor.
+            if self.tool == Tool::Bond
+                && let Some(anchor) = self.bond_anchor
+                && let Some((a_pos, _, _)) = scene.atom_screen(anchor, origin, px_per_unit)
+                && let Some(cur) = state.cursor_pos
+            {
+                let end = self
+                    .hover
+                    .and_then(|h| scene.atom_screen(h, origin, px_per_unit).map(|(p, _, _)| p))
+                    .unwrap_or(cur);
+                frame.stroke(
+                    &Path::line(a_pos, end),
+                    Stroke {
+                        style: canvas::Style::Solid(Color::from_rgb8(245, 158, 11)),
+                        width: 1.8,
+                        line_cap: LineCap::Round,
+                        line_dash: LineDash {
+                            segments: &[5.0, 4.0],
+                            offset: 0,
+                        },
+                        ..Stroke::default()
+                    },
+                );
+            }
+
+            // Trajectory-accurate, max-normalized force vectors on Compute page.
+            if let Some(forces) = self.force_vectors {
+                draw_force_vectors(&mut frame, self, forces, &scene, origin, px_per_unit, dark);
+            }
+
+            // GaussView live placement ghost preview for Atom / AddValence / Fragment tools.
+            if !self.suppress_placement_ghost
+                && state.drag.is_none()
+                && let Some(cur) = state.cursor_pos
+                && matches!(self.tool, Tool::Atom | Tool::AddValence | Tool::Fragment)
+            {
+                draw_placement_ghost(
+                    &mut frame,
+                    self,
+                    state,
+                    &scene,
+                    origin,
+                    px_per_unit,
+                    cur,
+                    bounds,
+                    accent,
+                    dark,
+                );
+            }
+        } else {
+            // Blank 3D workspace prompt + origin placement hint.
+            let center = Point::new(bounds.width * 0.5, bounds.height * 0.5);
+            let muted = if dark {
+                Color::from_rgba8(186, 198, 214, 0.78)
+            } else {
+                Color::from_rgba8(78, 92, 110, 0.78)
+            };
+            let msg = match self.tool {
+                Tool::Atom => format!(
+                    "Click anywhere to place {} at origin (0, 0, 0) Å",
+                    self.active_geometry
+                        .fragment_preview(self.active_element, false)
+                ),
+                Tool::Fragment => format!(
+                    "Click anywhere to place {} at origin (0, 0, 0) Å",
+                    self.active_fragment.label()
+                ),
+                _ => {
+                    "Blank 3D workspace · Pick an element/fragment to build, or load a preset above"
+                        .into()
+                }
+            };
+            frame.fill_text(Text {
+                content: msg,
+                position: center,
+                color: muted,
+                size: 13.0.into(),
+                align_x: iced::alignment::Horizontal::Center.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
         }
 
-        draw_measurement_overlay(
+        // Box (Square) or Lasso selection overlay while dragging.
+        match &state.drag {
+            Some(DragMode::BoxSelect { start, current }) if state.moved => {
+                let min_x = start.x.min(current.x);
+                let min_y = start.y.min(current.y);
+                let w = (current.x - start.x).abs().max(1.0);
+                let h = (current.y - start.y).abs().max(1.0);
+                let rect = Path::rectangle(Point::new(min_x, min_y), Size::new(w, h));
+                frame.fill(&rect, Color { a: 0.12, ..accent });
+                frame.stroke(
+                    &rect,
+                    Stroke {
+                        style: canvas::Style::Solid(accent),
+                        width: 1.5,
+                        line_dash: LineDash {
+                            segments: &[5.0, 3.0],
+                            offset: 0,
+                        },
+                        ..Stroke::default()
+                    },
+                );
+            }
+            Some(DragMode::LassoSelect { points }) if state.moved && points.len() >= 2 => {
+                let poly = Path::new(|b| {
+                    if let Some(&first) = points.first() {
+                        b.move_to(first);
+                        for &pt in points.iter().skip(1) {
+                            b.line_to(pt);
+                        }
+                        b.close();
+                    }
+                });
+                // Match `point_in_polygon` exactly with `FillRule::EvenOdd`.
+                frame.fill(
+                    &poly,
+                    Fill {
+                        style: canvas::Style::Solid(Color { a: 0.12, ..accent }),
+                        rule: fill::Rule::EvenOdd,
+                    },
+                );
+                frame.stroke(
+                    &poly,
+                    Stroke {
+                        style: canvas::Style::Solid(accent),
+                        width: 1.6,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        line_dash: LineDash {
+                            segments: &[5.0, 3.0],
+                            offset: 0,
+                        },
+                    },
+                );
+            }
+            _ => {}
+        }
+
+        draw_axes_triad(
             &mut frame,
-            self.structure,
-            self.selection,
-            &projected,
-            accent,
+            &self.camera,
+            bounds.size(),
             dark,
+            self.active_cell(),
         );
-
-        draw_axes_triad(&mut frame, &self.camera, bounds.size(), dark, active_cell);
-
         vec![frame.into_geometry()]
     }
 }
 
-/// Cosine-eased radial sphere shading; ghost copies omit interior rings for clarity.
-fn draw_shaded_sphere(
+fn draw_multiple_bond_accents(
     frame: &mut Frame,
-    center: Point,
-    radius: f32,
-    base: Color,
-    rim: Color,
-    alpha: f32,
+    vp: &Viewport<'_>,
+    scene: &CachedNativeScene,
+    origin: Point,
+    px_per_unit: f32,
+    show_h: bool,
     dark: bool,
 ) {
-    let is_ghost = alpha < 0.98;
-    // Layer 0: shadowed silhouette base
-    let deep = darken(base, if dark { 0.34 } else { 0.28 });
-    frame.fill(&Path::circle(center, radius), with_alpha(deep, alpha));
-
-    if radius >= 4.0 && !is_ghost {
-        let steps = if radius > 14.0 { 28usize } else { 14usize };
-        for step in 0..steps {
-            let t = (step as f32 + 1.0) / (steps as f32);
-            let ease = 1.0 - (t * std::f32::consts::FRAC_PI_2).cos();
-            let rf = 0.97 - ease * 0.82;
-            let off = -0.02 - ease * 0.33;
-            let col = if t < 0.65 {
-                let k = t / 0.65;
-                blend_color(deep, lighten(base, 0.26), k)
-            } else {
-                let k = (t - 0.65) / 0.35;
-                lighten(base, 0.26 + k * k * 0.56)
-            };
-            let pos = Point::new(center.x + radius * off, center.y + radius * off);
-            frame.fill(&Path::circle(pos, radius * rf), with_alpha(col, alpha));
-        }
-    } else if radius >= 4.0 {
-        // Clean 2-tone translucent ghost sphere (zero double-ring artifacts)
-        let pos = Point::new(center.x - radius * 0.16, center.y - radius * 0.16);
-        frame.fill(
-            &Path::circle(pos, radius * 0.72),
-            with_alpha(lighten(base, 0.24), alpha * 0.72),
-        );
-    }
-
-    // Crisp CYLview-style outer rim on primary atoms (light ghost outline on repeats)
-    if radius >= 3.5 {
-        let rim_c = if is_ghost {
-            with_alpha(rim, alpha * 0.45)
+    // Cohesive shaded parallel π-bond cylinders matching native `models3d` stick shading
+    // (dark metallic outer casing + neutral cylindrical body + upper-left specular highlight).
+    let tube_w = (0.142 * scene.units_per_angstrom * px_per_unit).clamp(3.0, 5.2);
+    let base_off = (0.145 * scene.units_per_angstrom * px_per_unit).clamp(4.6, 8.2);
+    let outer_stroke = Stroke::default()
+        .with_color(if dark {
+            Color::from_rgba8(148, 163, 184, 0.86)
         } else {
-            with_alpha(rim, alpha)
-        };
-        frame.stroke(
-            &Path::circle(center, radius),
-            Stroke::default()
-                .with_width(if radius > 12.0 { 1.1 } else { 0.9 })
-                .with_color(rim_c),
+            Color::from_rgba8(54, 62, 74, 0.88)
+        })
+        .with_width(tube_w)
+        .with_line_cap(LineCap::Round);
+    let body_stroke = Stroke::default()
+        .with_color(if dark {
+            Color::from_rgba8(192, 204, 220, 0.92)
+        } else {
+            Color::from_rgba8(122, 132, 146, 0.94)
+        })
+        .with_width((tube_w * 0.68).max(1.8))
+        .with_line_cap(LineCap::Round);
+    let spec_stroke = Stroke::default()
+        .with_color(Color::from_rgba8(248, 250, 252, 0.78))
+        .with_width((tube_w * 0.26).max(0.8))
+        .with_line_cap(LineCap::Round);
+    let spec_shift = tube_w * 0.16;
+
+    let draw_pi_cylinder = |frame: &mut Frame, p1: Point, p2: Point| {
+        let seg = Path::line(p1, p2);
+        frame.stroke(&seg, outer_stroke);
+        frame.stroke(&seg, body_stroke);
+        let hi = Path::line(
+            Point::new(p1.x - spec_shift, p1.y - spec_shift),
+            Point::new(p2.x - spec_shift, p2.y - spec_shift),
         );
-    }
-}
-
-/// Draw a smoothly shaded 3D cylindrical bond (soft silhouette + diffuse body + gentle specular sheen).
-#[allow(clippy::too_many_arguments)]
-fn draw_shaded_cylinder_bond(
-    frame: &mut Frame,
-    p1: Point,
-    p2: Point,
-    c1: Color,
-    c2: Color,
-    width: f32,
-    order: u8,
-    pbc_half: bool,
-    dark: bool,
-) {
-    let dx = p2.x - p1.x;
-    let dy = p2.y - p1.y;
-    let len = (dx * dx + dy * dy).sqrt();
-    if len < 0.8 {
-        return;
-    }
-    let nx = -dy / len;
-    let ny = dx / len;
-    let offsets: &[f32] = match order {
-        2 => &[-0.62, 0.62],
-        3 => &[-1.10, 0.0, 1.10],
-        _ => &[0.0],
-    };
-    let cyl_w = match order {
-        2 => (width * 0.50).max(1.8),
-        3 => (width * 0.40).max(1.5),
-        _ => width,
-    };
-    let rim_c = if dark {
-        Color::from_rgba(0.04, 0.05, 0.08, 0.60)
-    } else {
-        Color::from_rgba(0.16, 0.20, 0.26, 0.42)
+        frame.stroke(&hi, spec_stroke);
     };
 
-    for &off in offsets {
-        let shift = Vector::new(nx * off * width, ny * off * width);
-        let a = p1 + shift;
-        let b = p2 + shift;
-        let mid = Point::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-        let sc1 = readable_bond_color(c1, dark);
-        let sc2 = readable_bond_color(c2, dark);
-
-        if pbc_half {
-            draw_dashed_line(frame, a, b, sc1, cyl_w * 0.78);
+    for bond in &vp.structure.bonds {
+        if bond.order < 2 {
             continue;
         }
-
-        // 1. Subtle silhouette rim
-        if cyl_w >= 2.2 {
-            frame.stroke(
-                &Path::line(a, b),
-                Stroke::default()
-                    .with_width(cyl_w + 1.3)
-                    .with_color(with_alpha(rim_c, c1.a))
-                    .with_line_cap(canvas::LineCap::Round),
-            );
+        let (Some(a), Some(b)) = (
+            vp.structure.atoms.get(bond.a),
+            vp.structure.atoms.get(bond.b),
+        ) else {
+            continue;
+        };
+        if !show_h && (a.element == "H" || b.element == "H") {
+            continue;
         }
-        // 2. Shadowed base cylinder halves
-        frame.stroke(
-            &Path::line(a, mid),
-            Stroke::default()
-                .with_width(cyl_w)
-                .with_color(darken(sc1, 0.20))
-                .with_line_cap(canvas::LineCap::Round),
-        );
-        frame.stroke(
-            &Path::line(mid, b),
-            Stroke::default()
-                .with_width(cyl_w)
-                .with_color(darken(sc2, 0.20))
-                .with_line_cap(canvas::LineCap::Round),
-        );
-        // 3. Mid-body diffuse transition and subtle upper-left specular highlight.
-        if cyl_w >= 2.4 {
-            let mid_shift = Vector::new(nx * cyl_w * -0.09, ny * cyl_w * -0.09);
-            frame.stroke(
-                &Path::line(a + mid_shift, mid + mid_shift),
-                Stroke::default()
-                    .with_width(cyl_w * 0.68)
-                    .with_color(lighten(sc1, 0.10))
-                    .with_line_cap(canvas::LineCap::Round),
-            );
-            frame.stroke(
-                &Path::line(mid + mid_shift, b + mid_shift),
-                Stroke::default()
-                    .with_width(cyl_w * 0.68)
-                    .with_color(lighten(sc2, 0.10))
-                    .with_line_cap(canvas::LineCap::Round),
-            );
-            let hl_shift = Vector::new(nx * cyl_w * -0.20, ny * cyl_w * -0.20);
-            frame.stroke(
-                &Path::line(a + hl_shift, mid + hl_shift),
-                Stroke::default()
-                    .with_width(cyl_w * 0.26)
-                    .with_color(lighten(sc1, 0.28))
-                    .with_line_cap(canvas::LineCap::Round),
-            );
-            frame.stroke(
-                &Path::line(mid + hl_shift, b + hl_shift),
-                Stroke::default()
-                    .with_width(cyl_w * 0.26)
-                    .with_color(lighten(sc2, 0.28))
-                    .with_line_cap(canvas::LineCap::Round),
-            );
+        let (Some((pa, ra, _)), Some((pb, rb, _))) = (
+            scene.atom_screen(bond.a, origin, px_per_unit),
+            scene.atom_screen(bond.b, origin, px_per_unit),
+        ) else {
+            continue;
+        };
+        let dx = pb.x - pa.x;
+        let dy = pb.y - pa.y;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist < ra + rb + 4.5 {
+            continue;
         }
-    }
-}
-
-fn desaturate(c: Color, amount: f32) -> Color {
-    let gray = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-    let t = amount.clamp(0.0, 1.0);
-    Color {
-        r: c.r * (1.0 - t) + gray * t,
-        g: c.g * (1.0 - t) + gray * t,
-        b: c.b * (1.0 - t) + gray * t,
-        a: c.a,
-    }
-}
-
-fn rounded_rect_path(rect: Rectangle, r: f32) -> Path {
-    let r = r.min(rect.width * 0.5).min(rect.height * 0.5);
-    let x0 = rect.x;
-    let y0 = rect.y;
-    let x1 = rect.x + rect.width;
-    let y1 = rect.y + rect.height;
-    Path::new(|b| {
-        b.move_to(Point::new(x0 + r, y0));
-        b.line_to(Point::new(x1 - r, y0));
-        b.quadratic_curve_to(Point::new(x1, y0), Point::new(x1, y0 + r));
-        b.line_to(Point::new(x1, y1 - r));
-        b.quadratic_curve_to(Point::new(x1, y1), Point::new(x1 - r, y1));
-        b.line_to(Point::new(x0 + r, y1));
-        b.quadratic_curve_to(Point::new(x0, y1), Point::new(x0, y1 - r));
-        b.line_to(Point::new(x0, y0 + r));
-        b.quadratic_curve_to(Point::new(x0, y0), Point::new(x0 + r, y0));
-        b.close();
-    })
-}
-
-fn point_seg_dist(p: Point, a: Point, b: Point) -> f32 {
-    let vx = b.x - a.x;
-    let vy = b.y - a.y;
-    let len2 = vx * vx + vy * vy;
-    if len2 < 1e-4 {
-        return p.distance(a);
-    }
-    let t = (((p.x - a.x) * vx + (p.y - a.y) * vy) / len2).clamp(0.0, 1.0);
-    let proj = Point::new(a.x + vx * t, a.y + vy * t);
-    p.distance(proj)
-}
-
-fn draw_force_legend(frame: &mut Frame, size: Size, max_mag: f64, f_color: Color, dark: bool) {
-    let label = format!("max |F| {max_mag:.2} eV/Å");
-    let width = (32.0 + label.chars().count() as f32 * 4.85 + 8.0).clamp(104.0, 144.0);
-    let rect = Rectangle::new(Point::new(86.0, size.height - 56.0), Size::new(width, 28.0));
-    let bg = if dark {
-        Color::from_rgba(0.10, 0.12, 0.15, 0.92)
-    } else {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.94)
-    };
-    let border = if dark {
-        Color::from_rgba(0.32, 0.38, 0.44, 0.7)
-    } else {
-        Color::from_rgba(0.84, 0.87, 0.90, 0.9)
-    };
-    let fg = if dark {
-        Color::from_rgb8(226, 232, 240)
-    } else {
-        Color::from_rgb8(42, 50, 60)
-    };
-    let pill = rounded_rect_path(rect, 8.0);
-    frame.fill(&pill, bg);
-    frame.stroke(&pill, Stroke::default().with_width(1.0).with_color(border));
-    let cy = rect.y + rect.height * 0.5;
-    let a = Point::new(rect.x + 10.0, cy);
-    let b = Point::new(rect.x + 24.0, cy);
-    frame.stroke(
-        &Path::line(a, b),
-        Stroke::default()
-            .with_width(2.2)
-            .with_color(f_color)
-            .with_line_cap(canvas::LineCap::Round),
-    );
-    let head = Path::new(|pb| {
-        pb.move_to(Point::new(b.x + 2.0, cy));
-        pb.line_to(Point::new(b.x - 4.5, cy - 3.5));
-        pb.line_to(Point::new(b.x - 4.5, cy + 3.5));
-        pb.close();
-    });
-    frame.fill(&head, f_color);
-    frame.fill_text(Text {
-        content: label,
-        position: Point::new(rect.x + 32.0, cy),
-        color: fg,
-        size: iced::Pixels(10.8),
-        align_y: iced::alignment::Vertical::Center,
-        ..Text::default()
-    });
-}
-
-fn readable_bond_color(c: Color, dark: bool) -> Color {
-    let lum = 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-    if !dark && lum > 0.84 {
-        // Give white hydrogen bond halves a cool pearl-slate body so they never vanish on white.
-        Color {
-            r: 0.72,
-            g: 0.76,
-            b: 0.82,
-            a: c.a,
+        let ux = dx / dist;
+        let uy = dy / dist;
+        let nx = -uy;
+        let ny = ux;
+        let start = Point::new(pa.x + ux * (ra * 0.92), pa.y + uy * (ra * 0.92));
+        let end = Point::new(pb.x - ux * (rb * 0.92), pb.y - uy * (rb * 0.92));
+        if bond.order >= 3 {
+            for off in [-base_off, base_off] {
+                let p1 = Point::new(start.x + nx * off, start.y + ny * off);
+                let p2 = Point::new(end.x + nx * off, end.y + ny * off);
+                draw_pi_cylinder(frame, p1, p2);
+            }
+        } else {
+            let p1 = Point::new(start.x + nx * base_off, start.y + ny * base_off);
+            let p2 = Point::new(end.x + nx * base_off, end.y + ny * base_off);
+            draw_pi_cylinder(frame, p1, p2);
         }
-    } else {
-        c
-    }
-}
-
-fn draw_dashed_line(frame: &mut Frame, a: Point, b: Point, color: Color, width: f32) {
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    let len = (dx * dx + dy * dy).sqrt();
-    if len < 1.0 {
-        return;
-    }
-    let dash = 5.0_f32;
-    let gap = 4.0_f32;
-    let mut t = 0.0_f32;
-    while t < len {
-        let t2 = (t + dash).min(len);
-        let p1 = Point::new(a.x + dx * (t / len), a.y + dy * (t / len));
-        let p2 = Point::new(a.x + dx * (t2 / len), a.y + dy * (t2 / len));
-        frame.stroke(
-            &Path::line(p1, p2),
-            Stroke::default().with_width(width).with_color(color),
-        );
-        t += dash + gap;
-    }
-}
-
-fn lighten(c: Color, amount: f32) -> Color {
-    Color {
-        r: (c.r + (1.0 - c.r) * amount).clamp(0.0, 1.0),
-        g: (c.g + (1.0 - c.g) * amount).clamp(0.0, 1.0),
-        b: (c.b + (1.0 - c.b) * amount).clamp(0.0, 1.0),
-        a: c.a,
-    }
-}
-
-fn darken(c: Color, amount: f32) -> Color {
-    let f = (1.0 - amount).clamp(0.0, 1.0);
-    Color {
-        r: c.r * f,
-        g: c.g * f,
-        b: c.b * f,
-        a: c.a,
-    }
-}
-
-fn blend_color(a: Color, b: Color, t: f32) -> Color {
-    let t = t.clamp(0.0, 1.0);
-    Color {
-        r: a.r * (1.0 - t) + b.r * t,
-        g: a.g * (1.0 - t) + b.g * t,
-        b: a.b * (1.0 - t) + b.b * t,
-        a: a.a,
-    }
-}
-
-fn normalize3(v: [f64; 3]) -> [f64; 3] {
-    let l = len3(v);
-    if l > 1e-8 {
-        scale3(v, 1.0 / l)
-    } else {
-        [0.0, 0.0, 1.0]
-    }
-}
-
-fn with_alpha(c: Color, alpha: f32) -> Color {
-    Color {
-        a: (c.a * alpha).clamp(0.0, 1.0),
-        ..c
-    }
-}
-
-fn draw_backdrop_dots(frame: &mut Frame, size: Size, dark: bool) {
-    let spacing = 28.0_f32;
-    let dot_color = if dark {
-        Color::from_rgba(1.0, 1.0, 1.0, 0.04)
-    } else {
-        Color::from_rgba(0.10, 0.14, 0.20, 0.05)
-    };
-    let mut y = spacing;
-    while y < size.height {
-        let mut x = spacing;
-        while x < size.width {
-            frame.fill_rectangle(Point::new(x, y), Size::new(1.5, 1.5), dot_color);
-            x += spacing;
-        }
-        y += spacing;
     }
 }
 
 fn draw_measurement_overlay(
     frame: &mut Frame,
-    structure: &Structure,
-    selection: &[usize],
-    projected: &[([f32; 3], f32)],
+    vp: &Viewport<'_>,
+    scene: &CachedNativeScene,
+    origin: Point,
+    px_per_unit: f32,
     accent: Color,
     dark: bool,
 ) {
-    let pill_bg = if dark {
-        Color::from_rgba(0.09, 0.11, 0.14, 0.92)
-    } else {
-        Color::from_rgba(0.99, 0.995, 1.0, 0.94)
+    let dashed = Stroke {
+        style: canvas::Style::Solid(accent),
+        width: 1.6,
+        line_cap: LineCap::Round,
+        line_dash: LineDash {
+            segments: &[4.0, 3.0],
+            offset: 0,
+        },
+        ..Stroke::default()
     };
-    let pill_fg = if dark {
-        Color::from_rgb8(232, 240, 246)
-    } else {
-        Color::from_rgb8(24, 32, 42)
+    match vp.selection {
+        [a, b] => {
+            if let (Some((pa, _, _)), Some((pb, _, _)), Some(d)) = (
+                scene.atom_screen(*a, origin, px_per_unit),
+                scene.atom_screen(*b, origin, px_per_unit),
+                vp.structure.measure_distance(*a, *b),
+            ) {
+                frame.stroke(&Path::line(pa, pb), dashed);
+                let mid = Point::new((pa.x + pb.x) * 0.5 + 8.0, (pa.y + pb.y) * 0.5 - 12.0);
+                draw_ghost_tag(frame, mid, &format!("{d:.3} Å"), dark);
+            }
+        }
+        [a, b, c] => {
+            if let (Some((pa, _, _)), Some((pb, _, _)), Some((pc, _, _)), Some(ang)) = (
+                scene.atom_screen(*a, origin, px_per_unit),
+                scene.atom_screen(*b, origin, px_per_unit),
+                scene.atom_screen(*c, origin, px_per_unit),
+                vp.structure.measure_angle_deg(*a, *b, *c),
+            ) {
+                frame.stroke(&Path::line(pa, pb), dashed);
+                frame.stroke(&Path::line(pb, pc), dashed);
+                draw_ghost_tag(
+                    frame,
+                    Point::new(pb.x + 12.0, pb.y - 16.0),
+                    &format!("θ = {ang:.1}°"),
+                    dark,
+                );
+            }
+        }
+        [a, b, c, d, ..] => {
+            if let (
+                Some((pa, _, _)),
+                Some((pb, _, _)),
+                Some((pc, _, _)),
+                Some((pd, _, _)),
+                Some(dih),
+            ) = (
+                scene.atom_screen(*a, origin, px_per_unit),
+                scene.atom_screen(*b, origin, px_per_unit),
+                scene.atom_screen(*c, origin, px_per_unit),
+                scene.atom_screen(*d, origin, px_per_unit),
+                vp.structure.measure_dihedral_deg(*a, *b, *c, *d),
+            ) {
+                frame.stroke(&Path::line(pa, pb), dashed);
+                frame.stroke(&Path::line(pb, pc), dashed);
+                frame.stroke(&Path::line(pc, pd), dashed);
+                // Offset φ readout perpendicular to the central b–c bond so it never covers the bond.
+                let bx = pc.x - pb.x;
+                let by = pc.y - pb.y;
+                let bl = bx.hypot(by).max(1.0);
+                let mut nx = -by / bl;
+                let mut ny = bx / bl;
+                if ny > 0.0 {
+                    nx = -nx;
+                    ny = -ny;
+                }
+                let mid = Point::new(
+                    (pb.x + pc.x) * 0.5 + nx * 28.0 - 16.0,
+                    (pb.y + pc.y) * 0.5 + ny * 28.0,
+                );
+                draw_ghost_tag(frame, mid, &format!("φ = {dih:+.1}°"), dark);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_placement_ghost(
+    frame: &mut Frame,
+    vp: &Viewport<'_>,
+    state: &ViewportState,
+    scene: &CachedNativeScene,
+    origin: Point,
+    px_per_unit: f32,
+    cursor: Point,
+    bounds: Rectangle,
+    accent: Color,
+    dark: bool,
+) {
+    let dashed = Stroke {
+        style: canvas::Style::Solid(Color { a: 0.82, ..accent }),
+        width: 1.5,
+        line_cap: LineCap::Round,
+        line_dash: LineDash {
+            segments: &[4.0, 3.0],
+            offset: 0,
+        },
+        ..Stroke::default()
     };
 
-    if selection.len() >= 2
-        && let (Some(&i), Some(&j)) = (selection.first(), selection.get(1))
-        && let (Some(&(p1, _)), Some(&(p2, _))) = (projected.get(i), projected.get(j))
-        && let Some(dist) = structure.measure_distance(i, j)
+    if let Some(hover_idx) = vp.hover
+        && let Some(atom) = vp.structure.atoms.get(hover_idx)
+        && let Some(atom_xyz) = vp.atom_xyz(hover_idx)
+        && let Some((a_scr, a_r, _)) = scene.atom_screen(hover_idx, origin, px_per_unit)
     {
-        let a = Point::new(p1[0], p1[1]);
-        let b = Point::new(p2[0], p2[1]);
-        draw_dashed_line(frame, a, b, accent, 2.0);
-        let mid = Point::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-        let text_str = format!("{dist:.3} Å");
-        let box_rect = Rectangle::new(
-            Point::new(mid.x - 34.0, mid.y - 11.0),
-            Size::new(68.0, 22.0),
+        match vp.tool {
+            Tool::AddValence => {
+                if vp
+                    .structure
+                    .remaining_valence(hover_idx)
+                    .is_some_and(|r| r < 1)
+                {
+                    draw_ghost_tag(
+                        frame,
+                        Point::new(a_scr.x + 12.0, a_scr.y - 12.0),
+                        &format!("{} #{} is valence-saturated", atom.element, hover_idx + 1),
+                        dark,
+                    );
+                } else {
+                    let dir = vp.structure.best_open_valence_dir(hover_idx);
+                    let len = Structure::ideal_attach_distance(&atom.element, "H", 1);
+                    let h_xyz = add3(atom_xyz, scale3(dir, len));
+                    let (h_scr, _) = scene.project_world(h_xyz, &vp.camera, origin, px_per_unit);
+                    frame.stroke(&Path::line(a_scr, h_scr), dashed);
+                    frame.fill(&Path::circle(h_scr, 6.0), Color { a: 0.24, ..accent });
+                    frame.stroke(
+                        &Path::circle(h_scr, 6.0),
+                        Stroke::default().with_color(accent).with_width(1.4),
+                    );
+                    draw_ghost_tag(
+                        frame,
+                        Point::new(h_scr.x + 10.0, h_scr.y - 10.0),
+                        &format!("+H on {} #{}", atom.element, hover_idx + 1),
+                        dark,
+                    );
+                }
+            }
+            Tool::Atom => {
+                if atom.element == "H" {
+                    let preview = vp.active_geometry.fragment_preview(vp.active_element, true);
+                    frame.fill(&Path::circle(a_scr, a_r + 4.5), Color { a: 0.22, ..accent });
+                    draw_ghost_tag(
+                        frame,
+                        Point::new(a_scr.x + 12.0, a_scr.y - 12.0),
+                        &format!("Replace H #{} → {preview}", hover_idx + 1),
+                        dark,
+                    );
+                } else if state.modifiers.alt() {
+                    draw_ghost_tag(
+                        frame,
+                        Point::new(a_scr.x + 12.0, a_scr.y - 12.0),
+                        &format!(
+                            "Replace {} #{} → {} (adjusts H)",
+                            atom.element,
+                            hover_idx + 1,
+                            vp.active_element
+                        ),
+                        dark,
+                    );
+                } else {
+                    let order = vp.active_geometry.attach_bond_order(vp.active_element);
+                    if vp
+                        .structure
+                        .remaining_valence(hover_idx)
+                        .is_some_and(|r| r < i32::from(order))
+                    {
+                        draw_ghost_tag(
+                            frame,
+                            Point::new(a_scr.x + 12.0, a_scr.y - 12.0),
+                            &format!(
+                                "{} #{} saturated · click H or Alt-click to replace",
+                                atom.element,
+                                hover_idx + 1
+                            ),
+                            dark,
+                        );
+                    } else {
+                        let dir = vp.structure.best_open_valence_dir(hover_idx);
+                        let len = Structure::ideal_attach_distance(
+                            &atom.element,
+                            vp.active_element,
+                            order,
+                        );
+                        let target_xyz = add3(atom_xyz, scale3(dir, len));
+                        let (t_scr, _) =
+                            scene.project_world(target_xyz, &vp.camera, origin, px_per_unit);
+                        frame.stroke(&Path::line(a_scr, t_scr), dashed);
+                        frame.fill(&Path::circle(t_scr, 7.5), Color { a: 0.22, ..accent });
+                        frame.stroke(
+                            &Path::circle(t_scr, 7.5),
+                            Stroke::default().with_color(accent).with_width(1.5),
+                        );
+                        let preview = vp.active_geometry.fragment_preview(vp.active_element, true);
+                        draw_ghost_tag(
+                            frame,
+                            Point::new(t_scr.x + 12.0, t_scr.y - 12.0),
+                            &format!("Attach {preview} ({len:.2} Å) · Alt-click: replace"),
+                            dark,
+                        );
+                    }
+                }
+            }
+            Tool::Fragment => {
+                let tag = if atom.element == "H" {
+                    format!(
+                        "Replace H #{} → {}",
+                        hover_idx + 1,
+                        vp.active_fragment.label()
+                    )
+                } else {
+                    let dir = vp.structure.best_open_valence_dir(hover_idx);
+                    let len = (f64::from(element_info(&atom.element).1) + 0.74).clamp(1.35, 2.2);
+                    let target_xyz = add3(atom_xyz, scale3(dir, len));
+                    let (t_scr, _) =
+                        scene.project_world(target_xyz, &vp.camera, origin, px_per_unit);
+                    frame.stroke(&Path::line(a_scr, t_scr), dashed);
+                    frame.fill(&Path::circle(t_scr, 7.5), Color { a: 0.22, ..accent });
+                    format!(
+                        "Attach {} to {} #{}",
+                        vp.active_fragment.label(),
+                        atom.element,
+                        hover_idx + 1
+                    )
+                };
+                draw_ghost_tag(
+                    frame,
+                    Point::new(a_scr.x + 12.0, a_scr.y - 12.0),
+                    &tag,
+                    dark,
+                );
+            }
+            _ => {}
+        }
+        return;
+    }
+
+    if matches!(vp.tool, Tool::Atom | Tool::Fragment) {
+        let placement = vp.compute_empty_placement(state, cursor, bounds);
+        let (p_scr, _) = scene.project_world(placement.world, &vp.camera, origin, px_per_unit);
+        let (a_scr, _) =
+            scene.project_world(placement.anchor_world, &vp.camera, origin, px_per_unit);
+
+        frame.stroke(
+            &Path::line(a_scr, p_scr),
+            Stroke {
+                style: canvas::Style::Solid(if placement.snap_anchor.is_some() {
+                    accent
+                } else if dark {
+                    Color::from_rgba8(148, 163, 184, 0.55)
+                } else {
+                    Color::from_rgba8(100, 116, 139, 0.55)
+                }),
+                width: if placement.snap_anchor.is_some() {
+                    1.6
+                } else {
+                    1.1
+                },
+                line_dash: LineDash {
+                    segments: &[4.0, 4.0],
+                    offset: 0,
+                },
+                ..Stroke::default()
+            },
         );
-        let pill = rounded_rect_path(box_rect, 7.0);
-        frame.fill(&pill, pill_bg);
-        frame.stroke(&pill, Stroke::default().with_width(1.0).with_color(accent));
+        frame.fill(&Path::circle(p_scr, 8.0), Color { a: 0.20, ..accent });
+        frame.stroke(
+            &Path::circle(p_scr, 8.0),
+            Stroke::default().with_color(accent).with_width(1.4),
+        );
+        frame.stroke(
+            &Path::line(
+                Point::new(p_scr.x - 13.0, p_scr.y),
+                Point::new(p_scr.x + 13.0, p_scr.y),
+            ),
+            Stroke::default()
+                .with_color(Color { a: 0.45, ..accent })
+                .with_width(1.0),
+        );
+        frame.stroke(
+            &Path::line(
+                Point::new(p_scr.x, p_scr.y - 13.0),
+                Point::new(p_scr.x, p_scr.y + 13.0),
+            ),
+            Stroke::default()
+                .with_color(Color { a: 0.45, ..accent })
+                .with_width(1.0),
+        );
+
+        let frag_label = match vp.tool {
+            Tool::Atom => vp
+                .active_geometry
+                .fragment_preview(vp.active_element, placement.snap_anchor.is_some()),
+            Tool::Fragment => vp.active_fragment.label().to_owned(),
+            _ => String::new(),
+        };
+        let dist = len3(sub3(placement.world, placement.anchor_world));
+        let tag = if let Some(snap_idx) = placement.snap_anchor
+            && let Some(sa) = vp.structure.atoms.get(snap_idx)
+        {
+            if sa.element == "H" {
+                format!("Replace H #{} → {frag_label}", snap_idx + 1)
+            } else {
+                format!(
+                    "Snap {frag_label} to {} #{} ({dist:.2} Å)",
+                    sa.element,
+                    snap_idx + 1
+                )
+            }
+        } else {
+            format!(
+                "Place {frag_label} · ({:.1}, {:.1}, {:.1}) Å",
+                placement.world[0], placement.world[1], placement.world[2]
+            )
+        };
+        draw_ghost_tag(
+            frame,
+            Point::new(p_scr.x + 14.0, p_scr.y - 14.0),
+            &tag,
+            dark,
+        );
+    }
+}
+
+fn ghost_tag_width(label: &str) -> f32 {
+    let text_w: f32 = label
+        .chars()
+        .map(|ch| match ch {
+            ' ' | '.' | ',' | '·' | ':' | ';' | '\'' | 'i' | 'l' | 'I' | '1' | '(' | ')' | '°' => {
+                3.6
+            }
+            '-' | '−' | '+' | '=' | '*' | '/' => 5.0,
+            c if c.is_ascii_uppercase() || matches!(c, 'Å' | 'φ' | 'θ' | 'Δ') => 6.8,
+            _ => 5.7,
+        })
+        .sum();
+    (text_w + 14.0).max(32.0)
+}
+
+fn draw_ghost_tag(frame: &mut Frame, pos: Point, label: &str, dark: bool) {
+    let pill_w = ghost_tag_width(label);
+    let pill_h = 20.0;
+    let rect = Path::rounded_rectangle(
+        Point::new(pos.x, pos.y - pill_h * 0.5),
+        Size::new(pill_w, pill_h),
+        5.0.into(),
+    );
+    let bg = if dark {
+        Color::from_rgba8(22, 28, 38, 0.90)
+    } else {
+        Color::from_rgba8(255, 255, 255, 0.94)
+    };
+    let border = if dark {
+        Color::from_rgba8(148, 163, 184, 0.35)
+    } else {
+        Color::from_rgba8(15, 23, 42, 0.16)
+    };
+    let fg = if dark {
+        Color::from_rgb8(236, 242, 248)
+    } else {
+        Color::from_rgb8(24, 32, 46)
+    };
+    frame.fill(&rect, bg);
+    frame.stroke(&rect, Stroke::default().with_color(border).with_width(1.0));
+    frame.fill_text(Text {
+        content: label.to_owned(),
+        position: Point::new(pos.x + pill_w * 0.5, pos.y),
+        color: fg,
+        size: 11.0.into(),
+        align_x: iced::alignment::Horizontal::Center.into(),
+        align_y: iced::alignment::Vertical::Center,
+        ..Text::default()
+    });
+}
+
+fn draw_halo_label(frame: &mut Frame, p: Point, text: &str, font_size: f32, dark: bool) {
+    let halo = if dark {
+        Color::from_rgba8(18, 22, 30, 0.90)
+    } else {
+        Color::from_rgba8(255, 255, 255, 0.92)
+    };
+    let ink = if dark {
+        Color::from_rgb8(240, 245, 252)
+    } else {
+        Color::from_rgb8(24, 30, 42)
+    };
+    let bold = iced::Font {
+        weight: iced::font::Weight::Semibold,
+        ..iced::Font::with_name(reshiki::style::ui_font_family())
+    };
+    for (ox, oy) in [
+        (-1.2, 0.0),
+        (1.2, 0.0),
+        (0.0, -1.2),
+        (0.0, 1.2),
+        (-0.9, -0.9),
+        (0.9, 0.9),
+        (-0.9, 0.9),
+        (0.9, -0.9),
+    ] {
         frame.fill_text(Text {
-            content: text_str,
-            position: Point::new(mid.x, mid.y),
-            color: pill_fg,
-            size: iced::Pixels(11.0),
-            align_x: iced::widget::text::Alignment::Center,
+            content: text.to_owned(),
+            position: Point::new(p.x + ox, p.y + oy),
+            color: halo,
+            size: font_size.into(),
+            font: bold,
+            align_x: iced::alignment::Horizontal::Center.into(),
             align_y: iced::alignment::Vertical::Center,
             ..Text::default()
         });
     }
+    frame.fill_text(Text {
+        content: text.to_owned(),
+        position: p,
+        color: ink,
+        size: font_size.into(),
+        font: bold,
+        align_x: iced::alignment::Horizontal::Center.into(),
+        align_y: iced::alignment::Vertical::Center,
+        ..Text::default()
+    });
+}
 
-    if selection.len() >= 3
-        && let (Some(&i), Some(&j), Some(&k)) =
-            (selection.first(), selection.get(1), selection.get(2))
-        && let (Some(&(p2, _)), Some(&(p3, _))) = (projected.get(j), projected.get(k))
-        && let Some(angle) = structure.measure_angle_deg(i, j, k)
-    {
-        let b = Point::new(p2[0], p2[1]);
-        let c = Point::new(p3[0], p3[1]);
-        draw_dashed_line(frame, b, c, accent, 2.0);
-        let pos = Point::new(b.x + 14.0, b.y - 18.0);
-        frame.fill_text(Text {
-            content: format!("θ {angle:.1}°"),
-            position: pos,
-            color: accent,
-            size: iced::Pixels(11.5),
-            ..Text::default()
+fn draw_polyhedra(
+    frame: &mut Frame,
+    vp: &Viewport<'_>,
+    scene: &CachedNativeScene,
+    origin: Point,
+    px_per_unit: f32,
+) {
+    let polys = if vp.preview_coords.is_some() || vp.preview_cell.is_some() {
+        let mut temp = vp.structure.clone();
+        if let Some(coords) = vp.preview_coords {
+            for (atom, &xyz) in temp.atoms.iter_mut().zip(coords) {
+                atom.xyz = xyz;
+            }
+        }
+        if let Some(cell) = vp.preview_cell {
+            temp.cell = Some(cell);
+        }
+        temp.coordination_polyhedra()
+    } else {
+        vp.structure.coordination_polyhedra()
+    };
+    if polys.is_empty() {
+        return;
+    }
+    let dark = vp.canvas_theme.is_dark();
+    let mut faces: Vec<(f32, [Point; 3], Color, Color)> = Vec::new();
+    for poly in &polys {
+        let base_rgb = vp
+            .color_theme
+            .element_color(&poly.center_element, vp.canvas_theme);
+        let fill = Color::from_rgba8(base_rgb[0], base_rgb[1], base_rgb[2], 0.19);
+        let edge = if dark {
+            Color::from_rgba8(base_rgb[0], base_rgb[1], base_rgb[2], 0.42)
+        } else {
+            Color::from_rgba8(
+                base_rgb[0].saturating_sub(25),
+                base_rgb[1].saturating_sub(25),
+                base_rgb[2].saturating_sub(25),
+                0.42,
+            )
+        };
+        for tri in &poly.faces {
+            let (p0, z0) = scene.project_world(tri[0], &vp.camera, origin, px_per_unit);
+            let (p1, z1) = scene.project_world(tri[1], &vp.camera, origin, px_per_unit);
+            let (p2, z2) = scene.project_world(tri[2], &vp.camera, origin, px_per_unit);
+            faces.push(((z0 + z1 + z2) / 3.0, [p0, p1, p2], fill, edge));
+        }
+    }
+    faces.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, pts, fill, edge) in faces {
+        let path = Path::new(|b| {
+            b.move_to(pts[0]);
+            b.line_to(pts[1]);
+            b.line_to(pts[2]);
+            b.close();
         });
+        frame.fill(&path, fill);
+        frame.stroke(&path, Stroke::default().with_color(edge).with_width(0.9));
+    }
+}
+
+fn draw_force_vectors(
+    frame: &mut Frame,
+    vp: &Viewport<'_>,
+    forces: &[[f64; 3]],
+    scene: &CachedNativeScene,
+    origin: Point,
+    px_per_unit: f32,
+    dark: bool,
+) {
+    let fmax = forces.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
+    if fmax < 1e-4 {
+        return;
+    }
+    let arrow_color = if dark {
+        Color::from_rgb8(251, 146, 60)
+    } else {
+        Color::from_rgb8(217, 70, 22)
+    };
+    let stroke = Stroke::default()
+        .with_color(arrow_color)
+        .with_width(2.0)
+        .with_line_cap(LineCap::Round);
+    for (i, &f) in forces.iter().enumerate() {
+        let f_len = len3(f);
+        if f_len < fmax * 0.04 {
+            continue;
+        }
+        let (Some((p0, r0, _)), Some(xyz0)) =
+            (scene.atom_screen(i, origin, px_per_unit), vp.atom_xyz(i))
+        else {
+            continue;
+        };
+        // Max-normalized length (up to 1.1 Å) starting from atom's trajectory coordinates.
+        let arrow_ang = (f_len / fmax) * 1.10;
+        let tip_world = add3(xyz0, scale3(f, arrow_ang / f_len));
+        let (p1, _) = scene.project_world(tip_world, &vp.camera, origin, px_per_unit);
+        let dir = Vector::new(p1.x - p0.x, p1.y - p0.y);
+        let d_len = (dir.x * dir.x + dir.y * dir.y).sqrt();
+        if d_len < 4.0 {
+            continue;
+        }
+        let ux = dir.x / d_len;
+        let uy = dir.y / d_len;
+        let rim = Point::new(p0.x + ux * (r0 + 2.0), p0.y + uy * (r0 + 2.0));
+        let tip = if d_len < r0 + 14.0 {
+            Point::new(rim.x + ux * 14.0, rim.y + uy * 14.0)
+        } else {
+            p1
+        };
+        frame.stroke(&Path::line(rim, tip), stroke);
+        let head = 6.5_f32;
+        let left = Point::new(
+            tip.x - ux * head - uy * head * 0.48,
+            tip.y - uy * head + ux * head * 0.48,
+        );
+        let right = Point::new(
+            tip.x - ux * head + uy * head * 0.48,
+            tip.y - uy * head - ux * head * 0.48,
+        );
+        frame.stroke(&Path::line(tip, left), stroke);
+        frame.stroke(&Path::line(tip, right), stroke);
+    }
+}
+
+fn draw_backdrop_dots(frame: &mut Frame, size: Size, dark: bool) {
+    let step = 28.0_f32;
+    let color = if dark {
+        Color::from_rgba8(255, 255, 255, 0.045)
+    } else {
+        Color::from_rgba8(15, 23, 42, 0.055)
+    };
+    let mut y = step * 0.5;
+    while y < size.height {
+        let mut x = step * 0.5;
+        while x < size.width {
+            frame.fill(&Path::circle(Point::new(x, y), 0.85), color);
+            x += step;
+        }
+        y += step;
     }
 }
 
@@ -2004,79 +2512,172 @@ fn draw_axes_triad(
     dark: bool,
     cell: Option<Lattice>,
 ) {
-    let origin = Point::new(42.0, size.height - 42.0);
+    let origin = Point::new(46.0, size.height - 46.0);
     let len = 24.0_f32;
-    let (labels, basis) = if let Some(lat) = cell {
-        (
-            [
-                ("a", Color::from_rgb8(214, 74, 74)),
-                ("b", Color::from_rgb8(48, 162, 98)),
-                ("c", Color::from_rgb8(62, 124, 222)),
-            ],
-            [
-                normalize3(lat.vectors[0]),
-                normalize3(lat.vectors[1]),
-                normalize3(lat.vectors[2]),
-            ],
-        )
+    let axes: [([f64; 3], &str, Color); 3] = if let Some(lat) = cell {
+        let unit = |v: [f64; 3]| {
+            let l = len3(v).max(1e-6);
+            scale3(v, 1.0 / l)
+        };
+        [
+            (unit(lat.vectors[0]), "a", Color::from_rgb8(220, 68, 68)),
+            (unit(lat.vectors[1]), "b", Color::from_rgb8(34, 165, 92)),
+            (unit(lat.vectors[2]), "c", Color::from_rgb8(59, 130, 246)),
+        ]
     } else {
-        (
-            [
-                ("x", Color::from_rgb8(214, 74, 74)),
-                ("y", Color::from_rgb8(48, 162, 98)),
-                ("z", Color::from_rgb8(62, 124, 222)),
-            ],
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-        )
+        [
+            ([1.0, 0.0, 0.0], "x", Color::from_rgb8(220, 68, 68)),
+            ([0.0, 1.0, 0.0], "y", Color::from_rgb8(34, 165, 92)),
+            ([0.0, 0.0, 1.0], "z", Color::from_rgb8(59, 130, 246)),
+        ]
     };
-    let mut axes: Vec<(f64, Point, &str, Color)> = Vec::with_capacity(3);
-    for (i, vec) in basis.into_iter().enumerate() {
-        let r = camera.rotate_vec(vec);
-        let tip = Point::new(
-            origin.x + (r[0] as f32) * len,
-            origin.y - (r[1] as f32) * len,
-        );
-        if let Some((lbl, col)) = labels.get(i) {
-            axes.push((r[2], tip, *lbl, *col));
-        }
-    }
-    axes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut sorted: Vec<([f64; 3], &str, Color)> = axes
+        .into_iter()
+        .map(|(v, lbl, col)| (camera.rotate_vec(v), lbl, col))
+        .collect();
+    sorted.sort_by(|a, b| a.0[2].total_cmp(&b.0[2]));
+
     let bg = if dark {
-        Color::from_rgba(0.10, 0.12, 0.15, 0.80)
+        Color::from_rgba8(24, 30, 40, 0.65)
     } else {
-        Color::from_rgba(0.99, 0.995, 1.0, 0.86)
-    };
-    let border = if dark {
-        Color::from_rgba(0.32, 0.38, 0.44, 0.5)
-    } else {
-        Color::from_rgba(0.75, 0.80, 0.86, 0.7)
+        Color::from_rgba8(255, 255, 255, 0.72)
     };
     frame.fill(&Path::circle(origin, 32.0), bg);
-    frame.stroke(
-        &Path::circle(origin, 32.0),
-        Stroke::default().with_width(1.0).with_color(border),
-    );
-    for (_, tip, lbl, col) in axes {
-        frame.stroke(
-            &Path::line(origin, tip),
-            Stroke::default().with_width(2.0).with_color(col),
+    for (rot, lbl, col) in sorted {
+        let end = Point::new(
+            origin.x + (rot[0] as f32) * len,
+            origin.y - (rot[1] as f32) * len,
         );
-        let dx = tip.x - origin.x;
-        let dy = tip.y - origin.y;
-        let dlen = (dx * dx + dy * dy).sqrt();
-        let lpos = if dlen > 2.0 {
-            Point::new(tip.x + (dx / dlen) * 6.5, tip.y + (dy / dlen) * 6.5)
+        frame.stroke(
+            &Path::line(origin, end),
+            Stroke::default()
+                .with_color(col)
+                .with_width(1.7)
+                .with_line_cap(LineCap::Round),
+        );
+        let dx = end.x - origin.x;
+        let dy = end.y - origin.y;
+        let d2 = (dx * dx + dy * dy).sqrt();
+        let label_pos = if d2 > 4.0 {
+            Point::new(
+                origin.x + (dx / d2) * (d2 + 8.5),
+                origin.y + (dy / d2) * (d2 + 8.5),
+            )
         } else {
-            Point::new(origin.x - 9.0, origin.y + 8.0)
+            Point::new(origin.x + 11.0, origin.y - 11.0)
         };
         frame.fill_text(Text {
-            content: lbl.into(),
-            position: lpos,
+            content: lbl.to_owned(),
+            position: label_pos,
             color: col,
-            size: iced::Pixels(10.0),
-            align_x: iced::widget::text::Alignment::Center,
+            size: 10.5.into(),
+            align_x: iced::alignment::Horizontal::Center.into(),
             align_y: iced::alignment::Vertical::Center,
             ..Text::default()
         });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_miller_plane_preview(
+    frame: &mut Frame,
+    vp: &Viewport<'_>,
+    scene: &CachedNativeScene,
+    origin: Point,
+    px_per_unit: f32,
+    hkl: (i32, i32, i32),
+    accent: Color,
+    dark: bool,
+) {
+    let Some(poly3d) = vp.structure.miller_plane_polygon(hkl.0, hkl.1, hkl.2) else {
+        return;
+    };
+    let pts: Vec<Point> = poly3d
+        .iter()
+        .map(|&p| scene.project_world(p, &vp.camera, origin, px_per_unit).0)
+        .collect();
+    let Some(&first) = pts.first() else {
+        return;
+    };
+    let path = Path::new(|b| {
+        b.move_to(first);
+        for &pt in pts.iter().skip(1) {
+            b.line_to(pt);
+        }
+        b.close();
+    });
+    frame.fill(&path, Color { a: 0.20, ..accent });
+    frame.stroke(
+        &path,
+        Stroke {
+            style: canvas::Style::Solid(Color { a: 0.85, ..accent }),
+            width: 1.8,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            line_dash: LineDash {
+                segments: &[5.0, 4.0],
+                offset: 0,
+            },
+        },
+    );
+    // Anchor the (hkl) badge cleanly to the uppermost polygon vertex with a crisp leader line
+    // and anchor dot so the label never floats detached from the cleavage plane.
+    let top_pt = pts
+        .iter()
+        .copied()
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or(first);
+    let badge_pos = Point::new(top_pt.x + 16.0, top_pt.y - 18.0);
+    frame.stroke(
+        &Path::line(top_pt, Point::new(badge_pos.x, badge_pos.y + 4.0)),
+        Stroke::default()
+            .with_color(Color { a: 0.85, ..accent })
+            .with_width(1.4)
+            .with_line_cap(LineCap::Round),
+    );
+    frame.fill(&Path::circle(top_pt, 3.2), accent);
+    let badge = format!("({}{}{})", hkl.0, hkl.1, hkl.2);
+    draw_ghost_tag(frame, badge_pos, &badge, dark);
+}
+
+fn draw_steric_clashes(
+    frame: &mut Frame,
+    vp: &Viewport<'_>,
+    scene: &CachedNativeScene,
+    origin: Point,
+    px_per_unit: f32,
+) {
+    let clashes = vp.structure.steric_clashes();
+    if clashes.is_empty() {
+        return;
+    }
+    let warn = Color::from_rgba(0.88, 0.22, 0.22, 0.80);
+    for (i, j, _) in clashes.into_iter().take(16) {
+        if let (Some((pa, ra, _)), Some((pb, rb, _))) = (
+            scene.atom_screen(i, origin, px_per_unit),
+            scene.atom_screen(j, origin, px_per_unit),
+        ) {
+            frame.stroke(
+                &Path::line(pa, pb),
+                Stroke {
+                    style: canvas::Style::Solid(warn),
+                    width: 2.0,
+                    line_cap: LineCap::Round,
+                    line_dash: LineDash {
+                        segments: &[3.0, 3.0],
+                        offset: 0,
+                    },
+                    ..Stroke::default()
+                },
+            );
+            frame.stroke(
+                &Path::circle(pa, ra + 4.5),
+                Stroke::default().with_color(warn).with_width(1.6),
+            );
+            frame.stroke(
+                &Path::circle(pb, rb + 4.5),
+                Stroke::default().with_color(warn).with_width(1.6),
+            );
+        }
     }
 }

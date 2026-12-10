@@ -43,6 +43,7 @@ pub(crate) struct MlipSession {
     model: OrbModel,
     open: Open,
     positions_ang: Vec<[f64; 3]>,
+    cell_ang: Option<[[f64; 3]; 3]>,
     basis_functions: Option<u32>,
     settings: SessionSettings,
     uhf: u32,
@@ -153,12 +154,23 @@ impl MlipSession {
             ));
         }
 
-        // Fail fast on domain mismatch (e.g., Orb-v3 OMat with charged/open-shell input).
+        // Fail fast on domain mismatch (e.g., Orb-v3 OMat with charged/open-shell input,
+        // or a molecular-only Coulomb model like OrbMol-v2 with periodic boundary conditions).
         if !model.weights.config.has_charge_spin_cond && (open.charge != 0 || uhf != 0) {
             return Err(ResponseError::new(
                 ErrorKind::Unsupported,
                 format!(
-                    "{} only supports neutral closed-shell molecules (charge 0, unpaired 0); switch to OrbMol-v2",
+                    "{} only supports neutral closed-shell systems (charge 0, unpaired 0); switch to OrbMol-v2 for charged/open-shell molecules",
+                    mlip_cfg.model_name
+                ),
+            ));
+        }
+        let cell_ang = mlip_cfg.cell_ang;
+        if cell_ang.is_some() && model.weights.energy_head.charge_conditioned {
+            return Err(ResponseError::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "{} is a molecular MLIP (non-periodic direct Coulomb) and does not support periodic boundary conditions; switch to Orb-v3 OMat",
                     mlip_cfg.model_name
                 ),
             ));
@@ -217,6 +229,7 @@ impl MlipSession {
                 model,
                 open,
                 positions_ang,
+                cell_ang,
                 basis_functions,
                 settings,
                 uhf,
@@ -249,14 +262,29 @@ impl MlipSession {
         let mult_f32 = (self.uhf + 1) as f32;
 
         let need_grad = compute.gradient || compute.hessian.is_some();
-        let eval = if need_grad {
-            self.model
+        let eval = match (self.cell_ang, need_grad) {
+            (Some(cell), true) => self
+                .model
+                .evaluate_periodic(&self.open.numbers, &pos_ang, cell, charge_f32, mult_f32)
+                .map_err(orb_error)?,
+            (Some(cell), false) => self
+                .model
+                .evaluate_periodic_energy_only(
+                    &self.open.numbers,
+                    &pos_ang,
+                    cell,
+                    charge_f32,
+                    mult_f32,
+                )
+                .map_err(orb_error)?,
+            (None, true) => self
+                .model
                 .evaluate(&self.open.numbers, &pos_ang, charge_f32, mult_f32)
-                .map_err(orb_error)?
-        } else {
-            self.model
+                .map_err(orb_error)?,
+            (None, false) => self
+                .model
                 .evaluate_energy_only(&self.open.numbers, &pos_ang, charge_f32, mult_f32)
-                .map_err(orb_error)?
+                .map_err(orb_error)?,
         };
 
         let energy = eval.energy_ev / HARTREE_TO_EV;

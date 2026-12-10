@@ -250,7 +250,7 @@ fn generate_qc_input(
         return Err("Could not build a valid molecular frame for QC export.".into());
     };
 
-    // Build frozen-atom constraint block for ORCA when atoms are frozen.
+    // Build frozen-atom & internal-coordinate constraints/scans for ORCA.
     let mut extra = String::new();
     let frozen_indices: Vec<usize> = structure
         .atoms
@@ -258,12 +258,63 @@ fn generate_qc_input(
         .enumerate()
         .filter_map(|(i, a)| a.frozen.then_some(i))
         .collect();
-    if program == QcProgram::Orca && !frozen_indices.is_empty() {
-        extra.push_str("%geom\n  Constraints\n");
-        for idx in &frozen_indices {
-            let _ = writeln!(extra, "    {{ C {idx} C }}");
+    if program == QcProgram::Orca
+        && (!frozen_indices.is_empty() || !structure.constraints.is_empty())
+    {
+        extra.push_str("%geom\n");
+        let frozen_internals: Vec<&super::structure::InternalConstraint> = structure
+            .constraints
+            .iter()
+            .filter(|c| c.scan.is_none())
+            .collect();
+        if !frozen_indices.is_empty() || !frozen_internals.is_empty() {
+            extra.push_str("  Constraints\n");
+            for idx in &frozen_indices {
+                let _ = writeln!(extra, "    {{ C {idx} C }}");
+            }
+            for c in &frozen_internals {
+                let tag = match c.atoms.len() {
+                    2 => "B",
+                    3 => "A",
+                    4 => "D",
+                    _ => continue,
+                };
+                let ids: Vec<String> = c.atoms.iter().map(usize::to_string).collect();
+                let _ = writeln!(extra, "    {{ {tag} {} C }}", ids.join(" "));
+            }
+            extra.push_str("  end\n");
         }
-        extra.push_str("  end\nend");
+        let scans: Vec<&super::structure::InternalConstraint> = structure
+            .constraints
+            .iter()
+            .filter(|c| c.scan.is_some())
+            .collect();
+        if !scans.is_empty() {
+            extra.push_str("  Scan\n");
+            for c in scans {
+                let Some((steps, step_size)) = c.scan else {
+                    continue;
+                };
+                let (tag, cur) = match c.atoms.as_slice() {
+                    [a, b] => ("B", structure.measure_distance(*a, *b)),
+                    [a, b, k] => ("A", structure.measure_angle_deg(*a, *b, *k)),
+                    [a, b, k, l] => ("D", structure.measure_dihedral_deg(*a, *b, *k, *l)),
+                    _ => continue,
+                };
+                if let Some(start) = cur {
+                    let end = start + f64::from(steps) * step_size;
+                    let ids: Vec<String> = c.atoms.iter().map(usize::to_string).collect();
+                    let _ = writeln!(
+                        extra,
+                        "    {tag} {} = {start:.3}, {end:.3}, {}",
+                        ids.join(" "),
+                        steps + 1
+                    );
+                }
+            }
+            extra.push_str("  end\n");
+        }
+        extra.push_str("end");
     }
 
     let settings = QcSettings {
@@ -318,12 +369,61 @@ fn generate_qc_input(
     Ok(files)
 }
 
+/// Merge `ModRedundant` into a Gaussian route line without producing malformed `Opt=ModRedundant=Tight`.
+/// Drops `Freq` whenever `ModRedundant` constraints (scans or freezes) are active, since constrained
+/// geometries are not unconstrained stationary points and Gaussian rejects `Opt=ModRedundant Freq` on scans.
+fn merge_gaussian_modredundant_route(line: &str) -> String {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut found_opt = false;
+    for tok in line.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        if lower == "freq" || lower.starts_with("freq=") || lower.starts_with("freq(") {
+            continue;
+        }
+        if !found_opt && (lower == "opt" || lower.starts_with("opt=") || lower.starts_with("opt("))
+        {
+            found_opt = true;
+            if lower.contains("modredundant") {
+                tokens.push(tok.to_owned());
+            } else if lower == "opt" {
+                tokens.push("Opt=ModRedundant".to_owned());
+            } else if let Some(rest) = tok.get(4..)
+                && tok.as_bytes().get(3) == Some(&b'=')
+            {
+                if let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                    tokens.push(format!("Opt=(ModRedundant,{inner})"));
+                } else {
+                    tokens.push(format!("Opt=(ModRedundant,{rest})"));
+                }
+            } else if let Some(rest) = tok.get(3..)
+                && let Some(inner) = rest.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+            {
+                tokens.push(format!("Opt=(ModRedundant,{inner})"));
+            } else {
+                tokens.push(format!("Opt=(ModRedundant,{tok})"));
+            }
+        } else {
+            tokens.push(tok.to_owned());
+        }
+    }
+    if !found_opt {
+        tokens.push("Opt=ModRedundant".to_owned());
+    }
+    tokens.join(" ")
+}
+
 fn format_gaussian_coords(gjf: &str, structure: &Structure, include_freeze: bool) -> String {
-    let mut out = String::with_capacity(gjf.len() + structure.atoms.len() * 4);
+    let has_modred = !structure.constraints.is_empty();
+    let mut out = String::with_capacity(gjf.len() + structure.atoms.len() * 8 + 64);
     let mut atom_idx = 0usize;
     let mut in_coords = false;
     for line in gjf.lines() {
         if !in_coords {
+            if has_modred && line.trim_start().starts_with('#') {
+                out.push_str(&merge_gaussian_modredundant_route(line));
+                out.push('\n');
+                continue;
+            }
             out.push_str(line);
             out.push('\n');
             let parts: Vec<&str> = line.split_whitespace().collect();
@@ -338,18 +438,22 @@ fn format_gaussian_coords(gjf: &str, structure: &Structure, include_freeze: bool
         if let Some(atom) = structure.atoms.get(atom_idx)
             && !line.trim().is_empty()
         {
+            let sym = match atom.isotope {
+                Some(iso) => format!("{}(Iso={iso})", atom.element),
+                None => atom.element.clone(),
+            };
             if include_freeze {
                 let freeze_flag = if atom.frozen { -1 } else { 0 };
                 let _ = writeln!(
                     out,
-                    " {:<2} {:>2} {:9.5} {:9.5} {:9.5}",
-                    atom.element, freeze_flag, atom.xyz[0], atom.xyz[1], atom.xyz[2]
+                    " {sym:<2} {:>2} {:9.5} {:9.5} {:9.5}",
+                    freeze_flag, atom.xyz[0], atom.xyz[1], atom.xyz[2]
                 );
             } else {
                 let _ = writeln!(
                     out,
-                    " {:<2} {:9.5} {:9.5} {:9.5}",
-                    atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
+                    " {sym:<2} {:9.5} {:9.5} {:9.5}",
+                    atom.xyz[0], atom.xyz[1], atom.xyz[2]
                 );
             }
             atom_idx += 1;
@@ -357,6 +461,26 @@ fn format_gaussian_coords(gjf: &str, structure: &Structure, include_freeze: bool
             out.push_str(line);
             out.push('\n');
         }
+    }
+    if has_modred {
+        if !out.ends_with("\n\n") {
+            out.push('\n');
+        }
+        for c in &structure.constraints {
+            let tag = match c.atoms.len() {
+                2 => "B",
+                3 => "A",
+                4 => "D",
+                _ => continue,
+            };
+            let ids: Vec<String> = c.atoms.iter().map(|i| (i + 1).to_string()).collect();
+            if let Some((steps, step_size)) = c.scan {
+                let _ = writeln!(out, "{tag} {} S {steps} {step_size:.4}", ids.join(" "));
+            } else {
+                let _ = writeln!(out, "{tag} {} F", ids.join(" "));
+            }
+        }
+        out.push('\n');
     }
     out
 }
@@ -412,12 +536,14 @@ fn generate_vasp_bundle(
 ) -> Vec<GeneratedFile> {
     let cell = effective_cell(structure);
     let any_frozen = structure.frozen_count() > 0;
-    let mut by_element: BTreeMap<String, Vec<([f64; 3], bool)>> = BTreeMap::new();
+    let mut by_element: BTreeMap<String, Vec<([f64; 3], bool, f32)>> = BTreeMap::new();
+    let any_magmom = structure.atoms.iter().any(|a| a.magmom.abs() > 1e-3);
     for atom in &structure.atoms {
-        by_element
-            .entry(atom.element.clone())
-            .or_default()
-            .push((atom.xyz, atom.frozen));
+        by_element.entry(atom.element.clone()).or_default().push((
+            atom.xyz,
+            atom.frozen,
+            atom.magmom,
+        ));
     }
     let mut poscar = String::new();
     let _ = writeln!(poscar, "{} - ReShiki 3D Studio", structure.name);
@@ -435,7 +561,7 @@ fn generate_vasp_bundle(
     if input.direct_coords {
         let _ = writeln!(poscar, "Direct");
         for entries in by_element.values() {
-            for &(xyz, frozen) in entries {
+            for &(xyz, frozen, _) in entries {
                 let frac = cell.fractional(xyz).unwrap_or([0.0; 3]).map(wrap_unit);
                 if any_frozen {
                     let sd = if frozen { "F F F" } else { "T T T" };
@@ -452,7 +578,7 @@ fn generate_vasp_bundle(
     } else {
         let _ = writeln!(poscar, "Cartesian");
         for entries in by_element.values() {
-            for &(xyz, frozen) in entries {
+            for &(xyz, frozen, _) in entries {
                 if any_frozen {
                     let sd = if frozen { "F F F" } else { "T T T" };
                     let _ = writeln!(poscar, " {:8.5} {:8.5} {:8.5} {sd}", xyz[0], xyz[1], xyz[2]);
@@ -483,6 +609,14 @@ fn generate_vasp_bundle(
     let _ = writeln!(incar, "NSW    = {nsw}");
     let _ = writeln!(incar, "ISMEAR = 0");
     let _ = writeln!(incar, "SIGMA  = 0.05");
+    if any_magmom {
+        let _ = writeln!(incar, "ISPIN  = 2");
+        let mag_vals: Vec<String> = by_element
+            .values()
+            .flat_map(|entries| entries.iter().map(|&(_, _, m)| format!("{m:.2}")))
+            .collect();
+        let _ = writeln!(incar, "MAGMOM = {}", mag_vals.join(" "));
+    }
     if compute.task == ComputeTask::MolecularDynamics {
         let _ = writeln!(incar, "TEBEG  = {:.1}", compute.temp_k());
         let _ = writeln!(incar, "POTIM  = 1.0");
@@ -659,11 +793,25 @@ fn generate_ase_mlip_bundle(
         .filter_map(|(i, a)| a.frozen.then_some(i))
         .collect();
 
+    let has_internal_freezes = structure.constraints.iter().any(|c| c.scan.is_none());
+    let has_scans = structure.constraints.iter().any(|c| c.scan.is_some());
     let mut py = String::new();
     let _ = writeln!(py, "# Generated by ReShiki 3D Studio — MLIP / ASE workflow");
+    if compute.task == ComputeTask::SinglePoint {
+        let _ = writeln!(py, "import numpy as np");
+    }
     let _ = writeln!(py, "from ase.io import read, write");
-    if !frozen.is_empty() {
-        let _ = writeln!(py, "from ase.constraints import FixAtoms");
+    match (!frozen.is_empty(), has_internal_freezes) {
+        (true, true) => {
+            let _ = writeln!(py, "from ase.constraints import FixAtoms, FixInternals");
+        }
+        (true, false) => {
+            let _ = writeln!(py, "from ase.constraints import FixAtoms");
+        }
+        (false, true) => {
+            let _ = writeln!(py, "from ase.constraints import FixInternals");
+        }
+        (false, false) => {}
     }
     let _ = writeln!(py, "from ase.optimize import BFGS");
     if compute.task == ComputeTask::CellOpt {
@@ -681,8 +829,67 @@ fn generate_ase_mlip_bundle(
         structure.total_charge(),
         structure.recommended_multiplicity()
     );
+    let mut constraint_exprs: Vec<String> = Vec::new();
     if !frozen.is_empty() {
-        let _ = writeln!(py, "atoms.set_constraint(FixAtoms(indices={frozen:?}))");
+        constraint_exprs.push(format!("FixAtoms(indices={frozen:?})"));
+    }
+    if has_internal_freezes {
+        let mut bonds_list = Vec::new();
+        let mut angles_list = Vec::new();
+        let mut dihedrals_list = Vec::new();
+        for c in structure.constraints.iter().filter(|c| c.scan.is_none()) {
+            match *c.atoms.as_slice() {
+                [a, b] => bonds_list.push(format!("[None, [{a}, {b}]]")),
+                [a, b, k] => angles_list.push(format!("[None, [{a}, {b}, {k}]]")),
+                [a, b, k, d] => dihedrals_list.push(format!("[None, [{a}, {b}, {k}, {d}]]")),
+                _ => {}
+            }
+        }
+        let mut kwargs = Vec::new();
+        if !bonds_list.is_empty() {
+            kwargs.push(format!("bonds=[{}]", bonds_list.join(", ")));
+        }
+        if !angles_list.is_empty() {
+            kwargs.push(format!("angles_deg=[{}]", angles_list.join(", ")));
+        }
+        if !dihedrals_list.is_empty() {
+            kwargs.push(format!("dihedrals_deg=[{}]", dihedrals_list.join(", ")));
+        }
+        if !kwargs.is_empty() {
+            if structure.cell.is_some() {
+                kwargs.push("mic=True".to_owned());
+            }
+            constraint_exprs.push(format!("FixInternals({})", kwargs.join(", ")));
+        }
+    }
+    if constraint_exprs.len() == 1 {
+        if let Some(expr) = constraint_exprs.first() {
+            let _ = writeln!(py, "atoms.set_constraint({expr})");
+        }
+    } else if constraint_exprs.len() > 1 {
+        let _ = writeln!(
+            py,
+            "atoms.set_constraint([{}])",
+            constraint_exprs.join(", ")
+        );
+    }
+    if has_scans {
+        let _ = writeln!(
+            py,
+            "# Note: 1D PES scans are exported natively in Gaussian / ORCA input; ASE requires an explicit scan loop."
+        );
+    }
+    if structure.atoms.iter().any(|a| a.magmom.abs() > 1e-3) {
+        let mags: Vec<String> = structure
+            .atoms
+            .iter()
+            .map(|a| format!("{:.2}", a.magmom))
+            .collect();
+        let _ = writeln!(
+            py,
+            "atoms.set_initial_magnetic_moments([{}])",
+            mags.join(", ")
+        );
     }
     let _ = writeln!(py);
     let _ = writeln!(
@@ -703,7 +910,11 @@ fn generate_ase_mlip_bundle(
             let _ = writeln!(py, "forces = atoms.get_forces()");
             let _ = writeln!(
                 py,
-                "print(f'E = {{energy:.6f}} eV, Fmax = {{abs(forces).max():.4f}} eV/A')"
+                "fmax = float(np.linalg.norm(forces, axis=1).max()) if len(forces) else 0.0"
+            );
+            let _ = writeln!(
+                py,
+                "print(f'E = {{energy:.6f}} eV, Fmax = {{fmax:.4f}} eV/A')"
             );
         }
         ComputeTask::GeometryOpt => {

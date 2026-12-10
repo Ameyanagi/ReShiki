@@ -186,6 +186,7 @@ pub struct Request {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
 pub enum RequestOp {
     Hello {},
     Open(Open),
@@ -231,7 +232,7 @@ pub enum MlipDevice {
     Cpu,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MlipOpen {
     pub weights_path: String,
@@ -245,6 +246,10 @@ pub struct MlipOpen {
     pub low_memory: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub electronic_properties: Option<XtbMethod>,
+    /// Optional 3×3 periodic lattice matrix (row vectors `a`, `b`, `c` in Å).
+    /// `None` evaluates an isolated non-periodic molecule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_ang: Option<[[f64; 3]; 3]>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]

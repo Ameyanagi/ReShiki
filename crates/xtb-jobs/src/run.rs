@@ -163,13 +163,43 @@ pub fn run(
     run_with_spin(executable, job, cancel, on_event).map(|(report, _)| report)
 }
 
+/// Measured per-atom Cartesian gradient and optimizer-projected max component (Hartree/Bohr)
+/// for one accepted optimizer step.
+#[derive(Debug, Clone)]
+pub struct StepGradient {
+    pub gradient: Vec<[f64; 3]>,
+    pub max_projected_gradient: f64,
+}
+
+/// Measured per-step gradients and optimizer convergence metrics for each accepted step.
+pub type StepGradients = Vec<StepGradient>;
+
+/// [`run`], also returning measured per-atom Cartesian gradients (Hartree/Bohr) for each accepted step.
+pub fn run_with_step_gradients(
+    executable: &Path,
+    job: Job,
+    cancel: &Cancel,
+    on_event: impl FnMut(Event),
+) -> Result<(Report, StepGradients), Failure> {
+    run_inner(executable, job, cancel, on_event).map(|(report, _, grads)| (report, grads))
+}
+
 /// [`run`], with [`crate::method::valence_spin_warning`] for the spin the worker ran at.
 pub fn run_with_spin(
     executable: &Path,
     job: Job,
     cancel: &Cancel,
-    mut on_event: impl FnMut(Event),
+    on_event: impl FnMut(Event),
 ) -> Result<(Report, Option<String>), Failure> {
+    run_inner(executable, job, cancel, on_event).map(|(report, spin, _)| (report, spin))
+}
+
+fn run_inner(
+    executable: &Path,
+    job: Job,
+    cancel: &Cancel,
+    mut on_event: impl FnMut(Event),
+) -> Result<(Report, Option<String>, StepGradients), Failure> {
     let limits = Limits::default();
     let (mut session, hello) =
         Session::start(executable, limits, cancel).map_err(worker_failure)?;
@@ -209,15 +239,18 @@ pub fn run_with_spin(
     );
 
     let mut path = Vec::new();
+    let mut step_gradients: StepGradients = Vec::new();
     let mut evaluations = Vec::new();
     let outcome = if job.optimize {
         let xyz = open.positions.as_flattened();
         let positions: Vec<_> = xyz.iter().map(|x| x / ANGSTROM_PER_BOHR).collect();
         let options = options(&job);
+        let last_eval = std::cell::RefCell::new((Vec::<f64>::new(), Vec::<[f64; 3]>::new()));
         let mut xtb = Xtb {
             session: &mut session,
             cancel,
             evaluations: &mut evaluations,
+            last_eval: &last_eval,
             failure: None,
         };
         let mut batch = Batch::default();
@@ -226,6 +259,25 @@ pub fn run_with_spin(
             // The Tight recheck reports the same step with a new energy.
             path.truncate(step.index * step.positions.len());
             path.extend_from_slice(positions.as_flattened());
+            step_gradients.truncate(step.index);
+            let measured_grad = {
+                let last = last_eval.borrow();
+                if last.0.len() == step.positions.len()
+                    && last
+                        .0
+                        .iter()
+                        .zip(step.positions.iter())
+                        .all(|(a, b)| (a - b).abs() < 1e-9)
+                {
+                    last.1.clone()
+                } else {
+                    Vec::new()
+                }
+            };
+            step_gradients.push(StepGradient {
+                gradient: measured_grad,
+                max_projected_gradient: step.max_gradient,
+            });
             if let Some(event) = batch.push(step.index, step.energy, positions, Instant::now()) {
                 on_event(event);
             }
@@ -278,6 +330,15 @@ pub fn run_with_spin(
         Some(last) => *last = energy,
         None => energies.push(energy),
     }
+    if let Some(grad) = &computed.gradient {
+        match step_gradients.last_mut() {
+            Some(last) => last.gradient = grad.clone(),
+            None => step_gradients.push(StepGradient {
+                gradient: grad.clone(),
+                max_projected_gradient: f64::NAN,
+            }),
+        }
+    }
     let report = Report {
         engine,
         computed,
@@ -290,7 +351,7 @@ pub fn run_with_spin(
         path,
         evaluations,
     };
-    Ok((report, spin_warning))
+    Ok((report, spin_warning, step_gradients))
 }
 
 /// Keep optimizer provenance in the existing saved method text.
@@ -314,13 +375,20 @@ pub fn optimizer_provenance(method: &str, optimizers: &[Optimizer]) -> String {
 }
 
 fn options(job: &Job) -> Options {
+    let periodic = job.mlip.as_ref().is_some_and(|m| m.cell_ang.is_some());
     let mut options = Options {
+        method: if periodic {
+            Optimizer::AncRfo
+        } else {
+            Optimizer::default()
+        },
         level: if job.tight || job.frequencies {
             Level::Tight
         } else {
             Level::Normal
         },
         fixed_atoms: job.fixed.clone(),
+        periodic,
         tight_final: job.frequencies,
         ..Options::default()
     };
@@ -378,6 +446,7 @@ struct Xtb<'a> {
     session: &'a mut Session,
     cancel: &'a Cancel,
     evaluations: &'a mut Vec<Evaluation>,
+    last_eval: &'a std::cell::RefCell<(Vec<f64>, Vec<[f64; 3]>)>,
     // The optimizer's Failed status carries only a string.
     failure: Option<Failure>,
 }
@@ -409,6 +478,7 @@ impl Potential for Xtb<'_> {
             .gradient
             .ok_or_else(|| EvalError::Failed("the xTB worker returned no gradient".into()))?;
         gradient.copy_from_slice(rows.as_flattened());
+        *self.last_eval.borrow_mut() = (positions.to_vec(), rows);
         Ok(computed.energy)
     }
 

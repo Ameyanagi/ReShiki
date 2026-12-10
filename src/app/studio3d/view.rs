@@ -9,19 +9,24 @@ use super::compute::{
 };
 use super::icons::{StudioGlyph, StudioIcon};
 use super::input::{InputFormat, generate_files, vasp_potcar_order};
-use super::structure::{FragmentKind, PERIODIC_PICKER_ROWS, Preset};
+use super::structure::{
+    AdsorbateKind, AdsorbateSite, CoordMoveMode, ElementGeometry, FragmentCategory, FragmentKind,
+    PERIODIC_PICKER_ROWS, Preset, SmartSelectKind, SolventKind,
+};
 use super::viewport::{RenderStyle, Tool, Viewport};
 use super::{
-    Action, CellField, INSPECTOR_SCROLL_ID, InputField, InspectorPage, Studio, ViewDirection,
+    Action, BuildPalette, CellField, INSPECTOR_SCROLL_ID, InputField, InspectorPage, Studio,
+    ViewDirection,
 };
 use crate::app::workspace::{control, error_text, muted_text, panel, segment, segment_track};
 use crate::appearance::{primary, secondary};
 use iced::widget::{
-    Space, button, canvas, column, container, row, scrollable, sensor, slider, stack, text,
-    text_input, tooltip,
+    Space, button, canvas, column, container, mouse_area, row, scrollable, sensor, slider, stack,
+    text, text_input, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Font, Length, Padding, Shadow, Theme, Vector};
 use reshiki::canvas_theme::{CanvasTheme, ColorTheme};
+use reshiki::models3d::Look;
 use reshiki::qc_input::Job as QcJob;
 
 /// Matches ReShiki's calm 2D left-rail 3-column element grid.
@@ -73,10 +78,27 @@ fn context_bar(studio: &Studio) -> Element<'_, Action> {
     let energy_badge: Element<'_, Action> = if let Some(res) = &studio.compute_result
         && let Some(frame) = res.current_frame()
     {
-        let label = format!(
-            "Preview #{}: ΔE {:+.2} eV · {:.3} eV/Å",
-            res.active_frame, frame.delta_e_ev, frame.fmax_ev_a
-        );
+        let engine_short = if res.is_local_preview() {
+            format!("Preview #{}", res.active_frame)
+        } else {
+            let short = res
+                .executed_backend
+                .split(" · ")
+                .next()
+                .unwrap_or(&res.executed_backend);
+            format!("{short} #{}", res.active_frame)
+        };
+        let label = match res.frame_criterion(frame) {
+            Some(fm) if res.fmax_is_component => format!(
+                "{engine_short}: ΔE {:+.2} eV · |Fα| {fm:.3} eV/Å",
+                frame.delta_e_ev
+            ),
+            Some(fm) => format!(
+                "{engine_short}: ΔE {:+.2} eV · {fm:.3} eV/Å",
+                frame.delta_e_ev
+            ),
+            None => format!("{engine_short}: ΔE {:+.2} eV", frame.delta_e_ev),
+        };
         let badge_style = if res.converged {
             neutral_pill_surface
         } else {
@@ -99,17 +121,18 @@ fn context_bar(studio: &Studio) -> Element<'_, Action> {
 
     // Consistent calm context bar: Send to 2D & Export input… stay uniform ghost controls
     // Keep Export input styled consistently across tabs.
+    let has_atoms = !studio.structure.atoms.is_empty();
     let send_btn: Element<'_, Action> = if linked {
         button(text(send_label).size(12).wrapping(text::Wrapping::None))
             .padding([6, 10])
             .style(secondary)
-            .on_press(Action::SendTo2d)
+            .on_press_maybe(has_atoms.then_some(Action::SendTo2d))
             .into()
     } else {
         button(text(send_label).size(12).wrapping(text::Wrapping::None))
             .padding([6, 10])
             .style(control(false))
-            .on_press(Action::SendTo2d)
+            .on_press_maybe(has_atoms.then_some(Action::SendTo2d))
             .into()
     };
 
@@ -292,9 +315,55 @@ fn viewport_area(
         .then(|| preview_frame.map(|f| f.forces.as_slice()))
         .flatten();
 
+    let preview_frame_id = (studio.page == InspectorPage::Compute)
+        .then(|| studio.compute_result.as_ref().map(|r| r.active_frame))
+        .flatten();
+    let miller_preview = (studio.page == InspectorPage::Cell
+        && studio.show_miller_preview
+        && studio.structure.cell.is_some()
+        && !studio.structure.is_slab())
+    .then(|| {
+        Some((
+            studio.miller_inputs[0].trim().parse::<i32>().ok()?,
+            studio.miller_inputs[1].trim().parse::<i32>().ok()?,
+            studio.miller_inputs[2].trim().parse::<i32>().ok()?,
+        ))
+    })
+    .flatten();
+    let adsorbate_preview = (studio.page == InspectorPage::Cell && studio.structure.is_slab())
+        .then(|| {
+            let h = studio
+                .adsorbate_height_input
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(1.95);
+            let tilt = studio
+                .adsorbate_tilt_input
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(0.0);
+            let (surf, base, _) = studio
+                .structure
+                .resolve_adsorbate_site(studio.adsorbate_site, studio.adsorbate_kind, h, tilt)
+                .ok()?;
+            Some((
+                surf,
+                base,
+                format!(
+                    "{} · {} ({h:.2} Å)",
+                    studio.adsorbate_site.label(),
+                    studio.adsorbate_kind.label()
+                ),
+            ))
+        })
+        .flatten();
     let vp: Element<'_, Action> = Element::from(
         canvas(Viewport {
             structure: &studio.structure,
+            state_id: studio.state_id,
+            image_owner: studio.image_owner,
+            compute_result_rev: studio.compute_result_rev,
+            preview_frame_id,
             preview_coords,
             preview_cell,
             camera: studio.camera,
@@ -302,18 +371,22 @@ fn viewport_area(
             hover: studio.hover,
             bond_anchor: studio.bond_anchor,
             tool: studio.tool,
+            active_element: &studio.active_element,
+            active_geometry: studio.active_geometry,
+            active_fragment: studio.active_fragment,
             render_style: studio.render_style,
+            look: studio.look,
             label_mode: studio.label_mode,
             repeat: studio.repeat,
             copy_opacity: studio.copy_opacity,
             show_cell: studio.show_cell,
             show_hydrogens: studio.show_hydrogens,
             show_polyhedra: studio.show_polyhedra && studio.structure.has_polyhedra(),
+            miller_preview,
+            adsorbate_preview,
+            suppress_placement_ghost: studio.context_menu.is_some()
+                || studio.page != InspectorPage::Build,
             force_vectors,
-            figure_preview: studio
-                .figure_look
-                .then_some(studio.figure_image.as_ref())
-                .flatten(),
             canvas_theme,
             color_theme,
         })
@@ -326,20 +399,28 @@ fn viewport_area(
         .on_show(Action::ViewportSize)
         .on_resize(Action::ViewportSize);
 
-    // Top-left structure summary badge with Unicode formula and periodic bond count.
+    // Top-left structure summary badge with Unicode formula and compact periodic metadata.
     let n_atoms = studio.structure.atoms.len();
     let n_bonds = studio.structure.total_bond_count();
     let frozen_n = studio.structure.frozen_count();
-    let mut subtitle_parts: Vec<String> = vec![
-        format!("{n_atoms} {}", if n_atoms == 1 { "atom" } else { "atoms" }),
-        format!("{n_bonds} {}", if n_bonds == 1 { "bond" } else { "bonds" }),
-    ];
-    if let Some(sg) = &studio.structure.space_group {
-        subtitle_parts.push(sg.clone());
-    }
-    if let Some(cell) = &studio.structure.cell {
-        if !(frozen_n > 0 && studio.repeat != [1, 1, 1]) {
-            subtitle_parts.push(format!("V = {:.1} Å³", cell.volume()));
+    let is_periodic = studio.structure.cell.is_some();
+    let mut subtitle_parts: Vec<String> = vec![format!(
+        "{n_atoms} {}",
+        if n_atoms == 1 { "atom" } else { "atoms" }
+    )];
+    if !is_periodic {
+        subtitle_parts.push(format!(
+            "{n_bonds} {}",
+            if n_bonds == 1 { "bond" } else { "bonds" }
+        ));
+        if n_atoms > 1 {
+            subtitle_parts.push(studio.structure.detect_point_group(0.25));
+        }
+    } else {
+        if let Some(sg) = &studio.structure.space_group {
+            // Keep compact Hermann-Mauguin symbol (e.g. "Pm3̄m" or "(111) slab") so HUD never overflows.
+            let short_sg = sg.split(" (").next().unwrap_or(sg);
+            subtitle_parts.push(short_sg.to_owned());
         }
         if studio.repeat != [1, 1, 1] {
             subtitle_parts.push(format!(
@@ -349,19 +430,31 @@ fn viewport_area(
         }
     }
 
-    let mut hud_left_row = row![
-        text(studio.structure.formula_unicode())
-            .size(12.5)
-            .font(Font {
+    let mut hud_left_row = if n_atoms == 0 {
+        row![
+            text(studio.title_name()).size(12).font(Font {
                 weight: iced::font::Weight::Semibold,
                 ..Font::with_name(reshiki::style::ui_font_family())
             }),
-        text(format!("· {}", subtitle_parts.join(" · ")))
-            .size(11.5)
-            .style(muted_text),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
+            text("· Empty").size(11.5).style(muted_text),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+    } else {
+        row![
+            text(studio.structure.formula_unicode())
+                .size(12.5)
+                .font(Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Font::with_name(reshiki::style::ui_font_family())
+                }),
+            text(format!("· {}", subtitle_parts.join(" · ")))
+                .size(11.5)
+                .style(muted_text),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+    };
 
     if frozen_n > 0 {
         let frozen_swatch = container(Space::new().width(8).height(8)).style(|theme: &Theme| {
@@ -390,14 +483,76 @@ fn viewport_area(
             );
     }
 
-    let hud_left = container(hud_left_row).padding([6, 11]).style(hud_card);
+    if matches!(studio.tool, Tool::Select | Tool::BoxSelect | Tool::Lasso) {
+        let sel_mode = container(
+            row![
+                button(text("Rotate").size(10.5).wrapping(text::Wrapping::None))
+                    .padding([2, 6])
+                    .style(segment(studio.tool == Tool::Select))
+                    .on_press(Action::SetTool(Tool::Select)),
+                button(text("Box").size(10.5).wrapping(text::Wrapping::None))
+                    .padding([2, 6])
+                    .style(segment(studio.tool == Tool::BoxSelect))
+                    .on_press(Action::SetTool(Tool::BoxSelect)),
+                button(text("Lasso").size(10.5).wrapping(text::Wrapping::None))
+                    .padding([2, 6])
+                    .style(segment(studio.tool == Tool::Lasso))
+                    .on_press(Action::SetTool(Tool::Lasso)),
+            ]
+            .spacing(2),
+        )
+        .padding(2)
+        .style(segment_track);
+        hud_left_row = hud_left_row.push(v_divider()).push(sel_mode);
+    } else if studio.tool == Tool::Atom {
+        let preview = studio
+            .active_geometry
+            .fragment_preview(&studio.active_element, n_atoms > 0);
+        hud_left_row = hud_left_row.push(v_divider()).push(
+            text(format!(
+                "Placing: {preview} ({})",
+                studio.active_geometry.short_label()
+            ))
+            .size(11)
+            .style(muted_text),
+        );
+    } else if studio.tool == Tool::Fragment {
+        hud_left_row = hud_left_row.push(v_divider()).push(
+            text(format!("Placing: {}", studio.active_fragment.full_label()))
+                .size(11)
+                .style(muted_text),
+        );
+    } else if studio.tool == Tool::Measure {
+        hud_left_row = hud_left_row.push(v_divider()).push(
+            text("Click 2–4 atoms to measure & edit")
+                .size(11)
+                .style(muted_text),
+        );
+    }
 
-    // Top-right display bar: segmented style track and borderless toggles.
+    let clashes = studio.structure.steric_clashes();
+    if let Some(&(ca, cb, _)) = clashes.first() {
+        let clash_lbl = if clashes.len() == 1 {
+            "1 clash".to_owned()
+        } else {
+            format!("{} clashes", clashes.len())
+        };
+        hud_left_row = hud_left_row.push(v_divider()).push(
+            button(text(clash_lbl).size(10.5).style(error_text))
+                .padding([2, 6])
+                .style(control(false))
+                .on_press(Action::SelectClashPair(ca, cb)),
+        );
+    }
+
+    let hud_left = container(hud_left_row).padding([5, 9]).style(hud_card);
+
+    // Top-right display bar: segmented style track and ReShiki-native look/label toggles.
     let style_track = container(
         row(RenderStyle::ALL.into_iter().map(|s| {
-            let active = !studio.figure_look && studio.render_style == s;
+            let active = studio.render_style == s;
             button(text(s.label()).size(11).wrapping(text::Wrapping::None))
-                .padding([4, 7])
+                .padding([3, 6])
                 .style(segment(active))
                 .on_press(Action::SetRenderStyle(s))
                 .into()
@@ -408,25 +563,29 @@ fn viewport_area(
     .style(segment_track);
 
     let mut hud_right_row = row![style_track, v_divider()]
-        .spacing(3)
+        .spacing(2)
         .align_y(Alignment::Center);
     if studio.structure.has_polyhedra() {
         hud_right_row = hud_right_row.push(studio_hint(
             button(text("Poly").size(11).wrapping(text::Wrapping::None))
-                .padding([4, 7])
+                .padding([3, 6])
                 .style(control(studio.show_polyhedra))
                 .on_press(Action::TogglePolyhedra),
             "Toggle coordination polyhedra",
             tooltip::Position::Bottom,
         ));
     }
+    let look_label = match studio.look {
+        Look::Flat => "Flat",
+        Look::Glossy => "Glossy",
+    };
     hud_right_row = hud_right_row
         .push(studio_hint(
-            button(text("Figure").size(11).wrapping(text::Wrapping::None))
-                .padding([4, 7])
-                .style(control(studio.figure_look))
-                .on_press(Action::ToggleFigureLook),
-            "Toggle ReShiki publication figure preview",
+            button(text(look_label).size(11).wrapping(text::Wrapping::None))
+                .padding([3, 6])
+                .style(control(studio.look == Look::Glossy))
+                .on_press(Action::ToggleLook),
+            "Switch ReShiki 3D shading look (Flat / Glossy)",
             tooltip::Position::Bottom,
         ))
         .push(studio_hint(
@@ -435,7 +594,7 @@ fn viewport_area(
                     .size(11)
                     .wrapping(text::Wrapping::None),
             )
-            .padding([4, 7])
+            .padding([3, 6])
             .style(control(false))
             .on_press(Action::CycleLabelMode),
             "Cycle atom labels (Off / Hetero / All / #Idx)",
@@ -445,7 +604,7 @@ fn viewport_area(
     if has_hydrogens {
         hud_right_row = hud_right_row.push(studio_hint(
             button(text("H").size(11).wrapping(text::Wrapping::None))
-                .padding([4, 7])
+                .padding([3, 6])
                 .style(control(studio.show_hydrogens))
                 .on_press(Action::ToggleHydrogens),
             "Toggle hydrogen atoms",
@@ -453,7 +612,7 @@ fn viewport_area(
         ));
     }
 
-    let hud_right = container(hud_right_row).padding([4, 6]).style(hud_card);
+    let hud_right = container(hud_right_row).padding([3, 5]).style(hud_card);
 
     // Bottom-right axis view and projection controls.
     let view_dirs: &[(&str, ViewDirection)] = if studio.structure.cell.is_some() {
@@ -519,9 +678,191 @@ fn viewport_area(
         .push(Space::new().height(Length::Fill))
         .push(row![Space::new().width(Length::Fill), cam_bar].align_y(Alignment::End));
 
-    stack![tracked_vp, overlay_col]
+    let mut layers = stack![tracked_vp, overlay_col]
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    if let Some(menu) = studio.context_menu {
+        layers = layers.push(context_menu_overlay(studio, menu));
+    }
+
+    layers.into()
+}
+
+fn context_menu_overlay(studio: &Studio, menu: super::ContextMenuState) -> Element<'_, Action> {
+    let menu_w = 188.0_f32;
+    let menu_h = if studio.selection.is_empty() {
+        196.0_f32
+    } else {
+        268.0_f32
+    };
+    let max_x = (studio.viewport_size.width - menu_w - 8.0).max(8.0);
+    let max_y = (studio.viewport_size.height - menu_h - 8.0).max(8.0);
+    let x = menu.pos.x.clamp(8.0, max_x);
+    let y = menu.pos.y.clamp(8.0, max_y);
+
+    let mut items = column![].spacing(2).width(Length::Fill);
+    let has_atoms = !studio.structure.atoms.is_empty();
+    let sel_len = studio.selection.len();
+
+    if sel_len > 0 {
+        let header = if sel_len == 1
+            && let Some(&idx) = studio.selection.first()
+            && let Some(atom) = studio.structure.atoms.get(idx)
+        {
+            format!("{} #{}", atom.element, idx + 1)
+        } else {
+            format!("{sel_len} atoms selected")
+        };
+        items = items.push(
+            container(
+                text(header)
+                    .size(10.5)
+                    .font(Font {
+                        weight: iced::font::Weight::Semibold,
+                        ..Font::with_name(reshiki::style::ui_font_family())
+                    })
+                    .style(muted_text),
+            )
+            .padding([3, 8]),
+        );
+        items = items.push(context_menu_item(
+            "Copy XYZ",
+            false,
+            Action::CopySelectedXyz,
+        ));
+        items = items.push(context_menu_item(
+            "Duplicate",
+            false,
+            Action::DuplicateSelected,
+        ));
+        if sel_len == 1
+            && studio
+                .selection
+                .first()
+                .is_some_and(|&i| studio.structure.remaining_valence(i).is_none_or(|r| r >= 1))
+        {
+            items = items.push(context_menu_item(
+                "Add valence (+H)",
+                false,
+                Action::ContextAddValence,
+            ));
+        }
+        let any_unfrozen = studio
+            .selection
+            .iter()
+            .any(|&i| studio.structure.atoms.get(i).is_some_and(|a| !a.frozen));
+        items = items.push(context_menu_item(
+            if any_unfrozen { "Freeze" } else { "Unfreeze" },
+            false,
+            Action::ToggleFreezeSelected,
+        ));
+        items = items.push(context_menu_item("Delete", true, Action::DeleteSelected));
+        items = items.push(h_divider(menu_w - 16.0));
+        items = items.push(context_menu_item(
+            "Select group",
+            false,
+            Action::SmartSelect(SmartSelectKind::Group),
+        ));
+        if studio.structure.has_metals() {
+            items = items.push(context_menu_item(
+                "Select ligand",
+                false,
+                Action::SmartSelect(SmartSelectKind::Ligand),
+            ));
+        }
+        if studio.structure.is_slab() {
+            items = items.push(context_menu_item(
+                "Select slab layer",
+                false,
+                Action::SmartSelect(SmartSelectKind::Layer),
+            ));
+            items = items.push(context_menu_item(
+                "Select layers below",
+                false,
+                Action::SmartSelect(SmartSelectKind::LayersBelow),
+            ));
+        }
+        items = items.push(context_menu_item(
+            "Select molecule",
+            false,
+            Action::SmartSelect(SmartSelectKind::Molecule),
+        ));
+        items = items.push(context_menu_item(
+            "Select all",
+            false,
+            Action::SelectAllAtoms,
+        ));
+        items = items.push(context_menu_item("Deselect", false, Action::ClearSelection));
+        items = items.push(context_menu_item("Fit view", false, Action::FitCamera));
+    } else {
+        if has_atoms {
+            items = items.push(context_menu_item(
+                "Select all",
+                false,
+                Action::SelectAllAtoms,
+            ));
+            items = items.push(context_menu_item(
+                "Copy XYZ",
+                false,
+                Action::CopySelectedXyz,
+            ));
+            items = items.push(context_menu_item(
+                "Add hydrogens (+H)",
+                false,
+                Action::AddHydrogens,
+            ));
+            items = items.push(context_menu_item(
+                "Center structure",
+                false,
+                Action::CenterStructure,
+            ));
+            items = items.push(h_divider(menu_w - 16.0));
+        }
+        items = items.push(context_menu_item("Fit view", false, Action::FitCamera));
+        items = items.push(context_menu_item("Reset view", false, Action::ResetView));
+    }
+
+    let card = container(items)
+        .width(menu_w)
+        .padding([6, 4])
+        .style(context_menu_card);
+
+    let positioned = container(card)
         .width(Length::Fill)
         .height(Length::Fill)
+        .padding(Padding {
+            top: y,
+            left: x,
+            right: 0.0,
+            bottom: 0.0,
+        });
+
+    let backdrop = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+        .on_press(Action::CloseContextMenu)
+        .on_right_press(Action::CloseContextMenu);
+
+    stack![backdrop, positioned]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn context_menu_item(
+    label: &'static str,
+    danger: bool,
+    action: Action,
+) -> Element<'static, Action> {
+    let txt = if danger {
+        text(label).size(12).style(error_text)
+    } else {
+        text(label).size(12)
+    };
+    button(txt)
+        .width(Length::Fill)
+        .padding([5, 10])
+        .style(control(false))
+        .on_press(action)
         .into()
 }
 
@@ -628,11 +969,165 @@ fn inspector_panel(studio: &Studio) -> Element<'_, Action> {
 fn build_page(studio: &Studio) -> Element<'_, Action> {
     let mut col = column![].spacing(10);
 
-    // 1. Selection card using sunken trays.
+    // 0. Unified Build Fragment card: Element Fragment (hybridization) | Functional Group (substituents).
+    let palette_track = segmented_pair_fill(
+        (
+            "Element",
+            studio.build_palette == BuildPalette::Element,
+            Action::SetBuildPalette(BuildPalette::Element),
+        ),
+        (
+            "Functional Group",
+            studio.build_palette == BuildPalette::FunctionalGroup,
+            Action::SetBuildPalette(BuildPalette::FunctionalGroup),
+        ),
+    );
+    let mut build_card = column![palette_track].spacing(7);
+    match studio.build_palette {
+        BuildPalette::Element => {
+            let geom_options = ElementGeometry::options_for(&studio.active_element);
+            let geom_track = container(
+                row(geom_options.iter().copied().map(|g| {
+                    let active = studio.active_geometry == g;
+                    let btn = button(text(g.short_label()).size(11).width(Length::Fill).center())
+                        .width(Length::Fill)
+                        .padding([4, 4])
+                        .style(segment(active))
+                        .on_press(Action::SetElementGeometry(g));
+                    studio_hint(btn, g.full_label(), tooltip::Position::Top)
+                }))
+                .spacing(2),
+            )
+            .width(Length::Fill)
+            .padding(2)
+            .style(segment_track);
+            let free_preview = studio
+                .active_geometry
+                .fragment_preview(&studio.active_element, false);
+            let attach_preview = studio
+                .active_geometry
+                .fragment_preview(&studio.active_element, true);
+            build_card = build_card
+                .push(
+                    row![
+                        text(format!(
+                            "{} · {free_preview} / {attach_preview}",
+                            studio.active_element
+                        ))
+                        .size(12.5)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..Font::with_name(reshiki::style::ui_font_family())
+                        }),
+                        Space::new().width(Length::Fill),
+                        button(text("Add valence (+H)").size(10.5))
+                            .padding([3, 7])
+                            .style(control(studio.tool == Tool::AddValence))
+                            .on_press(Action::SetTool(Tool::AddValence)),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .push(geom_track)
+                .push(
+                    text("Click H to substitute, click atom to attach (Alt+click replaces), or click empty space.")
+                        .size(10.5)
+                        .style(muted_text),
+                );
+        }
+        BuildPalette::FunctionalGroup => {
+            let cat_track = container(
+                row(FragmentCategory::ALL.into_iter().map(|cat| {
+                    button(text(cat.label()).size(10.5).width(Length::Fill).center())
+                        .width(Length::Fill)
+                        .padding([3, 4])
+                        .style(segment(studio.fragment_category == cat))
+                        .on_press(Action::SelectFragmentCategory(cat))
+                        .into()
+                }))
+                .spacing(2),
+            )
+            .width(Length::Fill)
+            .padding(2)
+            .style(segment_track);
+            let mut tray = column![].spacing(2);
+            for chunk in FragmentKind::for_category(studio.fragment_category).chunks(3) {
+                let mut r = row![].spacing(2);
+                for &kind in chunk {
+                    let active = studio.active_fragment == kind;
+                    let btn = button(text(kind.label()).size(11.5).width(Length::Fill).center())
+                        .width(Length::Fill)
+                        .padding([5, 4])
+                        .style(segment(active))
+                        .on_press(Action::SelectFragmentKind(kind));
+                    r = r.push(studio_hint(btn, kind.full_label(), tooltip::Position::Top));
+                }
+                tray = tray.push(r);
+            }
+            build_card = build_card
+                .push(cat_track)
+                .push(
+                    text(studio.active_fragment.full_label())
+                        .size(12)
+                        .font(Font {
+                            weight: iced::font::Weight::Semibold,
+                            ..Font::with_name(reshiki::style::ui_font_family())
+                        }),
+                )
+                .push(
+                    container(tray)
+                        .width(Length::Fill)
+                        .padding(3)
+                        .style(segment_track),
+                );
+            if studio.selection.len() == 1
+                && let Some(&idx) = studio.selection.first()
+                && let Some(atom) = studio.structure.atoms.get(idx)
+            {
+                let can_attach = studio.structure.can_attach_fragment_to(idx);
+                let action_label = if !can_attach {
+                    format!("{} #{} saturated (no free valence)", atom.element, idx + 1)
+                } else if atom.element == "H" {
+                    format!(
+                        "Replace H #{} with {}",
+                        idx + 1,
+                        studio.active_fragment.label()
+                    )
+                } else {
+                    format!(
+                        "Attach {} to {} #{}",
+                        studio.active_fragment.label(),
+                        atom.element,
+                        idx + 1
+                    )
+                };
+                build_card = build_card.push(
+                    button(text(action_label).size(11.5).width(Length::Fill).center())
+                        .width(Length::Fill)
+                        .padding([6, 10])
+                        .style(secondary)
+                        .on_press_maybe(
+                            can_attach.then_some(Action::AttachActiveFragmentToSelected),
+                        ),
+                );
+            }
+            build_card = build_card.push(
+                text("Click any H to substitute, click a heavy atom to attach, or click empty space to place.")
+                    .size(10.5)
+                    .style(muted_text),
+            );
+        }
+    }
+    let mut build_fragment_section = Some(section_card("Build Fragment", build_card.into()));
+    let prioritize_coord_editor = studio.selection.len() >= 2 || studio.tool == Tool::Measure;
+    if !prioritize_coord_editor && let Some(sec) = build_fragment_section.take() {
+        col = col.push(sec);
+    }
+
+    // 1. Selection & Internal Coordinates card (GaussView-style Bond / Angle / Dihedral editor).
     let mut sel_col = column![].spacing(8);
     if studio.selection.is_empty() {
         sel_col = sel_col.push(
-            text("Click 1 atom to inspect/edit XYZ, 2 for bond length, 3 for angle, or 4 for dihedral torsion.")
+            text("Shift+click (or use Measure tool) to pick 2 atoms for bond length, 3 for angle, or 4 for dihedral.")
                 .size(11.5)
                 .style(muted_text),
         );
@@ -665,6 +1160,9 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
             ]
             .align_y(Alignment::Center),
         );
+        if let Some(cn) = studio.structure.atom_coordination_summary(idx) {
+            sel_col = sel_col.push(text(cn).size(10.5).style(muted_text));
+        }
 
         // Directly editable Cartesian XYZ inputs (Å)
         sel_col = sel_col.push(
@@ -767,22 +1265,109 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
             .padding(2)
             .style(segment_track),
         );
+
+        // Per-atom formal charge, magnetic moment (VASP MAGMOM), isotope (Gaussian Iso=), & chiral inversion.
+        let q = atom.charge;
+        let q_capsule = container(
+            row![
+                button(text("−").size(11).center())
+                    .width(22)
+                    .padding([3, 0])
+                    .style(control(false))
+                    .on_press_maybe((q > -4).then_some(Action::SetAtomCharge(q - 1))),
+                text(if q == 0 { "0".into() } else { format!("{q:+}") })
+                    .size(11)
+                    .font(Font::MONOSPACE)
+                    .width(24)
+                    .center(),
+                button(text("+").size(11).center())
+                    .width(22)
+                    .padding([3, 0])
+                    .style(control(false))
+                    .on_press_maybe((q < 4).then_some(Action::SetAtomCharge(q + 1))),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .padding([1, 2])
+        .style(stepper_capsule);
+        sel_col = sel_col.push(
+            row![
+                column![text("Charge").size(10).style(muted_text), q_capsule].spacing(3),
+                labeled_input(
+                    "Spin (μB)",
+                    &studio.atom_magmom_input,
+                    Action::SetAtomMagmomInput
+                ),
+                labeled_input(
+                    "Isotope",
+                    &studio.atom_isotope_input,
+                    Action::SetAtomIsotopeInput
+                ),
+                column![
+                    text(" ").size(10),
+                    button(text("Set").size(11))
+                        .padding([5, 8])
+                        .style(secondary)
+                        .on_press(Action::ApplyAtomProperties),
+                ]
+                .spacing(3),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+        );
+        if studio.structure.is_tetrahedral_stereocenter(idx) {
+            sel_col = sel_col.push(
+                button(
+                    text("Invert stereocenter (R/S)")
+                        .size(11.5)
+                        .width(Length::Fill)
+                        .center(),
+                )
+                .width(Length::Fill)
+                .padding([5, 8])
+                .style(secondary)
+                .on_press(Action::InvertStereocenter),
+            );
+        }
     } else if studio.selection.len() == 2
         && let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
         && let Some(dist) = studio.structure.measure_distance(a, b)
     {
+        let el_a = studio
+            .structure
+            .atoms
+            .get(a)
+            .map_or("?", |x| x.element.as_str());
+        let el_b = studio
+            .structure
+            .atoms
+            .get(b)
+            .map_or("?", |x| x.element.as_str());
         sel_col = sel_col.push(
             row![
-                text(format!("Distance #{}–#{}", a + 1, b + 1)).size(12),
+                text(format!("Bond {el_a} #{} – {el_b} #{}", a + 1, b + 1)).size(12),
                 Space::new().width(Length::Fill),
                 text(format!("{dist:.3} Å")).size(12).font(Font::MONOSPACE),
+                studio_hint(
+                    button(text("Swap").size(10))
+                        .padding([2, 6])
+                        .style(control(false))
+                        .on_press(Action::ReverseSelection),
+                    "Reverse atom pick order",
+                    tooltip::Position::Top,
+                ),
             ]
+            .spacing(5)
             .align_y(Alignment::Center),
         );
         sel_col = sel_col.push(
-            slider(0.75_f32..=3.80_f32, dist as f32, Action::SlideBondLength)
-                .step(0.01_f32)
-                .on_release(Action::EndSliderDrag),
+            slider(
+                0.70_f32..=4.50_f32,
+                (dist as f32).clamp(0.70, 4.50),
+                Action::SlideBondLength,
+            )
+            .step(0.01_f32)
+            .on_release(Action::EndSliderDrag),
         );
         let bond_order_bar = container(
             row![
@@ -823,7 +1408,7 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
                     .padding(5),
                 button(text("Set Å").size(11.5))
                     .padding([5, 10])
-                    .style(secondary)
+                    .style(primary)
                     .on_press(Action::ApplyBondLength),
                 Space::new().width(Length::Fill),
                 bond_order_bar,
@@ -831,6 +1416,11 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(5)
             .align_y(Alignment::Center),
         );
+        sel_col = sel_col.push(coord_end_controls(
+            studio,
+            format!("{el_a} #{}", a + 1),
+            format!("{el_b} #{}", b + 1),
+        ));
     } else if studio.selection.len() == 3
         && let (Some(&a), Some(&b), Some(&c)) = (
             studio.selection.first(),
@@ -839,20 +1429,65 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
         )
         && let Some(ang) = studio.structure.measure_angle_deg(a, b, c)
     {
+        let el_a = studio
+            .structure
+            .atoms
+            .get(a)
+            .map_or("?", |x| x.element.as_str());
+        let el_c = studio
+            .structure
+            .atoms
+            .get(c)
+            .map_or("?", |x| x.element.as_str());
         sel_col = sel_col.push(
             row![
                 text(format!("Angle #{}–#{}–#{}", a + 1, b + 1, c + 1)).size(12),
                 Space::new().width(Length::Fill),
                 text(format!("{ang:.1}°")).size(12).font(Font::MONOSPACE),
+                studio_hint(
+                    button(text("Swap").size(10))
+                        .padding([2, 6])
+                        .style(control(false))
+                        .on_press(Action::ReverseSelection),
+                    "Reverse atom pick order",
+                    tooltip::Position::Top,
+                ),
             ]
+            .spacing(5)
             .align_y(Alignment::Center),
         );
         sel_col = sel_col.push(
-            slider(45.0_f32..=179.0_f32, ang as f32, Action::SlideBondAngle)
-                .step(0.5_f32)
-                .on_release(Action::EndSliderDrag),
+            slider(
+                15.0_f32..=179.5_f32,
+                (ang as f32).clamp(15.0, 179.5),
+                Action::SlideBondAngle,
+            )
+            .step(0.5_f32)
+            .on_release(Action::EndSliderDrag),
         );
-    } else if studio.selection.len() >= 4
+        sel_col = sel_col.push(
+            row![
+                text_input("deg", &studio.bond_angle_input)
+                    .on_input(Action::BondAngleInput)
+                    .on_submit(Action::ApplyBondAngle)
+                    .style(crate::appearance::input_style)
+                    .width(84)
+                    .size(12)
+                    .padding(5),
+                button(text("Set °").size(11.5))
+                    .padding([5, 10])
+                    .style(primary)
+                    .on_press(Action::ApplyBondAngle),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+        sel_col = sel_col.push(coord_end_controls(
+            studio,
+            format!("{el_a} #{}", a + 1),
+            format!("{el_c} #{}", c + 1),
+        ));
+    } else if studio.selection.len() == 4
         && let (Some(&a), Some(&b), Some(&c), Some(&d)) = (
             studio.selection.first(),
             studio.selection.get(1),
@@ -861,10 +1496,30 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
         )
         && let Some(dih) = studio.structure.measure_dihedral_deg(a, b, c, d)
     {
+        let el_a = studio
+            .structure
+            .atoms
+            .get(a)
+            .map_or("?", |x| x.element.as_str());
+        let el_d = studio
+            .structure
+            .atoms
+            .get(d)
+            .map_or("?", |x| x.element.as_str());
+        let el_b = studio
+            .structure
+            .atoms
+            .get(b)
+            .map_or("?", |x| x.element.as_str());
+        let el_c = studio
+            .structure
+            .atoms
+            .get(c)
+            .map_or("?", |x| x.element.as_str());
         sel_col = sel_col.push(
             row![
                 text(format!(
-                    "Dihedral #{}–#{}–#{}–#{}",
+                    "Dihedral {el_a}#{}–{el_b}#{}–{el_c}#{}–{el_d}#{}",
                     a + 1,
                     b + 1,
                     c + 1,
@@ -873,45 +1528,319 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
                 .size(11.5),
                 Space::new().width(Length::Fill),
                 text(format!("{dih:+.1}°")).size(12).font(Font::MONOSPACE),
+                studio_hint(
+                    button(text("Swap").size(10))
+                        .padding([2, 6])
+                        .style(control(false))
+                        .on_press(Action::ReverseSelection),
+                    "Reverse atom pick order",
+                    tooltip::Position::Top,
+                ),
             ]
+            .spacing(4)
             .align_y(Alignment::Center),
         );
         sel_col = sel_col.push(
-            slider(-180.0_f32..=180.0_f32, dih as f32, Action::SlideDihedral)
-                .step(1.0_f32)
-                .on_release(Action::EndSliderDrag),
+            slider(
+                -180.0_f32..=180.0_f32,
+                (dih as f32).clamp(-180.0, 180.0),
+                Action::SlideDihedral,
+            )
+            .step(1.0_f32)
+            .on_release(Action::EndSliderDrag),
+        );
+        sel_col = sel_col.push(
+            row![
+                text_input("deg", &studio.dihedral_input)
+                    .on_input(Action::DihedralInput)
+                    .on_submit(Action::ApplyDihedral)
+                    .style(crate::appearance::input_style)
+                    .width(84)
+                    .size(12)
+                    .padding(5),
+                button(text("Set °").size(11.5))
+                    .padding([5, 10])
+                    .style(primary)
+                    .on_press(Action::ApplyDihedral),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        );
+        sel_col = sel_col.push(coord_end_controls(
+            studio,
+            format!("{el_a} #{}", a + 1),
+            format!("{el_d} #{}", d + 1),
+        ));
+    }
+
+    if (2..=4).contains(&studio.selection.len()) {
+        let relax_active = studio.relax_after_edit;
+        let relax_now_btn = if studio.clean_running {
+            button(text("Cancel").size(11).width(Length::Fill).center())
+                .width(Length::Fill)
+                .padding([5, 6])
+                .style(destructive_button)
+                .on_press(Action::CancelClean)
+        } else {
+            button(text("Relax now").size(11).width(Length::Fill).center())
+                .width(Length::Fill)
+                .padding([5, 6])
+                .style(secondary)
+                .on_press(Action::RelaxNow)
+        };
+        sel_col = sel_col.push(
+            row![
+                studio_hint(
+                    button(
+                        text(if relax_active {
+                            "Relax after edit: On"
+                        } else {
+                            "Relax after edit"
+                        })
+                        .size(11)
+                        .width(Length::Fill)
+                        .center(),
+                    )
+                    .width(Length::Fill)
+                    .padding([5, 6])
+                    .style(move |theme, status| {
+                        if relax_active {
+                            control(true)(theme, status)
+                        } else {
+                            secondary(theme, status)
+                        }
+                    })
+                    .on_press(Action::ToggleRelaxAfterEdit),
+                    "Automatically relax surrounding atoms with MLIP after bond/angle/dihedral edits while holding this coordinate and frozen atoms",
+                    tooltip::Position::Top,
+                ),
+                studio_hint(
+                    relax_now_btn,
+                    "Relax surrounding atoms now while holding these defining atoms and all frozen atoms",
+                    tooltip::Position::Top,
+                ),
+            ]
+            .spacing(5),
+        );
+
+        let is_coord_frozen = studio
+            .structure
+            .constraints
+            .iter()
+            .any(|c| c.atoms == studio.selection && c.scan.is_none());
+        let (coord_kind, unit) = match studio.selection.len() {
+            2 => ("bond", "Å"),
+            3 => ("angle", "°"),
+            _ => ("dihedral", "°"),
+        };
+        let freeze_lbl = if is_coord_frozen {
+            format!("Unfreeze {coord_kind}")
+        } else {
+            format!("Freeze {coord_kind}")
+        };
+        sel_col = sel_col.push(
+            row![
+                column![
+                    text("Constraint").size(10).style(muted_text),
+                    button(text(freeze_lbl).size(11))
+                        .padding([5, 8])
+                        .style(move |theme, status| {
+                            if is_coord_frozen {
+                                control(true)(theme, status)
+                            } else {
+                                secondary(theme, status)
+                            }
+                        })
+                        .on_press(Action::ToggleInternalFreeze),
+                ]
+                .spacing(3),
+                column![
+                    text("Steps").size(10).style(muted_text),
+                    text_input("10", &studio.scan_steps_input)
+                        .on_input(Action::SetScanStepsInput)
+                        .style(crate::appearance::input_style)
+                        .width(44)
+                        .size(11)
+                        .padding(4),
+                ]
+                .spacing(3),
+                column![
+                    text(format!("Step ({unit})")).size(10).style(muted_text),
+                    text_input(unit, &studio.scan_step_size_input)
+                        .on_input(Action::SetScanStepSizeInput)
+                        .style(crate::appearance::input_style)
+                        .width(54)
+                        .size(11)
+                        .padding(4),
+                ]
+                .spacing(3),
+                column![
+                    text(" ").size(10),
+                    button(text("Add scan").size(11).width(Length::Fill).center())
+                        .width(Length::Fill)
+                        .padding([5, 6])
+                        .style(secondary)
+                        .on_press(Action::AddInternalScan),
+                ]
+                .width(Length::Fill)
+                .spacing(3),
+            ]
+            .spacing(4)
+            .align_y(Alignment::End),
+        );
+    }
+
+    if !studio.structure.constraints.is_empty() {
+        let mut crow = column![
+            text("Active QC constraints / scans")
+                .size(10)
+                .style(muted_text)
+        ]
+        .spacing(3);
+        for (ci, c) in studio.structure.constraints.iter().enumerate() {
+            let tag = match c.atoms.len() {
+                2 => "B",
+                3 => "A",
+                4 => "D",
+                _ => "?",
+            };
+            let ids: Vec<String> = c.atoms.iter().map(|i| (i + 1).to_string()).collect();
+            let desc = match c.scan {
+                Some((n, step)) => format!("{tag} {} · Scan {n} × {step:+.3}", ids.join("–")),
+                None => format!("{tag} {} · Frozen", ids.join("–")),
+            };
+            crow = crow.push(
+                row![
+                    text(desc)
+                        .size(10.5)
+                        .font(Font::MONOSPACE)
+                        .width(Length::Fill),
+                    button(text("×").size(11))
+                        .padding([1, 6])
+                        .style(control(false))
+                        .on_press(Action::RemoveInternalConstraint(ci)),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
+        sel_col = sel_col.push(
+            container(crow)
+                .width(Length::Fill)
+                .padding([5, 7])
+                .style(notice_surface),
+        );
+    }
+
+    if studio.selection.len() >= 2 {
+        sel_col = sel_col.push(
+            row![
+                text("Rotate ±15°").size(10.5).style(muted_text),
+                Space::new().width(Length::Fill),
+                container(
+                    row![
+                        rot_btn("−x", [1.0, 0.0, 0.0], -15.0),
+                        rot_btn("+x", [1.0, 0.0, 0.0], 15.0),
+                        rot_btn("−y", [0.0, 1.0, 0.0], -15.0),
+                        rot_btn("+y", [0.0, 1.0, 0.0], 15.0),
+                        rot_btn("−z", [0.0, 0.0, 1.0], -15.0),
+                        rot_btn("+z", [0.0, 0.0, 1.0], 15.0),
+                    ]
+                    .spacing(2),
+                )
+                .padding(2)
+                .style(segment_track),
+            ]
+            .align_y(Alignment::Center),
         );
     }
 
     if !studio.selection.is_empty() {
+        let smart_btn = |kind: SmartSelectKind| {
+            button(text(kind.label()).size(10.5).width(Length::Fill).center())
+                .width(Length::Fill)
+                .padding([4, 3])
+                .style(secondary)
+                .on_press(Action::SmartSelect(kind))
+        };
+        let mut smart_block = column![
+            text("Smart select").size(10).style(muted_text),
+            row![
+                smart_btn(SmartSelectKind::Group),
+                if studio.structure.has_metals() {
+                    smart_btn(SmartSelectKind::Ligand)
+                } else {
+                    smart_btn(SmartSelectKind::Ring)
+                },
+                smart_btn(SmartSelectKind::Molecule),
+                smart_btn(SmartSelectKind::SameElement),
+            ]
+            .spacing(4),
+        ]
+        .spacing(4);
+        if studio.structure.is_slab() {
+            smart_block = smart_block.push(
+                row![
+                    smart_btn(SmartSelectKind::Layer),
+                    smart_btn(SmartSelectKind::LayersBelow),
+                    smart_btn(SmartSelectKind::Adsorbate),
+                ]
+                .spacing(4),
+            );
+        }
+        smart_block = smart_block.push(
+            row![
+                smart_btn(SmartSelectKind::Grow),
+                smart_btn(SmartSelectKind::Shrink),
+                smart_btn(SmartSelectKind::Invert),
+            ]
+            .spacing(4),
+        );
+        sel_col = sel_col.push(smart_block);
+
         let any_unfrozen = studio
             .selection
             .iter()
             .any(|&i| studio.structure.atoms.get(i).is_some_and(|a| !a.frozen));
+        let freeze_atom_lbl = if studio.selection.len() == 1 {
+            if any_unfrozen {
+                "Freeze atom"
+            } else {
+                "Unfreeze atom"
+            }
+        } else if any_unfrozen {
+            "Freeze atoms"
+        } else {
+            "Unfreeze"
+        };
         sel_col = sel_col.push(
             row![
                 button(
-                    text(if any_unfrozen { "Freeze" } else { "Unfreeze" })
+                    text(freeze_atom_lbl)
                         .size(11.5)
                         .width(Length::Fill)
                         .center(),
                 )
                 .width(Length::Fill)
-                .padding([6, 8])
+                .padding([6, 4])
                 .style(secondary)
                 .on_press(Action::ToggleFreezeSelected),
+                button(text("Duplicate").size(11.5).width(Length::Fill).center())
+                    .width(Length::Fill)
+                    .padding([6, 4])
+                    .style(secondary)
+                    .on_press(Action::DuplicateSelected),
                 button(text("Deselect").size(11.5).width(Length::Fill).center())
                     .width(Length::Fill)
-                    .padding([6, 8])
+                    .padding([6, 4])
                     .style(secondary)
                     .on_press(Action::ClearSelection),
                 button(text("Delete").size(11.5).width(Length::Fill).center())
                     .width(Length::Fill)
-                    .padding([6, 8])
+                    .padding([6, 4])
                     .style(destructive_button)
                     .on_press(Action::DeleteSelected),
             ]
-            .spacing(6),
+            .spacing(4),
         );
     }
     let sel_title = if studio.selection.len() >= 2 {
@@ -920,99 +1849,75 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
         "Selection"
     };
     col = col.push(section_card(sel_title, sel_col.into()));
-
-    // 2. Collapsible 3D Fragments & Ligands matching ReShiki's +/- inspector cards.
-    let frag_header = button(
-        row![
-            text("3D Fragments & Ligands")
-                .size(12)
-                .font(Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Font::with_name(reshiki::style::ui_font_family())
-                })
-                .style(muted_text),
-            Space::new().width(Length::Fill),
-            text(if studio.fragments_expanded {
-                "−"
-            } else {
-                "+"
-            })
-            .size(13)
-            .style(muted_text),
-        ]
-        .align_y(Alignment::Center),
-    )
-    .width(Length::Fill)
-    .padding([2, 0])
-    .style(control(false))
-    .on_press(Action::ToggleFragmentsExpanded);
-
-    let mut frag_card_col = column![frag_header].spacing(6);
-    if studio.fragments_expanded {
-        let can_attach = studio
-            .selection
-            .first()
-            .is_none_or(|&idx| studio.structure.can_attach_fragment_to(idx));
-        let hint_msg = if can_attach {
-            "Attach to selected atom (replaces H) or activate Fragment tool:"
-        } else {
-            "Selected atom is valence-saturated (pick a C/N/H site to attach):"
-        };
-        frag_card_col = frag_card_col.push(text(hint_msg).size(10.5).style(muted_text));
-        let mut tray = column![].spacing(2);
-        for chunk in FragmentKind::ALL.chunks(3) {
-            let mut r = row![].spacing(2);
-            for &kind in chunk {
-                let active = studio.tool == Tool::Fragment && studio.active_fragment == kind;
-                r = r.push(
-                    button(text(kind.label()).size(11.5).center())
-                        .width(Length::Fill)
-                        .padding([5, 4])
-                        .style(control(active))
-                        .on_press_maybe(can_attach.then_some(Action::AttachOrSelectFragment(kind))),
-                );
-            }
-            tray = tray.push(r);
-        }
-        frag_card_col = frag_card_col.push(
-            container(tray)
-                .width(Length::Fill)
-                .padding(3)
-                .style(segment_track),
-        );
+    if let Some(sec) = build_fragment_section.take() {
+        col = col.push(sec);
     }
-    col = col.push(
-        container(frag_card_col)
-            .width(Length::Fill)
-            .padding(11)
-            .style(card_surface),
-    );
 
-    // 3. Compact single-row Structure Actions so Atoms Table rows remain visible.
-    let actions = row![
+    // 2. Uniform 3×2 Structure Actions grid (inapplicable actions cleanly disabled on empty/periodic).
+    let has_atoms = !studio.structure.atoms.is_empty();
+    let can_sym = studio.structure.cell.is_none() && studio.structure.atoms.len() > 1;
+    let sym_label = if can_sym {
+        format!("Symmetrize ({})", studio.structure.detect_point_group(0.25))
+    } else {
+        "Symmetrize".into()
+    };
+    let clean_btn = if studio.clean_running {
+        studio_hint(
+            button(text("Cancel clean").size(11.5).width(Length::Fill).center())
+                .width(Length::Fill)
+                .padding([6, 4])
+                .style(destructive_button)
+                .on_press(Action::CancelClean),
+            "Cancel running MLIP/FF geometry cleanup",
+            tooltip::Position::Top,
+        )
+    } else {
+        studio_hint(
+            button(text("Clean").size(11.5).width(Length::Fill).center())
+                .width(Length::Fill)
+                .padding([6, 4])
+                .style(secondary)
+                .on_press_maybe(has_atoms.then_some(Action::QuickCleanGeometry)),
+            "MLIP-first 3D geometry cleanup (OrbMol-v2 / Orb-v3 OMat → xTB → FF → Local; preserves frozen atoms)",
+            tooltip::Position::Top,
+        )
+    };
+    let row1 = row![
+        clean_btn,
         button(text("+H").size(11.5).width(Length::Fill).center())
             .width(Length::Fill)
             .padding([6, 4])
             .style(secondary)
-            .on_press(Action::AddHydrogens),
+            .on_press_maybe(has_atoms.then_some(Action::AddHydrogens)),
         button(text("−H").size(11.5).width(Length::Fill).center())
             .width(Length::Fill)
             .padding([6, 4])
             .style(secondary)
-            .on_press(Action::RemoveHydrogens),
+            .on_press_maybe(has_atoms.then_some(Action::RemoveHydrogens)),
+    ]
+    .spacing(5);
+    let row2 = row![
         button(text("Auto-bond").size(11.5).width(Length::Fill).center())
             .width(Length::Fill)
             .padding([6, 4])
             .style(secondary)
-            .on_press(Action::DetectBonds),
+            .on_press_maybe(has_atoms.then_some(Action::DetectBonds)),
         button(text("Center").size(11.5).width(Length::Fill).center())
             .width(Length::Fill)
             .padding([6, 4])
             .style(secondary)
-            .on_press(Action::CenterStructure),
+            .on_press_maybe(has_atoms.then_some(Action::CenterStructure)),
+        button(text(sym_label).size(11.5).width(Length::Fill).center())
+            .width(Length::Fill)
+            .padding([6, 4])
+            .style(secondary)
+            .on_press_maybe(can_sym.then_some(Action::SymmetrizeStructure)),
     ]
     .spacing(5);
-    col = col.push(section_card("Structure Actions", actions.into()));
+    col = col.push(section_card(
+        "Structure Actions",
+        column![row1, row2].spacing(5).into(),
+    ));
 
     // 4. Inline Atoms Table inside the single inspector scroll container.
     let has_cell = studio.structure.cell.is_some();
@@ -1081,6 +1986,7 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
         } else {
             atom.xyz
         };
+        let z0 = |v: f64| if v.abs() < 0.005 { 0.0 } else { v };
         let selected = studio.selection.contains(&idx);
         rows = rows.push(
             button(
@@ -1093,17 +1999,17 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
                         .size(10.5)
                         .font(Font::MONOSPACE)
                         .width(26),
-                    text(format!("{:6.2}", coords[0]))
+                    text(format!("{:6.2}", z0(coords[0])))
                         .size(10.5)
                         .font(Font::MONOSPACE)
                         .style(muted_text)
                         .width(62),
-                    text(format!("{:6.2}", coords[1]))
+                    text(format!("{:6.2}", z0(coords[1])))
                         .size(10.5)
                         .font(Font::MONOSPACE)
                         .style(muted_text)
                         .width(62),
-                    text(format!("{:6.2}", coords[2]))
+                    text(format!("{:6.2}", z0(coords[2])))
                         .size(10.5)
                         .font(Font::MONOSPACE)
                         .style(muted_text)
@@ -1141,9 +2047,61 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
             .on_press(Action::ToggleShowAllAtoms),
         );
     }
-    col = col.push(section_card("Atoms Table", atom_card.into()));
+    if !studio.structure.atoms.is_empty() {
+        col = col.push(section_card("Atoms Table", atom_card.into()));
+    }
 
     col.into()
+}
+
+/// GaussView-style endpoint movement controls (`Fixed | Group | Atom`) for Bond / Angle / Dihedral editing.
+fn coord_end_controls<'a>(
+    studio: &'a Studio,
+    end1_label: String,
+    end2_label: String,
+) -> Element<'a, Action> {
+    let mode_row = |label: String,
+                    active: CoordMoveMode,
+                    on_pick: fn(CoordMoveMode) -> Action|
+     -> Element<'a, Action> {
+        let track = container(
+            row(CoordMoveMode::ALL.into_iter().map(|m| {
+                let tip = match m {
+                    CoordMoveMode::Fixed => "Keep this end fixed in space",
+                    CoordMoveMode::Group => "Move this atom together with its attached substituent",
+                    CoordMoveMode::Atom => "Move only this single atom",
+                };
+                let btn = button(text(m.label()).size(10.5).width(Length::Fill).center())
+                    .width(Length::Fill)
+                    .padding([3, 4])
+                    .style(segment(active == m))
+                    .on_press(on_pick(m));
+                studio_hint(btn, tip, tooltip::Position::Top)
+            }))
+            .spacing(2),
+        )
+        .width(Length::Fill)
+        .padding(2)
+        .style(segment_track);
+        row![
+            text(label)
+                .size(10.5)
+                .font(Font::MONOSPACE)
+                .style(muted_text)
+                .width(64),
+            track,
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .into()
+    };
+
+    column![
+        mode_row(end1_label, studio.coord_end1_mode, Action::SetCoordEnd1Mode),
+        mode_row(end2_label, studio.coord_end2_mode, Action::SetCoordEnd2Mode),
+    ]
+    .spacing(4)
+    .into()
 }
 
 fn cell_page(studio: &Studio) -> Element<'_, Action> {
@@ -1208,7 +2166,7 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 .padding([6, 10])
                 .style(secondary)
                 .on_press(Action::ApplyCellParameters),
-                button(text("Cell box").size(12))
+                button(text("Cell & repeats").size(12))
                     .padding([6, 10])
                     .style(control(studio.show_cell))
                     .on_press(Action::ToggleShowCell),
@@ -1235,11 +2193,11 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 text(format!("{:.0}%", studio.copy_opacity * 100.0)).size(11),
             ],
             slider(
-                0.15_f32..=0.80_f32,
+                0.05_f32..=0.80_f32,
                 studio.copy_opacity,
                 Action::SetCopyOpacity
             )
-            .step(0.05_f32)
+            .step(0.01_f32)
             .on_release(Action::EndSliderDrag),
             text(format!(
                 "Preview: {}×{}×{} ({baked_atoms} atoms when baked)",
@@ -1319,9 +2277,15 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
             "Miller plane (h k l)".to_owned()
         };
 
-        let slab_card = column![
-            text(slab_subtitle).size(10.5).style(muted_text),
-            miller_track,
+        let miller_inputs_row: Element<'_, Action> = if is_slab {
+            row![labeled_input(
+                "Vac Å",
+                &studio.vacuum_input,
+                Action::SetVacuumInput
+            ),]
+            .spacing(5)
+            .into()
+        } else {
             row![
                 labeled_input("h", &studio.miller_inputs[0], |v| Action::SetMiller(0, v)),
                 labeled_input("k", &studio.miller_inputs[1], |v| Action::SetMiller(1, v)),
@@ -1333,7 +2297,13 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 ),
                 labeled_input("Vac Å", &studio.vacuum_input, Action::SetVacuumInput),
             ]
-            .spacing(5),
+            .spacing(5)
+            .into()
+        };
+        let slab_card = column![
+            text(slab_subtitle).size(10.5).style(muted_text),
+            miller_track,
+            miller_inputs_row,
             row![
                 button(
                     text("Cleave (hkl) slab")
@@ -1345,19 +2315,172 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 .padding([6, 10])
                 .style(secondary)
                 .on_press_maybe((!is_slab).then_some(Action::CleaveMillerSlab)),
-                button(text("Add vacuum").size(12))
-                    .padding([6, 10])
+                button(text("Plane").size(12))
+                    .padding([6, 8])
+                    .style({
+                        let plane_active = studio.show_miller_preview && !is_slab;
+                        move |theme, status| {
+                            if plane_active {
+                                control(true)(theme, status)
+                            } else {
+                                secondary(theme, status)
+                            }
+                        }
+                    })
+                    .on_press_maybe((!is_slab).then_some(Action::ToggleMillerPreview)),
+                button(text("Vacuum").size(12))
+                    .padding([6, 8])
                     .style(secondary)
                     .on_press(Action::AddVacuumSlab),
                 button(text("Wrap").size(12))
-                    .padding([6, 10])
+                    .padding([6, 8])
                     .style(secondary)
                     .on_press(Action::WrapToCell),
             ]
-            .spacing(6),
+            .spacing(5),
         ]
         .spacing(8);
         col = col.push(section_card("Surface Slab & Wrapping", slab_card.into()));
+
+        if is_slab {
+            let site_track = container(
+                row(AdsorbateSite::ALL.into_iter().map(|s| {
+                    button(text(s.label()).size(11).width(Length::Fill).center())
+                        .width(Length::Fill)
+                        .padding([4, 4])
+                        .style(segment(studio.adsorbate_site == s))
+                        .on_press(Action::SetAdsorbateSite(s))
+                        .into()
+                }))
+                .spacing(2),
+            )
+            .width(Length::Fill)
+            .padding(2)
+            .style(segment_track);
+            let ads_card = column![
+                site_track,
+                row![
+                    column![
+                        text("Adsorbate").size(10.5).style(muted_text),
+                        crate::appearance::pick_list(
+                            AdsorbateKind::ALL.as_slice(),
+                            Some(studio.adsorbate_kind),
+                            Action::SetAdsorbateKind,
+                        )
+                        .width(Length::Fill)
+                        .text_size(11.5),
+                    ]
+                    .spacing(3)
+                    .width(Length::FillPortion(2)),
+                    labeled_input(
+                        "Height (Å)",
+                        &studio.adsorbate_height_input,
+                        Action::SetAdsorbateHeight
+                    ),
+                    labeled_input(
+                        "Tilt (°)",
+                        &studio.adsorbate_tilt_input,
+                        Action::SetAdsorbateTilt
+                    ),
+                ]
+                .spacing(5)
+                .align_y(Alignment::End),
+                button(
+                    text(format!(
+                        "Place {} on {} site",
+                        studio.adsorbate_kind.label(),
+                        studio.adsorbate_site.label()
+                    ))
+                    .size(12)
+                    .width(Length::Fill)
+                    .center(),
+                )
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(secondary)
+                .on_press(Action::PlaceAdsorbate),
+            ]
+            .spacing(7);
+            col = col.push(section_card("Surface Adsorbate Placer", ads_card.into()));
+        }
+
+        // Materials Studio-style Defects, Substitutional Doping & Solvation Box Packer.
+        let defects_card = column![
+            row![
+                labeled_input("From", &studio.dope_from_input, Action::SetDopeFrom),
+                labeled_input("To", &studio.dope_to_input, Action::SetDopeTo),
+                labeled_input("Count", &studio.dope_count_input, Action::SetDopeCount),
+                column![
+                    text(" ").size(10),
+                    button(text("Dope").size(11.5))
+                        .padding([5, 9])
+                        .style(secondary)
+                        .on_press(Action::ApplyDoping),
+                ]
+                .spacing(3),
+                column![
+                    text(" ").size(10),
+                    button(text("Vacancy").size(11.5))
+                        .padding([5, 8])
+                        .style(secondary)
+                        .on_press(Action::CreateVacancy),
+                ]
+                .spacing(3),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+            row![
+                labeled_input(
+                    "Interstitial",
+                    &studio.interstitial_element_input,
+                    Action::SetInterstitialElement
+                ),
+                column![
+                    text(" ").size(10),
+                    button(text("Insert in void").size(11.5))
+                        .padding([5, 10])
+                        .style(secondary)
+                        .on_press(Action::InsertInterstitial),
+                ]
+                .spacing(3),
+            ]
+            .spacing(6)
+            .align_y(Alignment::End),
+            row![
+                column![
+                    text("Solvent").size(10.5).style(muted_text),
+                    crate::appearance::pick_list(
+                        SolventKind::ALL.as_slice(),
+                        Some(studio.solvent_kind),
+                        Action::SetSolventKind,
+                    )
+                    .width(Length::Fill)
+                    .text_size(11.5),
+                ]
+                .spacing(3)
+                .width(Length::FillPortion(2)),
+                labeled_input(
+                    "Molecules",
+                    &studio.solvent_count_input,
+                    Action::SetSolventCount
+                ),
+                column![
+                    text(" ").size(10),
+                    button(text("Pack box").size(11.5))
+                        .padding([5, 10])
+                        .style(secondary)
+                        .on_press(Action::PackSolvent),
+                ]
+                .spacing(3),
+            ]
+            .spacing(5)
+            .align_y(Alignment::End),
+        ]
+        .spacing(8);
+        col = col.push(section_card(
+            "Defects, Doping & Solvation",
+            defects_card.into(),
+        ));
     } else {
         let empty = column![
             text("This structure is currently non-periodic (molecular).").size(11.5),
@@ -1413,10 +2536,14 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
     let engine_picker: Element<'_, Action> = match cfg.family {
         BackendFamily::Mlip => column![
             row![
-                text("Model")
-                    .size(10.5)
-                    .style(muted_text)
-                    .width(Length::FillPortion(3)),
+                text(if is_periodic {
+                    "Periodic MLIP (PBC)"
+                } else {
+                    "Molecular MLIP"
+                })
+                .size(10.5)
+                .style(muted_text)
+                .width(Length::FillPortion(3)),
                 text("Device")
                     .size(10.5)
                     .style(muted_text)
@@ -1425,7 +2552,7 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(6),
             row![
                 crate::appearance::pick_list(
-                    MlipModel::ALL.as_slice(),
+                    MlipModel::options_for(is_periodic),
                     Some(cfg.mlip_model),
                     Action::SetMlipModel,
                 )
@@ -1501,11 +2628,37 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
     ]
     .spacing(3);
 
-    let mut params_row = row![
-        labeled_input("Fmax (eV/Å)", &cfg.fmax_input, Action::SetFmaxInput),
-        labeled_input("Max steps", &cfg.steps_input, Action::SetStepsInput),
-    ]
-    .spacing(6);
+    let native_ready = cfg.native_engine_ready(is_periodic);
+    let uses_native_preset =
+        native_ready && matches!(cfg.family, BackendFamily::Mlip | BackendFamily::Xtb);
+    let mut params_row = if uses_native_preset {
+        let tol_ctrl = column![
+            text("Tolerance (|Fα|)").size(10.5).style(muted_text),
+            segmented_pair_fill(
+                ("Normal", !cfg.native_tight, Action::SetNativeTight(false)),
+                ("Tight", cfg.native_tight, Action::SetNativeTight(true)),
+            ),
+        ]
+        .spacing(3)
+        .width(Length::FillPortion(3));
+        row![
+            tol_ctrl,
+            container(labeled_input(
+                "Max steps",
+                &cfg.steps_input,
+                Action::SetStepsInput
+            ))
+            .width(Length::FillPortion(2)),
+        ]
+        .spacing(6)
+        .align_y(Alignment::End)
+    } else {
+        row![
+            labeled_input("Fmax (eV/Å)", &cfg.fmax_input, Action::SetFmaxInput),
+            labeled_input("Max steps", &cfg.steps_input, Action::SetStepsInput),
+        ]
+        .spacing(6)
+    };
     if cfg.task == ComputeTask::MolecularDynamics {
         params_row = params_row.push(labeled_input(
             "T (K)",
@@ -1515,6 +2668,16 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
     }
 
     let mut engine_card = column![family_track, engine_picker, task_section, params_row].spacing(7);
+    if let Some(note) = cfg.native_engine_status(is_periodic)
+        && unavailable.is_none()
+    {
+        engine_card = engine_card.push(
+            container(text(note).size(10.5).style(muted_text))
+                .width(Length::Fill)
+                .padding([5, 8])
+                .style(notice_surface),
+        );
+    }
     if let Some(reason) = unavailable {
         engine_card = engine_card.push(text(reason).size(11).style(error_text));
     }
@@ -1527,7 +2690,9 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         engine_card = engine_card.push(
             row![
                 button(
-                    text(if studio.compute_is_worker {
+                    text(if native_ready {
+                        "Running native engine…"
+                    } else if studio.compute_is_worker {
                         "Running worker…"
                     } else {
                         "Running local preview…"
@@ -1545,6 +2710,20 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                     .on_press(Action::CancelCompute),
             ]
             .spacing(6),
+        );
+    } else if native_ready {
+        let engine_lbl = cfg.target_engine_label(&studio.structure);
+        engine_card = engine_card.push(
+            button(
+                text(format!("Run {engine_lbl} · {}", cfg.task.label()))
+                    .size(12)
+                    .width(Length::Fill)
+                    .center(),
+            )
+            .width(Length::Fill)
+            .padding([7, 10])
+            .style(primary)
+            .on_press_maybe(unavailable.is_none().then_some(Action::RunCompute)),
         );
     } else if worker_ready {
         engine_card = engine_card.push(
@@ -1593,7 +2772,11 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
             } else {
                 primary
             })
-            .on_press_maybe(local_unavailable.is_none().then_some(Action::RunCompute)),
+            .on_press_maybe(
+                local_unavailable
+                    .is_none()
+                    .then_some(Action::RunLocalPreview),
+            ),
         );
     }
     col = col.push(section_card("Potential & Task", engine_card.into()));
@@ -1602,37 +2785,49 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         && let Some(frame) = res.current_frame()
     {
         let max_frame = res.frames.len().saturating_sub(1);
-        let final_fmax = res.final_frame().map_or(frame.fmax_ev_a, |f| f.fmax_ev_a);
-        let cmp_op = if final_fmax <= res.fmax_target {
-            "≤"
+        let final_criterion = res.final_frame().and_then(|f| res.frame_criterion(f));
+        let crit_label = if res.fmax_is_component {
+            "max |Fα|"
         } else {
-            ">"
+            "Fmax"
         };
         let (banner_title, banner_detail) = match res.task {
             ComputeTask::SinglePoint => (
                 "Single-point completed".to_owned(),
-                format!("{} · Fmax {final_fmax:.3} eV/Å", res.executed_backend),
+                match final_criterion {
+                    Some(fm) => format!("{} · {crit_label} {fm:.3} eV/Å", res.executed_backend),
+                    None => res.executed_backend.clone(),
+                },
             ),
             ComputeTask::MolecularDynamics => (
                 format!("Trajectory · {max_frame} steps"),
-                format!("{} · final Fmax {final_fmax:.3} eV/Å", res.executed_backend),
+                match final_criterion {
+                    Some(fm) => {
+                        format!("{} · final {crit_label} {fm:.3} eV/Å", res.executed_backend)
+                    }
+                    None => res.executed_backend.clone(),
+                },
             ),
             ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
+                let fmax_part = match final_criterion {
+                    Some(fm) => {
+                        let cmp_op = if fm <= res.fmax_target { "≤" } else { ">" };
+                        format!(
+                            " · {crit_label} {fm:.3} {cmp_op} {:.3} eV/Å",
+                            res.fmax_target
+                        )
+                    }
+                    None => String::new(),
+                };
                 if res.converged {
                     (
                         format!("Converged · {max_frame} steps"),
-                        format!(
-                            "{} · final Fmax {final_fmax:.3} {cmp_op} {:.2} eV/Å",
-                            res.executed_backend, res.fmax_target
-                        ),
+                        format!("{}{fmax_part}", res.executed_backend),
                     )
                 } else {
                     (
                         format!("Not converged · {max_frame} steps"),
-                        format!(
-                            "{} · final Fmax {final_fmax:.3} {cmp_op} {:.2} eV/Å",
-                            res.executed_backend, res.fmax_target
-                        ),
+                        format!("{}{fmax_part}", res.executed_backend),
                     )
                 }
             }
@@ -1647,6 +2842,15 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         } else {
             "final".into()
         };
+        let fmax_row_label = if res.fmax_is_component {
+            format!("Max |Fα| ({frame_tag})")
+        } else {
+            format!("Max force ({frame_tag})")
+        };
+        let fmax_display = match res.frame_criterion(frame) {
+            Some(fm) => format!("{fm:.3} eV/Å"),
+            None => "—".into(),
+        };
 
         let mut res_col = column![
             container(
@@ -1656,13 +2860,6 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                         ..Font::with_name(reshiki::style::ui_font_family())
                     }),
                     text(banner_detail).size(10.5).style(muted_text),
-                    text(format!(
-                        "Target worker config: {} · {}",
-                        res.target_engine,
-                        res.task.label()
-                    ))
-                    .size(10.0)
-                    .style(muted_text),
                 ]
                 .spacing(2),
             )
@@ -1679,13 +2876,9 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                     .font(Font::MONOSPACE),
             ],
             row![
-                text(format!("Max force ({frame_tag})"))
-                    .size(11.5)
-                    .style(muted_text),
+                text(fmax_row_label).size(11.5).style(muted_text),
                 Space::new().width(Length::Fill),
-                text(format!("{:.3} eV/Å", frame.fmax_ev_a))
-                    .size(12)
-                    .font(Font::MONOSPACE),
+                text(fmax_display).size(12).font(Font::MONOSPACE),
             ],
         ]
         .spacing(5);
@@ -1701,15 +2894,20 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         let chart: Element<'_, Action> = Element::from(
             canvas(ConvergenceChart { result: res })
                 .width(Length::Fill)
-                .height(132),
+                .height(106),
         );
         res_col = res_col.push(chart);
 
+        let has_forces = !frame.forces.is_empty();
+        let forces_active = cfg.show_force_vectors && has_forces;
         if max_frame > 0 {
+            let is_applied = res.applied_frame == Some(res.active_frame);
             let scrubber = row![
-                button(text("◂").size(12))
-                    .padding([4, 7])
-                    .style(control(false))
+                button(text("‹").size(15).center())
+                    .width(26)
+                    .height(24)
+                    .padding([1, 0])
+                    .style(secondary)
                     .on_press_maybe(
                         (res.active_frame > 0)
                             .then(|| Action::ScrubTrajectory(res.active_frame - 1)),
@@ -1718,9 +2916,11 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                     Action::ScrubTrajectory(v.round() as usize)
                 },)
                 .step(1.0_f32),
-                button(text("▸").size(12))
-                    .padding([4, 7])
-                    .style(control(false))
+                button(text("›").size(15).center())
+                    .width(26)
+                    .height(24)
+                    .padding([1, 0])
+                    .style(secondary)
                     .on_press_maybe(
                         (res.active_frame < max_frame)
                             .then(|| Action::ScrubTrajectory(res.active_frame + 1)),
@@ -1729,52 +2929,73 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
             .spacing(4)
             .align_y(Alignment::Center);
 
+            let mut action_row = row![
+                text(format!("Frame {} / {}", res.active_frame, max_frame))
+                    .size(11)
+                    .font(Font::MONOSPACE),
+                Space::new().width(Length::Fill),
+                button(text("Forces").size(11))
+                    .padding([4, 8])
+                    .style(move |theme, status| {
+                        if forces_active {
+                            control(true)(theme, status)
+                        } else {
+                            secondary(theme, status)
+                        }
+                    })
+                    .on_press_maybe(has_forces.then_some(Action::ToggleForceVectors)),
+                button(
+                    text(if is_applied { "Applied" } else { "Apply" })
+                        .size(11)
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding([4, 10])
+                .style(if is_applied { secondary } else { primary })
+                .on_press_maybe((!is_applied).then_some(Action::ApplyTrajectoryFrame)),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center);
+            if studio.pre_apply_structure.is_some() {
+                action_row = action_row.push(
+                    button(text("Revert").size(11).wrapping(text::Wrapping::None))
+                        .padding([4, 8])
+                        .style(secondary)
+                        .on_press(Action::RevertTrajectory),
+                );
+            }
+            res_col = res_col.push(action_row);
+            res_col = res_col.push(scrubber);
+        } else if has_forces {
             res_col = res_col.push(
                 row![
-                    text(format!("Frame {} / {}", res.active_frame, max_frame))
-                        .size(11)
-                        .font(Font::MONOSPACE),
+                    text("Force vectors").size(11).style(muted_text),
                     Space::new().width(Length::Fill),
-                    button(text("Forces").size(11))
-                        .padding([4, 8])
-                        .style(control(cfg.show_force_vectors))
-                        .on_press(Action::ToggleForceVectors),
+                    button(
+                        text(if forces_active {
+                            "Hide forces"
+                        } else {
+                            "Show forces"
+                        })
+                        .size(11)
+                    )
+                    .padding([4, 10])
+                    .style(move |theme, status| {
+                        if forces_active {
+                            control(true)(theme, status)
+                        } else {
+                            secondary(theme, status)
+                        }
+                    })
+                    .on_press(Action::ToggleForceVectors),
                 ]
                 .align_y(Alignment::Center),
-            );
-            res_col = res_col.push(scrubber);
-
-            let is_applied = res.applied_frame == Some(res.active_frame);
-            let can_revert = res.active_frame > 0 || studio.pre_apply_structure.is_some();
-            res_col = res_col.push(
-                row![
-                    button(
-                        text(if is_applied {
-                            format!("Applied frame {}", res.active_frame)
-                        } else {
-                            format!("Apply frame {} to structure", res.active_frame)
-                        })
-                        .size(12)
-                        .width(Length::Fill)
-                        .center(),
-                    )
-                    .width(Length::Fill)
-                    .padding([6, 10])
-                    .style(if is_applied { secondary } else { primary })
-                    .on_press_maybe((!is_applied).then_some(Action::ApplyTrajectoryFrame)),
-                    button(text("Revert").size(12))
-                        .padding([6, 10])
-                        .style(secondary)
-                        .on_press_maybe(can_revert.then_some(Action::RevertTrajectory)),
-                ]
-                .spacing(6),
             );
         }
 
         col = col.push(section_card("Calculation Results", res_col.into()));
     }
 
-    if cfg.family == BackendFamily::Mlip {
+    if cfg.family == BackendFamily::Mlip && !cfg.mlip_model.is_native_mlip() {
         let mut proto = column![
             row![
                 text("Worker stdio (reshiki.mlip.v1)")
@@ -1909,11 +3130,39 @@ fn input_page(studio: &Studio) -> Element<'_, Action> {
     ]
     .spacing(4);
 
-    let geom_src = match studio.compute_result.as_ref().and_then(|r| r.applied_frame) {
-        Some(k) => format!("Geometry source: Working structure (applied frame {k})"),
-        None => "Geometry source: Working structure".into(),
-    };
-    cfg_col = cfg_col.push(text(geom_src).size(10.5).style(muted_text));
+    if let Some(res) = &studio.compute_result
+        && res.applied_frame.is_none()
+        && res.frames.len() > 1
+    {
+        cfg_col = cfg_col.push(
+            container(
+                row![
+                    text(format!(
+                        "Exporting unoptimized geometry (frame {} ready)",
+                        res.active_frame
+                    ))
+                    .size(10.5)
+                    .style(muted_text)
+                    .width(Length::Fill),
+                    button(text("Apply").size(10.5))
+                        .padding([3, 9])
+                        .style(primary)
+                        .on_press(Action::ApplyTrajectoryFrame),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding([5, 7])
+            .style(notice_surface),
+        );
+    } else {
+        let geom_src = match studio.compute_result.as_ref().and_then(|r| r.applied_frame) {
+            Some(k) => format!("Geometry source: Working structure (applied frame {k})"),
+            None => "Geometry source: Working structure".into(),
+        };
+        cfg_col = cfg_col.push(text(geom_src).size(10.5).style(muted_text));
+    }
 
     if is_periodic && inp.format.is_molecular_qc() {
         cfg_col = cfg_col.push(
@@ -2039,6 +3288,16 @@ fn input_page(studio: &Studio) -> Element<'_, Action> {
             .style(muted_text),
         );
     }
+    if inp.format == InputFormat::Gaussian
+        && inp.qc_job == QcJob::OptFreq
+        && !studio.structure.constraints.is_empty()
+    {
+        cfg_col = cfg_col.push(
+            text("Freq omitted while ModRedundant constraints are active.")
+                .size(10.5)
+                .style(muted_text),
+        );
+    }
 
     col = col.push(section_card("Calculation Input", cfg_col.into()));
 
@@ -2068,28 +3327,37 @@ fn input_page(studio: &Studio) -> Element<'_, Action> {
                 prev_col = prev_col.push(file_track);
             }
             if let Some(active) = files.get(active_idx) {
-                let numbered: String = active
-                    .text
-                    .lines()
-                    .enumerate()
-                    .map(|(i, line)| format!("{:>2}│{line}", i + 1))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let code_lines = column(active.text.lines().enumerate().map(|(i, line)| {
+                    row![
+                        text(format!("{:>2}│", i + 1))
+                            .size(9.5)
+                            .font(Font::MONOSPACE)
+                            .style(muted_text)
+                            .width(24),
+                        text(if line.is_empty() {
+                            " ".to_owned()
+                        } else {
+                            line.to_owned()
+                        })
+                        .size(9.8)
+                        .font(Font::MONOSPACE)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .width(Length::Fill),
+                    ]
+                    .spacing(3)
+                    .into()
+                }))
+                .spacing(1)
+                .width(Length::Fill);
                 prev_col = prev_col.push(
                     container(
-                        scrollable(
-                            text(numbered)
-                                .size(9.8)
-                                .font(Font::MONOSPACE)
-                                .wrapping(text::Wrapping::None),
-                        )
-                        .direction(scrollable::Direction::Both {
-                            vertical: scrollable::Scrollbar::new().width(6).scroller_width(4),
-                            horizontal: scrollable::Scrollbar::new().width(6).scroller_width(4),
-                        })
-                        .style(slim_scrollbar)
-                        .width(Length::Fill)
-                        .height(228),
+                        scrollable(code_lines)
+                            .direction(scrollable::Direction::Vertical(
+                                scrollable::Scrollbar::new().width(6).scroller_width(4),
+                            ))
+                            .style(slim_scrollbar)
+                            .width(Length::Fill)
+                            .height(204),
                     )
                     .width(Length::Fill)
                     .padding([7, 6])
@@ -2173,13 +3441,10 @@ fn status_bar(
             .style(muted_text)
             .into()
     } else {
-        text(format!(
-            "Orbit: drag · Pan: {} drag · Zoom: scroll",
-            crate::app::shortcuts::keys(iced::keyboard::Modifiers::SHIFT, "")
-        ))
-        .size(11.5)
-        .style(muted_text)
-        .into()
+        text("Drag: rotate · Middle-drag: move · Scroll: zoom · Right-click: menu")
+            .size(11.5)
+            .style(muted_text)
+            .into()
     };
 
     let color_picker = studio_hint(
@@ -2418,7 +3683,7 @@ fn repeat_stepper(label: &'static str, axis: usize, value: u8) -> Element<'stati
                 .padding([4, 0])
                 .style(control(false))
                 .on_press_maybe(
-                    (value < 5).then_some(Action::SetRepeat(axis, value.saturating_add(1))),
+                    (value < 4).then_some(Action::SetRepeat(axis, value.saturating_add(1))),
                 ),
         ]
         .align_y(Alignment::Center),
@@ -2440,6 +3705,14 @@ fn nudge_btn(label: &'static str, delta: [f64; 3]) -> Element<'static, Action> {
         .padding([4, 2])
         .style(control(false))
         .on_press(Action::NudgeSelected(delta))
+        .into()
+}
+
+fn rot_btn(label: &'static str, axis: [f64; 3], deg: f64) -> Element<'static, Action> {
+    button(text(label).size(10.5).center())
+        .padding([3, 5])
+        .style(control(false))
+        .on_press(Action::RotateSelected(axis, deg))
         .into()
 }
 
@@ -2615,6 +3888,35 @@ fn notice_surface(theme: &Theme) -> container::Style {
             width: 1.0,
             radius: 6.0.into(),
         },
+        ..Default::default()
+    }
+}
+
+fn context_menu_card(theme: &Theme) -> container::Style {
+    let dark = crate::appearance::is_dark(theme);
+    container::Style {
+        background: Some(
+            if dark {
+                Color::from_rgb8(26, 31, 39)
+            } else {
+                Color::from_rgb8(255, 255, 255)
+            }
+            .into(),
+        ),
+        border: Border {
+            color: if dark {
+                Color::from_rgb8(64, 74, 88)
+            } else {
+                Color::from_rgb8(208, 215, 224)
+            },
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        shadow: crate::appearance::surface_shadow(Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if dark { 0.42 } else { 0.16 }),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 14.0,
+        }),
         ..Default::default()
     }
 }

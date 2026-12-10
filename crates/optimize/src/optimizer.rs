@@ -202,6 +202,9 @@ pub struct Options {
     /// Zero-based atom indices whose input coordinates are held bit-identical.
     /// Empty by default.
     pub fixed_atoms: Vec<usize>,
+    /// Periodic fixed-cell optimization: keep global rotations in the active
+    /// subspace (only uniform translations are projected out when `fixed_atoms` is empty).
+    pub periodic: bool,
     /// Recheck convergence with [`Accuracy::Tight`]. Off by default. Turn it on
     /// when frequencies or other properties follow, so the final geometry is
     /// converged with Tight SCF.
@@ -225,6 +228,7 @@ impl Default for Options {
             convergence: Convergence::Standard,
             max_steps: 500,
             fixed_atoms: Vec::new(),
+            periodic: false,
             tight_final: false,
         }
     }
@@ -477,6 +481,7 @@ struct Engine<'a> {
     history: History,
     lbfgs: Lbfgs,
     trust: TrustRegion,
+    periodic_seam_steps: u8,
 }
 
 impl<'a> Engine<'a> {
@@ -492,6 +497,7 @@ impl<'a> Engine<'a> {
             history: History::default(),
             lbfgs: Lbfgs::default(),
             trust: TrustRegion::new(options, free_atoms),
+            periodic_seam_steps: 0,
         }
     }
 
@@ -655,12 +661,45 @@ impl<'a> Engine<'a> {
                         on_boundary: largest >= radius * (1. - 32. * f64::EPSILON),
                         ratio: (trial.energy - point.energy) / (scale * slope),
                     };
+                    self.periodic_seam_steps = 0;
                     return Ok((trial, diagnostics));
                 }
                 scale *= 0.5;
                 d.iter_mut().for_each(|v| *v *= 0.5);
             }
             if !self.lbfgs.has_history() {
+                // Periodic k-NN MLIPs (such as Orb-v3 with k=20) can exhibit tiny (~meV)
+                // step discontinuities when the k-th and (k+1)-th periodic neighbors swap.
+                // Take a small capped force-guided step (ASE LBFGS style) to cross the seam.
+                if self.options.periodic && self.periodic_seam_steps < 8 {
+                    let mut step: Vec<f64> =
+                        point.active_gradient.iter().map(|&g| -0.5 * g).collect();
+                    project(&mut step, &point.rigid);
+                    let largest = step
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|atom| norm(atom))
+                        .fold(0., f64::max);
+                    let cap = 0.04;
+                    if largest > cap {
+                        let factor = cap / largest;
+                        step.iter_mut().for_each(|v| *v *= factor);
+                    }
+                    if largest > 1e-12 {
+                        let trial = eval.trial(point, &step)?;
+                        if trial.energy <= point.energy + 2e-3 {
+                            self.periodic_seam_steps = self.periodic_seam_steps.saturating_add(1);
+                            self.lbfgs.clear();
+                            let diagnostics = Diagnostics {
+                                radius: cap,
+                                on_boundary: largest >= cap,
+                                ratio: 0.0,
+                            };
+                            return Ok((trial, diagnostics));
+                        }
+                    }
+                }
                 return Err(Status::Failed("L-BFGS Armijo line search exhausted".into()));
             }
             self.lbfgs.clear();
@@ -801,13 +840,15 @@ pub fn optimize<P: Potential + ?Sized>(
         methods: Vec::new(),
         energies: Vec::new(),
     };
-    let coords = match Coordinates::new(numbers, positions, &options.fixed_atoms) {
-        Ok(c) => c,
-        Err(m) => {
-            out.status = Status::Failed(m);
-            return out;
-        }
-    };
+    let coords =
+        match Coordinates::new_with_pbc(numbers, positions, &options.fixed_atoms, options.periodic)
+        {
+            Ok(c) => c,
+            Err(m) => {
+                out.status = Status::Failed(m);
+                return out;
+            }
+        };
     if let Convergence::EnergyGradient { gradient_norm } = options.convergence
         && (!gradient_norm.is_finite() || gradient_norm <= 0.)
     {

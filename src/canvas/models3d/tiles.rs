@@ -38,6 +38,14 @@ struct Cache {
 }
 
 impl Cache {
+    fn lookup(&mut self, key: u64, owner: u64) -> Option<Handle> {
+        self.clock += 1;
+        let tile = self.tiles.get_mut(&key)?;
+        tile.2 = self.clock;
+        tile.3 = owner;
+        Some(tile.0.clone())
+    }
+
     fn get(
         &mut self,
         key: u64,
@@ -208,6 +216,174 @@ impl ModelImage {
             ),
             canvas::Image::new(handle),
         );
+    }
+
+    /// Draw at `origin`, with `scale` logical pixels per drawing unit, split
+    /// into `<= 512×512` (<= 1 MB) visible tiles clipped to `bounds` so Iced
+    /// always uploads them synchronously without flashing blank on drags or zooms.
+    /// Quantizes raster zoom into quarter-octave buckets so smooth wheel zooming
+    /// stretches cached tiles instead of re-rasterizing every scroll tick.
+    pub(crate) fn draw_tiled(
+        &self,
+        frame: &mut canvas::Frame,
+        origin: Point,
+        scale: f32,
+        bounds: Rectangle,
+        theme: reshiki::canvas_theme::CanvasTheme,
+    ) {
+        let target_raster = scale * self.oversample;
+        if !target_raster.is_finite() || target_raster <= 0.0 {
+            return;
+        }
+        // Quarter-octave zoom buckets keep cached tiles sharp (<= 1.19x stretch) without
+        // re-rasterizing on every smooth scroll tick.
+        let raster_scale = 2.0_f32
+            .powf((target_raster.log2() * 4.0).round() / 4.0)
+            .clamp(0.125, 256.0);
+        let draw_ratio = scale / raster_scale;
+
+        let full_w_f = ((self.hi.x - self.lo.x) * raster_scale).ceil();
+        let full_h_f = ((self.hi.y - self.lo.y) * raster_scale).ceil();
+        if !full_w_f.is_finite() || !full_h_f.is_finite() || full_w_f < 1.0 || full_h_f < 1.0 {
+            return;
+        }
+        let full_w = full_w_f.min(u32::MAX as f32) as u32;
+        let full_h = full_h_f.min(u32::MAX as f32) as u32;
+
+        let anchor = Point::new(origin.x, origin.y);
+        let vis_x0 = ((-anchor.x) / draw_ratio)
+            .floor()
+            .max(0.0)
+            .min(full_w as f32) as u32;
+        let vis_y0 = ((-anchor.y) / draw_ratio)
+            .floor()
+            .max(0.0)
+            .min(full_h as f32) as u32;
+        let vis_x1 = (((bounds.width - anchor.x) / draw_ratio)
+            .ceil()
+            .max(0.0)
+            .min(full_w as f32)) as u32;
+        let vis_y1 = (((bounds.height - anchor.y) / draw_ratio)
+            .ceil()
+            .max(0.0)
+            .min(full_h as f32)) as u32;
+        if vis_x0 >= vis_x1 || vis_y0 >= vis_y1 {
+            return;
+        }
+
+        let tile_side = TILE as u32;
+        let first_tx = vis_x0 / tile_side;
+        let last_tx = (vis_x1 - 1) / tile_side;
+        let first_ty = vis_y0 / tile_side;
+        let last_ty = (vis_y1 - 1) / tile_side;
+
+        let mut specs = Vec::new();
+        let mut miss_x0 = u32::MAX;
+        let mut miss_y0 = u32::MAX;
+        let mut miss_x1 = 0_u32;
+        let mut miss_y1 = 0_u32;
+
+        for ty in first_ty..=last_ty {
+            let py0 = ty * tile_side;
+            let py1 = ((ty + 1) * tile_side).min(full_h);
+            let th = py1.saturating_sub(py0);
+            if th == 0 {
+                continue;
+            }
+            for tx in first_tx..=last_tx {
+                let px0 = tx * tile_side;
+                let px1 = ((tx + 1) * tile_side).min(full_w);
+                let tw = px1.saturating_sub(px0);
+                if tw == 0 {
+                    continue;
+                }
+                let mut hasher = DefaultHasher::new();
+                "tiled model transparent".hash(&mut hasher);
+                self.key.hash(&mut hasher);
+                raster_scale.to_bits().hash(&mut hasher);
+                px0.hash(&mut hasher);
+                py0.hash(&mut hasher);
+                tw.hash(&mut hasher);
+                th.hash(&mut hasher);
+                theme.is_dark().hash(&mut hasher);
+                let tile_key = hasher.finish();
+                let cached =
+                    MODEL_IMAGES.with_borrow_mut(|cache| cache.lookup(tile_key, self.owner));
+                if cached.is_none() {
+                    miss_x0 = miss_x0.min(px0);
+                    miss_y0 = miss_y0.min(py0);
+                    miss_x1 = miss_x1.max(px1);
+                    miss_y1 = miss_y1.max(py1);
+                }
+                specs.push((tile_key, px0, py0, tw, th, cached));
+            }
+        }
+
+        let tree = if miss_x0 < miss_x1 && miss_y0 < miss_y1 {
+            let union_lo = self
+                .lo
+                .offset(miss_x0 as f32 / raster_scale, miss_y0 as f32 / raster_scale);
+            let union_hi = self
+                .lo
+                .offset(miss_x1 as f32 / raster_scale, miss_y1 as f32 / raster_scale);
+            let svg = scene::svg_part_on(&self.run, union_lo, union_hi, theme, None);
+            reshiki::export::parse_svg(svg).ok()
+        } else {
+            None
+        };
+
+        for (tile_key, px0, py0, tw, th, cached) in specs {
+            let handle = if let Some(h) = cached {
+                h
+            } else if let Some(tree) = &tree {
+                let dx = px0.saturating_sub(miss_x0) as f32;
+                let dy = py0.saturating_sub(miss_y0) as f32;
+                let render = || {
+                    let mut pixmap = resvg::tiny_skia::Pixmap::new(tw, th)?;
+                    resvg::render(
+                        tree,
+                        resvg::tiny_skia::Transform::from_row(
+                            raster_scale,
+                            0.0,
+                            0.0,
+                            raster_scale,
+                            -dx,
+                            -dy,
+                        ),
+                        &mut pixmap.as_mut(),
+                    );
+                    Some(
+                        pixmap
+                            .pixels()
+                            .iter()
+                            .flat_map(|p| {
+                                let c = p.demultiply();
+                                [c.red(), c.green(), c.blue(), c.alpha()]
+                            })
+                            .collect(),
+                    )
+                };
+                let Some(h) = MODEL_IMAGES
+                    .with_borrow_mut(|cache| cache.get(tile_key, self.owner, [tw, th], render))
+                else {
+                    continue;
+                };
+                h
+            } else {
+                continue;
+            };
+
+            frame.draw_image(
+                Rectangle::new(
+                    Point::new(
+                        anchor.x + px0 as f32 * draw_ratio,
+                        anchor.y + py0 as f32 * draw_ratio,
+                    ),
+                    Size::new(tw as f32 * draw_ratio, th as f32 * draw_ratio),
+                ),
+                canvas::Image::new(handle),
+            );
+        }
     }
 
     /// The image's pixels at `scale`, from the shared cache or rasterized

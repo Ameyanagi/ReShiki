@@ -7,8 +7,11 @@ use iced::{Point, Rectangle, Renderer, Theme, Vector};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StudioIcon {
     Cube3d,
-    Select,
+    Arrow,
+    BoxSelect,
+    Lasso,
     Atom,
+    AddValence,
     Bond,
     Move,
     Measure,
@@ -83,8 +86,8 @@ impl<Message> canvas::Program<Message> for StudioGlyph {
                 frame.stroke(&Path::line(tr, mid), thin);
                 frame.stroke(&Path::line(mid, bot), thin);
             }
-            StudioIcon::Select => {
-                // Clean cursor pointer matching ReShiki's 2D Select icon.
+            StudioIcon::Arrow => {
+                // Clean cursor arrow matching ReShiki's 2D Select pointer.
                 let arrow = Path::new(|b| {
                     b.move_to(pt(-0.45, -0.78));
                     b.line_to(pt(-0.45, 0.65));
@@ -96,6 +99,46 @@ impl<Message> canvas::Program<Message> for StudioGlyph {
                     b.close();
                 });
                 frame.stroke(&arrow, stroke);
+            }
+            StudioIcon::BoxSelect => {
+                // Dashed square marquee matching ReShiki's box select.
+                let corners = [
+                    (pt(-0.68, -0.68), pt(-0.22, -0.68)),
+                    (pt(0.22, -0.68), pt(0.68, -0.68)),
+                    (pt(0.68, -0.68), pt(0.68, -0.22)),
+                    (pt(0.68, 0.22), pt(0.68, 0.68)),
+                    (pt(0.68, 0.68), pt(0.22, 0.68)),
+                    (pt(-0.22, 0.68), pt(-0.68, 0.68)),
+                    (pt(-0.68, 0.68), pt(-0.68, 0.22)),
+                    (pt(-0.68, -0.22), pt(-0.68, -0.68)),
+                ];
+                for (a, b) in corners {
+                    frame.stroke(&Path::line(a, b), stroke);
+                }
+            }
+            StudioIcon::Lasso => {
+                // Smooth freehand lasso loop with knot tail matching ReShiki's 2D Lasso.
+                let loop_path = Path::new(|b| {
+                    b.move_to(pt(-0.12, 0.36));
+                    b.bezier_curve_to(pt(-0.88, 0.32), pt(-0.84, -0.66), pt(0.02, -0.68));
+                    b.bezier_curve_to(pt(0.86, -0.70), pt(0.84, 0.30), pt(0.08, 0.36));
+                    b.close();
+                });
+                frame.stroke(&loop_path, stroke);
+                frame.fill(&Path::circle(pt(-0.02, 0.36), s * 0.085), color);
+                let tail = Path::new(|b| {
+                    b.move_to(pt(-0.02, 0.42));
+                    b.quadratic_curve_to(pt(-0.18, 0.72), pt(0.22, 0.84));
+                });
+                frame.stroke(&tail, thin);
+            }
+            StudioIcon::AddValence => {
+                // Central atom bonded to a small valence H with a + badge.
+                frame.stroke(&Path::circle(pt(-0.34, 0.24), s * 0.19), stroke);
+                frame.stroke(&Path::line(pt(-0.06, -0.02), pt(0.32, -0.36)), stroke);
+                frame.stroke(&Path::circle(pt(0.50, -0.52), s * 0.13), thin);
+                frame.stroke(&Path::line(pt(0.30, 0.48), pt(0.76, 0.48)), stroke);
+                frame.stroke(&Path::line(pt(0.53, 0.25), pt(0.53, 0.71)), stroke);
             }
             StudioIcon::Atom => {
                 // Sphere with small orbital + plus badge.

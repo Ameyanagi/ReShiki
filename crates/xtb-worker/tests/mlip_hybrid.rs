@@ -67,6 +67,7 @@ fn worker_mlip_and_hybrid_xtb_electronic_properties() {
             device: MlipDevice::Auto,
             low_memory: false,
             electronic_properties: None,
+            cell_ang: None,
         }),
         threads: 2,
         heap_bytes: limits.heap_bytes,
@@ -111,6 +112,7 @@ fn worker_mlip_and_hybrid_xtb_electronic_properties() {
             device: MlipDevice::Auto,
             low_memory: false,
             electronic_properties: Some(XtbMethod::Gfn2Xtb),
+            cell_ang: None,
         }),
         ..open_pure
     };

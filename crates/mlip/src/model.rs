@@ -68,6 +68,9 @@ pub struct BatchItem<'a> {
     pub positions_ang: &'a [[f64; 3]],
     pub total_charge: f32,
     pub spin_multiplicity: f32,
+    /// Optional 3×3 periodic lattice matrix (row vectors `a`, `b`, `c` in Å).
+    /// `None` evaluates an isolated non-periodic molecule.
+    pub cell_ang: Option<[[f64; 3]; 3]>,
 }
 
 #[derive(Debug, Clone)]
@@ -370,7 +373,61 @@ impl OrbModel {
         Ok(())
     }
 
-    /// Build non-periodic disjoint supergraph across `items` with f64 differences before f32 cast.
+    /// Validate and invert a 3×3 periodic lattice matrix (rows `a`, `b`, `c` in Å).
+    /// Returns `(inv_cell, [h_a, h_b, h_c])` where `frac = pos * inv_cell` and `h_k` are
+    /// the perpendicular distances between opposite faces of the unit cell.
+    fn validate_and_invert_cell(
+        cell: [[f64; 3]; 3],
+    ) -> Result<([[f64; 3]; 3], [f64; 3]), OrbError> {
+        for row in &cell {
+            if !row[0].is_finite() || !row[1].is_finite() || !row[2].is_finite() {
+                return Err(OrbError::NonFiniteInput("cell"));
+            }
+        }
+        let a = cell[0];
+        let b = cell[1];
+        let c = cell[2];
+        let cross = |u: [f64; 3], v: [f64; 3]| -> [f64; 3] {
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+        };
+        let dot = |u: [f64; 3], v: [f64; 3]| -> f64 { u[0] * v[0] + u[1] * v[1] + u[2] * v[2] };
+        let norm = |u: [f64; 3]| -> f64 { dot(u, u).sqrt() };
+
+        let bc = cross(b, c);
+        let ca = cross(c, a);
+        let ab = cross(a, b);
+        let det = dot(a, bc);
+        let vol = det.abs();
+        if !vol.is_finite() || vol < 1e-6 {
+            return Err(OrbError::UnsupportedDomain(
+                "periodic unit cell is degenerate (volume < 1e-6 Å³)".into(),
+            ));
+        }
+        let inv_det = 1.0 / det;
+        // Row-vector convention: cart = frac * cell, so frac = cart * inv_cell.
+        // Columns of inv_cell are (b×c)/det, (c×a)/det, (a×b)/det.
+        let inv_cell = [
+            [bc[0] * inv_det, ca[0] * inv_det, ab[0] * inv_det],
+            [bc[1] * inv_det, ca[1] * inv_det, ab[1] * inv_det],
+            [bc[2] * inv_det, ca[2] * inv_det, ab[2] * inv_det],
+        ];
+        let h_a = vol / norm(bc).max(1e-12);
+        let h_b = vol / norm(ca).max(1e-12);
+        let h_c = vol / norm(ab).max(1e-12);
+        if h_a < 0.25 || h_b < 0.25 || h_c < 0.25 {
+            return Err(OrbError::UnsupportedDomain(
+                "periodic unit cell is too thin or severely skewed (face spacing < 0.25 Å)".into(),
+            ));
+        }
+        Ok((inv_cell, [h_a, h_b, h_c]))
+    }
+
+    /// Build disjoint supergraph across `items` (non-periodic or full 3D PBC) with f64
+    /// geometry differences before f32 cast.
     fn build_graph_batch(
         &self,
         items: &[BatchItem<'_>],
@@ -394,34 +451,110 @@ impl OrbModel {
         for item in items {
             let pos = item.positions_ang;
             let n = pos.len();
-            for s in 0..n {
-                ws.nbrs.clear();
-                let ps = pos[s];
-                for (r, pr) in pos.iter().enumerate() {
-                    if s == r {
-                        continue;
+            if let Some(cell) = item.cell_ang {
+                let (inv_cell, heights) = Self::validate_and_invert_cell(cell)?;
+                let a = cell[0];
+                let b = cell[1];
+                let c = cell[2];
+                let na = ((r_max / heights[0]).ceil() as i32 + 1).clamp(1, 24);
+                let nb = ((r_max / heights[1]).ceil() as i32 + 1).clamp(1, 24);
+                let nc = ((r_max / heights[2]).ceil() as i32 + 1).clamp(1, 24);
+
+                // Wrap atomic positions into fractional [0, 1) so periodic image
+                // shells [-n_k..=n_k] are guaranteed to cover every image within r_max
+                // for arbitrary triclinic cells.
+                let mut frac = Vec::with_capacity(n);
+                for p in pos {
+                    let fa =
+                        (p[0] * inv_cell[0][0] + p[1] * inv_cell[1][0] + p[2] * inv_cell[2][0])
+                            .rem_euclid(1.0);
+                    let fb =
+                        (p[0] * inv_cell[0][1] + p[1] * inv_cell[1][1] + p[2] * inv_cell[2][1])
+                            .rem_euclid(1.0);
+                    let fc =
+                        (p[0] * inv_cell[0][2] + p[1] * inv_cell[1][2] + p[2] * inv_cell[2][2])
+                            .rem_euclid(1.0);
+                    frac.push([fa, fb, fc]);
+                }
+
+                for s in 0..n {
+                    ws.nbrs.clear();
+                    let fs = frac[s];
+                    for (r, fr) in frac.iter().enumerate() {
+                        let df0 = fr[0] - fs[0];
+                        let df1 = fr[1] - fs[1];
+                        let df2 = fr[2] - fs[2];
+                        for ia in -na..=na {
+                            let sa = df0 + (ia as f64);
+                            let bx0 = sa * a[0];
+                            let by0 = sa * a[1];
+                            let bz0 = sa * a[2];
+                            for ib in -nb..=nb {
+                                let sb = df1 + (ib as f64);
+                                let bx1 = bx0 + sb * b[0];
+                                let by1 = by0 + sb * b[1];
+                                let bz1 = bz0 + sb * b[2];
+                                for ic in -nc..=nc {
+                                    if s == r && ia == 0 && ib == 0 && ic == 0 {
+                                        continue;
+                                    }
+                                    let sc = df2 + (ic as f64);
+                                    let vx = bx1 + sc * c[0];
+                                    let vy = by1 + sc * c[1];
+                                    let vz = bz1 + sc * c[2];
+                                    let d2 = vx * vx + vy * vy + vz * vz;
+                                    if d2 < min_d2 {
+                                        return Err(OrbError::CoincidentAtoms(s, r, d2.sqrt()));
+                                    }
+                                    if d2 < r_max2 {
+                                        ws.nbrs.push((d2, r, [vx as f32, vy as f32, vz as f32]));
+                                    }
+                                }
+                            }
+                        }
                     }
-                    let vx = pr[0] - ps[0];
-                    let vy = pr[1] - ps[1];
-                    let vz = pr[2] - ps[2];
-                    let d2 = vx * vx + vy * vy + vz * vz;
-                    if d2 < min_d2 {
-                        return Err(OrbError::CoincidentAtoms(s, r, d2.sqrt()));
+                    if ws.nbrs.len() > max_nn {
+                        ws.nbrs
+                            .select_nth_unstable_by(max_nn, |x, y| x.0.total_cmp(&y.0));
+                        ws.nbrs.truncate(max_nn);
                     }
-                    if d2 < r_max2 {
-                        ws.nbrs.push((d2, r, [vx as f32, vy as f32, vz as f32]));
+                    for &(d2, r, v) in &ws.nbrs {
+                        ws.senders.push(node_base + s);
+                        ws.receivers.push(node_base + r);
+                        ws.vectors.push(v);
+                        ws.lengths.push(d2.sqrt() as f32);
                     }
                 }
-                if ws.nbrs.len() > max_nn {
-                    ws.nbrs
-                        .select_nth_unstable_by(max_nn, |a, b| a.0.total_cmp(&b.0));
-                    ws.nbrs.truncate(max_nn);
-                }
-                for &(d2, r, v) in &ws.nbrs {
-                    ws.senders.push(node_base + s);
-                    ws.receivers.push(node_base + r);
-                    ws.vectors.push(v);
-                    ws.lengths.push(d2.sqrt() as f32);
+            } else {
+                for s in 0..n {
+                    ws.nbrs.clear();
+                    let ps = pos[s];
+                    for (r, pr) in pos.iter().enumerate() {
+                        if s == r {
+                            continue;
+                        }
+                        let vx = pr[0] - ps[0];
+                        let vy = pr[1] - ps[1];
+                        let vz = pr[2] - ps[2];
+                        let d2 = vx * vx + vy * vy + vz * vz;
+                        if d2 < min_d2 {
+                            return Err(OrbError::CoincidentAtoms(s, r, d2.sqrt()));
+                        }
+                        if d2 < r_max2 {
+                            ws.nbrs.push((d2, r, [vx as f32, vy as f32, vz as f32]));
+                        }
+                    }
+                    if ws.nbrs.len() > max_nn {
+                        ws.nbrs
+                            .select_nth_unstable_by(max_nn, |a, b| a.0.total_cmp(&b.0));
+                        ws.nbrs.truncate(max_nn);
+                    }
+                    for &(d2, r, v) in &ws.nbrs {
+                        ws.senders.push(node_base + s);
+                        ws.receivers.push(node_base + r);
+                        ws.vectors.push(v);
+                        ws.lengths.push(d2.sqrt() as f32);
+                    }
                 }
             }
             node_base += n;
@@ -873,6 +1006,28 @@ impl OrbModel {
             positions_ang,
             total_charge,
             spin_multiplicity,
+            cell_ang: None,
+        };
+        let mut res = self.evaluate_batch_impl(&[item], true)?;
+        Ok(res.pop().unwrap())
+    }
+
+    /// Evaluate energy and analytical conservative forces under full 3D periodic boundary
+    /// conditions (`cell_ang` rows are lattice vectors `a`, `b`, `c` in Å).
+    pub fn evaluate_periodic(
+        &self,
+        atomic_numbers: &[u8],
+        positions_ang: &[[f64; 3]],
+        cell_ang: [[f64; 3]; 3],
+        total_charge: f32,
+        spin_multiplicity: f32,
+    ) -> Result<EvalOutput, OrbError> {
+        let item = BatchItem {
+            atomic_numbers,
+            positions_ang,
+            total_charge,
+            spin_multiplicity,
+            cell_ang: Some(cell_ang),
         };
         let mut res = self.evaluate_batch_impl(&[item], true)?;
         Ok(res.pop().unwrap())
@@ -892,6 +1047,27 @@ impl OrbModel {
             positions_ang,
             total_charge,
             spin_multiplicity,
+            cell_ang: None,
+        };
+        let mut res = self.evaluate_batch_impl(&[item], false)?;
+        Ok(res.pop().unwrap())
+    }
+
+    /// Energy-only fast path under full 3D periodic boundary conditions.
+    pub fn evaluate_periodic_energy_only(
+        &self,
+        atomic_numbers: &[u8],
+        positions_ang: &[[f64; 3]],
+        cell_ang: [[f64; 3]; 3],
+        total_charge: f32,
+        spin_multiplicity: f32,
+    ) -> Result<EvalOutput, OrbError> {
+        let item = BatchItem {
+            atomic_numbers,
+            positions_ang,
+            total_charge,
+            spin_multiplicity,
+            cell_ang: Some(cell_ang),
         };
         let mut res = self.evaluate_batch_impl(&[item], false)?;
         Ok(res.pop().unwrap())
@@ -966,6 +1142,7 @@ impl OrbModel {
                     positions_ang: pos.as_slice(),
                     total_charge,
                     spin_multiplicity,
+                    cell_ang: None,
                 })
                 .collect();
             let outs = self.evaluate_batch(&batch_items)?;
@@ -1035,6 +1212,12 @@ impl OrbModel {
                 return Err(OrbError::UnsupportedDomain(format!(
                     "model `{}` supports only neutral closed-shell states (charge 0, multiplicity 1); got charge {}, multiplicity {}",
                     self.weights.config.kind, item.total_charge, item.spin_multiplicity
+                )));
+            }
+            if item.cell_ang.is_some() && self.weights.energy_head.charge_conditioned {
+                return Err(OrbError::UnsupportedDomain(format!(
+                    "model `{}` uses non-periodic direct Coulomb and does not support periodic boundary conditions; use Orb-v3 OMat for crystals and slabs",
+                    self.weights.config.kind
                 )));
             }
         }
@@ -2049,5 +2232,249 @@ impl OrbModel {
             });
         }
         Ok(results)
+    }
+}
+
+#[cfg(test)]
+mod pbc_tests {
+    use super::*;
+    use crate::catalog::find_catalog;
+    use crate::weights::OrbWeights;
+
+    #[test]
+    fn validate_and_invert_cell_handles_triclinic_and_rejects_degenerate() {
+        // Triclinic / hexagonal Pt(111)-like cell
+        let cell = [[5.54, 0.0, 0.0], [2.77, 4.7978, 0.0], [0.0, 0.0, 18.0]];
+        let (inv, heights) = OrbModel::validate_and_invert_cell(cell).expect("valid hex cell");
+        // Verify cell * inv == I
+        for (i, row) in cell.iter().enumerate() {
+            for j in 0..3 {
+                let s: f64 = row
+                    .iter()
+                    .zip(&inv)
+                    .map(|(&c_ik, inv_k)| c_ik * inv_k[j])
+                    .sum();
+                let expected = if i == j { 1.0 } else { 0.0 };
+                assert!((s - expected).abs() < 1e-12);
+            }
+        }
+        assert!((heights[0] - 4.7978).abs() < 1e-3);
+        assert!((heights[1] - 4.7978).abs() < 1e-3);
+        assert!((heights[2] - 18.0).abs() < 1e-9);
+
+        // Degenerate zero-volume cell must be rejected
+        let bad = [[5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 5.0]];
+        assert!(OrbModel::validate_and_invert_cell(bad).is_err());
+    }
+
+    #[test]
+    fn orb_v3_omat_pbc_invariance_fd_forces_and_gpu_parity() {
+        let Some(entry) = find_catalog("orb-v3-conservative-20-omat") else {
+            return;
+        };
+        let Some(path) = entry.installed_path() else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        let weights = OrbWeights::load(&path).expect("load orb-v3-omat weights");
+        let cpu_model =
+            OrbModel::from_device(weights.clone(), ComputeDevice::Cpu, 2, MemoryMode::Fast);
+        let gpu_model = OrbModel::from_device(weights, ComputeDevice::Auto, 2, MemoryMode::Fast);
+
+        // Displaced cubic CsPbI3 perovskite unit cell (a = 6.29 Å, 5 atoms)
+        let a = 6.29;
+        let cell = [[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]];
+        let numbers = [55u8, 82, 53, 53, 53];
+        let pos = [
+            [0.05, 0.02, -0.03],
+            [a * 0.5 + 0.08, a * 0.5 - 0.04, a * 0.5 + 0.02],
+            [a * 0.5, a * 0.5, 0.03],
+            [a * 0.5, 0.02, a * 0.5],
+            [0.04, a * 0.5, a * 0.5],
+        ];
+
+        let out_cpu = cpu_model
+            .evaluate_periodic(&numbers, &pos, cell, 0.0, 1.0)
+            .expect("CPU PBC eval");
+        assert!(out_cpu.energy_ev.is_finite());
+        assert!(out_cpu.n_edges > 0);
+
+        // 1. Periodic lattice-shift invariance: shifting Pb by (+a, -a, +2a) must keep E and F identical
+        let mut shifted = pos;
+        shifted[1][0] += a;
+        shifted[1][1] -= a;
+        shifted[1][2] += 2.0 * a;
+        let out_shifted = cpu_model
+            .evaluate_periodic(&numbers, &shifted, cell, 0.0, 1.0)
+            .expect("shifted PBC eval");
+        assert!(
+            (out_cpu.energy_ev - out_shifted.energy_ev).abs() < 1e-5,
+            "energy shift mismatch: {} vs {}",
+            out_cpu.energy_ev,
+            out_shifted.energy_ev
+        );
+        for (f1, f2) in out_cpu
+            .forces_ev_per_ang
+            .iter()
+            .zip(&out_shifted.forces_ev_per_ang)
+        {
+            for k in 0..3 {
+                assert!(
+                    (f1[k] - f2[k]).abs() < 1e-5,
+                    "force shift mismatch: {f1:?} vs {f2:?}"
+                );
+            }
+        }
+
+        // 2. Net force conservation (sum of conservative periodic forces == 0)
+        let mut net_f = [0.0; 3];
+        for f in &out_cpu.forces_ev_per_ang {
+            net_f[0] += f[0];
+            net_f[1] += f[1];
+            net_f[2] += f[2];
+        }
+        assert!(
+            net_f[0].abs() < 1e-4 && net_f[1].abs() < 1e-4 && net_f[2].abs() < 1e-4,
+            "non-zero net force: {net_f:?}"
+        );
+
+        // 3. Analytical vs central finite-difference force on Pb atom along x
+        let h = 1e-3;
+        let mut p_plus = pos;
+        let mut p_minus = pos;
+        p_plus[1][0] += h;
+        p_minus[1][0] -= h;
+        let e_plus = cpu_model
+            .evaluate_periodic_energy_only(&numbers, &p_plus, cell, 0.0, 1.0)
+            .expect("FD +h")
+            .energy_ev;
+        let e_minus = cpu_model
+            .evaluate_periodic_energy_only(&numbers, &p_minus, cell, 0.0, 1.0)
+            .expect("FD -h")
+            .energy_ev;
+        let f_fd = -(e_plus - e_minus) / (2.0 * h);
+        let f_an = out_cpu.forces_ev_per_ang[1][0];
+        assert!(
+            (f_an - f_fd).abs() < 5e-3,
+            "PBC analytical force {f_an:.6} != FD force {f_fd:.6}"
+        );
+
+        // 4. GPU vs CPU parity (if Metal/wgpu active)
+        let out_gpu = gpu_model
+            .evaluate_periodic(&numbers, &pos, cell, 0.0, 1.0)
+            .expect("GPU PBC eval");
+        assert!(
+            (out_cpu.energy_ev - out_gpu.energy_ev).abs() < 1e-3,
+            "GPU vs CPU PBC energy mismatch: {} vs {}",
+            out_cpu.energy_ev,
+            out_gpu.energy_ev
+        );
+        for (fc, fg) in out_cpu
+            .forces_ev_per_ang
+            .iter()
+            .zip(&out_gpu.forces_ev_per_ang)
+        {
+            for k in 0..3 {
+                assert!(
+                    (fc[k] - fg[k]).abs() < 2e-3,
+                    "GPU vs CPU PBC force mismatch: {fc:?} vs {fg:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn orbmol_v2_rejects_periodic_boundary_conditions() {
+        let Some(entry) = find_catalog("orbmol-v2-fp16") else {
+            return;
+        };
+        let Some(path) = entry.installed_path() else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        let weights = OrbWeights::load(&path).expect("load orbmol-v2 weights");
+        let model = OrbModel::from_device(weights, ComputeDevice::Cpu, 1, MemoryMode::Fast);
+        let cell = [[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 6.0]];
+        let err = model
+            .evaluate_periodic(&[6, 1], &[[0.0, 0.0, 0.0], [1.1, 0.0, 0.0]], cell, 0.0, 1.0)
+            .unwrap_err();
+        assert!(matches!(err, OrbError::UnsupportedDomain(_)));
+    }
+
+    #[test]
+    fn orb_v3_omat_optimizes_pt111_co_slab_with_frozen_bottom_layer() {
+        let Some(entry) = find_catalog("orb-v3-conservative-20-omat") else {
+            return;
+        };
+        let Some(path) = entry.installed_path() else {
+            return;
+        };
+        if !path.is_file() {
+            return;
+        }
+        let weights = OrbWeights::load(&path).expect("load orb-v3-omat weights");
+        let model = OrbModel::from_device(weights, ComputeDevice::Auto, 2, MemoryMode::Fast);
+
+        // Exact Pt(111) 2x2x3 slab + top *CO geometry from Studio3D preset (γ = 120°, 4 bottom Pt frozen)
+        let d_nn = 2.775;
+        let a = 2.0 * d_nn;
+        let b_x = -0.5 * a;
+        let b_y = 0.5 * 3.0_f64.sqrt() * a;
+        let c_z = 18.0;
+        let cell = [[a, 0.0, 0.0], [b_x, b_y, 0.0], [0.0, 0.0, c_z]];
+        let d_layer = d_nn * (2.0_f64 / 3.0).sqrt();
+        let z0 = 2.0;
+        let mut numbers = Vec::new();
+        let mut pos_ang = Vec::new();
+        let shifts = [(0.0, 0.0), (1.0 / 3.0, 1.0 / 6.0), (2.0 / 3.0, 1.0 / 3.0)];
+        for (layer, &(su, sv)) in shifts.iter().enumerate() {
+            let z = z0 + (layer as f64) * d_layer;
+            for iu in 0..2 {
+                for iv in 0..2 {
+                    let u = (su + (iu as f64) * 0.5).rem_euclid(1.0);
+                    let v = (sv + (iv as f64) * 0.5).rem_euclid(1.0);
+                    numbers.push(78u8);
+                    pos_ang.push([u * a + v * b_x, v * b_y, z]);
+                }
+            }
+        }
+        // Top *CO on atom 8 (exact Studio3D preset placement)
+        let top_pt = pos_ang[8];
+        numbers.push(6u8);
+        pos_ang.push([top_pt[0] + 0.04, top_pt[1], top_pt[2] + 1.91]);
+        numbers.push(8u8);
+        pos_ang.push([top_pt[0] + 0.07, top_pt[1], top_pt[2] + 3.10]);
+
+        let mut pot = crate::potential::OrbPotential::new(&model, numbers.clone(), 0.0, 1.0);
+        pot.cell_ang = Some(cell);
+        let pos_bohr: Vec<f64> = pos_ang
+            .iter()
+            .flatten()
+            .map(|x| x / reshiki_optimize::ANGSTROM_PER_BOHR)
+            .collect();
+
+        let opts = reshiki_optimize::Options {
+            method: reshiki_optimize::Method::AncRfo,
+            fixed_atoms: vec![0, 1, 2, 3],
+            periodic: true,
+            max_steps: 40,
+            ..Default::default()
+        };
+        let out = reshiki_optimize::optimize(&mut pot, &numbers, &pos_bohr, &opts, |_| {
+            std::ops::ControlFlow::Continue(())
+        });
+        assert!(
+            matches!(
+                out.status,
+                reshiki_optimize::Status::Converged | reshiki_optimize::Status::MaxSteps
+            ),
+            "Pt(111)+CO optimization failed: {:?}",
+            out.status
+        );
+        assert!(out.energy <= out.energies[0] + 1e-6);
     }
 }

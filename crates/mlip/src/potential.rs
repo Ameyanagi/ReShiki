@@ -15,6 +15,7 @@ pub struct OrbPotential<'a> {
     pub atomic_numbers: Vec<u8>,
     pub total_charge: f32,
     pub spin_multiplicity: f32,
+    pub cell_ang: Option<[[f64; 3]; 3]>,
     pub eval_count: usize,
     pub hessian_count: usize,
     pub last_energy_ev: f64,
@@ -38,6 +39,7 @@ impl<'a> OrbPotential<'a> {
             atomic_numbers,
             total_charge,
             spin_multiplicity,
+            cell_ang: None,
             eval_count: 0,
             hessian_count: 0,
             last_energy_ev: 0.0,
@@ -71,15 +73,23 @@ impl Potential for OrbPotential<'_> {
             ]);
         }
 
-        let out = self
-            .model
-            .evaluate(
+        let out = if let Some(cell_ang) = self.cell_ang {
+            self.model.evaluate_periodic(
+                &self.atomic_numbers,
+                &pos_ang,
+                cell_ang,
+                self.total_charge,
+                self.spin_multiplicity,
+            )
+        } else {
+            self.model.evaluate(
                 &self.atomic_numbers,
                 &pos_ang,
                 self.total_charge,
                 self.spin_multiplicity,
             )
-            .map_err(|e| EvalError::Failed(e.to_string()))?;
+        }
+        .map_err(|e| EvalError::Failed(e.to_string()))?;
         self.eval_count += 1;
         self.last_energy_ev = out.energy_ev;
 

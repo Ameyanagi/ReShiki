@@ -629,8 +629,9 @@ fn element_color(doc: &Document, symbol: &str) -> [u8; 3] {
     }
 }
 
-/// Prototype colour and ball & stick radius (Å). Elements it lacks use its
-/// grey with radii in proportion to the others.
+/// Prototype colour and ball & stick radius (Å). Organic/main-group entries stay
+/// exact to the prototype; metals & materials elements use distinct CPK hues and
+/// ~0.43 × covalent radius (capped at 0.65 Å) so alkali/heavy metals read naturally.
 fn element(symbol: &str) -> ([u8; 3], f32) {
     match symbol {
         "H" => ([0xee, 0xf0, 0xf2], 0.23),
@@ -643,14 +644,40 @@ fn element(symbol: &str) -> ([u8; 3], f32) {
         "Br" => ([0x9b, 0x4a, 0x2c], 0.44),
         "P" => ([0xef, 0x8a, 0x2f], 0.40),
         "B" => (GREY, 0.30),
-        "Si" => (GREY, 0.40),
+        "Si" => ([0xc9, 0xa8, 0x7a], 0.44),
         "As" | "Se" => (GREY, 0.42),
-        "I" => (GREY, 0.48),
-        _ => (GREY, 0.35),
+        "I" => ([0x82, 0x38, 0x9e], 0.48),
+        // Alkali & alkaline earth metals
+        "Li" => ([0xb8, 0x74, 0xe8], 0.48),
+        "Na" => ([0x8f, 0x63, 0xd6], 0.56),
+        "K" => ([0x7c, 0x4b, 0xc7], 0.62),
+        "Rb" => ([0x6a, 0x3b, 0xb5], 0.64),
+        "Cs" => ([0x5a, 0x2e, 0xa6], 0.65),
+        "Mg" => ([0x68, 0xb8, 0x4a], 0.52),
+        "Ca" => ([0x4c, 0xb5, 0x5c], 0.58),
+        "Ba" => ([0x2e, 0xa0, 0x43], 0.64),
+        // Post-transition & transition metals
+        "Al" => ([0xa8, 0xb2, 0xbe], 0.50),
+        "Ti" => ([0x8b, 0x98, 0xa8], 0.54),
+        "Cr" => ([0x72, 0x8a, 0xb2], 0.52),
+        "Mn" => ([0x8c, 0x6b, 0xa8], 0.52),
+        "Fe" => ([0xc8, 0x64, 0x36], 0.52),
+        "Co" => ([0xd0, 0x72, 0x88], 0.50),
+        "Ni" => ([0x52, 0xa8, 0x68], 0.50),
+        "Cu" => ([0xc4, 0x76, 0x42], 0.52),
+        "Zn" => ([0x6f, 0x7d, 0xa2], 0.50),
+        "Ru" | "Rh" | "Ir" => ([0x4c, 0x7c, 0x94], 0.55),
+        "Pd" => ([0x32, 0x6c, 0x88], 0.56),
+        "Ag" => ([0xb8, 0xc2, 0xcc], 0.58),
+        "Sn" => ([0x66, 0x80, 0x8a], 0.56),
+        "Pt" => ([0x9c, 0xa4, 0xb4], 0.56),
+        "Au" => ([0xd9, 0xa7, 0x36], 0.58),
+        "Pb" => ([0x52, 0x58, 0x66], 0.60),
+        _ => (GREY, 0.45),
     }
 }
 
-/// Van der Waals radius (Å) for space-filling: the prototype's, then Bondi's.
+/// Van der Waals radius (Å) for space-filling: prototype values, Bondi (1964), and Alvarez (2013) for metals.
 fn van_der_waals(symbol: &str) -> f32 {
     match symbol {
         "H" => 1.10,
@@ -665,7 +692,33 @@ fn van_der_waals(symbol: &str) -> f32 {
         "Si" => 2.10,
         "Se" => 1.90,
         "I" => 1.98,
-        _ => 1.80,
+        "Li" => 2.12,
+        "Na" => 2.50,
+        "K" => 2.73,
+        "Rb" => 3.21,
+        "Cs" => 3.48,
+        "Mg" => 2.51,
+        "Ca" => 2.62,
+        "Ba" => 3.03,
+        "Al" => 2.25,
+        "Ti" => 2.46,
+        "Cr" => 2.45,
+        "Mn" => 2.45,
+        "Fe" => 2.44,
+        "Co" => 2.40,
+        "Ni" => 2.40,
+        "Cu" => 2.38,
+        "Zn" => 2.39,
+        "Ru" => 2.46,
+        "Rh" => 2.44,
+        "Pd" => 2.15,
+        "Ag" => 2.53,
+        "Sn" => 2.42,
+        "Ir" => 2.41,
+        "Pt" => 2.29,
+        "Au" => 2.32,
+        "Pb" => 2.60,
+        _ => 1.95,
     }
 }
 
