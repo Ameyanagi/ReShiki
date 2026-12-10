@@ -197,6 +197,14 @@ impl App {
         if let Message::Saved(epoch, snapshot, result) = message {
             return Break(self.file_saved(epoch, snapshot, result));
         }
+        if let Message::Studio3d(super::studio3d::Action::SavedStudioDoc(
+            tab_id,
+            saved_state_id,
+            result,
+        )) = message
+        {
+            return Break(self.finish_studio3d_save(tab_id, saved_state_id, result));
+        }
         if let Message::Templates(template_library::Action::Finished(serial, result)) = message {
             return Break(self.template_finished(serial, result));
         }

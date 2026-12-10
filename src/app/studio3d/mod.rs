@@ -250,6 +250,7 @@ struct StudioSnapshot {
     show_cell: bool,
     show_polyhedra: bool,
     state_id: u64,
+    geometry_state_id: u64,
 }
 
 /// Tracks a linked source 2D tab + model when opened from a 2D drawing.
@@ -273,6 +274,7 @@ pub(super) struct Studio {
     redo_stack: Vec<StudioSnapshot>,
     next_state_id: u64,
     state_id: u64,
+    geometry_state_id: u64,
     saved_state_id: u64,
     active_slider: Option<SliderKind>,
     page: InspectorPage,
@@ -379,6 +381,7 @@ impl Studio {
             redo_stack: Vec::new(),
             next_state_id: 1,
             state_id: 1,
+            geometry_state_id: 1,
             saved_state_id: 1,
             active_slider: None,
             page: InspectorPage::Build,
@@ -433,6 +436,7 @@ impl Studio {
             show_cell: self.show_cell,
             show_polyhedra: self.show_polyhedra,
             state_id: self.state_id,
+            geometry_state_id: self.geometry_state_id,
         }
     }
 
@@ -444,15 +448,19 @@ impl Studio {
         self.show_cell = snap.show_cell;
         self.show_polyhedra = snap.show_polyhedra;
         self.state_id = snap.state_id;
+        self.geometry_state_id = snap.geometry_state_id;
         self.active_slider = None;
         if structure_changed {
             self.invalidate_compute();
         }
     }
 
-    fn allocate_state_id(&mut self) -> u64 {
+    fn allocate_state_id(&mut self, structure_changed: bool) -> u64 {
         self.next_state_id = self.next_state_id.wrapping_add(1).max(1);
         self.state_id = self.next_state_id;
+        if structure_changed {
+            self.geometry_state_id = self.state_id;
+        }
         self.state_id
     }
 
@@ -474,13 +482,13 @@ impl Studio {
         self.compute_source_state_id = None;
     }
 
-    fn push_undo_inner(&mut self, invalidate_compute: bool) {
+    fn push_undo_inner(&mut self, structure_changed: bool, invalidate_compute: bool) {
         self.undo_stack.push(self.snapshot());
         if self.undo_stack.len() > 64 {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
-        self.allocate_state_id();
+        self.allocate_state_id(structure_changed);
         self.figure_image = None;
         self.active_slider = None;
         if invalidate_compute {
@@ -489,31 +497,32 @@ impl Studio {
     }
 
     fn push_undo(&mut self) {
-        self.push_undo_inner(true);
+        self.push_undo_inner(true, true);
     }
 
     fn push_undo_keeping_compute(&mut self) {
-        self.push_undo_inner(false);
+        self.push_undo_inner(true, false);
     }
 
     fn push_undo_view_setting(&mut self) {
-        self.push_undo_inner(false);
+        self.push_undo_inner(false, false);
     }
 
     fn rollback_last_undo(&mut self) {
         if let Some(prev) = self.undo_stack.pop() {
             self.state_id = prev.state_id;
+            self.geometry_state_id = prev.geometry_state_id;
         }
     }
 
-    fn begin_or_continue_slider(&mut self, kind: SliderKind, invalidate_compute: bool) {
+    fn begin_or_continue_slider(&mut self, kind: SliderKind, structure_changed: bool) {
         if self.active_slider != Some(kind) {
-            self.push_undo_inner(invalidate_compute);
+            self.push_undo_inner(structure_changed, structure_changed);
             self.active_slider = Some(kind);
         } else {
-            self.allocate_state_id();
+            self.allocate_state_id(structure_changed);
             self.figure_image = None;
-            if invalidate_compute {
+            if structure_changed {
                 self.invalidate_compute();
             }
         }
@@ -815,13 +824,13 @@ impl App {
                 }
                 Task::none()
             }
-            Action::ComputeFinished(tab_id, job_id, source_state_id, result) => {
+            Action::ComputeFinished(tab_id, job_id, source_geom_id, result) => {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
                     && studio.compute_job_id == job_id
                 {
                     studio.compute_running = false;
                     studio.compute_cancel = None;
-                    if studio.state_id != source_state_id {
+                    if studio.geometry_state_id != source_geom_id {
                         studio.compute_source_state_id = None;
                         studio.compute.worker_status = "Discarded stale worker result".into();
                         return Task::none();
@@ -838,7 +847,7 @@ impl App {
                             } else {
                                 format!("Stopped at step {final_idx} (Fmax {final_fmax:.3} eV/Å)")
                             };
-                            studio.compute_source_state_id = Some(source_state_id);
+                            studio.compute_source_state_id = Some(source_geom_id);
                             studio.compute_result = Some(res);
                         }
                         Err(err) => {
@@ -963,7 +972,7 @@ impl App {
         true
     }
 
-    fn finish_studio3d_save(
+    pub(super) fn finish_studio3d_save(
         &mut self,
         tab_id: TabId,
         saved_state_id: u64,
@@ -992,7 +1001,9 @@ impl App {
                         app.clear_recovery();
                     }
                 });
-                if matches_pending_tab || (tab_is_front && self.pending.is_some()) {
+                if !self.exit.frozen()
+                    && (matches_pending_tab || (tab_is_front && self.pending.is_some()))
+                {
                     if matches_pending_tab {
                         self.front_pending();
                     }
@@ -1590,6 +1601,9 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn save_studio3d_document(&mut self, force_save_as: bool) -> Task<Message> {
+        if self.file_io.saving {
+            return Task::none();
+        }
         let Some(studio) = &self.tab.studio3d else {
             return Task::none();
         };
@@ -1670,7 +1684,7 @@ impl App {
         }
         studio.pre_apply_structure = None;
         studio.active_slider = None;
-        let source_state_id = studio.state_id;
+        let source_geom_id = studio.geometry_state_id;
 
         #[cfg(not(target_arch = "wasm32"))]
         if !force_local && studio.compute.worker_is_available() {
@@ -1681,7 +1695,7 @@ impl App {
             let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             studio.compute_cancel = Some(cancel_flag.clone());
             studio.compute_running = true;
-            studio.compute_source_state_id = Some(source_state_id);
+            studio.compute_source_state_id = Some(source_geom_id);
             studio.compute.worker_status = "Running MLIP worker…".into();
             studio.status = format!(
                 "Running {} in background…",
@@ -1708,7 +1722,7 @@ impl App {
                         Box::new(Message::Studio3d(Action::ComputeFinished(
                             tab_id,
                             job_id,
-                            source_state_id,
+                            source_geom_id,
                             res,
                         ))),
                     )
@@ -1724,7 +1738,7 @@ impl App {
         } else {
             format!("Stopped at step {final_idx} (Fmax {final_fmax:.3} eV/Å)")
         };
-        studio.compute_source_state_id = Some(source_state_id);
+        studio.compute_source_state_id = Some(source_geom_id);
         studio.compute_result = Some(result);
         Task::none()
     }
@@ -2390,7 +2404,7 @@ fn handle_studio_local_action(
             }
         }
         Action::ApplyTrajectoryFrame => {
-            if studio.compute_source_state_id != Some(studio.state_id) {
+            if studio.compute_source_state_id != Some(studio.geometry_state_id) {
                 studio.invalidate_compute();
                 studio.status = "Cleared stale calculation result after edits".into();
                 return;
@@ -2415,7 +2429,7 @@ fn handle_studio_local_action(
                 if let Some(res) = &mut studio.compute_result {
                     res.applied_frame = Some(idx);
                 }
-                studio.compute_source_state_id = Some(studio.state_id);
+                studio.compute_source_state_id = Some(studio.geometry_state_id);
                 studio.sync_cell_inputs();
                 studio.sync_selection_inputs();
                 if studio.figure_look {
@@ -2432,7 +2446,7 @@ fn handle_studio_local_action(
                     res.applied_frame = None;
                     res.active_frame = 0;
                 }
-                studio.compute_source_state_id = Some(studio.state_id);
+                studio.compute_source_state_id = Some(studio.geometry_state_id);
                 studio.sync_cell_inputs();
                 studio.sync_selection_inputs();
                 if studio.figure_look {
@@ -2522,7 +2536,7 @@ fn handle_viewport_event(
                 }
             }
             if moved {
-                studio.allocate_state_id();
+                studio.allocate_state_id(true);
                 studio.invalidate_compute();
                 studio.sync_selection_inputs();
             }
@@ -2532,13 +2546,14 @@ fn handle_viewport_event(
                 if before.structure != studio.structure {
                     studio.undo_stack.push(before);
                     studio.redo_stack.clear();
-                    studio.allocate_state_id();
+                    studio.allocate_state_id(true);
                     studio.status = format!(
                         "Moved {} in 3D",
                         plural(studio.selection.len().max(1), "atom", "atoms")
                     );
                 } else {
                     studio.state_id = before.state_id;
+                    studio.geometry_state_id = before.geometry_state_id;
                 }
             }
         }
@@ -3393,5 +3408,93 @@ mod tests {
             reshiki::canvas_theme::ColorTheme::default(),
             true,
         );
+    }
+
+    #[test]
+    fn closing_window_during_studio_save_completes_exit_without_freezing() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let studio_id = app.tab.id;
+        let state_id = app.tab.studio3d.as_ref().unwrap().state_id;
+        // Simulate Save As in progress on an already-clean tab while the window closes.
+        app.file_io.saving = true;
+        app.file_io.saving_tab = Some(studio_id);
+        let win_id = iced::window::Id::unique();
+        let _ = app.close_after_recovery(win_id);
+        assert!(app.exit.closing());
+        assert!(
+            !app.exit.committed(),
+            "exit waits while Studio save is running"
+        );
+        // Delivering SavedStudioDoc through App::update must bypass exit_gate, clear file_io.saving,
+        // and let start_autosave() finish exiting cleanly!
+        let _ = app.update(crate::app::Message::Studio3d(
+            super::Action::SavedStudioDoc(studio_id, state_id, Ok(None)),
+        ));
+        assert!(!app.file_io.saving);
+        assert!(
+            app.exit.committed(),
+            "exit must complete once Studio save finishes"
+        );
+    }
+
+    #[test]
+    fn display_setting_changes_do_not_discard_valid_calculations() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Pt111Slab));
+        let _ = app.studio3d_action(super::Action::RunLocalPreview);
+        assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_some());
+        let expected_final_xyz = app
+            .tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .compute_result
+            .as_ref()
+            .unwrap()
+            .current_frame()
+            .unwrap()
+            .coords[0];
+
+        // Changing ghost repeat, opacity, or cell box visibility must keep the calculation valid!
+        let _ = app.studio3d_action(super::Action::SetRepeat(0, 3));
+        let _ = app.studio3d_action(super::Action::SetCopyOpacity(0.55));
+        let _ = app.studio3d_action(super::Action::EndSliderDrag);
+        let _ = app.studio3d_action(super::Action::ToggleShowCell);
+        assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_some());
+
+        // Clicking Apply must still apply the computed coordinates!
+        let _ = app.studio3d_action(super::Action::ApplyTrajectoryFrame);
+        assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_some());
+        let applied_xyz = app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz;
+        assert!(
+            super::structure::len3(super::structure::sub3(applied_xyz, expected_final_xyz)) < 1e-6
+        );
+
+        // Changing display settings during an in-flight worker job must also still accept ComputeFinished!
+        let tab_id = app.tab.id;
+        let geom_id = app.tab.studio3d.as_ref().unwrap().geometry_state_id;
+        let fake_res = run_local_calculation(
+            &app.tab.studio3d.as_ref().unwrap().structure,
+            &ComputeConfig {
+                task: ComputeTask::SinglePoint,
+                ..ComputeConfig::default()
+            },
+        );
+        if let Some(studio) = &mut app.tab.studio3d {
+            studio.compute_result = None;
+            studio.compute_job_id = 42;
+            studio.compute_running = true;
+            studio.compute_source_state_id = Some(geom_id);
+        }
+        let _ = app.studio3d_action(super::Action::SetRepeat(1, 3));
+        let _ = app.studio3d_action(super::Action::ComputeFinished(
+            tab_id,
+            42,
+            geom_id,
+            Ok(fake_res),
+        ));
+        assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_some());
     }
 }
