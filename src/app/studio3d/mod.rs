@@ -608,12 +608,12 @@ impl Studio {
                 let d1 = self.structure.measure_distance(*i, *j)?;
                 let d2 = self.structure.measure_distance(*j, *k)?;
                 let ang = self.structure.measure_angle_deg(*i, *j, *k)?;
-                Some(format!("d12={d1:.3} Å · d23={d2:.3} Å · ∠={ang:.1}°"))
+                Some(format!("d12={d1:.3} Å · d23={d2:.3} Å · θ={ang:.1}°"))
             }
             [i, j, k, l, ..] => {
                 let ang = self.structure.measure_angle_deg(*i, *j, *k)?;
                 let dih = self.structure.measure_dihedral_deg(*i, *j, *k, *l)?;
-                Some(format!("∠={ang:.1}° · φ={dih:+.1}°"))
+                Some(format!("θ={ang:.1}° · φ={dih:+.1}°"))
             }
             [] => None,
         }

@@ -1698,7 +1698,7 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
 
         if max_frame > 0 {
             let scrubber = row![
-                button(text("◀").size(11))
+                button(text("◂").size(12))
                     .padding([4, 7])
                     .style(control(false))
                     .on_press_maybe(
@@ -1709,7 +1709,7 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                     Action::ScrubTrajectory(v.round() as usize)
                 },)
                 .step(1.0_f32),
-                button(text("▶").size(11))
+                button(text("▸").size(12))
                     .padding([4, 7])
                     .style(control(false))
                     .on_press_maybe(

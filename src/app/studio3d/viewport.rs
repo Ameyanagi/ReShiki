@@ -1988,7 +1988,7 @@ fn draw_measurement_overlay(
         draw_dashed_line(frame, b, c, accent, 2.0);
         let pos = Point::new(b.x + 14.0, b.y - 18.0);
         frame.fill_text(Text {
-            content: format!("∠ {angle:.1}°"),
+            content: format!("θ {angle:.1}°"),
             position: pos,
             color: accent,
             size: iced::Pixels(11.5),
