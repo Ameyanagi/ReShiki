@@ -132,7 +132,7 @@ pub(super) async fn run(
             tight: false,
             fixed: Vec::new(),
             mlip_model: None,
-            mlip_electronic: None,
+            mlip_electronic: crate::calculation_result::MlipElectronicOverride::FollowPreference,
         };
         let mut job = job_for_frame(&config, frame, vec![]);
         job.solvent = solvent;

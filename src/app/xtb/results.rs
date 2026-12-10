@@ -32,10 +32,10 @@ pub(crate) fn limitations(result: &CalcResult) -> String {
     {
         return match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
             Some(ep) => format!(
-                "ML potential: energy, gradients and frequencies are from the ML weights. Orbitals, charges, dipole and bond orders are from single-point {} (ML energy kept).",
+                "ML potential: energy, gradients, frequencies and IR are from the ML weights. Orbitals, Mulliken charges, dipole and bond orders are from single-point {} (ML energy kept).",
                 ep.label()
             ),
-            None => "ML potential: energy, gradients and frequencies are from the ML weights (enable hybrid xTB in Settings for orbitals, charges and bond orders).".into(),
+            None => "ML potential: energy, gradients, frequencies and IR are from the ML weights (enable hybrid xTB in Settings for orbitals, Mulliken charges and bond orders).".into(),
         };
     }
     LIMITATIONS.to_owned()
@@ -856,10 +856,13 @@ pub(super) fn config_for(
             .filter_map(|&index| atoms.get(index as usize).copied().flatten())
             .collect(),
         mlip_model: settings.mlip.as_ref().map(|m| m.model_id.clone()),
-        mlip_electronic: settings
-            .mlip
-            .as_ref()
-            .map(|m| m.electronic_properties.is_some()),
+        mlip_electronic: match settings.mlip.as_ref() {
+            Some(m) => match m.electronic_properties {
+                Some(ep) => reshiki::calculation_result::MlipElectronicOverride::Method(ep),
+                None => reshiki::calculation_result::MlipElectronicOverride::Disabled,
+            },
+            None => reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
+        },
     })
 }
 

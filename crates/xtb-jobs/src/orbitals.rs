@@ -12,21 +12,17 @@ pub fn method(
     let qcdata::Settings::Xtb(settings) = &result.settings else {
         return Err("Imported orbitals cannot be recomputed".into());
     };
-    let method = match settings.method {
-        qcdata::XtbMethod::Gfn2Xtb => Method::Gfn2,
-        qcdata::XtbMethod::GXtb => Method::Gxtb,
-        qcdata::XtbMethod::GfnFf => return Err("GFN-FF has no orbitals".into()),
-        qcdata::XtbMethod::Mlip => {
-            match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
-                Some(qcdata::XtbMethod::Gfn2Xtb) => Method::Gfn2,
-                Some(qcdata::XtbMethod::GXtb) => Method::Gxtb,
-                _ => {
-                    return Err(
-                        "This ML Potential calculation has no hybrid xTB orbitals to recompute"
-                            .into(),
-                    );
+    let method = match settings.orbital_method() {
+        Some(qcdata::XtbMethod::Gfn2Xtb) => Method::Gfn2,
+        Some(qcdata::XtbMethod::GXtb) => Method::Gxtb,
+        _ => {
+            return Err(match settings.method {
+                qcdata::XtbMethod::GfnFf => "GFN-FF has no orbitals".into(),
+                qcdata::XtbMethod::Mlip => {
+                    "This ML Potential calculation has no hybrid xTB orbitals to recompute".into()
                 }
-            }
+                _ => format!("{} has no orbitals", settings.method.label()),
+            });
         }
     };
     Ok((settings, method))

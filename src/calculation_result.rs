@@ -56,6 +56,18 @@ impl CalcTask {
 /// The electronic temperature "Retry at 1000 K" uses.
 pub const RETRY_TEMPERATURE_K: f64 = 1000.;
 
+/// How an MLIP job resolves optional single-point xTB electronic properties.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MlipElectronicOverride {
+    /// Follow the user's current preference in Settings / Predict.
+    #[default]
+    FollowPreference,
+    /// Explicitly disable hybrid xTB (pure MLIP only).
+    Disabled,
+    /// Explicitly run hybrid xTB with this saved method (`GFN2-xTB` or `g-xTB`).
+    Method(XtbMethod),
+}
+
 /// Settings shared by ordinary xTB launches and report conversion.
 #[derive(Clone, PartialEq)]
 pub struct JobConfig {
@@ -77,8 +89,8 @@ pub struct JobConfig {
     pub fixed: Vec<u64>,
     /// Optional ML potential model ID override (`None` uses the ★ default model).
     pub mlip_model: Option<String>,
-    /// Optional override for computing xTB electronic properties on MLIP geometries.
-    pub mlip_electronic: Option<bool>,
+    /// Override for computing xTB electronic properties on MLIP geometries.
+    pub mlip_electronic: MlipElectronicOverride,
 }
 
 impl std::fmt::Debug for JobConfig {
@@ -99,7 +111,7 @@ impl std::fmt::Debug for JobConfig {
         if self.mlip_model.is_some() {
             s.field("mlip_model", &self.mlip_model);
         }
-        if self.mlip_electronic.is_some() {
+        if self.mlip_electronic != MlipElectronicOverride::FollowPreference {
             s.field("mlip_electronic", &self.mlip_electronic);
         }
         s.finish()

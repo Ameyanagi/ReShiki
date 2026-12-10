@@ -1,0 +1,20 @@
+Orbital Materials orb-models (OrbMol / Orb-v3)
+==============================================
+
+ReShiki's `crates/mlip` engine implements a clean-room Rust/Metal/WGPU/CPU
+inference port of Orbital Materials' OrbMol and Orb-v3 conservative graph
+neural network interatomic potential architectures, derived from
+`orbital-materials/orb-models` (https://github.com/orbital-materials/orb-models,
+v0.7.0).
+
+Optional pretrained checkpoints downloaded on demand via ReShiki's Settings
+from the `mlip-models-v1` release (`orbmol-v2-fp16.safetensors`,
+`orbmol-v2.safetensors`, and `orb-v3-conservative-20-omat.safetensors`) are
+converted from Orbital Materials' official PyTorch checkpoints into
+`.safetensors` format with embedded JSON model configuration metadata
+(`orbmol-v2-fp16.safetensors` stores linear/MLP weights in IEEE 754 float16
+and upcasts them to float32 at load time).
+
+Copyright 2024 Orbital Materials, Inc.
+Licensed under the Apache License, Version 2.0. The complete license text is
+reproduced in LICENSE in this directory.

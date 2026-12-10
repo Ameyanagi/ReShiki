@@ -88,15 +88,19 @@ fn worker_mlip_and_hybrid_xtb_electronic_properties() {
     let pure_result = pure_comp
         .to_calc_result(&frame, Task::Hessian, &engine, None)
         .expect("validate pure CalcResult");
+    let pure_vib = pure_result.vibrations.as_ref().unwrap();
+    assert_eq!(pure_vib.frequencies_cm1.len(), 3);
+    assert_eq!(pure_vib.ir_intensities_km_mol.len(), 3);
     assert!(
-        pure_result
-            .vibrations
-            .as_ref()
-            .unwrap()
-            .frequencies_cm1
-            .len()
-            == 3
+        pure_vib
+            .ir_intensities_km_mol
+            .iter()
+            .all(|&v| v.is_finite() && v > 1.0),
+        "expected positive finite water IR intensities, got {:?}",
+        pure_vib.ir_intensities_km_mol
     );
+    assert_eq!(pure_comp.dipole_derivatives.len(), 27);
+    assert!(pure_comp.dipole_e_bohr.is_some());
     assert!(pure_result.thermo.is_some());
     assert!(pure_result.orbitals.is_none());
     assert!(pure_result.bond_orders.is_empty());

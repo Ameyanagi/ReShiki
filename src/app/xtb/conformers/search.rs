@@ -208,9 +208,10 @@ impl App {
         }
         let mlip = (run.config.method == reshiki::qcdata::XtbMethod::Mlip)
             .then(|| {
-                self.appearance
-                    .mlip
-                    .to_worker_open(run.config.mlip_model.as_deref(), Some(false))
+                self.appearance.mlip.to_worker_open(
+                    run.config.mlip_model.as_deref(),
+                    reshiki::calculation_result::MlipElectronicOverride::Disabled,
+                )
             })
             .flatten();
         if run.config.method == reshiki::qcdata::XtbMethod::Mlip && mlip.is_none() {

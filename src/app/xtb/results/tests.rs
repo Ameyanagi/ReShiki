@@ -1081,7 +1081,7 @@ fn recalculate_reads_the_settings_the_result_stored() {
             tight: false,
             fixed: vec![],
             mlip_model: None,
-            mlip_electronic: None,
+            mlip_electronic: reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
         })
     );
     // GBSA, a solvent the card does not list, or an imported job: no rerun.
@@ -1153,4 +1153,38 @@ fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
     let hybrid = limitations(&res);
     assert!(hybrid.contains("GFN2-xTB"), "{hybrid}");
     assert!(hybrid.contains("ML energy kept"), "{hybrid}");
+
+    // Recalculate preserves the exact saved hybrid method (and Disabled for pure MLIP).
+    use reshiki::calculation_result::MlipElectronicOverride;
+    let frame = qcdata::Frame {
+        numbers: vec![8, 1, 1],
+        positions_angstrom: vec![[0.; 3], [0.96, 0., 0.], [-0.24, 0.93, 0.]],
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: 0,
+        multiplicity: 1,
+        drawing_atoms: vec![],
+    };
+    assert_eq!(
+        config(&res, &frame, &[], 4).unwrap().mlip_electronic,
+        MlipElectronicOverride::Method(qcdata::XtbMethod::Gfn2Xtb)
+    );
+    if let Settings::Xtb(settings) = &mut res.settings
+        && let Some(mlip) = settings.mlip.as_deref_mut()
+    {
+        mlip.electronic_properties = Some(qcdata::XtbMethod::GXtb);
+    }
+    assert_eq!(
+        config(&res, &frame, &[], 4).unwrap().mlip_electronic,
+        MlipElectronicOverride::Method(qcdata::XtbMethod::GXtb)
+    );
+    if let Settings::Xtb(settings) = &mut res.settings
+        && let Some(mlip) = settings.mlip.as_deref_mut()
+    {
+        mlip.electronic_properties = None;
+    }
+    assert_eq!(
+        config(&res, &frame, &[], 4).unwrap().mlip_electronic,
+        MlipElectronicOverride::Disabled
+    );
 }

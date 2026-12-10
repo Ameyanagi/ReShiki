@@ -292,12 +292,7 @@ pub fn check_calculation(
             "only ML Potential accepts MLIP settings".into(),
         ));
     }
-    let provides_orbitals = capabilities.orbitals
-        || settings
-            .mlip
-            .as_ref()
-            .and_then(|m| m.electronic_properties)
-            .is_some();
+    let provides_orbitals = settings.orbital_method().is_some();
     if orbitals != OrbitalRequest::None && !provides_orbitals {
         return Err(Error::Unsupported(format!(
             "{} does not provide orbitals",
@@ -649,5 +644,38 @@ mod tests {
         assert!(matches!(check(0, 0), Err(Error::Invalid(_))));
         assert!(matches!(check(0, 1), Err(Error::Invalid(_))));
         check(1, 0).unwrap();
+    }
+
+    #[test]
+    fn orbital_method_resolves_xtb_and_hybrid_mlip_only() {
+        assert_eq!(
+            settings(XtbMethod::Gfn2Xtb).orbital_method(),
+            Some(XtbMethod::Gfn2Xtb)
+        );
+        assert_eq!(
+            settings(XtbMethod::GXtb).orbital_method(),
+            Some(XtbMethod::GXtb)
+        );
+        assert_eq!(settings(XtbMethod::GfnFf).orbital_method(), None);
+
+        let mut mlip = settings(XtbMethod::Mlip);
+        mlip.mlip = Some(Box::new(crate::MlipSettings {
+            model_id: "orbmol-v2-fp16".into(),
+            model_name: "OrbMol-v2".into(),
+            weights_sha256: None,
+            backend: None,
+            electronic_properties: None,
+        }));
+        assert_eq!(mlip.orbital_method(), None);
+
+        mlip.mlip.as_mut().unwrap().electronic_properties = Some(XtbMethod::Gfn2Xtb);
+        assert_eq!(mlip.orbital_method(), Some(XtbMethod::Gfn2Xtb));
+
+        mlip.mlip.as_mut().unwrap().electronic_properties = Some(XtbMethod::GXtb);
+        assert_eq!(mlip.orbital_method(), Some(XtbMethod::GXtb));
+        assert_eq!(mlip.primitive_cutoff(), 25.);
+
+        mlip.mlip.as_mut().unwrap().electronic_properties = Some(XtbMethod::GfnFf);
+        assert_eq!(mlip.orbital_method(), None);
     }
 }
