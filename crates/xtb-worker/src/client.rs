@@ -1171,9 +1171,15 @@ fn validate_settings(
         let Some(got_mlip) = &settings.mlip else {
             return Err("Worker omitted MLIP provenance settings".into());
         };
+        let electronic_properties_ok = got_mlip.electronic_properties
+            == req_mlip.electronic_properties
+            || (req_mlip.electronic_properties.is_some()
+                && got_mlip.electronic_properties.is_none()
+                && computed.orbitals.is_none()
+                && computed.bond_orders.is_none());
         if got_mlip.model_id != req_mlip.model_id
             || got_mlip.model_name != req_mlip.model_name
-            || got_mlip.electronic_properties != req_mlip.electronic_properties
+            || !electronic_properties_ok
             || req_mlip
                 .weights_sha256
                 .as_ref()
