@@ -743,7 +743,12 @@ impl App {
                 self.tab.xtb.ts_card.free_energy = !self.tab.xtb.ts_card.free_energy;
             }
             Action::Method(method) => {
-                if !self.xtb_running() && matches!(method, XtbMethod::Gfn2Xtb | XtbMethod::GXtb) {
+                if !self.xtb_running()
+                    && matches!(
+                        method,
+                        XtbMethod::Gfn2Xtb | XtbMethod::GXtb | XtbMethod::Mlip
+                    )
+                {
                     self.xtb.settings.barrier_method = method;
                 }
             }
@@ -1219,17 +1224,30 @@ impl App {
                 .spacing(1),
             );
         }
-        let methods = row([(XtbMethod::Gfn2Xtb, "gfn2"), (XtbMethod::GXtb, "gxtb")]
-            .into_iter()
-            .map(|(method, id)| {
-                xtb::view::segment(
-                    format!("xtb-ts-method-{id}"),
-                    method.label(),
-                    self.xtb.settings.barrier_method == method,
-                    idle.then(|| send(Action::Method(method))),
-                    None,
-                )
-            }))
+        let mlip_model = self.appearance.mlip.active_model(None);
+        let mlip_label: String = match mlip_model {
+            Some(m) => format!("ML: {} ★", m.name),
+            None => "ML Potential".into(),
+        };
+        let methods = row([
+            (
+                XtbMethod::Gfn2Xtb,
+                "gfn2",
+                XtbMethod::Gfn2Xtb.label().to_owned(),
+            ),
+            (XtbMethod::GXtb, "gxtb", XtbMethod::GXtb.label().to_owned()),
+            (XtbMethod::Mlip, "mlip", mlip_label),
+        ]
+        .into_iter()
+        .map(|(method, id, label)| {
+            xtb::view::segment(
+                format!("xtb-ts-method-{id}"),
+                label,
+                self.xtb.settings.barrier_method == method,
+                idle.then(|| send(Action::Method(method))),
+                None,
+            )
+        }))
         .spacing(4);
         content = content.push(
             column![
@@ -1241,6 +1259,24 @@ impl App {
                         Tone::Muted,
                     )
                 }),
+                (self.xtb.settings.barrier_method == XtbMethod::Mlip && mlip_model.is_none()).then(
+                    || {
+                        column![
+                            line("No ML Potential weights installed yet.", Tone::Warning,),
+                            accessible_command(
+                                "xtb-ts-open-mlip-settings",
+                                "Open Machine Learning Potential settings",
+                                "Open ML Potential settings…",
+                            )
+                            .on_press(Message::Settings(
+                                crate::app::settings_page::Action::Open(Some(
+                                    crate::app::settings_page::Section::Calculations,
+                                )),
+                            )),
+                        ]
+                        .spacing(4)
+                    }
+                ),
             ]
             .spacing(3),
         );

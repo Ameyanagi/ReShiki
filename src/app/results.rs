@@ -313,7 +313,8 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::CopyDpi(..)
                 | Action::ExportDpi(..)
                 | Action::ChemDrawFormat(..)
-                | Action::Restore(..) => None,
+                | Action::Restore(..)
+                | Action::Mlip(..) => None,
             }
         }
         Message::Accessibility(action) => {
@@ -823,7 +824,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Vibrations(super::xtb::VibrationsAction::Recomputed(..)) => {
                     Some(Completion::Xtb)
                 }
-                Action::Vibrations(..) => None,
+                Action::Vibrations(..) | Action::MlipModel(..) | Action::MlipElectronic(..) => None,
             }
         }
         Message::FigureExported(..) => Some(Completion::FigureExport),

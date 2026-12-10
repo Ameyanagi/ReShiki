@@ -47,7 +47,8 @@ impl Default for Limits {
             memory_bytes: 3 * 1024 * 1024 * 1024,
             cpu_seconds: 3600,
             address_bytes: 64 * 1024 * 1024 * 1024,
-            file_bytes: 1024 * 1024,
+            // 64 MiB on Unix accommodates Metal/Vulkan GPU shader caches while still bounding writes.
+            file_bytes: 64 * 1024 * 1024,
             hello: Duration::from_secs(10),
             open: Duration::from_secs(30),
             compute: Duration::from_secs(600),
@@ -741,14 +742,26 @@ fn validate_hello(hello: &Hello) -> std::result::Result<(), String> {
     {
         return Err("Worker advertised incomplete engine metadata".into());
     }
-    if engine.name != "axtb"
-        || hello.methods
-            != [
-                protocol::Method::Gfn2,
-                protocol::Method::Gfnff,
-                protocol::Method::Gxtb,
-            ]
-    {
+    let valid_caps = match engine.name.as_str() {
+        "axtb" => {
+            hello.methods
+                == [
+                    protocol::Method::Gfn2,
+                    protocol::Method::Gfnff,
+                    protocol::Method::Gxtb,
+                ]
+                || hello.methods
+                    == [
+                        protocol::Method::Gfn2,
+                        protocol::Method::Gfnff,
+                        protocol::Method::Gxtb,
+                        protocol::Method::Mlip,
+                    ]
+        }
+        "reshiki-mlip" => hello.methods == [protocol::Method::Mlip],
+        _ => false,
+    };
+    if !valid_caps {
         return Err("Worker advertised inconsistent capabilities".into());
     }
     Ok(())
@@ -759,6 +772,7 @@ fn engine_conventions(
     conventions: protocol::Conventions,
 ) -> &'static str {
     match (method, conventions) {
+        (protocol::Method::Mlip, _) => "orb-fp32",
         (_, protocol::Conventions::Axtb) => "axtb",
         (protocol::Method::Gxtb, protocol::Conventions::Xtb68) => "gxtb",
         (_, protocol::Conventions::Xtb68) => "xtb",
@@ -786,8 +800,12 @@ fn validate_opened(
     {
         return Err("Worker returned an inconsistent resolved spin".into());
     }
-    let scf = open.method != protocol::Method::Gfnff;
-    if opened.basis_functions.is_some() != scf || opened.basis_functions == Some(0) {
+    let scf = matches!(open.method, protocol::Method::Gfn2 | protocol::Method::Gxtb);
+    if open.method == protocol::Method::Mlip {
+        if opened.basis_functions == Some(0) {
+            return Err("Worker returned an inconsistent basis function count".into());
+        }
+    } else if opened.basis_functions.is_some() != scf || opened.basis_functions == Some(0) {
         return Err("Worker returned an inconsistent basis function count".into());
     }
     Ok(())
@@ -883,35 +901,55 @@ fn validate_computed_header(
         (false, Some(_)) => return Err("Worker returned an unrequested gradient".into()),
     }
     validate_settings(computed, opened, open)?;
-    let scf = open.method != protocol::Method::Gfnff;
-    let charges = computed
-        .charges
-        .as_ref()
-        .ok_or_else(|| "Worker omitted atomic charges".to_owned())?;
-    let scheme = if scf {
-        reshiki_qcdata::ChargeScheme::Mulliken
+    let is_mlip = open.method == protocol::Method::Mlip;
+    let scf = matches!(open.method, protocol::Method::Gfn2 | protocol::Method::Gxtb);
+    if is_mlip {
+        for c in computed.charges.iter().chain(&computed.extra_charges) {
+            if c.values.len() != opened.atoms || c.values.iter().any(|v| !v.is_finite()) {
+                return Err("Worker returned invalid atomic charges".into());
+            }
+        }
+        if computed.quadrupole_e_bohr2.is_some()
+            || computed
+                .dipole_e_bohr
+                .iter()
+                .flatten()
+                .any(|v| !v.is_finite())
+            || computed.scf.is_some()
+            || computed.gfnff.is_some()
+        {
+            return Err("Worker returned inconsistent method-specific outputs".into());
+        }
     } else {
-        reshiki_qcdata::ChargeScheme::Eeq
-    };
-    if charges.scheme != scheme
-        || charges.values.len() != opened.atoms
-        || charges.values.iter().any(|v| !v.is_finite())
-    {
-        return Err("Worker returned invalid atomic charges".into());
-    }
-    if computed.dipole_e_bohr.is_none()
-        || computed.quadrupole_e_bohr2.is_some() != scf
-        || computed
-            .dipole_e_bohr
-            .iter()
-            .flatten()
-            .chain(computed.quadrupole_e_bohr2.iter().flatten())
-            .any(|v| !v.is_finite())
-        || computed.scf.is_some() != scf
-        || computed.gfnff.is_some() == scf
-        || (!scf && computed.homo_lumo_gap_ev.is_some())
-    {
-        return Err("Worker returned inconsistent method-specific outputs".into());
+        let charges = computed
+            .charges
+            .as_ref()
+            .ok_or_else(|| "Worker omitted atomic charges".to_owned())?;
+        let scheme = if scf {
+            reshiki_qcdata::ChargeScheme::Mulliken
+        } else {
+            reshiki_qcdata::ChargeScheme::Eeq
+        };
+        if charges.scheme != scheme
+            || charges.values.len() != opened.atoms
+            || charges.values.iter().any(|v| !v.is_finite())
+        {
+            return Err("Worker returned invalid atomic charges".into());
+        }
+        if computed.dipole_e_bohr.is_none()
+            || computed.quadrupole_e_bohr2.is_some() != scf
+            || computed
+                .dipole_e_bohr
+                .iter()
+                .flatten()
+                .chain(computed.quadrupole_e_bohr2.iter().flatten())
+                .any(|v| !v.is_finite())
+            || computed.scf.is_some() != scf
+            || computed.gfnff.is_some() == scf
+            || (!scf && computed.homo_lumo_gap_ev.is_some())
+        {
+            return Err("Worker returned inconsistent method-specific outputs".into());
+        }
     }
     let composite = open.method == protocol::Method::Gxtb && open.solvent.is_some();
     let valid_parts = |parts: &BTreeMap<String, protocol::CompositePart>, hessian| {
@@ -954,7 +992,8 @@ fn validate_computed_header(
     }
     match (request.bond_orders, &computed.bond_orders) {
         (false, None) => (),
-        (true, Some(bonds)) if scf => {
+        (true, None) if is_mlip => (),
+        (true, Some(bonds)) if scf || is_mlip => {
             let mut previous = None;
             for bond in bonds {
                 let pair = (bond.a, bond.b);
@@ -974,9 +1013,15 @@ fn validate_computed_header(
     let axes = (opened.atoms * 3) as u32;
     let mut expected = Vec::new();
     if let Some(hessian) = &request.hessian {
-        if opened.atoms > reshiki_qcdata::MAX_HESSIAN_ATOMS
-            || computed.hessian_method.as_deref() != Some("analytic")
-        {
+        let valid_hessian_method = if is_mlip {
+            computed
+                .hessian_method
+                .as_deref()
+                .is_some_and(|m| !m.trim().is_empty())
+        } else {
+            computed.hessian_method.as_deref() == Some("analytic")
+        };
+        if opened.atoms > reshiki_qcdata::MAX_HESSIAN_ATOMS || !valid_hessian_method {
             return Err("Worker returned an invalid Hessian method or atom count".into());
         }
         let vibrations = computed
@@ -1023,6 +1068,9 @@ fn validate_computed_header(
     }
     match (&request.orbitals, &computed.orbitals) {
         (protocol::OrbitalOutput::None, None) => (),
+        // Hybrid xTB single-point electronic properties are best-effort for MLIP:
+        // if xTB does not converge, retain the MLIP energy/forces/Hessian instead of failing.
+        (_, None) if is_mlip => (),
         (protocol::OrbitalOutput::None, Some(_)) | (_, None) => {
             return Err("Worker returned missing or unrequested orbitals".into());
         }
@@ -1050,7 +1098,15 @@ fn validate_computed_header(
                     [rows.len() as u32, width],
                 ));
             }
-            let spin_matches = match (open.method, computed.settings.uhf, &orbitals.beta) {
+            let orb_method = if is_mlip {
+                match open.mlip.as_ref().and_then(|m| m.electronic_properties) {
+                    Some(reshiki_qcdata::XtbMethod::GXtb) => protocol::Method::Gxtb,
+                    _ => protocol::Method::Gfn2,
+                }
+            } else {
+                open.method
+            };
+            let spin_matches = match (orb_method, computed.settings.uhf, &orbitals.beta) {
                 (_, 0, reshiki_qcdata::Beta::Restricted) => true,
                 (
                     protocol::Method::Gfn2,
@@ -1102,6 +1158,24 @@ fn validate_settings(
         || settings.threads != open.threads
     {
         return Err("Worker returned settings that differ from the opened session".into());
+    }
+    if open.method == protocol::Method::Mlip {
+        let Some(req_mlip) = &open.mlip else {
+            return Err("Worker computed MLIP without opened MLIP settings".into());
+        };
+        let Some(got_mlip) = &settings.mlip else {
+            return Err("Worker omitted MLIP provenance settings".into());
+        };
+        if got_mlip.model_id != req_mlip.model_id
+            || got_mlip.model_name != req_mlip.model_name
+            || got_mlip.electronic_properties != req_mlip.electronic_properties
+            || req_mlip
+                .weights_sha256
+                .as_ref()
+                .is_some_and(|exp| got_mlip.weights_sha256.as_ref() != Some(exp))
+        {
+            return Err("Worker returned MLIP settings that differ from the opened session".into());
+        }
     }
     if open.method != protocol::Method::Gfnff {
         return if settings.gfnff.is_none() {

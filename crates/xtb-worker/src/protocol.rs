@@ -1,8 +1,9 @@
-//! Version 2 of the ReShiki xTB worker wire format.
+//! Version 3 of the ReShiki xTB / MLIP worker wire format.
 
 use reshiki_qcdata::{
-    AtomicCharges, Beta, BondOrder, CalcResult, Error, Frame, FrameHash, GfnFfTopology, Orbitals,
-    Provenance, Settings, Source, Status, Task, Thermo, Vibrations, XtbMethod, XtbSettings,
+    AtomicCharges, Beta, BondOrder, CalcResult, Error, Frame, FrameHash, GfnFfTopology,
+    MlipSettings, Orbitals, Provenance, Settings, Source, Status, Task, Thermo, Vibrations,
+    XtbMethod, XtbSettings,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
@@ -15,7 +16,7 @@ pub use reshiki_qcdata::{
     XtbConventions as Conventions,
 };
 
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 pub const MAX_ATOMS: usize = 500;
 pub const MAX_HESSIAN_ATOMS: usize = reshiki_qcdata::MAX_HESSIAN_ATOMS;
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -153,7 +154,7 @@ pub fn chunk_count(values: usize) -> u32 {
     values.div_ceil(CHUNK_VALUES) as u32
 }
 
-#[cfg(any(feature = "engine", test))]
+#[cfg(any(feature = "engine", feature = "mlip", test))]
 pub(crate) fn write_array(writer: &mut impl Write, values: &[f64]) -> io::Result<()> {
     for (index, chunk) in values.chunks(CHUNK_VALUES).enumerate() {
         writer.write_all(&encode_chunk(index as u32, chunk))?;
@@ -205,6 +206,7 @@ pub enum Method {
     Gfn2,
     Gfnff,
     Gxtb,
+    Mlip,
 }
 
 impl Method {
@@ -215,8 +217,34 @@ impl Method {
             Self::Gfn2 => XtbMethod::Gfn2Xtb,
             Self::Gfnff => XtbMethod::GfnFf,
             Self::Gxtb => XtbMethod::GXtb,
+            Self::Mlip => XtbMethod::Mlip,
         }
     }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MlipDevice {
+    #[default]
+    Auto,
+    Gpu,
+    Cpu,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MlipOpen {
+    pub weights_path: String,
+    pub model_id: String,
+    pub model_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights_sha256: Option<String>,
+    #[serde(default)]
+    pub device: MlipDevice,
+    #[serde(default)]
+    pub low_memory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub electronic_properties: Option<XtbMethod>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -239,6 +267,7 @@ impl ScfSettings {
         conventions: Conventions,
         solvent: Option<Solvent>,
         gfnff: Option<GfnFfTopology>,
+        mlip: Option<MlipSettings>,
     ) -> XtbSettings {
         XtbSettings {
             method: method.xtb_method(),
@@ -249,6 +278,7 @@ impl ScfSettings {
             max_iterations: self.max_iterations,
             scf_retries: self.retries.clone(),
             gfnff,
+            mlip: mlip.map(Box::new),
             threads: None,
             convergence: Default::default(),
             fixed_atoms: vec![],
@@ -282,6 +312,8 @@ pub struct Open {
     pub scf: ScfSettings,
     #[serde(default)]
     pub gfnff: Option<GfnFfOpen>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlip: Option<MlipOpen>,
     #[serde(default = "one_thread")]
     pub threads: u32,
     pub heap_bytes: u64,
@@ -362,9 +394,33 @@ impl Open {
             None
         };
 
-        let settings =
-            self.scf
-                .xtb_settings(self.method, self.conventions, self.solvent.clone(), gfnff);
+        let mlip = if self.method == Method::Mlip {
+            let cfg = self.mlip.as_ref().ok_or_else(|| {
+                ResponseError::new(ErrorKind::Input, "ML Potential requires MLIP configuration")
+            })?;
+            Some(MlipSettings {
+                model_id: cfg.model_id.clone(),
+                model_name: cfg.model_name.clone(),
+                weights_sha256: cfg.weights_sha256.clone(),
+                backend: None,
+                electronic_properties: cfg.electronic_properties,
+            })
+        } else if self.mlip.is_some() {
+            return Err(ResponseError::new(
+                ErrorKind::Input,
+                "only ML Potential accepts MLIP configuration",
+            ));
+        } else {
+            None
+        };
+
+        let settings = self.scf.xtb_settings(
+            self.method,
+            self.conventions,
+            self.solvent.clone(),
+            gfnff,
+            mlip,
+        );
         let mut task = Task::Energy;
         let mut orbital_request = OrbitalRequest::None;
         if let Some(compute) = compute {
@@ -435,17 +491,23 @@ impl Open {
                     ));
                 }
             }
-            if compute.bond_orders && !settings.method.capabilities().bond_orders {
+            let provides_bond_orders = settings.method.capabilities().bond_orders
+                || settings
+                    .mlip
+                    .as_ref()
+                    .and_then(|m| m.electronic_properties)
+                    .is_some();
+            if compute.bond_orders && !provides_bond_orders {
                 return Err(ResponseError::new(
                     ErrorKind::Unsupported,
-                    "GFN-FF does not provide bond orders",
+                    format!("{} does not provide bond orders", settings.method.label()),
                 ));
             }
         }
         Ok(frame)
     }
 
-    #[cfg(any(feature = "engine", test))]
+    #[cfg(any(feature = "engine", feature = "mlip", test))]
     pub(crate) fn heap_budget(&self) -> Result<usize, ResponseError> {
         usize::try_from(self.heap_bytes)
             .ok()
@@ -582,7 +644,7 @@ pub enum OrbitalOutput {
     Rows(Vec<u32>),
 }
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "engine"))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "engine", feature = "mlip"))]
 impl OrbitalOutput {
     pub(crate) fn coefficient_rows(&self, basis_functions: u32) -> Vec<u32> {
         match self {
@@ -654,6 +716,8 @@ pub struct Computed {
     pub gradient: Option<Vec<[f64; 3]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub charges: Option<AtomicCharges>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_charges: Vec<AtomicCharges>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dipole_e_bohr: Option<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -759,6 +823,7 @@ impl Computed {
             self.conventions,
             self.settings.solvent.clone(),
             gfnff,
+            self.settings.mlip.clone(),
         );
         settings.threads = Some(self.settings.threads);
         // A converged retry rung (outside the solvent composite, whose parts
@@ -782,6 +847,36 @@ impl Computed {
                     .map(|(name, &energy)| (format!("composite.{name}"), energy)),
             );
         }
+        let (program, program_version, method_label, engine_revision) =
+            if self.method == Method::Mlip {
+                let name = self
+                    .settings
+                    .mlip
+                    .as_ref()
+                    .map(|m| m.model_name.clone())
+                    .unwrap_or_else(|| self.method.xtb_method().label().into());
+                let rev = self
+                    .settings
+                    .mlip
+                    .as_ref()
+                    .and_then(|m| m.weights_sha256.clone())
+                    .unwrap_or_else(|| "reshiki-mlip".into());
+                (
+                    "reshiki-mlip".into(),
+                    Some(env!("CARGO_PKG_VERSION").into()),
+                    Some(name),
+                    rev,
+                )
+            } else {
+                (
+                    "axtb".into(),
+                    Some(engine.version.clone()),
+                    Some(self.method.xtb_method().label().into()),
+                    engine.rev.clone(),
+                )
+            };
+        let mut charges: Vec<AtomicCharges> = self.charges.iter().cloned().collect();
+        charges.extend(self.extra_charges.iter().cloned());
         let result = CalcResult {
             frame: frame.hash(),
             input_frame: None,
@@ -789,20 +884,18 @@ impl Computed {
             endpoints: None,
             settings: Settings::Xtb(settings),
             provenance: Provenance {
-                program: "axtb".into(),
-                program_version: Some(engine.version.clone()),
-                method: Some(self.method.xtb_method().label().into()),
+                program,
+                program_version,
+                method: method_label,
                 basis: None,
-                source: Source::Calculated {
-                    engine_revision: engine.rev.clone(),
-                },
+                source: Source::Calculated { engine_revision },
             },
             status: Status::Converged,
             energy_hartree: Some(self.energy),
             energy_terms,
             gradient_hartree_per_bohr: self.gradient.iter().flatten().flatten().copied().collect(),
             hessian_hartree_per_bohr2: self.hessian.clone(),
-            charges: self.charges.iter().cloned().collect(),
+            charges,
             dipole_e_bohr: self.dipole_e_bohr,
             bond_orders: self.bond_orders.clone().unwrap_or_default(),
             orbitals: self.orbitals.clone(),
@@ -836,6 +929,8 @@ pub struct SessionSettings {
     pub scf: ScfSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gfnff: Option<GfnFfSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mlip: Option<MlipSettings>,
     pub threads: u32,
 }
 

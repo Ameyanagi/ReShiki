@@ -84,10 +84,26 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
     } else {
         ""
     };
+    let method_name = settings
+        .mlip
+        .as_ref()
+        .map(|m| m.model_name.as_str())
+        .unwrap_or_else(|| method.label());
+    let engine_text = if method == qcdata::XtbMethod::Mlip {
+        program.clone()
+    } else {
+        format!("{program} [Axtb]")
+    };
     text.push_str(&format!(
-        " with {} [{citation}{extension}] as implemented in ReShiki [ReShiki] ({program} [Axtb])",
-        method.label(),
+        " with {method_name} [{citation}{extension}] as implemented in ReShiki [ReShiki] ({engine_text})",
     ));
+    if let Some(ep) = settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
+        text.push_str(&format!(
+            ", with single-point {} [{}] electronic properties (orbitals, bond orders, and Mulliken charges) at the final geometry while retaining MLIP energies",
+            ep.label(),
+            method_citation(ep)
+        ));
+    }
     if let Some(solvent) = &settings.solvent {
         let model = solvent_model(solvent.model);
         let correction = if solvent.correction.is_some() {
@@ -290,5 +306,6 @@ fn method_citation(method: qcdata::XtbMethod) -> &'static str {
         qcdata::XtbMethod::Gfn2Xtb => "Bannwarth2019GFN2",
         qcdata::XtbMethod::GfnFf => "Spicher2020GFNFF",
         qcdata::XtbMethod::GXtb => "Froitzheim2025gxTB",
+        qcdata::XtbMethod::Mlip => "OrbModels",
     }
 }

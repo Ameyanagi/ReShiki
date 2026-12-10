@@ -141,16 +141,28 @@ impl App {
         };
         let current = self.xtb_scheme_current();
         let idle = !self.xtb_running() && !self.tab.busy;
+        let mlip_model = self.appearance.mlip.active_model(None);
+        let mlip_label: String = match mlip_model {
+            Some(m) => format!("ML: {} ★", m.name),
+            None => "ML Potential".into(),
+        };
         let mut content = column![
             text(format!("Calculate scheme · {} steps", state.plan.steps.len())).size(21),
             line(format!("{} unique species · shared species are calculated once", state.plan.species.len()), Tone::Muted),
             text("Method · gas phase").size(12),
-            row([(XtbMethod::Gfn2Xtb, "gfn2"), (XtbMethod::GXtb, "gxtb")].map(|(method, id)| {
+            row([
+                (XtbMethod::Gfn2Xtb, "gfn2", XtbMethod::Gfn2Xtb.label().to_owned()),
+                (XtbMethod::GXtb, "gxtb", XtbMethod::GXtb.label().to_owned()),
+                (XtbMethod::Mlip, "mlip", mlip_label),
+            ].map(|(method, id, label)| {
                 xtb::view::segment(
-                    format!("xtb-scheme-method-{id}"), method.label(), state.method == method,
+                    format!("xtb-scheme-method-{id}"), label, state.method == method,
                     idle.then(|| send(Action::Method(method))), None,
                 )
             })).spacing(4),
+            (state.method == XtbMethod::Mlip && mlip_model.is_none()).then(|| {
+                line("No ML Potential weights installed yet — configure in Settings → Calculations.", Tone::Warning)
+            }),
             line("Free energies use frequencies at 298.15 K. For a barrier, review the atom map when prompted.", Tone::Muted),
         ].spacing(10);
         for (index, (options, reaction)) in state.options.iter().zip(&state.plan.steps).enumerate()
@@ -216,8 +228,12 @@ impl App {
                 )
                 .style(crate::appearance::primary)
                 .on_press_maybe(
-                    (idle && current && xtb::available() && any_quantity(&state.options))
-                        .then(|| send(Action::Run))
+                    (idle
+                        && current
+                        && xtb::available()
+                        && any_quantity(&state.options)
+                        && (state.method != XtbMethod::Mlip || mlip_model.is_some()))
+                    .then(|| send(Action::Run)),
                 ),
             ]
             .spacing(8)

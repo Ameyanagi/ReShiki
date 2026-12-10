@@ -501,7 +501,10 @@ impl App {
 
     pub(in crate::app) fn xtb_can_calculate_reaction(&self, arrow: u64) -> bool {
         let choices = &self.tab.xtb.ts_card;
+        let mlip_ok = self.xtb.settings.barrier_method != reshiki::qcdata::XtbMethod::Mlip
+            || self.appearance.mlip.active_model(None).is_some();
         available()
+            && mlip_ok
             && reaction_arrow(&self.tab.doc, arrow)
             && !self.tab.busy
             && !self.xtb_running()

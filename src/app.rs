@@ -93,6 +93,7 @@ mod energy_plot;
 mod frames_import;
 #[cfg(test)]
 mod hover_qa;
+mod mlip;
 mod models3d;
 #[cfg(test)]
 mod ops_parity_tests;
@@ -1434,7 +1435,14 @@ impl App {
         }
         let message = match message {
             Message::Settings(
-                action @ (settings_page::Action::Preview(..) | settings_page::Action::CloseUps(..)),
+                action @ (settings_page::Action::Preview(..)
+                | settings_page::Action::CloseUps(..)
+                | settings_page::Action::Mlip(
+                    mlip::Action::DownloadProgress { .. }
+                    | mlip::Action::DownloadFinished { .. }
+                    | mlip::Action::HardwareDetected(_)
+                    | mlip::Action::LocalPicked(_),
+                )),
             ) => {
                 return ControlFlow::Break(self.settings_action(action));
             }

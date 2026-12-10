@@ -1,0 +1,563 @@
+//! Native OrbMol / Orb-v3 MLIP worker session with optional single-point xTB
+//! electronic properties (orbitals, Wiberg–Mayer bond orders, dipole, Mulliken charges)
+//! while strictly preserving MLIP energies, gradients, Hessians, and frequencies.
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use reshiki_mlip::{
+    ComputeDevice, MemoryMode, OrbError, OrbModel, OrbWeights,
+    vibrational::{ThermoParams, analyze_hessian},
+};
+use reshiki_qcdata::{
+    ANGSTROM_PER_BOHR, AtomicCharges, Beta, ChargeScheme, HARTREE_TO_EV, MlipSettings,
+};
+
+#[cfg(feature = "engine")]
+use crate::protocol::OrbitalOutput;
+use crate::protocol::{
+    self, ArrayHeader, ArrayName, Compute, Computed, ErrorKind, Method, MlipDevice, Open, Opened,
+    ResponseError, SessionSettings, Units, VibrationsReport,
+};
+#[cfg(not(feature = "engine"))]
+use crate::protocol::{Engine, Hello};
+
+#[cfg(not(feature = "engine"))]
+pub(crate) fn hello_only_mlip() -> Hello {
+    Hello {
+        protocol: protocol::VERSION,
+        engine: Some(Engine {
+            name: "reshiki-mlip".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            license: "MIT OR Apache-2.0".into(),
+            source: "https://github.com/Ameyanagi/ReShiki".into(),
+            rev: "reshiki-mlip".into(),
+        }),
+        methods: vec![Method::Mlip],
+        max_atoms: protocol::MAX_ATOMS,
+        max_hessian_atoms: protocol::MAX_HESSIAN_ATOMS,
+    }
+}
+
+pub(crate) struct MlipSession {
+    model: OrbModel,
+    open: Open,
+    positions_ang: Vec<[f64; 3]>,
+    basis_functions: Option<u32>,
+    settings: SessionSettings,
+    uhf: u32,
+}
+
+fn map_device(d: MlipDevice) -> ComputeDevice {
+    match d {
+        MlipDevice::Auto => ComputeDevice::Auto,
+        MlipDevice::Gpu => ComputeDevice::Gpu,
+        MlipDevice::Cpu => ComputeDevice::Cpu,
+    }
+}
+
+fn to_angstrom(positions: Vec<[f64; 3]>, units: Units) -> Result<Vec<[f64; 3]>, ResponseError> {
+    let mut out = positions;
+    if units == Units::Bohr {
+        for coord in out.iter_mut().flatten() {
+            *coord *= ANGSTROM_PER_BOHR;
+            if !coord.is_finite() {
+                return Err(ResponseError::new(
+                    ErrorKind::Input,
+                    "position is out of range in angstrom",
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn orb_error(err: OrbError) -> ResponseError {
+    let kind = match &err {
+        OrbError::UnsupportedAtomicNumber(_) => ErrorKind::UnsupportedElement,
+        OrbError::UnsupportedDomain(_) | OrbError::UnsupportedPrecisionForHessian => {
+            ErrorKind::Unsupported
+        }
+        OrbError::EmptySystem | OrbError::LengthMismatch(_, _) | OrbError::NonFiniteInput(_) => {
+            ErrorKind::Input
+        }
+        OrbError::CoincidentAtoms(_, _, _) => ErrorKind::Numerical,
+        OrbError::Metal(_) | OrbError::Gpu(_) => ErrorKind::Unavailable,
+    };
+    ResponseError::new(kind, err.to_string())
+}
+
+impl MlipSession {
+    pub(crate) fn open(open: Open, heap_bytes: usize) -> Result<(Self, Opened), ResponseError> {
+        open.admit(None, None, protocol::MAX_ATOMS)?;
+        reshiki_process_heap::begin(heap_bytes);
+        let mlip_cfg = open.mlip.as_ref().ok_or_else(|| {
+            ResponseError::new(
+                ErrorKind::Input,
+                "ML Potential session requires mlip config",
+            )
+        })?;
+
+        let weights = OrbWeights::load(&mlip_cfg.weights_path).map_err(|e| {
+            ResponseError::new(
+                ErrorKind::Unavailable,
+                format!(
+                    "failed to load MLIP weights `{}`: {e}",
+                    mlip_cfg.weights_path
+                ),
+            )
+        })?;
+        if let Some(expected_sha) = mlip_cfg.weights_sha256.as_deref()
+            && !weights.sha256.eq_ignore_ascii_case(expected_sha)
+        {
+            return Err(ResponseError::new(
+                ErrorKind::Unavailable,
+                format!(
+                    "MLIP checkpoint SHA-256 mismatch for `{}` (expected {expected_sha}, got {})",
+                    mlip_cfg.weights_path, weights.sha256
+                ),
+            ));
+        }
+        if !weights.config.conservative {
+            return Err(ResponseError::new(
+                ErrorKind::Unsupported,
+                "direct (non-conservative) MLIP checkpoints are not supported for ReShiki calculations",
+            ));
+        }
+
+        let memory_mode = if mlip_cfg.low_memory {
+            MemoryMode::Checkpoint
+        } else {
+            MemoryMode::Fast
+        };
+        let model = OrbModel::from_device(
+            weights,
+            map_device(mlip_cfg.device),
+            open.threads.max(1) as usize,
+            memory_mode,
+        );
+
+        let electrons: i64 =
+            open.numbers.iter().copied().map(i64::from).sum::<i64>() - i64::from(open.charge);
+        if electrons < 0 {
+            return Err(ResponseError::new(
+                ErrorKind::Input,
+                "charge leaves a negative electron count",
+            ));
+        }
+        let uhf = open.uhf.unwrap_or((electrons as u32) % 2);
+        if i64::from(uhf) > electrons || (i64::from(uhf) % 2) != (electrons % 2) {
+            return Err(ResponseError::new(
+                ErrorKind::Input,
+                "unpaired electrons must match electron parity and cannot exceed total electrons",
+            ));
+        }
+
+        // Fail fast on domain mismatch (e.g., Orb-v3 OMat with charged/open-shell input).
+        if !model.weights.config.has_charge_spin_cond && (open.charge != 0 || uhf != 0) {
+            return Err(ResponseError::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "{} only supports neutral closed-shell molecules (charge 0, unpaired 0); switch to OrbMol-v2",
+                    mlip_cfg.model_name
+                ),
+            ));
+        }
+
+        let positions_ang = to_angstrom(open.positions.clone(), open.units)?;
+
+        #[cfg(feature = "engine")]
+        let basis_functions = if let Some(ep) = mlip_cfg.electronic_properties {
+            let driver_m = match ep {
+                reshiki_qcdata::XtbMethod::GXtb => axtb_driver::Method::GxtbV2_0_1,
+                _ => axtb_driver::Method::Gfn2,
+            };
+            let nums: Vec<usize> = open.numbers.iter().map(|&z| usize::from(z)).collect();
+            axtb_driver::shell_layout(driver_m, &nums)
+                .map(|shells| shells.iter().map(|s| (2 * s.l + 1) as u32).sum())
+        } else {
+            None
+        };
+        #[cfg(not(feature = "engine"))]
+        let basis_functions = None;
+
+        let sha256 = Some(model.weights.sha256.clone());
+        let backend_desc = model.device_description();
+
+        let mlip_settings = MlipSettings {
+            model_id: mlip_cfg.model_id.clone(),
+            model_name: mlip_cfg.model_name.clone(),
+            weights_sha256: sha256,
+            backend: Some(backend_desc.clone()),
+            electronic_properties: mlip_cfg.electronic_properties,
+        };
+
+        let opened = Opened {
+            atoms: open.numbers.len(),
+            method: Method::Mlip,
+            uhf,
+            conventions: open.conventions,
+            numerics: backend_desc,
+            engine_conventions: "orb-fp32".into(),
+            basis_functions,
+        };
+        let settings = SessionSettings {
+            charge: open.charge,
+            uhf,
+            solvent: None,
+            scf: Default::default(),
+            gfnff: None,
+            mlip: Some(mlip_settings),
+            threads: open.threads,
+        };
+
+        Ok((
+            Self {
+                model,
+                open,
+                positions_ang,
+                basis_functions,
+                settings,
+                uhf,
+            },
+            opened,
+        ))
+    }
+
+    pub(crate) fn compute(&mut self, compute: Compute) -> Result<Computed, ResponseError> {
+        let started = Instant::now();
+        let admission;
+        let current = if compute.positions.is_some() {
+            &compute
+        } else {
+            admission = Compute {
+                positions: Some(self.positions_ang.clone()),
+                units: Units::Angstrom,
+                ..compute.clone()
+            };
+            &admission
+        };
+        self.open
+            .admit(Some(current), self.basis_functions, protocol::MAX_ATOMS)?;
+
+        let pos_ang = match compute.positions.clone() {
+            Some(p) => to_angstrom(p, compute.units)?,
+            None => self.positions_ang.clone(),
+        };
+        let charge_f32 = self.open.charge as f32;
+        let mult_f32 = (self.uhf + 1) as f32;
+
+        let need_grad = compute.gradient || compute.hessian.is_some();
+        let eval = if need_grad {
+            self.model
+                .evaluate(&self.open.numbers, &pos_ang, charge_f32, mult_f32)
+                .map_err(orb_error)?
+        } else {
+            self.model
+                .evaluate_energy_only(&self.open.numbers, &pos_ang, charge_f32, mult_f32)
+                .map_err(orb_error)?
+        };
+
+        let energy = eval.energy_ev / HARTREE_TO_EV;
+        if !energy.is_finite() || !eval.interaction_energy_ev.is_finite() {
+            return Err(ResponseError::new(
+                ErrorKind::Numerical,
+                "MLIP returned a non-finite energy",
+            ));
+        }
+        let mut energy_terms = BTreeMap::new();
+        energy_terms.insert(
+            "mlip.interaction".into(),
+            eval.interaction_energy_ev / HARTREE_TO_EV,
+        );
+
+        let gradient = if need_grad {
+            let force_to_grad = -ANGSTROM_PER_BOHR / HARTREE_TO_EV;
+            let mut rows = Vec::with_capacity(eval.forces_ev_per_ang.len());
+            for f in &eval.forces_ev_per_ang {
+                let g = [
+                    f[0] * force_to_grad,
+                    f[1] * force_to_grad,
+                    f[2] * force_to_grad,
+                ];
+                if !g[0].is_finite() || !g[1].is_finite() || !g[2].is_finite() {
+                    return Err(ResponseError::new(
+                        ErrorKind::Numerical,
+                        "MLIP returned a non-finite force",
+                    ));
+                }
+                rows.push(g);
+            }
+            Some(rows)
+        } else {
+            None
+        };
+
+        #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
+        let mut charges = eval.latent_charges.as_ref().map(|q| AtomicCharges {
+            scheme: ChargeScheme::Other("orb_latent".into()),
+            values: q.iter().map(|&v| f64::from(v)).collect(),
+        });
+        #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
+        let mut extra_charges = Vec::new();
+
+        let mut hessian = Vec::new();
+        let mut hessian_method = None;
+        let mut normal_modes = Vec::new();
+        let mut vibrations = None;
+        let mut thermo_result = None;
+
+        if let Some(hess_req) = &compute.hessian {
+            let hess_ev = self
+                .model
+                .hessian_batched(&self.open.numbers, &pos_ang, charge_f32, mult_f32, 5e-3, 16)
+                .map_err(orb_error)?;
+            let scale = (ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR) / HARTREE_TO_EV;
+            hessian = hess_ev.into_iter().map(|v| v * scale).collect();
+            if hessian.iter().any(|v| !v.is_finite()) {
+                return Err(ResponseError::new(
+                    ErrorKind::Numerical,
+                    "MLIP returned a non-finite Hessian entry",
+                ));
+            }
+            hessian_method = Some("batched central finite difference (5e-3 Å)".into());
+
+            let t = &hess_req.thermo;
+            let params = ThermoParams {
+                temperature_k: t.temperature_k.unwrap_or(298.15),
+                pressure_pa: t.pressure_pa.unwrap_or(101_325.0),
+                rotor_cutoff_cm1: t.rotor_cutoff_cm1.unwrap_or(50.0),
+                imaginary_cutoff_cm1: t.imaginary_cutoff_cm1.unwrap_or(20.0),
+                frequency_scale: t.frequency_scale.unwrap_or(1.0),
+                symmetry_number: t.symmetry_number,
+            };
+            let analysis = analyze_hessian(
+                &self.open.numbers,
+                &pos_ang,
+                &hessian,
+                hess_req.masses_amu.as_deref(),
+                params,
+            )
+            .map_err(|msg| ResponseError::new(ErrorKind::Numerical, msg))?;
+            if analysis.frequencies_cm1.iter().any(|v| !v.is_finite()) {
+                return Err(ResponseError::new(
+                    ErrorKind::Numerical,
+                    "MLIP vibrational analysis produced a non-finite frequency",
+                ));
+            }
+            normal_modes = analysis.normal_modes;
+            thermo_result = Some(analysis.thermo);
+            vibrations = Some(VibrationsReport {
+                conventions: "orb-fp32".into(),
+                frequencies_cm1: analysis.frequencies_cm1,
+                ir_intensities_km_mol: None,
+                reduced_masses_amu: analysis.reduced_masses_amu,
+                force_constants_mdyn_per_angstrom: analysis.force_constants_mdyn_per_angstrom,
+                masses_amu: analysis.masses_amu,
+                linear: analysis.linear,
+                point_group: None,
+            });
+        }
+
+        // Optional hybrid single-point xTB electronic properties (orbitals, WBOs, dipole, Mulliken charges)
+        // at the exact MLIP geometry, strictly keeping MLIP energy/forces/Hessian/vibrations/thermo!
+        #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
+        let mut orbitals: Option<reshiki_qcdata::Orbitals> = None;
+        #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
+        let mut bond_orders: Option<Vec<reshiki_qcdata::BondOrder>> = None;
+        #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
+        let mut dipole_e_bohr: Option<[f64; 3]> = None;
+        #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
+        let mut homo_lumo_gap_ev: Option<f64> = None;
+        #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
+        let mut rows: Vec<u32> = Vec::new();
+
+        #[cfg(feature = "engine")]
+        if let Some(ep_method) = self
+            .settings
+            .mlip
+            .as_ref()
+            .and_then(|m| m.electronic_properties)
+            && (compute.orbitals != OrbitalOutput::None || compute.bond_orders)
+        {
+            let worker_m = match ep_method {
+                reshiki_qcdata::XtbMethod::GXtb => Method::Gxtb,
+                _ => Method::Gfn2,
+            };
+            let driver_m = crate::engine::driver_method(worker_m);
+            let pos_bohr: Vec<[f64; 3]> = pos_ang
+                .iter()
+                .map(|p| p.map(|x| x / ANGSTROM_PER_BOHR))
+                .collect();
+            let req = axtb_driver::Request {
+                numbers: self.open.numbers.iter().map(|&z| usize::from(z)).collect(),
+                positions: pos_bohr.clone(),
+                charge: f64::from(self.open.charge),
+                uhf: Some(i64::from(self.uhf)),
+                method: Some(driver_m.name().into()),
+                conventions: Some("axtb".into()),
+                threads: Some(self.open.threads.max(1) as usize),
+                ..axtb_driver::Request::default()
+            };
+            if let Ok(mut calc) = axtb_driver::Calculator::new(&req) {
+                rows = self
+                    .basis_functions
+                    .map(|n| compute.orbitals.coefficient_rows(n))
+                    .unwrap_or_default();
+                let task_res = axtb_driver::Task::from_request(&axtb_driver::Request {
+                    gradient: false,
+                    hessian: false,
+                    bond_orders: compute.bond_orders,
+                    ..axtb_driver::Request::default()
+                });
+                if let Ok(mut task) = task_res {
+                    task.orbitals = !rows.is_empty();
+                    match calc.compute(&pos_bohr, &task) {
+                        Ok(resp) => {
+                            if let Some(xtb_e) = resp.energy
+                                && xtb_e.is_finite()
+                            {
+                                energy_terms.insert("xtb_sp.energy".into(), xtb_e);
+                            }
+                            if compute.orbitals != OrbitalOutput::None {
+                                match crate::engine::canonical_orbitals(
+                                    &resp, worker_m, self.uhf, &rows,
+                                ) {
+                                    Ok(orb) => orbitals = Some(orb),
+                                    Err(err) => {
+                                        eprintln!(
+                                            "mlip hybrid xTB orbitals skipped: {}",
+                                            err.message
+                                        );
+                                    }
+                                }
+                            }
+                            if let Some(scf) = &resp.scf {
+                                if let Some(gap) = scf.homo_lumo_gap
+                                    && gap.is_finite()
+                                    && gap >= 0.0
+                                {
+                                    homo_lumo_gap_ev = Some(gap * HARTREE_TO_EV);
+                                }
+                                if compute.bond_orders
+                                    && let Some(mat) = &scf.bond_orders
+                                {
+                                    let mut pairs = Vec::new();
+                                    let n = self.open.numbers.len();
+                                    for a in 0..n {
+                                        for b in (a + 1)..n {
+                                            let order = mat.data[a * mat.cols + b];
+                                            if order.is_finite()
+                                                && order >= protocol::BOND_ORDER_MIN
+                                            {
+                                                pairs.push(reshiki_qcdata::BondOrder {
+                                                    a: a as u32,
+                                                    b: b as u32,
+                                                    order,
+                                                });
+                                            }
+                                        }
+                                    }
+                                    bond_orders = Some(pairs);
+                                }
+                                if let Some(q) = &resp.charges
+                                    && q.len() == self.open.numbers.len()
+                                    && q.iter().all(|v| v.is_finite())
+                                {
+                                    let mulliken = AtomicCharges {
+                                        scheme: ChargeScheme::Mulliken,
+                                        values: q.clone(),
+                                    };
+                                    // Put Mulliken charges first so ESP & charge views use them
+                                    // while preserving OrbMol latent charges in `extra_charges`.
+                                    if let Some(latent) = charges.replace(mulliken) {
+                                        extra_charges.push(latent);
+                                    }
+                                }
+                                if let Some(dip) = resp.dipole
+                                    && dip.iter().all(|v| v.is_finite())
+                                {
+                                    dipole_e_bohr = Some(dip);
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "mlip hybrid xTB single-point failed (keeping MLIP result): {err}"
+                            );
+                        }
+                    }
+                }
+            } else {
+                eprintln!("mlip hybrid xTB setup failed (keeping MLIP result)");
+            }
+        }
+
+        let mut arrays = Vec::new();
+        let axes = (3 * self.open.numbers.len()) as u32;
+        let mut announce = |name, shape: [u32; 2], count| {
+            if count > 0 {
+                arrays.push(ArrayHeader {
+                    name,
+                    shape,
+                    chunks: protocol::chunk_count(count),
+                });
+            }
+        };
+        announce(ArrayName::Hessian, [axes, axes], hessian.len());
+        announce(
+            ArrayName::NormalModes,
+            [
+                vibrations.as_ref().map_or(0, |v| v.frequencies_cm1.len()) as u32,
+                axes,
+            ],
+            normal_modes.len(),
+        );
+        if let Some(orb) = &orbitals {
+            announce(
+                ArrayName::CoefficientsAlpha,
+                [rows.len() as u32, self.basis_functions.unwrap_or(0)],
+                orb.alpha.coefficients.len(),
+            );
+            if let Beta::Unrestricted(beta) = &orb.beta {
+                announce(
+                    ArrayName::CoefficientsBeta,
+                    [rows.len() as u32, self.basis_functions.unwrap_or(0)],
+                    beta.coefficients.len(),
+                );
+            }
+        }
+
+        let numerics = self.model.device_description();
+        self.positions_ang = pos_ang;
+        Ok(Computed {
+            method: Method::Mlip,
+            conventions: self.open.conventions,
+            engine_conventions: "orb-fp32".into(),
+            numerics,
+            settings: self.settings.clone(),
+            energy,
+            energy_terms,
+            gradient,
+            charges,
+            extra_charges,
+            dipole_e_bohr,
+            quadrupole_e_bohr2: None,
+            bond_orders,
+            orbitals,
+            homo_lumo_gap_ev,
+            near_degenerate: protocol::is_near_degenerate(homo_lumo_gap_ev),
+            scf: None,
+            composite: None,
+            gfnff: None,
+            hessian_method,
+            vibrations,
+            thermo: thermo_result,
+            arrays,
+            seconds: started.elapsed().as_secs_f64(),
+            hessian,
+            dipole_derivatives: Vec::new(),
+            normal_modes,
+        })
+    }
+}

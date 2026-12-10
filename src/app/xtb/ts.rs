@@ -81,6 +81,8 @@ pub(super) struct Request {
     plan: TsPlan,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub images: usize,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
     retry: Option<Retry>,
 }
 
@@ -791,6 +793,8 @@ impl App {
             threads: 1,
             tight: false,
             fixed: vec![],
+            mlip_model: None,
+            mlip_electronic: None,
         };
         let mut bonds = card::BondChanges::from_plan(&self.tab.doc, &plan);
         bonds.0.automatic = match retry {
@@ -815,6 +819,17 @@ impl App {
             reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
             endpoint_complex: Some(plan.shape != (1, 1)),
         };
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let mlip = (method == XtbMethod::Mlip)
+            .then(|| self.appearance.mlip.to_worker_open(None, None))
+            .flatten();
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if method == XtbMethod::Mlip && mlip.is_none() {
+            self.status =
+                "Install an ML Potential checkpoint in Settings → Calculations first.".into();
+            self.error = true;
+            return Task::none();
+        }
         self.xtb_begin(super::Request {
             atoms: plan.start_atoms.clone(),
             config,
@@ -833,6 +848,8 @@ impl App {
                 plan,
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 images,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                mlip,
                 retry,
             }),
         })

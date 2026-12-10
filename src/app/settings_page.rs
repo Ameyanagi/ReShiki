@@ -76,7 +76,7 @@ impl Section {
                 "Pictures and ChemDraw files that Copy, Copy image, Copy as and file export write."
             }
             Self::Names => "Chemical names, molecular weight and Check drawing.",
-            Self::Calculations => "Units in calculation results.",
+            Self::Calculations => "Units and machine learning potentials.",
             Self::Assistant => "The model, and how its edits reach the drawing.",
             Self::Updates => "How ReShiki finds new versions.",
         }
@@ -114,6 +114,8 @@ pub enum Action {
     CloseUps(Drawing, Result<Vec<image::Handle>, String>),
     /// Put the section's preferences back to the built-in ones.
     Restore(Section),
+    /// Machine learning potential model setup, download, and device preferences.
+    Mlip(super::mlip::Action),
 }
 
 /// A drawing at a revision: its tab, file epoch, revision and label
@@ -282,7 +284,13 @@ fn restored(section: Section, a: &Settings) -> Settings {
             a.iupac_style_notes = d.iupac_style_notes;
             a.write_unknown_stereo = d.write_unknown_stereo;
         }
-        Section::Calculations => a.energy_unit = d.energy_unit,
+        Section::Calculations => {
+            a.energy_unit = d.energy_unit;
+            a.mlip.device = d.mlip.device;
+            a.mlip.low_memory = d.mlip.low_memory;
+            a.mlip.electronic_properties = d.mlip.electronic_properties;
+            a.mlip.electronic_method = d.mlip.electronic_method;
+        }
         Section::Assistant | Section::Updates => {}
     }
     a
@@ -331,6 +339,8 @@ pub(super) struct State {
     rendering_close_ups: Option<Drawing>,
     /// The last failed save of a preference, and the section it shows in.
     save_error: Option<(Section, String)>,
+    /// Live MLIP downloader, hardware probe, and setup feedback.
+    pub(super) mlip: super::mlip::State,
 }
 
 /// Command+, (Ctrl+, on Windows and Linux).
@@ -357,7 +367,10 @@ impl App {
                 self.commands.open = false;
                 self.palette = None;
                 self.context_menu = None;
-                return iced::widget::operation::focus(SEARCH);
+                return Task::batch([
+                    iced::widget::operation::focus(SEARCH),
+                    self.mlip_probe_hardware_if_needed(),
+                ]);
             }
             Action::Close => {
                 settings.open = false;
@@ -368,11 +381,16 @@ impl App {
             Action::Section(section) => {
                 settings.section = section;
                 settings.query.clear();
-                return iced::widget::operation::snap_to(
+                let snap = iced::widget::operation::snap_to(
                     PANE,
                     iced::widget::operation::RelativeOffset::START,
                 );
+                if section == Section::Calculations {
+                    return Task::batch([snap, self.mlip_probe_hardware_if_needed()]);
+                }
+                return snap;
             }
+            Action::Mlip(action) => return self.mlip_settings_action(action),
             Action::Query(query) => settings.query = query,
             Action::NewCanvas(theme) => {
                 self.appearance.canvas_theme = theme;
@@ -830,19 +848,31 @@ impl App {
                     ),
                 ],
             )],
-            Section::Calculations => vec![(
-                None,
-                vec![Item::choice(
-                    "Energy unit",
-                    "Relative energies in xTB results and exports.",
-                    choices(
-                        "settings-energy-unit",
-                        &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
-                        a.energy_unit,
-                        |unit| Message::Settings(Action::EnergyUnit(unit)),
-                    ),
-                )],
-            )],
+            Section::Calculations => {
+                let mut groups = vec![(
+                    None,
+                    vec![Item::choice(
+                        "Energy unit",
+                        "Relative energies in calculation results and exports.",
+                        choices(
+                            "settings-energy-unit",
+                            &EnergyUnit::ALL.map(|unit| (unit, unit.label().to_owned())),
+                            a.energy_unit,
+                            |unit| Message::Settings(Action::EnergyUnit(unit)),
+                        ),
+                    )],
+                )];
+                #[cfg(not(target_arch = "wasm32"))]
+                groups.push((
+                    Some("Machine Learning Potentials"),
+                    vec![Item::wide(
+                        "Models & compute",
+                        "OrbMol / Orb-v3 weights, ★ default model, GPU/CPU routing and xTB electronic properties.",
+                        self.mlip_settings_panel(),
+                    )],
+                ));
+                groups
+            }
             Section::CopyExport => vec![
                 (
                     Some("Background · PNG, SVG, PDF and EMF"),

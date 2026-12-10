@@ -19,6 +19,9 @@ pub(super) const IRC_RETURNS_TO_REACTANT: &str = "IRC reaches the reactant on bo
 /// Use the saved calculation's electronic method throughout its presentation.
 pub(in crate::app::xtb) fn method_name(result: &CalcResult) -> &str {
     if let reshiki::qcdata::Settings::Xtb(settings) = &result.settings {
+        if let Some(mlip) = &settings.mlip {
+            return &mlip.model_name;
+        }
         return settings.method.label();
     }
     if let Some(search) = super::saved_search(result) {

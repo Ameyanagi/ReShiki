@@ -182,6 +182,7 @@ pub(in crate::app::xtb) fn searched(method: &str) -> CalcResult {
             threads: None,
             convergence: None,
             fixed_atoms: vec![],
+            mlip: None,
         }),
         provenance: Provenance {
             program: "axtb".into(),

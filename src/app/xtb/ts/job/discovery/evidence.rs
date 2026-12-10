@@ -59,6 +59,7 @@ fn manual_captured_claisen_retains_the_unexpected_conformer_and_searches_its_gap
             gfnff: None,
             threads: 1,
             heap_bytes: limits.heap_bytes,
+            mlip: None,
         },
         limits,
         cancel.clone(),

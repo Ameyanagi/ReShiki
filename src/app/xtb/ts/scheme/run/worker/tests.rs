@@ -72,6 +72,7 @@ fn request() -> Request {
         retry: None,
         cache: Vec::new(),
         serial: 1,
+        mlip: None,
     }
 }
 
@@ -209,6 +210,7 @@ impl Backend for Fake {
             let native = Native {
                 executable: PathBuf::from("/this/path/must/not/be/executed"),
                 threads: 1,
+                mlip: None,
             };
             return native.compute_species(job, cancel, minimum, |input| {
                 let mut frame = input.clone();
@@ -590,6 +592,7 @@ fn seeded_stereo_uses_the_original_drawn_copy_before_reusing_its_energy() {
             &doc,
             &plan,
             XtbMethod::Gfn2Xtb,
+            None,
             &[StepOptions::default(); 2],
         );
         assert_eq!(state.cache.len(), usize::from(!inverted));
@@ -632,6 +635,7 @@ fn rejected_seed_cannot_supply_energy_when_the_fresh_optimization_also_changes_s
         &doc,
         &plan,
         XtbMethod::Gfn2Xtb,
+        None,
         &[StepOptions::default(); 2],
     );
     assert!(state.cache.is_empty());
@@ -879,6 +883,7 @@ fn cache_seeding_finds_an_eligible_result_on_a_later_drawn_copy() {
         &doc,
         &plan,
         XtbMethod::Gfn2Xtb,
+        None,
         &[StepOptions::default(); 2],
     );
     assert_eq!(state.cache.len(), 1);
@@ -1193,6 +1198,7 @@ fn native_jobs_check_cancellation_before_any_worker_can_be_spawned() {
     let native = Native {
         executable: PathBuf::from("/this/path/must/not/be/executed"),
         threads: 1,
+        mlip: None,
     };
     let cancel = Cancel::default();
     cancel.cancel();

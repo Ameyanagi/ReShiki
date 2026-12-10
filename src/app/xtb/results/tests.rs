@@ -48,6 +48,7 @@ fn optimized(full: bool) -> CalcResult {
             threads: Some(4),
             convergence: Some(Convergence::Tight),
             fixed_atoms: vec![0],
+            mlip: None,
         }),
         provenance: Provenance {
             program: "axtb".into(),
@@ -1032,6 +1033,8 @@ fn recalculate_reads_the_settings_the_result_stored() {
             threads: 3,
             tight: false,
             fixed: vec![],
+            mlip_model: None,
+            mlip_electronic: None,
         })
     );
     // GBSA, a solvent the card does not list, or an imported job: no rerun.
@@ -1072,4 +1075,39 @@ fn recalculate_reads_the_settings_the_result_stored() {
         config(&conformers, &frame, &[], 3).unwrap().task,
         CardTask::Conformers
     );
+}
+
+#[test]
+fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
+    let mut res = optimized(false);
+    assert_eq!(title(Some(&res), None), "xTB results");
+    assert_eq!(limitations(&res), LIMITATIONS);
+
+    if let Settings::Xtb(settings) = &mut res.settings {
+        settings.method = qcdata::XtbMethod::Mlip;
+        settings.mlip = Some(Box::new(qcdata::MlipSettings {
+            model_id: "orbmol-v2-compact".into(),
+            model_name: "OrbMol-v2 Compact".into(),
+            weights_sha256: None,
+            backend: Some("metal-fp32".into()),
+            electronic_properties: None,
+        }));
+    }
+    assert_eq!(title(Some(&res), None), "ML Potential results");
+    assert_eq!(
+        title(Some(&res), Some("HCN -> HNC")),
+        "ML Potential results · HCN -> HNC"
+    );
+    let plain = limitations(&res);
+    assert!(plain.contains("ML potential"), "{plain}");
+    assert!(plain.contains("enable hybrid xTB"), "{plain}");
+
+    if let Settings::Xtb(settings) = &mut res.settings
+        && let Some(mlip) = settings.mlip.as_deref_mut()
+    {
+        mlip.electronic_properties = Some(qcdata::XtbMethod::Gfn2Xtb);
+    }
+    let hybrid = limitations(&res);
+    assert!(hybrid.contains("GFN2-xTB"), "{hybrid}");
+    assert!(hybrid.contains("ML energy kept"), "{hybrid}");
 }

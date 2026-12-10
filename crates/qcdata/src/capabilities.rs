@@ -9,7 +9,7 @@ use crate::{
     MAX_TS_ATOMS, SolventCorrection, Task, XtbSettings,
 };
 
-/// An xTB engine method.
+/// An xTB or MLIP calculation method.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum XtbMethod {
@@ -20,6 +20,8 @@ pub enum XtbMethod {
     GfnFf,
     /// g-xTB 2.0.1 (Froitzheim et al. 2025) \[Froitzheim2025gxTB\].
     GXtb,
+    /// Machine learning interatomic potential (OrbMol / Orb-v3 conservative).
+    Mlip,
 }
 
 /// Tasks and outputs a method supports.
@@ -66,25 +68,26 @@ impl XtbMethod {
             Self::Gfn2Xtb => "GFN2-xTB",
             Self::GfnFf => "GFN-FF",
             Self::GXtb => "g-xTB",
+            Self::Mlip => "ML Potential",
         }
     }
 
     /// Return the supported tasks, outputs, and solvent treatment.
     pub const fn capabilities(self) -> Capabilities {
-        let electronic = !matches!(self, Self::GfnFf);
+        let electronic = matches!(self, Self::Gfn2Xtb | Self::GXtb);
         Capabilities {
             energy: true,
             gradient: true,
             optimize: true,
             hessian: true,
             conformers: true,
-            transition_state: electronic,
+            transition_state: matches!(self, Self::Gfn2Xtb | Self::GXtb | Self::Mlip),
             orbitals: electronic,
             bond_orders: electronic,
-            open_shell: electronic,
+            open_shell: matches!(self, Self::Gfn2Xtb | Self::GXtb | Self::Mlip),
             solvent: match self {
                 Self::Gfn2Xtb => SolventSupport::Native,
-                Self::GfnFf => SolventSupport::None,
+                Self::GfnFf | Self::Mlip => SolventSupport::None,
                 Self::GXtb => SolventSupport::Gfn2Correction,
             },
         }
@@ -173,17 +176,23 @@ pub fn check_calculation(
                 ));
             }
             (SolventSupport::None, _) => {
-                return Err(Error::Unsupported("GFN-FF does not support solvent".into()));
+                return Err(Error::Unsupported(format!(
+                    "{} does not support solvent",
+                    settings.method.label()
+                )));
             }
         }
     }
-    if settings.method == XtbMethod::GfnFf
+    if matches!(settings.method, XtbMethod::GfnFf | XtbMethod::Mlip)
         && (settings.electronic_temperature_k.is_some()
             || settings.accuracy.is_some()
             || settings.max_iterations.is_some()
             || !settings.scf_retries.is_empty())
     {
-        return Err(Error::Unsupported("GFN-FF takes no SCF settings".into()));
+        return Err(Error::Unsupported(format!(
+            "{} takes no SCF settings",
+            settings.method.label()
+        )));
     }
     // 0 K is valid (g-xTB's default); an accuracy is a positive multiplier.
     if settings
@@ -249,10 +258,39 @@ pub fn check_calculation(
             "only GFN-FF accepts a reference topology".into(),
         ));
     }
-    if orbitals != OrbitalRequest::None && !capabilities.orbitals {
-        return Err(Error::Unsupported(
-            "GFN-FF does not provide orbitals".into(),
+    if settings.method == XtbMethod::Mlip {
+        let mlip = settings
+            .mlip
+            .as_ref()
+            .ok_or_else(|| Error::Invalid("ML Potential requires MLIP model metadata".into()))?;
+        if mlip.model_name.trim().is_empty() {
+            return Err(Error::Invalid(
+                "ML Potential model name must not be empty".into(),
+            ));
+        }
+        if let Some(ep) = mlip.electronic_properties
+            && !matches!(ep, XtbMethod::Gfn2Xtb | XtbMethod::GXtb)
+        {
+            return Err(Error::Invalid(
+                "MLIP electronic properties must use GFN2-xTB or g-xTB".into(),
+            ));
+        }
+    } else if settings.mlip.is_some() {
+        return Err(Error::Invalid(
+            "only ML Potential accepts MLIP settings".into(),
         ));
+    }
+    let provides_orbitals = capabilities.orbitals
+        || settings
+            .mlip
+            .as_ref()
+            .and_then(|m| m.electronic_properties)
+            .is_some();
+    if orbitals != OrbitalRequest::None && !provides_orbitals {
+        return Err(Error::Unsupported(format!(
+            "{} does not provide orbitals",
+            settings.method.label()
+        )));
     }
     if let OrbitalRequest::Rows { n_ao, rows } = orbitals {
         if n_ao == 0 {
@@ -306,6 +344,7 @@ mod tests {
             max_iterations: None,
             scf_retries: vec![],
             gfnff: None,
+            mlip: None,
             threads: None,
             convergence: Default::default(),
             fixed_atoms: vec![],

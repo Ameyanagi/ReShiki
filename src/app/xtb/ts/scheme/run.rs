@@ -280,18 +280,20 @@ impl State {
         doc: &Document,
         plan: &Plan,
         method: XtbMethod,
+        mlip_model: Option<&str>,
         options: &[StepOptions],
     ) {
         let frequencies = frequency_species(plan, options, 0..plan.steps.len());
         for (index, species) in plan.species.iter().enumerate() {
             let lookup = |frequencies| {
                 species.instances.iter().find_map(|atoms| {
-                    crate::app::xtb::ts::energy::scheme_reusable(
+                    crate::app::xtb::ts::energy::scheme_reusable_with_mlip(
                         doc,
                         atoms,
                         species.charge,
                         species.multiplicity,
                         method,
+                        mlip_model,
                         frequencies,
                     )
                     .filter(|(frame, _, launch)| {
@@ -438,6 +440,7 @@ impl State {
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         &mut self,
         plan: &Plan,
@@ -446,6 +449,7 @@ impl State {
         inputs: Vec<Result<Option<TsInput>, String>>,
         threads: u32,
         retry: Option<usize>,
+        mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
     ) -> iced::futures::channel::mpsc::UnboundedReceiver<Event> {
         self.cancel();
         self.serial = NEXT_SERIAL.fetch_add(1, Ordering::Relaxed);
@@ -486,6 +490,7 @@ impl State {
                 retry,
                 cache: self.request_cache(plan, method, retry.is_some()),
                 serial: self.serial,
+                mlip,
             },
             cancel,
         )

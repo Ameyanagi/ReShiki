@@ -202,6 +202,8 @@ impl App {
             threads: self.xtb.settings.threads(),
             tight: false,
             fixed: vec![],
+            mlip_model: None,
+            mlip_electronic: None,
         };
         let job = xtb::job(&config, &frame, vec![]);
         let cancel = Cancel::default();

@@ -139,21 +139,24 @@ fn selected_method_is_required_for_reuse_and_all_total_terms() {
         &frame,
         &reactant,
         CalcTask::Optimize,
-        qcdata::XtbMethod::GXtb
+        qcdata::XtbMethod::GXtb,
+        None,
     ));
     assert!(!matching(
         &gxtb,
         &frame,
         &product,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
     assert!(matching(
         &gxtb,
         &frame,
         &product,
         CalcTask::Optimize,
-        qcdata::XtbMethod::GXtb
+        qcdata::XtbMethod::GXtb,
+        None,
     ));
     assert!(
         totals(
@@ -172,6 +175,47 @@ fn selected_method_is_required_for_reuse_and_all_total_terms() {
     assert_eq!(total.method, qcdata::XtbMethod::GXtb);
     assert!(total.line(EnergyUnit::default()).contains("g-xTB"));
     assert_eq!(total.energy, 0.);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn mlip_reuse_requires_matching_model_id() {
+    let (frame, mut v2) = result(-1.0);
+    if let qcdata::Settings::Xtb(settings) = &mut v2.settings {
+        settings.method = qcdata::XtbMethod::Mlip;
+        settings.mlip = Some(Box::new(qcdata::MlipSettings {
+            model_id: "orbmol-v2-compact".into(),
+            model_name: "OrbMol-v2 Compact".into(),
+            weights_sha256: None,
+            backend: Some("metal-fp32".into()),
+            electronic_properties: None,
+        }));
+    }
+    let reactant = species(false, 1);
+    assert!(matching(
+        &v2,
+        &frame,
+        &reactant,
+        CalcTask::Optimize,
+        qcdata::XtbMethod::Mlip,
+        Some("orbmol-v2-compact"),
+    ));
+    assert!(!matching(
+        &v2,
+        &frame,
+        &reactant,
+        CalcTask::Optimize,
+        qcdata::XtbMethod::Mlip,
+        Some("orb-v3-direct-20-omat"),
+    ));
+    assert!(!matching(
+        &v2,
+        &frame,
+        &reactant,
+        CalcTask::Optimize,
+        qcdata::XtbMethod::Mlip,
+        None,
+    ));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -195,7 +239,8 @@ fn failed_or_unconverged_terms_never_produce_reaction_totals() {
             &frame,
             &reactant_species,
             CalcTask::Optimize,
-            qcdata::XtbMethod::Gfn2Xtb
+            qcdata::XtbMethod::Gfn2Xtb,
+            None,
         ));
         assert!(
             totals(
@@ -253,14 +298,16 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
         &frame,
         &species,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
     assert!(!matching(
         &result,
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
     assert!(!matching(
         &result,
@@ -270,7 +317,8 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
         },
         &species,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
     assert!(!matching(
         &result,
@@ -280,7 +328,8 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
         },
         &species,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
     for change in 0..7 {
         let mut result = result.clone();
@@ -305,7 +354,8 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
             &frame,
             &species,
             CalcTask::Optimize,
-            qcdata::XtbMethod::Gfn2Xtb
+            qcdata::XtbMethod::Gfn2Xtb,
+            None,
         ));
     }
     let mut single_point = result;
@@ -315,7 +365,8 @@ fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_conver
         &frame,
         &species,
         CalcTask::Optimize,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
 }
 
@@ -351,7 +402,8 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
     if let qcdata::Settings::Xtb(settings) = &mut result.settings {
         settings.convergence = Some(qcdata::Convergence::Tight);
@@ -361,7 +413,8 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
     for change in 0..6 {
         let mut changed = result.clone();
@@ -380,7 +433,8 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
                 &frame,
                 &species,
                 CalcTask::OptFreq,
-                qcdata::XtbMethod::Gfn2Xtb
+                qcdata::XtbMethod::Gfn2Xtb,
+                None,
             ),
             "thermochemistry override {change} must not be reused"
         );
@@ -392,7 +446,8 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
 
     let mut isotopologue = result.clone();
@@ -405,7 +460,8 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &labelled_frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
     isotopologue.thermo.as_mut().unwrap().symmetry_number = 1;
     assert!(matching(
@@ -413,7 +469,8 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &labelled_frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
 
     result.vibrations = None;
@@ -422,7 +479,8 @@ fn optfreq_reuse_requires_all_thermochemistry_settings_and_known_tight_convergen
         &frame,
         &species,
         CalcTask::OptFreq,
-        qcdata::XtbMethod::Gfn2Xtb
+        qcdata::XtbMethod::Gfn2Xtb,
+        None,
     ));
 }
 

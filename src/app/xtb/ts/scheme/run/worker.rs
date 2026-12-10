@@ -23,6 +23,7 @@ pub(super) struct Request {
     pub retry: Option<usize>,
     pub cache: Vec<Cached>,
     pub serial: u64,
+    pub mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
 }
 
 pub(super) fn start(request: Request, cancel: Cancel) -> mpsc::UnboundedReceiver<Event> {
@@ -38,6 +39,7 @@ pub(super) fn start(request: Request, cancel: Cancel) -> mpsc::UnboundedReceiver
                     let mut backend = Native {
                         executable,
                         threads: request.threads,
+                        mlip: request.mlip.clone(),
                     };
                     calculate(&request, &mut backend, &cancel, |kind| {
                         if tx.unbounded_send(Event { serial, kind }).is_err() {
@@ -267,8 +269,11 @@ fn calculate(
     cancel: &Cancel,
     mut emit: impl FnMut(EventKind),
 ) -> Result<(), String> {
-    if !matches!(request.method, XtbMethod::Gfn2Xtb | XtbMethod::GXtb) {
-        return Err("Scheme calculations require GFN2-xTB or g-xTB".into());
+    if !matches!(
+        request.method,
+        XtbMethod::Gfn2Xtb | XtbMethod::GXtb | XtbMethod::Mlip
+    ) {
+        return Err("Scheme calculations require GFN2-xTB, g-xTB, or ML Potential".into());
     }
     if request.options.len() != request.plan.steps.len()
         || request.inputs.len() != request.plan.steps.len()
@@ -572,6 +577,7 @@ fn calculate(
 struct Native {
     executable: PathBuf,
     threads: u32,
+    mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
 }
 
 impl Native {
@@ -652,8 +658,13 @@ impl Native {
             threads: self.threads.max(1),
             tight: true,
             fixed: Vec::new(),
+            mlip_model: None,
+            mlip_electronic: None,
         };
         let mut job = xtb::job(&config, input, Vec::new());
+        job.mlip = (method == XtbMethod::Mlip)
+            .then(|| self.mlip.clone())
+            .flatten();
         job.frequencies = frequencies;
         let started = Instant::now();
         let report = driver::run(&self.executable, job, cancel, |_| {})
@@ -854,6 +865,9 @@ impl Backend for Native {
             context,
             plan: input.plan.clone(),
             images: input.images,
+            mlip: (method == XtbMethod::Mlip)
+                .then(|| self.mlip.clone())
+                .flatten(),
             retry: None,
         };
         let drawn = input

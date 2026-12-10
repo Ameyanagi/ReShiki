@@ -40,14 +40,22 @@ fn clear_lapack_overrides() -> Option<String> {
     ))
 }
 
+#[cfg(any(feature = "engine", feature = "mlip"))]
+enum ActiveSession {
+    #[cfg(feature = "engine")]
+    Xtb(Box<crate::engine::Session>),
+    #[cfg(feature = "mlip")]
+    Mlip(Box<crate::mlip_engine::MlipSession>),
+}
+
 #[derive(Default)]
 pub(crate) struct Worker {
     #[cfg(all(unix, feature = "engine"))]
     lapack_error: Option<String>,
-    #[cfg(feature = "engine")]
+    #[cfg(any(feature = "engine", feature = "mlip"))]
     opened: bool,
-    #[cfg(feature = "engine")]
-    session: Option<crate::engine::Session>,
+    #[cfg(any(feature = "engine", feature = "mlip"))]
+    session: Option<ActiveSession>,
 }
 
 impl Worker {
@@ -75,7 +83,7 @@ impl Worker {
         }
     }
 
-    #[cfg(feature = "engine")]
+    #[cfg(any(feature = "engine", feature = "mlip"))]
     fn respond(
         &mut self,
         request: Request,
@@ -83,13 +91,15 @@ impl Worker {
     ) -> Result<bool, protocol::FrameError> {
         let id = request.id;
         match request.op {
-            RequestOp::Hello {} => respond(writer, id, Ok(crate::engine::hello()))?,
+            RequestOp::Hello {} => {
+                #[cfg(feature = "engine")]
+                let hello = crate::engine::hello();
+                #[cfg(all(not(feature = "engine"), feature = "mlip"))]
+                let hello = crate::mlip_engine::hello_only_mlip();
+                respond(writer, id, Ok(hello))?;
+            }
             RequestOp::Open(open) => {
                 let result = (|| {
-                    #[cfg(unix)]
-                    if let Some(message) = &self.lapack_error {
-                        return Err(ResponseError::new(ErrorKind::Unavailable, message));
-                    }
                     if std::mem::replace(&mut self.opened, true) {
                         return Err(ResponseError::new(
                             ErrorKind::State,
@@ -97,9 +107,39 @@ impl Worker {
                         ));
                     }
                     let heap_bytes = open.heap_budget()?;
-                    let (session, opened) = crate::engine::Session::open(open, heap_bytes)?;
-                    self.session = Some(session);
-                    Ok(opened)
+                    if open.method == protocol::Method::Mlip {
+                        #[cfg(feature = "mlip")]
+                        {
+                            let (session, opened) =
+                                crate::mlip_engine::MlipSession::open(open, heap_bytes)?;
+                            self.session = Some(ActiveSession::Mlip(Box::new(session)));
+                            return Ok(opened);
+                        }
+                        #[cfg(not(feature = "mlip"))]
+                        {
+                            return Err(ResponseError::new(
+                                ErrorKind::Unavailable,
+                                "ML Potential support is not included in this build",
+                            ));
+                        }
+                    }
+                    #[cfg(feature = "engine")]
+                    {
+                        #[cfg(unix)]
+                        if let Some(message) = &self.lapack_error {
+                            return Err(ResponseError::new(ErrorKind::Unavailable, message));
+                        }
+                        let (session, opened) = crate::engine::Session::open(open, heap_bytes)?;
+                        self.session = Some(ActiveSession::Xtb(Box::new(session)));
+                        Ok(opened)
+                    }
+                    #[cfg(not(feature = "engine"))]
+                    {
+                        Err(ResponseError::new(
+                            ErrorKind::Unavailable,
+                            "xTB is not included in this build",
+                        ))
+                    }
                 })();
                 respond(writer, id, result)?;
             }
@@ -108,7 +148,12 @@ impl Worker {
                     let session = self.session.as_mut().ok_or_else(|| {
                         ResponseError::new(ErrorKind::State, "compute requires an open session")
                     })?;
-                    session.compute(compute)
+                    match session {
+                        #[cfg(feature = "engine")]
+                        ActiveSession::Xtb(s) => s.compute(compute),
+                        #[cfg(feature = "mlip")]
+                        ActiveSession::Mlip(s) => s.compute(compute),
+                    }
                 })();
                 match result {
                     Ok(computed) => {
@@ -129,7 +174,7 @@ impl Worker {
         Ok(false)
     }
 
-    #[cfg(not(feature = "engine"))]
+    #[cfg(not(any(feature = "engine", feature = "mlip")))]
     fn respond(
         &mut self,
         request: Request,

@@ -24,6 +24,18 @@ pub(super) fn orbitals(
         qcdata::XtbMethod::Gfn2Xtb => Method::Gfn2,
         qcdata::XtbMethod::GXtb => Method::Gxtb,
         qcdata::XtbMethod::GfnFf => return Err("GFN-FF has no orbitals".into()),
+        qcdata::XtbMethod::Mlip => {
+            match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
+                Some(qcdata::XtbMethod::Gfn2Xtb) => Method::Gfn2,
+                Some(qcdata::XtbMethod::GXtb) => Method::Gxtb,
+                _ => {
+                    return Err(
+                        "ML Potential results need single-point xTB electronic properties to render orbitals"
+                            .into(),
+                    );
+                }
+            }
+        }
     };
     let limits = Limits::default();
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -45,6 +57,7 @@ pub(super) fn orbitals(
             retries: settings.scf_retries.clone(),
         },
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };

@@ -58,6 +58,8 @@ pub(crate) enum Action {
     Page(Page),
     Task(CalcTask),
     Method(qcdata::XtbMethod),
+    MlipModel(Option<String>),
+    MlipElectronic(Option<bool>),
     Charge(String),
     Unpaired(String),
     Solvent(Option<&'static str>),
@@ -423,9 +425,10 @@ pub(super) fn is_progress(message: &Message) -> bool {
 /// Why this build cannot calculate, if it cannot.
 pub(super) fn unavailable() -> Option<&'static str> {
     #[cfg(target_arch = "wasm32")]
-    return Some("xTB calculations run in the desktop app.");
+    return Some("xTB and ML Potential calculations run in the desktop app.");
     #[cfg(not(target_arch = "wasm32"))]
-    (!reshiki_xtb_worker::INCLUDED).then_some("This build does not include the xTB engine.")
+    (!(reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED))
+        .then_some("This build does not include a calculation engine.")
 }
 
 impl App {
@@ -533,6 +536,8 @@ impl App {
                     Action::Threads(threads) => settings.threads = threads,
                     Action::Advanced => settings.advanced = !settings.advanced,
                     Action::Method(method) => settings.method = method,
+                    Action::MlipModel(model) => settings.mlip_model = model,
+                    Action::MlipElectronic(ep) => settings.mlip_electronic = ep,
                     Action::Accuracy(value) => settings.accuracy = value,
                     Action::Temperature(value) => settings.temperature = value,
                     Action::Iterations(value) => settings.iterations = value,
@@ -1118,8 +1123,28 @@ impl App {
             });
         }
         let fixed = fixed_indices(&launch.atoms, &config.fixed).collect();
-        let job = job(config, &launch.frame, fixed);
-        run.label = format!("xTB · {}", state::formula(&launch.frame.numbers));
+        let mlip = (config.method == qcdata::XtbMethod::Mlip)
+            .then(|| {
+                self.appearance
+                    .mlip
+                    .to_worker_open(config.mlip_model.as_deref(), config.mlip_electronic)
+            })
+            .flatten();
+        if config.method == qcdata::XtbMethod::Mlip && mlip.is_none() {
+            self.xtb_fail(state::Failure::Other(
+                "No ML Potential weights are installed. Download or select a .safetensors file in Settings → Calculations."
+                    .into(),
+            ));
+            return Task::none();
+        }
+        let mut job = job(config, &launch.frame, fixed);
+        job.mlip = mlip;
+        let method_tag = job
+            .mlip
+            .as_ref()
+            .map(|m| m.model_name.as_str())
+            .unwrap_or("xTB");
+        run.label = format!("{method_tag} · {}", state::formula(&launch.frame.numbers));
         run.launch = Some(launch);
         run.revision = (epoch, revision);
         run.started = iced::time::Instant::now();
@@ -1467,10 +1492,18 @@ impl App {
                 self.tab.xtb.palette.view = results::View::Vibrations;
             }
         }
+        let status_prefix = match &pending.result.settings {
+            qcdata::Settings::Xtb(s) if s.method == qcdata::XtbMethod::Mlip => s
+                .mlip
+                .as_ref()
+                .map(|m| m.model_name.as_str())
+                .unwrap_or("ML Potential"),
+            _ => "xTB",
+        };
         if applied {
             let energy = pending.line.split(" · ").next().unwrap_or_default();
             self.xtb_set_molecule_status(
-                format!("Applied xTB geometry · {energy} · ⌘Z undoes"),
+                format!("Applied {status_prefix} geometry · {energy} · ⌘Z undoes"),
                 &pending.launch.atoms,
             );
         } else if let Some(arrow) = reaction_arrow {
@@ -1479,7 +1512,10 @@ impl App {
                 Some((arrow, ts::card::Status::TransitionState, status.clone()));
             self.status = status;
         } else {
-            self.xtb_set_molecule_status(format!("xTB · {}", pending.line), &pending.launch.atoms);
+            self.xtb_set_molecule_status(
+                format!("{status_prefix} · {}", pending.line),
+                &pending.launch.atoms,
+            );
         }
         self.tab.xtb.outcome = Some(Outcome::Done {
             atoms: pending.launch.atoms.into_iter().flatten().collect(),
@@ -1601,6 +1637,7 @@ pub(super) fn job(config: &state::Config, frame: &Frame, fixed: Vec<usize>) -> r
         fixed,
         tight: config.tight,
         topology: None,
+        mlip: None,
         max_steps: None,
         properties: None,
         thermo: Default::default(),

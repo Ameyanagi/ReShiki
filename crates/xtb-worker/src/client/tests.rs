@@ -116,6 +116,7 @@ fn manual_profile_warm_gradient_roundtrips() -> std::result::Result<(), Box<dyn 
         solvent: None,
         scf: Default::default(),
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };
@@ -211,7 +212,7 @@ fn diagnostics_keep_the_last_four_kibibytes() {
 #[test]
 fn hello_metadata_requires_exact_v2_capabilities_and_limits() {
     let mut hello: Hello = serde_json::from_value(json!({
-        "protocol": 2, "engine": null, "methods": [], "max_atoms": 500, "max_hessian_atoms": 200
+        "protocol": protocol::VERSION, "engine": null, "methods": [], "max_atoms": 500, "max_hessian_atoms": 200
     }))
     .unwrap();
     assert!(validate_hello(&hello).is_ok());

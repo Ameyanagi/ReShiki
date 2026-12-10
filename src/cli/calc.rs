@@ -116,6 +116,7 @@ pub(super) fn run(
         solvent: command.solvent,
         scf: command.scf.unwrap_or_default(),
         gfnff: None,
+        mlip: None,
         threads: command.threads,
         heap_bytes: limits.heap_bytes,
     };

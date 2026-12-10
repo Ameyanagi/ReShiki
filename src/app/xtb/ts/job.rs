@@ -167,9 +167,12 @@ fn run(
     let started = Instant::now();
     let plan = &request.plan;
     let method = request.method;
-    if !matches!(method, qcdata::XtbMethod::Gfn2Xtb | qcdata::XtbMethod::GXtb) {
+    if !matches!(
+        method,
+        qcdata::XtbMethod::Gfn2Xtb | qcdata::XtbMethod::GXtb | qcdata::XtbMethod::Mlip
+    ) {
         return Err(Failure::Other(
-            "Transition-state calculations require GFN2-xTB or g-xTB".into(),
+            "Transition-state calculations require GFN2-xTB, g-xTB, or ML Potential".into(),
         ));
     }
     let images = match &path {
@@ -204,8 +207,8 @@ fn run(
     let masses = engine_masses(&launch.frame)?;
     let limits = Limits::default();
     let executable = std::env::current_exe().map_err(|error| Failure::Other(error.to_string()))?;
-    let open = worker_open(&launch.frame, method, limits);
-    let count = if refining {
+    let open = worker_open(&launch.frame, method, limits, request.mlip.clone());
+    let count = if refining || method == qcdata::XtbMethod::Mlip {
         1
     } else {
         worker_count(
@@ -342,6 +345,7 @@ fn run(
         checked,
         endpoint_thermo,
         method,
+        mlip: request.mlip.clone(),
         engine,
         changes: changes.in_reaction_direction(plan.start),
         evaluations,
@@ -461,7 +465,12 @@ fn endpoints(
 }
 
 /// Every potential in the pool retains this method for the lifetime of the search.
-pub(super) fn worker_open(frame: &Frame, method: qcdata::XtbMethod, limits: Limits) -> Open {
+pub(super) fn worker_open(
+    frame: &Frame,
+    method: qcdata::XtbMethod,
+    limits: Limits,
+    mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
+) -> Open {
     Open {
         numbers: frame.numbers.clone(),
         positions: frame.positions_angstrom.clone(),
@@ -473,7 +482,14 @@ pub(super) fn worker_open(frame: &Frame, method: qcdata::XtbMethod, limits: Limi
         solvent: None,
         scf: Default::default(),
         gfnff: None,
-        threads: 1,
+        mlip,
+        threads: if method == qcdata::XtbMethod::Mlip {
+            std::thread::available_parallelism()
+                .map(|n| n.get().min(4) as u32)
+                .unwrap_or(2)
+        } else {
+            1
+        },
         heap_bytes: limits.heap_bytes,
     }
 }
@@ -651,6 +667,7 @@ struct Completion<C = Computed> {
     checked: Result<C, ts::TsError>,
     endpoint_thermo: Option<EndpointThermo>,
     method: qcdata::XtbMethod,
+    mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
     engine: Engine,
     changes: Changes,
     evaluations: Vec<Evaluation>,
@@ -812,6 +829,7 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         checked,
         endpoint_thermo,
         method,
+        mlip,
         engine,
         changes,
         evaluations,
@@ -869,7 +887,7 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         }
         Err(ts::TsError::Cancelled) => return Err(failed(ts::TsError::Cancelled)),
         Err(error) => (
-            engine_candidate(&transition, &report, &engine, method),
+            engine_candidate(&transition, &report, &engine, method, mlip.as_ref()),
             Vec::new(),
             Some(format!("worker check failed: {error}")),
         ),
@@ -1242,6 +1260,7 @@ fn engine_candidate(
     report: &TsReport,
     engine: &Engine,
     method: qcdata::XtbMethod,
+    mlip_open: Option<&reshiki_xtb_worker::protocol::MlipOpen>,
 ) -> CalcResult {
     CalcResult {
         frame: frame.hash(),
@@ -1257,6 +1276,19 @@ fn engine_candidate(
             max_iterations: None,
             scf_retries: Vec::new(),
             gfnff: None,
+            mlip: (method == qcdata::XtbMethod::Mlip).then(|| {
+                Box::new(qcdata::MlipSettings {
+                    model_id: mlip_open
+                        .map(|m| m.model_id.clone())
+                        .unwrap_or_else(|| "mlip".into()),
+                    model_name: mlip_open
+                        .map(|m| m.model_name.clone())
+                        .unwrap_or_else(|| method.label().into()),
+                    weights_sha256: mlip_open.and_then(|m| m.weights_sha256.clone()),
+                    backend: None,
+                    electronic_properties: mlip_open.and_then(|m| m.electronic_properties),
+                })
+            }),
             threads: Some(1),
             convergence: None,
             fixed_atoms: Vec::new(),

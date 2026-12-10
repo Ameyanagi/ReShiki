@@ -20,8 +20,10 @@ rdkit-reference = [
 ]
 # Opt-in state observation for disposable compositor integration tests.
 wayland-qa = ["reshiki-linux/wayland-qa"]
-# Off by default. Native desktop releases enable it. Library crates never enable it.
-xtb = ["reshiki-xtb-worker/engine"]
+# Off by default. Native desktop releases enable it (includes both xTB and MLIP). Library crates never enable it.
+xtb = ["reshiki-xtb-worker/engine", "reshiki-xtb-worker/mlip"]
+# Machine learning interatomic potentials (OrbMol / Orb-v3, zero bundled weights).
+mlip = ["reshiki-xtb-worker/mlip"]
 # Developer-only: `reshiki --conformer-bench` times the app's conformer search (docs/benchmarks/xtb-timings.md).
 conformer-bench = ["xtb"]
 
@@ -47,6 +49,7 @@ members = [
   "crates/python",
   "crates/xtb-worker",
   "crates/xtb-jobs",
+  "crates/mlip",
 ]
 default-members = [
   ".",
@@ -165,6 +168,7 @@ gif = "0.14.2"
 reshiki-process = { path = "native/process" }
 reshiki-agent = { path = "crates/agent" }
 reshiki-mcp = { path = "crates/mcp" }
+reshiki-mlip = { path = "crates/mlip" }
 reshiki-xtb-worker = { path = "crates/xtb-worker" }
 tokio = { version = "1", features = [
   "process",

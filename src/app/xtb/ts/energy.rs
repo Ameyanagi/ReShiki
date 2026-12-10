@@ -38,6 +38,7 @@ struct Batch {
     species: Vec<Species>,
     task: CalcTask,
     method: qcdata::XtbMethod,
+    mlip_model: Option<String>,
     snapshot: String,
     barrier_refusal: Option<String>,
     next: usize,
@@ -276,11 +277,12 @@ fn matching(
     species: &Species,
     task: CalcTask,
     method: qcdata::XtbMethod,
+    mlip_model: Option<&str>,
 ) -> bool {
     let qcdata::Settings::Xtb(settings) = &result.settings else {
         return false;
     };
-    optimized_at_method(result, frame, species, method)
+    optimized_at_method(result, frame, species, method, mlip_model)
         && settings.convergence
             == Some(if task == CalcTask::OptFreq {
                 qcdata::Convergence::Tight
@@ -297,6 +299,7 @@ fn optimized_at_method(
     frame: &Frame,
     species: &Species,
     method: qcdata::XtbMethod,
+    mlip_model: Option<&str>,
 ) -> bool {
     let qcdata::Settings::Xtb(settings) = &result.settings else {
         return false;
@@ -304,7 +307,16 @@ fn optimized_at_method(
     let optimized = result.task == qcdata::Task::Optimize
         && result.status == qcdata::Status::Converged
         && result.energy_hartree.is_some_and(f64::is_finite);
+    let mlip_matches = if method == qcdata::XtbMethod::Mlip {
+        settings
+            .mlip
+            .as_ref()
+            .is_some_and(|m| mlip_model.is_some_and(|id| m.model_id == id))
+    } else {
+        true
+    };
     let settings_match = settings.method == method
+        && mlip_matches
         && settings.conventions == qcdata::XtbConventions::Axtb
         && settings.solvent.is_none()
         && settings.electronic_temperature_k.is_none()
@@ -323,6 +335,7 @@ fn eligible(
     species: &Species,
     task: CalcTask,
     method: qcdata::XtbMethod,
+    mlip_model: Option<&str>,
 ) -> bool {
     view.freshness == Freshness::Current
         && view.attachment.atoms.iter().flatten().count() == species.atoms.len()
@@ -330,36 +343,67 @@ fn eligible(
             .atoms
             .iter()
             .all(|id| view.attachment.atoms.contains(&Some(*id)))
-        && matching(&view.stored.result, view.frame, species, task, method)
+        && matching(
+            &view.stored.result,
+            view.frame,
+            species,
+            task,
+            method,
+            mlip_model,
+        )
 }
 
+#[cfg(test)]
 fn reusable(
     doc: &Document,
     species: &Species,
     task: CalcTask,
     method: qcdata::XtbMethod,
 ) -> Option<Input> {
+    reusable_with_mlip(doc, species, task, method, None)
+}
+
+fn reusable_with_mlip(
+    doc: &Document,
+    species: &Species,
+    task: CalcTask,
+    method: qcdata::XtbMethod,
+    mlip_model: Option<&str>,
+) -> Option<Input> {
     let &atom = species.atoms.first()?;
     science::results_for(doc, atom)
         .into_iter()
         .rev()
-        .find(|view| eligible(view, species, task, method))
+        .find(|view| eligible(view, species, task, method, mlip_model))
         .map(|view| Input::from_view(&view))
 }
 
 /// The scheme uses the same conservative eligibility rules as a single arrow.
 /// A Tight optimization with frequencies is also a valid electronic-energy
 /// input; asking for ΔE must not force a second optimization of that molecule.
-#[cfg_attr(
-    not(all(not(target_arch = "wasm32"), feature = "xtb")),
-    allow(dead_code)
-)]
+#[cfg(test)]
 pub(in crate::app::xtb) fn scheme_reusable(
     doc: &Document,
     atoms: &[u64],
     charge: i32,
     multiplicity: u32,
     method: qcdata::XtbMethod,
+    frequencies: bool,
+) -> Option<(Arc<Frame>, Arc<CalcResult>, science::Launch)> {
+    scheme_reusable_with_mlip(doc, atoms, charge, multiplicity, method, None, frequencies)
+}
+
+#[cfg_attr(
+    not(all(not(target_arch = "wasm32"), feature = "xtb")),
+    allow(dead_code)
+)]
+pub(in crate::app::xtb) fn scheme_reusable_with_mlip(
+    doc: &Document,
+    atoms: &[u64],
+    charge: i32,
+    multiplicity: u32,
+    method: qcdata::XtbMethod,
+    mlip_model: Option<&str>,
     frequencies: bool,
 ) -> Option<(Arc<Frame>, Arc<CalcResult>, science::Launch)> {
     let species = Species {
@@ -373,13 +417,13 @@ pub(in crate::app::xtb) fn scheme_reusable(
         .into_iter()
         .rev()
         .find(|view| {
-            eligible(view, &species, CalcTask::OptFreq, method)
+            eligible(view, &species, CalcTask::OptFreq, method, mlip_model)
                 && view.stored.result.vibrations.as_ref().is_some_and(|v| {
                     v.frequencies_cm1
                         .iter()
                         .all(|frequency| frequency.is_finite() && *frequency >= -20.)
                 })
-                || !frequencies && eligible(view, &species, CalcTask::Optimize, method)
+                || !frequencies && eligible(view, &species, CalcTask::Optimize, method, mlip_model)
                 || !frequencies
                     && view.freshness == Freshness::Current
                     && view.attachment.atoms.iter().flatten().count() == species.atoms.len()
@@ -389,7 +433,13 @@ pub(in crate::app::xtb) fn scheme_reusable(
                         .all(|id| view.attachment.atoms.contains(&Some(*id)))
                     && matches!(&view.stored.result.settings, qcdata::Settings::Xtb(settings)
                         if settings.convergence == Some(qcdata::Convergence::Tight))
-                    && optimized_at_method(&view.stored.result, view.frame, &species, method)
+                    && optimized_at_method(
+                        &view.stored.result,
+                        view.frame,
+                        &species,
+                        method,
+                        mlip_model,
+                    )
         })
         .and_then(|view| {
             Some((
@@ -411,11 +461,12 @@ fn completed(
     species: &Species,
     task: CalcTask,
     method: qcdata::XtbMethod,
+    mlip_model: Option<&str>,
 ) -> Option<Input> {
     let index = doc.science.results.len().checked_sub(1)?;
     science::results_for(doc, *species.atoms.first()?)
         .into_iter()
-        .find(|view| view.index == index && eligible(view, species, task, method))
+        .find(|view| view.index == index && eligible(view, species, task, method, mlip_model))
         .map(|view| Input::from_view(&view))
 }
 
@@ -524,9 +575,21 @@ impl State {
             .as_ref()
             .filter(|b| b.arrow == arrow && b.active == Some(serial) && b.is_current(doc))?;
         let (current, remaining) = batch.species.get(batch.next..)?.split_first()?;
-        let mut tail = vec![completed(doc, current, batch.task, batch.method)?];
+        let mut tail = vec![completed(
+            doc,
+            current,
+            batch.task,
+            batch.method,
+            batch.mlip_model.as_deref(),
+        )?];
         for species in remaining {
-            tail.push(reusable(doc, species, batch.task, batch.method)?);
+            tail.push(reusable_with_mlip(
+                doc,
+                species,
+                batch.task,
+                batch.method,
+                batch.mlip_model.as_deref(),
+            )?);
         }
         profile_data(
             doc,
@@ -633,12 +696,28 @@ impl App {
         let Some(snapshot) = snapshot(&self.tab.doc, arrow, &species) else {
             return Task::none();
         };
+        let method = self.xtb.settings.barrier_method;
+        let mlip_model = (method == qcdata::XtbMethod::Mlip)
+            .then(|| {
+                self.appearance
+                    .mlip
+                    .active_model(None)
+                    .map(|m| m.id.clone())
+            })
+            .flatten();
+        if method == qcdata::XtbMethod::Mlip && mlip_model.is_none() {
+            self.status =
+                "Install an ML Potential checkpoint in Settings → Calculations first.".into();
+            self.error = true;
+            return Task::none();
+        }
         self.tab.xtb.energy_state.stopped = None;
         self.tab.xtb.energy_state.batch = Some(Batch {
             arrow,
             species,
             task,
-            method: self.xtb.settings.barrier_method,
+            method,
+            mlip_model,
             snapshot,
             barrier_refusal,
             next: 0,
@@ -706,7 +785,13 @@ impl App {
                 self.xtb_follow_energy_batch_profile(batch.arrow);
                 return Task::none();
             };
-            if let Some(input) = reusable(&self.tab.doc, &species, batch.task, batch.method) {
+            if let Some(input) = reusable_with_mlip(
+                &self.tab.doc,
+                &species,
+                batch.task,
+                batch.method,
+                batch.mlip_model.as_deref(),
+            ) {
                 batch.inputs.push(input);
                 batch.next += 1;
                 batch.reused += 1;
@@ -726,6 +811,8 @@ impl App {
                 threads: self.xtb.settings.threads(),
                 tight: false,
                 fixed: vec![],
+                mlip_model: batch.mlip_model.clone(),
+                mlip_electronic: None,
             };
             let arrow = batch.arrow;
             self.tab.xtb.energy_state.batch = Some(batch);
@@ -773,10 +860,15 @@ impl App {
         }
         let input = matches!(self.tab.xtb.outcome, Some(Outcome::Done { .. }))
             .then(|| {
-                batch
-                    .species
-                    .get(batch.next)
-                    .and_then(|species| completed(&self.tab.doc, species, batch.task, batch.method))
+                batch.species.get(batch.next).and_then(|species| {
+                    completed(
+                        &self.tab.doc,
+                        species,
+                        batch.task,
+                        batch.method,
+                        batch.mlip_model.as_deref(),
+                    )
+                })
             })
             .flatten();
         let Some(input) = input else {

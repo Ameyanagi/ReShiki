@@ -475,7 +475,11 @@ impl App {
                 }
             }
             Action::Method(method)
-                if state.sheet && matches!(method, XtbMethod::Gfn2Xtb | XtbMethod::GXtb) =>
+                if state.sheet
+                    && matches!(
+                        method,
+                        XtbMethod::Gfn2Xtb | XtbMethod::GXtb | XtbMethod::Mlip
+                    ) =>
             {
                 state.method = method;
             }
@@ -565,6 +569,12 @@ impl App {
         if !state.options.iter().any(|step| step.any()) || retry.is_none() && !state.sheet {
             return Task::none();
         }
+        if state.method == XtbMethod::Mlip && self.appearance.mlip.active_model(None).is_none() {
+            self.status =
+                "Install an ML Potential checkpoint in Settings → Calculations first.".into();
+            self.error = true;
+            return Task::none();
+        }
         if let Some(index) = retry
             && !matches!(
                 state.work.steps.get(index),
@@ -639,9 +649,22 @@ impl App {
                     step.notes.retain(|note| !note.starts_with(BARRIER_SKIPPED));
                 }
             }
-            state
-                .work
-                .seed(&self.tab.doc, &state.plan, state.method, &state.options);
+            let mlip = (state.method == XtbMethod::Mlip)
+                .then(|| self.appearance.mlip.to_worker_open(None, None))
+                .flatten();
+            if state.method == XtbMethod::Mlip && mlip.is_none() {
+                self.status =
+                    "Install an ML Potential checkpoint in Settings → Calculations first.".into();
+                self.error = true;
+                return Task::none();
+            }
+            state.work.seed(
+                &self.tab.doc,
+                &state.plan,
+                state.method,
+                mlip.as_ref().map(|m| m.model_id.as_str()),
+                &state.options,
+            );
             let events = state.work.start(
                 &state.plan,
                 &state.options,
@@ -649,6 +672,7 @@ impl App {
                 reviews.inputs,
                 self.xtb.settings.threads(),
                 reviews.retry,
+                mlip,
             );
             let palette = &mut self.tab.xtb.palette;
             palette.open = true;

@@ -115,12 +115,22 @@ impl App {
         let numbers = model.and_then(|model| model_numbers(&self.tab.doc, model));
         let subtitle = match (&target, &numbers) {
             (None, _) => self.xtb_selection_hint().0,
-            (Some(_), Some(numbers)) => format!(
-                "{} · {} ({} atoms)",
-                settings.method.label(),
-                state::formula(numbers),
-                numbers.len()
-            ),
+            (Some(_), Some(numbers)) => {
+                let mlabel = if settings.method == XtbMethod::Mlip {
+                    self.appearance
+                        .mlip
+                        .active_model(settings.mlip_model.as_deref())
+                        .map(|m| m.name.as_str())
+                        .unwrap_or(settings.method.label())
+                } else {
+                    settings.method.label()
+                };
+                format!(
+                    "{mlabel} · {} ({} atoms)",
+                    state::formula(numbers),
+                    numbers.len()
+                )
+            }
             (Some(atoms), None) => format!(
                 "{} · {} atom{} drawn",
                 settings.method.label(),
@@ -152,18 +162,50 @@ impl App {
             .collect::<Vec<Element<'_, Message>>>(),
         )
         .spacing(4);
+        let mlip_ready = self.appearance.mlip.ready_models();
+        let mlip_active = self
+            .appearance
+            .mlip
+            .active_model(settings.mlip_model.as_deref());
         let methods = column(METHODS.map(|method| {
-            let name = method.label();
-            let purpose = match method {
-                XtbMethod::Gfn2Xtb => "default · most molecules",
-                XtbMethod::GXtb => "closer to DFT energies",
-                XtbMethod::GfnFf => "very large molecules, metals",
+            let (name, purpose): (Cow<'_, str>, Cow<'_, str>) = match method {
+                XtbMethod::Gfn2Xtb => ("GFN2-xTB".into(), "default · most molecules".into()),
+                XtbMethod::GXtb => ("g-xTB".into(), "closer to DFT energies".into()),
+                XtbMethod::GfnFf => ("GFN-FF".into(), "very large molecules, metals".into()),
+                XtbMethod::Mlip => match mlip_active {
+                    Some(m) => {
+                        let star = if self.appearance.mlip.default_model.as_deref()
+                            == Some(m.id.as_str())
+                        {
+                            " ★"
+                        } else {
+                            ""
+                        };
+                        let dom = if m.charge_spin_aware {
+                            "DFT-level MLIP · charge & spin aware"
+                        } else {
+                            "MLIP · neutral closed-shell only"
+                        };
+                        (
+                            format!("ML Potential · {}{star}", m.name).into(),
+                            dom.into(),
+                        )
+                    }
+                    None => (
+                        "ML Potential".into(),
+                        "not set up yet · configure in Settings".into(),
+                    ),
+                },
             };
             let active = settings.method == method;
             let button = reshiki::accessibility::button(
-                format!("xtb-method-{}", name.to_lowercase()),
+                format!("xtb-method-{method:?}").to_lowercase(),
                 format!("{name} — {purpose}"),
-                column![label(name), line(purpose, Tone::Muted)].spacing(2),
+                column![
+                    text(name.into_owned()).size(12),
+                    line(purpose.into_owned(), Tone::Muted)
+                ]
+                .spacing(2),
             )
             .padding([7, 8])
             .checked(active)
@@ -319,6 +361,91 @@ impl App {
             body = body.push(show);
         }
         body = body.push(column![label("Task"), tasks, label("Method"), methods,].spacing(6));
+        if settings.method == XtbMethod::Mlip {
+            if mlip_active.is_none() {
+                body = body.push(
+                    column![
+                        line("No ML Potential weights installed yet.", Tone::Warning,),
+                        accessible_command(
+                            "xtb-open-mlip-settings",
+                            "Open Machine Learning Potential settings",
+                            "Open ML Potential settings…",
+                        )
+                        .on_press(Message::Settings(
+                            crate::app::settings_page::Action::Open(Some(
+                                crate::app::settings_page::Section::Calculations,
+                            )),
+                        )),
+                    ]
+                    .spacing(4),
+                );
+            } else {
+                if mlip_ready.len() >= 2 {
+                    let active_id = mlip_active.map(|m| m.id.as_str());
+                    let chips = row(mlip_ready.iter().map(|m| {
+                        let chosen = active_id == Some(m.id.as_str());
+                        let star = if self.appearance.mlip.default_model.as_deref()
+                            == Some(m.id.as_str())
+                        {
+                            " ★"
+                        } else {
+                            ""
+                        };
+                        reshiki::accessibility::button(
+                            format!("xtb-mlip-pick-{}", m.id),
+                            format!("Use {} for this calculation", m.name),
+                            text(format!("{}{star}", m.name)).size(11),
+                        )
+                        .padding([4, 8])
+                        .checked(chosen)
+                        .style(control(chosen))
+                        .on_press_maybe(set(Action::MlipModel(Some(m.id.clone()))))
+                        .into()
+                    }))
+                    .spacing(4)
+                    .wrap();
+                    body = body.push(chips);
+                }
+                if let Some(m) = mlip_active
+                    && !m.charge_spin_aware
+                {
+                    let (q, unp) = if typed {
+                        settings.state(drawn).unwrap_or(drawn)
+                    } else {
+                        drawn
+                    };
+                    if q != 0 || unp != 0 {
+                        body = body.push(line(
+                            format!(
+                                "{} supports neutral closed-shell molecules only (charge 0, unpaired 0). Switch to OrbMol-v2.",
+                                m.name
+                            ),
+                            Tone::Warning,
+                        ));
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if reshiki_xtb_worker::INCLUDED {
+                    let ep_on = settings
+                        .mlip_electronic
+                        .unwrap_or(self.appearance.mlip.electronic_properties);
+                    let ep_label = match self.appearance.mlip.electronic_method {
+                        crate::appearance::MlipElectronicMethod::Gfn2Xtb => {
+                            "Orbitals, ESP & bond orders via GFN2-xTB (keep MLIP energy)"
+                        }
+                        crate::appearance::MlipElectronicMethod::GXtb => {
+                            "Orbitals, ESP & bond orders via g-xTB (keep MLIP energy)"
+                        }
+                    };
+                    body = body.push(accessible_checkbox(
+                        "xtb-mlip-electronic",
+                        ep_label,
+                        ep_on,
+                        set(Action::MlipElectronic(Some(!ep_on))),
+                    ));
+                }
+            }
+        }
         if let Some(note) =
             state::method_note(settings.method, settings.solvent.is_some() && solvent_ok)
         {
@@ -375,9 +502,40 @@ impl App {
                 .conformers
                 .config(numbers.as_ref().map(Vec::len))
                 .is_ok();
+        let mlip_ok = if settings.method == XtbMethod::Mlip {
+            #[cfg(not(target_arch = "wasm32"))]
+            let included = reshiki_xtb_worker::MLIP_INCLUDED;
+            #[cfg(target_arch = "wasm32")]
+            let included = false;
+            if included
+                && let Some(m) = self
+                    .appearance
+                    .mlip
+                    .active_model(settings.mlip_model.as_deref())
+            {
+                let (q, unp) = if typed {
+                    settings.state(drawn).unwrap_or(drawn)
+                } else {
+                    drawn
+                };
+                m.charge_spin_aware || (q == 0 && unp == 0)
+            } else {
+                false
+            }
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                reshiki_xtb_worker::INCLUDED
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                false
+            }
+        };
         let ready = first.is_some()
             && count <= limit
             && search_ok
+            && mlip_ok
             && check_electrons(settings, drawn, typed, numbers.as_deref()).is_ok();
         let keys = super::rerun_keys();
         let mut footer = column![

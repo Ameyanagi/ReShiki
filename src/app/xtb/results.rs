@@ -26,6 +26,22 @@ pub(super) fn method_without_optimizer(method: &str) -> &str {
 
 /// Shown under the xTB headline.
 pub(crate) const LIMITATIONS: &str = "Semi-empirical: geometries good, frequencies approximate, orbitals qualitative (minimal basis).";
+
+/// Method-appropriate caveat shown under the results headline.
+pub(crate) fn limitations(result: &CalcResult) -> String {
+    if let Settings::Xtb(settings) = &result.settings
+        && settings.method == qcdata::XtbMethod::Mlip
+    {
+        return match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
+            Some(ep) => format!(
+                "ML potential: energy, gradients and frequencies are from the ML weights. Orbitals, charges, dipole and bond orders are from single-point {} (ML energy kept).",
+                ep.label()
+            ),
+            None => "ML potential: energy, gradients and frequencies are from the ML weights (enable hybrid xTB in Settings for orbitals, charges and bond orders).".into(),
+        };
+    }
+    LIMITATIONS.to_owned()
+}
 /// The gap under which the electronic structure counts as near-degenerate.
 const NEAR_DEGENERATE_EV: f64 = 0.1;
 /// Debye per e·bohr.
@@ -126,6 +142,21 @@ pub(crate) fn method_line(result: &CalcResult, frame: &Frame) -> String {
     parts.push(program);
     parts.push(solvent(result));
     if let Settings::Xtb(settings) = &result.settings {
+        if let Some(mlip) = &settings.mlip {
+            if let Some(backend) = &mlip.backend {
+                parts.push(backend.clone());
+            }
+            if let Some(ep) = mlip.electronic_properties {
+                parts.push(format!(
+                    "orbitals & bond orders via {} (MLIP energy kept)",
+                    ep.label()
+                ));
+            }
+            if let Some(sha) = &mlip.weights_sha256 {
+                let short = sha.get(..8).unwrap_or(sha);
+                parts.push(format!("sha256 {short}"));
+            }
+        }
         if settings.conventions == XtbConventions::Xtb68 {
             parts.push("xtb 6.8 compatible".into());
         }
@@ -172,10 +203,20 @@ fn imported_source(result: &CalcResult) -> Option<String> {
 pub(in crate::app) fn title(result: Option<&CalcResult>, reaction: Option<&str>) -> String {
     match result.map(|result| &result.provenance.source) {
         Some(Source::Imported { file_name, .. }) => format!("Results · {file_name}"),
-        _ => reaction.map_or_else(
-            || "xTB results".into(),
-            |name| format!("xTB results · {name}"),
-        ),
+        _ => {
+            let is_mlip = result.is_some_and(|r| {
+                matches!(
+                    &r.settings,
+                    Settings::Xtb(s) if s.method == qcdata::XtbMethod::Mlip
+                )
+            });
+            let prefix = if is_mlip {
+                "ML Potential results"
+            } else {
+                "xTB results"
+            };
+            reaction.map_or_else(|| prefix.into(), |name| format!("{prefix} · {name}"))
+        }
     }
 }
 
@@ -205,14 +246,19 @@ pub(crate) fn headline(result: &CalcResult, frame: &Frame) -> String {
         Task::TransitionState => "Transition-state search · no reliable saddle".into(),
     };
     let (method, medium) = match &result.settings {
-        Settings::Xtb(settings) => (
-            settings.method.label().to_owned(),
-            if settings.solvent.is_some() {
+        Settings::Xtb(settings) => {
+            let label = settings
+                .mlip
+                .as_ref()
+                .map(|m| m.model_name.clone())
+                .unwrap_or_else(|| settings.method.label().to_owned());
+            let medium = if settings.solvent.is_some() {
                 format!("in {}", solvent(result))
             } else {
                 "gas phase".into()
-            },
-        ),
+            };
+            (label, medium)
+        }
         // The program, level and file the numbers come from.
         Settings::Imported { .. } => (imported_source(result).unwrap_or_default(), String::new()),
     };
@@ -733,6 +779,11 @@ pub(super) fn config_for(
             .iter()
             .filter_map(|&index| atoms.get(index as usize).copied().flatten())
             .collect(),
+        mlip_model: settings.mlip.as_ref().map(|m| m.model_id.clone()),
+        mlip_electronic: settings
+            .mlip
+            .as_ref()
+            .map(|m| m.electronic_properties.is_some()),
     })
 }
 

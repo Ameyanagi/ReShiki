@@ -108,6 +108,9 @@ impl Search {
         // GFN-FF keeps one topology, from the 3D model, for every start.
         job.topology =
             (job.method == Method::Gfnff).then(|| launch.frame.positions_angstrom.clone());
+        if job.method != Method::Mlip {
+            job.mlip = None;
+        }
         Ok(Self {
             prepared,
             numbers: launch.frame.numbers.clone(),
@@ -608,7 +611,14 @@ fn optimize_all(
         }
     };
     // The card's Threads setting is how many xTB workers run at once.
-    let workers = (template.threads.clamp(1, super::MAX_CONCURRENT_JOBS) as usize).min(total);
+    // For MLIP, keep a single worker so weights/GPU memory are never duplicated across workers,
+    // and skip redundant per-conformer xTB single-point electronic-property passes.
+    let is_mlip = template.method == Method::Mlip;
+    let workers = if is_mlip {
+        1
+    } else {
+        (template.threads.clamp(1, super::MAX_CONCURRENT_JOBS) as usize).min(total)
+    };
     let next = AtomicUsize::new(0);
     thread::scope(|scope| {
         let (completed_tx, completed) = sync_channel::channel();
@@ -628,7 +638,14 @@ fn optimize_all(
                         job.positions = xyz.to_vec();
                         job.optimize = true;
                         job.fixed.clear();
-                        job.threads = 1;
+                        job.threads = if is_mlip {
+                            template.threads.clamp(1, 4)
+                        } else {
+                            1
+                        };
+                        if let Some(mlip) = &mut job.mlip {
+                            mlip.electronic_properties = None;
+                        }
                         let result = run::run(executable, job, cancel, |_| {}).map(Arc::new);
                         if completed_tx.send((slot, result)).is_err() {
                             break;
@@ -880,6 +897,7 @@ mod tests {
             max_steps: None,
             properties: None,
             thermo: Default::default(),
+            mlip: None,
         };
         let config = Config::new(1, minimizer, Diversity::Normal, 15., 20, 1).unwrap();
         Search::from_launch(&doc, &[oxygen], &launch, config, job, geometry, None).unwrap()

@@ -46,6 +46,8 @@ pub struct Job {
     /// GFN-FF only: the geometry (Å) its topology comes from, when it is not
     /// `positions` (a conformer search keeps one topology for every start).
     pub topology: Option<Vec<[f64; 3]>>,
+    /// ML Potential only: checkpoint path, model provenance, compute device & optional xTB electronic properties.
+    pub mlip: Option<protocol::MlipOpen>,
     pub max_steps: Option<usize>,
     /// Override the final electronic properties, which otherwise follow the method.
     pub properties: Option<Properties>,
@@ -57,6 +59,7 @@ pub fn worker_method(method: XtbMethod) -> Method {
         XtbMethod::Gfn2Xtb => Method::Gfn2,
         XtbMethod::GfnFf => Method::Gfnff,
         XtbMethod::GXtb => Method::Gxtb,
+        XtbMethod::Mlip => Method::Mlip,
     }
 }
 
@@ -144,6 +147,7 @@ pub fn run(
             reference_positions: Some(positions),
             fragment_charges: None,
         }),
+        mlip: job.mlip.clone(),
         threads: job.threads,
         heap_bytes: limits.heap_bytes,
     };
@@ -298,10 +302,15 @@ fn options(job: &Job) -> Options {
 
 fn final_request(job: &Job, positions: Option<&[f64]>) -> Compute {
     let capabilities = job.method.xtb_method().capabilities();
+    let hybrid_electronic = job
+        .mlip
+        .as_ref()
+        .and_then(|m| m.electronic_properties)
+        .is_some();
     let properties = job.properties.clone().unwrap_or_else(|| Properties {
         gradient: positions.is_some(),
-        bond_orders: capabilities.bond_orders,
-        orbitals: if capabilities.orbitals {
+        bond_orders: capabilities.bond_orders || hybrid_electronic,
+        orbitals: if capabilities.orbitals || hybrid_electronic {
             OrbitalOutput::Levels
         } else {
             OrbitalOutput::None
@@ -557,6 +566,7 @@ mod tests {
             max_steps: None,
             properties: None,
             thermo: Default::default(),
+            mlip: None,
         }
     }
 

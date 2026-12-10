@@ -88,6 +88,7 @@ pub(super) fn run(
         solvent: None,
         scf: Default::default(),
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };

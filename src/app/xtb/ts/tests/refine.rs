@@ -60,7 +60,7 @@ fn saved_gfn2_coordinates_seed_gxtb_and_both_results_survive_a_failed_refinement
     assert_eq!(request.method, XtbMethod::GXtb);
     assert_eq!(run.config.method, request.method);
     let launch = run.launch.as_ref().unwrap();
-    let open = job::worker_open(&launch.frame, request.method, Default::default());
+    let open = job::worker_open(&launch.frame, request.method, Default::default(), None);
     assert_eq!(open.method, reshiki_xtb_worker::protocol::Method::Gxtb);
     let Some(job::SearchPath::Refine {
         parent,
@@ -154,6 +154,7 @@ fn direct_gxtb_search_keeps_the_selected_method() {
         &run.launch.as_ref().unwrap().frame,
         request.method,
         Default::default(),
+        None,
     );
     assert_eq!(open.method, reshiki_xtb_worker::protocol::Method::Gxtb);
     assert!(matches!(
