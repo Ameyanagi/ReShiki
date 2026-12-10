@@ -68,7 +68,17 @@ impl XtbMethod {
             Self::Gfn2Xtb => "GFN2-xTB",
             Self::GfnFf => "GFN-FF",
             Self::GXtb => "g-xTB",
-            Self::Mlip => "ML Potential",
+            Self::Mlip => "ML potential",
+        }
+    }
+
+    /// Stable, space-free slug for UI accessibility and test identifiers.
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Gfn2Xtb => "gfn2-xtb",
+            Self::GfnFf => "gfn-ff",
+            Self::GXtb => "g-xtb",
+            Self::Mlip => "mlip",
         }
     }
 

@@ -215,7 +215,7 @@ impl App {
             .flatten();
         if run.config.method == reshiki::qcdata::XtbMethod::Mlip && mlip.is_none() {
             self.xtb_fail(state::Failure::Other(
-                "Install an ML Potential checkpoint in Settings → Calculations first.".into(),
+                "Install an ML model in Settings → Calculations first.".into(),
             ));
             return Task::none();
         }

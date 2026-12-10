@@ -866,7 +866,7 @@ impl App {
         if level::Use::Barrier.refusal(level.method).is_some() {
             // Direct runs skip the sheet that greys the method.
             self.status = format!(
-                "{}: no TS search · choose GFN2-xTB, g-xTB or MLIP",
+                "{}: no TS search · choose GFN2-xTB, g-xTB or ML",
                 level.method.label()
             );
             self.error = false;

@@ -36,9 +36,7 @@ pub(crate) fn method_note(method: XtbMethod, solvent: bool) -> Option<&'static s
         XtbMethod::GXtb if solvent => Some(
             "g-xTB in solvent: the GFN2-xTB solvation energy (ALPB) is added to the gas-phase g-xTB energy.",
         ),
-        XtbMethod::Mlip => Some(
-            "Gas-phase MLIP (FP32 compute). Optional single-point xTB adds orbitals, ESP & bond orders while keeping MLIP energy.",
-        ),
+        XtbMethod::Mlip => Some("Gas phase only. Orbitals and charges need the xTB option above."),
         _ => None,
     }
 }

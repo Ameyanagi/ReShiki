@@ -146,13 +146,9 @@ pub(crate) fn method_line(result: &CalcResult, frame: &Frame) -> String {
             }
             if let Some(ep) = mlip.electronic_properties {
                 parts.push(format!(
-                    "orbitals & bond orders via {} (MLIP energy kept)",
+                    "orbitals & bond orders via {} (ML energy kept)",
                     ep.label()
                 ));
-            }
-            if let Some(sha) = &mlip.weights_sha256 {
-                let short = sha.get(..8).unwrap_or(sha);
-                parts.push(format!("sha256 {short}"));
             }
         }
         if settings.conventions == XtbConventions::Xtb68 {

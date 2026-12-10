@@ -1962,10 +1962,18 @@ fn xtb_commands_rank_first_for_calculation_intents() {
         "conformer",
         "quantum",
         "dft",
+        "mlip",
+        "ml potential",
     ] {
         search(&mut app, query);
         assert!(
-            top(&app).name.contains("xTB"),
+            matches!(
+                &top(&app).run,
+                Run::Send(messages)
+                    if messages
+                        .iter()
+                        .any(|m| matches!(m, Message::Xtb(_)))
+            ),
             "{query}: {} is first",
             top(&app).name
         );
@@ -1973,9 +1981,7 @@ fn xtb_commands_rank_first_for_calculation_intents() {
     search(&mut app, "optimize");
     let ranked = app.commands.ranked();
     let position = |name| ranked.iter().position(|c| c.name == name).unwrap();
-    assert!(
-        position("Optimize geometry (xTB quantum)") < position("Force-field 3D model (MMFF94s)…")
-    );
+    assert!(position("Optimize with GFN2-xTB") < position("Force-field 3D model (MMFF94s)…"));
 }
 
 #[test]
@@ -2000,23 +2006,17 @@ fn xtb_direct_commands_route_calculations_and_require_a_molecule() {
     }
     let mut app = app();
     let catalog = catalog::build(&app);
-    let calculate = catalog
-        .iter()
-        .position(|c| c.name == "Calculate (xTB)…")
-        .unwrap();
+    let calculate = catalog.iter().position(|c| c.name == "Calculate…").unwrap();
     for (index, (name, entry)) in [
-        ("Optimize geometry (xTB quantum)", Entry::OptimizeGfn2),
+        ("Optimize with GFN2-xTB", Entry::OptimizeGfn2),
+        ("Opt + freq", Entry::Task(CalcTask::OptFreq)),
         (
-            "Optimize and calculate frequencies (xTB Opt + freq)",
-            Entry::Task(CalcTask::OptFreq),
-        ),
-        (
-            "Frequencies at the current geometry (xTB)",
+            "Frequencies at the current geometry",
             Entry::Task(CalcTask::Frequencies),
         ),
-        ("Single-point energy, HOMO and LUMO (xTB)", Entry::Orbitals),
+        ("Single-point energy, HOMO and LUMO", Entry::Orbitals),
         (
-            "Find low-energy conformers (xTB)",
+            "Find low-energy conformers",
             Entry::Task(CalcTask::Conformers),
         ),
     ]
@@ -2047,15 +2047,15 @@ fn alternate_outcome_titles_preserve_explicit_titles_keys_and_empty_selection() 
     let (a, b) = ethane(&mut app);
     app.tab.selected = vec![a, b];
     search(&mut app, "orbital");
-    assert_eq!(top(&app).name, "Single-point energy, HOMO and LUMO (xTB)");
+    assert_eq!(top(&app).name, "Single-point energy, HOMO and LUMO");
     for (query, expected) in [
         ("s orbital", "s orbital"),
         ("p orbital", "p orbital"),
         ("Iridium (Ir)", "Iridium (Ir)"),
-        ("IR", "Optimize and calculate frequencies (xTB Opt + freq)"),
+        ("IR", "Opt + freq"),
         (
-            "Single-point energy, HOMO and LUMO (xTB)",
-            "Single-point energy, HOMO and LUMO (xTB)",
+            "Single-point energy, HOMO and LUMO",
+            "Single-point energy, HOMO and LUMO",
         ),
         ("v", "Flip horizontal"),
     ] {
@@ -2069,7 +2069,7 @@ fn alternate_outcome_titles_preserve_explicit_titles_keys_and_empty_selection() 
     search(&mut app, "v");
     assert_eq!(top(&app).name, "Select tool");
     search(&mut app, "orbital");
-    assert!(!top(&app).name.contains("xTB"));
+    assert_ne!(top(&app).name, "Single-point energy, HOMO and LUMO");
     search(&mut app, "ir");
     assert_eq!(top(&app).name, "Iridium (Ir)");
 }
@@ -2229,11 +2229,11 @@ fn xtb_reaction_commands_are_found_by_energy_and_barrier_keywords() {
     }
     let mut app = app();
     for (query, name) in [
-        ("barrier", "Find transition state (xTB)"),
-        ("activation", "Find transition state (xTB)"),
-        ("reaction energy", "Reaction energy (xTB)"),
-        ("thermochemistry", "Reaction energy (xTB)"),
-        ("delta", "Reaction energy (xTB)"),
+        ("barrier", "Find transition state…"),
+        ("activation", "Find transition state…"),
+        ("reaction energy", "Reaction energy…"),
+        ("thermochemistry", "Reaction energy…"),
+        ("delta", "Reaction energy…"),
     ] {
         search(&mut app, query);
         let command = &app.commands.items[row(&app, name)];
@@ -2262,7 +2262,7 @@ fn xtb_reaction_commands_are_discoverable_and_use_shared_target_and_build_availa
             .iter()
             .map(|command| command.name.as_str())
             .collect::<Vec<_>>(),
-        ["Find transition state (xTB)", "Reaction energy (xTB)"]
+        ["Find transition state…", "Reaction energy…"]
     );
     for (command, transition_state) in commands.iter().zip([true, false]) {
         assert_eq!(command.category, Category::Analyze);

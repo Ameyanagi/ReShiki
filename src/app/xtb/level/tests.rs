@@ -37,7 +37,7 @@ fn methods_that_cannot_do_a_task_are_refused_with_a_reason() {
     );
     assert_eq!(
         Use::Scheme.refusal(XtbMethod::GfnFf),
-        Some("schemes run GFN2-xTB, g-xTB or ML Potential")
+        Some("schemes run GFN2-xTB, g-xTB or ML potential")
     );
     assert_eq!(Use::Barrier.refusal(XtbMethod::Mlip), None);
     assert_eq!(Use::Scheme.refusal(XtbMethod::Mlip), None);

@@ -1319,12 +1319,12 @@ impl App {
         }
         if level.method == XtbMethod::Mlip && self.appearance.mlip.active_model(None).is_none() {
             content = content.push(
-                column![
-                    line("No ML Potential weights installed yet.", Tone::Warning),
+                row![
+                    line("No ML potential installed", Tone::Warning),
                     accessible_command(
                         "xtb-ts-open-mlip-settings",
-                        "Open Machine Learning Potential settings",
-                        "Open ML Potential settings…",
+                        "Set up ML potential in Settings",
+                        "Set up ML potential…",
                     )
                     .on_press(Message::Settings(
                         crate::app::settings_page::Action::Open(Some(
@@ -1332,7 +1332,10 @@ impl App {
                         )),
                     )),
                 ]
-                .spacing(4),
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
+                .wrap()
+                .vertical_spacing(4),
             );
         }
         let free_label = if supports_barrier && state.barrier && barrier_refusal.is_none() {
@@ -1362,7 +1365,12 @@ impl App {
             ]
             .spacing(1),
         );
-        content = content.push(xtb::level::block(level, task, idle));
+        content = content.push(xtb::level::block(
+            level,
+            task,
+            idle,
+            Some(self.mlip_level_summary()),
+        ));
         content = content.push(
             row![
                 accessible_command("xtb-ts-calculate", calculate.clone(), calculate)

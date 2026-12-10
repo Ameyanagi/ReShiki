@@ -1,4 +1,4 @@
-//! Predict → xTB: the Calculate card, one running job per document and its finish.
+//! Predict → Calculations: the Calculation card, one running job per document and its finish.
 //!
 //! A run takes the molecule's 3D model (made first when missing or
 //! out of date), streams optimizer steps from a worker thread and moves a
@@ -505,7 +505,7 @@ pub(super) fn is_progress(message: &Message) -> bool {
 /// Why this build cannot calculate, if it cannot.
 pub(super) fn unavailable() -> Option<&'static str> {
     #[cfg(target_arch = "wasm32")]
-    return Some("xTB and ML Potential calculations run in the desktop app.");
+    return Some("xTB and ML potential calculations run in the desktop app.");
     #[cfg(not(target_arch = "wasm32"))]
     (!(reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED))
         .then_some("This build does not include a calculation engine.")
@@ -648,7 +648,6 @@ impl App {
                             return iced::widget::operation::snap_to_end("inspector-content");
                         }
                     }
-                    Action::Method(method) => settings.method = method,
                     Action::MlipModel(model) => settings.mlip_model = model,
                     Action::MlipElectronic(ep) => settings.mlip_electronic = ep,
                     Action::Accuracy(value) => settings.accuracy = value,
@@ -863,11 +862,28 @@ impl App {
             }
             Entry::Orbitals => {
                 self.xtb.settings.task = CalcTask::Energy;
-                if !self.xtb_level().method.capabilities().orbitals {
+                let method = self.xtb_level().method;
+                #[cfg(not(target_arch = "wasm32"))]
+                let mlip_hybrid = method == qcdata::XtbMethod::Mlip
+                    && reshiki_xtb_worker::INCLUDED
+                    && self
+                        .xtb
+                        .settings
+                        .mlip_electronic
+                        .unwrap_or(self.appearance.mlip.electronic_properties)
+                    && self
+                        .appearance
+                        .mlip
+                        .active_model(self.xtb.settings.mlip_model.as_deref())
+                        .is_some();
+                #[cfg(target_arch = "wasm32")]
+                let mlip_hybrid = false;
+                if !method.capabilities().orbitals && !mlip_hybrid {
                     self.xtb_set_level(level::Level {
                         method: qcdata::XtbMethod::Gfn2Xtb,
                         ..self.xtb_level()
                     });
+                    self.status = "Switched to GFN2-xTB for orbitals".into();
                 }
             }
             Entry::Rerun => {}
@@ -1298,7 +1314,7 @@ impl App {
             .flatten();
         if config.method == qcdata::XtbMethod::Mlip && mlip.is_none() {
             self.xtb_fail(state::Failure::Other(
-                "No ML Potential weights are installed. Download or select a .safetensors file in Settings → Calculations."
+                "No ML potential installed. Download or select a model in Settings → Calculations."
                     .into(),
             ));
             return Task::none();
@@ -1721,7 +1737,7 @@ impl App {
                 .mlip
                 .as_ref()
                 .map(|m| m.model_name.as_str())
-                .unwrap_or("ML Potential"),
+                .unwrap_or("ML potential"),
             _ => "xTB",
         };
         if applied {

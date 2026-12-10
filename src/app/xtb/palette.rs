@@ -1321,6 +1321,14 @@ impl App {
                     return iced::clipboard::write(text);
                 }
                 let method = shown.method();
+                let kind_label = match &shown.stored.result.settings {
+                    reshiki::qcdata::Settings::Xtb(s)
+                        if s.method == reshiki::qcdata::XtbMethod::Mlip =>
+                    {
+                        "ML potential"
+                    }
+                    _ => "xTB",
+                };
                 if matches!(action, Action::CopyLog) {
                     let log = results::log_with_ts(
                         &shown.stored.result,
@@ -1331,7 +1339,11 @@ impl App {
                         shown.ts,
                         self.appearance.energy_unit,
                     );
-                    self.xtb_set_palette_status(StatusKind::Palette, "Copied the xTB log", false);
+                    self.xtb_set_palette_status(
+                        StatusKind::Palette,
+                        format!("Copied the {kind_label} log"),
+                        false,
+                    );
                     return iced::clipboard::write(log);
                 }
                 let unit = ts::is_ts(&shown.stored.result).then_some(self.appearance.energy_unit);
@@ -1340,14 +1352,14 @@ impl App {
                 if matches!(action, Action::CopyTable) {
                     self.xtb_set_palette_status(
                         StatusKind::Palette,
-                        format!("Copied {} rows of xTB results", rows.len()),
+                        format!("Copied {} rows of {kind_label} results", rows.len()),
                         false,
                     );
                     return iced::clipboard::write(table);
                 }
                 let stem = std::path::Path::new(&self.document_name())
                     .file_stem()
-                    .map(|stem| format!("{} xTB results", stem.to_string_lossy()));
+                    .map(|stem| format!("{} {kind_label} results", stem.to_string_lossy()));
                 return self.export_ready(
                     crate::app::figure_export::Prepared::new(
                         table.into_bytes(),
@@ -1652,6 +1664,18 @@ impl App {
                     format!(
                         "Applied conformer {} to the 3D model · {} undoes",
                         rank + 1,
+                        undo_key()
+                    )
+                }
+                Some(shown)
+                    if matches!(
+                        &shown.stored.result.settings,
+                        reshiki::qcdata::Settings::Xtb(s)
+                            if s.method == reshiki::qcdata::XtbMethod::Mlip
+                    ) =>
+                {
+                    format!(
+                        "Applied ML potential geometry of step {index} · {} undoes",
                         undo_key()
                     )
                 }

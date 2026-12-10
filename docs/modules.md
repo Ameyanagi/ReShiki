@@ -241,7 +241,7 @@ explains how the crates and modules fit together.
 - `src/app/workspace/model_controls_qa.rs`: Opt-in real-renderer captures at the issue's 1600 × 1000 logical pixels.
 - `src/app/workspace/model_face_qa.rs`: Matched real-renderer and pointer evidence for model faces, frames and hints.
 - `src/app/workspace/selection_canvas_qa.rs`: Opt-in renderer/input regression, also used for matched visual evidence.
-- `src/app/xtb.rs`: Predict → xTB
+- `src/app/xtb.rs`: Predict → Calculations
 - `src/app/xtb/conformers.rs`: Conformer search
 - `src/app/xtb/conformers/bench.rs`: Developer-only command for timing the desktop app's conformer search.
 - `src/app/xtb/conformers/export.rs`: Conformer ensembles as files
@@ -317,7 +317,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/vibrations/mode_list.rs`
 - `src/app/xtb/vibrations/motion.rs`: Geometric descriptions of normal modes, from internal-coordinate motion.
 - `src/app/xtb/vibrations/view.rs`: The Vibrations tab's widgets
-- `src/app/xtb/view.rs`: The Predict tab's NMR · xTB switch and the Calculate card.
+- `src/app/xtb/view.rs`: The Predict tab's NMR · Calculations switch and the Calculation card.
 - `src/appearance.rs`: Interface preferences and defaults for new drawings.
 - `src/assistant/codex.rs`: Small JSONL app-server client using the user's existing Codex sign-in.
 - `src/assistant/codex/connection.rs`: Setup failures are classified at their source, never by matching provider text.

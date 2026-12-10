@@ -107,6 +107,12 @@ WORKSPACE_TARGET_SHARDS = {
 }
 
 
+WORKSPACE_TARGET_FEATURES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("reshiki-mlip", "backend_parity"): ("engine",),
+    ("reshiki-xtb-worker", "mlip_hybrid"): ("engine", "mlip"),
+}
+
+
 def integration_targets(metadata: object) -> list[str]:
     """Read every integration target, including Cargo's implicit test targets."""
     if not isinstance(metadata, dict):
@@ -181,7 +187,11 @@ def commands_for(targets: list[str], index: int) -> list[list[str]]:
         )
     for (package, target), assigned in WORKSPACE_TARGET_SHARDS.items():
         if index == assigned:
-            commands.append(["cargo", "test", "--locked", "--package", package, "--test", target])
+            features = WORKSPACE_TARGET_FEATURES.get((package, target), ())
+            feature_args = ["--features", ",".join(features)] if features else []
+            commands.append(
+                ["cargo", "test", "--locked", "--package", package, *feature_args, "--test", target]
+            )
     return commands
 
 

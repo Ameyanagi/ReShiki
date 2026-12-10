@@ -353,6 +353,9 @@ impl App {
                         return Task::none();
                     }
                     self.appearance.mlip.models.remove(pos);
+                    if self.xtb.settings.mlip_model.as_deref() == Some(id.as_str()) {
+                        self.xtb.settings.mlip_model = None;
+                    }
                 }
                 self.appearance.mlip.reconcile_default();
                 self.save_preference(Section::Calculations, "ML potential list");

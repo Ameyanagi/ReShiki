@@ -1635,7 +1635,7 @@ fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle()
     let entry = app
         .context_commands()
         .into_iter()
-        .find(|entry| entry.menu == "Calculate (xTB)")
+        .find(|entry| entry.menu == "Calculate cycle…")
         .unwrap();
     assert!(entry.enabled);
     let _ = app.update(entry.message);

@@ -374,6 +374,11 @@ impl MlipSession {
         let mut rows: Vec<u32> = Vec::new();
 
         #[cfg(feature = "engine")]
+        let mut hybrid_attempted = false;
+        #[cfg(feature = "engine")]
+        let mut hybrid_ok = false;
+
+        #[cfg(feature = "engine")]
         if let Some(ep_method) = self
             .settings
             .mlip
@@ -381,6 +386,7 @@ impl MlipSession {
             .and_then(|m| m.electronic_properties)
             && (compute.orbitals != OrbitalOutput::None || compute.bond_orders)
         {
+            hybrid_attempted = true;
             let worker_m = match ep_method {
                 reshiki_qcdata::XtbMethod::GXtb => Method::Gxtb,
                 _ => Method::Gfn2,
@@ -415,6 +421,7 @@ impl MlipSession {
                     task.orbitals = !rows.is_empty();
                     match calc.compute(&pos_bohr, &task) {
                         Ok(resp) => {
+                            hybrid_ok = true;
                             if let Some(xtb_e) = resp.energy
                                 && xtb_e.is_finite()
                             {
@@ -529,6 +536,19 @@ impl MlipSession {
             }
         }
 
+        let mut result_settings = self.settings.clone();
+        #[cfg(feature = "engine")]
+        if hybrid_attempted
+            && !hybrid_ok
+            && let Some(mlip) = result_settings.mlip.as_mut()
+        {
+            mlip.electronic_properties = None;
+        }
+        #[cfg(not(feature = "engine"))]
+        if let Some(mlip) = result_settings.mlip.as_mut() {
+            mlip.electronic_properties = None;
+        }
+
         let numerics = self.model.device_description();
         self.positions_ang = pos_ang;
         Ok(Computed {
@@ -536,7 +556,7 @@ impl MlipSession {
             conventions: self.open.conventions,
             engine_conventions: "orb-fp32".into(),
             numerics,
-            settings: self.settings.clone(),
+            settings: result_settings,
             energy,
             energy_terms,
             gradient,

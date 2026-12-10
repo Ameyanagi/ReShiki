@@ -232,7 +232,6 @@ impl App {
         let mut content = column![
             text(format!("{title} · {} steps", state.plan.steps.len())).size(21),
             line(format!("{} unique species · shared species are calculated once", state.plan.species.len()), Tone::Muted),
-
             line("Free energies use frequencies at 298.15 K. For a barrier, review the atom map when prompted.", Tone::Muted),
         ].spacing(10);
         if state.endpoint_warning {
@@ -293,12 +292,32 @@ impl App {
             content = content.push(line(reason, Tone::Muted));
         }
         let level = self.xtb_level();
-        content = content.push(level::block(level, level::Use::Scheme, idle));
+        content = content.push(level::block(
+            level,
+            level::Use::Scheme,
+            idle,
+            Some(self.mlip_level_summary()),
+        ));
         if level.method == reshiki::qcdata::XtbMethod::Mlip && mlip_model.is_none() {
-            content = content.push(line(
-                "No ML Potential weights installed yet — configure in Settings → Calculations.",
-                Tone::Warning,
-            ));
+            content = content.push(
+                row![
+                    line("No ML potential installed", Tone::Warning),
+                    accessible_command(
+                        "xtb-scheme-open-mlip-settings",
+                        "Set up ML potential in Settings",
+                        "Set up ML potential…",
+                    )
+                    .on_press(Message::Settings(
+                        crate::app::settings_page::Action::Open(Some(
+                            crate::app::settings_page::Section::Calculations,
+                        )),
+                    )),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
+                .wrap()
+                .vertical_spacing(4),
+            );
         }
         let run = if state.endpoint_warning {
             "Continue".into()
@@ -443,7 +462,7 @@ impl App {
                     "Choose quantities for the reaction scheme"
                 },
                 if cycle {
-                    "Calculate (xTB)"
+                    "Calculate cycle…"
                 } else {
                     "Calculate scheme…"
                 },

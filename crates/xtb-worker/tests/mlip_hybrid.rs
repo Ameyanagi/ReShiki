@@ -19,13 +19,7 @@ fn weights_path() -> Option<String> {
     {
         return Some(env_path);
     }
-    [
-        "/Users/ryuichi/dev/reshiki-orb-bench/weights/orbmol-v2-fp16.safetensors",
-        "/Users/ryuichi/dev/reshiki-orb-bench/weights/orbmol-v2.safetensors",
-    ]
-    .into_iter()
-    .find(|p| Path::new(p).is_file())
-    .map(str::to_owned)
+    None
 }
 
 #[test]
@@ -110,7 +104,7 @@ fn worker_mlip_and_hybrid_xtb_electronic_properties() {
     let (mut s_hyb, _) = Session::start(exe, limits, &cancel).expect("start hybrid worker");
     let open_hyb = Open {
         mlip: Some(MlipOpen {
-            weights_path: path.into(),
+            weights_path: path,
             model_id: "orbmol-v2-fp16".into(),
             model_name: "OrbMol-v2".into(),
             weights_sha256: None,
