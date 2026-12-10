@@ -325,23 +325,23 @@ impl App {
             });
         let note = match validated {
             Ok(report) => {
-                let positions = job
-                    .model
-                    .atoms
-                    .iter_mut()
-                    .map(|atom| &mut atom.xyz)
-                    .chain(job.model.hydrogens.iter_mut().map(|h| &mut h.xyz));
-                for (xyz, position) in positions.zip(&report.positions) {
-                    *xyz = position.map(|c| c as f32);
-                }
-                let steps = report.steps;
-                let seconds = job.seconds();
-                let method = &job.method_label;
-                if report.converged {
-                    let step = if steps == 1 { "step" } else { "steps" };
-                    format!("Refined with {method} · {steps} {step}, {seconds:.1} s")
+                if !job.model.set_frame_positions(&report.positions) {
+                    format!(
+                        "{} refinement returned mismatched atom ordering; showing approximate starting geometry",
+                        job.method_label
+                    )
                 } else {
-                    format!("Refined with {method} · stopped after {steps} steps, not converged")
+                    let steps = report.steps;
+                    let seconds = job.seconds();
+                    let method = &job.method_label;
+                    if report.converged {
+                        let step = if steps == 1 { "step" } else { "steps" };
+                        format!("Refined with {method} · {steps} {step}, {seconds:.1} s")
+                    } else {
+                        format!(
+                            "Refined with {method} · stopped after {steps} steps, not converged"
+                        )
+                    }
                 }
             }
             Err(reason) => format!(
@@ -505,12 +505,19 @@ impl App {
     }
 }
 
-fn seeded_frame(doc: &reshiki::document::Document, model: &Model3d) -> Option<Frame> {
+pub(super) fn seeded_frame(doc: &reshiki::document::Document, model: &Model3d) -> Option<Frame> {
     let mut temp = doc.clone();
-    temp.models.push(model.clone());
+    // Replace all existing models in the temporary document so `science::launch`
+    // always extracts the newly seeded model rather than an older or stale model
+    // for the same drawing atoms (e.g. during Update or Regenerate).
+    temp.models = vec![model.clone()];
     let first = model.geometry_sources().into_iter().flatten().next()?;
     let (charge, multiplicity) = science::drawn_state(&temp, first);
     let launch = science::launch(&temp, first, charge, multiplicity).ok()?;
+    let expected_atoms = model.atoms.len() + model.hydrogens.len();
+    if launch.frame.numbers.len() != expected_atoms {
+        return None;
+    }
     let mut frame = (*launch.frame).clone();
     let unpaired = unpaired_electrons(&frame.numbers, charge, multiplicity - 1);
     frame.multiplicity = unpaired + 1;

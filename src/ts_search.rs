@@ -598,7 +598,11 @@ pub fn worker_open(frame: &Frame, level: Level, limits: Limits) -> Open {
         method: reshiki_xtb_jobs::run::worker_method(level.method),
         conventions: Conventions::Axtb,
         solvent: alpb(level),
-        scf: reshiki_xtb_jobs::scf::ts_settings(Default::default()),
+        scf: if reshiki_xtb_jobs::method::supports_scf(level.method) {
+            reshiki_xtb_jobs::scf::ts_settings(Default::default())
+        } else {
+            Default::default()
+        },
         gfnff: None,
         mlip: None,
         threads: 1,

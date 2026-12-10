@@ -773,3 +773,54 @@ fn choose_refiner_uses_compatible_default_mlip_and_respects_charge_spin_and_fblo
         XtbMethod::Gfn2Xtb
     );
 }
+
+#[test]
+fn seeded_frame_uses_new_seed_even_when_old_or_stale_model_exists() {
+    use reshiki::geometry::coordination_start;
+
+    // Build ferrocene with the `j` hotkey, generate an initial seed, mutate its
+    // coordinates (and test both current and stale existing models), and verify
+    // `seeded_frame` extracts the NEW seed's coordinates rather than the old one.
+    let (mut app, _) = App::new();
+    let fe = app.tab.doc.add_atom("Fe", Point::default());
+    for _ in 0..2 {
+        app.tab.doc = reshiki::hotkeys::atom_edit(&app.tab.doc, fe, "j", 42.)
+            .expect("j hotkey")
+            .expect("Cp added")
+            .0;
+    }
+
+    let atoms: Vec<u64> = app.tab.doc.atoms.iter().map(|a| a.id).collect();
+    let fresh_seed = coordination_start(&app.tab.doc, &atoms)
+        .expect("coordination_start succeeds")
+        .expect("ferrocene produces a seed");
+
+    // 1. Existing CURRENT model with shifted coordinates.
+    let mut old_current = fresh_seed.clone();
+    for atom in &mut old_current.atoms {
+        atom.xyz[0] += 50.0;
+    }
+    let mut doc_with_current = app.tab.doc.clone();
+    doc_with_current.models.push(old_current);
+    let frame = super::refine::seeded_frame(&doc_with_current, &fresh_seed)
+        .expect("seeded_frame must succeed with existing current model");
+    assert!(
+        (frame.positions_angstrom[0][0] - f64::from(fresh_seed.atoms[0].xyz[0])).abs() < 1e-4,
+        "seeded_frame picked the old model instead of the new seed"
+    );
+
+    // 2. Existing STALE model (changed baseline/atom set) must not cause launch to fail.
+    let mut old_stale = fresh_seed.clone();
+    old_stale.atoms.pop();
+    let mut doc_with_stale = app.tab.doc.clone();
+    doc_with_stale.models.push(old_stale);
+    let frame_stale = super::refine::seeded_frame(&doc_with_stale, &fresh_seed)
+        .expect("seeded_frame must succeed even when an older model is stale");
+    assert_eq!(
+        frame_stale.numbers.len(),
+        fresh_seed.atoms.len() + fresh_seed.hydrogens.len()
+    );
+    assert!(
+        (frame_stale.positions_angstrom[0][0] - f64::from(fresh_seed.atoms[0].xyz[0])).abs() < 1e-4
+    );
+}

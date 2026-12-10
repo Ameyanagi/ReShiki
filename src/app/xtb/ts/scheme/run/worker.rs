@@ -391,11 +391,20 @@ fn calculate(
             stage: None,
         };
         emit(EventKind::Progress(progress));
+        let expected_mlip = request.mlip.as_ref().map(MlipIdentity::from_open);
         let cached = request
             .cache
             .iter()
             .rev()
-            .find(|value| value.key == species.key && value.level == request.level)
+            .find(|value| {
+                value.key == species.key
+                    && value.level == request.level
+                    && mlip_identity_matches(
+                        request.level,
+                        expected_mlip.as_ref(),
+                        value.mlip.as_ref(),
+                    )
+            })
             .map(|value| SpeciesValue {
                 species: species_index,
                 level: value.level,

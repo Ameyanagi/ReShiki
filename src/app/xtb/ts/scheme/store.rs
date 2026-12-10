@@ -233,6 +233,7 @@ mod tests {
             name_requests: Vec::new(),
             refresh_names: false,
             level: crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
+            mlip: None,
             sheet: false,
             original: None,
             reviews: None,

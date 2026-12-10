@@ -809,10 +809,9 @@ fn validate_local_checkpoint(path: &std::path::Path) -> Result<MlipLocalModel, S
     // attach it directly to that catalog row while keeping `from_catalog = false`
     // so removing it from Settings never deletes the user's file on disk.
     let matched_catalog = reshiki_mlip::CATALOG.iter().find(|entry| {
-        let sha_match = entry
-            .sha256
-            .zip(sha256.as_deref())
-            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+        let sha_match = sha256
+            .as_deref()
+            .is_some_and(|b| entry.sha256.eq_ignore_ascii_case(b));
         let name_match =
             filename.eq_ignore_ascii_case(entry.filename) || stem.eq_ignore_ascii_case(entry.id);
         sha_match || name_match
@@ -963,13 +962,11 @@ fn download_blocking(
         }
     };
 
-    if let Some(expected) = entry.sha256
-        && !sha256_hex.eq_ignore_ascii_case(expected)
-    {
+    if !sha256_hex.eq_ignore_ascii_case(entry.sha256) {
         let _ = std::fs::remove_file(&part);
         return Err(format!(
-            "SHA-256 verification failed for {} (expected {expected}, got {sha256_hex}).",
-            entry.filename
+            "SHA-256 verification failed for {} (expected {}, got {sha256_hex}).",
+            entry.filename, entry.sha256
         ));
     }
 

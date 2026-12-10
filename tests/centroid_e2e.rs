@@ -6,8 +6,10 @@ use reshiki::{
     document::{Document, Point},
     geometry, hotkeys, science,
 };
+#[cfg(feature = "xtb")]
 use std::path::Path;
 
+#[cfg(feature = "xtb")]
 fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     let dx = a[0] - b[0];
     let dy = a[1] - b[1];
@@ -15,6 +17,7 @@ fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
+#[cfg(feature = "xtb")]
 fn angle_deg(a: [f64; 3], c: [f64; 3], b: [f64; 3]) -> f64 {
     let u = [a[0] - c[0], a[1] - c[1], a[2] - c[2]];
     let v = [b[0] - c[0], b[1] - c[1], b[2] - c[2]];
@@ -82,6 +85,7 @@ fn draw_bis_benzene_chromium() -> (Document, u64) {
     (doc, cr)
 }
 
+#[cfg(feature = "xtb")]
 fn draw_pt_cl2_nh3_2(cis: bool) -> (Document, u64, u64, u64) {
     let coords = if cis {
         [(-42., -42.), (42., -42.), (-42., 42.), (42., 42.)]

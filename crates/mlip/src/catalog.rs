@@ -19,9 +19,10 @@ pub struct CatalogEntry {
     pub short_label: &'static str,
     pub filename: &'static str,
     pub size_bytes: u64,
-    /// Lowercase hex SHA-256 of the verified release asset, or `None` when
-    /// upstream release hash is not yet pinned.
-    pub sha256: Option<&'static str>,
+    /// Lowercase hex SHA-256 of the verified release asset.
+    /// Every curated catalog entry must pin a digest so downloads are verified
+    /// before installation.
+    pub sha256: &'static str,
     pub recommended: bool,
     pub charge_spin_aware: bool,
     pub conservative: bool,
@@ -37,8 +38,8 @@ pub const CATALOG: &[CatalogEntry] = &[
         variant: "Compact FP16 weights",
         short_label: "OrbMol-v2",
         filename: "orbmol-v2-fp16.safetensors",
-        size_bytes: 51_890_000,
-        sha256: None,
+        size_bytes: 51_899_496,
+        sha256: "211b9a840c41c140099cc6067376651c588b85880c2a36a18b2b00e88c634bf1",
         recommended: true,
         charge_spin_aware: true,
         conservative: true,
@@ -52,8 +53,8 @@ pub const CATALOG: &[CatalogEntry] = &[
         variant: "Full FP32 weights",
         short_label: "OrbMol-v2 FP32",
         filename: "orbmol-v2.safetensors",
-        size_bytes: 103_494_000,
-        sha256: None,
+        size_bytes: 103_509_760,
+        sha256: "39e9a086fd884e99f3f0a67451095bd01217ae3321fb5669c45816a1c7c64957",
         recommended: false,
         charge_spin_aware: true,
         conservative: true,
@@ -67,8 +68,8 @@ pub const CATALOG: &[CatalogEntry] = &[
         variant: "OMat",
         short_label: "Orb-v3 OMat",
         filename: "orb-v3-conservative-20-omat.safetensors",
-        size_bytes: 104_857_600,
-        sha256: None,
+        size_bytes: 102_058_424,
+        sha256: "d2f96b8c79c684594c924210700f0b185b1e8c517dee8c61c4b97eec66bf35a1",
         recommended: false,
         charge_spin_aware: false,
         conservative: true,
@@ -125,4 +126,30 @@ pub fn file_sha256(path: impl AsRef<Path>) -> io::Result<String> {
         let _ = write!(&mut hex, "{byte:02x}");
     }
     Ok(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_catalog_entry_pins_a_valid_sha256_digest() {
+        assert!(!CATALOG.is_empty());
+        for entry in CATALOG {
+            assert_eq!(
+                entry.sha256.len(),
+                64,
+                "catalog entry {} must pin a 64-hex-char SHA-256 digest",
+                entry.id
+            );
+            assert!(
+                entry
+                    .sha256
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+                "catalog entry {} SHA-256 must be lowercase hex",
+                entry.id
+            );
+        }
+    }
 }

@@ -1349,7 +1349,8 @@ async fn manual_mlip_settings_snapshots() {
     std::fs::create_dir_all(&directory).unwrap();
     let size = iced::Size::new(1280., 920.);
 
-    let states: Vec<(&str, Box<dyn Fn(&mut App)>)> = vec![
+    type StateSetup = (&'static str, Box<dyn Fn(&mut App)>);
+    let states: Vec<StateSetup> = vec![
         (
             "mlip-settings-empty",
             Box::new(|app: &mut App| {

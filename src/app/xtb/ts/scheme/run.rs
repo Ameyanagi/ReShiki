@@ -238,10 +238,56 @@ impl Event {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MlipIdentity {
+    pub model_id: String,
+    pub weights_sha256: Option<String>,
+}
+
+impl MlipIdentity {
+    pub(super) fn from_result(result: &CalcResult) -> Option<Self> {
+        let reshiki::qcdata::Settings::Xtb(settings) = &result.settings else {
+            return None;
+        };
+        if settings.method != reshiki::qcdata::XtbMethod::Mlip {
+            return None;
+        }
+        settings.mlip.as_deref().map(|m| Self {
+            model_id: m.model_id.clone(),
+            weights_sha256: m.weights_sha256.as_deref().map(str::to_ascii_lowercase),
+        })
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn from_open(open: &reshiki_xtb_worker::protocol::MlipOpen) -> Self {
+        Self {
+            model_id: open.model_id.clone(),
+            weights_sha256: open.weights_sha256.as_deref().map(str::to_ascii_lowercase),
+        }
+    }
+}
+
+pub(super) fn mlip_identity_matches(
+    level: Level,
+    expected: Option<&MlipIdentity>,
+    actual: Option<&MlipIdentity>,
+) -> bool {
+    if level.method != reshiki::qcdata::XtbMethod::Mlip {
+        return true;
+    }
+    match (expected, actual) {
+        (Some(expected), Some(actual)) => {
+            expected.model_id == actual.model_id && expected.weights_sha256 == actual.weights_sha256
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Cached {
     key: String,
     level: Level,
+    mlip: Option<MlipIdentity>,
     frame: Arc<Frame>,
     result: Arc<CalcResult>,
     launch: Option<reshiki::science::Launch>,
@@ -288,7 +334,7 @@ impl State {
         doc: &Document,
         plan: &Plan,
         level: Level,
-        mlip_model: Option<&str>,
+        mlip: Option<&MlipIdentity>,
         options: &[StepOptions],
     ) {
         let frequencies = frequency_species(plan, options, 0..plan.steps.len());
@@ -301,11 +347,15 @@ impl State {
                         species.charge,
                         species.multiplicity,
                         level,
-                        mlip_model,
+                        mlip.map(|m| m.model_id.as_str()),
                         frequencies,
                     )
-                    .filter(|(frame, _, launch)| {
-                        check_species_stereo(doc, &launch.atoms, frame).is_ok()
+                    .filter(|(frame, result, launch)| {
+                        mlip_identity_matches(
+                            level,
+                            mlip,
+                            MlipIdentity::from_result(result).as_ref(),
+                        ) && check_species_stereo(doc, &launch.atoms, frame).is_ok()
                     })
                 })
             };
@@ -328,18 +378,23 @@ impl State {
         result: Arc<CalcResult>,
         launch: Option<reshiki::science::Launch>,
     ) {
+        let mlip = MlipIdentity::from_result(&result);
         if !transition_thermo(&result, &frame)
             && self.cache.iter().any(|old| {
-                old.key == key && old.level == level && transition_thermo(&old.result, &old.frame)
+                old.key == key
+                    && old.level == level
+                    && old.mlip == mlip
+                    && transition_thermo(&old.result, &old.frame)
             })
         {
             return;
         }
         self.cache
-            .retain(|old| old.key != key || old.level != level);
+            .retain(|old| old.key != key || old.level != level || old.mlip != mlip);
         self.cache.push(Cached {
             key,
             level,
+            mlip,
             frame,
             result,
             launch,
@@ -493,6 +548,7 @@ impl State {
                 *value = None;
             }
         }
+        let expected_mlip = mlip.as_ref().map(MlipIdentity::from_open);
         worker::start(
             worker::Request {
                 plan: plan.clone(),
@@ -502,7 +558,7 @@ impl State {
                 inputs,
                 threads,
                 retry,
-                cache: self.request_cache(plan, level, retry.is_some()),
+                cache: self.request_cache(plan, level, expected_mlip.as_ref(), retry.is_some()),
                 serial: self.serial,
                 mlip,
             },
@@ -510,8 +566,21 @@ impl State {
         )
     }
 
-    fn request_cache(&self, plan: &Plan, level: Level, retry: bool) -> Vec<Cached> {
-        let mut cache = self.cache.clone();
+    fn request_cache(
+        &self,
+        plan: &Plan,
+        level: Level,
+        mlip: Option<&MlipIdentity>,
+        retry: bool,
+    ) -> Vec<Cached> {
+        let mut cache: Vec<_> = self
+            .cache
+            .iter()
+            .filter(|old| {
+                old.level == level && mlip_identity_matches(level, mlip, old.mlip.as_ref())
+            })
+            .cloned()
+            .collect();
         if retry {
             // A retained step is defined by the exact minima it originally
             // used. A newer drawing result must not replace a shared minimum
@@ -520,13 +589,18 @@ impl State {
                 let Some(species) = plan.species.get(value.species) else {
                     continue;
                 };
-                if value.level != level {
+                let value_mlip = MlipIdentity::from_result(&value.result);
+                if value.level != level || !mlip_identity_matches(level, mlip, value_mlip.as_ref())
+                {
                     continue;
                 }
-                cache.retain(|old| old.key != species.key || old.level != level);
+                cache.retain(|old| {
+                    old.key != species.key || old.level != level || old.mlip != value_mlip
+                });
                 cache.push(Cached {
                     key: species.key.clone(),
                     level,
+                    mlip: value_mlip,
                     frame: Arc::clone(&value.frame),
                     result: Arc::clone(&value.result),
                     launch: value.launch.clone(),

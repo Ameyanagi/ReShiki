@@ -1,16 +1,18 @@
-use std::path::Path;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use reshiki_mlip::{
     Backend, ComputeDevice, MemoryMode, OrbModel, OrbWeights, detect_hardware, inspect_safetensors,
 };
 
-fn test_weights_path() -> Option<&'static Path> {
-    let candidates = [
-        "/Users/ryuichi/dev/reshiki-orb-bench/weights/orbmol-v2-fp16.safetensors",
-        "/Users/ryuichi/dev/reshiki-orb-bench/weights/orbmol-v2.safetensors",
-    ];
-    candidates.into_iter().map(Path::new).find(|p| p.exists())
+fn test_weights_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("RESHIKI_MLIP_TEST_WEIGHTS") {
+        let path = PathBuf::from(path);
+        if path.exists() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn aspirin_geometry() -> (Vec<u8>, Vec<[f64; 3]>) {
@@ -54,15 +56,15 @@ fn hardware_probe_runs_cleanly() {
 #[test]
 fn wgpu_matches_cpu_and_metal_fp32() {
     let Some(path) = test_weights_path() else {
-        eprintln!("skipping parity test: local weights not found");
+        eprintln!("skipping parity test: set RESHIKI_MLIP_TEST_WEIGHTS to a safetensors file");
         return;
     };
 
-    let summary = inspect_safetensors(path).expect("inspect header");
+    let summary = inspect_safetensors(&path).expect("inspect header");
     assert!(summary.config.conservative);
     assert!(summary.config.has_charge_spin_cond);
 
-    let weights = OrbWeights::load(path).expect("load weights");
+    let weights = OrbWeights::load(&path).expect("load weights");
     let (z, pos) = aspirin_geometry();
 
     let cpu =
@@ -282,12 +284,13 @@ fn load_xyz(path: &str) -> Option<(Vec<u8>, Vec<[f64; 3]>)> {
 #[ignore = "benchmark comparing Metal, wgpu, Accelerate, and faer"]
 fn benchmark_cross_platform_backends() {
     let Some(path) = test_weights_path() else {
-        eprintln!("weights not found");
+        eprintln!("weights not found (set RESHIKI_MLIP_TEST_WEIGHTS)");
         return;
     };
-    let weights = OrbWeights::load(path).expect("load weights");
+    let weights = OrbWeights::load(&path).expect("load weights");
 
-    let mut systems: Vec<(&str, Vec<u8>, Vec<[f64; 3]>, f32, f32)> = vec![(
+    type BenchSystem = (&'static str, Vec<u8>, Vec<[f64; 3]>, f32, f32);
+    let mut systems: Vec<BenchSystem> = vec![(
         "Water (3 atoms)",
         vec![8, 1, 1],
         vec![[0.0, 0.0, 0.0], [0.757, 0.586, 0.0], [-0.757, 0.586, 0.0]],
@@ -296,15 +299,13 @@ fn benchmark_cross_platform_backends() {
     )];
     let (az, apos) = aspirin_geometry();
     systems.push(("Aspirin (21 atoms)", az, apos, 0.0, 1.0));
-    if let Some((fz, fpos)) =
-        load_xyz("/Users/ryuichi/dev/reshiki-orb-bench/molecules/ferrocene.xyz")
-    {
-        systems.push(("Ferrocenium+ (21 atoms, q=+1 s=2)", fz, fpos, 1.0, 2.0));
-    }
-    if let Some((rz, rpos)) =
-        load_xyz("/Users/ryuichi/dev/reshiki-orb-bench/molecules/ritonavir.xyz")
-    {
-        systems.push(("Ritonavir (98 atoms)", rz, rpos, 0.0, 1.0));
+    if let Some(bench_dir) = std::env::var_os("RESHIKI_MLIP_BENCH_DIR").map(PathBuf::from) {
+        if let Some((fz, fpos)) = load_xyz(&bench_dir.join("ferrocene.xyz").to_string_lossy()) {
+            systems.push(("Ferrocenium+ (21 atoms, q=+1 s=2)", fz, fpos, 1.0, 2.0));
+        }
+        if let Some((rz, rpos)) = load_xyz(&bench_dir.join("ritonavir.xyz").to_string_lossy()) {
+            systems.push(("Ritonavir (98 atoms)", rz, rpos, 0.0, 1.0));
+        }
     }
 
     let backends: Vec<(&str, Backend)> = vec![

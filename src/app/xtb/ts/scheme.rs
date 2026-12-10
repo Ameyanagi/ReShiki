@@ -109,6 +109,10 @@ pub(in crate::app::xtb) struct State {
     options: Vec<StepOptions>,
     /// The level of the run shown; the sheet runs at the drawing's.
     level: Level,
+    /// The exact MLIP model and weights digest pinned for this scheme run so
+    /// retries never mix energies from a newly starred default model.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
     sheet: bool,
     original: Option<Vec<StepOptions>>,
     reviews: Option<MapReviews>,
@@ -265,6 +269,8 @@ impl App {
             name_requests: vec![],
             refresh_names: false,
             level,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            mlip: None,
             sheet: false,
             original: None,
             reviews: None,
@@ -734,6 +740,8 @@ impl App {
                 name_requests,
                 refresh_names: false,
                 level,
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                mlip: None,
                 sheet: true,
                 reviews: None,
                 work: run::State::default(),
@@ -901,11 +909,26 @@ impl App {
         if !state.options.iter().any(|step| step.any()) || retry.is_none() && !state.sheet {
             return Task::none();
         }
-        if method == reshiki::qcdata::XtbMethod::Mlip
+        if retry.is_none()
+            && method == reshiki::qcdata::XtbMethod::Mlip
             && self.appearance.mlip.active_model(None).is_none()
         {
             self.status =
                 "Install an ML Potential checkpoint in Settings → Calculations first.".into();
+            self.error = true;
+            return Task::none();
+        }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if retry.is_some()
+            && state.level.method == reshiki::qcdata::XtbMethod::Mlip
+            && !state
+                .mlip
+                .as_ref()
+                .is_some_and(|m| std::path::Path::new(&m.weights_path).exists())
+        {
+            self.status =
+                "The ML Potential weights used by this scheme are no longer available. Reinstall them or start a new scheme run."
+                    .into();
             self.error = true;
             return Task::none();
         }
@@ -994,24 +1017,48 @@ impl App {
                     }
                 }
             }
-            // A retried step keeps its run's level, so it matches the others.
-            if reviews.retry.is_none() {
+            // A retried step keeps its run's level and MLIP weights identity, so
+            // it never mixes energies with a newly starred default model.
+            let mlip = if reviews.retry.is_none() {
                 state.level = level;
+                let mut open = (state.level.method == reshiki::qcdata::XtbMethod::Mlip)
+                    .then(|| self.appearance.mlip.to_worker_open(None, None))
+                    .flatten();
+                if let Some(open) = &mut open
+                    && open.weights_sha256.is_none()
+                {
+                    open.weights_sha256 = reshiki_mlip::file_sha256(&open.weights_path).ok();
+                }
+                state.mlip = open.clone();
+                open
+            } else {
+                state.mlip.clone()
+            };
+            if state.level.method == reshiki::qcdata::XtbMethod::Mlip {
+                let Some(open) = &mlip else {
+                    self.status = if reviews.retry.is_some() {
+                        "The ML Potential model for this scheme is unavailable. Start a new scheme run."
+                    } else {
+                        "Install an ML Potential checkpoint in Settings → Calculations first."
+                    }
+                    .into();
+                    self.error = true;
+                    return Task::none();
+                };
+                if !std::path::Path::new(&open.weights_path).exists() {
+                    self.status =
+                        "The ML Potential weights used by this scheme are no longer available. Reinstall them or start a new scheme run."
+                            .into();
+                    self.error = true;
+                    return Task::none();
+                }
             }
-            let mlip = (state.level.method == reshiki::qcdata::XtbMethod::Mlip)
-                .then(|| self.appearance.mlip.to_worker_open(None, None))
-                .flatten();
-            if state.level.method == reshiki::qcdata::XtbMethod::Mlip && mlip.is_none() {
-                self.status =
-                    "Install an ML Potential checkpoint in Settings → Calculations first.".into();
-                self.error = true;
-                return Task::none();
-            }
+            let mlip_identity = mlip.as_ref().map(run::MlipIdentity::from_open);
             state.work.seed(
                 &self.tab.doc,
                 &state.plan,
                 state.level,
-                mlip.as_ref().map(|m| m.model_id.as_str()),
+                mlip_identity.as_ref(),
                 &effective,
             );
             let events = state.work.start(
