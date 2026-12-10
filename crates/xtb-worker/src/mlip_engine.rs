@@ -308,6 +308,7 @@ impl MlipSession {
         let mut normal_modes = Vec::new();
         let mut vibrations = None;
         let mut thermo_result = None;
+        let mut resolved_masses: Option<Vec<f64>> = None;
 
         if let Some(hess_req) = &compute.hessian {
             let hess_masses: Vec<f64> = match &hess_req.masses_amu {
@@ -341,6 +342,7 @@ impl MlipSession {
                     16,
                 )
                 .map_err(orb_error)?;
+            resolved_masses = Some(hess_masses);
             let scale = (ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR) / HARTREE_TO_EV;
             hessian = hess_out
                 .hessian_ev_per_ang2
@@ -410,13 +412,20 @@ impl MlipSession {
         let mut bond_orders: Option<Vec<reshiki_qcdata::BondOrder>> = None;
         #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
         let mut dipole_e_bohr: Option<[f64; 3]> = eval.latent_charges.as_deref().and_then(|q| {
-            let std_masses: Vec<f64> = self
-                .open
-                .numbers
-                .iter()
-                .map(|&z| standard_atomic_mass(z))
-                .collect();
-            let dip = latent_dipole_e_bohr(&pos_ang, q, &std_masses);
+            let fallback_masses;
+            let masses: &[f64] = match resolved_masses.as_deref() {
+                Some(m) => m,
+                None => {
+                    fallback_masses = self
+                        .open
+                        .numbers
+                        .iter()
+                        .map(|&z| standard_atomic_mass(z))
+                        .collect::<Vec<f64>>();
+                    &fallback_masses
+                }
+            };
+            let dip = latent_dipole_e_bohr(&pos_ang, q, masses);
             dip.iter().all(|v| v.is_finite()).then_some(dip)
         });
         #[cfg_attr(not(feature = "engine"), allow(unused_mut))]

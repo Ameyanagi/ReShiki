@@ -1029,89 +1029,24 @@ impl OrbModel {
                 "masses must be finite, positive, and match atom count",
             ));
         }
-        let dim = 3 * n;
-        // Ensure chunk_pairs >= 1 so each chunk contains complete (+/-) column pairs.
-        let pairs_per_chunk = (batch_size / 2).max(1);
-        let mut hess = vec![0.0_f64; dim * dim];
-        let mut dipole_derivs: Option<Vec<[f64; 3]>> = Some(vec![[0.0_f64; 3]; dim]);
-        let inv_2h = 1.0 / (2.0 * step_ang);
-
-        let mut chunk_pos: Vec<Vec<[f64; 3]>> = Vec::with_capacity(pairs_per_chunk * 2);
-        let mut col = 0usize;
-        while col < dim {
-            let end_col = (col + pairs_per_chunk).min(dim);
-            chunk_pos.clear();
-            for j in col..end_col {
-                let atom = j / 3;
-                let coord = j % 3;
-                let mut p_plus = positions_ang.to_vec();
-                p_plus[atom][coord] += step_ang;
-                let mut p_minus = positions_ang.to_vec();
-                p_minus[atom][coord] -= step_ang;
-                chunk_pos.push(p_plus);
-                chunk_pos.push(p_minus);
-            }
-            let batch_items: Vec<BatchItem<'_>> = chunk_pos
-                .iter()
-                .map(|pos| BatchItem {
-                    atomic_numbers,
-                    positions_ang: pos.as_slice(),
-                    total_charge,
-                    spin_multiplicity,
-                })
-                .collect();
-            let outs = self.evaluate_batch(&batch_items)?;
-            for (k, j) in (col..end_col).enumerate() {
-                let f_plus = &outs[2 * k].forces_ev_per_ang;
-                let f_minus = &outs[2 * k + 1].forces_ev_per_ang;
-                for a in 0..n {
-                    for c in 0..3 {
-                        let i = 3 * a + c;
-                        let val = -(f_plus[a][c] - f_minus[a][c]) * inv_2h;
-                        if !val.is_finite() {
-                            return Err(OrbError::NonFiniteInput("non-finite Hessian entry"));
-                        }
-                        hess[i * dim + j] = val;
-                    }
-                }
-                if let Some(d_mu) = dipole_derivs.as_mut() {
-                    if let (Some(q_plus), Some(q_minus)) = (
-                        outs[2 * k].latent_charges.as_deref(),
-                        outs[2 * k + 1].latent_charges.as_deref(),
-                    ) {
-                        let mu_plus = latent_dipole_e_ang(&chunk_pos[2 * k], q_plus, masses_amu);
-                        let mu_minus =
-                            latent_dipole_e_ang(&chunk_pos[2 * k + 1], q_minus, masses_amu);
-                        let d = [
-                            (mu_plus[0] - mu_minus[0]) * inv_2h,
-                            (mu_plus[1] - mu_minus[1]) * inv_2h,
-                            (mu_plus[2] - mu_minus[2]) * inv_2h,
-                        ];
-                        if d.iter().all(|v| v.is_finite()) {
-                            d_mu[j] = d;
-                        } else {
-                            dipole_derivs = None;
-                        }
-                    } else {
-                        dipole_derivs = None;
-                    }
-                }
-            }
-            col = end_col;
-        }
-
-        // Symmetrize
-        for i in 0..dim {
-            for j in (i + 1)..dim {
-                let avg = 0.5 * (hess[i * dim + j] + hess[j * dim + i]);
-                hess[i * dim + j] = avg;
-                hess[j * dim + i] = avg;
-            }
-        }
-        Ok(HessianOutput {
-            hessian_ev_per_ang2: hess,
-            dipole_derivatives_e: dipole_derivs,
-        })
+        central_diff_hessian_and_dipole_batched(
+            positions_ang,
+            masses_amu,
+            step_ang,
+            batch_size,
+            |chunk_pos| {
+                let batch_items: Vec<BatchItem<'_>> = chunk_pos
+                    .iter()
+                    .map(|pos| BatchItem {
+                        atomic_numbers,
+                        positions_ang: pos.as_slice(),
+                        total_charge,
+                        spin_multiplicity,
+                    })
+                    .collect();
+                self.evaluate_batch(&batch_items)
+            },
+        )
     }
 
     fn evaluate_batch_impl(
@@ -2166,5 +2101,244 @@ impl OrbModel {
             });
         }
         Ok(results)
+    }
+}
+
+/// Pure central-difference Hessian and COM-referenced dipole-derivative assembler.
+/// Shared by `OrbModel::hessian_with_dipole_derivatives_batched` and weights-free unit tests.
+fn central_diff_hessian_and_dipole_batched<F>(
+    positions_ang: &[[f64; 3]],
+    masses_amu: &[f64],
+    step_ang: f64,
+    batch_size: usize,
+    mut eval_batch: F,
+) -> Result<HessianOutput, OrbError>
+where
+    F: FnMut(&[Vec<[f64; 3]>]) -> Result<Vec<EvalOutput>, OrbError>,
+{
+    let n = positions_ang.len();
+    let dim = 3 * n;
+    // Ensure chunk_pairs >= 1 so each chunk contains complete (+/-) column pairs.
+    let pairs_per_chunk = (batch_size / 2).max(1);
+    let mut hess = vec![0.0_f64; dim * dim];
+    let mut dipole_derivs: Option<Vec<[f64; 3]>> = Some(vec![[0.0_f64; 3]; dim]);
+    let inv_2h = 1.0 / (2.0 * step_ang);
+
+    let mut chunk_pos: Vec<Vec<[f64; 3]>> = Vec::with_capacity(pairs_per_chunk * 2);
+    let mut col = 0usize;
+    while col < dim {
+        let end_col = (col + pairs_per_chunk).min(dim);
+        chunk_pos.clear();
+        for j in col..end_col {
+            let atom = j / 3;
+            let coord = j % 3;
+            let mut p_plus = positions_ang.to_vec();
+            p_plus[atom][coord] += step_ang;
+            let mut p_minus = positions_ang.to_vec();
+            p_minus[atom][coord] -= step_ang;
+            chunk_pos.push(p_plus);
+            chunk_pos.push(p_minus);
+        }
+        let outs = eval_batch(&chunk_pos)?;
+        for (k, j) in (col..end_col).enumerate() {
+            let f_plus = &outs[2 * k].forces_ev_per_ang;
+            let f_minus = &outs[2 * k + 1].forces_ev_per_ang;
+            for a in 0..n {
+                for c in 0..3 {
+                    let i = 3 * a + c;
+                    let val = -(f_plus[a][c] - f_minus[a][c]) * inv_2h;
+                    if !val.is_finite() {
+                        return Err(OrbError::NonFiniteInput("non-finite Hessian entry"));
+                    }
+                    hess[i * dim + j] = val;
+                }
+            }
+            if let Some(d_mu) = dipole_derivs.as_mut() {
+                if let (Some(q_plus), Some(q_minus)) = (
+                    outs[2 * k].latent_charges.as_deref(),
+                    outs[2 * k + 1].latent_charges.as_deref(),
+                ) {
+                    let mu_plus = latent_dipole_e_ang(&chunk_pos[2 * k], q_plus, masses_amu);
+                    let mu_minus = latent_dipole_e_ang(&chunk_pos[2 * k + 1], q_minus, masses_amu);
+                    let d = [
+                        (mu_plus[0] - mu_minus[0]) * inv_2h,
+                        (mu_plus[1] - mu_minus[1]) * inv_2h,
+                        (mu_plus[2] - mu_minus[2]) * inv_2h,
+                    ];
+                    if d.iter().all(|v| v.is_finite()) {
+                        d_mu[j] = d;
+                    } else {
+                        dipole_derivs = None;
+                    }
+                } else {
+                    dipole_derivs = None;
+                }
+            }
+        }
+        col = end_col;
+    }
+
+    // Symmetrize
+    for i in 0..dim {
+        for j in (i + 1)..dim {
+            let avg = 0.5 * (hess[i * dim + j] + hess[j * dim + i]);
+            hess[i * dim + j] = avg;
+            hess[j * dim + i] = avg;
+        }
+    }
+    Ok(HessianOutput {
+        hessian_ev_per_ang2: hess,
+        dipole_derivatives_e: dipole_derivs,
+    })
+}
+
+#[cfg(test)]
+mod dipole_fd_tests {
+    use super::*;
+
+    fn synthetic_ion_eval(pos: &[[f64; 3]], with_charges: bool) -> EvalOutput {
+        // Harmonic spring between atoms 0 and 1 along x (k = 10 eV/Å²), atom 2 harmonic to origin.
+        let dx = pos[1][0] - pos[0][0];
+        let f0x = 10.0 * dx;
+        let f1x = -10.0 * dx;
+        let forces = vec![
+            [f0x, 0.0, 0.0],
+            [f1x, 0.0, 0.0],
+            [-4.0 * pos[2][0], -2.0 * pos[2][1], -6.0 * pos[2][2]],
+        ];
+        // Charged ion (Q_tot = +1.0 e) with geometry-dependent charge transfer along (r1x - r0x).
+        // q0 + q1 + q2 = 0.65 - 0.15 + 0.50 = +1.00 e (invariant under shift).
+        let transfer = 0.2_f64 * dx;
+        let charges = with_charges.then(|| {
+            vec![
+                (0.65 + transfer) as f32,
+                (-0.15 - transfer) as f32,
+                0.50_f32,
+            ]
+        });
+        EvalOutput {
+            energy_ev: 0.0,
+            interaction_energy_ev: 0.0,
+            forces_ev_per_ang: forces,
+            latent_charges: charges,
+            n_edges: 0,
+        }
+    }
+
+    #[test]
+    fn translated_charged_ion_dipole_and_derivatives_match_analytic() {
+        let base_pos = [[0.0_f64, 0.1, -0.2], [1.2, -0.3, 0.4], [-0.5, 0.8, 0.7]];
+        let shift = [17.3_f64, -9.4, 4.2];
+        let shifted_pos: Vec<[f64; 3]> = base_pos
+            .iter()
+            .map(|p| [p[0] + shift[0], p[1] + shift[1], p[2] + shift[2]])
+            .collect();
+        // Distinct unequal masses (e.g. H, D, O) so COM recoil is nontrivial.
+        let masses = [1.007_825_f64, 2.014_102, 15.994_915];
+        let total_mass: f64 = masses.iter().sum();
+
+        let base_eval = synthetic_ion_eval(&base_pos, true);
+        let shifted_eval = synthetic_ion_eval(&shifted_pos, true);
+        let q0 = base_eval.latent_charges.as_deref().unwrap();
+        let q_shifted = shifted_eval.latent_charges.as_deref().unwrap();
+
+        // 1. Scalar COM-referenced dipole is translation-invariant and depends on isotope masses.
+        let dip_base = latent_dipole_e_bohr(&base_pos, q0, &masses);
+        let dip_shifted = latent_dipole_e_bohr(&shifted_pos, q_shifted, &masses);
+        for c in 0..3 {
+            assert!(
+                (dip_base[c] - dip_shifted[c]).abs() < 1e-6,
+                "COM dipole must be translation-invariant on axis {c}: base={} shifted={}",
+                dip_base[c],
+                dip_shifted[c]
+            );
+        }
+        let heavier_h_masses = [2.014_102_f64, 2.014_102, 15.994_915];
+        let dip_iso = latent_dipole_e_bohr(&base_pos, q0, &heavier_h_masses);
+        assert!(
+            (dip_base[0] - dip_iso[0]).abs() > 1e-3,
+            "charged ion COM dipole should reflect explicit isotope masses"
+        );
+
+        // 2. Finite-difference Hessian and dipole derivatives across small chunk boundaries.
+        let out_base =
+            central_diff_hessian_and_dipole_batched(&base_pos, &masses, 5e-3, 2, |chunk| {
+                Ok(chunk.iter().map(|p| synthetic_ion_eval(p, true)).collect())
+            })
+            .unwrap();
+        let out_shifted =
+            central_diff_hessian_and_dipole_batched(&shifted_pos, &masses, 5e-3, 16, |chunk| {
+                Ok(chunk.iter().map(|p| synthetic_ion_eval(p, true)).collect())
+            })
+            .unwrap();
+
+        let d_base = out_base.dipole_derivatives_e.as_ref().unwrap();
+        let d_shifted = out_shifted.dipole_derivatives_e.as_ref().unwrap();
+        assert_eq!(d_base.len(), 9);
+
+        // Translation invariance of dipole derivatives for a charged ion.
+        for j in 0..9 {
+            for c in 0..3 {
+                assert!(
+                    (d_base[j][c] - d_shifted[j][c]).abs() < 1e-4,
+                    "dipole derivative [{j}][{c}] must be translation-invariant: {} vs {}",
+                    d_base[j][c],
+                    d_shifted[j][c]
+                );
+            }
+        }
+
+        // Exact analytic derivative:
+        //   μ_b = Σ_k q_k (r_{kb} - R_COM,b)
+        //   ∂μ_b / ∂r_{ia} = (q_i - Q_tot * m_i / M) δ_{ab} + Σ_k (∂q_k / ∂r_{ia}) (r_{kb} - R_COM,b)
+        let mut com = [0.0_f64; 3];
+        for (p, &m) in base_pos.iter().zip(&masses) {
+            for c in 0..3 {
+                com[c] += m * p[c] / total_mass;
+            }
+        }
+        let q_tot: f64 = q0.iter().map(|&q| f64::from(q)).sum();
+        let dq_dr0x = [-0.2_f64, 0.2, 0.0];
+        let dq_dr1x = [0.2_f64, -0.2, 0.0];
+        for i in 0..3 {
+            let q_i = f64::from(q0[i]);
+            let static_diag = q_i - q_tot * masses[i] / total_mass;
+            for a in 0..3 {
+                let j = 3 * i + a;
+                let dq: [f64; 3] = match (i, a) {
+                    (0, 0) => dq_dr0x,
+                    (1, 0) => dq_dr1x,
+                    _ => [0.0, 0.0, 0.0],
+                };
+                for b in 0..3 {
+                    let mut expected = if a == b { static_diag } else { 0.0 };
+                    for k in 0..3 {
+                        expected += dq[k] * (base_pos[k][b] - com[b]);
+                    }
+                    assert!(
+                        (d_base[j][b] - expected).abs() < 5e-4,
+                        "dmu/dr[{i}][{a}] comp {b}: got {} expected {}",
+                        d_base[j][b],
+                        expected
+                    );
+                }
+            }
+        }
+
+        // Also check Hessian entries for the spring between atoms 0 and 1.
+        assert!((out_base.hessian_ev_per_ang2[0] - 10.0).abs() < 1e-6);
+        assert!((out_base.hessian_ev_per_ang2[3] + 10.0).abs() < 1e-6);
+        assert!((out_base.hessian_ev_per_ang2[3 * 9 + 3] - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn missing_latent_charges_yields_none_dipole_derivatives() {
+        let pos = [[0.0_f64, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let masses = [1.0_f64, 12.0, 16.0];
+        let out = central_diff_hessian_and_dipole_batched(&pos, &masses, 5e-3, 4, |chunk| {
+            Ok(chunk.iter().map(|p| synthetic_ion_eval(p, false)).collect())
+        })
+        .unwrap();
+        assert!(out.dipole_derivatives_e.is_none());
     }
 }
