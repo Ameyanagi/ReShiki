@@ -1,5 +1,5 @@
 use super::{
-    test_fixtures::{claisen, diels_alder},
+    test_fixtures::{assign, claisen, diels_alder, molecule},
     *,
 };
 use crate::reactions::ts_plan;
@@ -35,6 +35,37 @@ fn diels_alder_lists_bonds_in_arrow_direction_when_search_starts_on_product() {
     let bonds = mapping(&doc, &plan);
     assert_eq!(pairs(&bonds.formed), ["C1–C6", "C4–C5"]);
     assert!(bonds.broken.is_empty());
+}
+
+#[test]
+fn a_scan_launched_on_both_products_stays_bound_to_its_arrow() {
+    let mut doc = Document::default();
+    let chloride = molecule(&mut doc, &[("Cl", 1)], &[]);
+    let bromide = molecule(&mut doc, &[("C", 2), ("Br", 3)], &[(2, 3, 1)]);
+    let chloride_product = molecule(&mut doc, &[("C", 2), ("Cl", 1)], &[(2, 1, 1)]);
+    let leaving = molecule(&mut doc, &[("Br", 3)], &[]);
+    let arrow = assign(
+        &mut doc,
+        &[&chloride, &bromide],
+        &[&chloride_product, &leaving],
+    );
+    let atoms = |molecules: &[&std::collections::BTreeMap<u32, u64>]| {
+        molecules
+            .iter()
+            .flat_map(|molecule| molecule.values().copied().map(Some))
+            .collect::<Vec<_>>()
+    };
+
+    for side in [
+        atoms(&[&chloride, &bromide]),
+        atoms(&[&chloride_product, &leaving]),
+    ] {
+        assert_eq!(bound_arrow(&doc, arrow, &side), Some(arrow));
+    }
+    assert_eq!(
+        bound_arrow(&doc, arrow, &atoms(&[&chloride, &leaving])),
+        None
+    );
 }
 
 #[test]

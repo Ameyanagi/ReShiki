@@ -3368,7 +3368,7 @@ async fn stale_molecule_result_does_not_take_the_edited_molecule_name() {
 }
 
 /// Cl⁻ + CH₃Br → CH₃Cl + Br⁻, mapped Cl 1, C 2, Br 3.
-fn sn2() -> (Document, u64, [u64; 3]) {
+pub(in crate::app::xtb::ts) fn sn2() -> (Document, u64, [u64; 3]) {
     use reshiki::document::{Arrow, Point};
     use reshiki::reactions::{Participant, Reaction};
     let mut doc = Document::default();

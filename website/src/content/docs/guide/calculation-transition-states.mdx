@@ -16,7 +16,7 @@ The main use: get a good transition-state guess and its Hessian cheaply with xTB
 Draw the reaction scheme, click its arrow and open **Predict ▸ xTB**. The **Reaction (xTB)** card has two parts:
 
 - **Reaction energy**: optimizes every species (**Optimize** for ΔE, **Opt + freq** for ΔG at 298.15 K) and respects the coefficients. Results already in the file with the same settings are reused.
-- **Barrier (transition state)**: **Find transition state** runs the search below for one-step reactions with one molecule on one side (1 → 1, 1 → 2, 2 → 1).
+- **Barrier (transition state)**: **Find transition state** runs the search below for one-step reactions with up to two molecules on each side (1 → 1, 1 → 2, 2 → 1, 2 → 2). In the review sheet, **Orbitals along the path** follows the orbitals on a rigid path instead, for two reactants that give one or two products, such as Cl⁻ + CH₃Br → CH₃Cl + Br⁻. The path starts with the forming bond 3.6 Å long; with two products, it ends with the breaking bond 3.6 Å long.
 
 Right-click the arrow ▸ **Calculate (xTB)**, or press ⌘K and type "barrier", for the same two commands. Reagents and conditions above or below the arrow are ignored.
 
