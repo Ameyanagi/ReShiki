@@ -909,6 +909,7 @@ fn cli_input_formats_match_the_app() {
             Prepared::Records(_) => panic!("Structure files are not SD files"),
             Prepared::Calculation(_) => panic!("Structure files are not program outputs"),
             Prepared::Frames(_) => panic!("One structure has one frame"),
+            Prepared::Studio3d(_) => panic!("2D structure formats are not 3D Studio documents"),
         };
         assert_eq!(
             chosen,

@@ -214,7 +214,7 @@ impl App {
                 self.imports.menu || self.imports.examples_menu,
                 self.style_menu.is_some() || self.tab.inspector_ui.menu_open(),
                 self.view_open,
-                self.studio3d.is_some(),
+                self.tab.studio3d.is_some(),
             ],
             github_menu,
         );

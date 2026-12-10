@@ -245,8 +245,10 @@ impl App {
     }
 
     pub(super) fn workspace(&self) -> Element<'_, Message> {
-        if let Some(studio) = self.studio3d_workspace() {
-            return studio;
+        if let Some(studio_body) = self.studio3d_body() {
+            return column![self.command_bar(), studio_body]
+                .height(Length::Fill)
+                .into();
         }
         if self.inspector_tab == InspectorTab::ThemeGenerator && self.theme_library.editor.is_some()
         {
@@ -697,17 +699,25 @@ impl App {
             icon_button(
                 Icon::Undo,
                 keyed("Undo", &Message::Undo),
-                self.text_history_available(false)
-                    .unwrap_or_else(|| self.tab.history.can_undo())
-                    .then_some(Message::Undo),
+                if let Some(studio) = &self.tab.studio3d {
+                    studio.can_undo().then_some(Message::Undo)
+                } else {
+                    self.text_history_available(false)
+                        .unwrap_or_else(|| self.tab.history.can_undo())
+                        .then_some(Message::Undo)
+                },
                 false
             ),
             icon_button(
                 Icon::Redo,
                 keyed("Redo", &Message::Redo),
-                self.text_history_available(true)
-                    .unwrap_or_else(|| self.tab.history.can_redo())
-                    .then_some(Message::Redo),
+                if let Some(studio) = &self.tab.studio3d {
+                    studio.can_redo().then_some(Message::Redo)
+                } else {
+                    self.text_history_available(true)
+                        .unwrap_or_else(|| self.tab.history.can_redo())
+                        .then_some(Message::Redo)
+                },
                 false
             ),
             divider(),
@@ -733,13 +743,20 @@ impl App {
             hover_hint(
                 reshiki::accessibility::button(
                     "header-studio-3d",
-                    "Open ReShiki 3D Studio",
-                    text("3D Studio").size(12),
+                    "New 3D Studio tab",
+                    canvas(super::studio3d::icons::StudioGlyph {
+                        icon: super::studio3d::icons::StudioIcon::Cube3d,
+                        active: self.active_is_studio3d(),
+                    })
+                    .width(22)
+                    .height(22),
                 )
-                .padding([6, 10])
-                .style(control(self.studio3d.is_some()))
-                .on_press(Message::Studio3d(super::studio3d::Action::Open)),
-                "Open ReShiki 3D Studio (3D editing, periodic supercells, MLIP & input generation)",
+                .width(36)
+                .height(36)
+                .padding(7)
+                .style(control(self.active_is_studio3d()))
+                .on_press(Message::Studio3d(super::studio3d::Action::OpenNewTab)),
+                "New 3D Studio tab (molecules, periodic supercells, MLIP & Gaussian/VASP inputs)",
                 tooltip::Position::Bottom,
             ),
             divider(),

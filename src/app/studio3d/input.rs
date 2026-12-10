@@ -1,7 +1,8 @@
 //! Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
-//! Reuses `reshiki::qc_input::write` for Gaussian/ORCA/GAMESS/XYZ and adds periodic
-//! VASP (`POSCAR`, `INCAR`, `KPOINTS`), Quantum ESPRESSO (`pw.in`), ASE/MLIP Python,
-//! and Extended XYZ writers.
+//! Reuses `reshiki::qc_input::write` for Gaussian/ORCA/GAMESS/XYZ, enforces electron-parity
+//! validation, exports frozen atom constraints (Gaussian `-1`, ORCA `%geom Constraints`,
+//! VASP `Selective dynamics`), wraps periodic Direct coordinates cleanly into `[0, 1)`,
+//! and supports one-click VASP / ASE bundle export.
 use super::compute::{ComputeConfig, ComputeTask};
 use super::structure::{Structure, element_mass, len3};
 use reshiki::qc_input::{
@@ -39,7 +40,7 @@ impl InputFormat {
             Self::Gamess => "GAMESS",
             Self::Xyz => "XYZ",
             Self::Vasp => "VASP",
-            Self::QuantumEspresso => "Quantum ESPRESSO",
+            Self::QuantumEspresso => "QE",
             Self::AseMlip => "ASE / MLIP",
             Self::ExtXyz => "extXYZ",
         }
@@ -47,6 +48,18 @@ impl InputFormat {
 
     pub(super) fn is_periodic_code(self) -> bool {
         matches!(self, Self::Vasp | Self::QuantumEspresso)
+    }
+
+    pub(super) fn is_molecular_qc(self) -> bool {
+        matches!(self, Self::Gaussian | Self::Orca | Self::Gamess)
+    }
+
+    /// Whether this format actually emits frozen-atom constraint flags.
+    pub(super) fn supports_constraints(self) -> bool {
+        matches!(
+            self,
+            Self::Gaussian | Self::Orca | Self::Vasp | Self::QuantumEspresso | Self::AseMlip
+        )
     }
 }
 
@@ -73,10 +86,10 @@ pub(super) struct InputConfig {
 impl Default for InputConfig {
     fn default() -> Self {
         Self {
-            format: InputFormat::Orca,
-            qc_job: QcJob::Optimize,
-            method: "r2SCAN-3c".into(),
-            basis: "def2-TZVP".into(),
+            format: InputFormat::Gaussian,
+            qc_job: QcJob::OptFreq,
+            method: "B3LYP".into(),
+            basis: "6-311+G(d,p)".into(),
             charge: "0".into(),
             multiplicity: "1".into(),
             kspacing: "0.25".into(),
@@ -99,19 +112,19 @@ impl InputConfig {
             self.format = InputFormat::Vasp;
             self.active_file = 0;
         } else if structure.cell.is_none() && self.format.is_periodic_code() {
-            self.format = InputFormat::Orca;
+            self.format = InputFormat::Gaussian;
             self.active_file = 0;
         }
     }
 
-    fn parsed_charge(&self, structure: &Structure) -> i32 {
+    pub(super) fn parsed_charge(&self, structure: &Structure) -> i32 {
         self.charge
             .trim()
             .parse::<i32>()
             .unwrap_or_else(|_| structure.total_charge())
     }
 
-    fn parsed_mult(&self, structure: &Structure) -> u32 {
+    pub(super) fn parsed_mult(&self, structure: &Structure) -> u32 {
         self.multiplicity
             .trim()
             .parse::<u32>()
@@ -120,12 +133,58 @@ impl InputConfig {
             .unwrap_or_else(|| structure.recommended_multiplicity())
     }
 
+    /// Validate spin multiplicity against total electron count parity.
+    pub(super) fn parity_warning(&self, structure: &Structure) -> Option<String> {
+        let charge = self.parsed_charge(structure);
+        let mult = self.parsed_mult(structure);
+        let z_sum: i32 = structure
+            .atoms
+            .iter()
+            .map(|a| i32::from(super::structure::element_info(&a.element).0))
+            .sum();
+        let electrons = z_sum - charge;
+        if electrons <= 0 {
+            return Some(format!(
+                "Invalid electron count ({electrons}) for charge {charge:+}"
+            ));
+        }
+        let even_electrons = electrons % 2 == 0;
+        let odd_mult = mult % 2 == 1;
+        if even_electrons != odd_mult {
+            return Some(format!(
+                "Electron parity mismatch: {electrons} e⁻ requires {} multiplicity (got {mult}).",
+                if even_electrons {
+                    "odd (1, 3, …)"
+                } else {
+                    "even (2, 4, …)"
+                }
+            ));
+        }
+        None
+    }
+
+    /// Validate numeric periodic settings (ENCUT, k-spacing) inline without silent fallbacks.
+    pub(super) fn numeric_warnings(&self) -> Vec<String> {
+        let mut warns = Vec::new();
+        if self.format.is_periodic_code() {
+            match self.encut_ev.trim().parse::<u32>() {
+                Ok(v) if (100..=2000).contains(&v) => {}
+                _ => warns.push("ENCUT must be 100–2000 eV (using 520 eV fallback).".into()),
+            }
+            match self.kspacing.trim().parse::<f64>() {
+                Ok(v) if v.is_finite() && (0.04..=2.0).contains(&v) => {}
+                _ => warns.push("k-spacing must be 0.04–2.0 Å⁻¹ (using 0.25 Å⁻¹ fallback).".into()),
+            }
+        }
+        warns
+    }
+
     fn parsed_kspacing(&self) -> f64 {
         self.kspacing
             .trim()
             .parse::<f64>()
             .ok()
-            .filter(|v| v.is_finite() && *v > 0.02)
+            .filter(|v| v.is_finite() && *v >= 0.04 && *v <= 2.0)
             .unwrap_or(0.25)
     }
 
@@ -134,9 +193,17 @@ impl InputConfig {
             .trim()
             .parse::<u32>()
             .ok()
-            .filter(|&e| e >= 100)
+            .filter(|&e| (100..=2000).contains(&e))
             .unwrap_or(520)
     }
+}
+
+/// Ordered species list matching VASP POSCAR & required POTCAR concatenation order.
+pub(super) fn vasp_potcar_order(structure: &Structure) -> String {
+    let mut elements: Vec<&str> = structure.atoms.iter().map(|a| a.element.as_str()).collect();
+    elements.sort_unstable();
+    elements.dedup();
+    elements.join(" → ")
 }
 
 pub(super) fn generate_files(
@@ -174,13 +241,30 @@ fn generate_qc_input(
         InputFormat::Orca => QcProgram::Orca,
         InputFormat::Gamess => QcProgram::Gamess,
         InputFormat::Xyz => QcProgram::Xyz,
-        _ => QcProgram::Orca,
+        _ => QcProgram::Gaussian,
     };
     let charge = input.parsed_charge(structure);
     let multiplicity = input.parsed_mult(structure);
     let Some(frame) = structure.to_qc_frame(charge, multiplicity) else {
         return Err("Could not build a valid molecular frame for QC export.".into());
     };
+
+    // Build frozen-atom constraint block for ORCA when atoms are frozen.
+    let mut extra = String::new();
+    let frozen_indices: Vec<usize> = structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| a.frozen.then_some(i))
+        .collect();
+    if program == QcProgram::Orca && !frozen_indices.is_empty() {
+        extra.push_str("%geom\n  Constraints\n");
+        for idx in &frozen_indices {
+            let _ = writeln!(extra, "    {{ C {idx} C }}");
+        }
+        extra.push_str("  end\nend");
+    }
+
     let settings = QcSettings {
         program,
         job: if program == QcProgram::Xyz {
@@ -194,8 +278,8 @@ fn generate_qc_input(
         multiplicity,
         cores: 8,
         memory_gb: 16,
-        title: format!("{} — ReShiki 3D Studio", structure.name),
-        extra: String::new(),
+        title: format!("{} - ReShiki 3D Studio", structure.name),
+        extra,
         irc_points: 30,
         neb_images: 12,
     };
@@ -207,9 +291,17 @@ fn generate_qc_input(
     };
     let out = qc_input::write(&settings, &geometry, stem, "ReShiki 3D Studio")
         .map_err(|e| e.to_string())?;
+
+    let mut main_text = out.main.text;
+    // Format Gaussian coordinates compactly (5 decimals + optional `-1` freeze flag)
+    // so every X/Y/Z column fits cleanly in the inspector preview without horizontal clipping.
+    if program == QcProgram::Gaussian {
+        main_text = format_gaussian_coords(&main_text, structure, !frozen_indices.is_empty());
+    }
+
     let mut files = vec![GeneratedFile {
         name: out.main.name,
-        text: out.main.text,
+        text: main_text,
     }];
     for comp in out.companions {
         files.push(GeneratedFile {
@@ -220,11 +312,53 @@ fn generate_qc_input(
     Ok(files)
 }
 
+fn format_gaussian_coords(gjf: &str, structure: &Structure, include_freeze: bool) -> String {
+    let mut out = String::with_capacity(gjf.len() + structure.atoms.len() * 4);
+    let mut atom_idx = 0usize;
+    let mut in_coords = false;
+    for line in gjf.lines() {
+        if !in_coords {
+            out.push_str(line);
+            out.push('\n');
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() == 2
+                && parts.first().is_some_and(|p| p.parse::<i32>().is_ok())
+                && parts.get(1).is_some_and(|p| p.parse::<u32>().is_ok())
+            {
+                in_coords = true;
+            }
+            continue;
+        }
+        if let Some(atom) = structure.atoms.get(atom_idx)
+            && !line.trim().is_empty()
+        {
+            if include_freeze {
+                let freeze_flag = if atom.frozen { -1 } else { 0 };
+                let _ = writeln!(
+                    out,
+                    " {:<2} {:>2} {:9.5} {:9.5} {:9.5}",
+                    atom.element, freeze_flag, atom.xyz[0], atom.xyz[1], atom.xyz[2]
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    " {:<2} {:9.5} {:9.5} {:9.5}",
+                    atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
+                );
+            }
+            atom_idx += 1;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn effective_cell(structure: &Structure) -> super::structure::Lattice {
     if let Some(cell) = structure.cell {
         return cell;
     }
-    // Box a molecule inside a 15 Å padded orthorhombic box for periodic codes.
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for atom in &structure.atoms {
@@ -260,47 +394,65 @@ fn kmesh_from_kspacing(cell: &super::structure::Lattice, kspacing: f64) -> [usiz
     recip.map(|vec| ((len3(vec) / kspacing).ceil() as usize).clamp(1, 24))
 }
 
+fn wrap_unit(x: f64) -> f64 {
+    let w = x.rem_euclid(1.0);
+    if w > 0.999_999 { 0.0 } else { w }
+}
+
 fn generate_vasp_bundle(
     structure: &Structure,
     input: &InputConfig,
     compute: &ComputeConfig,
 ) -> Vec<GeneratedFile> {
     let cell = effective_cell(structure);
-    // Group atoms by element in deterministic order for VASP 5 POSCAR.
-    let mut by_element: BTreeMap<String, Vec<[f64; 3]>> = BTreeMap::new();
+    let any_frozen = structure.frozen_count() > 0;
+    let mut by_element: BTreeMap<String, Vec<([f64; 3], bool)>> = BTreeMap::new();
     for atom in &structure.atoms {
         by_element
             .entry(atom.element.clone())
             .or_default()
-            .push(atom.xyz);
+            .push((atom.xyz, atom.frozen));
     }
     let mut poscar = String::new();
-    let _ = writeln!(poscar, "{} — ReShiki 3D Studio", structure.name);
-    let _ = writeln!(poscar, "1.000000000000");
+    let _ = writeln!(poscar, "{} - ReShiki 3D Studio", structure.name);
+    let _ = writeln!(poscar, "1.000000");
     for v in cell.vectors {
-        let _ = writeln!(poscar, "  {:12.6} {:12.6} {:12.6}", v[0], v[1], v[2]);
+        let _ = writeln!(poscar, " {:9.5} {:9.5} {:9.5}", v[0], v[1], v[2]);
     }
     let elements: Vec<&str> = by_element.keys().map(String::as_str).collect();
     let counts: Vec<String> = by_element.values().map(|v| v.len().to_string()).collect();
     let _ = writeln!(poscar, "  {}", elements.join("  "));
     let _ = writeln!(poscar, "  {}", counts.join("  "));
+    if any_frozen {
+        let _ = writeln!(poscar, "Selective dynamics");
+    }
     if input.direct_coords {
         let _ = writeln!(poscar, "Direct");
-        for positions in by_element.values() {
-            for &xyz in positions {
-                let frac = cell.fractional(xyz).unwrap_or([0.0; 3]);
-                let _ = writeln!(
-                    poscar,
-                    "  {:12.6} {:12.6} {:12.6}",
-                    frac[0], frac[1], frac[2]
-                );
+        for entries in by_element.values() {
+            for &(xyz, frozen) in entries {
+                let frac = cell.fractional(xyz).unwrap_or([0.0; 3]).map(wrap_unit);
+                if any_frozen {
+                    let sd = if frozen { "F F F" } else { "T T T" };
+                    let _ = writeln!(
+                        poscar,
+                        " {:8.5} {:8.5} {:8.5} {sd}",
+                        frac[0], frac[1], frac[2]
+                    );
+                } else {
+                    let _ = writeln!(poscar, " {:8.5} {:8.5} {:8.5}", frac[0], frac[1], frac[2]);
+                }
             }
         }
     } else {
         let _ = writeln!(poscar, "Cartesian");
-        for positions in by_element.values() {
-            for &xyz in positions {
-                let _ = writeln!(poscar, "  {:12.6} {:12.6} {:12.6}", xyz[0], xyz[1], xyz[2]);
+        for entries in by_element.values() {
+            for &(xyz, frozen) in entries {
+                if any_frozen {
+                    let sd = if frozen { "F F F" } else { "T T T" };
+                    let _ = writeln!(poscar, " {:8.5} {:8.5} {:8.5} {sd}", xyz[0], xyz[1], xyz[2]);
+                } else {
+                    let _ = writeln!(poscar, " {:8.5} {:8.5} {:8.5}", xyz[0], xyz[1], xyz[2]);
+                }
             }
         }
     }
@@ -314,6 +466,7 @@ fn generate_vasp_bundle(
     let encut = input.parsed_encut();
     let fmax = compute.fmax();
     let mut incar = String::new();
+    let _ = writeln!(incar, "# POTCAR order: {}", elements.join(" -> "));
     let _ = writeln!(incar, "SYSTEM = {} (ReShiki 3D Studio)", structure.name);
     let _ = writeln!(incar, "ENCUT  = {encut}");
     let _ = writeln!(incar, "PREC   = Accurate");
@@ -332,13 +485,24 @@ fn generate_vasp_bundle(
     let _ = writeln!(incar, "LCHARG = .FALSE.");
 
     let kspacing = input.parsed_kspacing();
-    let kmesh = if structure.cell.is_some() {
+    let is_slab = structure.is_slab();
+    let mut kmesh = if structure.cell.is_some() {
         kmesh_from_kspacing(&cell, kspacing)
     } else {
         [1, 1, 1]
     };
+    if is_slab {
+        kmesh[2] = 1;
+    }
     let mut kpoints = String::new();
-    let _ = writeln!(kpoints, "Automatic mesh (kspacing = {kspacing:.2} A^-1)");
+    if is_slab {
+        let _ = writeln!(
+            kpoints,
+            "Automatic slab mesh (kspacing = {kspacing:.2} A^-1, k_c = 1 along vacuum)"
+        );
+    } else {
+        let _ = writeln!(kpoints, "Automatic mesh (kspacing = {kspacing:.2} A^-1)");
+    }
     let _ = writeln!(kpoints, "0");
     let _ = writeln!(kpoints, "Gamma");
     let _ = writeln!(kpoints, "  {}  {}  {}", kmesh[0], kmesh[1], kmesh[2]);
@@ -377,11 +541,15 @@ fn generate_qe_input(
     species.sort();
     species.dedup();
     let ecutwfc_ry = (f64::from(input.parsed_encut()) / 13.6057).round() as u32;
-    let kmesh = if structure.cell.is_some() {
+    let is_slab = structure.is_slab();
+    let mut kmesh = if structure.cell.is_some() {
         kmesh_from_kspacing(&cell, input.parsed_kspacing())
     } else {
         [1, 1, 1]
     };
+    if is_slab {
+        kmesh[2] = 1;
+    }
 
     let mut out = String::new();
     let _ = writeln!(out, "&CONTROL");
@@ -415,27 +583,49 @@ fn generate_qe_input(
     }
     let _ = writeln!(out, "CELL_PARAMETERS angstrom");
     for v in cell.vectors {
-        let _ = writeln!(out, "  {:14.8} {:14.8} {:14.8}", v[0], v[1], v[2]);
+        let _ = writeln!(out, " {:9.5} {:9.5} {:9.5}", v[0], v[1], v[2]);
     }
+    let any_frozen = structure.frozen_count() > 0;
     if input.direct_coords {
         let _ = writeln!(out, "ATOMIC_POSITIONS crystal");
         for atom in &structure.atoms {
-            let f = cell.fractional(atom.xyz).unwrap_or([0.0; 3]);
-            let _ = writeln!(
-                out,
-                "  {:<3} {:14.8} {:14.8} {:14.8}",
-                atom.element, f[0], f[1], f[2]
-            );
+            let f = cell.fractional(atom.xyz).unwrap_or([0.0; 3]).map(wrap_unit);
+            if any_frozen {
+                let flags = if atom.frozen { " 0 0 0" } else { " 1 1 1" };
+                let _ = writeln!(
+                    out,
+                    " {:<2} {:8.5} {:8.5} {:8.5}{flags}",
+                    atom.element, f[0], f[1], f[2]
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    " {:<2} {:8.5} {:8.5} {:8.5}",
+                    atom.element, f[0], f[1], f[2]
+                );
+            }
         }
     } else {
         let _ = writeln!(out, "ATOMIC_POSITIONS angstrom");
         for atom in &structure.atoms {
-            let _ = writeln!(
-                out,
-                "  {:<3} {:14.8} {:14.8} {:14.8}",
-                atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
-            );
+            if any_frozen {
+                let flags = if atom.frozen { " 0 0 0" } else { " 1 1 1" };
+                let _ = writeln!(
+                    out,
+                    " {:<2} {:8.5} {:8.5} {:8.5}{flags}",
+                    atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    " {:<2} {:8.5} {:8.5} {:8.5}",
+                    atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
+                );
+            }
         }
+    }
+    if is_slab {
+        let _ = writeln!(out, "# Slab detected: k_c = 1 along vacuum");
     }
     let _ = writeln!(out, "K_POINTS automatic");
     let _ = writeln!(out, "  {} {} {}  0 0 0", kmesh[0], kmesh[1], kmesh[2]);
@@ -456,10 +646,19 @@ fn generate_ase_mlip_bundle(
     let fmax = compute.fmax();
     let steps = compute.max_steps();
     let temp = compute.temp_k();
+    let frozen: Vec<usize> = structure
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| a.frozen.then_some(i))
+        .collect();
 
     let mut py = String::new();
     let _ = writeln!(py, "# Generated by ReShiki 3D Studio — MLIP / ASE workflow");
     let _ = writeln!(py, "from ase.io import read, write");
+    if !frozen.is_empty() {
+        let _ = writeln!(py, "from ase.constraints import FixAtoms");
+    }
     let _ = writeln!(py, "from ase.optimize import BFGS");
     if compute.task == ComputeTask::CellOpt {
         let _ = writeln!(py, "from ase.filters import FrechetCellFilter");
@@ -476,15 +675,14 @@ fn generate_ase_mlip_bundle(
         structure.total_charge(),
         structure.recommended_multiplicity()
     );
+    if !frozen.is_empty() {
+        let _ = writeln!(py, "atoms.set_constraint(FixAtoms(indices={frozen:?}))");
+    }
     let _ = writeln!(py);
     let _ = writeln!(
         py,
         "# Plug in your ReShiki MLIP backend ({model_id}, device={})",
         compute.device.label()
-    );
-    let _ = writeln!(
-        py,
-        "# e.g. FAIRChemCalculator / MACECalculator / ORBCalculator"
     );
     let _ = writeln!(py, "from reshiki_mlip import build_calculator");
     let _ = writeln!(
@@ -566,7 +764,7 @@ pub(super) fn write_extxyz(structure: &Structure) -> String {
     for atom in &structure.atoms {
         let _ = writeln!(
             out,
-            "{:<3} {:14.8} {:14.8} {:14.8}",
+            "{:<3} {:12.6} {:12.6} {:12.6}",
             atom.element, atom.xyz[0], atom.xyz[1], atom.xyz[2]
         );
     }

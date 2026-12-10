@@ -1787,10 +1787,12 @@ impl App {
         body = body.push(
             accessible_command(
                 "model-open-studio-3d",
-                "Edit this 3D structure, unit cell, supercell, or MLIP calculation in ReShiki 3D Studio",
+                "Edit this 3D structure, unit cell, supercell, or MLIP calculation in a linked 3D Studio tab",
                 "Open in ReShiki 3D…",
             )
-            .on_press(Message::Studio3d(super::studio3d::Action::Open)),
+            .on_press(Message::Studio3d(
+                super::studio3d::Action::OpenLinkedFromSelection,
+            )),
         );
         Some(self.inspector_section(Section::Model3d, "3D model", name(model.style), true, body))
     }

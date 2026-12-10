@@ -420,6 +420,8 @@ pub enum Prepared {
     Calculation(Box<super::import::Batch>),
     /// The import sheet asks which job or frame to open.
     Frames(Box<super::frames_import::File>),
+    /// A saved ReShiki 3D Studio document (`.rsk3d` / `.rsk3d.json`).
+    Studio3d(String),
     #[cfg(target_arch = "wasm32")]
     Browser {
         handle: wasm_bindgen::JsValue,
@@ -497,6 +499,11 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
             Box::new(doc),
             reshiki::document::View::read(&contents),
         ))
+    } else if super::studio3d::is_studio3d_path(path) {
+        let text = String::from_utf8(contents)
+            .map_err(|e| format!("3D Studio document is not valid UTF-8: {e}"))?;
+        super::studio3d::validate_studio3d_json(&text)?;
+        Ok(Prepared::Studio3d(text))
     } else if is_qc_file(path, &extension) {
         prepare_qc(path, &contents)
     } else if let Some(file) = super::frames_import::detect(path, &contents) {
@@ -1107,6 +1114,10 @@ impl super::App {
                 } else {
                     self.ask_frames_import(path, *file);
                 }
+            }
+            Ok(Prepared::Studio3d(text)) => {
+                self.open_studio3d_from_file(path, text);
+                return Task::none();
             }
             Ok(Prepared::Import {
                 format,

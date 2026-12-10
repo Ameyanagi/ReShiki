@@ -729,6 +729,8 @@ impl App {
                 };
                 let badge = if self.repo_badge(tab).is_some() {
                     BADGE + SPACING
+                } else if tab.studio3d.is_some() {
+                    24. + SPACING
                 } else {
                     0.
                 };
@@ -778,12 +780,19 @@ impl App {
         let active = tab.id == self.tab.id;
         let edited = self.shown_edited(tab);
         let repo = self.repo_badge(tab);
-        let badge = if repo.is_some() { BADGE + SPACING } else { 0. };
+        let is_3d = tab.studio3d.is_some();
+        let badge_w = if repo.is_some() {
+            BADGE + SPACING
+        } else if is_3d {
+            24. + SPACING
+        } else {
+            0.
+        };
         let room = width
             - 2. * TAB_PADDING
             - SPACING
             - CLOSE
-            - badge
+            - badge_w
             - if edited { DOT + SPACING } else { 0. };
         let (badge, underline, hint, spoken, menu) = match repo {
             Some(repo) => (
@@ -793,6 +802,7 @@ impl App {
                 Some(repo.spoken),
                 repo.menu,
             ),
+            None if is_3d => (Some(studio3d_tab_badge()), None, None, None, None),
             None => (None, None, None, None, None),
         };
         let mut label = row![]
@@ -1059,6 +1069,40 @@ fn close_style(theme: &Theme, status: button::Status) -> button::Style {
         crate::appearance::muted(theme)
     };
     style
+}
+
+fn studio3d_tab_badge() -> Element<'static, Message> {
+    container(text("3D").size(9.5).wrapping(text::Wrapping::None))
+        .padding([1, 4])
+        .style(|theme: &Theme| {
+            let dark = crate::appearance::is_dark(theme);
+            container::Style {
+                background: Some(
+                    if dark {
+                        Color::from_rgb8(26, 62, 54)
+                    } else {
+                        Color::from_rgb8(220, 241, 234)
+                    }
+                    .into(),
+                ),
+                text_color: Some(if dark {
+                    Color::from_rgb8(146, 226, 200)
+                } else {
+                    Color::from_rgb8(15, 103, 85)
+                }),
+                border: Border {
+                    color: if dark {
+                        Color::from_rgb8(64, 160, 134)
+                    } else {
+                        Color::from_rgb8(136, 200, 182)
+                    },
+                    width: 1.,
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
 }
 
 #[cfg(test)]
