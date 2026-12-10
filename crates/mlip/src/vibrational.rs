@@ -5,17 +5,27 @@ use faer::Mat;
 use reshiki_qcdata::vibrational::{ThermoInput, rotational_symmetry_number, thermochemistry};
 use reshiki_qcdata::{ANGSTROM_PER_BOHR, Thermo};
 
-// CODATA 2022 constants for Hartree/bohr²/amu -> cm⁻¹ and mdyne/Å.
+// CODATA 2022 constants for Hartree/bohr²/amu -> cm⁻¹, mdyne/Å, and IR intensities (km/mol).
 const HARTREE_J: f64 = 4.359_744_722_206e-18;
 const BOHR_M: f64 = ANGSTROM_PER_BOHR * 1e-10;
 const AMU_KG: f64 = 1.660_539_068_92e-27;
 const SPEED_OF_LIGHT_CM_S: f64 = 2.997_924_58e10;
+const SPEED_OF_LIGHT_M_S: f64 = 2.997_924_58e8;
+const AVOGADRO: f64 = 6.022_140_76e23;
+const ELEMENTARY_CHARGE_C: f64 = 1.602_176_634e-19;
+const VACUUM_PERMITTIVITY: f64 = 8.854_187_818_8e-12;
 const TWO_PI: f64 = std::f64::consts::TAU;
+/// Double-harmonic IR intensity conversion: `N_A * pi * e^2 / (3 * c^2 * 4 * pi * eps_0 * amu) * 1e-3`
+/// (`≈ 974.88011 km/mol` per `(e / sqrt(amu))^2`).
+const IR_INTENSITY_KM_MOL_PER_E2_AMU: f64 = (AVOGADRO * ELEMENTARY_CHARGE_C * ELEMENTARY_CHARGE_C
+    / (12.0 * VACUUM_PERMITTIVITY * SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S * AMU_KG))
+    * 1e-3;
 
 /// Result of a harmonic vibrational + thermochemical analysis.
 #[derive(Debug, Clone)]
 pub struct HarmonicAnalysis {
     pub frequencies_cm1: Vec<f64>,
+    pub ir_intensities_km_mol: Option<Vec<f64>>,
     pub reduced_masses_amu: Vec<f64>,
     pub force_constants_mdyn_per_angstrom: Vec<f64>,
     pub normal_modes: Vec<f64>,
@@ -187,6 +197,28 @@ pub fn analyze_hessian(
     explicit_masses_amu: Option<&[f64]>,
     params: ThermoParams,
 ) -> Result<HarmonicAnalysis, String> {
+    analyze_hessian_with_dipole(
+        numbers,
+        positions_angstrom,
+        hessian_eh_per_bohr2,
+        None,
+        explicit_masses_amu,
+        params,
+    )
+}
+
+/// Diagonalize the Eckart-projected mass-weighted Cartesian Hessian (in Hartree/bohr²)
+/// and compute harmonic frequencies, optional double-harmonic IR intensities (from
+/// `3N x 3` dipole derivatives `∂μ/∂R` in `e`), normal modes, reduced masses, and RRHO
+/// thermochemistry.
+pub fn analyze_hessian_with_dipole(
+    numbers: &[u8],
+    positions_angstrom: &[[f64; 3]],
+    hessian_eh_per_bohr2: &[f64],
+    dipole_derivatives_e: Option<&[[f64; 3]]>,
+    explicit_masses_amu: Option<&[f64]>,
+    params: ThermoParams,
+) -> Result<HarmonicAnalysis, String> {
     let n = numbers.len();
     let dim = 3 * n;
     if positions_angstrom.len() != n {
@@ -201,6 +233,17 @@ pub fn analyze_hessian(
             hessian_eh_per_bohr2.len(),
             dim * dim
         ));
+    }
+    if let Some(d_mu) = dipole_derivatives_e {
+        if d_mu.len() != dim {
+            return Err(format!(
+                "vibrational analysis: dipole derivatives length ({}) != {dim}",
+                d_mu.len()
+            ));
+        }
+        if d_mu.iter().flatten().any(|v| !v.is_finite()) {
+            return Err("vibrational analysis: non-finite dipole derivative entry".into());
+        }
     }
     if positions_angstrom.iter().flatten().any(|v| !v.is_finite())
         || hessian_eh_per_bohr2.iter().any(|v| !v.is_finite())
@@ -235,6 +278,7 @@ pub fn analyze_hessian(
         });
         return Ok(HarmonicAnalysis {
             frequencies_cm1: vec![],
+            ir_intensities_km_mol: dipole_derivatives_e.map(|_| vec![]),
             reduced_masses_amu: vec![],
             force_constants_mdyn_per_angstrom: vec![],
             normal_modes: vec![],
@@ -417,6 +461,7 @@ pub fn analyze_hessian(
     let eh_bohr2_to_mdyn_ang = (HARTREE_J / (BOHR_M * BOHR_M)) / 100.0;
 
     let mut frequencies_cm1 = Vec::with_capacity(m_vib);
+    let mut ir_intensities_km_mol = dipole_derivatives_e.map(|_| Vec::with_capacity(m_vib));
     let mut reduced_masses_amu = Vec::with_capacity(m_vib);
     let mut force_constants_mdyn_per_angstrom = Vec::with_capacity(m_vib);
     let mut normal_modes = Vec::with_capacity(m_vib * dim);
@@ -437,6 +482,15 @@ pub fn analyze_hessian(
             let val = evecs_mw[(i, k)] * inv_sqrt_m[i];
             cart[i] = val;
             norm2 += val * val;
+        }
+        if let (Some(d_mu), Some(ir)) = (dipole_derivatives_e, ir_intensities_km_mol.as_mut()) {
+            let mut t = [0.0_f64; 3];
+            for (j, &c) in cart.iter().enumerate() {
+                t[0] += d_mu[j][0] * c;
+                t[1] += d_mu[j][1] * c;
+                t[2] += d_mu[j][2] * c;
+            }
+            ir.push(IR_INTENSITY_KM_MOL_PER_E2_AMU * (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]));
         }
         let inv_norm = if norm2 > 0.0 {
             norm2.sqrt().recip()
@@ -482,6 +536,7 @@ pub fn analyze_hessian(
 
     Ok(HarmonicAnalysis {
         frequencies_cm1,
+        ir_intensities_km_mol,
         reduced_masses_amu,
         force_constants_mdyn_per_angstrom,
         normal_modes,
@@ -489,4 +544,124 @@ pub fn analyze_hessian(
         linear,
         thermo,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ir_intensity_constant_matches_codata_double_harmonic_factor() {
+        // Standard CODATA value: 974.88011 km/mol per (e / sqrt(amu))^2.
+        assert!(
+            (IR_INTENSITY_KM_MOL_PER_E2_AMU - 974.88011).abs() < 1e-3,
+            "got {IR_INTENSITY_KM_MOL_PER_E2_AMU}"
+        );
+    }
+
+    #[test]
+    fn diatomic_ir_intensity_matches_exact_analytic_formula() {
+        // HCl-like diatomic along x: charges (+q, -q) with q = 0.25 e, static APT:
+        // d(mu_x)/d(x_H) = +q, d(mu_x)/d(x_Cl) = -q.
+        // Analytic IR intensity: K_IR * q^2 / mu_reduced.
+        let numbers = [1u8, 17u8];
+        let pos = [[0.0, 0.0, 0.0], [1.275, 0.0, 0.0]];
+        let k_eh_bohr2 = 0.33_f64;
+        let mut hess = vec![0.0_f64; 36];
+        hess[0] = k_eh_bohr2;
+        hess[3] = -k_eh_bohr2;
+        hess[3 * 6] = -k_eh_bohr2;
+        hess[3 * 6 + 3] = k_eh_bohr2;
+        let q = 0.25_f64;
+        let apt = [
+            [q, 0.0, 0.0],
+            [0.0, q, 0.0],
+            [0.0, 0.0, q],
+            [-q, 0.0, 0.0],
+            [0.0, -q, 0.0],
+            [0.0, 0.0, -q],
+        ];
+        let analysis = analyze_hessian_with_dipole(
+            &numbers,
+            &pos,
+            &hess,
+            Some(&apt),
+            None,
+            ThermoParams::default(),
+        )
+        .unwrap();
+        assert_eq!(analysis.frequencies_cm1.len(), 1);
+        let ir = analysis.ir_intensities_km_mol.unwrap();
+        assert_eq!(ir.len(), 1);
+        let m1 = standard_atomic_mass(1);
+        let m2 = standard_atomic_mass(17);
+        let mu = (m1 * m2) / (m1 + m2);
+        let expected = IR_INTENSITY_KM_MOL_PER_E2_AMU * q * q / mu;
+        assert!(
+            (ir[0] - expected).abs() < 1e-6,
+            "got {}, expected {expected}",
+            ir[0]
+        );
+    }
+
+    #[test]
+    fn symmetric_co2_stretch_is_ir_inactive_and_asymmetric_stretch_is_active() {
+        // Linear symmetric O-C-O along x with fixed charges (-0.5, +1.0, -0.5).
+        let numbers = [8u8, 6u8, 8u8];
+        let pos = [[-1.16, 0.0, 0.0], [0.0, 0.0, 0.0], [1.16, 0.0, 0.0]];
+        let k_stretch = 1.0_f64;
+        let k_bend = 0.08_f64;
+        let mut hess = vec![0.0_f64; 81];
+        // Bond 0-1 and bond 1-2 along x
+        hess[0] = k_stretch;
+        hess[3] = -k_stretch;
+        hess[3 * 9] = -k_stretch;
+        hess[3 * 9 + 3] = 2.0 * k_stretch;
+        hess[3 * 9 + 6] = -k_stretch;
+        hess[6 * 9 + 3] = -k_stretch;
+        hess[6 * 9 + 6] = k_stretch;
+        // Bending along y and z
+        for c in [1usize, 2usize] {
+            hess[c * 9 + c] = k_bend;
+            hess[c * 9 + (3 + c)] = -2.0 * k_bend;
+            hess[c * 9 + (6 + c)] = k_bend;
+            hess[(3 + c) * 9 + c] = -2.0 * k_bend;
+            hess[(3 + c) * 9 + (3 + c)] = 4.0 * k_bend;
+            hess[(3 + c) * 9 + (6 + c)] = -2.0 * k_bend;
+            hess[(6 + c) * 9 + c] = k_bend;
+            hess[(6 + c) * 9 + (3 + c)] = -2.0 * k_bend;
+            hess[(6 + c) * 9 + (6 + c)] = k_bend;
+        }
+        let charges = [-0.5_f64, 1.0_f64, -0.5_f64];
+        let mut apt = vec![[0.0_f64; 3]; 9];
+        for (a, &q) in charges.iter().enumerate() {
+            for c in 0..3 {
+                apt[3 * a + c][c] = q;
+            }
+        }
+        let analysis = analyze_hessian_with_dipole(
+            &numbers,
+            &pos,
+            &hess,
+            Some(&apt),
+            None,
+            ThermoParams::default(),
+        )
+        .unwrap();
+        assert_eq!(analysis.frequencies_cm1.len(), 4);
+        let ir = analysis.ir_intensities_km_mol.unwrap();
+        // Modes sorted by ascending frequency: 2 degenerate bends, 1 symmetric stretch, 1 asymmetric stretch.
+        assert!(
+            ir[0] > 10.0 && (ir[0] - ir[1]).abs() < 1e-6,
+            "bends: {ir:?}"
+        );
+        assert!(
+            ir[2] < 1e-10,
+            "symmetric stretch must be IR-inactive: {ir:?}"
+        );
+        assert!(
+            ir[3] > 100.0,
+            "asymmetric stretch must be IR-active: {ir:?}"
+        );
+    }
 }

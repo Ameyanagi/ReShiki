@@ -21,7 +21,7 @@ pub mod wgpu_backend;
 pub use catalog::{CATALOG, CatalogEntry, file_sha256, find_catalog, models_dir};
 pub use gemm::{Backend, ComputeDevice, HardwareInfo, detect_hardware};
 #[cfg(feature = "engine")]
-pub use model::{EvalOutput, MemoryMode, OrbError, OrbModel};
+pub use model::{EvalOutput, HessianOutput, MemoryMode, OrbError, OrbModel, latent_dipole_e_bohr};
 #[cfg(feature = "engine")]
 pub use potential::{EV_PER_HARTREE, KCAL_PER_EV, OrbPotential};
 pub use weights::{CheckpointSummary, LoadError, ModelConfig, OrbWeights, inspect_safetensors};

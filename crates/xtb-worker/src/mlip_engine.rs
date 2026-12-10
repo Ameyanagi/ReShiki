@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use reshiki_mlip::{
-    ComputeDevice, MemoryMode, OrbError, OrbModel, OrbWeights,
-    vibrational::{ThermoParams, analyze_hessian},
+    ComputeDevice, MemoryMode, OrbError, OrbModel, OrbWeights, latent_dipole_e_bohr,
+    vibrational::{ThermoParams, analyze_hessian_with_dipole, standard_atomic_mass},
 };
 use reshiki_qcdata::{
     ANGSTROM_PER_BOHR, AtomicCharges, Beta, ChargeScheme, HARTREE_TO_EV, MlipSettings,
@@ -303,18 +303,52 @@ impl MlipSession {
         let mut extra_charges = Vec::new();
 
         let mut hessian = Vec::new();
+        let mut dipole_derivatives = Vec::new();
         let mut hessian_method = None;
         let mut normal_modes = Vec::new();
         let mut vibrations = None;
         let mut thermo_result = None;
+        let mut resolved_masses: Option<Vec<f64>> = None;
 
         if let Some(hess_req) = &compute.hessian {
-            let hess_ev = self
+            let hess_masses: Vec<f64> = match &hess_req.masses_amu {
+                Some(m) => {
+                    if m.len() != self.open.numbers.len()
+                        || m.iter().any(|v| !v.is_finite() || *v <= 0.0)
+                    {
+                        return Err(ResponseError::new(
+                            ErrorKind::Input,
+                            "MLIP Hessian received invalid explicit atomic masses",
+                        ));
+                    }
+                    m.clone()
+                }
+                None => self
+                    .open
+                    .numbers
+                    .iter()
+                    .map(|&z| standard_atomic_mass(z))
+                    .collect(),
+            };
+            let hess_out = self
                 .model
-                .hessian_batched(&self.open.numbers, &pos_ang, charge_f32, mult_f32, 5e-3, 16)
+                .hessian_with_dipole_derivatives_batched(
+                    &self.open.numbers,
+                    &pos_ang,
+                    &hess_masses,
+                    charge_f32,
+                    mult_f32,
+                    5e-3,
+                    16,
+                )
                 .map_err(orb_error)?;
+            resolved_masses = Some(hess_masses);
             let scale = (ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR) / HARTREE_TO_EV;
-            hessian = hess_ev.into_iter().map(|v| v * scale).collect();
+            hessian = hess_out
+                .hessian_ev_per_ang2
+                .into_iter()
+                .map(|v| v * scale)
+                .collect();
             if hessian.iter().any(|v| !v.is_finite()) {
                 return Err(ResponseError::new(
                     ErrorKind::Numerical,
@@ -332,18 +366,28 @@ impl MlipSession {
                 frequency_scale: t.frequency_scale.unwrap_or(1.0),
                 symmetry_number: t.symmetry_number,
             };
-            let analysis = analyze_hessian(
+            let analysis = analyze_hessian_with_dipole(
                 &self.open.numbers,
                 &pos_ang,
                 &hessian,
+                hess_out.dipole_derivatives_e.as_deref(),
                 hess_req.masses_amu.as_deref(),
                 params,
             )
             .map_err(|msg| ResponseError::new(ErrorKind::Numerical, msg))?;
-            if analysis.frequencies_cm1.iter().any(|v| !v.is_finite()) {
+            if let Some(d_mu) = &hess_out.dipole_derivatives_e {
+                dipole_derivatives = d_mu.iter().flatten().copied().collect();
+            }
+            if analysis
+                .frequencies_cm1
+                .iter()
+                .chain(analysis.ir_intensities_km_mol.iter().flatten())
+                .chain(&dipole_derivatives)
+                .any(|v| !v.is_finite())
+            {
                 return Err(ResponseError::new(
                     ErrorKind::Numerical,
-                    "MLIP vibrational analysis produced a non-finite frequency",
+                    "MLIP vibrational analysis produced a non-finite value",
                 ));
             }
             normal_modes = analysis.normal_modes;
@@ -351,7 +395,7 @@ impl MlipSession {
             vibrations = Some(VibrationsReport {
                 conventions: "orb-fp32".into(),
                 frequencies_cm1: analysis.frequencies_cm1,
-                ir_intensities_km_mol: None,
+                ir_intensities_km_mol: analysis.ir_intensities_km_mol,
                 reduced_masses_amu: analysis.reduced_masses_amu,
                 force_constants_mdyn_per_angstrom: analysis.force_constants_mdyn_per_angstrom,
                 masses_amu: analysis.masses_amu,
@@ -367,7 +411,23 @@ impl MlipSession {
         #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
         let mut bond_orders: Option<Vec<reshiki_qcdata::BondOrder>> = None;
         #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
-        let mut dipole_e_bohr: Option<[f64; 3]> = None;
+        let mut dipole_e_bohr: Option<[f64; 3]> = eval.latent_charges.as_deref().and_then(|q| {
+            let fallback_masses;
+            let masses: &[f64] = match resolved_masses.as_deref() {
+                Some(m) => m,
+                None => {
+                    fallback_masses = self
+                        .open
+                        .numbers
+                        .iter()
+                        .map(|&z| standard_atomic_mass(z))
+                        .collect::<Vec<f64>>();
+                    &fallback_masses
+                }
+            };
+            let dip = latent_dipole_e_bohr(&pos_ang, q, masses);
+            dip.iter().all(|v| v.is_finite()).then_some(dip)
+        });
         #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
         let mut homo_lumo_gap_ev: Option<f64> = None;
         #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
@@ -514,6 +574,11 @@ impl MlipSession {
         };
         announce(ArrayName::Hessian, [axes, axes], hessian.len());
         announce(
+            ArrayName::DipoleDerivatives,
+            [axes, 3],
+            dipole_derivatives.len(),
+        );
+        announce(
             ArrayName::NormalModes,
             [
                 vibrations.as_ref().map_or(0, |v| v.frequencies_cm1.len()) as u32,
@@ -577,7 +642,7 @@ impl MlipSession {
             arrays,
             seconds: started.elapsed().as_secs_f64(),
             hessian,
-            dipole_derivatives: Vec::new(),
+            dipole_derivatives,
             normal_modes,
         })
     }

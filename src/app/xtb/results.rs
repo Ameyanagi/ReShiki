@@ -32,10 +32,10 @@ pub(crate) fn limitations(result: &CalcResult) -> String {
     {
         return match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
             Some(ep) => format!(
-                "ML potential: energy, gradients and frequencies are from the ML weights. Orbitals, charges, dipole and bond orders are from single-point {} (ML energy kept).",
+                "ML potential: energy, gradients, frequencies and IR are from the ML weights. Orbitals, Mulliken charges, dipole and bond orders are from single-point {} (ML energy kept).",
                 ep.label()
             ),
-            None => "ML potential: energy, gradients and frequencies are from the ML weights (enable hybrid xTB in Settings for orbitals, charges and bond orders).".into(),
+            None => "ML potential: energy, gradients, frequencies and IR are from the ML weights (enable hybrid xTB in Settings for orbitals, Mulliken charges and bond orders).".into(),
         };
     }
     LIMITATIONS.to_owned()
