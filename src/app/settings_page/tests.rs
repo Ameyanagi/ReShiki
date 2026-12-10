@@ -1192,3 +1192,222 @@ fn export_panel_overrides_reset_together_on_reopen_or_restored_defaults() {
     assert_eq!(app.export_tab_background, None);
     assert_eq!(app.export_tab_editable, None);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn mlip_settings_groups_are_searchable_confirm_default_removal_and_preserve_models_on_restore() {
+    use crate::app::mlip::Action as MlipAction;
+    use crate::appearance::{MlipDevicePref, MlipLocalModel};
+
+    let mut app = app();
+    assert_eq!(
+        app.settings_groups(Section::Calculations).len(),
+        4,
+        "Energy unit + Models + Compute + Electronic properties"
+    );
+
+    // Settings search matches each individual MLIP setting cleanly.
+    for (query, expected_item) in [
+        ("gpu", "Compute device"),
+        ("low-memory", "Low-memory gradients"),
+        ("orbitals", "Orbitals, ESP & bond orders from xTB"),
+        ("orbmol", "Default model"),
+    ] {
+        let words = vec![query.to_owned()];
+        let mut matches = Vec::new();
+        for (title, items) in app.settings_groups(Section::Calculations) {
+            for item in items {
+                if found(&words, Section::Calculations, title, &item) {
+                    matches.push(item.name);
+                }
+            }
+        }
+        assert!(
+            matches.contains(&expected_item),
+            "query `{query}` did not match `{expected_item}`: {matches:?}"
+        );
+    }
+
+    // Adding a local checkpoint matching a catalog ID does NOT delete the file on Remove,
+    // and RequestRemove requires confirmation while it is the active default.
+    let tmp = tempfile::NamedTempFile::new().expect("temp model");
+    let path = tmp.path().to_string_lossy().into_owned();
+    let _ = app.settings_action(Action::Mlip(MlipAction::LocalValidated(Ok(
+        MlipLocalModel {
+            id: "orbmol-v2-fp16".into(),
+            name: "OrbMol-v2 (FP16)".into(),
+            path: path.clone(),
+            from_catalog: false,
+            sha256: None,
+            charge_spin_aware: true,
+            compact_fp16: true,
+            file_bytes: 52_000_000,
+        },
+    ))));
+    assert_eq!(
+        app.appearance.mlip.default_model.as_deref(),
+        Some("orbmol-v2-fp16")
+    );
+    assert!(app.at_defaults(Section::Calculations));
+
+    // Requesting removal of the active default opens inline confirmation.
+    let _ = app.settings_action(Action::Mlip(MlipAction::RequestRemove(
+        "orbmol-v2-fp16".into(),
+    )));
+    assert_eq!(
+        app.settings.mlip.confirm_remove.as_deref(),
+        Some("orbmol-v2-fp16")
+    );
+    assert_eq!(app.appearance.mlip.models.len(), 1);
+
+    // Changing a compute setting enables Restore defaults and clears confirmation;
+    // Restore resets compute settings while keeping installed models.
+    let _ = app.settings_action(Action::Mlip(MlipAction::Device(MlipDevicePref::Cpu)));
+    assert!(app.settings.mlip.confirm_remove.is_none());
+    assert!(!app.at_defaults(Section::Calculations));
+    let _ = app.settings_action(Action::Restore(Section::Calculations));
+    assert_eq!(app.appearance.mlip.device, MlipDevicePref::Auto);
+    assert_eq!(app.appearance.mlip.models.len(), 1);
+    assert!(app.status.contains("downloaded models kept"));
+
+    // Confirming removal unlinks the local model without deleting the user's file on disk.
+    let _ = app.settings_action(Action::Mlip(MlipAction::Remove("orbmol-v2-fp16".into())));
+    assert!(app.appearance.mlip.models.is_empty());
+    assert!(std::path::Path::new(&path).is_file());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in MLIP Settings GPU snapshots; set RESHIKI_UI_QA_DIR"]
+async fn manual_mlip_settings_snapshots() {
+    use crate::app::mlip::{Action as MlipAction, ActiveDownload};
+    use crate::appearance::MlipLocalModel;
+    use iced_runtime::core::renderer::Headless;
+    use iced_runtime::core::widget::Tree;
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    let tmp_weights = tempfile::Builder::new()
+        .prefix("orbmol-v2-fp16-")
+        .suffix(".safetensors")
+        .tempfile()
+        .expect("temp safetensors");
+    let fake_path = tmp_weights.path().to_string_lossy().into_owned();
+    let real_path = "/Users/ryuichi/dev/reshiki-orb-bench/weights/orbmol-v2-fp16.safetensors";
+    let model_path = if std::path::Path::new(real_path).is_file() {
+        real_path.to_owned()
+    } else {
+        fake_path
+    };
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .unwrap();
+    let directory = std::env::var_os("RESHIKI_UI_QA_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("reshiki-mlip-settings-qa"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let size = iced::Size::new(1280., 920.);
+
+    let states: Vec<(&str, Box<dyn Fn(&mut App)>)> = vec![
+        (
+            "mlip-settings-empty",
+            Box::new(|app: &mut App| {
+                app.settings.mlip.hardware = Some("Apple M4 · Metal (MPS) · iGPU".into());
+                open(app, Section::Calculations);
+            }),
+        ),
+        (
+            "mlip-settings-ready",
+            Box::new({
+                let path = model_path.clone();
+                move |app: &mut App| {
+                    app.settings.mlip.hardware = Some("Apple M4 · Metal (MPS) · iGPU".into());
+                    let _ = app.settings_action(Action::Mlip(MlipAction::LocalValidated(Ok(
+                        MlipLocalModel {
+                            id: "orbmol-v2-fp16".into(),
+                            name: "OrbMol-v2 (FP16)".into(),
+                            path: path.clone(),
+                            from_catalog: false,
+                            sha256: Some("8a4f91c2deadbeef".into()),
+                            charge_spin_aware: true,
+                            compact_fp16: true,
+                            file_bytes: 52_400_000,
+                        },
+                    ))));
+                    open(app, Section::Calculations);
+                }
+            }),
+        ),
+        (
+            "mlip-settings-downloading",
+            Box::new(|app: &mut App| {
+                app.settings.mlip.hardware = Some("Apple M4 · Metal (MPS) · iGPU".into());
+                app.settings.mlip.download = Some(ActiveDownload {
+                    id: "orbmol-v2-fp16".into(),
+                    received: 24_300_000,
+                    total: 52_400_000,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    handle: None,
+                });
+                open(app, Section::Calculations);
+            }),
+        ),
+        (
+            "mlip-settings-compute-search",
+            Box::new(|app: &mut App| {
+                app.settings.mlip.hardware = Some("Apple M4 · Metal (MPS) · iGPU".into());
+                open(app, Section::Calculations);
+                let _ = app.settings_action(Action::Query("Compute".into()));
+            }),
+        ),
+        (
+            "mlip-settings-electronic-search",
+            Box::new(|app: &mut App| {
+                app.settings.mlip.hardware = Some("Apple M4 · Metal (MPS) · iGPU".into());
+                open(app, Section::Calculations);
+                let _ = app.settings_action(Action::Query("xTB".into()));
+            }),
+        ),
+    ];
+
+    for (name, setup) in states {
+        for (suffix, mode) in [
+            ("", crate::appearance::Mode::Light),
+            ("-dark", crate::appearance::Mode::Dark),
+        ] {
+            let mut app = app();
+            app.appearance.mode = mode;
+            evidence_app(&mut app);
+            setup(&mut app);
+            let mut tree = Tree::empty();
+            for _ in 0..3 {
+                let messages = crate::app::workspace::layout_snapshots::pass(
+                    &app,
+                    &mut renderer,
+                    &mut tree,
+                    size,
+                    None,
+                );
+                if messages.is_empty() {
+                    break;
+                }
+                for message in messages {
+                    let _ = app.update(message);
+                }
+            }
+            let output = directory.join(format!("{name}{suffix}.png"));
+            let _ = crate::app::workspace::layout_snapshots::pass(
+                &app,
+                &mut renderer,
+                &mut tree,
+                size,
+                Some(&output),
+            );
+            eprintln!("{}", output.display());
+        }
+    }
+}

@@ -486,7 +486,11 @@ impl App {
     /// Puts the section's preferences back to the built-in ones. Saved colors
     /// stay. A changed energy unit also updates linked figures.
     fn restore_defaults(&mut self, section: Section) -> Task<Message> {
-        self.status = format!("{} restored to defaults", section.label());
+        self.status = if section == Section::Calculations {
+            "Calculations restored to defaults (downloaded models kept)".into()
+        } else {
+            format!("{} restored to defaults", section.label())
+        };
         self.error = false;
         match section {
             #[cfg(not(target_arch = "wasm32"))]
@@ -722,7 +726,7 @@ impl App {
         }
         if !words.is_empty() && !found_any {
             pane = pane.push(
-                text("No setting matches. Try background, units or channel.")
+                text("No setting matches. Try background, units, GPU or channel.")
                     .size(12)
                     .style(muted_text),
             );
@@ -863,14 +867,64 @@ impl App {
                     )],
                 )];
                 #[cfg(not(target_arch = "wasm32"))]
-                groups.push((
-                    Some("Machine Learning Potentials"),
-                    vec![Item::wide(
-                        "Models & compute",
-                        "OrbMol / Orb-v3 weights, ★ default model, GPU/CPU routing and xTB electronic properties.",
-                        self.mlip_settings_panel(),
-                    )],
-                ));
+                {
+                    use super::mlip::Action as MlipAction;
+                    use crate::appearance::{MlipDevicePref, MlipElectronicMethod};
+                    let mlip_msg = |act| Message::Settings(Action::Mlip(act));
+                    groups.push((
+                        Some("ML potentials · Models"),
+                        vec![Item::wide(
+                            "Default model",
+                            "OrbMol / Orb-v3 weights (MLIP) used by Calculate, TS search and energy profiles.",
+                            self.mlip_model_list(),
+                        )],
+                    ));
+                    groups.push((
+                        Some("ML potentials · Compute"),
+                        vec![
+                            Item::choice(
+                                "Compute device",
+                                self.mlip_hardware_detail(),
+                                choices(
+                                    "settings-mlip-device",
+                                    &MlipDevicePref::ALL
+                                        .map(|dev| (dev, dev.label().to_owned())),
+                                    a.mlip.device,
+                                    |dev| mlip_msg(MlipAction::Device(dev)),
+                                ),
+                            ),
+                            Item::check(
+                                "settings-mlip-low-memory",
+                                "Low-memory gradients",
+                                "Always use gradient checkpointing. Otherwise automatic above 6,000 edges.",
+                                a.mlip.low_memory,
+                                mlip_msg(MlipAction::LowMemory(!a.mlip.low_memory)),
+                            ),
+                        ],
+                    ));
+                    let mut ep_items = vec![Item::check(
+                        "settings-mlip-electronic-props",
+                        "Orbitals, ESP & bond orders from xTB",
+                        "Runs one xTB single-point pass at the final MLIP geometry. Energies, forces, frequencies and barriers stay strictly MLIP.",
+                        a.mlip.electronic_properties,
+                        mlip_msg(MlipAction::ElectronicProperties(
+                            !a.mlip.electronic_properties,
+                        )),
+                    )];
+                    if a.mlip.electronic_properties {
+                        ep_items.push(Item::choice(
+                            "xTB method",
+                            "Used only for orbitals, ESP and bond orders.",
+                            choices(
+                                "settings-mlip-ep-method",
+                                &MlipElectronicMethod::ALL.map(|m| (m, m.label().to_owned())),
+                                a.mlip.electronic_method,
+                                |m| mlip_msg(MlipAction::ElectronicMethod(m)),
+                            ),
+                        ));
+                    }
+                    groups.push((Some("ML potentials · Electronic properties"), ep_items));
+                }
                 groups
             }
             Section::CopyExport => vec![
@@ -1362,7 +1416,9 @@ impl App {
         vec![
             Item {
                 name: "Check for updates automatically",
-                detail: "Once a day. Stable updates are verified before installation.",
+                detail: std::borrow::Cow::Borrowed(
+                    "Once a day. Stable updates are verified before installation.",
+                ),
                 kind: Kind::Check(
                     accessible_checkbox(
                         "settings-update-check",
@@ -1386,7 +1442,7 @@ impl App {
 /// One setting: its name, a line on what it does, and its control.
 struct Item<'a> {
     name: &'static str,
-    detail: &'static str,
+    detail: std::borrow::Cow<'a, str>,
     kind: Kind<'a>,
 }
 
@@ -1404,41 +1460,39 @@ impl<'a> Item<'a> {
     fn check(
         id: &'static str,
         name: &'static str,
-        detail: &'static str,
+        detail: impl Into<std::borrow::Cow<'a, str>>,
         checked: bool,
         toggle: impl Into<Option<Message>>,
     ) -> Self {
         Self {
             name,
-            detail,
+            detail: detail.into(),
             kind: Kind::Check(accessible_checkbox(id, name, checked, toggle.into()).into()),
         }
     }
     fn choice(
         name: &'static str,
-        detail: &'static str,
+        detail: impl Into<std::borrow::Cow<'a, str>>,
         control: impl Into<Element<'a, Message>>,
     ) -> Self {
         Self {
             name,
-            detail,
+            detail: detail.into(),
             kind: Kind::Choice(control.into()),
         }
     }
     fn wide(
         name: &'static str,
-        detail: &'static str,
+        detail: impl Into<std::borrow::Cow<'a, str>>,
         control: impl Into<Element<'a, Message>>,
     ) -> Self {
         Self {
             name,
-            detail,
+            detail: detail.into(),
             kind: Kind::Wide(control.into()),
         }
     }
     fn view(self) -> Element<'a, Message> {
-        let detail = text(self.detail).size(11).style(muted_text);
-        let label = column![text(self.name).size(13), detail].spacing(3);
         match self.kind {
             // The detail lines up with the checkbox's label.
             Kind::Check(check) => column![
@@ -1450,11 +1504,19 @@ impl<'a> Item<'a> {
             ]
             .spacing(3)
             .into(),
-            Kind::Choice(control) => row![label.width(Length::Fill), control]
-                .spacing(16)
-                .align_y(Alignment::Center)
-                .into(),
-            Kind::Wide(control) => column![label, control].spacing(9).into(),
+            Kind::Choice(control) => {
+                let detail = text(self.detail).size(11).style(muted_text);
+                let label = column![text(self.name).size(13), detail].spacing(3);
+                row![label.width(Length::Fill), control]
+                    .spacing(16)
+                    .align_y(Alignment::Center)
+                    .into()
+            }
+            Kind::Wide(control) => {
+                let detail = text(self.detail).size(11).style(muted_text);
+                let label = column![text(self.name).size(13), detail].spacing(3);
+                column![label, control].spacing(9).into()
+            }
         }
     }
 }
