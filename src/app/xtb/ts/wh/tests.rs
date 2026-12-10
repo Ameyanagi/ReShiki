@@ -151,6 +151,7 @@ pub(in crate::app) fn replay(doc: &Document, example: ScanExample) -> Scan {
     let energies = path.trajectory.energies_hartree.clone();
     let metadata = TransitionStateRun {
         independent_endpoints: None,
+        separated_reactants_hartree: None,
         method: XtbMethod::Gfn2Xtb,
         arrow: Some(reaction.arrow),
         refined_from: None,
@@ -451,10 +452,12 @@ fn scan_is_disabled_with_a_reason() {
             .scan_ready()
             .unwrap()
     };
-    // The engine scans two reactants into one product.
+    // The engine scans two reactants into one or two products.
     const TWO: &str = "Orbitals along the path needs two reactants for now";
     assert_eq!(reason(claisen()), Err(TWO.into()));
     assert_eq!(reason(diels_alder()), Ok(()));
+    let (doc, arrow, _) = super::super::tests::sn2();
+    assert_eq!(reason((doc, arrow)), Ok(()));
     // Retro-Diels–Alder: only breaks bonds.
     let mut doc = Document::default();
     let ring = molecule(

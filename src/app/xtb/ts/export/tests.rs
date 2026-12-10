@@ -217,6 +217,7 @@ fn gamess_title_fits_eighty_columns_with_all_energies_and_the_complex_reference(
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
             independent_endpoints: None,
+            separated_reactants_hartree: None,
             method: Default::default(),
             refined_from: None,
             irc: None,
@@ -473,6 +474,7 @@ fn late_cached_name_updates_a_fresh_export_stem_and_keeps_the_saved_title() {
         finished: None,
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
+            separated_reactants_hartree: None,
             independent_endpoints: None,
             method: Default::default(),
             refined_from: None,

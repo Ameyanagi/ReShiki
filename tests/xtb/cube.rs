@@ -50,3 +50,38 @@ fn the_cube_preflight_checks_the_names_of_the_resolved_spin() {
         .collect();
     assert_eq!(names, ["homo.cube"]);
 }
+
+/// CeF₃'s 55-electron Ce core leaves its 24 valence electrons a closed shell
+/// (uhf 0) on a frame whose 85 electrons alone would need a doublet: the
+/// density and its potential count the valence electrons (#1705). The
+/// coarsest grid keeps the potential cheap on slow runners.
+#[test]
+fn an_odd_core_writes_its_density_and_potential() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("cef3.xyz"), CEF3).unwrap();
+    let args = [
+        "calc",
+        "--task",
+        "orbitals",
+        "--cube",
+        "cubes",
+        "--spacing",
+        "1",
+        "--esp",
+        "cef3.xyz",
+    ];
+    let output = headless::run_cli(dir.path(), &args, b"", Duration::from_secs(120));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["settings"]["uhf"], 0, "{result}");
+    for key in ["density_cube", "esp_cube"] {
+        let file = result[key]["file"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{key}: {result}"));
+        assert!(
+            fs::metadata(dir.path().join(file)).unwrap().len() > 0,
+            "{file}"
+        );
+    }
+}

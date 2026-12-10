@@ -39,6 +39,7 @@ fn opened() -> Opened {
         numerics: "gfn2:1".into(),
         basis_functions: Some(2),
         uhf: 0,
+        core_electrons: vec![],
     }
 }
 

@@ -117,12 +117,59 @@ impl From<&Computed> for Evaluation {
     }
 }
 
+/// Opens `open` on `session`. An odd core (GFN2 keeps Ce's 4f electron)
+/// gives the valence electrons the other parity from the molecule's full
+/// count, so the worker refuses `open.uhf`: the nearest valence spin, one
+/// fewer unpaired or 1 for 0, then opens on a fresh worker. Over an even core
+/// the first refusal stands, and the session is spent. The caller warns with
+/// the returned core electrons and spin.
+pub fn open_valence(
+    executable: &Path,
+    limits: Limits,
+    session: &mut Session,
+    open: &mut Open,
+    cancel: &Cancel,
+) -> Result<protocol::Opened, Error> {
+    match session.open(open, cancel) {
+        Err(Error::Engine {
+            kind: ErrorKind::Input,
+            message,
+        }) if message.contains("same parity as the valence electron count") => {
+            let asked = open.uhf;
+            open.uhf = asked.map(|uhf| uhf.checked_sub(1).unwrap_or(1));
+            (*session, _) = Session::start(executable, limits, cancel)?;
+            let opened = session.open(open, cancel)?;
+            // Only an odd core splits the parities; an even one means the
+            // spin asked for was wrong, and stays refused.
+            if opened.core_electrons.iter().sum::<u32>() % 2 == 0 {
+                open.uhf = asked;
+                return Err(Error::Engine {
+                    kind: ErrorKind::Input,
+                    message,
+                });
+            }
+            Ok(opened)
+        }
+        opened => opened,
+    }
+}
+
 pub fn run(
     executable: &Path,
     job: Job,
     cancel: &Cancel,
-    mut on_event: impl FnMut(Event),
+    on_event: impl FnMut(Event),
 ) -> Result<Report, Failure> {
+    run_with_spin(executable, job, cancel, on_event).map(|(report, _)| report)
+}
+
+/// [`run`], with [`crate::method::valence_spin_warning`] for the spin the worker ran at.
+pub fn run_with_spin(
+    executable: &Path,
+    job: Job,
+    cancel: &Cancel,
+    mut on_event: impl FnMut(Event),
+) -> Result<(Report, Option<String>), Failure> {
     let limits = Limits::default();
     let (mut session, hello) =
         Session::start(executable, limits, cancel).map_err(worker_failure)?;
@@ -151,33 +198,15 @@ pub fn run(
         threads: job.threads,
         heap_bytes: limits.heap_bytes,
     };
-    match session.open(&open, cancel) {
-        Ok(_) => {}
-        Err(Error::Engine {
-            kind: ErrorKind::Input,
-            message,
-        }) if message.contains("same parity as the valence electron count") => {
-            drop(session);
-            let probe = || {
-                let (mut session, _) = Session::start(executable, limits, cancel)?;
-                let opened = session.open(&Open { uhf: None, ..open }, cancel)?;
-                session.close(cancel)?;
-                Ok::<_, Error>(opened.uhf)
-            };
-            let reason = match probe() {
-                Ok(valence) if valence % 2 != job.uhf % 2 => Failure::Spin { valence },
-                _ => Failure::Other(message.clone()),
-            };
-            return Err(with_worker_error(
-                Error::Engine {
-                    kind: ErrorKind::Input,
-                    message,
-                },
-                reason,
-            ));
-        }
-        Err(error) => return Err(worker_failure(error)),
-    }
+    let mut open = open;
+    let opened = open_valence(executable, limits, &mut session, &mut open, cancel)
+        .map_err(worker_failure)?;
+    let spin_warning = crate::method::valence_spin_warning(
+        job.method.xtb_method(),
+        &open.numbers,
+        &opened.core_electrons,
+        opened.uhf,
+    );
 
     let mut path = Vec::new();
     let mut evaluations = Vec::new();
@@ -249,7 +278,7 @@ pub fn run(
         Some(last) => *last = energy,
         None => energies.push(energy),
     }
-    Ok(Report {
+    let report = Report {
         engine,
         computed,
         energy,
@@ -260,7 +289,8 @@ pub fn run(
         energies,
         path,
         evaluations,
-    })
+    };
+    Ok((report, spin_warning))
 }
 
 /// Keep optimizer provenance in the existing saved method text.

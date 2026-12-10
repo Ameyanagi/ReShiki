@@ -120,6 +120,8 @@ pub fn symbol(z: u8) -> &'static str {
         .unwrap_or("?")
 }
 
+pub use reshiki_xtb_jobs::method::valence_spin_warning;
+
 /// g-xTB in its own (xtb68) conventions reports the α frontier gap.
 pub fn xtb68(result: &CalcResult) -> bool {
     matches!(&result.settings, qcdata::Settings::Xtb(s) if s.conventions == qcdata::XtbConventions::Xtb68)

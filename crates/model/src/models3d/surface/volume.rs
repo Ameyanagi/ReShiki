@@ -561,7 +561,8 @@ impl Volume {
         Self::same_geometry(&self.geometry, &frame).then(|| Arc::new(frame))
     }
 
-    fn same_geometry(a: &Frame, b: &Frame) -> bool {
+    /// Whether two cube atom lists describe the same geometry, in either order.
+    pub fn same_geometry(a: &Frame, b: &Frame) -> bool {
         const TOLERANCE: f64 = 1e-4;
         if a.numbers.len() != b.numbers.len() {
             return false;

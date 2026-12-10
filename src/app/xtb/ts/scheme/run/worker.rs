@@ -896,6 +896,7 @@ impl Backend for Native {
             mlip: (level.method == qcdata::XtbMethod::Mlip)
                 .then(|| self.mlip.clone())
                 .flatten(),
+            placed_hydrogens: Vec::new(),
             retry: None,
         };
         let drawn = drawn_bonds(&input.document, &input.plan);

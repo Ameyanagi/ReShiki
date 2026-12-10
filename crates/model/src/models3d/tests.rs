@@ -530,6 +530,62 @@ fn native_files_round_trip_models_and_omit_the_key_without_one() {
     assert_eq!(json["version"], crate::document::DISTANCE_BONDS);
 }
 
+/// A build that reads up to main's newest version refuses a file with an
+/// encounter complex by its version number, instead of meeting the unknown
+/// field.
+#[test]
+fn an_encounter_complex_saves_above_every_older_version() {
+    use crate::document::{ENCOUNTER_COMPLEXES, INDEPENDENT_ENDPOINTS};
+    let (mut doc, ..) = shown(Display::Both);
+    assert!(doc.file_version() < ENCOUNTER_COMPLEXES);
+    doc.models[0].encounter = Some(EncounterComplex {
+        form: vec![[0, 2]],
+        break_: vec![[1, 2]],
+        hydrogen_moves: vec![],
+        method: reshiki_qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water".into()),
+        free_energy: false,
+    });
+    let bytes = doc.file_json().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["version"], ENCOUNTER_COMPLEXES);
+    assert!(json["version"].as_u64() > Some(INDEPENDENT_ENDPOINTS.into()));
+    let read = Document::from_json(&bytes).unwrap();
+    assert_eq!(read.models[0].encounter, doc.models[0].encounter);
+}
+
+/// A file whose encounter complex names an atom outside the model, or the
+/// same pair or hydrogen twice, is refused at load.
+#[test]
+fn an_encounter_complex_with_bad_indices_is_refused() {
+    let (mut doc, ..) = shown(Display::Both);
+    let count = doc.models[0].atoms.len() + doc.models[0].hydrogens.len();
+    let complex = EncounterComplex {
+        form: vec![[0, 2]],
+        break_: vec![[1, 2]],
+        hydrogen_moves: vec![[2, 3, 0]],
+        method: reshiki_qcdata::XtbMethod::Gfn2Xtb,
+        solvent: None,
+        free_energy: false,
+    };
+    doc.models[0].encounter = Some(complex.clone());
+    doc.validate().unwrap();
+    let broken: [&dyn Fn(&mut EncounterComplex); 5] = [
+        &|c| c.hydrogen_moves[0][1] = 999,
+        &|c| c.hydrogen_moves.push([2, 3, 1]),
+        &|c| c.form = vec![[0, 2], [0, 2]],
+        &|c| c.break_ = vec![[2, 1]],
+        &|c| c.form = vec![[0, count]],
+    ];
+    for (i, edit) in broken.iter().enumerate() {
+        let mut bad = doc.clone();
+        edit(bad.models[0].encounter.as_mut().unwrap());
+        assert!(bad.validate().is_err(), "case {i}");
+        let bytes = serde_json::to_vec(&bad.current()).unwrap();
+        assert!(Document::from_json(&bytes).is_err(), "case {i} at load");
+    }
+}
+
 #[test]
 fn validation_rejects_malformed_models_and_older_versions() {
     let (doc, atoms, methane) = drawing();

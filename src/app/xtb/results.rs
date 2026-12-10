@@ -164,6 +164,24 @@ pub(crate) fn method_line(result: &CalcResult, frame: &Frame) -> String {
     }
     parts.push(format!("charge {}", signed(f64::from(frame.charge), 0)));
     parts.push(format!("multiplicity {}", frame.multiplicity));
+    // An odd core (GFN2's Ce) gives xTB's valence spin the other parity.
+    if let Some(orbitals) = result
+        .orbitals
+        .as_ref()
+        .filter(|orbitals| orbitals.core_electrons.iter().sum::<u32>() % 2 == 1)
+    {
+        let alpha: f64 = orbitals.alpha.occupations.iter().sum();
+        let unpaired = match &orbitals.beta {
+            Beta::Restricted => 0.,
+            Beta::SameOrbitals { occupations } => alpha - occupations.iter().sum::<f64>(),
+            Beta::Unrestricted(beta) => alpha - beta.occupations.iter().sum::<f64>(),
+        }
+        .round();
+        let plural = if unpaired == 1. { "" } else { "s" };
+        parts.push(format!(
+            "{unpaired} unpaired valence electron{plural} (xTB)"
+        ));
+    }
     if let Some(finished) = finished_local(result) {
         parts.push(finished.format("%-d %b %Y %H:%M").to_string());
     }

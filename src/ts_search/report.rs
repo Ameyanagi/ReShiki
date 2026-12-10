@@ -102,6 +102,7 @@ fn complete_result(
     }
     run.transition_state = Some(Box::new(TransitionStateRun {
         independent_endpoints: None,
+        separated_reactants_hartree: None,
         method: metadata.method,
         refined_from: match scope {
             Scope::Arrow => metadata.refined_from,

@@ -41,6 +41,7 @@ use std::{
 mod discovery;
 mod drawn;
 #[doc(hidden)]
+pub mod encounter;
 pub mod launch;
 pub mod orbitals;
 mod report;
@@ -111,6 +112,9 @@ pub struct Request {
     pub drawings: Drawings,
     pub free_energy: bool,
     pub images: usize,
+    /// An encounter complex's moved hydrogens, (donor, hydrogen, acceptor)
+    /// frame indices: each is moved as placed while it is still free.
+    pub placed_hydrogens: Vec<[usize; 3]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -186,7 +190,7 @@ pub fn run(
         )));
     }
     check_cancel(cancel)?;
-    let changes = changes(launch, plan)?;
+    let changes = changes(launch, plan, &request.placed_hydrogens)?;
     check_drawn_bonds(launch, drawn_bonds)?;
     let masses = engine_masses(&launch.frame)?;
     let limits = Limits::default();
@@ -661,9 +665,30 @@ impl Changes {
     }
 }
 
+/// Hydrogens a donor may give: bonded to it (`bonds` holds sorted pairs),
+/// neither mapped nor taken by another change (`used`), in frame order.
+/// Encounter-complex placement takes the first; a search, the placed one
+/// while it is free, else the one nearest the acceptor.
+pub fn free_hydrogens<'a>(
+    numbers: &'a [u8],
+    bonds: &'a [(usize, usize)],
+    used: &'a BTreeSet<usize>,
+    donor: usize,
+) -> impl Iterator<Item = usize> + 'a {
+    numbers
+        .iter()
+        .enumerate()
+        .filter(move |&(h, &number)| {
+            number == 1 && !used.contains(&h) && bonds.contains(&(donor.min(h), donor.max(h)))
+        })
+        .map(|(h, _)| h)
+}
+
 /// Resolve drawing IDs once, before any worker runs. Equivalent donor-bound
 /// hydrogens keep the one with the shortest displacement toward the acceptor.
-fn changes(launch: &Launch, plan: &TsPlan) -> Result<Changes, Failure> {
+/// `placed`: an encounter complex's moved hydrogens, (donor, hydrogen,
+/// acceptor) frame indices, each moved as placed while it is still free.
+fn changes(launch: &Launch, plan: &TsPlan, placed: &[[usize; 3]]) -> Result<Changes, Failure> {
     let frame = &launch.frame;
     frame
         .validate()
@@ -751,19 +776,23 @@ fn changes(launch: &Launch, plan: &TsPlan) -> Result<Changes, Failure> {
             .positions_angstrom
             .get(acceptor)
             .ok_or_else(|| Failure::Other("Invalid hydrogen acceptor".into()))?;
-        let hydrogen = frame
-            .numbers
+        let free: Vec<_> = free_hydrogens(&frame.numbers, &bonds, &used, donor).collect();
+        let hydrogen = placed
             .iter()
-            .enumerate()
-            .filter(|&(h, &z)| z == 1 && !used.contains(&h) && bonds.contains(&pair(donor, h)))
-            .filter_map(|(h, _)| {
-                frame.positions_angstrom.get(h).map(|xyz| {
-                    let distance: f64 = xyz.iter().zip(target).map(|(a, b)| (a - b).powi(2)).sum();
-                    (h, distance)
-                })
+            .find(|&&[d, h, a]| d == donor && a == acceptor && free.contains(&h))
+            .map(|&[_, h, _]| h)
+            .or_else(|| {
+                free.iter()
+                    .filter_map(|&h| {
+                        frame.positions_angstrom.get(h).map(|xyz| {
+                            let distance: f64 =
+                                xyz.iter().zip(target).map(|(a, b)| (a - b).powi(2)).sum();
+                            (h, distance)
+                        })
+                    })
+                    .min_by(|(a, da), (b, db)| da.total_cmp(db).then_with(|| a.cmp(b)))
+                    .map(|(h, _)| h)
             })
-            .min_by(|(a, da), (b, db)| da.total_cmp(db).then_with(|| a.cmp(b)))
-            .map(|(h, _)| h)
             .ok_or_else(|| {
                 Failure::Other(format!(
                     "Reaction atom {} has no available bonded hydrogen in the 3D model",

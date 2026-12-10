@@ -73,6 +73,7 @@ fn start_with_scope(
                 drawings: request.drawings,
                 free_energy: request.free_energy,
                 images: request.images,
+                placed_hydrogens: request.placed_hydrogens,
             };
             let progress = events.clone();
             let result = ts_search::run(

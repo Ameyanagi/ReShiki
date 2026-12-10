@@ -309,6 +309,83 @@ fn gibbs_includes_the_same_weighted_electronic_energies_and_thermal_corrections(
     );
 }
 
+/// A 2→2 barrier: the TS against both separated reactants, each weighted,
+/// with ΔG‡ from the same thermal corrections.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_separated_barrier_uses_every_reactant_and_only_reactants() {
+    let (frame, mut a) = result(-1.);
+    let (_, mut b) = result(-2.);
+    let (_, mut c) = result(-3.5);
+    let (_, mut ts) = result(-2.98);
+    let thermo =
+        crate::app::xtb::tests::optfreq(&frame.positions_angstrom, &frame.positions_angstrom)
+            .computed
+            .thermo
+            .unwrap();
+    for (result, correction) in [
+        (&mut a, 0.01),
+        (&mut b, 0.02),
+        (&mut c, 0.03),
+        (&mut ts, 0.04),
+    ] {
+        result.thermo = Some(qcdata::Thermo {
+            gibbs_correction_hartree: correction,
+            ..thermo.clone()
+        });
+    }
+    let reactant = species(false, 1);
+    let product = species(true, 1);
+    let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+    let values = [(&reactant, &a), (&reactant, &b), (&product, &c)];
+    let total = totals(values, CalcTask::OptFreq, level).unwrap();
+    let (energy, gibbs) = total.separated_barrier(&ts).unwrap();
+    assert!((energy - 0.02 * KCAL_PER_HARTREE).abs() < 1e-9);
+    assert!((gibbs.unwrap() - 0.03 * KCAL_PER_HARTREE).abs() < 1e-9);
+    let total = totals(values, CalcTask::Optimize, level).unwrap();
+    assert_eq!(total.separated_barrier(&ts).unwrap().1, None);
+}
+
+/// Species at one level and a saddle at another give no separated barrier:
+/// the card falls back to the one from the encounter complex.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_separated_barrier_needs_the_saddle_at_the_species_level() {
+    let (_, a) = result(-1.);
+    let (_, b) = result(-2.);
+    let reactant = species(false, 1);
+    let level = Level::gas(qcdata::XtbMethod::Gfn2Xtb);
+    let total = totals(
+        [(&reactant, &a), (&reactant, &b)],
+        CalcTask::Optimize,
+        level,
+    )
+    .unwrap();
+    let (_, ts) = result(-2.98);
+    let barrier = |edit: fn(&mut qcdata::XtbSettings)| {
+        let mut ts = ts.clone();
+        if let qcdata::Settings::Xtb(settings) = &mut ts.settings {
+            edit(settings);
+        }
+        total.separated_barrier(&ts)
+    };
+    assert!(barrier(|_| {}).is_some(), "same level");
+    assert_eq!(
+        barrier(|s| s.method = qcdata::XtbMethod::GXtb),
+        None,
+        "g-xTB saddle"
+    );
+    let water = |s: &mut qcdata::XtbSettings| {
+        s.solvent = Some(qcdata::Solvent {
+            model: qcdata::SolventModel::Alpb,
+            name: "water".into(),
+            state: Default::default(),
+            correction: None,
+        })
+    };
+    assert_eq!(barrier(water), None, "saddle in water");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn reuse_requires_matching_method_electronic_state_task_and_unconstrained_convergence() {
@@ -842,6 +919,7 @@ mod execution {
         result.run.as_mut().unwrap().transition_state =
             Some(Box::new(qcdata::TransitionStateRun {
                 independent_endpoints: None,
+                separated_reactants_hartree: None,
                 method: qcdata::XtbMethod::Gfn2Xtb,
                 refined_from: None,
                 irc: None,
@@ -1160,7 +1238,7 @@ mod execution {
             CalcTask::Optimize,
             None,
             gas,
-            None,
+            (None, None),
         );
         assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
 
@@ -2084,4 +2162,36 @@ mod execution {
             app.status
         );
     }
+}
+
+/// A triplet CO + O₂ → CO₂ + O search saved with singlet CO₂ and triplet O:
+/// triplet CO₂ with singlet O has the same states between them, but each
+/// molecule is in another state, so it is not the saved species.
+#[test]
+fn swapped_spins_are_not_the_saved_species() {
+    let frame = |atoms: &[u64], numbers: &[u8], multiplicity| {
+        Arc::new(Frame {
+            numbers: numbers.to_vec(),
+            positions_angstrom: vec![[0.; 3]; numbers.len()],
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity,
+            drawing_atoms: atoms.iter().copied().map(Some).collect(),
+        })
+    };
+    let reactants = vec![frame(&[1, 2], &[6, 8], 1), frame(&[3, 4], &[8, 8], 3)];
+    let saved = [
+        reactants.clone(),
+        vec![frame(&[1, 2, 3], &[6, 8, 8], 1), frame(&[4], &[8], 3)],
+    ];
+    let swapped = [
+        reactants.clone(),
+        vec![frame(&[1, 2, 3], &[6, 8, 8], 3), frame(&[4], &[8], 1)],
+    ];
+    assert!(reshiki::reaction_energy::same_species(
+        &saved,
+        &saved.clone()
+    ));
+    assert!(!reshiki::reaction_energy::same_species(&saved, &swapped));
 }

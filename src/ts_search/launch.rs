@@ -63,6 +63,7 @@ pub fn prepare(
             drawings: Drawings::new(doc),
             free_energy: options.free_energy,
             images: options.images,
+            placed_hydrogens: Vec::new(),
         },
         endpoint_fallback: options.endpoint_fallback,
         charge: options.charge,

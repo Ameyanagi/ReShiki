@@ -420,6 +420,11 @@ pub const MO_FRONTIER_LABELS: u32 = 55;
 pub const COMPUTED_ESP: u32 = 56;
 /// Placed IBO-style localized orbitals of a single calculation.
 pub const LOCALIZED_ORBITALS: u32 = 57;
+/// The route and level saved on a 2→2 search's encounter complex.
+pub const ENCOUNTER_COMPLEXES: u32 = 58;
+/// A 2→2 search's separated-reactant reference and its profile's
+/// encounter-complex barrier.
+pub const SEPARATED_REACTANTS: u32 = 59;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -498,7 +503,9 @@ pub const LOCALIZED_ORBITALS: u32 = 57;
 /// | 55 | Placed MO diagrams with labels limited to frontier levels. |
 /// | 56 | Computed electrostatic potential surfaces. |
 /// | 57 | Placed IBO-style localized orbitals of a single calculation. |
-pub const VERSION: u32 = LOCALIZED_ORBITALS;
+/// | 58 | The route and level of a 2→2 search's encounter complex. |
+/// | 59 | A 2→2 search's separated-reactant reference and its profile's encounter-complex barrier. |
+pub const VERSION: u32 = SEPARATED_REACTANTS;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -1121,12 +1128,32 @@ impl Document {
         } else {
             0
         };
+        let encounter_floor = if self
+            .graphics
+            .iter()
+            .filter_map(|g| g.energy_profile.as_ref())
+            .any(|p| p.encounter_barrier_kcal.is_some())
+            || self.science.results.iter().any(|stored| {
+                stored
+                    .result
+                    .run
+                    .as_ref()
+                    .and_then(|run| run.transition_state.as_ref())
+                    .is_some_and(|search| search.separated_reactants_hartree.is_some())
+            }) {
+            SEPARATED_REACTANTS
+        } else if self.models.iter().any(|m| m.encounter.is_some()) {
+            ENCOUNTER_COMPLEXES
+        } else {
+            0
+        };
         drawing_floor
             .max(pin_floor)
             .max(pair_floor)
             .max(level_floor)
             .max(mo_floor)
             .max(localized_floor)
+            .max(encounter_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.

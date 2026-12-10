@@ -185,7 +185,7 @@ pub fn barrier_available(doc: &Document, arrow: u64) -> Result<(), String> {
         return Err(super::COEFFICIENT_NOTE.into());
     }
     match super::species::shape(&source, reaction).map_err(|e| e.to_string())? {
-        (1, 1 | 2) | (2, 1) => Ok(()),
+        (1 | 2, 1 | 2) => Ok(()),
         _ => Err(super::SHAPE_NOTE.into()),
     }
 }

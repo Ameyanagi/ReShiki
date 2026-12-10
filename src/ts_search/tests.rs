@@ -197,7 +197,7 @@ fn retry_temperatures_in_the_verification_stages_make_desktop_candidates_unverif
 #[test]
 fn drawing_ids_map_to_frame_order_and_hydrogen_uses_least_motion() {
     let launch = launch();
-    let changes = changes(&launch, &plan(Side::Reactant)).unwrap();
+    let changes = changes(&launch, &plan(Side::Reactant), &[]).unwrap();
     assert_eq!(changes.form, [(0, 3), (0, 4)]);
     assert_eq!(changes.break_, [(0, 2), (2, 3)]);
     // H at frame index 3 is closest to the acceptor. The drawn H at 4
@@ -256,7 +256,7 @@ fn dihydrogen_changes_use_the_ordinary_implicit_hydrogens_on_each_product_site()
         atoms: vec![None, None, Some(20), Some(80), Some(90), None, None],
         baseline: "amine".into(),
     };
-    let map = changes(&launch, &plan).unwrap();
+    let map = changes(&launch, &plan, &[]).unwrap();
     assert_eq!(map.form, [(1, 5)]);
     assert_eq!(map.break_, [(1, 4), (2, 5)]);
     let forward = map.in_reaction_direction(plan.start);
@@ -265,7 +265,7 @@ fn dihydrogen_changes_use_the_ordinary_implicit_hydrogens_on_each_product_site()
 
     launch.atoms[5] = Some(81);
     assert!(
-        matches!(changes(&launch, &plan), Err(Failure::Other(reason)) if reason.contains("no available bonded hydrogen"))
+        matches!(changes(&launch, &plan, &[]), Err(Failure::Other(reason)) if reason.contains("no available bonded hydrogen"))
     );
 }
 
@@ -273,7 +273,7 @@ fn dihydrogen_changes_use_the_ordinary_implicit_hydrogens_on_each_product_site()
 fn repeated_hydrogen_moves_use_distinct_donor_bonded_hydrogens() {
     let mut plan = plan(Side::Reactant);
     plan.hydrogen_moves.push((20, 90));
-    let changes = changes(&launch(), &plan).unwrap();
+    let changes = changes(&launch(), &plan, &[]).unwrap();
     assert!(changes.break_.contains(&(2, 3)));
     assert!(changes.break_.contains(&(1, 2)));
     assert!(!changes.break_.contains(&(2, 4)));
@@ -288,7 +288,7 @@ fn explicit_mapped_hydrogen_is_not_reassigned_to_an_implicit_move() {
     // move must choose the next-nearest donor H (4), preserving both moves.
     plan.form = vec![(90, 70)];
     plan.break_ = vec![(20, 70)];
-    let changes = changes(&launch, &plan).unwrap();
+    let changes = changes(&launch, &plan, &[]).unwrap();
     assert_eq!(changes.break_, [(2, 3), (2, 4)]);
     assert_eq!(changes.form, [(0, 3), (0, 4)]);
 }
@@ -365,8 +365,8 @@ fn keto_enol_inferred_transfer_skips_the_closest_stationary_mapped_hydrogen() {
     };
     let mut unreserved = plan.clone();
     unreserved.mapped_hydrogens.clear();
-    assert_eq!(changes(&launch, &unreserved).unwrap().form, [(2, 4)]);
-    let changes = changes(&launch, &plan).unwrap();
+    assert_eq!(changes(&launch, &unreserved, &[]).unwrap().form, [(2, 4)]);
+    let changes = changes(&launch, &plan, &[]).unwrap();
     assert_eq!(changes.form, [(2, 6)]);
     assert_eq!(changes.break_, [(1, 6)]);
 }
@@ -376,12 +376,12 @@ fn missing_atom_or_bonded_hydrogen_is_rejected_before_worker_start() {
     let mut plan = plan(Side::Reactant);
     plan.form.push((999, 20));
     assert!(
-        matches!(changes(&launch(), &plan), Err(Failure::Other(message)) if message.contains("999"))
+        matches!(changes(&launch(), &plan, &[]), Err(Failure::Other(message)) if message.contains("999"))
     );
     plan.form.pop();
     plan.hydrogen_moves = vec![(90, 20)];
     assert!(
-        matches!(changes(&launch(), &plan), Err(Failure::Other(message)) if message.contains("no available bonded hydrogen"))
+        matches!(changes(&launch(), &plan, &[]), Err(Failure::Other(message)) if message.contains("no available bonded hydrogen"))
     );
 }
 
@@ -1005,4 +1005,47 @@ fn cancellation_and_dropped_receiver_stop_progress() {
     assert!(matches!(control(&cancel, &tx), ControlFlow::Break(())));
     assert!(cancel.is_cancelled());
     assert!(send(&tx, &cancel, Event::Stage(Stage::Endpoints)).is_err());
+}
+
+/// NH₃ + Cl⁻ with chloride nearest the second N–H: the worker moves the H
+/// an encounter complex was placed for, not the nearest; without one it
+/// takes the nearest.
+#[test]
+fn the_worker_moves_the_placed_hydrogen_of_several() {
+    let launch = Launch {
+        frame: Arc::new(Frame {
+            numbers: vec![7, 1, 1, 1, 17],
+            positions_angstrom: vec![
+                [0., 0., 0.],
+                [1.03, 0., 0.],
+                [-0.34, 0.94, 0.],
+                [-0.34, -0.47, 0.82],
+                [-1.2, 3.2, 0.],
+            ],
+            isotopes: Vec::new(),
+            masses_amu: Vec::new(),
+            charge: -1,
+            multiplicity: 1,
+            drawing_atoms: Vec::new(),
+        }),
+        atoms: vec![Some(1), None, None, None, Some(2)],
+        baseline: "test".into(),
+    };
+    let plan = TsPlan {
+        start: Side::Reactant,
+        start_atoms: vec![1, 2],
+        mapped: vec![],
+        mapped_hydrogens: vec![],
+        dihydrogen: None,
+        form: vec![],
+        break_: vec![],
+        hydrogen_moves: vec![(1, 2)],
+        shape: (2, 2),
+        drawn_charges: (-1, -1),
+        atoms: 5,
+    };
+    let placed = changes(&launch, &plan, &[[0, 1, 4]]).unwrap();
+    assert_eq!((placed.break_, placed.form), (vec![(0, 1)], vec![(1, 4)]));
+    let nearest = changes(&launch, &plan, &[]).unwrap();
+    assert_eq!((nearest.break_, nearest.form), (vec![(0, 2)], vec![(2, 4)]));
 }

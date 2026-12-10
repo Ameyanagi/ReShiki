@@ -23,6 +23,62 @@ pub(super) struct Species {
     pub launch: science::Launch,
 }
 
+impl Species {
+    /// Two species as one, the second's atoms after the first's, each in
+    /// its own frame: place them before use.
+    pub fn joined(doc: &Document, [a, b]: &[Species; 2]) -> Species {
+        let (x, y) = (&a.frame, &b.frame);
+        fn both<T: Clone>(x: &[T], y: &[T]) -> Vec<T> {
+            [x, y].concat()
+        }
+        // A per-atom list one frame leaves empty is filled with its default.
+        fn padded<T: Clone + Default>(x: &[T], nx: usize, y: &[T], ny: usize) -> Vec<T> {
+            if x.is_empty() && y.is_empty() {
+                return vec![];
+            }
+            let fill = |v: &[T], n| {
+                if v.is_empty() {
+                    vec![T::default(); n]
+                } else {
+                    v.to_vec()
+                }
+            };
+            [fill(x, nx), fill(y, ny)].concat()
+        }
+        let (nx, ny) = (x.numbers.len(), y.numbers.len());
+        let frame = Frame {
+            numbers: both(&x.numbers, &y.numbers),
+            positions_angstrom: both(&x.positions_angstrom, &y.positions_angstrom),
+            isotopes: padded(&x.isotopes, nx, &y.isotopes, ny),
+            masses_amu: if x.masses_amu.is_empty() || y.masses_amu.is_empty() {
+                vec![]
+            } else {
+                both(&x.masses_amu, &y.masses_amu)
+            },
+            charge: x.charge + y.charge,
+            multiplicity: 1,
+            drawing_atoms: padded(&x.drawing_atoms, nx, &y.drawing_atoms, ny),
+        };
+        let atoms = both(&a.launch.atoms, &b.launch.atoms);
+        let ids: Vec<_> = atoms.iter().flatten().copied().collect();
+        Species {
+            launch: science::Launch {
+                frame: std::sync::Arc::new(frame.clone()),
+                atoms,
+                baseline: science::baseline(doc, &ids),
+            },
+            frame,
+            sites: both(&a.sites, &b.sites),
+            bonds: a
+                .bonds
+                .iter()
+                .copied()
+                .chain(b.bonds.iter().map(|&(i, j, order)| (i + nx, j + nx, order)))
+                .collect(),
+        }
+    }
+}
+
 pub(super) fn load(
     executable: &Path,
     doc: &Document,

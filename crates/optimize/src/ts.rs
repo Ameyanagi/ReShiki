@@ -23,7 +23,7 @@ mod saddle;
 mod tests;
 
 pub use encounter::encounter_complex;
-pub use endpoint::{bonds, bonds_at_most, build_endpoint};
+pub use endpoint::{bonds, bonds_at_most, build_endpoint, nearer_acceptor};
 pub use mapping::least_motion_map;
 pub use modes::harmonic_modes;
 pub use reactive_start::{ReactiveStart, prepare_reactive_start};

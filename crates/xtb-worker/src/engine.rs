@@ -136,6 +136,14 @@ impl Session {
             numerics: calculator.numerics().to_owned(),
             engine_conventions: calculator.conventions().into(),
             basis_functions,
+            core_electrons: open
+                .numbers
+                .iter()
+                .map(|&z| {
+                    let valence = axtb_driver::valence_electrons(method, usize::from(z));
+                    u32::from(z).saturating_sub(valence.map_or(0., f64::round) as u32)
+                })
+                .collect(),
         };
         let settings = SessionSettings {
             charge: open.charge,

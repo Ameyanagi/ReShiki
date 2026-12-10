@@ -202,13 +202,16 @@ pub fn xtb_calculate(py: Python<'_>, executable: PathBuf, request_json: &str) ->
     }
     let optimize = job.optimize;
     run_interruptibly(py, move |cancel| {
-        let report = run::run(&executable, job, cancel, |_| {})?;
+        let (report, spin_warning) = run::run_with_spin(&executable, job, cancel, |_| {})?;
         geometry.positions.clone_from(&report.positions);
-        let result = if optimize {
+        let mut result = if optimize {
             optimization_data(&report, &geometry)
         } else {
             report_data(&report, &geometry)
         };
+        if let (Some(warning), Some(warnings)) = (spin_warning, result["warnings"].as_array_mut()) {
+            warnings.push(warning.into());
+        }
         Ok(result.to_string())
     })?
     .map_err(|failure| crate::failed(py)(failure_message(&failure)))

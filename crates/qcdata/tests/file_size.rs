@@ -335,6 +335,7 @@ fn light_transition_state_run_metadata_costs_at_most_four_kilobytes() {
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
             independent_endpoints: None,
+            separated_reactants_hartree: None,
             method: Default::default(),
             refined_from: None,
             irc: None,

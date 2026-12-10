@@ -50,6 +50,8 @@ pub(in crate::app::xtb) struct EndpointWarning {
 use reshiki::reactions::review::sheet::{self, Mapping, PinEdit, Sheet};
 use reshiki::reactions::review::{Card, DEFAULT_PATH_POINTS, hydrogen_note, proposal_needs_review};
 pub(super) use reshiki::reactions::review::{NO_CHANGE_NOTE, SHAPE_NOTE};
+pub(super) const ENCOUNTER_LINE: &str =
+    "Optimizes each reactant, then adds their encounter complex to the drawing as a 3D model";
 pub(super) use sheet::barrier_refusal;
 /// Why "Orbitals along the path" waits when the map forms no bond.
 pub(super) const SCAN_NO_FORMING: &str = "No bond forms in this map, so there is no path to follow";
@@ -629,6 +631,15 @@ impl Dialog {
         self.energy_only() || (self.mode == Mode::Energy && self.energy_accepted)
     }
 
+    /// A 2→2 search adds the complex it starts from to the drawing.
+    pub(super) fn encounter_line(&self) -> Option<&'static str> {
+        (self.mode == Mode::TransitionState
+            && !self.energy_only()
+            && self.scheme.is_none()
+            && self.plan.as_ref().is_ok_and(|plan| plan.shape == (2, 2)))
+        .then_some(ENCOUNTER_LINE)
+    }
+
     fn free_energy_line(&self) -> Option<&'static str> {
         self.free_energy.then_some(if self.scheme.is_some() {
             "Calculate the barrier free energy at 298.15 K"
@@ -923,9 +934,6 @@ impl Dialog {
             // The engine's refusals, checked before the click.
             if plan.shape.0 != 2 {
                 return Err("Orbitals along the path needs two reactants for now".into());
-            }
-            if plan.shape.1 != 1 {
-                return Err("Orbitals along the path needs one product molecule".into());
             }
             let forming = if plan.start == Side::Product {
                 &plan.break_
@@ -1400,6 +1408,12 @@ pub(super) fn scheme_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanEr
 }
 
 /// Each reviewed species' atoms and net charge, as the scan's endpoints use them.
+/// Whether `arrow` is a 2→2 reaction, whatever charges its species are
+/// drawn with: the review sheet sets those.
+pub(super) fn two_to_two(doc: &Document, arrow: u64) -> bool {
+    current_plan(doc, arrow).is_ok_and(|plan| plan.shape == (2, 2))
+}
+
 pub(super) fn scan_charges(dialog: &Dialog) -> Vec<(Vec<u64>, i32)> {
     species::validate(&dialog.inputs)
         .unwrap_or_default()
@@ -2116,13 +2130,42 @@ impl App {
                 .xtb
                 .ts_card
                 .keep_hydrogen_pins(scope, dialog.pins.hydrogens);
+            // 2→2 starts from the two reactants' optimized geometries,
+            // which also give the separated-species energies.
+            if search.plan.shape == (2, 2) && !matches!(dialog.retry, Some(Retry::Gxtb(_))) {
+                let (free_energy, retry) = (reviewed.free_energy, dialog.retry);
+                let task = if free_energy {
+                    CalcTask::OptFreq
+                } else {
+                    CalcTask::Optimize
+                };
+                let level = self.xtb_level();
+                let begin = move |app: &mut App| {
+                    app.xtb_ts_begin(
+                        arrow,
+                        search.plan,
+                        search.images,
+                        (search.charge, search.unpaired),
+                        (free_energy, None),
+                        (retry, Some(level)),
+                    )
+                };
+                return self.xtb_reaction_energy_begin_at_level(
+                    arrow,
+                    reviewed.species,
+                    task,
+                    None,
+                    level,
+                    (None, Some(Box::new(begin))),
+                );
+            }
             self.xtb_ts_begin(
                 arrow,
                 search.plan,
                 search.images,
                 (search.charge, search.unpaired),
                 (reviewed.free_energy, search.endpoint_fallback),
-                dialog.retry,
+                (dialog.retry, None),
             )
         } else {
             self.xtb_reaction_energy_begin(

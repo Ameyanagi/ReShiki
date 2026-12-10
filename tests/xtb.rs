@@ -40,6 +40,10 @@ mod cube;
 #[path = "xtb/ibo.rs"]
 mod ibo;
 
+#[cfg(feature = "xtb")]
+#[path = "xtb/odd_core.rs"]
+mod odd_core;
+
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_reshiki"))
 }
@@ -1439,6 +1443,7 @@ fn fake_opened(open: &Open, basis_functions: Option<u32>) -> Opened {
         .into(),
         engine_conventions: "axtb".into(),
         basis_functions,
+        core_electrons: vec![],
     }
 }
 

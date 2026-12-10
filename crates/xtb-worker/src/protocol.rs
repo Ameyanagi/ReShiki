@@ -707,6 +707,11 @@ pub struct Opened {
     pub numerics: String,
     pub engine_conventions: String,
     pub basis_functions: Option<u32>,
+    /// Electrons per atom the method keeps out of its valence shells. An odd
+    /// sum (GFN2's Ce, Nd, …, Yb) gives the valence spin, `uhf`, the other
+    /// parity from the molecule's full electron count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub core_electrons: Vec<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -795,7 +800,20 @@ impl Computed {
                 "frame charge differs from the xTB session".into(),
             ));
         }
-        if self.settings.uhf.checked_add(1) != Some(frame.multiplicity) {
+        // The frame counts every electron and uhf only the valence ones; an
+        // odd core, which only stored orbitals show, puts them one apart.
+        let odd_core = self
+            .orbitals
+            .as_ref()
+            .is_some_and(|orbitals| orbitals.core_electrons.iter().sum::<u32>() % 2 == 1);
+        if self.settings.uhf.checked_add(1) != Some(frame.multiplicity)
+            && !(odd_core
+                && self
+                    .settings
+                    .uhf
+                    .abs_diff(frame.multiplicity.saturating_sub(1))
+                    == 1)
+        {
             return Err(Error::Unsupported(format!(
                 "the xTB valence spin (uhf {}) differs from the frame multiplicity {}; this cannot be stored yet",
                 self.settings.uhf, frame.multiplicity

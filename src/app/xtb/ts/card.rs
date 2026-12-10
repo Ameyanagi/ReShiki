@@ -308,6 +308,9 @@ impl<'a> ArrowResult<'a> {
     }
 }
 
+/// A barrier from the separated species: ΔE‡ and ΔG‡ in kcal/mol.
+type Separated = Option<(f64, Option<f64>)>;
+
 pub(super) struct ReactionAnswer<'a> {
     pub(super) result: Option<&'a Arc<CalcResult>>,
     pub(super) stale: bool,
@@ -316,8 +319,43 @@ pub(super) struct ReactionAnswer<'a> {
     pub(super) batch: Option<EndpointResult>,
     batch_refusal: Option<&'a str>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
+    /// A 2→2 search's barrier from the separated species, for the result
+    /// and for each of the linked pair, as the card shows them.
+    pub(super) separated: Separated,
+    pub(super) linked_separated: Option<[Separated; 2]>,
+    /// The reaction energy from the same separated species as `separated`.
+    separated_reaction: Option<f64>,
     /// Levels with energies the card can show instead, after the same checks.
     other_levels: Vec<crate::app::xtb::level::Level>,
+}
+
+/// The card's energy diagram: the barrier it plots and the product, from
+/// one zero. `barrier` is the one the card shows, from the encounter
+/// complex for 2→2.
+pub(super) fn diagram(
+    answer: &ReactionAnswer<'_>,
+    barrier: Option<f64>,
+) -> (Option<f64>, Option<f64>) {
+    let batch = answer.batch.as_ref().map(|batch| &batch.totals);
+    let reaction = batch
+        .map(|totals| totals.energy)
+        .or(answer.search_energies.map(|(_, energy)| energy));
+    // The two methods can optimize different endpoint geometries.
+    // A 2→2 saddle is plotted from its separated species, as in the
+    // headline and the placed profile: beside the product from those same
+    // species, or, without them, with the path's product moved by the gap.
+    match (answer.separated, barrier) {
+        (Some((separated, _)), Some(complex)) => match answer.separated_reaction {
+            Some(product) => (Some(separated), Some(product)),
+            None if batch.is_none() => (
+                Some(separated),
+                reaction.map(|energy| energy + separated - complex),
+            ),
+            None => (None, reaction),
+        },
+        _ if batch.is_none() => (barrier, reaction),
+        _ => (None, reaction),
+    }
 }
 
 impl App {
@@ -473,7 +511,7 @@ impl App {
         reaction: &Reaction,
         shape: (usize, usize),
     ) -> Option<&'static str> {
-        if !matches!(shape, (1, 1 | 2) | (2, 1)) {
+        if !matches!(shape, (1 | 2, 1 | 2)) {
             return None;
         }
         let key = ((self.tab.file_epoch, reaction.arrow), self.tab.revision);
@@ -556,20 +594,8 @@ impl App {
         let ArrowResult::Found(result) = latest else {
             return (latest, None);
         };
-        let linked = super::refine::linked_pair(doc, result).filter(|pair| {
-            pair.iter().all(|result| {
-                doc.science
-                    .results
-                    .iter()
-                    .find(|stored| Arc::ptr_eq(&stored.result, result))
-                    .and_then(|stored| doc.science.attachment(stored.attachment))
-                    .is_some_and(|link| super::bound_arrow(doc, arrow, &link.atoms).is_some())
-            })
-        });
-        let answer = linked
-            .filter(|pair| !view::presentation(pair[1], None).reliable())
-            .map_or(latest, |pair| ArrowResult::Found(pair[0]));
-        (answer, linked)
+        let (answer, linked) = reshiki::xtb_data::ts::card_answer(doc, arrow, result);
+        (ArrowResult::Found(answer), linked)
     }
 
     pub(super) fn xtb_resolve_reaction<'a>(
@@ -593,6 +619,44 @@ impl App {
             }
             super::energy::EndpointResult::from_search(doc, result?)
         });
+        // A stale search reads only the reference saved with it, beside the
+        // stale warning: species run since may be another reaction's, such
+        // as iodides after bromides were relabelled.
+        let encounter = review::two_to_two(doc, arrow);
+        let separated_of = |result: &Arc<CalcResult>| {
+            if !encounter {
+                None
+            } else if self.xtb_ts_result_stale_in(doc, result) {
+                super::energy::saved_separated_barrier(result)
+            } else {
+                self.xtb_separated_barrier(doc, arrow, result)
+            }
+        };
+        let separated = result.and_then(separated_of);
+        let reference = result.filter(|_| encounter).and_then(|result| {
+            if stale {
+                super::energy::EndpointResult::saved_separated(doc, result)
+            } else {
+                self.xtb_separated_reference(doc, arrow, result)
+            }
+        });
+        let separated_reaction = reference.as_ref().map(|reference| reference.totals.energy);
+        // At the saddle's own level, the reaction energy comes from the
+        // species its barrier does, not from another electronic state run
+        // since; species at another level stay as shown, labelled by level.
+        // A stale saddle's species are no longer the drawing's, as after Br
+        // is relabelled I, so they never stand in for those run since.
+        let saddle_level = |shown: &super::energy::EndpointResult| {
+            result.is_some_and(|result| {
+                matches!(&result.settings, reshiki::qcdata::Settings::Xtb(settings)
+                    if shown.totals.level.matches(settings))
+            })
+        };
+        let batch = match (batch, reference) {
+            (Some(shown), Some(reference)) if !stale && saddle_level(&shown) => Some(reference),
+            (batch, _) => batch,
+        };
+        let linked_separated = linked.map(|pair| pair.map(separated_of));
         ReactionAnswer {
             result,
             stale,
@@ -601,8 +665,24 @@ impl App {
             batch,
             batch_refusal,
             linked,
+            separated,
+            linked_separated,
+            separated_reaction,
             other_levels,
         }
+    }
+
+    /// A 2→2 reaction's energies from the separated species, as its card
+    /// shows them.
+    pub(in crate::app::xtb) fn xtb_separated_reaction(
+        &self,
+        arrow: u64,
+    ) -> Option<reshiki::reaction_energy::Totals> {
+        let doc = &self.tab.doc;
+        review::two_to_two(doc, arrow)
+            .then(|| self.xtb_resolve_reaction(doc, arrow, None).batch)
+            .flatten()
+            .map(|batch| batch.totals)
     }
 
     /// Open the saved saddle's imaginary mode without applying its geometry.
@@ -729,17 +809,21 @@ impl App {
         let preview = reshiki::reactions::preview(doc, arrow).ok();
         let label = self.xtb_label_for_reaction(preview.as_ref());
         let plan = review::scheme_plan(doc, arrow);
+        let answer = self.xtb_resolve_reaction(doc, arrow, None);
         let ReactionAnswer {
             result,
             stale,
-            presentation,
+            ref presentation,
             search_energies,
-            batch,
+            ref batch,
             batch_refusal,
             linked,
-            other_levels,
-        } = self.xtb_resolve_reaction(doc, arrow, None);
-        let batch = batch.map(|batch| batch.totals);
+            separated,
+            linked_separated,
+            ref other_levels,
+            ..
+        } = answer;
+        let batch = batch.as_ref().map(|batch| &batch.totals);
         let barrier_refusal = state
             .barrier
             .then(|| {
@@ -838,6 +922,12 @@ impl App {
         );
         let barrier_gibbs =
             barrier.and_then(|_| result.and_then(|result| view::barrier_gibbs_kcal(result)));
+        // 2→2 measures the barrier from the encounter complex, whose
+        // reactant energies ran with this search.
+        let encounter = review::two_to_two(doc, arrow);
+        // With those energies, the barrier from the separated species leads
+        // and the one from the complex becomes a note.
+        let separated = separated.filter(|_| barrier.is_some());
         let unreliable =
             failed.is_some() || presentation.as_ref().is_some_and(|view| !view.reliable());
         let reference = if batch.is_some() {
@@ -865,9 +955,12 @@ impl App {
             "ΔG",
             reaction_gibbs,
         );
-        content = if let Some(pair) = linked.filter(|_| barrier_refusal.is_none()) {
+        content = if let Some((pair, separated)) = linked
+            .zip(linked_separated)
+            .filter(|_| barrier_refusal.is_none())
+        {
             content
-                .push(container(linked_barriers(pair, unit)).style(faint))
+                .push(container(linked_barriers(pair, separated, encounter, unit)).style(faint))
                 .push(container(reaction_number).style(faint))
         } else if unreliable && barrier_refusal.is_none() {
             content.push(container(reaction_number).style(faint))
@@ -881,17 +974,40 @@ impl App {
                             format!("Barrier not available: {reason}")
                         };
                         line(reason, Tone::Muted)
+                    } else if let Some((energy, gibbs)) = separated {
+                        let complex = unit.format(barrier.unwrap_or_default());
+                        let complex = barrier_gibbs.map_or_else(
+                            || format!("ΔE‡ {complex}"),
+                            |g| format!("ΔE‡ {complex} · ΔG‡ {}", unit.format(g)),
+                        );
+                        column![
+                            energy_number(
+                                unit,
+                                method,
+                                "Barrier ΔE‡",
+                                Some(energy),
+                                Some("separated species"),
+                                "ΔG‡",
+                                gibbs,
+                            ),
+                            line(
+                                format!("From the encounter complex: {complex}"),
+                                Tone::Muted
+                            ),
+                        ]
+                        .spacing(1)
+                        .into()
                     } else {
                         energy_number(
                             unit,
                             method,
-                            if barrier.is_some() && batch.is_some() {
+                            if barrier.is_some() && batch.is_some() && !encounter {
                                 "Previous barrier ΔE‡"
                             } else {
                                 "Barrier ΔE‡"
                             },
                             barrier,
-                            None,
+                            encounter.then_some("from the encounter complex"),
                             "ΔG‡",
                             barrier_gibbs,
                         )
@@ -1016,12 +1132,12 @@ impl App {
             content = content.push(line(warning.clone(), Tone::Warning));
         }
         if barrier.is_some() || reaction.is_some() {
-            // The two methods can optimize different endpoint geometries.
+            let (plotted, product) = diagram(&answer, barrier);
             content = content.push(
                 canvas(EnergyDiagram {
                     unit,
-                    barrier: barrier.filter(|_| batch.is_none()),
-                    product: reaction,
+                    barrier: plotted,
+                    product,
                     previous,
                 })
                 .width(Length::Fill)
@@ -1173,7 +1289,7 @@ impl App {
         }
         content = content
             .push(self.xtb_scheme_ignored(arrow))
-            .push(self.xtb_energy_feedback(arrow, batch.is_some(), other_levels))
+            .push(self.xtb_energy_feedback(arrow, batch.is_some(), other_levels.clone()))
             .push(horizontal_line());
         let tick = |id, label, checked, action| {
             accessible_checkbox(id, label, checked, idle.then(|| send(action)))
@@ -1314,21 +1430,37 @@ fn stepper(live: &Live) -> Element<'static, Message> {
 
 /// Each method keeps its own barrier and checks; a candidate never borrows the
 /// source's successful frequency or connectivity check.
+/// `separated`: each result's 2→2 barrier from the separated species,
+/// ΔE‡ and ΔG‡, shown in place of the one from the encounter complex. With
+/// `encounter`, a 2→2 pair, each barrier names its reference.
 pub(super) fn linked_barriers(
     pair: [&Arc<CalcResult>; 2],
+    separated: [Separated; 2],
+    encounter: bool,
     unit: EnergyUnit,
 ) -> Element<'static, Message> {
-    row(pair.into_iter().map(|result| {
+    row(pair.into_iter().zip(separated).map(|(result, separated)| {
         let presentation = view::presentation(result, None);
+        let separated = separated.filter(|_| presentation.reliable());
+        let (energy, reference, gibbs) = separated.map_or_else(
+            || {
+                (
+                    presentation.refined_kcal,
+                    encounter.then_some("from the encounter complex"),
+                    view::barrier_gibbs_kcal(result),
+                )
+            },
+            |(energy, gibbs)| (Some(energy), Some("separated species"), gibbs),
+        );
         let mut details = column![
             energy_number(
                 unit,
                 Some(&presentation.method),
                 "Barrier ΔE‡",
-                presentation.refined_kcal,
-                None,
+                energy,
+                reference,
                 "ΔG‡",
-                view::barrier_gibbs_kcal(result)
+                gibbs
             ),
             line(
                 format!("{} {}", presentation.method, presentation.verification),

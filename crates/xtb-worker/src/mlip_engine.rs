@@ -200,6 +200,7 @@ impl MlipSession {
             numerics: backend_desc,
             engine_conventions: "orb-fp32".into(),
             basis_functions,
+            core_electrons: Vec::new(),
         };
         let settings = SessionSettings {
             charge: open.charge,

@@ -90,6 +90,7 @@ fn stage<'a>(
             same_source: true,
             segments: &[],
             energy_arrow: None,
+            withheld: false,
         },
     )
     .unwrap()
@@ -250,6 +251,7 @@ impl Replay {
                 same_source: true,
                 segments: &segments,
                 energy_arrow: None,
+                withheld: false,
             },
         )
     }
@@ -344,4 +346,81 @@ fn main_result_over_the_science_budget_discards_the_staged_local_saddle() {
     let replay = Replay::read(3);
     // The capture header records that the original app left this document unchanged.
     assert!(matches!(replay.prepare(), Err(ScienceError::TooLarge)));
+}
+
+/// A 2→2 species inside its search's encounter complex, as `ts --rsk` and
+/// the desktop store it: withheld, the complex stays and the species' own
+/// model waits; applied, that model replaces the complex.
+#[test]
+fn a_withheld_species_leaves_the_encounter_complex() {
+    use crate::calculation_model::{
+        CalculationModel,
+        stages::{self, Decision},
+    };
+    use crate::document::Point;
+    use crate::models3d::{EncounterComplex, ForceField, Placed};
+
+    let mut doc = Document::default();
+    let ne = doc.add_atom("Ne", Point::default());
+    let ar = doc.add_atom("Ar", Point::new(100., 0.));
+    let placed = |id, x| Placed {
+        id,
+        xyz: [x, 0., 0.],
+    };
+    let mut complex = Model3d::new(
+        &doc,
+        vec![placed(ne, 0.), placed(ar, 3.5)],
+        vec![],
+        ForceField::default(),
+    );
+    complex.encounter = Some(EncounterComplex {
+        form: vec![],
+        break_: vec![],
+        hydrogen_moves: vec![],
+        method: crate::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: None,
+        free_energy: false,
+    });
+    doc.models.push(complex);
+    crate::models3d::require_version(&mut doc);
+    let own = Model3d::new(&doc, vec![placed(ne, 0.)], vec![], ForceField::default());
+    let staged = CalculationModel::new(&doc, own, None);
+    assert!(staged.replaces_encounter());
+    let Ok(Decision::Ready(launch)) =
+        stages::decide(&doc, &[ne], 0, 0, false, Some(&staged), false)
+    else {
+        panic!("the species launches from its own model");
+    };
+    let frame = (*launch.frame).clone();
+    let (_, _, _, mut result, _) = stereogenic_optimization();
+    result.frame = frame.hash();
+    result.input_frame = Some(frame.hash());
+    let store = |withheld| {
+        let input = StoreInput {
+            launch: &launch,
+            frames: std::slice::from_ref(&frame),
+            result: &result,
+            generated: Some(&staged),
+            accepted: None,
+            pushed: false,
+            same_source: true,
+            segments: &[],
+            energy_arrow: None,
+            withheld,
+        };
+        commit_store(prepare_store(&doc, input).unwrap())
+            .unwrap()
+            .document
+    };
+    let kept = store(true);
+    assert_eq!(kept.science.results.len(), 1);
+    assert_eq!(kept.models, doc.models, "the complex stays");
+    let applied = store(false);
+    assert!(applied.models.iter().all(|model| model.encounter.is_none()));
+    assert!(
+        applied
+            .models
+            .iter()
+            .any(|model| model.linked_atoms == [ne])
+    );
 }

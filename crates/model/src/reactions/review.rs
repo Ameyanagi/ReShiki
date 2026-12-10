@@ -27,7 +27,7 @@ mod tests;
 
 pub const HYDROGEN: &str = "H₂";
 const COEFFICIENT_NOTE: &str = "Expand coefficients to review a one-to-one atom map";
-pub const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2 and 2→1 reactions. Reaction energy works for any stoichiometry.";
+pub const SHAPE_NOTE: &str = "Transition-state search handles 1→1, 1→2, 2→1 and 2→2 reactions. Reaction energy works for any stoichiometry.";
 pub const NO_CHANGE_NOTE: &str = "No bond changes. Pick one pair. ReShiki matches the rest.";
 pub const DEFAULT_PATH_POINTS: &str = "15";
 pub const MIN_PATH_POINTS: usize = 10;
@@ -498,27 +498,55 @@ pub fn check_electrons(counts: &Counts, species: &Species) -> Result<(), String>
 
 /// The TS calculation follows one spin surface. Two fragments can couple
 /// to any spin from their difference to their sum in integer steps.
-pub fn ts_state(species: &[Species], start: Side) -> Result<&Species, String> {
+/// The search's charge and multiplicity: the start side's species together,
+/// in the lowest spin state both sides can share.
+pub fn ts_state(species: &[Species], start: Side) -> Result<(i32, u32), String> {
     let product = start == Side::Product;
-    let start = species
+    let spins = |product: bool| {
+        let mut fragments = species
+            .iter()
+            .filter(|item| item.product == product)
+            .map(|item| u64::from(item.multiplicity - 1));
+        let first = fragments.next()?;
+        let second = fragments.next().unwrap_or(0);
+        Some(first.abs_diff(second)..=first + second)
+    };
+    let (Some(start_spins), Some(other)) = (spins(product), spins(!product)) else {
+        return Err("The reaction drawing changed".into());
+    };
+    let spin = start_spins
+        .step_by(2)
+        .find(|spin| other.contains(spin) && (other.end() - spin).is_multiple_of(2))
+        .ok_or(
+            "The reviewed unpaired electron counts cannot share one spin state along the reaction path",
+        )?;
+    let charge = species
         .iter()
-        .find(|item| item.product == product)
-        .ok_or("The reaction drawing changed")?;
-    let mut fragments = species
-        .iter()
-        .filter(|item| item.product != product)
-        .map(|item| u64::from(item.multiplicity - 1));
-    let first = fragments.next().ok_or("The reaction drawing changed")?;
-    let second = fragments.next().unwrap_or(0);
-    let spin = u64::from(start.multiplicity - 1);
-    let maximum = first + second;
-    if !(first.abs_diff(second)..=maximum).contains(&spin) || !(maximum - spin).is_multiple_of(2) {
-        return Err(
-            "The reviewed unpaired electron counts cannot share one spin state along the reaction path"
-                .into(),
-        );
-    }
-    Ok(start)
+        .filter(|item| item.product == product)
+        .map(|item| item.charge)
+        .sum();
+    Ok((charge, spin as u32 + 1))
+}
+
+/// A 2→2 search starts from the reactants' encounter complex, placed along
+/// a bond forming between them or a hydrogen moving from one to the other.
+/// An atom in neither reactant, such as an added hydrogen, may join them.
+pub fn check_joined(plan: &TsPlan, species: &[Species]) -> Result<(), String> {
+    let molecule = |id| {
+        species
+            .iter()
+            .position(|item| !item.product && item.atoms.contains(&id))
+    };
+    let joined = plan.shape != (2, 2)
+        || plan.form.iter().chain(&plan.hydrogen_moves).any(|&(a, b)| {
+            match (molecule(a), molecule(b)) {
+                (Some(a), Some(b)) => a != b,
+                _ => true,
+            }
+        });
+    joined
+        .then_some(())
+        .ok_or_else(|| "A 2→2 search needs a bond forming between the two reactants".into())
 }
 
 /// The live check under Charge: "94 electrons · multiplicity 1", or why the

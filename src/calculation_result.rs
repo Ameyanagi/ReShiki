@@ -135,6 +135,10 @@ pub struct StoreInput<'a> {
     pub segments: &'a [DiscoveredSegment],
     /// The host's current endpoint-energy batch arrow, when storing a species result.
     pub energy_arrow: Option<u64>,
+    /// Keep the drawing's model and geometry: a species whose model would
+    /// replace a 2→2 search's encounter complex keeps its geometry with its
+    /// result until the search's own result replaces the complex.
+    pub withheld: bool,
 }
 
 /// Data for relinking a placed molecular orbital diagram.
@@ -279,19 +283,23 @@ pub fn prepare_store<'a>(
         input.result.clone(),
     )?;
     let current = attached.freshness == Freshness::Current;
-    let model_moved = input
-        .generated
-        .is_some_and(|model| !input.same_source || !current || !model.apply(&mut document))
-        || !model_shows(
-            &document,
-            &launch.atoms,
-            input.accepted.unwrap_or(&launch.frame.positions_angstrom),
-        );
+    let model_moved = !input.withheld
+        && (input
+            .generated
+            .is_some_and(|model| !input.same_source || !current || !model.apply(&mut document))
+            || !model_shows(
+                &document,
+                &launch.atoms,
+                input.accepted.unwrap_or(&launch.frame.positions_angstrom),
+            ));
 
     let optimizes_geometry = matches!(input.result.task, Task::Optimize | Task::Conformers);
     let unconverged_push = input.pushed && !matches!(input.result.status, Status::Converged);
-    let geometry = (optimizes_geometry && !unconverged_push && !model_moved && current)
-        .then(|| science::apply_geometry(&mut document, attached.attachment, &input.result.frame));
+    let geometry =
+        (optimizes_geometry && !input.withheld && !unconverged_push && !model_moved && current)
+            .then(|| {
+                science::apply_geometry(&mut document, attached.attachment, &input.result.frame)
+            });
     let geometry_applied = matches!(geometry, Some(Ok(())));
     let reaction_arrow = if input.same_source && current {
         input
