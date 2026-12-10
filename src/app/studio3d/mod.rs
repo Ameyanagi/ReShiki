@@ -12,9 +12,8 @@ use super::document_tab::TabId;
 use super::{App, Message};
 use compute::{
     BackendFamily, ComputeConfig, ComputeResult, ComputeTask, Device, ForceFieldKind, MlipModel,
-    XtbMethod, run_local_calculation,
+    XtbMethod,
 };
-use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::{Element, Size, Task};
 use input::{InputConfig, InputFormat, generate_files};
 use reshiki::document::Point as World;
@@ -178,7 +177,7 @@ pub enum Action {
     RunLocalPreview,
     CancelCompute,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    ComputeFinished(TabId, u64, u64, Result<ComputeResult, String>),
+    ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
     SetInputFormat(InputFormat),
     SetQcJob(QcJob),
     InputField(InputField, String),
@@ -223,13 +222,14 @@ impl StudioDocument {
     }
 
     fn from_json(text: &str) -> Result<Self, String> {
-        let doc: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let mut doc: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if doc.format != Self::FORMAT_ID {
             return Err(format!(
                 "Unsupported 3D Studio document format `{}`",
                 doc.format
             ));
         }
+        doc.structure.normalize_bonds();
         Ok(doc)
     }
 }
@@ -311,6 +311,7 @@ pub(super) struct Studio {
     compute: ComputeConfig,
     compute_result: Option<ComputeResult>,
     compute_running: bool,
+    compute_is_worker: bool,
     compute_job_id: u64,
     compute_source_state_id: Option<u64>,
     compute_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -418,6 +419,7 @@ impl Studio {
             compute: ComputeConfig::default(),
             compute_result: None,
             compute_running: false,
+            compute_is_worker: false,
             compute_job_id: 0,
             compute_source_state_id: None,
             compute_cancel: None,
@@ -471,7 +473,10 @@ impl Studio {
             }
             self.compute_job_id = self.compute_job_id.wrapping_add(1);
             self.compute_running = false;
-            self.compute.worker_status = reason.into();
+            if self.compute_is_worker {
+                self.compute.worker_status = reason.into();
+            }
+            self.compute_is_worker = false;
         }
     }
 
@@ -647,32 +652,6 @@ pub(super) fn validate_studio3d_json(text: &str) -> Result<(), String> {
     StudioDocument::from_json(text).map(|_| ())
 }
 
-/// Keyboard handler while the active tab is a 3D Studio tab.
-/// Escape clears selection and closes popovers without closing the tab.
-pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
-    if modifiers.command() {
-        return match key {
-            Key::Character(c) if c.eq_ignore_ascii_case("z") && modifiers.shift() => {
-                Some(Message::Studio3d(Action::Redo))
-            }
-            Key::Character(c) if c.eq_ignore_ascii_case("z") => {
-                Some(Message::Studio3d(Action::Undo))
-            }
-            _ => None,
-        };
-    }
-    if modifiers.is_empty() {
-        return match key {
-            Key::Named(Named::Escape) => Some(Message::Studio3d(Action::ClearSelection)),
-            Key::Named(Named::Delete | Named::Backspace) => {
-                Some(Message::Studio3d(Action::DeleteSelected))
-            }
-            _ => None,
-        };
-    }
-    None
-}
-
 impl App {
     pub(super) fn active_is_studio3d(&self) -> bool {
         self.tab.studio3d.is_some()
@@ -712,6 +691,21 @@ impl App {
                 }
                 Some(Task::none())
             }
+            Message::Shortcut(super::shortcuts::Action::DeleteKey) | Message::Delete => {
+                Some(self.studio3d_action(Action::DeleteSelected))
+            }
+            Message::SelectAll => {
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.selection = (0..studio.structure.atoms.len()).collect();
+                    studio.sync_selection_inputs();
+                    studio.status = format!(
+                        "Selected {}",
+                        plural(studio.selection.len(), "atom", "atoms")
+                    );
+                }
+                Some(Task::none())
+            }
+            Message::Fit => Some(self.studio3d_action(Action::FitCamera)),
             // Allow app-wide and tab-strip navigation.
             Message::Studio3d(_)
             | Message::Tabs(_)
@@ -729,8 +723,30 @@ impl App {
             | Message::Accessibility(_)
             | Message::Autosaved(..)
             | Message::Tick => None,
-            // Ignore 2D-canvas-only edits while viewing a 3D tab.
-            Message::Canvas(_) | Message::Tool(_) | Message::Element(_) => Some(Task::none()),
+            // Ignore 2D-canvas-only edits and shortcuts while viewing a 3D tab.
+            Message::Canvas(_)
+            | Message::Tool(_)
+            | Message::Element(_)
+            | Message::ContextKey(_)
+            | Message::Shortcut(_)
+            | Message::Copy(_)
+            | Message::CopyImage
+            | Message::Paste
+            | Message::Group
+            | Message::Ungroup
+            | Message::InvertSelection
+            | Message::Arrange(_)
+            | Message::Transform(_)
+            | Message::Cleanup(_)
+            | Message::Optimization(_)
+            | Message::Xtb(_)
+            | Message::Zoom(_)
+            | Message::AromaticDisplay
+            | Message::BondDepth(_)
+            | Message::KeyboardDrawing(_)
+            | Message::InlineText(_)
+            | Message::Printing(_)
+            | Message::Inspector(_) => Some(Task::none()),
             _ => None,
         }
     }
@@ -818,28 +834,39 @@ impl App {
                 if let Some(studio) = &mut self.tab.studio3d
                     && studio.compute_running
                 {
-                    studio.cancel_compute_if_running("Worker run canceled");
+                    let was_worker = studio.compute_is_worker;
+                    let label = if was_worker {
+                        "Worker run canceled"
+                    } else {
+                        "Local preview canceled"
+                    };
+                    studio.cancel_compute_if_running(label);
                     studio.compute_source_state_id = None;
-                    studio.status = "Worker run canceled".into();
+                    studio.status = label.into();
                 }
                 Task::none()
             }
-            Action::ComputeFinished(tab_id, job_id, source_geom_id, result) => {
+            Action::ComputeFinished(tab_id, job_id, source_geom_id, is_worker, result) => {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
                     && studio.compute_job_id == job_id
                 {
                     studio.compute_running = false;
+                    studio.compute_is_worker = false;
                     studio.compute_cancel = None;
                     if studio.geometry_state_id != source_geom_id {
                         studio.compute_source_state_id = None;
-                        studio.compute.worker_status = "Discarded stale worker result".into();
+                        if is_worker {
+                            studio.compute.worker_status = "Discarded stale worker result".into();
+                        }
                         return Task::none();
                     }
                     match result {
                         Ok(res) => {
                             let final_idx = res.active_frame;
                             let final_fmax = res.current_frame().map_or(0.0, |f| f.fmax_ev_a);
-                            studio.compute.worker_status = "Completed via JSONL worker".into();
+                            if is_worker {
+                                studio.compute.worker_status = "Completed via JSONL worker".into();
+                            }
                             studio.status = if res.converged {
                                 format!(
                                     "Converged in {final_idx} steps (Fmax {final_fmax:.3} eV/Å)"
@@ -852,8 +879,12 @@ impl App {
                         }
                         Err(err) => {
                             studio.compute_source_state_id = None;
-                            studio.compute.worker_status = format!("Worker error: {err}");
-                            studio.status = format!("Worker failed: {err}");
+                            if is_worker {
+                                studio.compute.worker_status = format!("Worker error: {err}");
+                                studio.status = format!("Worker failed: {err}");
+                            } else {
+                                studio.status = err;
+                            }
                         }
                     }
                 }
@@ -1686,7 +1717,7 @@ impl App {
         }
         if let Some(reason) = studio
             .compute
-            .unavailability_reason(studio.structure.cell.is_some())
+            .unavailability_reason(studio.structure.cell.is_some(), force_local)
         {
             studio.status = reason.into();
             return Task::none();
@@ -1696,7 +1727,8 @@ impl App {
         let source_geom_id = studio.geometry_state_id;
 
         #[cfg(not(target_arch = "wasm32"))]
-        if !force_local && studio.compute.worker_is_available() {
+        {
+            let use_worker = !force_local && studio.compute.worker_is_available();
             let tab_id = self.tab.id;
             studio.cancel_compute_if_running("Replaced by newer run");
             studio.compute_job_id = studio.compute_job_id.wrapping_add(1);
@@ -1704,26 +1736,43 @@ impl App {
             let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             studio.compute_cancel = Some(cancel_flag.clone());
             studio.compute_running = true;
+            studio.compute_is_worker = use_worker;
             studio.compute_source_state_id = Some(source_geom_id);
-            studio.compute.worker_status = "Running MLIP worker…".into();
-            studio.status = format!(
-                "Running {} in background…",
-                studio.compute.target_engine_label(&studio.structure)
-            );
+            if use_worker {
+                studio.compute.worker_status = "Running MLIP worker…".into();
+                studio.status = format!(
+                    "Running {} in background…",
+                    studio.compute.target_engine_label(&studio.structure)
+                );
+            } else {
+                studio.status = format!(
+                    "Running local preview ({}) in background…",
+                    studio.compute.task.label()
+                );
+            }
             let structure = studio.structure.clone();
             let config = studio.compute.clone();
-            return Task::perform(
+            Task::perform(
                 async move {
                     let (tx, rx) = iced::futures::channel::oneshot::channel();
                     std::thread::spawn(move || {
-                        let _ = tx.send(compute::try_run_stdio_worker_cancellable(
-                            &structure,
-                            &config,
-                            Some(cancel_flag),
-                        ));
+                        let res = if use_worker {
+                            compute::try_run_stdio_worker_cancellable(
+                                &structure,
+                                &config,
+                                Some(cancel_flag),
+                            )
+                        } else {
+                            compute::run_local_calculation_cancellable(
+                                &structure,
+                                &config,
+                                Some(&cancel_flag),
+                            )
+                        };
+                        let _ = tx.send(res);
                     });
                     rx.await
-                        .unwrap_or_else(|_| Err("Worker thread terminated".into()))
+                        .unwrap_or_else(|_| Err("Compute thread terminated".into()))
                 },
                 move |res| {
                     Message::Tab(
@@ -1732,24 +1781,39 @@ impl App {
                             tab_id,
                             job_id,
                             source_geom_id,
+                            use_worker,
                             res,
                         ))),
                     )
                 },
-            );
+            )
         }
 
-        let result = run_local_calculation(&studio.structure, &studio.compute);
-        let final_idx = result.active_frame;
-        let final_fmax = result.current_frame().map_or(0.0, |f| f.fmax_ev_a);
-        studio.status = if result.converged {
-            format!("Converged in {final_idx} steps (Fmax {final_fmax:.3} eV/Å)")
-        } else {
-            format!("Stopped at step {final_idx} (Fmax {final_fmax:.3} eV/Å)")
-        };
-        studio.compute_source_state_id = Some(source_geom_id);
-        studio.compute_result = Some(result);
-        Task::none()
+        #[cfg(target_arch = "wasm32")]
+        {
+            match compute::run_local_calculation_cancellable(
+                &studio.structure,
+                &studio.compute,
+                None,
+            ) {
+                Ok(result) => {
+                    let final_idx = result.active_frame;
+                    let final_fmax = result.current_frame().map_or(0.0, |f| f.fmax_ev_a);
+                    studio.status = if result.converged {
+                        format!("Converged in {final_idx} steps (Fmax {final_fmax:.3} eV/Å)")
+                    } else {
+                        format!("Stopped at step {final_idx} (Fmax {final_fmax:.3} eV/Å)")
+                    };
+                    studio.compute_source_state_id = Some(source_geom_id);
+                    studio.compute_result = Some(result);
+                }
+                Err(err) => {
+                    studio.compute_source_state_id = None;
+                    studio.status = err;
+                }
+            }
+            Task::none()
+        }
     }
 }
 
@@ -3210,6 +3274,7 @@ mod tests {
             tab_id,
             7,
             initial_state,
+            true,
             Ok(fake_res.clone()),
         ));
         assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_none());
@@ -3452,7 +3517,23 @@ mod tests {
         let (mut app, _) = crate::app::App::new();
         let _ = app.studio3d_action(super::Action::OpenNewTab);
         let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Pt111Slab));
+        let tab_id = app.tab.id;
+        let geom_id = app.tab.studio3d.as_ref().unwrap().geometry_state_id;
+        let local_res = run_local_calculation(
+            &app.tab.studio3d.as_ref().unwrap().structure,
+            &app.tab.studio3d.as_ref().unwrap().compute,
+        );
         let _ = app.studio3d_action(super::Action::RunLocalPreview);
+        let job_id = app.tab.studio3d.as_ref().unwrap().compute_job_id;
+        assert!(app.tab.studio3d.as_ref().unwrap().compute_running);
+        assert!(!app.tab.studio3d.as_ref().unwrap().compute_is_worker);
+        let _ = app.studio3d_action(super::Action::ComputeFinished(
+            tab_id,
+            job_id,
+            geom_id,
+            false,
+            Ok(local_res),
+        ));
         assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_some());
         let expected_final_xyz = app
             .tab
@@ -3495,6 +3576,7 @@ mod tests {
             studio.compute_result = None;
             studio.compute_job_id = 42;
             studio.compute_running = true;
+            studio.compute_is_worker = true;
             studio.compute_source_state_id = Some(geom_id);
         }
         let _ = app.studio3d_action(super::Action::SetRepeat(1, 3));
@@ -3502,6 +3584,7 @@ mod tests {
             tab_id,
             42,
             geom_id,
+            true,
             Ok(fake_res),
         ));
         assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_some());
@@ -3524,5 +3607,136 @@ mod tests {
             "overlapping save from another tab must clear pending close"
         );
         assert!(app.status.contains("already in progress"));
+    }
+
+    #[test]
+    fn preset_and_unnormalized_bonds_can_be_edited_and_removed() {
+        for preset in [Preset::Caffeine, Preset::Benzene, Preset::Ferrocene] {
+            let s = Structure::preset(preset);
+            assert!(
+                s.bonds.iter().all(|b| b.a < b.b),
+                "{preset:?} must normalize all stored bonds"
+            );
+        }
+        let mut caff = Structure::preset(Preset::Caffeine);
+        assert_eq!(caff.bonds.len(), 25);
+        caff.toggle_or_set_bond(5, 0, 2);
+        assert_eq!(
+            caff.bonds.len(),
+            25,
+            "updating bond (5, 0) must edit existing bond instead of duplicating"
+        );
+        assert!(
+            caff.bonds
+                .iter()
+                .any(|b| b.a == 0 && b.b == 5 && b.order == 2)
+        );
+        caff.remove_bond(5, 0);
+        assert_eq!(caff.bonds.len(), 24, "removing bond (5, 0) must delete it");
+
+        // Even if a raw unnormalized bond (5, 0) is present, both methods must match it.
+        caff.bonds.push(super::Bond3 {
+            a: 5,
+            b: 0,
+            order: 1,
+        });
+        caff.toggle_or_set_bond(0, 5, 2);
+        assert_eq!(caff.bonds.len(), 25);
+        assert!(
+            caff.bonds
+                .iter()
+                .any(|b| b.a == 0 && b.b == 5 && b.order == 2)
+        );
+        caff.remove_bond(0, 5);
+        assert_eq!(caff.bonds.len(), 24);
+    }
+
+    #[test]
+    fn md_local_preview_is_rejected_even_when_worker_is_configured() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        {
+            let studio = app.tab.studio3d.as_mut().unwrap();
+            studio.compute.task = ComputeTask::MolecularDynamics;
+            // Point worker_cmd at a real executable so worker_is_available() is true.
+            studio.compute.worker_cmd = std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            assert!(studio.compute.worker_is_available());
+            assert!(studio.compute.unavailability_reason(false, false).is_none());
+            assert!(studio.compute.unavailability_reason(false, true).is_some());
+        }
+        let _ = app.studio3d_action(super::Action::RunLocalPreview);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert!(!studio.compute_running);
+        assert!(studio.compute_result.is_none());
+        assert!(studio.status.contains("NVT MD"));
+    }
+
+    #[test]
+    fn local_preview_runs_in_background_and_respects_cancellation() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let initial_worker_status = app
+            .tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .compute
+            .worker_status
+            .clone();
+        let _ = app.studio3d_action(super::Action::RunLocalPreview);
+        {
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert!(studio.compute_running);
+            assert!(!studio.compute_is_worker);
+            assert!(studio.compute_cancel.is_some());
+        }
+        let _ = app.studio3d_action(super::Action::CancelCompute);
+        {
+            let studio = app.tab.studio3d.as_ref().unwrap();
+            assert!(!studio.compute_running);
+            assert_eq!(studio.compute.worker_status, initial_worker_status);
+            assert_eq!(studio.status, "Local preview canceled");
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let s = Structure::preset(Preset::Caffeine);
+        let err = super::compute::run_local_calculation_cancellable(
+            &s,
+            &ComputeConfig::default(),
+            Some(&cancel),
+        )
+        .unwrap_err();
+        assert!(err.contains("canceled"));
+    }
+
+    #[test]
+    fn studio3d_shortcuts_run_through_gate_without_capturing_file_shortcuts() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let initial_atoms = app.tab.studio3d.as_ref().unwrap().structure.atoms.len();
+        app.tab.studio3d.as_mut().unwrap().selection = vec![0];
+
+        // DeleteKey from global shortcut subscription (after unfocused widgets) deletes selected atom.
+        let _ = app.update(crate::app::Message::Shortcut(
+            crate::app::shortcuts::Action::DeleteKey,
+        ));
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().structure.atoms.len(),
+            initial_atoms - 1
+        );
+
+        // Undo restores it cleanly.
+        let _ = app.update(crate::app::Message::Undo);
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().structure.atoms.len(),
+            initial_atoms
+        );
+
+        // 2D-only shortcuts like ContextKey must not mutate the hidden 2D document.
+        let doc_before = app.tab.doc.clone();
+        let _ = app.update(crate::app::Message::ContextKey("c".into()));
+        assert_eq!(app.tab.doc, doc_before);
     }
 }

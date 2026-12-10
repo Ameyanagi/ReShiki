@@ -1385,7 +1385,8 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
 fn compute_page(studio: &Studio) -> Element<'_, Action> {
     let cfg = &studio.compute;
     let is_periodic = studio.structure.cell.is_some();
-    let unavailable = cfg.unavailability_reason(is_periodic);
+    let unavailable = cfg.unavailability_reason(is_periodic, false);
+    let local_unavailable = cfg.unavailability_reason(is_periodic, true);
 
     let mut col = column![].spacing(10);
 
@@ -1526,10 +1527,14 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         engine_card = engine_card.push(
             row![
                 button(
-                    text("Running worker…")
-                        .size(12)
-                        .width(Length::Fill)
-                        .center(),
+                    text(if studio.compute_is_worker {
+                        "Running worker…"
+                    } else {
+                        "Running local preview…"
+                    })
+                    .size(12)
+                    .width(Length::Fill)
+                    .center(),
                 )
                 .width(Length::Fill)
                 .padding([7, 10])
@@ -1565,7 +1570,11 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                 button(text("Local preview").size(11.5))
                     .padding([7, 9])
                     .style(secondary)
-                    .on_press_maybe(unavailable.is_none().then_some(Action::RunLocalPreview)),
+                    .on_press_maybe(
+                        local_unavailable
+                            .is_none()
+                            .then_some(Action::RunLocalPreview)
+                    ),
             ]
             .spacing(6),
         );
@@ -1584,7 +1593,7 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
             } else {
                 primary
             })
-            .on_press_maybe(unavailable.is_none().then_some(Action::RunCompute)),
+            .on_press_maybe(local_unavailable.is_none().then_some(Action::RunCompute)),
         );
     }
     col = col.push(section_card("Potential & Task", engine_card.into()));

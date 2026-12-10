@@ -253,7 +253,11 @@ impl ComputeConfig {
         }
     }
 
-    pub(super) fn unavailability_reason(&self, is_periodic: bool) -> Option<&'static str> {
+    pub(super) fn unavailability_reason(
+        &self,
+        is_periodic: bool,
+        force_local: bool,
+    ) -> Option<&'static str> {
         if self.task == ComputeTask::CellOpt && !is_periodic {
             return Some("Cell + ion relaxation requires an active periodic unit cell.");
         }
@@ -267,10 +271,14 @@ impl ComputeConfig {
                 "Periodic cell stress is handled by ML Potential (or periodic DFT input).",
             );
         }
-        if self.task == ComputeTask::MolecularDynamics && !self.worker_is_available() {
-            return Some(
-                "NVT MD requires an external MLIP/xTB worker (use ASE / MLIP in Input tab or connect worker).",
-            );
+        if self.task == ComputeTask::MolecularDynamics
+            && (force_local || !self.worker_is_available())
+        {
+            return Some(if force_local {
+                "NVT MD requires an external MLIP/xTB worker (not available in Local preview)."
+            } else {
+                "NVT MD requires an external MLIP/xTB worker (use ASE / MLIP in Input tab or connect worker)."
+            });
         }
         None
     }
@@ -718,7 +726,10 @@ fn ideal_bond_length(e1: &str, e2: &str, order: u8) -> f64 {
     }
 }
 
-fn evaluate_potential(structure: &Structure) -> (f64, Vec<[f64; 3]>, f64) {
+fn evaluate_potential_cancellable(
+    structure: &Structure,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<(f64, Vec<[f64; 3]>, f64), String> {
     let n = structure.atoms.len();
     let mut forces = vec![[0.0_f64; 3]; n];
     let mut energy = 0.0_f64;
@@ -764,6 +775,9 @@ fn evaluate_potential(structure: &Structure) -> (f64, Vec<[f64; 3]>, f64) {
     }
 
     for i in 0..n {
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err("Local preview canceled".into());
+        }
         let Some(ai) = structure.atoms.get(i) else {
             continue;
         };
@@ -827,19 +841,38 @@ fn evaluate_potential(structure: &Structure) -> (f64, Vec<[f64; 3]>, f64) {
     }
 
     // Physical Harmonic + WCA strain energy with no per-element baseline offset.
-    (energy, forces, virial)
+    Ok((energy, forces, virial))
 }
 
 /// Run the honest Local Preview (Harmonic+LJ) potential on a **cloned working copy**
 /// with backtracking line search so Energy NEVER rises and the user's editable structure
 /// stays untouched until they explicitly click "Apply frame".
+#[cfg(test)]
 pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig) -> ComputeResult {
+    run_local_calculation_cancellable(original, config, None)
+        .expect("uncanceled non-MD local calculation should succeed")
+}
+
+/// Cancellable variant of [`run_local_calculation`] safe to run on a background thread.
+pub(super) fn run_local_calculation_cancellable(
+    original: &Structure,
+    config: &ComputeConfig,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<ComputeResult, String> {
+    if config.task == ComputeTask::MolecularDynamics {
+        return Err(
+            "NVT MD requires an external MLIP/xTB worker (not available in Local preview).".into(),
+        );
+    }
+    if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+        return Err("Local preview canceled".into());
+    }
     let mut work = original.clone();
     let is_slab = work.is_slab();
     let fmax_target = config.fmax();
     let max_steps = config.max_steps();
 
-    let (mut energy, mut forces, mut virial) = evaluate_potential(&work);
+    let (mut energy, mut forces, mut virial) = evaluate_potential_cancellable(&work, cancel)?;
     let e0 = energy;
     let mut fmax = forces.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
 
@@ -873,6 +906,9 @@ pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig
         // Gentle conservative step size keeps both ΔE and Fmax decaying smoothly without oscillation.
         let mut alpha = 0.022_f64;
         for _ in 1..=max_steps {
+            if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                return Err("Local preview canceled".into());
+            }
             if fmax <= fmax_target && cell_converged(&work, virial) {
                 break;
             }
@@ -882,6 +918,9 @@ pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig
 
             // Monotonic backtracking line search ensures energy does not increase.
             for _bt in 0..8 {
+                if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)) {
+                    return Err("Local preview canceled".into());
+                }
                 for (atom, (prev_xyz, f)) in
                     work.atoms.iter_mut().zip(prev_atoms.iter().zip(&forces))
                 {
@@ -919,7 +958,7 @@ pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig
                     }
                     work.cell = Some(cell);
                 }
-                let (e_try, f_try, v_try) = evaluate_potential(&work);
+                let (e_try, f_try, v_try) = evaluate_potential_cancellable(&work, cancel)?;
                 if e_try <= energy + 1e-9 {
                     energy = e_try;
                     forces = f_try;
@@ -977,7 +1016,7 @@ pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig
     let executed_backend = "Local Preview (Harmonic+LJ)".to_owned();
     let active_frame = frames.len().saturating_sub(1);
 
-    ComputeResult {
+    Ok(ComputeResult {
         executed_backend,
         target_engine,
         task: config.task,
@@ -986,7 +1025,7 @@ pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig
         frames,
         active_frame,
         applied_frame: None,
-    }
+    })
 }
 
 /// Crisp dual-axis vector plot with labeled Left Y-axis (Energy eV), Right Y-axis (Fmax eV/Å),

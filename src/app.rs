@@ -1896,8 +1896,6 @@ impl App {
                     Some(command_palette::modal_key)
                 } else if self.tab.equipment_authoring.is_some() {
                     Some(equipment_authoring::modal_key)
-                } else if self.active_is_studio3d() {
-                    Some(studio3d::modal_key)
                 } else {
                     None
                 },

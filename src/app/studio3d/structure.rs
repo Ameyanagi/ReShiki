@@ -37,6 +37,21 @@ pub(super) struct Bond3 {
     pub order: u8,
 }
 
+impl Bond3 {
+    pub(super) fn normalized(a: usize, b: usize, order: u8) -> Self {
+        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+        Self {
+            a: lo,
+            b: hi,
+            order: order.clamp(1, 3),
+        }
+    }
+
+    pub(super) fn connects(self, a: usize, b: usize) -> bool {
+        (self.a == a && self.b == b) || (self.a == b && self.b == a)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Lattice {
     /// Lattice vectors a, b, c in Ångström.
@@ -368,8 +383,28 @@ impl Structure {
         };
         if s.bonds.is_empty() {
             s.detect_bonds();
+        } else {
+            s.normalize_bonds();
         }
         s
+    }
+
+    /// Canonicalize stored bond endpoints (`a < b`), drop invalid/self-loop entries,
+    /// and deduplicate repeated pairs.
+    pub(super) fn normalize_bonds(&mut self) {
+        let n = self.atoms.len();
+        let mut seen = std::collections::HashSet::with_capacity(self.bonds.len());
+        let mut normalized = Vec::with_capacity(self.bonds.len());
+        for bond in &self.bonds {
+            if bond.a == bond.b || bond.a >= n || bond.b >= n {
+                continue;
+            }
+            let canon = Bond3::normalized(bond.a, bond.b, bond.order);
+            if seen.insert((canon.a, canon.b)) {
+                normalized.push(canon);
+            }
+        }
+        self.bonds = normalized;
     }
 
     /// Detect whether this periodic structure is a surface slab with a vacuum gap along `c`.
@@ -1302,11 +1337,8 @@ impl Structure {
             self.add_atom(sym, to_world(loc), attach_parent);
         }
         for (a, b, order) in local_bonds {
-            self.bonds.push(Bond3 {
-                a: base_idx + a,
-                b: base_idx + b,
-                order,
-            });
+            self.bonds
+                .push(Bond3::normalized(base_idx + a, base_idx + b, order));
         }
         base_idx
     }
@@ -1615,28 +1647,21 @@ impl Structure {
             return;
         }
         let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        if let Some(existing) = self
-            .bonds
-            .iter_mut()
-            .find(|bond| bond.a == lo && bond.b == hi)
-        {
+        if let Some(existing) = self.bonds.iter_mut().find(|bond| bond.connects(lo, hi)) {
+            existing.a = lo;
+            existing.b = hi;
             if existing.order == order {
                 existing.order = (existing.order % 3) + 1;
             } else {
                 existing.order = order.clamp(1, 3);
             }
         } else {
-            self.bonds.push(Bond3 {
-                a: lo,
-                b: hi,
-                order: order.clamp(1, 3),
-            });
+            self.bonds.push(Bond3::normalized(lo, hi, order));
         }
     }
 
     pub(super) fn remove_bond(&mut self, a: usize, b: usize) {
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        self.bonds.retain(|bond| !(bond.a == lo && bond.b == hi));
+        self.bonds.retain(|bond| !bond.connects(a, b));
     }
 
     pub(super) fn delete_atoms(&mut self, indices: &[usize]) {
