@@ -101,7 +101,7 @@ fn run(
     let engine = hello
         .engine
         .ok_or_else(|| worker_error(Error::Unavailable))?;
-    let open = Open {
+    let mut open = Open {
         numbers: frame.numbers.clone(),
         positions: frame.positions_angstrom.clone(),
         units: Units::Angstrom,
@@ -126,7 +126,14 @@ fn run(
         }),
         heap_bytes: limits.heap_bytes,
     };
-    session.open(&open, cancel).map_err(worker_error)?;
+    let opened = reshiki_xtb_jobs::run::open_valence(&exe, limits, &mut session, &mut open, cancel)
+        .map_err(worker_error)?;
+    let spin_warning = crate::xtb_data::valence_spin_warning(
+        settings.method,
+        &open.numbers,
+        &opened.core_electrons,
+        opened.uhf,
+    );
 
     let outcome = if matches!(task, CalcTask::Optimize | CalcTask::OptFreq) {
         let positions: Vec<_> = open
@@ -197,6 +204,7 @@ fn run(
         &computed,
         engine,
         optimization,
+        spin_warning,
         started.elapsed().as_secs_f64(),
     ))
 }
@@ -361,9 +369,10 @@ fn build_value(
     computed: &Computed,
     engine: protocol::Engine,
     optimization: Option<(Optimization, Option<HydrideBridgeChanges>)>,
+    spin_warning: Option<String>,
     seconds: f64,
 ) -> Calculated {
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<_> = spin_warning.into_iter().collect();
     if let Some((optimization, _)) = &optimization
         && !optimization.converged
     {

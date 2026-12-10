@@ -156,18 +156,34 @@ def test_cef3_can_set_valence_spin_independently(worker):
         ["Ce", "F", "F", "F"], [[0, 0, 0], [2, 0, 0], [-2, 0, 0], [0, 2, 0]]
     )
     assert cef3.multiplicity == 2
-    with pytest.raises(
-        xtb.XtbError, match=r"xTB input: .*valence electron count and cannot exceed it.*unpaired="
-    ):
-        xtb.energy(cef3)
+    # The doublet's spin has the wrong parity for GFN2's valence electrons
+    # (Ce keeps 55 in its core): the run takes the nearest valence spin and
+    # says so.
+    held = (
+        r"GFN2-xTB keeps Ce's 4f electron in its core: calculated as 0 unpaired valence electrons\."
+    )
+    with pytest.warns(UserWarning, match=held):
+        derived = xtb.energy(cef3)
+    assert np.isfinite(derived.energy)
+    assert derived.geometry.multiplicity == 2
+    assert derived.unpaired == 0
+    assert any("in its core" in warning for warning in derived.warnings)
     with pytest.raises(
         xtb.XtbError, match=r"xTB input: .*valence electron count and cannot exceed it"
     ):
         xtb.energy(cef3, unpaired=100)
-    result = xtb.energy(cef3, unpaired=0)
-    assert np.isfinite(result.energy)
+    with pytest.warns(UserWarning, match=held):
+        result = xtb.energy(cef3, unpaired=0)
+    assert result.energy == pytest.approx(derived.energy, abs=1e-8)
     assert result.geometry.multiplicity == 2
     assert result.unpaired == 0
+
+
+def test_a_wrong_valence_spin_without_an_odd_core_is_refused(worker):
+    with pytest.raises(
+        xtb.XtbError, match=r"xTB input: .*valence electron count and cannot exceed it.*unpaired="
+    ):
+        xtb.energy(geometry("water"), unpaired=1)
 
 
 def test_frequencies_preserve_the_worker_limit_error(worker):

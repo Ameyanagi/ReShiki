@@ -48,7 +48,7 @@ pub fn recompute_with_worker(
     let limits = Limits::default();
     let (mut session, _) =
         Session::start(executable, limits, cancel).map_err(|error| error.to_string())?;
-    let open = Open {
+    let mut open = Open {
         numbers: frame.numbers.clone(),
         positions: frame.positions_angstrom.clone(),
         units: Units::Angstrom,
@@ -67,8 +67,7 @@ pub fn recompute_with_worker(
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };
-    session
-        .open(&open, cancel)
+    crate::run::open_valence(executable, limits, &mut session, &mut open, cancel)
         .map_err(|error| error.to_string())?;
     let computed = session
         .compute(

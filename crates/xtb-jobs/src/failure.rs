@@ -27,10 +27,6 @@ pub enum Failure {
         /// Diagnostic from the worker client, which can include worker stderr.
         details: Option<String>,
     },
-    /// The method's valence model needs `valence` unpaired electrons.
-    Spin {
-        valence: u32,
-    },
     Other(String),
 }
 
@@ -66,9 +62,6 @@ impl fmt::Display for Failure {
             Self::TooMany { count, limit } => write!(
                 f,
                 "Conformer search re-ranks with xTB up to {limit} atoms; this molecule has {count}."
-            ),
-            Self::Spin { .. } => f.write_str(
-                "Unpaired electrons must have the same parity as the valence electron count",
             ),
         }
     }

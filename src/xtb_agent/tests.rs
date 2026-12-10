@@ -117,6 +117,7 @@ fn calculated_value_rounds_properties_and_adds_thermochemical_corrections() {
             },
             None,
         )),
+        None,
         0.25,
     );
     assert_eq!(result.value.method, "gfn2");
@@ -185,6 +186,7 @@ fn converged_cli_optimization_warns_when_metal_hydride_bridging_changes() {
         &computed,
         reshiki_xtb_jobs::run::example_engine(),
         Some(optimized),
+        None,
         0.25,
     );
     assert!(calculated.value.optimization.unwrap().converged);

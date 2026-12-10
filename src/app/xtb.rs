@@ -884,9 +884,7 @@ impl App {
             return Task::none();
         };
         let settings = &conformers::effective(&self.xtb_card_settings(), &self.xtb.conformers);
-        let (charge, multiplicity) = science::model_state(&self.tab.doc, first);
-        let drawn = (charge, multiplicity.saturating_sub(1));
-        let typed = settings.molecule.is_some() && settings.molecule == self.xtb_key();
+        let (drawn, typed, spin_note) = self.xtb_card_charge(Some(first));
         let selected: std::collections::HashSet<u64> = self.tab.selected.iter().copied().collect();
         let fixed = if settings.hold_fixed && settings.task == CalcTask::Optimize {
             atoms
@@ -935,7 +933,11 @@ impl App {
             ts: None,
             reaction: None,
         };
-        self.xtb_begin(request)
+        let task = self.xtb_begin(request);
+        if let Some(run) = &mut self.tab.xtb.run {
+            run.model_notes.extend(spin_note);
+        }
+        task
     }
 
     /// Start `request`; its run replaces the card's last outcome.
@@ -1821,6 +1823,22 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
     let optimized = run.config.task.optimizes();
     let computed = &report.computed;
     let mut notes = run.model_notes.clone();
+    if let Some(warning) = computed.orbitals.as_ref().and_then(|orbitals| {
+        reshiki::xtb_data::valence_spin_warning(
+            run.config.method,
+            &launch.frame.numbers,
+            &orbitals.core_electrons,
+            computed.settings.uhf,
+        )
+    }) {
+        // It states the spin xTB used; the all-electron one would contradict it.
+        #[cfg(feature = "xtb")]
+        {
+            let all_electron = reshiki::calculation_model::refine::spin_note(run.config.unpaired);
+            notes.retain(|note| *note != all_electron);
+        }
+        notes.push(warning);
+    }
     if computed.near_degenerate {
         notes.push(state::NEAR_DEGENERATE.into());
     }
