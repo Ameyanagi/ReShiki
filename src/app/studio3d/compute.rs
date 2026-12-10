@@ -349,8 +349,7 @@ pub(super) fn split_command_args(cmd: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
-    let mut chars = cmd.chars().peekable();
-    while let Some(c) = chars.next() {
+    for c in cmd.chars() {
         match quote {
             Some(q) if c == q => quote = None,
             Some(_) => current.push(c),

@@ -161,9 +161,10 @@ impl Camera3d {
         if structure.is_slab() {
             Self::slab_default()
         } else if structure.cell.is_some() {
-            let mut cam = Self::default();
-            cam.perspective = 0.0; // Orthographic by default for crystals (zero perspective distortion)
-            cam
+            Self {
+                perspective: 0.0,
+                ..Self::default()
+            }
         } else {
             Self::default()
         }
@@ -794,7 +795,8 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                 } else {
                     Color::from_rgba(0.24, 0.30, 0.38, if outer_supercell { 0.26 } else { 0.52 })
                 };
-                let edges: [(usize, usize, Option<(&'static str, Color)>); 12] = [
+                type CellEdgeSpec = (usize, usize, Option<(&'static str, Color)>);
+                let edges: [CellEdgeSpec; 12] = [
                     (0, 1, Some(("a", Color::from_rgb8(212, 72, 72)))),
                     (0, 2, Some(("b", Color::from_rgb8(46, 158, 96)))),
                     (0, 4, Some(("c", Color::from_rgb8(58, 120, 218)))),

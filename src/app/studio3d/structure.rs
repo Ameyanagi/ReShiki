@@ -1198,102 +1198,103 @@ impl Structure {
             0.0
         };
 
-        let (local_atoms, local_bonds): (Vec<(&str, [f64; 3])>, Vec<(usize, usize, u8)>) =
-            match kind {
-                FragmentKind::Methyl => (
-                    vec![
-                        ("C", [bond_len, 0.0, 0.0]),
-                        ("H", [bond_len + 0.36, 1.03, 0.0]),
-                        ("H", [bond_len + 0.36, -0.51, 0.89]),
-                        ("H", [bond_len + 0.36, -0.51, -0.89]),
-                    ],
-                    vec![(0, 1, 1), (0, 2, 1), (0, 3, 1)],
-                ),
-                FragmentKind::Hydroxyl => (
-                    vec![
-                        ("O", [bond_len, 0.0, 0.0]),
-                        ("H", [bond_len + 0.33, 0.91, 0.0]),
-                    ],
-                    vec![(0, 1, 1)],
-                ),
-                FragmentKind::Amino => (
-                    vec![
-                        ("N", [bond_len, 0.0, 0.0]),
-                        ("H", [bond_len + 0.34, 0.82, 0.45]),
-                        ("H", [bond_len + 0.34, -0.82, 0.45]),
-                    ],
-                    vec![(0, 1, 1), (0, 2, 1)],
-                ),
-                FragmentKind::Carboxyl => (
-                    vec![
-                        ("C", [bond_len, 0.0, 0.0]),
-                        ("O", [bond_len + 0.62, 1.06, 0.0]),
-                        ("O", [bond_len + 0.68, -1.16, 0.0]),
-                        ("H", [bond_len + 1.62, -1.02, 0.0]),
-                    ],
-                    vec![(0, 1, 2), (0, 2, 1), (2, 3, 1)],
-                ),
-                FragmentKind::Phenyl => (
-                    vec![
-                        ("C", [bond_len, 0.0, 0.0]),
-                        ("C", [bond_len + 0.70, 1.21, 0.0]),
-                        ("C", [bond_len + 2.09, 1.21, 0.0]),
-                        ("C", [bond_len + 2.79, 0.0, 0.0]),
-                        ("C", [bond_len + 2.09, -1.21, 0.0]),
-                        ("C", [bond_len + 0.70, -1.21, 0.0]),
-                        ("H", [bond_len + 0.16, 2.15, 0.0]),
-                        ("H", [bond_len + 2.63, 2.15, 0.0]),
-                        ("H", [bond_len + 3.87, 0.0, 0.0]),
-                        ("H", [bond_len + 2.63, -2.15, 0.0]),
-                        ("H", [bond_len + 0.16, -2.15, 0.0]),
-                    ],
-                    vec![
-                        (0, 1, 2),
-                        (1, 2, 1),
-                        (2, 3, 2),
-                        (3, 4, 1),
-                        (4, 5, 2),
-                        (5, 0, 1),
-                        (1, 6, 1),
-                        (2, 7, 1),
-                        (3, 8, 1),
-                        (4, 9, 1),
-                        (5, 10, 1),
-                    ],
-                ),
-                FragmentKind::Trifluoromethyl => (
-                    vec![
-                        ("C", [bond_len, 0.0, 0.0]),
-                        ("F", [bond_len + 0.45, 1.26, 0.0]),
-                        ("F", [bond_len + 0.45, -0.63, 1.09]),
-                        ("F", [bond_len + 0.45, -0.63, -1.09]),
-                    ],
-                    vec![(0, 1, 1), (0, 2, 1), (0, 3, 1)],
-                ),
-                FragmentKind::Carbonyl => (
-                    vec![
-                        ("C", [bond_len, 0.0, 0.0]),
-                        ("O", [bond_len + 1.15, 0.0, 0.0]),
-                    ],
-                    vec![(0, 1, 3)],
-                ),
-                FragmentKind::Water => (
-                    vec![
-                        ("O", [bond_len, 0.0, 0.0]),
-                        ("H", [bond_len + 0.58, 0.76, 0.0]),
-                        ("H", [bond_len + 0.58, -0.76, 0.0]),
-                    ],
-                    vec![(0, 1, 1), (0, 2, 1)],
-                ),
-                FragmentKind::Nitro => (
-                    vec![
-                        ("N", [bond_len, 0.0, 0.0]),
-                        ("O", [bond_len + 0.62, 1.06, 0.0]),
-                        ("O", [bond_len + 0.62, -1.06, 0.0]),
-                    ],
-                    vec![(0, 1, 2), (0, 2, 1)],
-                ),
-            };
+        type LocalAtoms<'a> = Vec<(&'a str, [f64; 3])>;
+        type LocalBonds = Vec<(usize, usize, u8)>;
+        let (local_atoms, local_bonds): (LocalAtoms<'_>, LocalBonds) = match kind {
+            FragmentKind::Methyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("H", [bond_len + 0.36, 1.03, 0.0]),
+                    ("H", [bond_len + 0.36, -0.51, 0.89]),
+                    ("H", [bond_len + 0.36, -0.51, -0.89]),
+                ],
+                vec![(0, 1, 1), (0, 2, 1), (0, 3, 1)],
+            ),
+            FragmentKind::Hydroxyl => (
+                vec![
+                    ("O", [bond_len, 0.0, 0.0]),
+                    ("H", [bond_len + 0.33, 0.91, 0.0]),
+                ],
+                vec![(0, 1, 1)],
+            ),
+            FragmentKind::Amino => (
+                vec![
+                    ("N", [bond_len, 0.0, 0.0]),
+                    ("H", [bond_len + 0.34, 0.82, 0.45]),
+                    ("H", [bond_len + 0.34, -0.82, 0.45]),
+                ],
+                vec![(0, 1, 1), (0, 2, 1)],
+            ),
+            FragmentKind::Carboxyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("O", [bond_len + 0.62, 1.06, 0.0]),
+                    ("O", [bond_len + 0.68, -1.16, 0.0]),
+                    ("H", [bond_len + 1.62, -1.02, 0.0]),
+                ],
+                vec![(0, 1, 2), (0, 2, 1), (2, 3, 1)],
+            ),
+            FragmentKind::Phenyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("C", [bond_len + 0.70, 1.21, 0.0]),
+                    ("C", [bond_len + 2.09, 1.21, 0.0]),
+                    ("C", [bond_len + 2.79, 0.0, 0.0]),
+                    ("C", [bond_len + 2.09, -1.21, 0.0]),
+                    ("C", [bond_len + 0.70, -1.21, 0.0]),
+                    ("H", [bond_len + 0.16, 2.15, 0.0]),
+                    ("H", [bond_len + 2.63, 2.15, 0.0]),
+                    ("H", [bond_len + 3.87, 0.0, 0.0]),
+                    ("H", [bond_len + 2.63, -2.15, 0.0]),
+                    ("H", [bond_len + 0.16, -2.15, 0.0]),
+                ],
+                vec![
+                    (0, 1, 2),
+                    (1, 2, 1),
+                    (2, 3, 2),
+                    (3, 4, 1),
+                    (4, 5, 2),
+                    (5, 0, 1),
+                    (1, 6, 1),
+                    (2, 7, 1),
+                    (3, 8, 1),
+                    (4, 9, 1),
+                    (5, 10, 1),
+                ],
+            ),
+            FragmentKind::Trifluoromethyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("F", [bond_len + 0.45, 1.26, 0.0]),
+                    ("F", [bond_len + 0.45, -0.63, 1.09]),
+                    ("F", [bond_len + 0.45, -0.63, -1.09]),
+                ],
+                vec![(0, 1, 1), (0, 2, 1), (0, 3, 1)],
+            ),
+            FragmentKind::Carbonyl => (
+                vec![
+                    ("C", [bond_len, 0.0, 0.0]),
+                    ("O", [bond_len + 1.15, 0.0, 0.0]),
+                ],
+                vec![(0, 1, 3)],
+            ),
+            FragmentKind::Water => (
+                vec![
+                    ("O", [bond_len, 0.0, 0.0]),
+                    ("H", [bond_len + 0.58, 0.76, 0.0]),
+                    ("H", [bond_len + 0.58, -0.76, 0.0]),
+                ],
+                vec![(0, 1, 1), (0, 2, 1)],
+            ),
+            FragmentKind::Nitro => (
+                vec![
+                    ("N", [bond_len, 0.0, 0.0]),
+                    ("O", [bond_len + 0.62, 1.06, 0.0]),
+                    ("O", [bond_len + 0.62, -1.06, 0.0]),
+                ],
+                vec![(0, 1, 2), (0, 2, 1)],
+            ),
+        };
 
         let base_idx = self.atoms.len();
         for (i, (sym, loc)) in local_atoms.into_iter().enumerate() {
@@ -2175,13 +2176,11 @@ fn ext_gcd_i64(a: i64, b: i64) -> (i64, i64, i64) {
     }
 }
 
+type UnimodularBasis = ([i64; 3], [i64; 3], [i64; 3]);
+
 /// Unimodular integer triple `(v1, v2, u3)` for coprime `(h, k, l)`:
 /// `v1` and `v2` span `h*u + k*v + l*w = 0`, and `h*u3[0] + k*u3[1] + l*u3[2] = 1`.
-fn miller_plane_unimodular_basis(
-    h: i64,
-    k: i64,
-    l: i64,
-) -> Result<([i64; 3], [i64; 3], [i64; 3]), String> {
+fn miller_plane_unimodular_basis(h: i64, k: i64, l: i64) -> Result<UnimodularBasis, String> {
     let g_all = gcd_i64(gcd_i64(h, k), l);
     let (h, k, l) = (h / g_all, k / g_all, l / g_all);
     match (h != 0, k != 0, l != 0) {

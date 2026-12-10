@@ -563,24 +563,12 @@ impl App {
     /// Gate 2D canvas messages while a 3D tab is active while letting the
     /// tab strip, header buttons, Settings, Command Palette, and Undo/Redo work normally.
     pub(super) fn studio3d_gate(&mut self, message: &Message) -> Option<Task<Message>> {
-        if self.tab.studio3d.is_none() {
-            return None;
-        }
+        self.tab.studio3d.as_ref()?;
         match message {
-            Message::Undo => {
-                let task = self.studio3d_action(Action::Undo);
-                return Some(task);
-            }
-            Message::Redo => {
-                let task = self.studio3d_action(Action::Redo);
-                return Some(task);
-            }
-            Message::Save => {
-                return Some(self.save_studio3d_document(false));
-            }
-            Message::SaveAs => {
-                return Some(self.save_studio3d_document(true));
-            }
+            Message::Undo => Some(self.studio3d_action(Action::Undo)),
+            Message::Redo => Some(self.studio3d_action(Action::Redo)),
+            Message::Save => Some(self.save_studio3d_document(false)),
+            Message::SaveAs => Some(self.save_studio3d_document(true)),
             Message::Escape => {
                 if let Some(studio) = &mut self.tab.studio3d {
                     studio.selection.clear();
@@ -588,7 +576,7 @@ impl App {
                     studio.periodic_picker_open = false;
                     studio.status = "Selection cleared".into();
                 }
-                return Some(Task::none());
+                Some(Task::none())
             }
             // Allow app-wide and tab-strip navigation.
             Message::Studio3d(_)
