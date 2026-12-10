@@ -384,8 +384,7 @@ pub(super) fn resolve_worker_exe(cmd: &str) -> Option<(String, Vec<String>)> {
 }
 
 /// Execute a configured `reshiki.mlip.v1` JSONL stdio worker subprocess.
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(all(test, unix))]
 pub(super) fn try_run_stdio_worker(
     original: &Structure,
     config: &ComputeConfig,
