@@ -779,8 +779,11 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
             ]
             .align_y(Alignment::Center),
         );
-        sel_col = sel_col
-            .push(slider(0.75_f32..=3.80_f32, dist as f32, Action::SlideBondLength).step(0.01_f32));
+        sel_col = sel_col.push(
+            slider(0.75_f32..=3.80_f32, dist as f32, Action::SlideBondLength)
+                .step(0.01_f32)
+                .on_release(Action::EndSliderDrag),
+        );
         let bond_order_bar = container(
             row![
                 button(text("1").size(11).center())
@@ -844,8 +847,11 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
             ]
             .align_y(Alignment::Center),
         );
-        sel_col = sel_col
-            .push(slider(45.0_f32..=179.0_f32, ang as f32, Action::SlideBondAngle).step(0.5_f32));
+        sel_col = sel_col.push(
+            slider(45.0_f32..=179.0_f32, ang as f32, Action::SlideBondAngle)
+                .step(0.5_f32)
+                .on_release(Action::EndSliderDrag),
+        );
     } else if studio.selection.len() >= 4
         && let (Some(&a), Some(&b), Some(&c), Some(&d)) = (
             studio.selection.first(),
@@ -870,8 +876,11 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
             ]
             .align_y(Alignment::Center),
         );
-        sel_col = sel_col
-            .push(slider(-180.0_f32..=180.0_f32, dih as f32, Action::SlideDihedral).step(1.0_f32));
+        sel_col = sel_col.push(
+            slider(-180.0_f32..=180.0_f32, dih as f32, Action::SlideDihedral)
+                .step(1.0_f32)
+                .on_release(Action::EndSliderDrag),
+        );
     }
 
     if !studio.selection.is_empty() {
@@ -1230,7 +1239,8 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 studio.copy_opacity,
                 Action::SetCopyOpacity
             )
-            .step(0.05_f32),
+            .step(0.05_f32)
+            .on_release(Action::EndSliderDrag),
             text(format!(
                 "Preview: {}×{}×{} ({baked_atoms} atoms when baked)",
                 rep[0], rep[1], rep[2]
@@ -1693,7 +1703,7 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                     .style(control(false))
                     .on_press_maybe(
                         (res.active_frame > 0)
-                            .then_some(Action::ScrubTrajectory(res.active_frame - 1)),
+                            .then(|| Action::ScrubTrajectory(res.active_frame - 1)),
                     ),
                 slider(0.0_f32..=(max_frame as f32), res.active_frame as f32, |v| {
                     Action::ScrubTrajectory(v.round() as usize)
@@ -1704,7 +1714,7 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                     .style(control(false))
                     .on_press_maybe(
                         (res.active_frame < max_frame)
-                            .then_some(Action::ScrubTrajectory(res.active_frame + 1)),
+                            .then(|| Action::ScrubTrajectory(res.active_frame + 1)),
                     ),
             ]
             .spacing(4)

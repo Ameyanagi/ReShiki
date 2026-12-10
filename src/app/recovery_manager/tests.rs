@@ -17,6 +17,7 @@ fn seeded() -> (tempfile::TempDir, Recovery, App) {
             document,
             source: Some(name.into()),
             saved_at,
+            studio3d_json: None,
         };
         std::fs::write(
             directory.path().join(format!("4294967294-{name}.json")),

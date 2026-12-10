@@ -91,6 +91,7 @@ async fn open_and_restore_keep_source_report_in_its_epoch() {
                 document: ethyl_acetate_doc(),
                 source: None,
                 saved_at: 1,
+                studio3d_json: None,
             });
             app.recovered.push(draft);
             let task = app.update(Message::Restore);
@@ -1336,6 +1337,7 @@ async fn restore_during_prediction_keeps_source_work_and_allows_prediction_in_th
         document: recovered.clone(),
         source: None,
         saved_at: 1,
+        studio3d_json: None,
     };
     std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
     app.tabs.recovery_root = Some(directory.path().into());

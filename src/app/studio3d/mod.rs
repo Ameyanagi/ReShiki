@@ -131,6 +131,7 @@ pub enum Action {
     SlideBondLength(f32),
     SlideBondAngle(f32),
     SlideDihedral(f32),
+    EndSliderDrag,
     SetSelectedBond(u8),
     RemoveSelectedBond,
     DeleteSelected,
@@ -141,7 +142,7 @@ pub enum Action {
     LoadPreset(Preset),
     ImportFile,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    ImportedFile(Result<Option<(PathBuf, String, String)>, String>),
+    ImportedFile(TabId, Result<Option<(PathBuf, String, String)>, String>),
     SetPeriodic(bool),
     CellField(CellField, String),
     ApplyCellParameters,
@@ -177,7 +178,7 @@ pub enum Action {
     RunLocalPreview,
     CancelCompute,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    ComputeFinished(TabId, u64, Result<ComputeResult, String>),
+    ComputeFinished(TabId, u64, u64, Result<ComputeResult, String>),
     SetInputFormat(InputFormat),
     SetQcJob(QcJob),
     InputField(InputField, String),
@@ -187,9 +188,9 @@ pub enum Action {
     SaveActiveInput,
     SaveInputBundle,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    SavedInput(Result<Option<PathBuf>, String>),
+    SavedInput(TabId, Result<Option<PathBuf>, String>),
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    SavedStudioDoc(TabId, usize, Result<Option<PathBuf>, String>),
+    SavedStudioDoc(TabId, u64, Result<Option<PathBuf>, String>),
 }
 
 /// Serializable ReShiki 3D Studio document (`.rsk3d.json`) persisted by native Save / Save As.
@@ -206,7 +207,6 @@ struct StudioDocument {
 impl StudioDocument {
     const FORMAT_ID: &'static str = "reshiki.studio3d.v1";
 
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn from_studio(studio: &Studio) -> Self {
         Self {
             format: Self::FORMAT_ID.into(),
@@ -218,7 +218,6 @@ impl StudioDocument {
         }
     }
 
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn to_json_pretty(&self) -> Result<String, String> {
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
@@ -235,12 +234,31 @@ impl StudioDocument {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SliderKind {
+    BondLength,
+    BondAngle,
+    Dihedral,
+    CopyOpacity,
+}
+
+#[derive(Debug, Clone)]
+struct StudioSnapshot {
+    structure: Structure,
+    repeat: [u8; 3],
+    copy_opacity: f32,
+    show_cell: bool,
+    show_polyhedra: bool,
+    state_id: u64,
+}
+
 /// Tracks a linked source 2D tab + model when opened from a 2D drawing.
 #[derive(Debug, Clone)]
 struct Origin {
     tab: TabId,
     file_epoch: u64,
     model: Option<usize>,
+    source_atom_ids: Vec<Option<u64>>,
     original_atom_count: usize,
     original_elements: Vec<String>,
     _original_bonds: Vec<Bond3>,
@@ -251,10 +269,12 @@ pub(super) struct Studio {
     origin_stale: bool,
     structure: Structure,
     active_preset: Option<Preset>,
-    undo_stack: Vec<Structure>,
-    redo_stack: Vec<Structure>,
-    edit_revision: usize,
-    saved_revision: usize,
+    undo_stack: Vec<StudioSnapshot>,
+    redo_stack: Vec<StudioSnapshot>,
+    next_state_id: u64,
+    state_id: u64,
+    saved_state_id: u64,
+    active_slider: Option<SliderKind>,
     page: InspectorPage,
     tool: Tool,
     active_element: String,
@@ -264,7 +284,7 @@ pub(super) struct Studio {
     selection: Vec<usize>,
     hover: Option<usize>,
     bond_anchor: Option<usize>,
-    dragging_snapshot: Option<Structure>,
+    dragging_snapshot: Option<StudioSnapshot>,
     camera: Camera3d,
     viewport_size: Size,
     render_style: RenderStyle,
@@ -290,6 +310,7 @@ pub(super) struct Studio {
     compute_result: Option<ComputeResult>,
     compute_running: bool,
     compute_job_id: u64,
+    compute_source_state_id: Option<u64>,
     compute_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pre_apply_structure: Option<Structure>,
     saved_path: Option<PathBuf>,
@@ -302,12 +323,20 @@ impl Studio {
         &self.structure.name
     }
 
+    pub(super) fn saved_path(&self) -> Option<&PathBuf> {
+        self.saved_path.as_ref()
+    }
+
+    pub(super) fn to_recovery_json(&self) -> Option<String> {
+        StudioDocument::from_studio(self).to_json_pretty().ok()
+    }
+
     pub(super) fn is_dirty(&self) -> bool {
-        self.edit_revision != self.saved_revision
+        self.state_id != self.saved_state_id
     }
 
     pub(super) fn mark_saved(&mut self) {
-        self.saved_revision = self.edit_revision;
+        self.saved_state_id = self.state_id;
     }
 
     pub(super) fn can_undo(&self) -> bool {
@@ -348,8 +377,10 @@ impl Studio {
             active_preset,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            edit_revision: 0,
-            saved_revision: 0,
+            next_state_id: 1,
+            state_id: 1,
+            saved_state_id: 1,
+            active_slider: None,
             page: InspectorPage::Build,
             tool: Tool::Select,
             active_element: "C".into(),
@@ -385,6 +416,7 @@ impl Studio {
             compute_result: None,
             compute_running: false,
             compute_job_id: 0,
+            compute_source_state_id: None,
             compute_cancel: None,
             pre_apply_structure: None,
             saved_path: None,
@@ -393,14 +425,98 @@ impl Studio {
         }
     }
 
-    fn push_undo(&mut self) {
-        self.undo_stack.push(self.structure.clone());
+    fn snapshot(&self) -> StudioSnapshot {
+        StudioSnapshot {
+            structure: self.structure.clone(),
+            repeat: self.repeat,
+            copy_opacity: self.copy_opacity,
+            show_cell: self.show_cell,
+            show_polyhedra: self.show_polyhedra,
+            state_id: self.state_id,
+        }
+    }
+
+    fn restore_snapshot(&mut self, snap: StudioSnapshot) {
+        let structure_changed = self.structure != snap.structure;
+        self.structure = snap.structure;
+        self.repeat = snap.repeat;
+        self.copy_opacity = snap.copy_opacity;
+        self.show_cell = snap.show_cell;
+        self.show_polyhedra = snap.show_polyhedra;
+        self.state_id = snap.state_id;
+        self.active_slider = None;
+        if structure_changed {
+            self.invalidate_compute();
+        }
+    }
+
+    fn allocate_state_id(&mut self) -> u64 {
+        self.next_state_id = self.next_state_id.wrapping_add(1).max(1);
+        self.state_id = self.next_state_id;
+        self.state_id
+    }
+
+    fn cancel_compute_if_running(&mut self, reason: &str) {
+        if self.compute_running {
+            if let Some(flag) = self.compute_cancel.take() {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.compute_job_id = self.compute_job_id.wrapping_add(1);
+            self.compute_running = false;
+            self.compute.worker_status = reason.into();
+        }
+    }
+
+    fn invalidate_compute(&mut self) {
+        self.cancel_compute_if_running("Canceled (structure edited)");
+        self.compute_result = None;
+        self.pre_apply_structure = None;
+        self.compute_source_state_id = None;
+    }
+
+    fn push_undo_inner(&mut self, invalidate_compute: bool) {
+        self.undo_stack.push(self.snapshot());
         if self.undo_stack.len() > 64 {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
-        self.edit_revision = self.edit_revision.wrapping_add(1);
+        self.allocate_state_id();
         self.figure_image = None;
+        self.active_slider = None;
+        if invalidate_compute {
+            self.invalidate_compute();
+        }
+    }
+
+    fn push_undo(&mut self) {
+        self.push_undo_inner(true);
+    }
+
+    fn push_undo_keeping_compute(&mut self) {
+        self.push_undo_inner(false);
+    }
+
+    fn push_undo_view_setting(&mut self) {
+        self.push_undo_inner(false);
+    }
+
+    fn rollback_last_undo(&mut self) {
+        if let Some(prev) = self.undo_stack.pop() {
+            self.state_id = prev.state_id;
+        }
+    }
+
+    fn begin_or_continue_slider(&mut self, kind: SliderKind, invalidate_compute: bool) {
+        if self.active_slider != Some(kind) {
+            self.push_undo_inner(invalidate_compute);
+            self.active_slider = Some(kind);
+        } else {
+            self.allocate_state_id();
+            self.figure_image = None;
+            if invalidate_compute {
+                self.invalidate_compute();
+            }
+        }
     }
 
     fn sync_cell_inputs(&mut self) {
@@ -569,6 +685,9 @@ impl App {
     /// Gate 2D canvas messages while a 3D tab is active while letting the
     /// tab strip, header buttons, Settings, Command Palette, and Undo/Redo work normally.
     pub(super) fn studio3d_gate(&mut self, message: &Message) -> Option<Task<Message>> {
+        if matches!(message, Message::Save) {
+            self.front_pending();
+        }
         self.tab.studio3d.as_ref()?;
         match message {
             Message::Undo => Some(self.studio3d_action(Action::Undo)),
@@ -653,8 +772,8 @@ impl App {
                 Task::none()
             }
             Action::ImportFile => self.pick_studio3d_import(),
-            Action::ImportedFile(result) => {
-                self.handle_studio3d_import(result);
+            Action::ImportedFile(tab_id, result) => {
+                self.handle_studio3d_import(tab_id, result);
                 Task::none()
             }
             Action::CopyActiveInput => self.copy_studio3d_input(),
@@ -667,8 +786,8 @@ impl App {
             }
             Action::SaveActiveInput => self.save_studio3d_input(),
             Action::SaveInputBundle => self.save_studio3d_bundle(),
-            Action::SavedInput(result) => {
-                if let Some(studio) = &mut self.tab.studio3d {
+            Action::SavedInput(tab_id, result) => {
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
                     match result {
                         Ok(Some(path)) => {
                             studio.status = format!("Exported {}", path.display());
@@ -681,27 +800,8 @@ impl App {
                 }
                 Task::none()
             }
-            Action::SavedStudioDoc(tab_id, saved_rev, result) => {
-                let is_active = self.tab.id == tab_id;
-                let mut saved_active = false;
-                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
-                    match result {
-                        Ok(Some(path)) => {
-                            studio.saved_path = Some(path.clone());
-                            studio.saved_revision = saved_rev;
-                            studio.status = format!("Saved 3D Studio document {}", path.display());
-                            saved_active = is_active && !studio.is_dirty();
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            studio.status = format!("Save failed: {err}");
-                        }
-                    }
-                }
-                if saved_active {
-                    self.tab.forget_unsaved();
-                }
-                Task::none()
+            Action::SavedStudioDoc(tab_id, saved_state_id, result) => {
+                self.finish_studio3d_save(tab_id, saved_state_id, result)
             }
             Action::RunCompute => self.run_studio3d_compute(false),
             Action::RunLocalPreview => self.run_studio3d_compute(true),
@@ -709,22 +809,23 @@ impl App {
                 if let Some(studio) = &mut self.tab.studio3d
                     && studio.compute_running
                 {
-                    if let Some(flag) = studio.compute_cancel.take() {
-                        flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                    }
-                    studio.compute_job_id = studio.compute_job_id.wrapping_add(1);
-                    studio.compute_running = false;
-                    studio.compute.worker_status = "Worker run canceled".into();
+                    studio.cancel_compute_if_running("Worker run canceled");
+                    studio.compute_source_state_id = None;
                     studio.status = "Worker run canceled".into();
                 }
                 Task::none()
             }
-            Action::ComputeFinished(tab_id, job_id, result) => {
+            Action::ComputeFinished(tab_id, job_id, source_state_id, result) => {
                 if let Some(studio) = self.studio3d_for_tab_mut(tab_id)
                     && studio.compute_job_id == job_id
                 {
                     studio.compute_running = false;
                     studio.compute_cancel = None;
+                    if studio.state_id != source_state_id {
+                        studio.compute_source_state_id = None;
+                        studio.compute.worker_status = "Discarded stale worker result".into();
+                        return Task::none();
+                    }
                     match result {
                         Ok(res) => {
                             let final_idx = res.active_frame;
@@ -737,9 +838,11 @@ impl App {
                             } else {
                                 format!("Stopped at step {final_idx} (Fmax {final_fmax:.3} eV/Å)")
                             };
+                            studio.compute_source_state_id = Some(source_state_id);
                             studio.compute_result = Some(res);
                         }
                         Err(err) => {
+                            studio.compute_source_state_id = None;
                             studio.compute.worker_status = format!("Worker error: {err}");
                             studio.status = format!("Worker failed: {err}");
                         }
@@ -769,6 +872,7 @@ impl App {
                 } else {
                     let canvas_theme = self.tab.doc.canvas_theme;
                     let mut new_title = None;
+                    let mut now_clean = false;
                     if let Some(studio) = &mut self.tab.studio3d {
                         handle_studio_local_action(
                             studio,
@@ -777,10 +881,15 @@ impl App {
                         );
                         // Loading a preset into a clean tab starts a fresh clean document state.
                         studio.mark_saved();
+                        now_clean = !studio.is_dirty();
                         new_title = Some(studio.title_name().to_owned());
                     }
                     if let Some(title) = new_title {
                         self.tab.untitled_name = Some(title);
+                    }
+                    self.tab.revision = self.tab.revision.wrapping_add(1);
+                    if now_clean {
+                        self.clear_recovery();
                     }
                     self.tab.forget_unsaved();
                 }
@@ -802,13 +911,123 @@ impl App {
             }
             other => {
                 let canvas_theme = self.tab.doc.canvas_theme;
+                let mut state_changed = false;
+                let mut now_clean = false;
                 if let Some(studio) = &mut self.tab.studio3d {
+                    let before_state = studio.state_id;
                     handle_studio_local_action(studio, other, canvas_theme);
+                    state_changed = studio.state_id != before_state;
+                    now_clean = !studio.is_dirty();
+                }
+                if state_changed {
+                    self.tab.revision = self.tab.revision.wrapping_add(1);
+                    if now_clean {
+                        self.clear_recovery();
+                    }
                 }
                 self.tab.forget_unsaved();
                 Task::none()
             }
         }
+    }
+
+    /// Restore a 3D Studio tab from an autosaved recovery snapshot.
+    pub(super) fn restore_studio3d_candidate(
+        &mut self,
+        json: &str,
+        source: Option<&std::path::Path>,
+        original: reshiki::recovery::Source,
+    ) -> bool {
+        let Ok(doc) = StudioDocument::from_json(json) else {
+            return false;
+        };
+        let mut studio = Studio::new(None, doc.structure, None, None, doc.repeat);
+        studio.copy_opacity = doc.copy_opacity;
+        studio.show_cell = doc.show_cell;
+        studio.show_polyhedra = doc.show_polyhedra;
+        // Recovered unsaved work must remain dirty until explicitly saved.
+        studio.saved_state_id = 0;
+        let base_name = source
+            .and_then(|p| p.file_stem())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| studio.title_name().to_owned());
+        studio.status = format!("Recovered {base_name}");
+        self.target_tab();
+        self.tab.path = None;
+        self.tab.untitled_name = Some(format!("{base_name} (recovered)"));
+        self.tab.studio3d = Some(Box::new(studio));
+        self.begin_file_epoch();
+        self.tab.revision = self.tab.revision.wrapping_add(1);
+        self.recover_candidate(original);
+        self.tab.forget_unsaved();
+        true
+    }
+
+    fn finish_studio3d_save(
+        &mut self,
+        tab_id: TabId,
+        saved_state_id: u64,
+        result: Result<Option<PathBuf>, String>,
+    ) -> Task<Message> {
+        self.file_io.saving = false;
+        self.file_io.saving_tab = None;
+        let matches_pending_tab = matches!(
+            self.pending,
+            Some(super::Pending::CloseTab(asked) | super::Pending::CloseWindow(_, asked, _))
+                if asked == tab_id
+        );
+        let tab_is_front = self.tab.id == tab_id;
+        match result {
+            Ok(Some(path)) => {
+                let mut tab_clean = false;
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
+                    studio.saved_path = Some(path.clone());
+                    studio.saved_state_id = saved_state_id;
+                    studio.status = format!("Saved {}", path.display());
+                    tab_clean = !studio.is_dirty();
+                }
+                self.in_tab(tab_id, |app| {
+                    app.tab.forget_unsaved();
+                    if tab_clean {
+                        app.clear_recovery();
+                    }
+                });
+                if matches_pending_tab || (tab_is_front && self.pending.is_some()) {
+                    if matches_pending_tab {
+                        self.front_pending();
+                    }
+                    if !self.dirty() {
+                        if let Some(action) = self.pending.take() {
+                            return self.perform(action);
+                        }
+                    } else if self.pending.is_some() {
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            self.prompt = Some(super::prompt::Prompt::Save(self.document_name()));
+                        }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        return super::files::ask_to_save(self.document_name());
+                    }
+                }
+            }
+            Ok(None) => {
+                if matches_pending_tab || tab_is_front {
+                    self.pending = None;
+                }
+            }
+            Err(err) => {
+                if matches_pending_tab || tab_is_front {
+                    self.pending = None;
+                }
+                self.cancel_close();
+                if let Some(studio) = self.studio3d_for_tab_mut(tab_id) {
+                    studio.status = format!("Save failed: {err}");
+                }
+                self.status = format!("Save failed: {err}");
+                self.error = true;
+            }
+        }
+        Task::none()
     }
 
     /// Open a saved `.rsk3d.json` document from the native File -> Open path into a 3D Studio tab.
@@ -864,10 +1083,12 @@ impl App {
                 let m = self.tab.doc.models.get(idx);
                 rotation = m.map(|x| x.rotation);
                 repeat = m.map_or([1, 1, 1], |x| x.repeat);
+                let source_atom_ids = m.map(|x| x.frame_sources()).unwrap_or_default();
                 origin = Some(Origin {
                     tab: self.tab.id,
                     file_epoch: self.tab.file_epoch,
                     model: Some(idx),
+                    source_atom_ids,
                     original_atom_count: s.atoms.len(),
                     original_elements: s.atoms.iter().map(|a| a.element.clone()).collect(),
                     _original_bonds: s.bonds.clone(),
@@ -880,6 +1101,7 @@ impl App {
                     tab: self.tab.id,
                     file_epoch: self.tab.file_epoch,
                     model: None,
+                    source_atom_ids: s.atoms.iter().map(|a| a.source).collect(),
                     original_atom_count: s.atoms.len(),
                     original_elements: s.atoms.iter().map(|a| a.element.clone()).collect(),
                     _original_bonds: s.bonds.clone(),
@@ -926,22 +1148,40 @@ impl App {
             self.add_tab();
         }
 
-        let in_place_match = origin.as_ref().is_some_and(|orig| {
-            self.tab.id == orig.tab
+        let matched_model_idx = origin.as_ref().and_then(|orig| {
+            let basic_match = self.tab.id == orig.tab
                 && self.tab.file_epoch == orig.file_epoch
                 && orig.model.is_some()
+                && !orig.source_atom_ids.is_empty()
                 && structure.atoms.len() == orig.original_atom_count
                 && structure
                     .atoms
                     .iter()
                     .map(|a| a.element.as_str())
-                    .eq(orig.original_elements.iter().map(String::as_str))
+                    .eq(orig.original_elements.iter().map(String::as_str));
+            if !basic_match {
+                return None;
+            }
+            let preferred = orig.model?;
+            if self
+                .tab
+                .doc
+                .models
+                .get(preferred)
+                .is_some_and(|m| m.frame_sources() == orig.source_atom_ids)
+            {
+                return Some(preferred);
+            }
+            // If an earlier model was deleted, locate the original model by its source atom IDs.
+            self.tab
+                .doc
+                .models
+                .iter()
+                .position(|m| m.frame_sources() == orig.source_atom_ids)
         });
 
         let before = self.tab.doc.clone();
-        if in_place_match
-            && let Some(orig) = &origin
-            && let Some(model_idx) = orig.model
+        if let Some(model_idx) = matched_model_idx
             && let Some(model) = self.tab.doc.models.get_mut(model_idx)
         {
             let positions: Vec<[f64; 3]> = structure.atoms.iter().map(|a| a.xyz).collect();
@@ -964,13 +1204,18 @@ impl App {
             if model.display == Display::TwoD {
                 model.display = Display::ThreeD;
             }
-            // Sync bond-order changes back to linked drawing atoms without duplicating models.
+            // Reconcile bond additions, order edits, and deletions within the linked source atoms.
             let sources = model.frame_sources();
             if sources.len() == structure.atoms.len() {
+                let linked_ids: std::collections::HashSet<u64> =
+                    sources.iter().flatten().copied().collect();
+                let mut desired_bonds: std::collections::HashSet<(u64, u64)> =
+                    std::collections::HashSet::new();
                 for bond in &structure.bonds {
                     if let (Some(&Some(id_a)), Some(&Some(id_b))) =
                         (sources.get(bond.a), sources.get(bond.b))
                     {
+                        desired_bonds.insert((id_a.min(id_b), id_a.max(id_b)));
                         if let Some(existing) = self.tab.doc.bonds.iter_mut().find(|eb| {
                             (eb.a == id_a && eb.b == id_b) || (eb.a == id_b && eb.b == id_a)
                         }) {
@@ -982,6 +1227,11 @@ impl App {
                         }
                     }
                 }
+                self.tab.doc.bonds.retain(|eb| {
+                    !(linked_ids.contains(&eb.a)
+                        && linked_ids.contains(&eb.b)
+                        && !desired_bonds.contains(&(eb.a.min(eb.b), eb.a.max(eb.b))))
+                });
             }
             models3d::require_version(&mut self.tab.doc);
             self.commit_model(before, false);
@@ -1095,6 +1345,7 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn pick_studio3d_import(&self) -> Task<Message> {
+        let tab_id = self.tab.id;
         Task::perform(
             async move {
                 let file = rfd::AsyncFileDialog::new()
@@ -1118,7 +1369,12 @@ impl App {
                     String::from_utf8(bytes).map_err(|e| format!("File is not UTF-8 text: {e}"))?;
                 Ok(Some((path, name, text)))
             },
-            |res| Message::Studio3d(Action::ImportedFile(res)),
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::ImportedFile(tab_id, res))),
+                )
+            },
         )
     }
 
@@ -1132,85 +1388,90 @@ impl App {
 
     fn handle_studio3d_import(
         &mut self,
+        tab_id: TabId,
         result: Result<Option<(PathBuf, String, String)>, String>,
     ) {
-        let Some(studio) = &mut self.tab.studio3d else {
-            return;
-        };
-        let (path, name, text) = match result {
-            Ok(Some(triple)) => triple,
-            Ok(None) => return,
-            Err(err) => {
-                studio.status = format!("Import failed: {err}");
+        self.in_tab(tab_id, |app| {
+            let Some(studio) = &mut app.tab.studio3d else {
+                return;
+            };
+            let (path, name, text) = match result {
+                Ok(Some(triple)) => triple,
+                Ok(None) => return,
+                Err(err) => {
+                    studio.status = format!("Import failed: {err}");
+                    return;
+                }
+            };
+            if (name.ends_with(".rsk3d.json") || name.ends_with(".rsk3d"))
+                && let Ok(doc) = StudioDocument::from_json(&text)
+            {
+                studio.push_undo();
+                let is_periodic = doc.structure.cell.is_some();
+                studio.structure = doc.structure;
+                studio.active_preset = None;
+                studio.saved_path = Some(path);
+                studio.selection.clear();
+                studio.repeat = doc.repeat;
+                studio.copy_opacity = doc.copy_opacity;
+                studio.show_cell = doc.show_cell;
+                studio.show_polyhedra = doc.show_polyhedra;
+                studio.atom_table_fractional = is_periodic;
+                studio.sync_cell_inputs();
+                studio.input.sync_from_structure(&studio.structure);
+                studio.camera = Camera3d::for_structure(&studio.structure);
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.mark_saved();
+                studio.status = format!(
+                    "Opened {name} ({})",
+                    plural(studio.structure.atoms.len(), "atom", "atoms")
+                );
+                let title = studio.title_name().to_owned();
+                app.tab.untitled_name = Some(title);
+                app.tab.revision = app.tab.revision.wrapping_add(1);
+                app.clear_recovery();
+                app.tab.forget_unsaved();
                 return;
             }
-        };
-        if (name.ends_with(".rsk3d.json") || name.ends_with(".rsk3d"))
-            && let Ok(doc) = StudioDocument::from_json(&text)
-        {
-            studio.push_undo();
-            let is_periodic = doc.structure.cell.is_some();
-            studio.structure = doc.structure;
-            studio.active_preset = None;
-            studio.saved_path = Some(path);
-            studio.selection.clear();
-            studio.repeat = doc.repeat;
-            studio.copy_opacity = doc.copy_opacity;
-            studio.show_cell = doc.show_cell;
-            studio.show_polyhedra = doc.show_polyhedra;
-            studio.atom_table_fractional = is_periodic;
-            studio.compute_result = None;
-            studio.sync_cell_inputs();
-            studio.input.sync_from_structure(&studio.structure);
-            studio.camera = Camera3d::for_structure(&studio.structure);
-            studio
-                .camera
-                .fit(&studio.structure, studio.repeat, studio.viewport_size);
-            studio.mark_saved();
-            studio.status = format!(
-                "Opened {name} ({})",
-                plural(studio.structure.atoms.len(), "atom", "atoms")
-            );
-            self.tab.untitled_name = Some(studio.title_name().to_owned());
-            self.tab.forget_unsaved();
-            return;
-        }
-        let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
-        match reshiki::crystal::read(format, &text) {
-            Ok((doc, warnings)) => {
-                if let Some(mut s) = Structure::from_document_model(&doc, 0) {
-                    s.name = name.clone();
-                    s.notes.extend(warnings);
-                    studio.push_undo();
-                    let is_periodic = s.cell.is_some();
-                    studio.structure = s;
-                    studio.active_preset = None;
-                    studio.saved_path = None;
-                    studio.selection.clear();
-                    studio.repeat = [1, 1, 1];
-                    studio.show_polyhedra = studio.structure.has_polyhedra();
-                    studio.atom_table_fractional = is_periodic;
-                    studio.compute_result = None;
-                    studio.sync_cell_inputs();
-                    studio.input.sync_from_structure(&studio.structure);
-                    studio.camera = Camera3d::for_structure(&studio.structure);
-                    studio
-                        .camera
-                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
-                    studio.status = format!(
-                        "Imported {name} ({})",
-                        plural(studio.structure.atoms.len(), "atom", "atoms")
-                    );
-                    self.tab.untitled_name = Some(name);
-                    self.tab.forget_unsaved();
-                } else {
-                    studio.status = format!("Could not read 3D atoms from {name}");
+            let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
+            match reshiki::crystal::read(format, &text) {
+                Ok((doc, warnings)) => {
+                    if let Some(mut s) = Structure::from_document_model(&doc, 0) {
+                        s.name = name.clone();
+                        s.notes.extend(warnings);
+                        studio.push_undo();
+                        let is_periodic = s.cell.is_some();
+                        studio.structure = s;
+                        studio.active_preset = None;
+                        studio.saved_path = None;
+                        studio.selection.clear();
+                        studio.repeat = [1, 1, 1];
+                        studio.show_polyhedra = studio.structure.has_polyhedra();
+                        studio.atom_table_fractional = is_periodic;
+                        studio.sync_cell_inputs();
+                        studio.input.sync_from_structure(&studio.structure);
+                        studio.camera = Camera3d::for_structure(&studio.structure);
+                        studio
+                            .camera
+                            .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                        studio.status = format!(
+                            "Imported {name} ({})",
+                            plural(studio.structure.atoms.len(), "atom", "atoms")
+                        );
+                        app.tab.untitled_name = Some(name);
+                        app.tab.revision = app.tab.revision.wrapping_add(1);
+                        app.tab.forget_unsaved();
+                    } else {
+                        studio.status = format!("Could not read 3D atoms from {name}");
+                    }
+                }
+                Err(err) => {
+                    studio.status = format!("Could not parse {name}: {err}");
                 }
             }
-            Err(err) => {
-                studio.status = format!("Could not parse {name}: {err}");
-            }
-        }
+        });
     }
 
     fn copy_studio3d_input(&mut self) -> Task<Message> {
@@ -1237,6 +1498,7 @@ impl App {
         let Some(studio) = &self.tab.studio3d else {
             return Task::none();
         };
+        let tab_id = self.tab.id;
         let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
             return Task::none();
         };
@@ -1255,10 +1517,15 @@ impl App {
                     return Ok(None);
                 };
                 let path = file.path().to_path_buf();
-                std::fs::write(&path, active.text.as_bytes()).map_err(|e| e.to_string())?;
+                reshiki::storage::write_saved(&path, active.text.as_bytes())?;
                 Ok(Some(path))
             },
-            |res| Message::Studio3d(Action::SavedInput(res)),
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::SavedInput(tab_id, res))),
+                )
+            },
         )
     }
 
@@ -1272,6 +1539,7 @@ impl App {
         let Some(studio) = &self.tab.studio3d else {
             return Task::none();
         };
+        let tab_id = self.tab.id;
         let Ok(files) = generate_files(&studio.structure, &studio.input, &studio.compute) else {
             return Task::none();
         };
@@ -1286,12 +1554,16 @@ impl App {
                 };
                 let folder = dir.path().to_path_buf();
                 for f in &files {
-                    std::fs::write(folder.join(&f.name), f.text.as_bytes())
-                        .map_err(|e| e.to_string())?;
+                    reshiki::storage::write_saved(&folder.join(&f.name), f.text.as_bytes())?;
                 }
                 Ok(Some(folder))
             },
-            |res| Message::Studio3d(Action::SavedInput(res)),
+            move |res| {
+                Message::Tab(
+                    tab_id,
+                    Box::new(Message::Studio3d(Action::SavedInput(tab_id, res))),
+                )
+            },
         )
     }
 
@@ -1300,32 +1572,41 @@ impl App {
         self.copy_studio3d_input()
     }
 
+    fn studio3d_default_filename(name: &str) -> String {
+        let stem: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let stem = stem.trim_matches('_');
+        let stem = if stem.is_empty() { "structure" } else { stem };
+        format!("{stem}.rsk3d.json")
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn save_studio3d_document(&mut self, force_save_as: bool) -> Task<Message> {
         let Some(studio) = &self.tab.studio3d else {
             return Task::none();
         };
         let tab_id = self.tab.id;
-        let saved_rev = studio.edit_revision;
-        let Ok(json) = StudioDocument::from_studio(studio).to_json_pretty() else {
-            return Task::none();
+        let saved_state_id = studio.state_id;
+        let json = match StudioDocument::from_studio(studio).to_json_pretty() {
+            Ok(json) => json,
+            Err(err) => {
+                return self.finish_studio3d_save(tab_id, saved_state_id, Err(err));
+            }
         };
         let existing_path = (!force_save_as)
             .then(|| studio.saved_path.clone())
             .flatten();
-        let default_name = format!(
-            "{}.rsk3d.json",
-            studio
-                .structure
-                .name
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() {
-                    c.to_ascii_lowercase()
-                } else {
-                    '_'
-                })
-                .collect::<String>()
-        );
+        let default_name = Self::studio3d_default_filename(&studio.structure.name);
+        self.file_io.saving = true;
+        self.file_io.saving_tab = Some(tab_id);
         Task::perform(
             async move {
                 let path = if let Some(p) = existing_path {
@@ -1342,16 +1623,31 @@ impl App {
                     };
                     file.path().to_path_buf()
                 };
-                std::fs::write(&path, json.as_bytes()).map_err(|e| e.to_string())?;
+                reshiki::storage::write_saved(&path, json.as_bytes())?;
                 Ok(Some(path))
             },
-            move |res| Message::Studio3d(Action::SavedStudioDoc(tab_id, saved_rev, res)),
+            move |res| Message::Studio3d(Action::SavedStudioDoc(tab_id, saved_state_id, res)),
         )
     }
 
     #[cfg(target_arch = "wasm32")]
     fn save_studio3d_document(&mut self, _force_save_as: bool) -> Task<Message> {
-        self.copy_studio3d_input()
+        let Some(studio) = &self.tab.studio3d else {
+            return Task::none();
+        };
+        let tab_id = self.tab.id;
+        let saved_state_id = studio.state_id;
+        let json = match StudioDocument::from_studio(studio).to_json_pretty() {
+            Ok(json) => json,
+            Err(err) => {
+                return self.finish_studio3d_save(tab_id, saved_state_id, Err(err));
+            }
+        };
+        let path = studio.saved_path.clone().unwrap_or_else(|| {
+            PathBuf::from(Self::studio3d_default_filename(&studio.structure.name))
+        });
+        let res = super::files::write(&path, json.as_bytes()).map(|()| Some(path));
+        self.finish_studio3d_save(tab_id, saved_state_id, res)
     }
 
     fn run_studio3d_compute(
@@ -1361,6 +1657,10 @@ impl App {
         let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
+        if let Err(err) = studio.structure.validate_elements() {
+            studio.status = err;
+            return Task::none();
+        }
         if let Some(reason) = studio
             .compute
             .unavailability_reason(studio.structure.cell.is_some())
@@ -1369,15 +1669,19 @@ impl App {
             return Task::none();
         }
         studio.pre_apply_structure = None;
+        studio.active_slider = None;
+        let source_state_id = studio.state_id;
 
         #[cfg(not(target_arch = "wasm32"))]
         if !force_local && studio.compute.worker_is_available() {
             let tab_id = self.tab.id;
+            studio.cancel_compute_if_running("Replaced by newer run");
             studio.compute_job_id = studio.compute_job_id.wrapping_add(1);
             let job_id = studio.compute_job_id;
             let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             studio.compute_cancel = Some(cancel_flag.clone());
             studio.compute_running = true;
+            studio.compute_source_state_id = Some(source_state_id);
             studio.compute.worker_status = "Running MLIP worker…".into();
             studio.status = format!(
                 "Running {} in background…",
@@ -1398,7 +1702,17 @@ impl App {
                     rx.await
                         .unwrap_or_else(|_| Err("Worker thread terminated".into()))
                 },
-                move |res| Message::Studio3d(Action::ComputeFinished(tab_id, job_id, res)),
+                move |res| {
+                    Message::Tab(
+                        tab_id,
+                        Box::new(Message::Studio3d(Action::ComputeFinished(
+                            tab_id,
+                            job_id,
+                            source_state_id,
+                            res,
+                        ))),
+                    )
+                },
             );
         }
 
@@ -1410,6 +1724,7 @@ impl App {
         } else {
             format!("Stopped at step {final_idx} (Fmax {final_fmax:.3} eV/Å)")
         };
+        studio.compute_source_state_id = Some(source_state_id);
         studio.compute_result = Some(result);
         Task::none()
     }
@@ -1420,12 +1735,21 @@ fn handle_studio_local_action(
     action: Action,
     canvas_theme: reshiki::canvas_theme::CanvasTheme,
 ) {
+    if !matches!(
+        action,
+        Action::SlideBondLength(_)
+            | Action::SlideBondAngle(_)
+            | Action::SlideDihedral(_)
+            | Action::SetCopyOpacity(_)
+            | Action::EndSliderDrag
+    ) {
+        studio.active_slider = None;
+    }
     match action {
         Action::Undo => {
             if let Some(prev) = studio.undo_stack.pop() {
-                studio.redo_stack.push(studio.structure.clone());
-                studio.structure = prev;
-                studio.edit_revision = studio.edit_revision.wrapping_sub(1);
+                studio.redo_stack.push(studio.snapshot());
+                studio.restore_snapshot(prev);
                 studio.selection.clear();
                 studio.sync_cell_inputs();
                 studio.figure_image = None;
@@ -1434,9 +1758,8 @@ fn handle_studio_local_action(
         }
         Action::Redo => {
             if let Some(next) = studio.redo_stack.pop() {
-                studio.undo_stack.push(studio.structure.clone());
-                studio.structure = next;
-                studio.edit_revision = studio.edit_revision.wrapping_add(1);
+                studio.undo_stack.push(studio.snapshot());
+                studio.restore_snapshot(next);
                 studio.selection.clear();
                 studio.sync_cell_inputs();
                 studio.figure_image = None;
@@ -1498,6 +1821,7 @@ fn handle_studio_local_action(
             studio.show_hydrogens = !studio.show_hydrogens;
         }
         Action::TogglePolyhedra => {
+            studio.push_undo_view_setting();
             studio.show_polyhedra = !studio.show_polyhedra;
         }
         Action::ToggleFigureLook => {
@@ -1510,6 +1834,7 @@ fn handle_studio_local_action(
             }
         }
         Action::ToggleShowCell => {
+            studio.push_undo_view_setting();
             studio.show_cell = !studio.show_cell;
         }
         Action::TogglePerspective => {
@@ -1690,10 +2015,17 @@ fn handle_studio_local_action(
         Action::SlideBondLength(val) => {
             if studio.selection.len() == 2
                 && let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
-                && studio.structure.set_bond_length(a, b, f64::from(val))
             {
-                studio.bond_length_input = format!("{val:.3}");
-                studio.compute_result = None;
+                let before = studio.structure.clone();
+                if studio.structure.set_bond_length(a, b, f64::from(val))
+                    && studio.structure != before
+                {
+                    let updated = studio.structure.clone();
+                    studio.structure = before;
+                    studio.begin_or_continue_slider(SliderKind::BondLength, true);
+                    studio.structure = updated;
+                    studio.bond_length_input = format!("{val:.3}");
+                }
             }
         }
         Action::SlideBondAngle(deg) => {
@@ -1703,9 +2035,16 @@ fn handle_studio_local_action(
                     studio.selection.get(1),
                     studio.selection.get(2),
                 )
-                && studio.structure.set_bond_angle_deg(a, b, c, f64::from(deg))
             {
-                studio.compute_result = None;
+                let before = studio.structure.clone();
+                if studio.structure.set_bond_angle_deg(a, b, c, f64::from(deg))
+                    && studio.structure != before
+                {
+                    let updated = studio.structure.clone();
+                    studio.structure = before;
+                    studio.begin_or_continue_slider(SliderKind::BondAngle, true);
+                    studio.structure = updated;
+                }
             }
         }
         Action::SlideDihedral(deg) => {
@@ -1716,12 +2055,22 @@ fn handle_studio_local_action(
                     studio.selection.get(2),
                     studio.selection.get(3),
                 )
-                && studio
+            {
+                let before = studio.structure.clone();
+                if studio
                     .structure
                     .set_dihedral_deg(a, b, c, d, f64::from(deg))
-            {
-                studio.compute_result = None;
+                    && studio.structure != before
+                {
+                    let updated = studio.structure.clone();
+                    studio.structure = before;
+                    studio.begin_or_continue_slider(SliderKind::Dihedral, true);
+                    studio.structure = updated;
+                }
             }
+        }
+        Action::EndSliderDrag => {
+            studio.active_slider = None;
         }
         Action::SetSelectedBond(order) => {
             if studio.selection.len() == 2
@@ -1875,8 +2224,12 @@ fn handle_studio_local_action(
             }
         }
         Action::SetRepeat(axis, val) => {
-            if let Some(slot) = studio.repeat.get_mut(axis) {
-                *slot = val.clamp(1, 5);
+            let clamped = val.clamp(1, 5);
+            if studio.repeat.get(axis).is_some_and(|&cur| cur != clamped) {
+                studio.push_undo_view_setting();
+                if let Some(slot) = studio.repeat.get_mut(axis) {
+                    *slot = clamped;
+                }
                 studio
                     .camera
                     .fit(&studio.structure, studio.repeat, studio.viewport_size);
@@ -1887,13 +2240,22 @@ fn handle_studio_local_action(
             }
         }
         Action::ResetRepeat => {
-            studio.repeat = [1, 1, 1];
-            studio
-                .camera
-                .fit(&studio.structure, studio.repeat, studio.viewport_size);
-            studio.status = "Reset preview repeat to 1×1×1".into();
+            if studio.repeat != [1, 1, 1] {
+                studio.push_undo_view_setting();
+                studio.repeat = [1, 1, 1];
+                studio
+                    .camera
+                    .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                studio.status = "Reset preview repeat to 1×1×1".into();
+            }
         }
-        Action::SetCopyOpacity(v) => studio.copy_opacity = v.clamp(0.15, 0.80),
+        Action::SetCopyOpacity(v) => {
+            let clamped = v.clamp(0.15, 0.80);
+            if (studio.copy_opacity - clamped).abs() > 1e-4 {
+                studio.begin_or_continue_slider(SliderKind::CopyOpacity, false);
+                studio.copy_opacity = clamped;
+            }
+        }
         Action::BakeSupercell => {
             studio.push_undo();
             let rep = studio.repeat;
@@ -1901,7 +2263,6 @@ fn handle_studio_local_action(
                 Ok(n) => {
                     studio.repeat = [1, 1, 1];
                     studio.selection.clear();
-                    studio.compute_result = None;
                     studio.sync_cell_inputs();
                     studio
                         .camera
@@ -1912,7 +2273,7 @@ fn handle_studio_local_action(
                     );
                 }
                 Err(err) => {
-                    let _ = studio.undo_stack.pop();
+                    studio.rollback_last_undo();
                     studio.status = err;
                 }
             }
@@ -1937,7 +2298,6 @@ fn handle_studio_local_action(
                 Ok(n) => {
                     studio.repeat = [1, 1, 1];
                     studio.selection.clear();
-                    studio.compute_result = None;
                     studio.show_polyhedra = studio.structure.has_polyhedra();
                     studio.sync_cell_inputs();
                     studio.camera = Camera3d::for_structure(&studio.structure);
@@ -1951,7 +2311,7 @@ fn handle_studio_local_action(
                     );
                 }
                 Err(err) => {
-                    let _ = studio.undo_stack.pop();
+                    studio.rollback_last_undo();
                     studio.status = err;
                 }
             }
@@ -1962,7 +2322,6 @@ fn handle_studio_local_action(
             studio.push_undo();
             match studio.structure.add_vacuum_slab(2, vac) {
                 Ok(()) => {
-                    studio.compute_result = None;
                     studio.sync_cell_inputs();
                     studio
                         .camera
@@ -1970,7 +2329,7 @@ fn handle_studio_local_action(
                     studio.status = format!("Added {vac:.1} Å vacuum along c");
                 }
                 Err(err) => {
-                    let _ = studio.undo_stack.pop();
+                    studio.rollback_last_undo();
                     studio.status = err;
                 }
             }
@@ -2031,6 +2390,11 @@ fn handle_studio_local_action(
             }
         }
         Action::ApplyTrajectoryFrame => {
+            if studio.compute_source_state_id != Some(studio.state_id) {
+                studio.invalidate_compute();
+                studio.status = "Cleared stale calculation result after edits".into();
+                return;
+            }
             let snapshot = studio.compute_result.as_ref().and_then(|res| {
                 let frame = res.current_frame()?;
                 Some((res.active_frame, frame.coords.clone(), frame.cell))
@@ -2041,7 +2405,7 @@ fn handle_studio_local_action(
                 if studio.pre_apply_structure.is_none() {
                     studio.pre_apply_structure = Some(studio.structure.clone());
                 }
-                studio.push_undo();
+                studio.push_undo_keeping_compute();
                 for (atom, xyz) in studio.structure.atoms.iter_mut().zip(coords) {
                     atom.xyz = xyz;
                 }
@@ -2051,6 +2415,7 @@ fn handle_studio_local_action(
                 if let Some(res) = &mut studio.compute_result {
                     res.applied_frame = Some(idx);
                 }
+                studio.compute_source_state_id = Some(studio.state_id);
                 studio.sync_cell_inputs();
                 studio.sync_selection_inputs();
                 if studio.figure_look {
@@ -2061,12 +2426,13 @@ fn handle_studio_local_action(
         }
         Action::RevertTrajectory => {
             if let Some(prev) = studio.pre_apply_structure.take() {
-                studio.push_undo();
+                studio.push_undo_keeping_compute();
                 studio.structure = prev;
                 if let Some(res) = &mut studio.compute_result {
                     res.applied_frame = None;
                     res.active_frame = 0;
                 }
+                studio.compute_source_state_id = Some(studio.state_id);
                 studio.sync_cell_inputs();
                 studio.sync_selection_inputs();
                 if studio.figure_look {
@@ -2104,12 +2470,12 @@ fn handle_studio_local_action(
         | Action::ToggleCanvasTheme
         | Action::SetColorTheme(_)
         | Action::ImportFile
-        | Action::ImportedFile(_)
+        | Action::ImportedFile(..)
         | Action::CopyActiveInput
         | Action::CopyWorkerCmd
         | Action::SaveActiveInput
         | Action::SaveInputBundle
-        | Action::SavedInput(_)
+        | Action::SavedInput(..)
         | Action::SavedStudioDoc(..) => {}
     }
 }
@@ -2137,7 +2503,7 @@ fn handle_viewport_event(
             studio.hover = h;
         }
         ViewportEvent::BeginAtomDrag { index } => {
-            studio.dragging_snapshot = Some(studio.structure.clone());
+            studio.dragging_snapshot = Some(studio.snapshot());
             if !studio.selection.contains(&index) {
                 studio.selection = vec![index];
             }
@@ -2148,25 +2514,32 @@ fn handle_viewport_event(
             } else {
                 vec![index]
             };
+            let mut moved = false;
             for idx in targets {
                 if let Some(atom) = studio.structure.atoms.get_mut(idx) {
                     atom.xyz = add3(atom.xyz, delta_world);
+                    moved = true;
                 }
             }
-            studio.compute_result = None;
-            studio.sync_selection_inputs();
+            if moved {
+                studio.allocate_state_id();
+                studio.invalidate_compute();
+                studio.sync_selection_inputs();
+            }
         }
         ViewportEvent::EndAtomDrag => {
-            if let Some(before) = studio.dragging_snapshot.take()
-                && before != studio.structure
-            {
-                studio.undo_stack.push(before);
-                studio.redo_stack.clear();
-                studio.edit_revision = studio.edit_revision.wrapping_add(1);
-                studio.status = format!(
-                    "Moved {} in 3D",
-                    plural(studio.selection.len().max(1), "atom", "atoms")
-                );
+            if let Some(before) = studio.dragging_snapshot.take() {
+                if before.structure != studio.structure {
+                    studio.undo_stack.push(before);
+                    studio.redo_stack.clear();
+                    studio.allocate_state_id();
+                    studio.status = format!(
+                        "Moved {} in 3D",
+                        plural(studio.selection.len().max(1), "atom", "atoms")
+                    );
+                } else {
+                    studio.state_id = before.state_id;
+                }
             }
         }
         ViewportEvent::ClickAtom { index, shift } => match studio.tool {
@@ -2545,5 +2918,480 @@ mod tests {
         assert!(res.executed_backend.contains("Local Preview"));
         assert!(res.target_engine.contains("OC20"));
         assert!(res.current_frame().unwrap().pressure_gpa.is_none());
+    }
+
+    #[test]
+    fn save_undo_then_different_edit_remains_dirty() {
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Caffeine),
+            Some(Preset::Caffeine),
+            None,
+            [1, 1, 1],
+        );
+        assert!(!studio.is_dirty());
+        // Edit 1, then Save.
+        studio.selection = vec![0];
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::NudgeSelected([0.1, 0.0, 0.0]),
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        assert!(studio.is_dirty());
+        studio.mark_saved();
+        assert!(!studio.is_dirty());
+        // Undo edit 1 -> dirty, then make a DIFFERENT edit -> must STAY dirty!
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::Undo,
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        assert!(studio.is_dirty());
+        studio.selection = vec![0];
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::NudgeSelected([0.0, 0.25, 0.0]),
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        assert!(
+            studio.is_dirty(),
+            "branching after Undo must never collide with saved state"
+        );
+    }
+
+    #[test]
+    fn slider_drags_group_into_one_undo_step_and_track_saved_fields() {
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Caffeine),
+            Some(Preset::Caffeine),
+            None,
+            [1, 1, 1],
+        );
+        studio.selection = vec![0, 1];
+        let orig_dist = studio.structure.measure_distance(0, 1).expect("distance");
+        assert!(!studio.is_dirty());
+        // Multi-tick slider drag should record a single undo step and mark dirty.
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::SlideBondLength(1.60),
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::SlideBondLength(1.75),
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::EndSliderDrag,
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        assert!(studio.is_dirty());
+        assert_eq!(studio.undo_stack.len(), 1);
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::Undo,
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        assert!(!studio.is_dirty());
+        let restored = studio.structure.measure_distance(0, 1).expect("distance");
+        assert!((restored - orig_dist).abs() < 1e-6);
+
+        // Persisted view/cell settings (`repeat`, `copy_opacity`, `show_cell`) also track dirty & undo.
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::SetRepeat(0, 2),
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        assert!(studio.is_dirty());
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::SetCopyOpacity(0.55),
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::SetCopyOpacity(0.65),
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::EndSliderDrag,
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        assert_eq!(studio.undo_stack.len(), 2);
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::Undo,
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        assert!((studio.copy_opacity - 0.34).abs() < 1e-4);
+        super::handle_studio_local_action(
+            &mut studio,
+            super::Action::Undo,
+            reshiki::canvas_theme::CanvasTheme::Light,
+        );
+        assert_eq!(studio.repeat, [1, 1, 1]);
+        assert!(!studio.is_dirty());
+    }
+
+    #[test]
+    fn save_close_pending_completes_and_cancels_cleanly() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let studio_id = app.tab.id;
+        assert_eq!(app.strip().count(), 2);
+        // Make tab dirty.
+        if let Some(studio) = &mut app.tab.studio3d {
+            studio.selection = vec![0];
+        }
+        let _ = app.studio3d_action(super::Action::NudgeSelected([0.1, 0.0, 0.0]));
+        assert!(app.dirty());
+        let saved_state_id = app.tab.studio3d.as_ref().unwrap().state_id;
+
+        // Canceled save clears `self.pending`.
+        app.pending = Some(crate::app::Pending::CloseTab(studio_id));
+        let _ = app.studio3d_action(super::Action::SavedStudioDoc(
+            studio_id,
+            saved_state_id,
+            Ok(None),
+        ));
+        assert!(app.pending.is_none());
+        assert_eq!(app.strip().count(), 2);
+
+        // Failed save clears `self.pending`.
+        app.pending = Some(crate::app::Pending::CloseTab(studio_id));
+        let _ = app.studio3d_action(super::Action::SavedStudioDoc(
+            studio_id,
+            saved_state_id,
+            Err("disk full".into()),
+        ));
+        assert!(app.pending.is_none());
+        assert_eq!(app.strip().count(), 2);
+
+        // Successful save finishes `Pending::CloseTab` and closes the tab!
+        app.pending = Some(crate::app::Pending::CloseTab(studio_id));
+        let _ = app.studio3d_action(super::Action::SavedStudioDoc(
+            studio_id,
+            saved_state_id,
+            Ok(Some(std::path::PathBuf::from("caffeine.rsk3d.json"))),
+        ));
+        assert!(app.pending.is_none());
+        assert_eq!(app.strip().count(), 1);
+    }
+
+    #[test]
+    fn recovery_saves_and_restores_studio3d_tab_and_tracks_revision() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        app.tab.recovery = Some(reshiki::recovery::Recovery::in_directory(dir.path()).unwrap());
+        let rev0 = app.tab.revision;
+        if let Some(studio) = &mut app.tab.studio3d {
+            studio.selection = vec![0];
+        }
+        let _ = app.studio3d_action(super::Action::NudgeSelected([0.42, 0.0, 0.0]));
+        assert_ne!(app.tab.revision, rev0, "Studio edit must bump tab.revision");
+        let edited_x = app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz[0];
+        let json = app
+            .tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .to_recovery_json()
+            .expect("studio recovery json");
+        let store = reshiki::recovery::Recovery::in_directory(dir.path()).unwrap();
+        let draft_path = dir.path().join("4294967294-studio-test.json");
+        let rec = reshiki::recovery::Recovery {
+            session: draft_path.clone(),
+        };
+        rec.save_replacing_with_studio3d(
+            &app.tab.doc,
+            Some(std::path::PathBuf::from("my_mol.rsk3d.json")),
+            None,
+            Some(&json),
+        )
+        .expect("write studio recovery draft");
+
+        let drafts = store.discover().drafts;
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].atoms, 24, "Draft metadata reports 3D atom count");
+        let cand = drafts[0].load().expect("load candidate");
+        let (mut app2, _) = crate::app::App::new();
+        app2.restore_candidate(cand);
+        let restored = app2.tab.studio3d.as_ref().expect("restored 3D Studio tab");
+        assert!(app2.dirty(), "recovered unsaved Studio tab must stay dirty");
+        assert!((restored.structure.atoms[0].xyz[0] - edited_x).abs() < 1e-6);
+    }
+
+    #[test]
+    fn import_targets_originating_tab_even_after_switching_tabs() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let tab_a = app.tab.id;
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let tab_b = app.tab.id;
+        assert_ne!(tab_a, tab_b);
+        let tab_b_atoms_before = app.tab.studio3d.as_ref().unwrap().structure.atoms.len();
+        let xyz = "2\nH2\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n".to_owned();
+        let _ = app.studio3d_action(super::Action::ImportedFile(
+            tab_a,
+            Ok(Some((
+                std::path::PathBuf::from("h2.xyz"),
+                "h2.xyz".into(),
+                xyz,
+            ))),
+        ));
+        // Active tab B must be untouched!
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().structure.atoms.len(),
+            tab_b_atoms_before
+        );
+        // Originating tab A must have received the 2-atom H2 import!
+        let tab_a_atoms = app
+            .tabs
+            .background
+            .iter()
+            .find(|t| t.id == tab_a)
+            .and_then(|t| t.studio3d.as_ref())
+            .map(|s| s.structure.atoms.len());
+        assert_eq!(tab_a_atoms, Some(2));
+    }
+
+    #[test]
+    fn stale_compute_results_are_discarded_and_refused_after_edits() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let tab_id = app.tab.id;
+        let initial_state = app.tab.studio3d.as_ref().unwrap().state_id;
+        let fake_res = run_local_calculation(
+            &app.tab.studio3d.as_ref().unwrap().structure,
+            &ComputeConfig {
+                task: ComputeTask::SinglePoint,
+                ..ComputeConfig::default()
+            },
+        );
+        if let Some(studio) = &mut app.tab.studio3d {
+            studio.compute_job_id = 7;
+            studio.compute_running = true;
+            studio.compute_source_state_id = Some(initial_state);
+            studio.selection = vec![0];
+        }
+        // User edits an atom while compute is in flight!
+        let _ = app.studio3d_action(super::Action::NudgeSelected([0.5, 0.0, 0.0]));
+        let edited_x = app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz[0];
+        // Late worker completion from `initial_state` must be discarded!
+        let _ = app.studio3d_action(super::Action::ComputeFinished(
+            tab_id,
+            7,
+            initial_state,
+            Ok(fake_res.clone()),
+        ));
+        assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_none());
+        // Even if a stale result were somehow present, Apply must refuse to overwrite newer edits.
+        if let Some(studio) = &mut app.tab.studio3d {
+            studio.compute_result = Some(fake_res);
+            studio.compute_source_state_id = Some(initial_state);
+        }
+        let _ = app.studio3d_action(super::Action::ApplyTrajectoryFrame);
+        assert!(
+            (app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz[0] - edited_x).abs() < 1e-6
+        );
+    }
+
+    #[test]
+    fn linked_2d_update_matches_source_atoms_and_reconciles_bond_deletions() {
+        let (mut app, _) = crate::app::App::new();
+        // Build a 2D tab with Model A (atoms 1-2, bonded) and Model B (atoms 3-4, bonded).
+        let a1 = app
+            .tab
+            .doc
+            .add_atom("C", reshiki::document::Point::new(0.0, 0.0));
+        let a2 = app
+            .tab
+            .doc
+            .add_atom("O", reshiki::document::Point::new(30.0, 0.0));
+        app.tab.doc.add_bond(a1, a2, 1, "plain");
+        let b1 = app
+            .tab
+            .doc
+            .add_atom("N", reshiki::document::Point::new(100.0, 0.0));
+        let b2 = app
+            .tab
+            .doc
+            .add_atom("S", reshiki::document::Point::new(130.0, 0.0));
+        app.tab.doc.add_bond(b1, b2, 1, "plain");
+
+        let make_model = |doc: &reshiki::document::Document, id1: u64, id2: u64| {
+            reshiki::models3d::Model3d::new(
+                doc,
+                vec![
+                    reshiki::models3d::Placed {
+                        id: id1,
+                        xyz: [0.0, 0.0, 0.0],
+                    },
+                    reshiki::models3d::Placed {
+                        id: id2,
+                        xyz: [1.4, 0.0, 0.0],
+                    },
+                ],
+                Vec::new(),
+                reshiki::models3d::ForceField::Mmff94s,
+            )
+        };
+        let model_a = make_model(&app.tab.doc, a1, a2);
+        let model_b = make_model(&app.tab.doc, b1, b2);
+        app.tab.doc.models.push(model_a);
+        app.tab.doc.models.push(model_b);
+        let tab_2d = app.tab.id;
+
+        // Open Model A in linked 3D Studio tab.
+        let _ = app.studio3d_action(super::Action::OpenLinkedFromSelection);
+        // Remove the C-O bond in Studio and send back -> 2D bond (a1, a2) must be removed!
+        if let Some(studio) = &mut app.tab.studio3d {
+            studio.selection = vec![0, 1];
+        }
+        let _ = app.studio3d_action(super::Action::RemoveSelectedBond);
+        let _ = app.studio3d_action(super::Action::SendTo2d);
+        assert_eq!(app.tab.id, tab_2d);
+        assert!(
+            !app.tab
+                .doc
+                .bonds
+                .iter()
+                .any(|b| (b.a == a1 && b.b == a2) || (b.a == a2 && b.b == a1)),
+            "bond deleted in Studio must be removed from linked 2D drawing"
+        );
+        assert!(
+            app.tab
+                .doc
+                .bonds
+                .iter()
+                .any(|b| (b.a == b1 && b.b == b2) || (b.a == b2 && b.b == b1)),
+            "unrelated molecule B bond must stay untouched"
+        );
+
+        // Now delete Model A in the 2D tab so Model B shifts to index 0, then switch to 3D tab and SendTo2d.
+        let b_pos_before = app.tab.doc.models[1].frame_positions();
+        app.tab.doc.models.remove(0);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        app.select_tab(1);
+        if let Some(studio) = &mut app.tab.studio3d {
+            studio.selection = vec![0];
+        }
+        let _ = app.studio3d_action(super::Action::NudgeSelected([2.0, 0.0, 0.0]));
+        let _ = app.studio3d_action(super::Action::SendTo2d);
+        // Model B at index 0 must NOT be overwritten; Studio inserts a new model instead.
+        assert_eq!(app.tab.doc.models.len(), 2);
+        assert_eq!(app.tab.doc.models[0].frame_positions(), b_pos_before);
+    }
+
+    #[test]
+    fn elements_cover_full_periodic_table_and_reject_unknown_symbols() {
+        assert_eq!(super::structure::element_info("Se").0, 34);
+        assert_eq!(super::structure::element_info("V").0, 23);
+        assert_eq!(super::structure::element_info("W").0, 74);
+        assert!((super::structure::element_mass("W") - 183.84).abs() < 0.1);
+        assert_eq!(super::structure::element_info("Xx").0, 0);
+
+        let mut s = Structure::preset(Preset::Ethanol);
+        s.atoms[0].element = "Xx".into();
+        assert!(s.validate_elements().is_err());
+        assert!(s.to_qc_frame(0, 1).is_none());
+        let err = generate_files(&s, &InputConfig::default(), &ComputeConfig::default())
+            .expect_err("unknown element must be rejected before input export");
+        assert!(err.contains("Xx"));
+    }
+
+    #[test]
+    fn oversized_slab_cleave_fails_without_modifying_structure_and_002_matches_001() {
+        // Equivalent Miller indices (0, 0, 2) must reduce to (0, 0, 1).
+        let mut s001 = Structure::preset(Preset::CsPbI3Perovskite);
+        let mut s002 = Structure::preset(Preset::CsPbI3Perovskite);
+        let d001 = s001.miller_d_spacing(0, 0, 1).expect("d(001)");
+        let d002 = s002.miller_d_spacing(0, 0, 2).expect("d(002)");
+        assert!((d001 - d002).abs() < 1e-9);
+        let n1 = s001.cleave_miller_slab(0, 0, 1, 1, 10.0).expect("(001)");
+        let n2 = s002.cleave_miller_slab(0, 0, 2, 1, 10.0).expect("(002)");
+        assert_eq!(n1, n2);
+
+        // Oversized slab cleave must return Err and leave original bulk structure intact.
+        let mut big = Structure::preset(Preset::CsPbI3Perovskite);
+        big.bake_supercell([4, 4, 4]).expect("64*5 = 320 atoms");
+        let before = big.clone();
+        let err = big
+            .cleave_miller_slab(1, 0, 0, 12, 10.0)
+            .expect_err("320 * 12 = 3840 > MAX_STUDIO_ATOMS must error");
+        assert!(err.contains("limit"));
+        assert_eq!(
+            big, before,
+            "failed cleave must not mutate working structure"
+        );
+    }
+
+    #[test]
+    fn cell_opt_preserves_frozen_atoms_and_relaxes_pressurized_symmetric_crystal() {
+        // Uniformly stretched symmetric cubic CsPbI3: atomic forces cancel by symmetry (fmax ≈ 0)
+        // while hydrostatic pressure is nonzero -> CellOpt must still relax the cell!
+        let mut stretched = Structure::preset(Preset::CsPbI3Perovskite);
+        let mut cell = stretched.cell.expect("cell");
+        for v in &mut cell.vectors {
+            *v = super::structure::scale3(*v, 1.06);
+        }
+        for a in &mut stretched.atoms {
+            a.xyz = super::structure::scale3(a.xyz, 1.06);
+        }
+        stretched.cell = Some(cell);
+        let start_a = cell.parameters()[0];
+        let cfg = ComputeConfig {
+            task: ComputeTask::CellOpt,
+            steps_input: "30".into(),
+            ..ComputeConfig::default()
+        };
+        let res = run_local_calculation(&stretched, &cfg);
+        assert!(
+            res.frames.len() > 1,
+            "stretched symmetric crystal under pressure must not exit at step 0"
+        );
+        let end_a = res.frames.last().unwrap().cell.unwrap().parameters()[0];
+        assert!(
+            end_a < start_a - 0.05,
+            "CellOpt should shrink stretched cell ({start_a:.3} -> {end_a:.3})"
+        );
+
+        // With atom 0 frozen, CellOpt must preserve its exact Cartesian coordinates.
+        stretched.atoms[0].frozen = true;
+        let frozen_xyz = stretched.atoms[0].xyz;
+        let res_frozen = run_local_calculation(&stretched, &cfg);
+        for frame in &res_frozen.frames {
+            let p = frame.coords[0];
+            assert!(
+                super::structure::len3(super::structure::sub3(p, frozen_xyz)) < 1e-9,
+                "frozen atom moved during CellOpt: {frozen_xyz:?} -> {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn compute_view_at_frame_zero_does_not_panic() {
+        let mut studio = Studio::new(
+            None,
+            Structure::preset(Preset::Pt111Slab),
+            Some(Preset::Pt111Slab),
+            None,
+            [1, 1, 1],
+        );
+        studio.page = super::InspectorPage::Compute;
+        let mut res = run_local_calculation(&studio.structure, &ComputeConfig::default());
+        res.active_frame = 0;
+        studio.compute_result = Some(res);
+        // Building the iced view tree at frame 0 must not underflow/panic in debug builds.
+        let _tree = super::view::view(
+            &studio,
+            reshiki::canvas_theme::CanvasTheme::Light,
+            reshiki::canvas_theme::ColorTheme::default(),
+            true,
+        );
     }
 }

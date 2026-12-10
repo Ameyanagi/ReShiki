@@ -864,10 +864,10 @@ impl Structure {
     /// Exact primitive interplanar spacing `d_hkl` in Ångström for Miller indices `(h, k, l)`.
     pub(super) fn miller_d_spacing(&self, h: i32, k: i32, l: i32) -> Option<f64> {
         let cell = self.cell?;
-        if h == 0 && k == 0 && l == 0 {
+        let g = gcd_i64(gcd_i64(i64::from(h), i64::from(k)), i64::from(l));
+        if g == 0 {
             return None;
         }
-        let g = gcd_i64(gcd_i64(i64::from(h), i64::from(k)), i64::from(l));
         let (hr, kr, lr) = (i64::from(h) / g, i64::from(k) / g, i64::from(l) / g);
         let recip = cell.reciprocal()?;
         let n_vec = add3(
@@ -1373,10 +1373,10 @@ impl Structure {
         let Some(cell) = self.cell else {
             return Err("Enable a periodic crystal cell before cleaving a surface slab.".into());
         };
-        if h == 0 && k == 0 && l == 0 {
+        let g_all = gcd_i64(gcd_i64(i64::from(h), i64::from(k)), i64::from(l));
+        if g_all == 0 {
             return Err("Miller indices (h, k, l) cannot all be zero.".into());
         }
-        let g_all = gcd_i64(gcd_i64(i64::from(h), i64::from(k)), i64::from(l));
         let (hr, kr, lr) = (
             i64::from(h) / g_all,
             i64::from(k) / g_all,
@@ -1455,7 +1455,12 @@ impl Structure {
                 let dup = slab_atoms
                     .iter()
                     .any(|a| len3(new_cell.minimum_image(a.xyz, candidate)) < dup_tol);
-                if !dup && slab_atoms.len() < MAX_STUDIO_ATOMS {
+                if !dup {
+                    if slab_atoms.len() >= MAX_STUDIO_ATOMS {
+                        return Err(format!(
+                            "Cleaved slab exceeds the {MAX_STUDIO_ATOMS}-atom limit; reduce layers or bulk cell size."
+                        ));
+                    }
                     slab_atoms.push(Atom3 {
                         element: atom.element.clone(),
                         xyz: candidate,
@@ -1766,15 +1771,30 @@ impl Structure {
         count
     }
 
+    /// Validates that every atom carries a recognized periodic-table symbol (Z = 1..=118).
+    pub(super) fn validate_elements(&self) -> Result<(), String> {
+        for (i, atom) in self.atoms.iter().enumerate() {
+            if lookup_atomic_number(&atom.element).is_none() {
+                return Err(format!(
+                    "Unsupported element `{}` on atom #{}",
+                    atom.element,
+                    i + 1
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn to_qc_frame(&self, charge: i32, multiplicity: u32) -> Option<Frame> {
         if self.atoms.is_empty() {
             return None;
         }
-        let numbers: Vec<u8> = self
+        let numbers: Option<Vec<u8>> = self
             .atoms
             .iter()
-            .map(|a| element_info(&a.element).0.max(1))
+            .map(|a| lookup_atomic_number(&a.element))
             .collect();
+        let numbers = numbers?;
         let positions_angstrom: Vec<[f64; 3]> = self.atoms.iter().map(|a| a.xyz).collect();
         let drawing_atoms: Vec<Option<u64>> = self.atoms.iter().map(|a| a.source).collect();
         let frame = Frame {
@@ -2032,89 +2052,159 @@ fn clean_element(raw: &str) -> String {
     out
 }
 
+/// Exact atomic number lookup against ReShiki's full 118-element periodic table.
+pub(super) fn lookup_atomic_number(symbol: &str) -> Option<u8> {
+    let trimmed = symbol.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    reshiki::chemistry::ELEMENTS
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find_map(|(z, el)| (el.symbol == trimmed).then_some(z as u8))
+}
+
+/// Covalent and van der Waals radii (Å) for Z = 1..=118 (Alvarez 2008 / Mantina–Bondi).
+fn element_radii(z: u8) -> (f32, f32) {
+    const TABLE: [(f32, f32); 118] = [
+        (0.31, 1.20), // 1 H
+        (0.28, 1.40), // 2 He
+        (1.28, 1.82), // 3 Li
+        (0.96, 1.53), // 4 Be
+        (0.84, 1.92), // 5 B
+        (0.76, 1.70), // 6 C
+        (0.71, 1.55), // 7 N
+        (0.66, 1.52), // 8 O
+        (0.57, 1.47), // 9 F
+        (0.58, 1.54), // 10 Ne
+        (1.66, 2.27), // 11 Na
+        (1.41, 1.73), // 12 Mg
+        (1.21, 1.84), // 13 Al
+        (1.11, 2.10), // 14 Si
+        (1.07, 1.80), // 15 P
+        (1.05, 1.80), // 16 S
+        (1.02, 1.75), // 17 Cl
+        (1.06, 1.88), // 18 Ar
+        (2.03, 2.75), // 19 K
+        (1.76, 2.31), // 20 Ca
+        (1.70, 2.11), // 21 Sc
+        (1.60, 2.11), // 22 Ti
+        (1.53, 2.07), // 23 V
+        (1.39, 2.06), // 24 Cr
+        (1.39, 2.05), // 25 Mn
+        (1.32, 2.04), // 26 Fe
+        (1.26, 2.00), // 27 Co
+        (1.24, 1.97), // 28 Ni
+        (1.32, 1.96), // 29 Cu
+        (1.22, 2.01), // 30 Zn
+        (1.22, 1.87), // 31 Ga
+        (1.20, 2.11), // 32 Ge
+        (1.19, 1.85), // 33 As
+        (1.20, 1.90), // 34 Se
+        (1.20, 1.85), // 35 Br
+        (1.16, 2.02), // 36 Kr
+        (2.20, 3.03), // 37 Rb
+        (1.95, 2.49), // 38 Sr
+        (1.90, 2.19), // 39 Y
+        (1.75, 2.16), // 40 Zr
+        (1.64, 2.07), // 41 Nb
+        (1.54, 2.09), // 42 Mo
+        (1.47, 2.09), // 43 Tc
+        (1.46, 2.07), // 44 Ru
+        (1.42, 2.05), // 45 Rh
+        (1.39, 2.05), // 46 Pd
+        (1.45, 2.11), // 47 Ag
+        (1.44, 2.18), // 48 Cd
+        (1.42, 1.93), // 49 In
+        (1.39, 2.17), // 50 Sn
+        (1.39, 2.06), // 51 Sb
+        (1.38, 2.06), // 52 Te
+        (1.39, 1.98), // 53 I
+        (1.40, 2.16), // 54 Xe
+        (2.44, 3.43), // 55 Cs
+        (2.15, 2.68), // 56 Ba
+        (2.07, 2.40), // 57 La
+        (2.04, 2.35), // 58 Ce
+        (2.03, 2.39), // 59 Pr
+        (2.01, 2.29), // 60 Nd
+        (1.99, 2.36), // 61 Pm
+        (1.98, 2.29), // 62 Sm
+        (1.98, 2.33), // 63 Eu
+        (1.96, 2.37), // 64 Gd
+        (1.94, 2.21), // 65 Tb
+        (1.92, 2.29), // 66 Dy
+        (1.92, 2.16), // 67 Ho
+        (1.89, 2.35), // 68 Er
+        (1.90, 2.27), // 69 Tm
+        (1.87, 2.42), // 70 Yb
+        (1.87, 2.21), // 71 Lu
+        (1.75, 2.12), // 72 Hf
+        (1.70, 2.17), // 73 Ta
+        (1.62, 2.10), // 74 W
+        (1.51, 2.17), // 75 Re
+        (1.44, 2.16), // 76 Os
+        (1.41, 2.13), // 77 Ir
+        (1.36, 2.13), // 78 Pt
+        (1.36, 2.14), // 79 Au
+        (1.32, 2.23), // 80 Hg
+        (1.45, 1.96), // 81 Tl
+        (1.46, 2.02), // 82 Pb
+        (1.48, 2.07), // 83 Bi
+        (1.40, 1.97), // 84 Po
+        (1.50, 2.02), // 85 At
+        (1.50, 2.20), // 86 Rn
+        (2.60, 3.48), // 87 Fr
+        (2.21, 2.83), // 88 Ra
+        (2.15, 2.47), // 89 Ac
+        (2.06, 2.45), // 90 Th
+        (2.00, 2.43), // 91 Pa
+        (1.96, 2.41), // 92 U
+        (1.90, 2.39), // 93 Np
+        (1.87, 2.43), // 94 Pu
+        (1.80, 2.44), // 95 Am
+        (1.69, 2.45), // 96 Cm
+        (1.68, 2.44), // 97 Bk
+        (1.68, 2.45), // 98 Cf
+        (1.65, 2.45), // 99 Es
+        (1.67, 2.45), // 100 Fm
+        (1.73, 2.46), // 101 Md
+        (1.76, 2.46), // 102 No
+        (1.61, 2.46), // 103 Lr
+        (1.57, 2.30), // 104 Rf
+        (1.49, 2.30), // 105 Db
+        (1.43, 2.30), // 106 Sg
+        (1.41, 2.30), // 107 Bh
+        (1.34, 2.30), // 108 Hs
+        (1.29, 2.30), // 109 Mt
+        (1.28, 2.30), // 110 Ds
+        (1.21, 2.30), // 111 Rg
+        (1.22, 2.30), // 112 Cn
+        (1.36, 2.30), // 113 Nh
+        (1.43, 2.30), // 114 Fl
+        (1.62, 2.30), // 115 Mc
+        (1.75, 2.30), // 116 Lv
+        (1.65, 2.30), // 117 Ts
+        (1.57, 2.30), // 118 Og
+    ];
+    z.checked_sub(1)
+        .and_then(|idx| TABLE.get(usize::from(idx)).copied())
+        .unwrap_or((1.10, 1.80))
+}
+
 pub(super) fn element_info(symbol: &str) -> (u8, f32, f32) {
-    match symbol {
-        "H" => (1, 0.31, 1.20),
-        "He" => (2, 0.28, 1.40),
-        "Li" => (3, 1.28, 1.82),
-        "Be" => (4, 0.96, 1.53),
-        "B" => (5, 0.84, 1.92),
-        "C" => (6, 0.76, 1.70),
-        "N" => (7, 0.71, 1.55),
-        "O" => (8, 0.66, 1.52),
-        "F" => (9, 0.57, 1.47),
-        "Na" => (11, 1.66, 2.27),
-        "Mg" => (12, 1.41, 1.73),
-        "Al" => (13, 1.21, 1.84),
-        "Si" => (14, 1.11, 2.10),
-        "P" => (15, 1.07, 1.80),
-        "S" => (16, 1.05, 1.80),
-        "Cl" => (17, 1.02, 1.75),
-        "K" => (19, 2.03, 2.75),
-        "Ca" => (20, 1.76, 2.31),
-        "Ti" => (22, 1.60, 2.11),
-        "Cr" => (24, 1.39, 2.06),
-        "Mn" => (25, 1.39, 2.05),
-        "Fe" => (26, 1.32, 2.04),
-        "Co" => (27, 1.26, 2.00),
-        "Ni" => (28, 1.24, 1.97),
-        "Cu" => (29, 1.32, 1.96),
-        "Zn" => (30, 1.22, 2.01),
-        "Br" => (35, 1.20, 1.85),
-        "Ru" => (44, 1.46, 2.07),
-        "Rh" => (45, 1.42, 2.05),
-        "Pd" => (46, 1.39, 2.05),
-        "Ag" => (47, 1.45, 2.11),
-        "I" => (53, 1.39, 1.98),
-        "Cs" => (55, 2.44, 3.43),
-        "Ir" => (77, 1.41, 2.13),
-        "Pt" => (78, 1.36, 2.13),
-        "Au" => (79, 1.36, 2.14),
-        "Pb" => (82, 1.46, 2.02),
-        _ => (6, 1.10, 1.80),
+    if let Some(z) = lookup_atomic_number(symbol) {
+        let (cov, vdw) = element_radii(z);
+        (z, cov, vdw)
+    } else {
+        (0, 1.10, 1.80)
     }
 }
 
 pub(super) fn element_mass(symbol: &str) -> f64 {
-    match symbol {
-        "H" => 1.008,
-        "Li" => 6.94,
-        "Be" => 9.012,
-        "B" => 10.81,
-        "C" => 12.011,
-        "N" => 14.007,
-        "O" => 15.999,
-        "F" => 18.998,
-        "Na" => 22.990,
-        "Mg" => 24.305,
-        "Al" => 26.982,
-        "Si" => 28.085,
-        "P" => 30.974,
-        "S" => 32.06,
-        "Cl" => 35.45,
-        "K" => 39.098,
-        "Ca" => 40.078,
-        "Ti" => 47.867,
-        "Cr" => 51.996,
-        "Mn" => 54.938,
-        "Fe" => 55.845,
-        "Co" => 58.933,
-        "Ni" => 58.693,
-        "Cu" => 63.546,
-        "Zn" => 65.38,
-        "Br" => 79.904,
-        "Ru" => 101.07,
-        "Rh" => 102.91,
-        "Pd" => 106.42,
-        "Ag" => 107.87,
-        "I" => 126.90,
-        "Cs" => 132.91,
-        "Ir" => 192.22,
-        "Pt" => 195.08,
-        "Au" => 196.97,
-        "Pb" => 207.2,
-        _ => 12.0,
-    }
+    lookup_atomic_number(symbol)
+        .and_then(|z| reshiki::chemistry::ELEMENTS.get(usize::from(z)))
+        .map_or(12.011, reshiki::chemistry::Element::average_mass_amu)
 }
 
 pub(super) fn add3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -2164,7 +2254,7 @@ fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
         a = b;
         b = t;
     }
-    a.max(1)
+    a
 }
 
 fn ext_gcd_i64(a: i64, b: i64) -> (i64, i64, i64) {
@@ -2182,6 +2272,9 @@ type UnimodularBasis = ([i64; 3], [i64; 3], [i64; 3]);
 /// `v1` and `v2` span `h*u + k*v + l*w = 0`, and `h*u3[0] + k*u3[1] + l*u3[2] = 1`.
 fn miller_plane_unimodular_basis(h: i64, k: i64, l: i64) -> Result<UnimodularBasis, String> {
     let g_all = gcd_i64(gcd_i64(h, k), l);
+    if g_all == 0 {
+        return Err("Miller indices cannot all be zero.".into());
+    }
     let (h, k, l) = (h / g_all, k / g_all, l / g_all);
     match (h != 0, k != 0, l != 0) {
         (false, false, false) => Err("Miller indices cannot all be zero.".into()),

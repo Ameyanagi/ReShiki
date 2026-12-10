@@ -405,6 +405,8 @@ pub(super) fn try_run_stdio_worker_cancellable(
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
+    original.validate_elements()?;
+
     let Some((exe, args)) = resolve_worker_exe(&config.worker_cmd) else {
         let head = split_command_args(&config.worker_cmd)
             .into_iter()
@@ -859,11 +861,19 @@ pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig
         forces: forces.clone(),
     }];
 
+    const CELL_PRESSURE_TOL_GPA: f64 = 0.05;
+    let cell_converged = |s: &Structure, v: f64| -> bool {
+        if config.task != ComputeTask::CellOpt || s.cell.is_none() {
+            return true;
+        }
+        pressure_of(s, v).is_none_or(|p| p.abs() <= CELL_PRESSURE_TOL_GPA)
+    };
+
     if matches!(config.task, ComputeTask::GeometryOpt | ComputeTask::CellOpt) {
         // Gentle conservative step size keeps both ΔE and Fmax decaying smoothly without oscillation.
         let mut alpha = 0.022_f64;
         for _ in 1..=max_steps {
-            if fmax <= fmax_target {
+            if fmax <= fmax_target && cell_converged(&work, virial) {
                 break;
             }
             let prev_atoms: Vec<[f64; 3]> = work.atoms.iter().map(|a| a.xyz).collect();
@@ -891,15 +901,19 @@ pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig
                 if config.task == ComputeTask::CellOpt
                     && let Some(mut cell) = prev_cell
                 {
-                    let strain = (virial * 0.00010 * (alpha / 0.022)).clamp(-0.004, 0.004);
+                    let strain = (virial * 0.0012 * (alpha / 0.022)).clamp(-0.02, 0.02);
                     let factor = 1.0 + strain;
                     let fracs: Vec<Option<[f64; 3]>> =
                         work.atoms.iter().map(|a| cell.fractional(a.xyz)).collect();
                     for vec in &mut cell.vectors {
                         *vec = scale3(*vec, factor);
                     }
-                    for (atom, frac) in work.atoms.iter_mut().zip(fracs) {
-                        if let Some(f) = frac {
+                    for (atom, (prev_xyz, frac)) in
+                        work.atoms.iter_mut().zip(prev_atoms.iter().zip(fracs))
+                    {
+                        if atom.frozen {
+                            atom.xyz = *prev_xyz;
+                        } else if let Some(f) = frac {
                             atom.xyz = cell.cartesian(f);
                         }
                     }
@@ -925,17 +939,21 @@ pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig
                 work.cell = prev_cell;
                 break;
             }
-            // Wrap periodic coordinates cleanly inside [0, 1) without shifting molecules.
+            // Wrap unfrozen periodic coordinates cleanly inside [0, 1) without moving frozen atoms.
             let frame_coords: Vec<[f64; 3]> = if let Some(cell) = work.cell {
                 work.atoms
                     .iter()
                     .map(|a| {
-                        cell.fractional(a.xyz).map_or(a.xyz, |f| {
-                            cell.cartesian(f.map(|x| {
-                                let w = x.rem_euclid(1.0);
-                                if w > 0.999_999 { 0.0 } else { w }
-                            }))
-                        })
+                        if a.frozen {
+                            a.xyz
+                        } else {
+                            cell.fractional(a.xyz).map_or(a.xyz, |f| {
+                                cell.cartesian(f.map(|x| {
+                                    let w = x.rem_euclid(1.0);
+                                    if w > 0.999_999 { 0.0 } else { w }
+                                }))
+                            })
+                        }
                     })
                     .collect()
             } else {
@@ -953,7 +971,8 @@ pub(super) fn run_local_calculation(original: &Structure, config: &ComputeConfig
         }
     }
 
-    let converged = config.task == ComputeTask::SinglePoint || fmax <= fmax_target;
+    let converged = config.task == ComputeTask::SinglePoint
+        || (fmax <= fmax_target && cell_converged(&work, virial));
     let target_engine = config.target_engine_label(original);
     let executed_backend = "Local Preview (Harmonic+LJ)".to_owned();
     let active_frame = frames.len().saturating_sub(1);

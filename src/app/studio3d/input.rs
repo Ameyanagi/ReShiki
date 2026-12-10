@@ -214,6 +214,7 @@ pub(super) fn generate_files(
     if structure.atoms.is_empty() {
         return Err("Add at least one atom to generate calculation inputs.".into());
     }
+    structure.validate_elements()?;
     let stem = safe_stem(&structure.name);
     match input.format {
         InputFormat::Gaussian | InputFormat::Orca | InputFormat::Gamess | InputFormat::Xyz => {

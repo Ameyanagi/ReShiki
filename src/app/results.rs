@@ -18,6 +18,10 @@ enum Completion {
     Optimization,
     /// Models3d(Generated | Refined | ParentNamed).
     Models3d,
+    /// Studio3d async completions (ImportedFile | ComputeFinished | SavedInput).
+    Studio3d,
+    /// Studio3d document save completion (SavedStudioDoc).
+    Studio3dSave,
     /// Nmr(Finished | Exported).
     Nmr,
     /// Xtb(Event | Palette(Exported)): a calculation's progress and finish,
@@ -104,6 +108,7 @@ impl Completion {
             Self::Engine
             | Self::Optimization
             | Self::Models3d
+            | Self::Studio3d
             | Self::Nmr
             | Self::Xtb
             | Self::Export
@@ -124,6 +129,7 @@ impl Completion {
             | Self::Generic
             | Self::Autosave
             | Self::Save
+            | Self::Studio3dSave
             | Self::FilePrepared
             | Self::ThemeFile
             | Self::PieceLibrary
@@ -180,6 +186,7 @@ fn admission(completion: Completion) -> Admission {
         // pending job is cleared in every modal.
         Completion::Engine
         | Completion::Models3d
+        | Completion::Studio3d
         | Completion::Nmr
         | Completion::Xtb
         | Completion::Export
@@ -224,7 +231,7 @@ fn admission(completion: Completion) -> Admission {
             optimization: true,
             updates_dialog: true,
         },
-        Completion::Save => Admission {
+        Completion::Save | Completion::Studio3dSave => Admission {
             atom_text: true,
             preview: true,
             optimization: true,
@@ -506,7 +513,13 @@ fn completion(message: &Message) -> Option<Completion> {
             | super::models3d::Action::Flatten
             | super::models3d::Action::Layout(..) => None,
         },
-        Message::Studio3d(_) => None,
+        Message::Studio3d(action) => match action {
+            super::studio3d::Action::ImportedFile(..)
+            | super::studio3d::Action::ComputeFinished(..)
+            | super::studio3d::Action::SavedInput(..) => Some(Completion::Studio3d),
+            super::studio3d::Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
+            _ => None,
+        },
         Message::Optimization(action) => {
             use super::optimization::Action;
             match action {
