@@ -586,62 +586,55 @@ pub(super) fn preview_image(
     preview_model(doc, atoms, input, image).map(|_| ())
 }
 
-/// The drawing with one model of every launch atom in launch order: the
-/// drawing's own if it has one, else, for this preview only, one at the input
-/// geometry in place of any model of some of those atoms. A flat drawing, or
-/// a scan of two products, previews in 3D without changing the drawing.
-pub(super) fn with_launch_model<'a>(
-    doc: &'a Document,
+/// The drawing with one model of every launch atom in launch order, for this
+/// preview only: the drawing's own, else one at the input geometry, in place
+/// of any other model of those atoms. A flat drawing, or a scan of two
+/// products, previews in 3D without changing the drawing.
+pub(super) fn with_launch_model(
+    doc: &Document,
     atoms: &[Option<u64>],
     input: &Frame,
-) -> Option<std::borrow::Cow<'a, Document>> {
+) -> Option<Document> {
     use reshiki::models3d::{ForceField, Hydrogen, Model3d, Placed};
-    if doc
-        .models
-        .iter()
-        .any(|model| model.frame_sources() == atoms)
-    {
-        return Some(std::borrow::Cow::Borrowed(doc));
-    }
-    let point =
-        |i: usize| -> Option<[f32; 3]> { Some(input.positions_angstrom.get(i)?.map(|x| x as f32)) };
-    let drawn = atoms.iter().flatten().count();
-    let (mut placed, mut hydrogens, mut order) = (Vec::new(), Vec::new(), Vec::new());
-    for (i, atom) in atoms.iter().enumerate() {
-        let xyz = point(i)?;
-        if let Some(id) = *atom {
-            order.push(placed.len());
-            placed.push(Placed { id, xyz });
-            continue;
-        }
-        // A hydrogen the drawing leaves implicit, on its nearest drawn atom.
-        let parent = atoms
-            .iter()
-            .enumerate()
-            .filter_map(|(j, id)| {
-                let d: f32 = point(j)?
-                    .iter()
-                    .zip(&xyz)
-                    .map(|(a, b)| (a - b).powi(2))
-                    .sum();
-                Some(((*id)?, d))
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))?
-            .0;
-        order.push(drawn + hydrogens.len());
-        hydrogens.push(Hydrogen { parent, xyz });
-    }
-    let mut model = Model3d::new(doc, placed, hydrogens, ForceField::default());
-    // Hydrogens between drawn atoms, as in a scan of two products, keep their
-    // place in the frame.
-    if !order.iter().copied().eq(0..order.len()) {
-        model.frame_atom_order = order;
-    }
     let mut doc = doc.clone();
+    let model = match doc.models.iter().position(|m| m.frame_sources() == atoms) {
+        Some(index) => doc.models.remove(index),
+        None => {
+            let first = *atoms.iter().flatten().next()?;
+            let drawn = atoms.iter().flatten().count();
+            let (mut placed, mut hydrogens, mut order) = (vec![], vec![], vec![]);
+            for (atom, xyz) in atoms.iter().zip(&input.positions_angstrom) {
+                let xyz = xyz.map(|x| x as f32);
+                match *atom {
+                    Some(id) => {
+                        order.push(placed.len());
+                        placed.push(Placed { id, xyz });
+                    }
+                    // A hydrogen the drawing leaves implicit. Its bonds come
+                    // from the frame below; the parent only holds its place.
+                    None => {
+                        order.push(drawn + hydrogens.len());
+                        hydrogens.push(Hydrogen { parent: first, xyz });
+                    }
+                }
+            }
+            let mut model = Model3d::new(&doc, placed, hydrogens, ForceField::default());
+            model.frame_atom_order = order;
+            // The playback's own form: every atom in launch order, bonds
+            // perceived from the frame, no file-only atom order left.
+            crate::app::animation::set_irc_topology(
+                &mut model,
+                &input.numbers,
+                input.positions_angstrom.iter().flatten().copied(),
+            )
+            .ok()?;
+            model
+        }
+    };
     doc.models
         .retain(|old| !reshiki::calculation_model::models_overlap(&model, old));
     doc.models.push(model);
-    Some(std::borrow::Cow::Owned(doc))
+    Some(doc)
 }
 
 fn preview_model<'a>(

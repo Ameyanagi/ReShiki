@@ -1501,6 +1501,13 @@ fn assert_previews_in_3d(app: &mut App, atoms: &[Option<u64>]) {
         preview.models.iter().any(|m| m.frame_sources() == atoms),
         "the preview holds every scan atom in scan order"
     );
+    // A file-only atom order would not survive the preview's own checks.
+    assert!(
+        preview
+            .models
+            .iter()
+            .all(|m| m.frame_atom_order.is_empty() || m.is_file_derived())
+    );
     assert_eq!(
         app.tab.doc.models.len(),
         models,
@@ -1508,15 +1515,72 @@ fn assert_previews_in_3d(app: &mut App, atoms: &[Option<u64>]) {
     );
 }
 
-#[test]
-fn a_scan_on_a_flat_drawing_previews_in_3d() {
+/// A Diels–Alder scan finished on a drawing with no 3D model, as drawn by
+/// hand, so only the scan holds geometry.
+fn flat_scan() -> (App, Vec<Option<u64>>) {
     let mut app = opened(ScanExample::DielsAlder);
     send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
     let serial = app.tab.xtb.scan.as_ref().expect("scan running").serial;
     let scan = replay(&app.tab.doc, ScanExample::DielsAlder);
     let atoms = scan.launch.atoms.clone();
-    // As drawn by hand: no 3D model, so only the scan holds geometry.
     app.tab.doc.models.clear();
+    send(
+        &mut app,
+        TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
+    );
+    assert!(!app.error, "{}", app.status);
+    (app, atoms)
+}
+
+#[test]
+fn a_scan_on_a_flat_drawing_previews_in_3d() {
+    let (mut app, atoms) = flat_scan();
+    assert_previews_in_3d(&mut app, &atoms);
+}
+
+/// Clicking a line on a flat drawing's scan opens the path's 3D box.
+#[test]
+fn a_selected_line_on_a_flat_drawing_opens_the_3d_box() {
+    let (mut app, _) = flat_scan();
+    let result = app.xtb_scan_for(app.tab.doc.reactions[0].arrow).unwrap();
+    let plot = Plot::of(&result).unwrap();
+    let homo = plot.track_at(0, plot.diagram.scan_homo().unwrap()).unwrap();
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Select(Some(homo))),
+    );
+    assert!(!app.error, "{}", app.status);
+    assert!(app.xtb_irc_viewer().is_some(), "{}", app.status);
+    assert!(app.tab.doc.models.is_empty(), "the drawing gains no model");
+}
+
+/// A model of part of the scan, listed before the full one, gives way to it.
+#[test]
+fn the_full_model_wins_over_a_partial_one() {
+    let mut app = opened(ScanExample::DielsAlder);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().expect("scan running").serial;
+    let scan = replay(&app.tab.doc, ScanExample::DielsAlder);
+    let atoms = scan.launch.atoms.clone();
+    assert!(
+        app.tab
+            .doc
+            .models
+            .iter()
+            .any(|m| m.frame_sources() == atoms),
+        "the example has the full model"
+    );
+    let first = atoms.iter().flatten().copied().next().unwrap();
+    let part = reshiki::models3d::Model3d::new(
+        &app.tab.doc,
+        vec![reshiki::models3d::Placed {
+            id: first,
+            xyz: [0.; 3],
+        }],
+        vec![],
+        Default::default(),
+    );
+    app.tab.doc.models.insert(0, part);
     send(
         &mut app,
         TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
