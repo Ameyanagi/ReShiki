@@ -254,11 +254,17 @@ pub(super) fn region_with_smoothing(
                 || contour.twice_area.abs() >= f64::from(min_width) * contour.perimeter)
         {
             // A small loop has no room for a local smoothing window.
-            let smoothed = (radius > 0. && contour.perimeter >= 12. * radius)
-                .then(|| smooth_contour(&contour.points, radius));
+            // Re-normalize smoothed vertices to f32 and drop duplicates so guarded()
+            // always receives finite, f32-representable, distinct adjacent knots.
+            let smoothed = (radius > 0. && radius.is_finite() && contour.perimeter >= 12. * radius)
+                .then(|| {
+                    let mut p = clean(&smooth_contour(&contour.points, radius));
+                    strip_seam(&mut p);
+                    p
+                });
             let points = smoothed
                 .as_deref()
-                .filter(|points| !intersects(points, true))
+                .filter(|points| points.len() >= 3 && !intersects(points, true))
                 .unwrap_or(&contour.points);
             out.extend(guarded(points, error, true));
         }
@@ -266,18 +272,31 @@ pub(super) fn region_with_smoothing(
     out
 }
 
-fn smooth_contour(points: &[V], radius: f64) -> Vec<V> {
+fn smooth_contour(points: &[V], radius: f64) -> Vec<[f32; 2]> {
     let mut arc = vec![0.; points.len() + 1];
     for (i, &point) in points.iter().enumerate() {
         arc[i + 1] = arc[i] + (points[(i + 1) % points.len()] - point).length();
     }
     let perimeter = arc[points.len()];
+    if !perimeter.is_finite() || perimeter <= 0.0 {
+        return Vec::new();
+    }
     let sample = |distance: f64| {
         let distance = distance.rem_euclid(perimeter);
-        let i = arc[..points.len()].partition_point(|&at| at <= distance) - 1;
+        // Tiny negative offsets can wrap to exact `perimeter`, where a short
+        // closing edge lost in cumulative addition would otherwise divide 0/0.
+        let distance = if distance >= perimeter { 0.0 } else { distance };
+        let i = arc[..points.len()]
+            .partition_point(|&at| at <= distance)
+            .saturating_sub(1);
         let a = points[i];
         let b = points[(i + 1) % points.len()];
-        a + (b - a) * ((distance - arc[i]) / (arc[i + 1] - arc[i]))
+        let seg = arc[i + 1] - arc[i];
+        if seg > 0.0 {
+            a + (b - a) * ((distance - arc[i]) / seg)
+        } else {
+            a
+        }
     };
     points
         .iter()
@@ -290,7 +309,9 @@ fn smooth_contour(points: &[V], radius: f64) -> Vec<V> {
             let weight = ((point - before).unit().dot((after - point).unit()) + 0.5).clamp(0., 1.);
             let near = sample(at - radius / 2.) + sample(at + radius / 2.);
             let average = (before + after + near * 4. + point * 6.) * (1. / 16.);
-            point + (average - point) * weight
+            let smoothed = point + (average - point) * weight;
+            let p = smoothed.point();
+            [p.x, p.y]
         })
         .collect()
 }
@@ -382,6 +403,12 @@ fn guarded(p: &[V], error: f32, cyclic: bool) -> Vec<PathCommand> {
     if p.len() < 3 {
         return polygon(p, cyclic);
     }
+    debug_assert!(
+        p.iter()
+            .all(|v| v.x.is_finite() && v.y.is_finite() && *v == v.rounded())
+    );
+    debug_assert!(p.windows(2).all(|w| w[0] != w[1]));
+    debug_assert!(!cyclic || p.first() != p.last());
     let error = f64::from(error.max(0.0));
     let simple = !intersects(p, cyclic);
     let mut k = prepare(p, error, cyclic);
@@ -614,8 +641,10 @@ fn chord_parameters(k: &[Knot]) -> Vec<f64> {
         length += (w[1].p - w[0].p).length();
         *u = length;
     }
-    for u in &mut t[1..] {
-        *u /= length;
+    if length > 0.0 {
+        for u in &mut t[1..] {
+            *u /= length;
+        }
     }
     t
 }
@@ -691,10 +720,18 @@ impl Span {
             let chord2 = (k[1].p - k[0].p).norm2();
             // Disjoint half-chord disks keep even the rounded control edges apart.
             let handle = |knot: Knot, dir: V| {
+                if !chord2.is_finite() || chord2 <= 0.0 {
+                    return 0.0;
+                }
                 let mut len = (chord2.sqrt() / 3.0).min(knot.max_handle);
-                while [-len, len]
-                    .iter()
-                    .any(|&h| ((knot.p + dir * h).rounded() - knot.p).norm2() >= chord2 * 0.25)
+                if !len.is_finite() {
+                    return 0.0;
+                }
+                let limit = chord2 * 0.25;
+                while len > 0.0
+                    && [-len, len]
+                        .iter()
+                        .any(|&h| ((knot.p + dir * h).rounded() - knot.p).norm2() >= limit)
                 {
                     len *= 0.5;
                 }
@@ -802,8 +839,19 @@ fn fit_chain(k: &[Knot], error: f64, seam: bool, out: &mut Vec<PathCommand>) {
             };
             let curve = Cubic([a.p, (a.p + left).rounded(), (d.p - right).rounded(), d.p]);
             let (err, split) = worst(sub, &span.t, curve, tol2);
-            // A small point error can still hide a loop between samples.
-            if err > tol2 || !curve.valid_controls() {
+            // A 2-knot span cannot be subdivided further; fall back to a straight
+            // segment if its rounded controls ever fail validation so this loop
+            // always terminates.
+            if sub.len() <= 2 {
+                if curve.valid_controls() {
+                    commands.push(curve.command());
+                } else {
+                    commands.push(PathCommand::Line(d.p.point()));
+                }
+                cuts.push(None);
+            } else if err > tol2 || !curve.valid_controls() {
+                // A small point error can still hide a loop between samples.
+                let split = split.clamp(1, sub.len() - 2);
                 cuts.push(Some(span.first + split));
             } else if curve.controls_outside_samples(sub, error) {
                 // A long arch can put both controls beyond the drawing bounds.
@@ -869,7 +917,11 @@ impl Edge {
     fn distance2(self, point: V) -> f64 {
         let ab = self.b - self.a;
         let ap = point - self.a;
-        let t = (ab.dot(ap) / ab.norm2()).clamp(0.0, 1.0);
+        let ab2 = ab.norm2();
+        if ab2 <= 0.0 {
+            return ap.norm2();
+        }
+        let t = (ab.dot(ap) / ab2).clamp(0.0, 1.0);
         (ap - ab * t).norm2()
     }
     fn xmin(self) -> f64 {
