@@ -176,7 +176,6 @@ pub enum Action {
     RunCompute,
     RunLocalPreview,
     CancelCompute,
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
     SetInputFormat(InputFormat),
     SetQcJob(QcJob),
@@ -1726,94 +1725,71 @@ impl App {
         studio.active_slider = None;
         let source_geom_id = studio.geometry_state_id;
 
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let use_worker = !force_local && studio.compute.worker_is_available();
-            let tab_id = self.tab.id;
-            studio.cancel_compute_if_running("Replaced by newer run");
-            studio.compute_job_id = studio.compute_job_id.wrapping_add(1);
-            let job_id = studio.compute_job_id;
-            let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            studio.compute_cancel = Some(cancel_flag.clone());
-            studio.compute_running = true;
-            studio.compute_is_worker = use_worker;
-            studio.compute_source_state_id = Some(source_geom_id);
-            if use_worker {
-                studio.compute.worker_status = "Running MLIP worker…".into();
-                studio.status = format!(
-                    "Running {} in background…",
-                    studio.compute.target_engine_label(&studio.structure)
-                );
-            } else {
-                studio.status = format!(
-                    "Running local preview ({}) in background…",
-                    studio.compute.task.label()
-                );
-            }
-            let structure = studio.structure.clone();
-            let config = studio.compute.clone();
-            Task::perform(
-                async move {
-                    let (tx, rx) = iced::futures::channel::oneshot::channel();
-                    std::thread::spawn(move || {
-                        let res = if use_worker {
-                            compute::try_run_stdio_worker_cancellable(
-                                &structure,
-                                &config,
-                                Some(cancel_flag),
-                            )
-                        } else {
-                            compute::run_local_calculation_cancellable(
-                                &structure,
-                                &config,
-                                Some(&cancel_flag),
-                            )
-                        };
-                        let _ = tx.send(res);
-                    });
-                    rx.await
-                        .unwrap_or_else(|_| Err("Compute thread terminated".into()))
-                },
-                move |res| {
-                    Message::Tab(
-                        tab_id,
-                        Box::new(Message::Studio3d(Action::ComputeFinished(
-                            tab_id,
-                            job_id,
-                            source_geom_id,
-                            use_worker,
-                            res,
-                        ))),
-                    )
-                },
-            )
+        let use_worker = !force_local && studio.compute.worker_is_available();
+        let tab_id = self.tab.id;
+        studio.cancel_compute_if_running("Replaced by newer run");
+        studio.compute_job_id = studio.compute_job_id.wrapping_add(1);
+        let job_id = studio.compute_job_id;
+        let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        studio.compute_cancel = Some(cancel_flag.clone());
+        studio.compute_running = true;
+        studio.compute_is_worker = use_worker;
+        studio.compute_source_state_id = Some(source_geom_id);
+        if use_worker {
+            studio.compute.worker_status = "Running MLIP worker…".into();
+            studio.status = format!(
+                "Running {} in background…",
+                studio.compute.target_engine_label(&studio.structure)
+            );
+        } else {
+            studio.status = format!(
+                "Running local preview ({}) in background…",
+                studio.compute.task.label()
+            );
         }
+        let structure = studio.structure.clone();
+        let config = studio.compute.clone();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let future = async move {
+            let (tx, rx) = iced::futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                let res = if use_worker {
+                    compute::try_run_stdio_worker_cancellable(
+                        &structure,
+                        &config,
+                        Some(cancel_flag),
+                    )
+                } else {
+                    compute::run_local_calculation_cancellable(
+                        &structure,
+                        &config,
+                        Some(&cancel_flag),
+                    )
+                };
+                let _ = tx.send(res);
+            });
+            rx.await
+                .unwrap_or_else(|_| Err("Compute thread terminated".into()))
+        };
 
         #[cfg(target_arch = "wasm32")]
-        {
-            match compute::run_local_calculation_cancellable(
-                &studio.structure,
-                &studio.compute,
-                None,
-            ) {
-                Ok(result) => {
-                    let final_idx = result.active_frame;
-                    let final_fmax = result.current_frame().map_or(0.0, |f| f.fmax_ev_a);
-                    studio.status = if result.converged {
-                        format!("Converged in {final_idx} steps (Fmax {final_fmax:.3} eV/Å)")
-                    } else {
-                        format!("Stopped at step {final_idx} (Fmax {final_fmax:.3} eV/Å)")
-                    };
-                    studio.compute_source_state_id = Some(source_geom_id);
-                    studio.compute_result = Some(result);
-                }
-                Err(err) => {
-                    studio.compute_source_state_id = None;
-                    studio.status = err;
-                }
-            }
-            Task::none()
-        }
+        let future = async move {
+            compute::run_local_calculation_async(&structure, &config, Some(&cancel_flag)).await
+        };
+
+        Task::perform(future, move |res| {
+            Message::Tab(
+                tab_id,
+                Box::new(Message::Studio3d(Action::ComputeFinished(
+                    tab_id,
+                    job_id,
+                    source_geom_id,
+                    use_worker,
+                    res,
+                ))),
+            )
+        })
     }
 }
 
