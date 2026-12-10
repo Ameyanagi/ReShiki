@@ -2478,8 +2478,10 @@ mod tests {
         let mut s = Structure::preset(Preset::Pt111Slab);
         assert!(s.frozen_count() > 0);
         let cfg = ComputeConfig::default();
-        let mut inp = InputConfig::default();
-        inp.format = InputFormat::Vasp;
+        let mut inp = InputConfig {
+            format: InputFormat::Vasp,
+            ..InputConfig::default()
+        };
         let vasp = generate_files(&s, &inp, &cfg).expect("vasp");
         assert!(vasp[0].text.contains("Selective dynamics"));
         assert!(vasp[0].text.contains("F F F"));
