@@ -1,0 +1,45 @@
+{
+  "input": {
+    "atoms": [1, 2, 3, 4],
+    "charge": 0,
+    "doc": {
+      "annotations": [],
+      "arrows": [],
+      "atom_labels": {"carbons": "skeletal", "hydrogens": true, "stereo": false},
+      "atoms": [
+        {"aromatic": false, "charge": 0, "element": "Ce", "explicit_h": 0, "id": 1, "isotope": 0, "label_h": 0, "map_num": 0, "no_implicit": false, "position": {"x": 0.0, "y": 0.0}, "radical_electrons": 0, "stereo": null},
+        {"aromatic": false, "charge": 0, "element": "F", "explicit_h": 0, "id": 2, "isotope": 0, "label_h": 0, "map_num": 0, "no_implicit": false, "position": {"x": 42.0, "y": 0.0}, "radical_electrons": 0, "stereo": null},
+        {"aromatic": false, "charge": 0, "element": "F", "explicit_h": 0, "id": 3, "isotope": 0, "label_h": 0, "map_num": 0, "no_implicit": false, "position": {"x": -21.000001907348633, "y": 36.37306594848633}, "radical_electrons": 0, "stereo": null},
+        {"aromatic": false, "charge": 0, "element": "F", "explicit_h": 0, "id": 4, "isotope": 0, "label_h": 0, "map_num": 0, "no_implicit": false, "position": {"x": -20.999996185302734, "y": -36.373069763183594}, "radical_electrons": 0, "stereo": null}
+      ],
+      "bonds": [
+        {"a": 1, "b": 2, "color": [0, 0, 0], "display": "plain", "double_position": "auto", "order": 1, "stereo": null, "stereo_atoms": [], "z_order": 0},
+        {"a": 1, "b": 3, "color": [0, 0, 0], "display": "plain", "double_position": "auto", "order": 1, "stereo": null, "stereo_atoms": [], "z_order": 0},
+        {"a": 1, "b": 4, "color": [0, 0, 0], "display": "plain", "double_position": "auto", "order": 1, "stereo": null, "stereo_atoms": [], "z_order": 0}
+      ],
+      "drawing_style": {
+        "bold_width_pt": 2.0,
+        "bond_length_pt": 14.399999618530273,
+        "bond_length_world": 42.0,
+        "bond_spacing_ratio": 0.18000000715255737,
+        "crossing_clearance_pt": 0.800000011920929,
+        "font_family": "Arial",
+        "font_size_pt": 10.0,
+        "hash_spacing_pt": 2.5,
+        "line_width_pt": 0.6000000238418579,
+        "margin_width_pt": 1.600000023841858,
+        "name": "JACS / ACS",
+        "png_dpi": 1200
+      },
+      "graphics": [],
+      "groups": [],
+      "version": 15
+    },
+    "threads": 65,
+    "unpaired": 0
+  },
+  "expected": {
+    "atom": 1,
+    "error": "xTB not started · Can't build a starting 3D structure for Ce (cerium): g-xTB stopped: xTB input: expected 1 to 64 threads."
+  }
+}

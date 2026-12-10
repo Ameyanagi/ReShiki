@@ -15,12 +15,21 @@
     "dist"
   ],
   "type": "module",
-  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "sideEffects": [
+    "./src/viewer.js"
+  ],
   "types": "./src/index.d.ts",
   "exports": {
     ".": {
       "types": "./src/index.d.ts",
       "default": "./src/index.js"
+    },
+    "./viewer": {
+      "types": "./src/viewer.d.ts",
+      "default": "./src/viewer.js"
     },
     "./reshiki_web_bg.wasm": "./dist/wasm/reshiki_web_bg.wasm"
   },

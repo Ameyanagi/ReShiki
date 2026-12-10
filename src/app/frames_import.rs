@@ -9,7 +9,7 @@ use super::{
 };
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::canvas;
-use iced::widget::{Column, column, container, row, scrollable, text};
+use iced::widget::{Column, column, container, rich_text, row, scrollable, text};
 use iced::{Alignment, Element, Length, Task, mouse};
 use reshiki::qcdata::{
     self, CalcResult, Frame, MAX_SAVED_CONFORMERS, Provenance, Source, Status, Trajectory,
@@ -17,7 +17,8 @@ use reshiki::qcdata::{
 use reshiki::qcread::{self, Format, QcFile};
 use std::path::PathBuf;
 
-mod calculation_stereo;
+use reshiki::calculation_stereo;
+pub(super) use reshiki::calculation_stereo::drawing;
 
 /// Geometry used when opening a whole job.
 pub(super) fn job_step(job: &qcread::Job) -> Option<&qcread::Step> {
@@ -722,6 +723,7 @@ impl App {
         } else {
             "Up to 32 frames, the lowest in energy, are kept with the molecule and saved in the file."
         };
+        let import_key = super::shortcuts::keys(Modifiers::COMMAND, "Enter");
         let message = if job_rows {
             let result_at_earlier_geometry = file
                 .file
@@ -735,13 +737,13 @@ impl App {
                 ""
             };
             format!(
-                "Job {} of {} opens{geometry}. ⌘Return imports.",
+                "Job {} of {} opens{geometry}. {import_key} imports.",
                 index + 1,
                 file.count()
             )
         } else {
             format!(
-                "{frame_name} {} of {} opens{}. ⌘Return imports.",
+                "{frame_name} {} of {} opens{}. {import_key} imports.",
                 index + 1,
                 steps.len(),
                 match (dialog.choice, energies.as_ref()) {
@@ -761,7 +763,10 @@ impl App {
             )
         };
         let footer = row![
-            text(message).size(12).style(muted_text).width(Length::Fill),
+            rich_text(super::shortcuts::spans(&message))
+                .size(12)
+                .style(muted_text)
+                .width(Length::Fill),
             accessible_command("frames-cancel", "Cancel", "Cancel").on_press(send(Action::Close)),
             reshiki::accessibility::button("frames-import", "Import", text("Import").size(12))
                 .padding([7, 18])
@@ -1086,33 +1091,6 @@ fn record(text: &str, index: usize) -> Option<String> {
     records.into_iter().nth(index)
 }
 
-/// A drawing whose 3D model is `frame`, as program outputs open.
-pub(super) fn drawing(frame: &Frame) -> Result<(reshiki::document::Document, Vec<String>), String> {
-    let mut xyz = format!("{}\n\n", frame.numbers.len());
-    for (number, [x, y, z]) in frame.numbers.iter().zip(&frame.positions_angstrom) {
-        xyz.push_str(&format!("{number} {x} {y} {z}\n"));
-    }
-    let (mut doc, warnings) = reshiki::crystal::read("xyz", &xyz).map_err(|e| e.to_string())?;
-    if let Some(model) = doc
-        .models
-        .first()
-        .filter(|m| m.atoms.len() == frame.numbers.len())
-    {
-        let isotopes: Vec<_> = model
-            .atoms
-            .iter()
-            .zip(&frame.isotopes)
-            .map(|(atom, isotope)| (atom.id, *isotope))
-            .collect();
-        for (id, isotope) in isotopes {
-            if let Some(atom) = doc.atom_mut(id) {
-                atom.isotope = u32::from(isotope);
-            }
-        }
-    }
-    Ok((doc, warnings))
-}
-
 /// Keep the XYZ reader's perceived bonds, but fold ordinary bonded hydrogens
 /// into atom labels and keep their original 3D positions.
 pub(super) fn fold_calculation_hydrogens(doc: &mut reshiki::document::Document, frame: &Frame) {
@@ -1341,7 +1319,8 @@ fn ensemble(
         .ok_or("the file gives no energy for some frames")?;
     let chosen = &steps.get(index).ok_or("no such frame")?.frame;
     let first = doc.atoms.first().ok_or("the file has no atoms")?.id;
-    let mut launch = reshiki::science::launch(doc, first, chosen.charge, chosen.multiplicity)
+    // The file's frames are the whole model, which may hold a complex.
+    let mut launch = reshiki::science::launch_model(doc, first, chosen.charge, chosen.multiplicity)
         .map_err(|e| e.to_string().to_lowercase())?;
     let same = launch.frame.numbers == chosen.numbers
         && launch.frame.isotopes == chosen.isotopes
@@ -1424,6 +1403,7 @@ fn ensemble(
         dipole_e_bohr: None,
         bond_orders: vec![],
         orbitals: None,
+        excited_states: Vec::new(),
         vibrations: None,
         thermo: None,
         trajectory: Some(trajectory),

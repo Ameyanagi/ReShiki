@@ -215,10 +215,9 @@ Everything else in the file —
 bibliography, reflections, other data blocks, other XYZ properties or PDB
 records — is read past and not kept, so a saved drawing stays small.
 
-Saved drawings without ORTEP settings use document version 30 (31 with custom
-reaction-label gaps), which retains distance-derived
+Saved drawings use document version 30 or later, which retains distance-derived
 bond provenance even after the cell is removed. Atom labels on a model, and plain XYZ models
-without a unit cell or site records, require version 33.
+without a unit cell or site records, require version 33 or later.
 ReShiki 0.13.0 and earlier
 cannot open these files; their newer-version message asks for an update.
 Version 29 crystals still open and acquire provenance from their live cells.

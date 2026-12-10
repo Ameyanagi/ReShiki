@@ -157,7 +157,7 @@ Grids, meshes and animation frames are never saved.
   motion when not drawn and shown for review.
 - Pipeline (MIT OR Apache-2.0, written from the papers): endpoints built in 3D and optimized with
   xTB, superimposed by the atom map → IDPP interpolation (Smidstrup et al. 2014) → climbing-image
-  NEB on GFN2-xTB gradients (10 to 20 images) → P-RFO saddle refinement with the analytic
+  NEB on GFN2-xTB gradients (10 to 24 images) → P-RFO saddle refinement with the analytic
   Hessian and Bofill updates → frequency check (exactly one imaginary) → IRC in both directions,
   which must connect reactant and product.
 - Path tab in the results palette: energy profile, clickable images, path animation, and a TS
@@ -167,8 +167,10 @@ Grids, meshes and animation frames are never saved.
   QST2, QST3 and IRC; ORCA `OptTS Freq` with the xTB Hessian written as an ORCA `.hess` file
   (`InHess Read`), NEB-TS and IRC; GAMESS `RUNTYP=SADPOINT`. Keywords are checked against the
   current manuals and permissively licensed sample files before release.
-- Limits: up to 120 atoms; intramolecular and 1 → 2 / 2 → 1 reactions first. Saved: the TS
-  frame, both endpoints, path energies and settings; path images, IRC points and the Hessian are
+- Limits: up to 120 atoms; intramolecular, 1 → 2, 2 → 1 and 2 → 2 reactions. A 2 → 2 search
+  starts from an encounter complex of the two reactants, added to the drawing as a 3D model; the
+  barrier is reported from the separated species, with the complex barrier as a note. Saved: the TS
+  frame, both endpoints, path energies, a 2 → 2 search's separated reference and settings; path images, IRC points and the Hessian are
   recomputed or regenerated on export.
 - Validation: known reactions (Claisen, Diels–Alder, SN2, HCN → HNC) give one imaginary mode and
   an IRC that connects; barriers compared with NEB references driven by xtb where available;

@@ -254,6 +254,13 @@ impl ScfSettings {
             fixed_atoms: vec![],
         }
     }
+
+    /// The SCF's primitive-pair overlap screening, as
+    /// [`XtbSettings::primitive_cutoff`] gives it.
+    pub fn primitive_cutoff(&self, method: Method, conventions: Conventions) -> f64 {
+        self.xtb_settings(method, conventions, None, None)
+            .primitive_cutoff()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -806,6 +813,7 @@ impl Computed {
             dipole_e_bohr: self.dipole_e_bohr,
             bond_orders: self.bond_orders.clone().unwrap_or_default(),
             orbitals: self.orbitals.clone(),
+            excited_states: Vec::new(),
             vibrations: self.vibrations.as_ref().map(|v| Vibrations {
                 frequencies_cm1: v.frequencies_cm1.clone(),
                 ir_intensities_km_mol: v.ir_intensities_km_mol.clone().unwrap_or_default(),

@@ -1,10 +1,41 @@
 //! Conformers in energy order, with thermal populations and XYZ labels.
 
 use reshiki_io::qc_input::write_xyz_trajectory;
+use reshiki_model::{document::Document, molecule_names, reactions::review};
 use reshiki_qcdata::{Frame, Trajectory};
 
 use super::rows::{RowStatistics, statistics};
 const NO_SAVED_POSITIONS: &str = "This result has no saved conformer positions.";
+
+/// The export title and its cleaned file stem, shared by the desktop and CLI.
+pub fn export_name(
+    doc: &Document,
+    atoms: &[u64],
+    stem: Option<String>,
+    numbers: &[u8],
+) -> (String, String) {
+    molecule_names::label(doc, atoms)
+        .map(|caption| caption.text.trim().to_owned())
+        .and_then(export_stem)
+        .or_else(|| stem.and_then(export_stem))
+        .or_else(|| {
+            let mut counts = review::Counts::new();
+            for &number in numbers {
+                *counts.entry((number, 0)).or_default() += 1;
+            }
+            export_stem(review::formula(&counts))
+        })
+        .unwrap_or_else(|| ("Molecule".into(), "Molecule".into()))
+}
+
+fn export_stem(title: String) -> Option<(String, String)> {
+    let stem = title
+        .chars()
+        .filter(|c| (!c.is_control() || c.is_whitespace()) && !r#"<>:"/\|?*"#.contains(*c))
+        .collect::<String>();
+    let stem = stem.split_whitespace().collect::<Vec<_>>().join("-");
+    (!stem.is_empty()).then_some((title, stem))
+}
 
 /// Export every saved conformer as XYZ, lowest energy first.
 pub fn xyz(path: Option<&Trajectory>, title: &str) -> Result<String, String> {

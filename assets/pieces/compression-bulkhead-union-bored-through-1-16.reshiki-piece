@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-bulkhead-union-bored-through-1-16",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-bulkhead-union-bored-through",
   "variant": {
     "connection": "1/16 in compression",
@@ -186,7 +186,7 @@
       "id": "left-nut-outline",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M-9.8 3.04L-10.916 4L-14.884 4L-16 3.04L-16 0.79375M-16 -0.79375L-16 -3.04L-14.884 -4L-10.916 -4L-9.8 -3.04",
       "depth": 6,
       "when": {
@@ -199,7 +199,7 @@
       "id": "left-mouth-rim",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-14.76 0.79375L-16 0.79375M-14.76 -0.79375L-16 -0.79375",
       "depth": 6,
       "when": {
@@ -212,7 +212,7 @@
       "id": "left-exterior-back-seam",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M-9.8 3.04L-9.8 -3.04",
       "when": {
         "view": [
@@ -225,7 +225,7 @@
       "id": "left-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-10.916 4L-10.916 -4M-14.884 4L-14.884 2.08M-14.884 -2.08L-14.884 -4",
       "when": {
         "view": [
@@ -233,25 +233,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-11.116 3.7L-14.684 3.7L-14.084 2.9L-11.716 2.9Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "right-neck",
@@ -308,7 +289,7 @@
       "id": "right-nut-outline",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M9.8 -3.04L10.916 -4L14.884 -4L16 -3.04L16 -0.79375M16 0.79375L16 3.04L14.884 4L10.916 4L9.8 3.04",
       "depth": 6,
       "when": {
@@ -321,7 +302,7 @@
       "id": "right-mouth-rim",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M14.76 -0.79375L16 -0.79375M14.76 0.79375L16 0.79375",
       "depth": 6,
       "when": {
@@ -334,7 +315,7 @@
       "id": "right-exterior-back-seam",
       "layer": "front",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M9.8 -3.04L9.8 3.04",
       "when": {
         "view": [
@@ -347,7 +328,7 @@
       "id": "right-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M10.916 -4L10.916 4M14.884 -4L14.884 -2.08M14.884 2.08L14.884 4",
       "when": {
         "view": [
@@ -357,29 +338,10 @@
       "depth": 5
     },
     {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M11.116 -3.7L14.684 -3.7L14.084 -2.9L11.716 -2.9Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
-    },
-    {
       "id": "through-section-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-4.4 3.19375L-3.7 3.89375M3.7 3.19375L4.4 3.89375M-4.4 -3.19375L-3.7 -3.89375M3.7 -3.19375L4.4 -3.89375",
       "when": {
         "view": [
@@ -387,6 +349,19 @@
         ]
       },
       "depth": 5
+    },
+    {
+      "id": "bored-through-indicator",
+      "layer": "front",
+      "depth": 7,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-15.314 0H-12.709M-10.743 0H-8.137M-6.171 0H-3.566M-1.6 0H1.006M2.971 0H5.577M7.543 0H10.149M12.114 0H14.72",
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [],

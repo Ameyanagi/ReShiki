@@ -21,6 +21,18 @@ impl App {
         self.sync_bonds();
     }
 
+    /// Reveal a newly placed figure in the paper left by the inspector.
+    pub(super) fn select_placed_figure(&mut self, ids: Vec<u64>) {
+        let width = self.inspector_docked_width();
+        let viewport = self.viewport;
+        self.set_selection(ids);
+        self.preserve_inspector_page_position(width, viewport);
+        if let Some((lo, hi)) = reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+        {
+            self.reveal_placed_figure(lo, hi);
+        }
+    }
+
     pub(super) fn add_frame(&mut self, kind: reshiki::graphics::GraphicKind) {
         if self.refuse_model_view_geometry() {
             return;
@@ -190,9 +202,9 @@ impl App {
         if self.refuse_model_view_geometry() {
             return;
         }
-        let part = editing::selection(&self.tab.doc, &self.tab.selected);
         let before = self.tab.doc.clone();
-        self.tab.selected = editing::append(&mut self.tab.doc, &part, Point::new(28.0, 28.0));
+        let ids = self.tab.selected.clone();
+        self.tab.selected = editing::duplicate(&mut self.tab.doc, &ids, Point::new(28.0, 28.0));
         self.changed(before);
         self.tool = Tool::Select;
     }
@@ -265,12 +277,7 @@ impl App {
     }
     /// Pointer-picked bonds still use endpoints for movement and styling.
     pub(super) fn selected_bond(&self) -> Option<(u64, u64)> {
-        self.tab.selected_bond.and_then(|((a, b), epoch)| {
-            (epoch == self.tab.file_epoch
-                && matches!(self.tab.selected.as_slice(), [x, y] if (*x == a && *y == b) || (*x == b && *y == a))
-                && self.tab.doc.bond_between(a, b).is_some())
-            .then_some((a, b))
-        })
+        self.tab.picked_bond()
     }
     pub(super) fn delete_bond(&mut self, a: u64, b: u64) {
         let before = self.tab.doc.clone();

@@ -1,4 +1,5 @@
 use super::{super::plan::Step, *};
+use crate::app::xtb::level::Level;
 use crate::app::xtb::ts::{self as transition, job};
 use crate::app::xtb::{self, CalcTask, state};
 use iced::futures::{StreamExt, channel::mpsc};
@@ -6,6 +7,8 @@ use reshiki::{
     geometry::{Client, ForceField, Mode, Prepared},
     qcdata,
     science::{self, Launch},
+    ts_search::{finish_scheme_report, launch::drawn_bonds},
+    xtb_data::arrow as arrow_data,
 };
 use reshiki_xtb_jobs::run as driver;
 use std::{
@@ -15,9 +18,10 @@ use std::{
 };
 
 pub(super) struct Request {
+    pub(super) drawings: Drawings,
     pub plan: Plan,
     pub options: Vec<StepOptions>,
-    pub method: XtbMethod,
+    pub level: Level,
     pub inputs: Vec<Result<Option<TsInput>, String>>,
     pub threads: u32,
     pub retry: Option<usize>,
@@ -26,6 +30,10 @@ pub(super) struct Request {
 }
 
 pub(super) fn start(request: Request, cancel: Cancel) -> mpsc::UnboundedReceiver<Event> {
+    #[cfg(test)]
+    if let Some(events) = tests::take_fake_run(&request, &cancel) {
+        return events;
+    }
     let (tx, rx) = mpsc::unbounded();
     let serial = request.serial;
     let failure_tx = tx.clone();
@@ -95,16 +103,17 @@ struct TransitionComputed {
 struct SpeciesJob<'a> {
     index: usize,
     species: &'a super::super::plan::Species,
-    method: XtbMethod,
+    level: Level,
     frequencies: bool,
     cached: Option<SpeciesValue>,
 }
 
 struct TransitionJob<'a> {
+    drawings: Drawings,
     input: &'a TsInput,
     optimized: Option<Launch>,
     arrow: u64,
-    method: XtbMethod,
+    level: Level,
     free: bool,
 }
 
@@ -122,7 +131,7 @@ trait Backend {
         &mut self,
         job: TransitionJob<'_>,
         cancel: &Cancel,
-        progress: &mut dyn FnMut(job::Event),
+        progress: &mut dyn FnMut(job::Progress),
     ) -> Result<TransitionComputed, String>;
 }
 
@@ -204,8 +213,9 @@ fn endpoint_value(
     options: StepOptions,
     minima: &Minima,
 ) -> StepValue {
-    let mut value = StepValue::empty(step.arrow, request.method);
-    value.transition_state_requested = options.transition_state();
+    let mut value = StepValue::empty(step.arrow, request.level);
+    value.transition_state_requested =
+        options.transition_state() || plan::skipped_barrier(step).is_some();
     let sum = |terms: &[super::super::plan::Term], free| {
         super::super::plan::sum_energy(terms.iter().copied(), |index| {
             species_energy(minima.values.get(&index)?, free)
@@ -267,7 +277,10 @@ fn calculate(
     cancel: &Cancel,
     mut emit: impl FnMut(EventKind),
 ) -> Result<(), String> {
-    if !matches!(request.method, XtbMethod::Gfn2Xtb | XtbMethod::GXtb) {
+    if !matches!(
+        request.level.method,
+        qcdata::XtbMethod::Gfn2Xtb | qcdata::XtbMethod::GXtb
+    ) {
         return Err("Scheme calculations require GFN2-xTB or g-xTB".into());
     }
     if request.options.len() != request.plan.steps.len()
@@ -300,6 +313,12 @@ fn calculate(
                 owners.push((term.species, index));
             }
         }
+    }
+    if let (Some(species), Some(&(index, ..))) =
+        (plan::detached_reference(&request.plan), active.first())
+        && needed.insert(species)
+    {
+        owners.push((species, index));
     }
     let frequencies = frequency_species(
         &request.plan,
@@ -334,7 +353,8 @@ fn calculate(
                 let mut value = endpoint_value(request, step, electronic, minima);
                 // Suppressing pending thermal quantities must not erase the
                 // original request to verify a transition-state connection.
-                value.transition_state_requested = options.transition_state();
+                value.transition_state_requested =
+                    options.transition_state() || plan::skipped_barrier(step).is_some();
                 if value.energy.is_some() {
                     emit(EventKind::Endpoints { index, value });
                 }
@@ -373,10 +393,10 @@ fn calculate(
             .cache
             .iter()
             .rev()
-            .find(|value| value.key == species.key && value.method == request.method)
+            .find(|value| value.key == species.key && value.level == request.level)
             .map(|value| SpeciesValue {
                 species: species_index,
-                method: value.method,
+                level: value.level,
                 frame: Arc::clone(&value.frame),
                 result: Arc::clone(&value.result),
                 launch: value.launch.clone(),
@@ -395,7 +415,7 @@ fn calculate(
                 SpeciesJob {
                     index: species_index,
                     species,
-                    method: request.method,
+                    level: request.level,
                     frequencies: needs_freq,
                     cached,
                 },
@@ -471,16 +491,17 @@ fn calculate(
                 emit(EventKind::Progress(progress.clone()));
                 let result = backend.transition(
                     TransitionJob {
+                        drawings: request.drawings.clone(),
                         input,
                         optimized: optimized_start(input, minima.values.values()),
                         arrow: step.arrow,
-                        method: request.method,
+                        level: request.level,
                         free: options.free_barrier,
                     },
                     cancel,
                     &mut |event| {
                         match event {
-                            job::Event::Stage(stage) => {
+                            job::Progress::Stage(stage) => {
                                 progress.stage = Some(stage);
                                 progress.label = match stage {
                                     Stage::Endpoints => "Building both ends",
@@ -491,10 +512,14 @@ fn calculate(
                                 }
                                 .into();
                             }
-                            job::Event::Neb { iteration, .. } => {
+                            job::Progress::Neb { iteration, .. } => {
                                 progress.label = format!("Finding a path · iteration {iteration}")
                             }
-                            job::Event::Saddle { step } => {
+                            job::Progress::Discovery(label) => progress.label = label,
+                            job::Progress::ScfRetry(temperature) => {
+                                progress.label = format!("SCF retried at {temperature} K")
+                            }
+                            job::Progress::Saddle { step } => {
                                 progress.label =
                                     format!("Refining the transition state · step {step}")
                             }
@@ -626,7 +651,7 @@ impl Native {
     fn ordinary(
         &self,
         input: &Frame,
-        method: XtbMethod,
+        level: Level,
         optimize: bool,
         frequencies: bool,
         cancel: &Cancel,
@@ -638,13 +663,13 @@ impl Native {
             } else {
                 CalcTask::Frequencies
             },
-            method,
+            method: level.method,
             charge: input.charge,
             unpaired: input
                 .multiplicity
                 .checked_sub(1)
                 .ok_or("Multiplicity must be positive")?,
-            solvent: None,
+            solvent: level.solvent(),
             xtb68: false,
             accuracy: None,
             temperature_k: None,
@@ -659,7 +684,7 @@ impl Native {
         let report = driver::run(&self.executable, job, cancel, |_| {})
             .map_err(|error| error.to_string())?;
         checked(cancel)?;
-        if report.computed.method.xtb_method() != method {
+        if report.computed.method.xtb_method() != level.method {
             return Err("The worker returned a different electronic method".into());
         }
         if !report.converged {
@@ -722,7 +747,7 @@ impl Native {
         let SpeciesJob {
             index,
             species,
-            method,
+            level,
             frequencies,
             cached,
         } = job;
@@ -747,7 +772,7 @@ impl Native {
                 .map_err(SpeciesFailure::Stereo)?;
             SpeciesValue {
                 species: index,
-                method,
+                level,
                 frame,
                 result,
                 launch: Some(launch),
@@ -756,7 +781,7 @@ impl Native {
         let mut warning = None;
         if frequencies && !has_thermo(&value) {
             minimum(&value);
-            match self.ordinary(&value.frame, method, false, true, cancel) {
+            match self.ordinary(&value.frame, level, false, true, cancel) {
                 Ok((_, result)) => {
                     let mut combined = (*result).clone();
                     // Frequencies analyze the exact cached minimum. Retain the
@@ -798,9 +823,9 @@ impl Backend for Native {
         cancel: &Cancel,
         minimum: &mut dyn FnMut(&SpeciesValue),
     ) -> Result<SpeciesComputed, SpeciesFailure> {
-        let method = job.method;
+        let level = job.level;
         self.compute_species(job, cancel, minimum, |frame| {
-            self.ordinary(frame, method, true, false, cancel)
+            self.ordinary(frame, level, true, false, cancel)
         })
     }
 
@@ -808,13 +833,14 @@ impl Backend for Native {
         &mut self,
         job: TransitionJob<'_>,
         cancel: &Cancel,
-        progress: &mut dyn FnMut(job::Event),
+        progress: &mut dyn FnMut(job::Progress),
     ) -> Result<TransitionComputed, String> {
         let TransitionJob {
+            drawings,
             input,
             optimized,
             arrow,
-            method,
+            level,
             free,
         } = job;
         let launch = match optimized {
@@ -831,42 +857,29 @@ impl Backend for Native {
         bonds.0.automatic = input.automatic;
         let reaction = reshiki::reaction_mapping::reaction(&input.document, arrow)
             .map_err(|error| error.to_string())?;
-        let context = qcdata::TransitionStateContext {
-            reactant_chemistry: transition::endpoint_chemistry(
-                &input.document,
-                reaction,
-                reshiki::reactions::Role::Reactant,
-            ),
-            product_chemistry: transition::endpoint_chemistry(
-                &input.document,
-                reaction,
-                reshiki::reactions::Role::Product,
-            ),
-            title: "Reaction scheme step".into(),
-            reactant: "Reactant".into(),
-            endpoint_complex: Some(input.plan.shape != (1, 1)),
-        };
+        let context = arrow_data::context(
+            &input.document,
+            reaction,
+            &input.plan,
+            "Reaction scheme step".into(),
+            Some("Reactant"),
+        );
         let request = transition::Request {
-            method,
+            drawings,
+            endpoint_fallback: None,
+            method: level.method,
+            solvent: level.solvent(),
             arrow,
             free_energy: free,
             bonds,
+            display_title: None,
             context,
             plan: input.plan.clone(),
             images: input.images,
+            placed_hydrogens: Vec::new(),
             retry: None,
         };
-        let drawn = input
-            .document
-            .bonds
-            .iter()
-            .filter(|bond| {
-                bond.order > 0
-                    && input.plan.start_atoms.contains(&bond.a)
-                    && input.plan.start_atoms.contains(&bond.b)
-            })
-            .map(|bond| (bond.a, bond.b))
-            .collect();
+        let drawn = drawn_bonds(&input.document, &input.plan);
         let stream = job::start_scheme(
             launch.clone(),
             request.clone(),
@@ -880,129 +893,23 @@ impl Backend for Native {
                 match event {
                     job::Event::Done(result) => {
                         let report = result.map_err(|failure| failure.to_string())?;
-                        let result = transition_result(&report, &request, false);
-                        let template = report
-                            .frames
-                            .first()
-                            .ok_or("The transition-state worker returned no geometry")?;
-                        let discovered = report.discovered.as_ref().map(|path| DiscoveredPath {
-                            minima: path
-                                .minima
-                                .iter()
-                                .zip(&path.minimum_gibbs_corrections_hartree)
-                                .map(|(minimum, &gibbs_correction_hartree)| DiscoveredMinimum {
-                                    frame: Arc::new(Frame {
-                                        positions_angstrom: minimum
-                                            .positions
-                                            .as_chunks::<3>()
-                                            .0
-                                            .iter()
-                                            .map(|xyz| {
-                                                xyz.map(|x| x * reshiki_optimize::ANGSTROM_PER_BOHR)
-                                            })
-                                            .collect(),
-                                        ..template.clone()
-                                    }),
-                                    energy_hartree: minimum.energy,
-                                    gibbs_correction_hartree,
-                                })
-                                .collect(),
-                            order: path.order.clone(),
-                            segments: path
-                                .edges
-                                .iter()
-                                .map(|edge| DiscoveredSegment {
-                                    reactant: edge.reactant,
-                                    product: edge.product,
-                                    ts: Arc::new(transition_result(&edge.report, &request, true)),
-                                    frames: edge
-                                        .report
-                                        .frames
-                                        .iter()
-                                        .cloned()
-                                        .map(Arc::new)
-                                        .collect(),
-                                })
-                                .collect(),
-                            gaps: path
-                                .gaps
-                                .iter()
-                                .map(|gap| DiscoveredGap {
-                                    reactant: gap.reactant,
-                                    product: gap.product,
-                                    reason: gap.reason.clone(),
-                                })
-                                .collect(),
-                            diagnostics: path.diagnostics.clone(),
-                        });
+                        let finished = finish_scheme_report(
+                            Arc::unwrap_or_clone(report),
+                            request.report_metadata(),
+                        );
                         return Ok(TransitionComputed {
-                            result: Arc::new(result),
-                            frames: report.frames.iter().cloned().map(Arc::new).collect(),
+                            result: Arc::new(finished.result),
+                            frames: finished.frames.into_iter().map(Arc::new).collect(),
                             launch,
-                            discovered,
+                            discovered: finished.discovered,
                         });
                     }
-                    event => progress(event),
+                    job::Event::Progress(event) => progress(event),
                 }
             }
             Err("The transition-state worker ended before returning a result".into())
         })
     }
-}
-
-/// A local saddle retains its actual endpoint frames and IRC, without claiming
-/// that it connects the original drawing arrow's complete reaction.
-fn transition_result(
-    report: &job::Report,
-    request: &transition::Request,
-    local: bool,
-) -> CalcResult {
-    let mut result = report.result.clone();
-    let extras = &report.extras;
-    if let Some(run) = &mut result.run {
-        run.transition_state = Some(Box::new(qcdata::TransitionStateRun {
-            method: request.method,
-            refined_from: None,
-            arrow: (!local).then_some(request.arrow),
-            free_energy: request.free_energy,
-            endpoint_energies_hartree: Some(extras.endpoint_energies_hartree),
-            endpoint_thermo: extras.endpoint_thermo.clone(),
-            reached_positions_angstrom: extras.reached_positions_angstrom.clone(),
-            saddle_converged: extras.saddle_converged,
-            imaginary: extras.num_imaginary,
-            imaginary_cm1: extras.engine_imaginary,
-            climbing_image: extras.climbing,
-            irc: extras.irc.clone(),
-            forming_bonds: extras.forming.clone(),
-            breaking_bonds: extras.breaking.clone(),
-            mapping: if local {
-                qcdata::TransitionStateMapping {
-                    formed: Vec::new(),
-                    broken: Vec::new(),
-                    hydrogen_moves: Vec::new(),
-                    automatic: true,
-                }
-            } else {
-                request.bonds.0.clone()
-            },
-            diagnostics: {
-                let mut rows = extras.diagnostics.clone();
-                if request.free_energy {
-                    rows.push((
-                        "Free-energy convention".into(),
-                        if local {
-                            "Thermal corrections use the independently checked saddle and the exact certified minimum geometries."
-                        } else {
-                            "Barrier uses separately optimized reactant species; endpoint-complex frequencies were not calculated."
-                        }.into(),
-                    ));
-                }
-                rows
-            },
-            context: (!local).then(|| request.context.clone()),
-        }));
-    }
-    result
 }
 
 #[cfg(test)]

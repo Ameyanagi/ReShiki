@@ -8,6 +8,7 @@
 //! docs/references/xtb.md.
 
 pub mod discovery;
+mod encounter;
 mod endpoint;
 mod idpp;
 mod irc;
@@ -21,11 +22,13 @@ mod saddle;
 #[cfg(test)]
 mod tests;
 
-pub use endpoint::{bonds, build_endpoint};
+pub use encounter::encounter_complex;
+pub use endpoint::{bonds, bonds_at_most, build_endpoint, nearer_acceptor};
 pub use mapping::least_motion_map;
+pub use modes::harmonic_modes;
 pub use reactive_start::{ReactiveStart, prepare_reactive_start};
 pub use recovery::{SaddleCandidate, refine, refine_from_candidate, refine_with_verification};
-use std::ops::ControlFlow;
+use std::{fmt, ops::ControlFlow};
 
 use crate::{Accuracy, EvalError, KCAL_PER_HARTREE, Options, Potential, Status, optimize};
 
@@ -48,10 +51,11 @@ pub struct Search<'a> {
 pub struct TsOptions {
     /// Number of images, including both endpoints (5 through 24).
     pub images: usize,
-    /// Relax both input geometries at the optimizer's Normal level.
+    /// Relax both input geometries at the optimizer's Normal level. The
+    /// resulting endpoints must remain distinct before interpolation.
     pub optimize_endpoints: bool,
-    /// Reject prepared endpoints whose mapped bond graphs differ from their
-    /// input seeds, or whose geometries collapse together, before NEB.
+    /// Require distinct prepared endpoints with the input seeds' mapped bond
+    /// graphs, including when endpoint optimization is off.
     /// Defaults to false; direct geometry refinement always checks identity.
     pub preserve_endpoint_identity: bool,
     pub neb_max_iterations: usize,
@@ -127,6 +131,19 @@ pub enum Stage {
     Irc,
 }
 
+impl Stage {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Endpoints => "endpoints",
+            Self::Interpolation => "interpolation",
+            Self::Neb => "neb",
+            Self::Saddle => "saddle",
+            Self::Frequencies => "frequencies",
+            Self::Irc => "irc",
+        }
+    }
+}
+
 /// Progress on the calling thread. Energies are hartree, forces and gradients hartree/bohr.
 #[derive(Debug, Clone, Copy)]
 pub enum Event<'a> {
@@ -134,6 +151,19 @@ pub enum Event<'a> {
         product: bool,
         step: usize,
         energy: f64,
+    },
+    PreparedEndpoint {
+        product: bool,
+        minimum: &'a Minimum,
+        relaxed: bool,
+        electronic_temperature_k: Option<f64>,
+    },
+    /// The evaluated or interrupted NEB band. NaN marks an unevaluated image.
+    Band {
+        iteration: usize,
+        positions: &'a [Vec<f64>],
+        energies: &'a [f64],
+        electronic_temperatures_k: &'a [Option<f64>],
     },
     Neb {
         iteration: usize,
@@ -185,6 +215,22 @@ pub enum Event<'a> {
 pub struct Minimum {
     pub positions: Vec<f64>,
     pub energy: f64,
+}
+
+/// An endpoint of the reactant-to-product band.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endpoint {
+    Reactant,
+    Product,
+}
+
+impl fmt::Display for Endpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Reactant => "reactant",
+            Self::Product => "product",
+        })
+    }
 }
 
 /// Identity of a relaxed IRC end under the supplied atom map. A unique match to
@@ -336,12 +382,38 @@ impl TsReport {
 pub enum TsError {
     #[error("invalid transition-state input: {0}")]
     Invalid(String),
+    #[error("no barrier along the path: the climbing image is lower than the {endpoint} endpoint")]
+    NoBarrier { endpoint: Endpoint },
+    #[error("saddle refinement produced an unphysical geometry: {0}")]
+    InvalidSaddle(String),
     #[error("SCF failure: {0}")]
     Scf(String),
+    #[error("NEB image {index}: {source}")]
+    Image {
+        /// One-based index in reactant-to-product order, including endpoints.
+        index: usize,
+        source: Box<TsError>,
+    },
     #[error("{0}")]
     Failed(String),
+    #[error("reactant and product are the same structure after endpoint preparation{detail}")]
+    CollapsedEndpoints {
+        detail: String,
+        /// The endpoint that changed connectivity, when only one did.
+        moved: Option<Endpoint>,
+    },
     #[error("transition-state search cancelled")]
     Cancelled,
+}
+
+impl TsError {
+    pub fn is_scf(&self) -> bool {
+        match self {
+            Self::Scf(_) => true,
+            Self::Image { source, .. } => source.is_scf(),
+            _ => false,
+        }
+    }
 }
 
 impl From<EvalError> for TsError {
@@ -381,8 +453,11 @@ impl Search<'_> {
                 "expected one finite positive mass per atom".into(),
             ));
         }
-        if !(5..=24).contains(&self.options.images) {
-            return Err(TsError::Invalid("images must be in 5..=24".into()));
+        if !(5..=reshiki_qcdata::MAX_TS_IMAGES).contains(&self.options.images) {
+            return Err(TsError::Invalid(format!(
+                "images must be in 5..={}",
+                reshiki_qcdata::MAX_TS_IMAGES
+            )));
         }
         if !self.options.saddle_headroom_kcal.is_finite() || self.options.saddle_headroom_kcal < 0.
         {
@@ -414,6 +489,10 @@ impl<P: Potential> Potential for Counted<'_, P> {
     fn evaluate(&mut self, x: &[f64], g: &mut [f64], a: Accuracy) -> Result<f64, EvalError> {
         self.evaluations += 1;
         self.potential.evaluate(x, g, a)
+    }
+
+    fn electronic_temperature_k(&self, positions: &[f64], energy: f64) -> Option<f64> {
+        self.potential.electronic_temperature_k(positions, energy)
     }
 
     fn hessian(&mut self, x: &[f64], h: &mut [f64]) -> Option<Result<(), EvalError>> {
@@ -537,7 +616,7 @@ pub fn search_with_verification<P: Potential + Send, T>(
             step,
             energy,
         };
-        if options.optimize_endpoints {
+        let minimum = if options.optimize_endpoints {
             minimize(&mut pool[0], search.numbers, x, |i, e| {
                 on_event(progress(i, e))
             })
@@ -548,15 +627,27 @@ pub fn search_with_verification<P: Potential + Send, T>(
                 positions: x.to_vec(),
                 energy,
             })
-        }
+        }?;
+        emit(
+            &mut on_event,
+            Event::PreparedEndpoint {
+                product,
+                minimum: &minimum,
+                relaxed: options.optimize_endpoints,
+                electronic_temperature_k: pool[0]
+                    .electronic_temperature_k(&minimum.positions, minimum.energy),
+            },
+        )?;
+        Ok::<_, TsError>(minimum)
     };
     let reactant = endpoint(false, search.reactant)?;
     let mut product = endpoint(true, search.product)?;
-    if options.preserve_endpoint_identity {
-        endpoint::validate_relaxed_identity(
+    if options.optimize_endpoints || options.preserve_endpoint_identity {
+        endpoint::validate_prepared_endpoints(
             search.numbers,
             [search.reactant, search.product],
             [&reactant, &product],
+            options.preserve_endpoint_identity,
         )?;
     }
     product.positions = mapping::superpose(&reactant.positions, &product.positions, masses);
@@ -603,8 +694,10 @@ pub fn search_with_verification<P: Potential + Send, T>(
 /// `neb_converged` preserves the earlier band's convergence status. All images
 /// must describe the same potential and atomic state as `potential`.
 ///
-/// Events begin at [`Stage::Saddle`]. Returning `ControlFlow::Break(())` from
-/// `on_event` cancels refinement or characterization just as in [`search`].
+/// If a converged band's climbing image has a higher adjacent endpoint,
+/// refinement stops before [`Stage::Saddle`]. Returning
+/// `ControlFlow::Break(())` from `on_event` cancels refinement or
+/// characterization just as in [`search`].
 pub fn refine_from_band<P: Potential>(
     potential: &mut P,
     search: &Search<'_>,
@@ -672,6 +765,20 @@ fn refine_and_characterize<P: Potential, T>(
     on_event: &mut impl FnMut(Event) -> ControlFlow<()>,
     verify: &mut impl FnMut(&mut P, &[f64], usize) -> Result<(bool, T), TsError>,
 ) -> Result<(TsReport, T), TsError> {
+    if band.converged {
+        let climbing = band.climbing;
+        let energy = band.path[climbing].energy;
+        if climbing == 1 && band.path[0].energy > energy {
+            return Err(TsError::NoBarrier {
+                endpoint: Endpoint::Reactant,
+            });
+        }
+        if climbing + 2 == band.path.len() && band.path[climbing + 1].energy > energy {
+            return Err(TsError::NoBarrier {
+                endpoint: Endpoint::Product,
+            });
+        }
+    }
     emit(on_event, Event::Stage(Stage::Saddle))?;
     let refinement =
         saddle::refine_band(potential, band, search.masses_amu, search.options, on_event)?;
@@ -680,17 +787,37 @@ fn refine_and_characterize<P: Potential, T>(
         search,
         band,
         [reactant, product],
+        SaddleReference::band(band),
         refinement,
         on_event,
         verify,
     )
 }
 
+#[derive(Clone, Copy)]
+enum SaddleReference {
+    BandMaximum(f64),
+    HigherEndpoint(f64),
+}
+
+impl SaddleReference {
+    fn band(band: &neb::Band) -> Self {
+        Self::BandMaximum(
+            band.path
+                .iter()
+                .map(|image| image.energy)
+                .fold(f64::NEG_INFINITY, f64::max),
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn characterize<P: Potential, T>(
     potential: &mut Counted<'_, P>,
     search: &Search<'_>,
     band: &neb::Band,
     endpoints: [Minimum; 2],
+    reference: SaddleReference,
     refinement: saddle::Refinement,
     on_event: &mut impl FnMut(Event) -> ControlFlow<()>,
     verify: &mut impl FnMut(&mut P, &[f64], usize) -> Result<(bool, T), TsError>,
@@ -704,6 +831,37 @@ fn characterize<P: Potential, T>(
         diagnostics: saddle_diagnostics,
         hessian,
     } = refinement;
+    // These are geometry sanity limits, independent of the optimizer's
+    // headroom. Recovery can legitimately find a peak above a coarse band.
+    const MIN_SADDLE_SEPARATION_ANGSTROM: f64 = 0.5;
+    const MAX_BAND_EXCESS_KCAL: f64 = 100.;
+    // A guess has no sampled barrier for comparison, so allow a larger
+    // rise from the higher endpoint than from an evaluated band.
+    const MAX_ENDPOINT_EXCESS_KCAL: f64 = 250.;
+    for a in 0..search.numbers.len() {
+        for b in a + 1..search.numbers.len() {
+            let separation = endpoint::distance(&ts.positions, a, b) * crate::ANGSTROM_PER_BOHR;
+            if separation < MIN_SADDLE_SEPARATION_ANGSTROM {
+                return Err(TsError::InvalidSaddle(format!(
+                    "atoms {} and {} are {separation:.3} Å apart",
+                    a + 1,
+                    b + 1
+                )));
+            }
+        }
+    }
+    let (reference_energy, limit, reference_name) = match reference {
+        SaddleReference::BandMaximum(energy) => (energy, MAX_BAND_EXCESS_KCAL, "the path"),
+        SaddleReference::HigherEndpoint(energy) => {
+            (energy, MAX_ENDPOINT_EXCESS_KCAL, "the higher endpoint")
+        }
+    };
+    let excess = (ts.energy - reference_energy) * KCAL_PER_HARTREE;
+    if excess > limit {
+        return Err(TsError::InvalidSaddle(format!(
+            "energy is {excess:.1} kcal/mol above {reference_name}"
+        )));
+    }
     // The exact Hessian that certified the Newton displacement also supplies the
     // spectrum. Rotate it with the fitted geometry so the reported mode and IRC
     // launch share that frame. An exhausted Bofill model needs a fresh build.

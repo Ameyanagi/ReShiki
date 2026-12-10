@@ -1,3 +1,4 @@
+use super::super::policy::UNKNOWN_DOCUMENT;
 use super::*;
 use crate::{
     document::{Annotation, Atom, Point},
@@ -47,6 +48,14 @@ fn alice() -> Principal {
 
 fn bob() -> Principal {
     Principal::new("bob")
+}
+
+fn read(who: Principal) -> Req {
+    Req::detached(who, Access::Read)
+}
+
+fn editing(who: Principal) -> Req {
+    Req::detached(who, Access::Edit)
 }
 
 fn key(key: &str, digest: u64) -> Option<IdempotencyKey> {
@@ -113,13 +122,15 @@ fn replace(
     edit: impl FnOnce(&mut Document),
     key: Option<IdempotencyKey>,
 ) -> Change {
-    let snapshot = store.snapshot(&alice(), handle, Access::Edit).unwrap();
+    let snapshot = store.snapshot(&editing(alice()), handle).unwrap();
     let before = (*snapshot.doc).clone();
     let mut doc = before.clone();
     edit(&mut doc);
     let reconciled = transaction::reconcile(&mut doc, before).unwrap();
     Change {
         base: snapshot.revision,
+        label_generation: 0,
+        deleted: Vec::new(),
         edit: Edit::Replace { doc, reconciled },
         key,
         labels: None,
@@ -140,6 +151,8 @@ fn carbons_change(
 fn step(base: u64, redo: bool, key: Option<IdempotencyKey>) -> Change {
     Change {
         base: Revision(base),
+        label_generation: 0,
+        deleted: Vec::new(),
         edit: Edit::Step {
             redo,
             chemistry_changed: true,
@@ -151,12 +164,16 @@ fn step(base: u64, redo: bool, key: Option<IdempotencyKey>) -> Change {
 }
 
 fn create(store: &SessionStore, who: &Principal) -> DocHandle {
-    store.create(who, Document::default()).unwrap().handle
+    store
+        .create(&editing(who.clone()), Document::default())
+        .unwrap()
+        .handle
 }
 
 fn listed(store: &SessionStore, who: &Principal) -> Vec<DocHandle> {
     store
-        .list(who)
+        .list(&read(who.clone()))
+        .unwrap()
         .into_iter()
         .map(|listed| listed.handle)
         .collect()
@@ -191,10 +208,7 @@ fn recount(store: &SessionStore, handle: &DocHandle) -> u64 {
 }
 
 fn revision(store: &SessionStore, handle: &DocHandle) -> Revision {
-    store
-        .snapshot(&alice(), handle, Access::Read)
-        .unwrap()
-        .revision
+    store.snapshot(&read(alice()), handle).unwrap().revision
 }
 
 /// Compare the prediction with independently observed mutation and label state.
@@ -339,36 +353,54 @@ fn prospect_matches_mutation_for_undo_and_redo() {
 }
 
 #[test]
+fn read_requests_cannot_commit_or_close_owned_documents() {
+    let store = store();
+    let handle = create(&store, &alice());
+    let req = read(alice());
+    let change = carbons_change(&store, &handle, 1, None);
+
+    assert_eq!(
+        store.commit(&req, &handle, change).unwrap_err().kind,
+        ErrorKind::Rejected
+    );
+    assert_eq!(
+        store.close(&req, &handle).unwrap_err().kind,
+        ErrorKind::Rejected
+    );
+    let snapshot = store.snapshot(&req, &handle).unwrap();
+    assert_eq!(snapshot.revision, Revision(0));
+    assert!(snapshot.doc.atoms.is_empty());
+}
+
+#[test]
 fn another_principals_handle_is_an_unknown_document() {
     let store = store();
     let handle = create(&store, &alice());
-    let unknown = unknown();
+    let unknown = unknown_document();
     assert_eq!(unknown.message, UNKNOWN_DOCUMENT);
     let attempts = [
-        store.snapshot(&bob(), &handle, Access::Read).map(drop),
-        store.snapshot(&bob(), &handle, Access::Edit).map(drop),
-        store.step_target(&bob(), &handle, false).map(drop),
+        store.snapshot(&read(bob()), &handle).map(drop),
+        store.snapshot(&editing(bob()), &handle).map(drop),
+        store.step_target(&editing(bob()), &handle, false).map(drop),
         store
-            .receipt(&bob(), &handle, &key("k", 1).unwrap())
+            .receipt(&editing(bob()), &handle, &key("k", 1).unwrap())
             .map(drop),
         store
-            .commit(&bob(), &handle, step(0, false, None))
+            .commit(&editing(bob()), &handle, step(0, false, None))
             .map(drop),
-        store.close(&bob(), &handle),
+        store.close(&editing(bob()), &handle),
     ];
     for attempt in attempts {
         assert_eq!(attempt, Err(unknown.clone()));
     }
-    assert!(store.list(&bob()).is_empty());
+    assert!(store.list(&read(bob())).unwrap().is_empty());
     let missing = DocHandle::new("doc_0").unwrap();
     assert_eq!(
-        store
-            .snapshot(&alice(), &missing, Access::Read)
-            .unwrap_err(),
+        store.snapshot(&read(alice()), &missing).unwrap_err(),
         unknown
     );
     assert_eq!(listed(&store, &alice()), std::slice::from_ref(&handle));
-    let snapshot = store.snapshot(&alice(), &handle, Access::Edit).unwrap();
+    let snapshot = store.snapshot(&editing(alice()), &handle).unwrap();
     assert_eq!(snapshot.kind, HandleKind::Session);
     assert_eq!(snapshot.revision, Revision(0));
     assert_eq!(*snapshot.doc, Document::default());
@@ -382,20 +414,20 @@ fn idle_documents_expire_and_only_the_owner_keeps_them_alive() {
     let idle = create(&store, &alice());
     advance(ttl);
     // Idle for exactly idle_ttl: both are still live.
-    store.snapshot(&alice(), &kept, Access::Read).unwrap();
+    store.snapshot(&read(alice()), &kept).unwrap();
     advance(Duration::from_nanos(1));
     assert_eq!(
-        store.snapshot(&alice(), &idle, Access::Read).unwrap_err(),
-        unknown()
+        store.snapshot(&read(alice()), &idle).unwrap_err(),
+        unknown_document()
     );
     assert_eq!(listed(&store, &alice()), std::slice::from_ref(&kept));
     // Another principal's attempts do not count as use.
     advance(ttl - Duration::from_nanos(1));
-    assert!(store.snapshot(&bob(), &kept, Access::Read).is_err());
+    assert!(store.snapshot(&read(bob()), &kept).is_err());
     advance(Duration::from_nanos(1));
     assert_eq!(
-        store.close(&alice(), &kept),
-        Err(unknown()),
+        store.close(&editing(alice()), &kept),
+        Err(unknown_document()),
         "expired after idle_ttl without its owner"
     );
     let inner = store.lock();
@@ -409,14 +441,16 @@ fn each_principal_has_a_document_cap_and_a_creation_ordered_list() {
         ..Budgets::default()
     });
     let first: Vec<_> = (0..3).map(|_| create(&store, &alice())).collect();
-    let error = store.create(&alice(), Document::default()).unwrap_err();
+    let error = store
+        .create(&editing(alice()), Document::default())
+        .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Budget);
     assert_eq!(
         error.message,
         "At most 3 session documents can be open; close one with document_close"
     );
     let theirs = create(&store, &bob());
-    store.close(&alice(), &first[1]).unwrap();
+    store.close(&editing(alice()), &first[1]).unwrap();
     let fourth = create(&store, &alice());
     assert_eq!(
         listed(&store, &alice()),
@@ -424,7 +458,8 @@ fn each_principal_has_a_document_cap_and_a_creation_ordered_list() {
     );
     assert_eq!(listed(&store, &bob()), [theirs]);
     let counts: Vec<_> = store
-        .list(&alice())
+        .list(&read(alice()))
+        .unwrap()
         .into_iter()
         .map(|listed| (listed.revision, listed.objects))
         .collect();
@@ -437,10 +472,12 @@ fn create_checks_the_object_limit() {
         max_objects: 2,
         ..Budgets::default()
     });
-    let created = store.create(&alice(), with_carbons(2)).unwrap();
+    let created = store.create(&editing(alice()), with_carbons(2)).unwrap();
     assert_eq!(created.revision, Revision(0));
-    assert_eq!(store.list(&alice())[0].objects, 2);
-    let error = store.create(&alice(), with_carbons(3)).unwrap_err();
+    assert_eq!(store.list(&read(alice())).unwrap()[0].objects, 2);
+    let error = store
+        .create(&editing(alice()), with_carbons(3))
+        .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Budget);
     assert_eq!(error.message, "The drawing has 3 objects; the limit is 2");
 }
@@ -473,22 +510,22 @@ fn deleting_everything_keeps_the_old_drawing_in_the_weight() {
     let handle = create(&store, &alice());
     store
         .commit(
-            &alice(),
+            &editing(alice()),
             &handle,
             carbons_change(&store, &handle, 1000, None),
         )
         .unwrap();
-    let old = store.snapshot(&alice(), &handle, Access::Read).unwrap().doc;
+    let old = store.snapshot(&read(alice()), &handle).unwrap().doc;
     assert_eq!(cost(&old), 1001);
     store
         .commit(
-            &alice(),
+            &editing(alice()),
             &handle,
             replace(&store, &handle, |doc| doc.atoms.clear(), None),
         )
         .unwrap();
     assert_eq!(
-        objects(&store.snapshot(&alice(), &handle, Access::Read).unwrap().doc),
+        objects(&store.snapshot(&read(alice()), &handle).unwrap().doc),
         0
     );
     assert!(weight(&store, &handle) >= cost(&old));
@@ -506,7 +543,11 @@ fn repeated_replacements_keep_history_depth_frames_and_an_exact_weight() {
     assert_eq!(weight(&store, &handle), 1);
     for n in 1..=6 {
         store
-            .commit(&alice(), &handle, carbons_change(&store, &handle, n, None))
+            .commit(
+                &editing(alice()),
+                &handle,
+                carbons_change(&store, &handle, n, None),
+            )
             .unwrap();
         let (undo, redo) = frames(&store, &handle);
         assert_eq!((undo, redo), (n.min(3) as usize, 0));
@@ -515,7 +556,7 @@ fn repeated_replacements_keep_history_depth_frames_and_an_exact_weight() {
     // The frames hold 3, 4 and 5 carbons around the 6-carbon document.
     assert_eq!(weight(&store, &handle), 7 + 4 + 5 + 6);
     store
-        .commit(&alice(), &handle, step(6, false, None))
+        .commit(&editing(alice()), &handle, step(6, false, None))
         .unwrap();
     assert_eq!(frames(&store, &handle), (2, 1));
     assert_eq!(weight(&store, &handle), recount(&store, &handle));
@@ -531,19 +572,21 @@ fn a_shared_picture_counts_once_and_until_its_last_holder_closes() {
         ..Budgets::default()
     });
     let first = store
-        .create(&alice(), with_picture(&shared))
+        .create(&editing(alice()), with_picture(&shared))
         .unwrap()
         .handle;
     // A clone shares the storage, so it adds nothing.
     let second = store
-        .create(&alice(), with_picture(&shared.clone()))
+        .create(&editing(alice()), with_picture(&shared.clone()))
         .unwrap()
         .handle;
     let separate = picture();
     assert_eq!(separate.png().len() as u64, size);
-    store.close(&alice(), &first).unwrap();
+    store.close(&editing(alice()), &first).unwrap();
     // The second document still holds the shared picture.
-    let error = store.create(&alice(), with_picture(&separate)).unwrap_err();
+    let error = store
+        .create(&editing(alice()), with_picture(&separate))
+        .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Budget);
     assert_eq!(
         error.message,
@@ -552,9 +595,13 @@ fn a_shared_picture_counts_once_and_until_its_last_holder_closes() {
         )
     );
     // Every principal has its own budget.
-    store.create(&bob(), with_picture(&separate)).unwrap();
-    store.close(&alice(), &second).unwrap();
-    store.create(&alice(), with_picture(&separate)).unwrap();
+    store
+        .create(&editing(bob()), with_picture(&separate))
+        .unwrap();
+    store.close(&editing(alice()), &second).unwrap();
+    store
+        .create(&editing(alice()), with_picture(&separate))
+        .unwrap();
 }
 
 #[test]
@@ -572,17 +619,19 @@ fn a_frame_the_history_limit_evicts_no_longer_counts_its_pictures() {
             let graphic = picture.graphic(1, Point::new(0., 0.));
             replace(&store, &handle, |doc| doc.graphics.push(graphic), None)
         };
-        store.commit(&alice(), &handle, add(&first)).unwrap();
+        store
+            .commit(&editing(alice()), &handle, add(&first))
+            .unwrap();
         store
             .commit(
-                &alice(),
+                &editing(alice()),
                 &handle,
                 replace(&store, &handle, |doc| doc.graphics.clear(), None),
             )
             .unwrap();
         // The newest undo frame holds the first picture. With one frame,
         // the next commit evicts it, so a second picture fits.
-        let result = store.commit(&alice(), &handle, add(&picture()));
+        let result = store.commit(&editing(alice()), &handle, add(&picture()));
         assert_eq!(
             result.map(drop).map_err(|error| error.kind),
             if fits { Ok(()) } else { Err(ErrorKind::Budget) },
@@ -603,18 +652,26 @@ fn a_rejected_preflight_changes_nothing() {
     });
     let handle = create(&store, &alice());
     store
-        .commit(&alice(), &handle, carbons_change(&store, &handle, 2, None))
+        .commit(
+            &editing(alice()),
+            &handle,
+            carbons_change(&store, &handle, 2, None),
+        )
         .unwrap();
     store
-        .commit(&alice(), &handle, carbons_change(&store, &handle, 4, None))
+        .commit(
+            &editing(alice()),
+            &handle,
+            carbons_change(&store, &handle, 4, None),
+        )
         .unwrap();
     store
-        .commit(&alice(), &handle, step(2, false, None))
+        .commit(&editing(alice()), &handle, step(2, false, None))
         .unwrap();
     // A second document weighs 9, so the session weighs 3 + 1 + 5 + 9 = 18.
-    let other = store.create(&alice(), with_carbons(8)).unwrap();
+    let other = store.create(&editing(alice()), with_carbons(8)).unwrap();
     assert_eq!(weight(&store, &other.handle), 9);
-    let before = store.snapshot(&alice(), &handle, Access::Read).unwrap();
+    let before = store.snapshot(&read(alice()), &handle).unwrap();
     let state = || {
         (
             revision(&store, &handle),
@@ -646,18 +703,20 @@ fn a_rejected_preflight_changes_nothing() {
         ),
     ];
     for (change, message) in rejections {
-        let error = store.commit(&alice(), &handle, change).unwrap_err();
+        let error = store
+            .commit(&editing(alice()), &handle, change)
+            .unwrap_err();
         assert_eq!((error.kind, error.message), (ErrorKind::Budget, message));
-        let after = store.snapshot(&alice(), &handle, Access::Read).unwrap();
+        let after = store.snapshot(&read(alice()), &handle).unwrap();
         assert!(Arc::ptr_eq(&before.doc, &after.doc));
         assert_eq!(state(), unchanged);
     }
     // The redo frame survived.
     store
-        .commit(&alice(), &handle, step(3, true, None))
+        .commit(&editing(alice()), &handle, step(3, true, None))
         .unwrap();
     assert_eq!(
-        objects(&store.snapshot(&alice(), &handle, Access::Read).unwrap().doc),
+        objects(&store.snapshot(&read(alice()), &handle).unwrap().doc),
         4
     );
 }
@@ -668,10 +727,13 @@ fn a_replacement_that_records_nothing_needs_no_budget() {
         max_session_weight: 2,
         ..Budgets::default()
     });
-    let handle = store.create(&alice(), with_carbons(1)).unwrap().handle;
+    let handle = store
+        .create(&editing(alice()), with_carbons(1))
+        .unwrap()
+        .handle;
     let same = store
         .commit(
-            &alice(),
+            &editing(alice()),
             &handle,
             replace(&store, &handle, |_| {}, key("k", 1)),
         )
@@ -684,7 +746,11 @@ fn a_replacement_that_records_nothing_needs_no_budget() {
     assert_eq!(weight(&store, &handle), 2);
     // A recorded edit still preflights its undo frame: 1 + 2 > 2.
     let error = store
-        .commit(&alice(), &handle, carbons_change(&store, &handle, 0, None))
+        .commit(
+            &editing(alice()),
+            &handle,
+            carbons_change(&store, &handle, 0, None),
+        )
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Budget);
 }
@@ -700,7 +766,7 @@ fn concurrent_replacements_from_one_base_give_exactly_one_stale() {
             thread::spawn(move || {
                 let change = carbons_change(&store, &handle, n, None);
                 barrier.wait();
-                store.commit(&alice(), &handle, change)
+                store.commit(&editing(alice()), &handle, change)
             })
         })
         .collect();
@@ -730,7 +796,7 @@ fn concurrent_commits_with_one_key_apply_once_and_share_the_receipt() {
             thread::spawn(move || {
                 let change = carbons_change(&store, &handle, 1, key("k", 1));
                 barrier.wait();
-                store.commit(&alice(), &handle, change).unwrap()
+                store.commit(&editing(alice()), &handle, change).unwrap()
             })
         })
         .collect();
@@ -751,7 +817,7 @@ fn a_panicking_receipt_changes_nothing_and_a_retry_applies_once() {
     // The document, and its revision, frames and weight.
     let state = || {
         (
-            store.snapshot(&alice(), &handle, Access::Read).unwrap().doc,
+            store.snapshot(&read(alice()), &handle).unwrap().doc,
             (
                 revision(&store, &handle),
                 frames(&store, &handle),
@@ -763,19 +829,19 @@ fn a_panicking_receipt_changes_nothing_and_a_retry_applies_once() {
         let key = change.key.clone().unwrap();
         change.receipt = Box::new(|_| panic!("receipt bug"));
         let before = state();
-        let commit = AssertUnwindSafe(|| store.commit(&alice(), &handle, change));
+        let commit = AssertUnwindSafe(|| store.commit(&editing(alice()), &handle, change));
         assert!(catch_unwind(commit).is_err());
         let after = state();
         assert!(Arc::ptr_eq(&before.0, &after.0));
         assert_eq!(before.1, after.1);
-        assert_eq!(store.receipt(&alice(), &handle, &key), Ok(None));
+        assert_eq!(store.receipt(&editing(alice()), &handle, &key), Ok(None));
     };
 
     panicking(carbons_change(&store, &handle, 1, key("edit", 1)));
     let edit = || {
         store
             .commit(
-                &alice(),
+                &editing(alice()),
                 &handle,
                 carbons_change(&store, &handle, 1, key("edit", 1)),
             )
@@ -788,7 +854,7 @@ fn a_panicking_receipt_changes_nothing_and_a_retry_applies_once() {
 
     panicking(step(1, false, key("undo", 1)));
     let undo = store
-        .commit(&alice(), &handle, step(1, false, key("undo", 1)))
+        .commit(&editing(alice()), &handle, step(1, false, key("undo", 1)))
         .unwrap();
     assert_eq!(undo.value["revision"], "2");
     assert_eq!(frames(&store, &handle), (0, 1));
@@ -802,27 +868,30 @@ fn a_repeated_key_replays_its_receipt_and_a_stale_commit_stores_none() {
     let mut stale = carbons_change(&store, &handle, 1, key("k", 1));
     stale.base = Revision(7);
     assert_eq!(
-        store.commit(&alice(), &handle, stale).unwrap_err().kind,
+        store
+            .commit(&editing(alice()), &handle, stale)
+            .unwrap_err()
+            .kind,
         ErrorKind::Stale
     );
     assert_eq!(
-        store.receipt(&alice(), &handle, &key("k", 1).unwrap()),
+        store.receipt(&editing(alice()), &handle, &key("k", 1).unwrap()),
         Ok(None)
     );
     let replay = carbons_change(&store, &handle, 2, key("k", 1));
     let first = store
         .commit(
-            &alice(),
+            &editing(alice()),
             &handle,
             carbons_change(&store, &handle, 1, key("k", 1)),
         )
         .unwrap();
     assert_eq!(first.value["revision"], "1");
     // The replay's base is now stale, and its edit differs: neither matters.
-    let again = store.commit(&alice(), &handle, replay).unwrap();
+    let again = store.commit(&editing(alice()), &handle, replay).unwrap();
     assert!(Arc::ptr_eq(&first, &again));
     let fast = store
-        .receipt(&alice(), &handle, &key("k", 1).unwrap())
+        .receipt(&editing(alice()), &handle, &key("k", 1).unwrap())
         .unwrap()
         .unwrap();
     assert!(Arc::ptr_eq(&first, &fast));
@@ -832,7 +901,7 @@ fn a_repeated_key_replays_its_receipt_and_a_stale_commit_stores_none() {
     assert_eq!(
         store
             .commit(
-                &alice(),
+                &editing(alice()),
                 &handle,
                 carbons_change(&store, &handle, 3, key("k", 2))
             )
@@ -840,7 +909,7 @@ fn a_repeated_key_replays_its_receipt_and_a_stale_commit_stores_none() {
         reused
     );
     assert_eq!(
-        store.receipt(&alice(), &handle, &key("k", 2).unwrap()),
+        store.receipt(&editing(alice()), &handle, &key("k", 2).unwrap()),
         Err(reused)
     );
     assert_eq!(frames(&store, &handle), (1, 0));
@@ -857,7 +926,7 @@ fn receipts_keep_only_the_newest_keys() {
     for (n, name) in (1..).zip(["a", "b", "c"]) {
         store
             .commit(
-                &alice(),
+                &editing(alice()),
                 &handle,
                 carbons_change(&store, &handle, n, key(name, n)),
             )
@@ -865,7 +934,7 @@ fn receipts_keep_only_the_newest_keys() {
     }
     let stored = |name: &str, digest| {
         store
-            .receipt(&alice(), &handle, &key(name, digest).unwrap())
+            .receipt(&editing(alice()), &handle, &key(name, digest).unwrap())
             .unwrap()
             .is_some()
     };
@@ -879,11 +948,15 @@ fn steps_check_the_revision_and_replay_by_key() {
     let handle = create(&store, &alice());
     for n in 1..=2 {
         store
-            .commit(&alice(), &handle, carbons_change(&store, &handle, n, None))
+            .commit(
+                &editing(alice()),
+                &handle,
+                carbons_change(&store, &handle, n, None),
+            )
             .unwrap();
     }
     let stale = store
-        .commit(&alice(), &handle, step(1, false, None))
+        .commit(&editing(alice()), &handle, step(1, false, None))
         .unwrap_err();
     assert_eq!(
         (stale.kind, stale.message.as_str()),
@@ -898,7 +971,7 @@ fn steps_check_the_revision_and_replay_by_key() {
             let (store, handle, barrier) = (store.clone(), handle.clone(), barrier.clone());
             thread::spawn(move || {
                 barrier.wait();
-                store.commit(&alice(), &handle, step(2, false, None))
+                store.commit(&editing(alice()), &handle, step(2, false, None))
             })
         })
         .collect();
@@ -913,34 +986,36 @@ fn steps_check_the_revision_and_replay_by_key() {
             .is_err_and(|error| error.kind == ErrorKind::Stale)
     }));
     assert_eq!(frames(&store, &handle), (1, 1));
-    let target = store.step_target(&alice(), &handle, false).unwrap();
+    let target = store
+        .step_target(&editing(alice()), &handle, false)
+        .unwrap();
     assert_eq!(target.revision, Revision(3));
     assert_eq!(objects(&target.current), 1);
     assert_eq!(target.target.as_ref().map(objects), Some(0));
 
     // The same key twice: one undo, then its receipt.
     let first = store
-        .commit(&alice(), &handle, step(3, false, key("undo", 9)))
+        .commit(&editing(alice()), &handle, step(3, false, key("undo", 9)))
         .unwrap();
     let again = store
-        .commit(&alice(), &handle, step(3, false, key("undo", 9)))
+        .commit(&editing(alice()), &handle, step(3, false, key("undo", 9)))
         .unwrap();
     assert!(Arc::ptr_eq(&first, &again));
     assert_eq!(first.value["revision"], "4");
     assert_eq!(frames(&store, &handle), (0, 2));
-    let snapshot = store.snapshot(&alice(), &handle, Access::Read).unwrap();
+    let snapshot = store.snapshot(&read(alice()), &handle).unwrap();
     assert_eq!(*snapshot.doc, Document::default());
 
     // Nothing left to undo: no change and no new revision.
     assert!(
         store
-            .step_target(&alice(), &handle, false)
+            .step_target(&editing(alice()), &handle, false)
             .unwrap()
             .target
             .is_none()
     );
     let noop = store
-        .commit(&alice(), &handle, step(4, false, None))
+        .commit(&editing(alice()), &handle, step(4, false, None))
         .unwrap();
     assert_eq!(
         (
@@ -950,7 +1025,7 @@ fn steps_check_the_revision_and_replay_by_key() {
         (json!("4"), json!(false))
     );
     let redo = store
-        .commit(&alice(), &handle, step(4, true, None))
+        .commit(&editing(alice()), &handle, step(4, true, None))
         .unwrap();
     assert_eq!(redo.value["revision"], "5");
     assert_eq!(frames(&store, &handle), (1, 1));
@@ -962,7 +1037,7 @@ fn labels_apply_only_when_the_chemistry_changed() {
     let handle = create(&store, &alice());
     let mut change = carbons_change(&store, &handle, 2, None);
     change.labels = Some(Err("Labels could not be computed".into()));
-    let applied = store.commit(&alice(), &handle, change).unwrap();
+    let applied = store.commit(&editing(alice()), &handle, change).unwrap();
     assert_eq!(applied.value["chemistry_changed"], true);
     assert_eq!(
         applied.value["label_notice"],
@@ -980,14 +1055,18 @@ fn labels_apply_only_when_the_chemistry_changed() {
         None,
     );
     change.labels = Some(Err("unused".into()));
-    let applied = store.commit(&alice(), &handle, change).unwrap();
+    let applied = store.commit(&editing(alice()), &handle, change).unwrap();
     assert_eq!(applied.value["recorded"], true);
     assert_eq!(applied.value["chemistry_changed"], false);
     assert_eq!(applied.value["label_notice"], Value::Null);
 
     // A replacement that changes nothing records nothing.
     let applied = store
-        .commit(&alice(), &handle, replace(&store, &handle, |_| {}, None))
+        .commit(
+            &editing(alice()),
+            &handle,
+            replace(&store, &handle, |_| {}, None),
+        )
         .unwrap();
     assert_eq!(applied.value["recorded"], false);
     assert_eq!(applied.value["revision"], "2");
@@ -1019,10 +1098,10 @@ fn a_computed_label_refresh_is_applied_with_its_notice() {
     let notice = refresh.notice.clone();
     assert!(notice.is_some());
     change.labels = Some(Ok(refresh));
-    let applied = store.commit(&alice(), &handle, change).unwrap();
+    let applied = store.commit(&editing(alice()), &handle, change).unwrap();
     assert_eq!(applied.value["chemistry_changed"], true);
     assert_eq!(applied.value["label_notice"], json!(notice));
-    let doc = store.snapshot(&alice(), &handle, Access::Read).unwrap().doc;
+    let doc = store.snapshot(&read(alice()), &handle).unwrap().doc;
     let label_h: Vec<_> = doc.atoms.iter().map(|atom| atom.label_h).collect();
     assert_eq!(label_h, [3, 1, 0]);
 }

@@ -1096,6 +1096,41 @@ fn reopening_properties_after_placement_preserves_visible_anchor_zoom_and_fit() 
     }
 }
 
+#[test]
+fn opening_compact_properties_keeps_placed_equipment_in_the_visible_paper() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let _ = app.update(Message::WindowSize(iced::Size::new(1024., 700.)));
+    let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/rbf-100-15"))));
+    assert!(!app.inspector_open);
+    let viewport = iced::Size::new(app.canvas_column_width(), 600.);
+    let _ = app.update(Message::Viewport(viewport));
+    app.tab.camera.zoom = 1.5;
+    app.tab.fit_to_view = false;
+    app.guides.rulers = true;
+    let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+    let at = app
+        .tab
+        .camera
+        .center
+        .offset((paper.width / 2. - 20.) / app.tab.camera.zoom, 30.);
+    let previous_y = app.tab.camera.screen(at, paper).y;
+    let _ = app.update(Message::Canvas(Edit::Piece(at)));
+    assert!(!app.error, "{}", app.status);
+    assert!(app.inspector_open);
+    assert_eq!(app.inspector_tab, InspectorTab::Properties);
+    assert_eq!(app.viewport, viewport);
+    assert_eq!(app.tab.camera.zoom, 1.5);
+    assert!(!app.tab.fit_to_view);
+    let anchor = placed::middle(&app.tab.doc.graphics[0]);
+    let expected = iced::Point::new(paper.width - app.inspector_width() - 16., previous_y);
+    let actual = app.tab.camera.screen(anchor, paper);
+    assert!(
+        actual.distance(expected) < 0.01,
+        "{actual:?} vs {expected:?}"
+    );
+}
+
 /// A flask placed at `at`, and where a piece's joint seats on its neck.
 fn flask_neck(app: &mut App, at: Point) -> Point {
     let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/rbf-100-15"))));
@@ -1328,4 +1363,336 @@ fn add_clips_clips_the_selected_assembly_in_one_undo_step() {
     assert!(app.tab.selected.contains(&clip));
     let _ = app.update(Message::Undo);
     assert_eq!(app.tab.doc, before);
+}
+
+#[test]
+fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out() {
+    let gas = |id: &str| gas_line(&builtin::find(id).unwrap());
+    let gas_count = builtin::catalogue().iter().filter(|d| gas_line(d)).count();
+    let glassware_count = builtin::catalogue().len() - gas_count;
+    assert_eq!((glassware_count, gas_count), (190, 103));
+    for d in builtin::catalogue()
+        .iter()
+        .filter(|d| d.family == "compression-bulkhead-union-bored-through")
+    {
+        assert!(gas_line(d), "{}", d.id);
+    }
+    for id in [
+        "reshiki/compression-union-1-4",
+        "reshiki/compression-bulkhead-union-bored-through-1-4",
+        "reshiki/gas-needle-valve-1-4",
+        "reshiki/gas-pressure-gauge-1-4-npt",
+        "reshiki/mass-flow-controller",
+        "reshiki/quartz-work-tube-600-32",
+        "reshiki/tube-furnace-32",
+        "reshiki/tube-furnace-vertical-32",
+        "reshiki/tube-furnace-body-32",
+    ] {
+        assert!(gas(id), "{id}");
+    }
+    for id in [
+        "reshiki/rbf-100-15",
+        "reshiki/liebig-29",
+        "reshiki/hose-7",
+        "reshiki/stir-bar",
+        "reshiki/jy-storage-flask-25",
+    ] {
+        assert!(!gas(id), "{id}");
+    }
+}
+
+#[test]
+fn a_family_offers_one_control_per_variant_field_and_keeps_the_other_values() {
+    let (app, _) = App::new();
+    let sizes: Vec<&Entry> = (app.equipment.libraries.entries.iter())
+        .filter(|e| e.definition.family == "jy-storage-flask")
+        .collect();
+    let choices = options(&sizes);
+    let keys: Vec<&str> = choices.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["volume_ml", "outlet"]);
+    assert_eq!(choices[0].1, ["25", "50", "100", "250"]);
+    assert!(choices[1].1.contains(&String::new()), "the standard outlet");
+    assert_eq!(option_name("volume_ml"), "Volume");
+    assert_eq!(option_name("filter_diameter"), "Filter diameter");
+    assert_eq!(option_name("tube_od"), "Tube OD");
+    assert_eq!(option_name("hose_id"), "Hose ID");
+    assert_eq!(option_name("work_tube_od"), "Work tube OD");
+    assert_eq!(option_name("od"), "OD");
+    assert_eq!(option_name("id"), "ID");
+    assert_eq!(option_name("side"), "Side");
+    assert_eq!(option_name("rod"), "Rod");
+    assert_eq!(option_value("volume_ml", "50"), "50 mL");
+    assert_eq!(option_value("outlet", ""), "Standard");
+    // Changing the volume keeps the outlet.
+    let rising = (sizes.iter())
+        .find(|e| {
+            e.definition.variant.get("volume_ml").map(String::as_str) == Some("25")
+                && e.definition.variant.get("outlet").map(String::as_str)
+                    == Some("Rising hose barb")
+        })
+        .unwrap();
+    let bigger = with_value(&sizes, &rising.definition.variant, "volume_ml", "100").unwrap();
+    assert_eq!(
+        bigger.definition.variant.get("outlet"),
+        rising.definition.variant.get("outlet")
+    );
+    assert_eq!(bigger.definition.variant["volume_ml"], "100");
+    // A card shows the size closest to the armed one: the same joint.
+    let liebigs: Vec<&Entry> = (app.equipment.libraries.entries.iter())
+        .filter(|e| e.definition.family == "liebig")
+        .collect();
+    let wanted = [("joint".to_owned(), "29/42".to_owned())].into();
+    assert_eq!(
+        closest(&liebigs, &wanted).unwrap().definition.id,
+        "reshiki/liebig-29"
+    );
+    assert_eq!(
+        closest(&liebigs, &BTreeMap::new()).unwrap().key,
+        liebigs[0].key
+    );
+}
+
+#[test]
+fn every_size_is_reachable_when_sizes_add_different_fields() {
+    let (mut app, _) = App::new();
+    let size = |id: &str, fields: &[(&str, &str)]| {
+        let mut d = (*builtin::find("reshiki/rbf-100-15").unwrap()).clone();
+        d.id = id.into();
+        d.family = "lab/flask".into();
+        d.variant = (fields.iter())
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        Arc::new(d)
+    };
+    let libraries = &mut app.equipment.libraries;
+    libraries.mine.pieces = vec![
+        size("lab/barb", &[("outlet", "Hose barb")]),
+        size("lab/jacket", &[("jacket", "Water")]),
+        size("lab/plain", &[]),
+        size("lab/both", &[("outlet", "Hose barb"), ("jacket", "Water")]),
+    ];
+    libraries.index();
+    let sizes: Vec<&Entry> = (libraries.entries.iter())
+        .filter(|e| e.definition.family == "lab/flask")
+        .collect();
+    for (from, key) in [(0, "outlet"), (1, "jacket")] {
+        let plain = with_value(&sizes, &sizes[from].definition.variant, key, "").unwrap();
+        assert_eq!(plain.definition.id, "lab/plain", "from {key}");
+    }
+    // Adding a jacket keeps the barb: the size with both is reachable.
+    let both = with_value(&sizes, &sizes[0].definition.variant, "jacket", "Water").unwrap();
+    assert_eq!(both.definition.id, "lab/both");
+}
+
+#[test]
+fn switching_shelves_resets_the_category_and_arming_by_option_keeps_the_family() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    assert!(shelf_checked(&app.equipment, false));
+    assert!(!shelf_checked(&app.equipment, true));
+    let _ = app.update(Message::Equipment(Action::Category(Filter(Some(
+        Category::Condenser,
+    )))));
+    let _ = app.update(Message::Equipment(Action::GasLine(true)));
+    assert!(app.equipment.gas_line);
+    assert_eq!(app.equipment.category, Filter::default());
+    assert!(!shelf_checked(&app.equipment, false));
+    assert!(shelf_checked(&app.equipment, true));
+    // Active search covers both shelves, so neither shelf segment is checked;
+    // clicking either shelf clears the search and switches to that shelf.
+    let _ = app.update(Message::Equipment(Action::Search("flask".into())));
+    assert!(!shelf_checked(&app.equipment, false));
+    assert!(!shelf_checked(&app.equipment, true));
+    let _ = app.equipment_panel();
+    let _ = app.update(Message::Equipment(Action::GasLine(false)));
+    assert!(app.equipment.query.is_empty());
+    assert!(!app.equipment.gas_line);
+    assert!(shelf_checked(&app.equipment, false));
+    let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/liebig-15"))));
+    let _ = app.equipment_panel();
+    let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/liebig-29"))));
+    assert_eq!(
+        app.equipment.armed.as_ref().unwrap().id,
+        "reshiki/liebig-29"
+    );
+}
+
+#[test]
+fn browser_labels_counts_fixed_specs_and_library_menu_visibility() {
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    // Addition chip covers all addition glassware, not just stoppers.
+    assert_eq!(Filter(Some(Category::Addition)).chip(), "Addition");
+    // Count line distinguishes families (pieces) from total sizes when they differ.
+    assert_eq!(browser_count(0, 0), "0 pieces");
+    assert_eq!(browser_count(1, 1), "1 piece");
+    assert_eq!(browser_count(3, 3), "3 pieces");
+    assert_eq!(browser_count(1, 4), "1 piece · 4 sizes");
+    assert_eq!(browser_count(3, 6), "3 pieces · 6 sizes");
+    assert_eq!(browser_count(0, 1), "0 pieces · 1 size");
+    // Fixed specs stay visible under the armed heading and vanish when empty.
+    let entries = &app.equipment.libraries.entries;
+    let fixed_for = |id: &str| {
+        let d = builtin::find(id).unwrap();
+        let sizes: Vec<&Entry> = (entries.iter())
+            .filter(|e| e.definition.family == d.family)
+            .collect();
+        fixed_specs(&d, &options(&sizes))
+    };
+    assert_eq!(fixed_for("reshiki/schlenk-flask-100-15"), "100 mL");
+    assert_eq!(fixed_for("reshiki/red-29-15"), "29/42 · 15/25");
+    assert_eq!(
+        fixed_for("reshiki/gas-pressure-reducing-regulator-1-4-npt"),
+        "1/4 in NPT · Downstream control"
+    );
+    assert_eq!(fixed_for("reshiki/rbf-100-15"), "");
+    assert_eq!(fixed_for("reshiki/balloon"), "");
+    // Colliding family titles are disambiguated by their family suffix.
+    let nozzle = builtin::find("reshiki/work-tube-end-seal-32").unwrap();
+    let compression = builtin::find("reshiki/work-tube-end-seal-compression-32-1-4").unwrap();
+    assert_eq!(family_title(&nozzle, entries), "Work-tube end seal");
+    assert_eq!(
+        family_title(&compression, entries),
+        "Work-tube end seal · compression"
+    );
+    let mut by_name: BTreeMap<String, String> = BTreeMap::new();
+    for e in entries {
+        let name = family_title(&e.definition, entries);
+        if let Some(prev) = by_name.insert(name.clone(), e.definition.family.clone()) {
+            assert_eq!(
+                prev, e.definition.family,
+                "duplicate card name {name:?} for {prev} and {}",
+                e.definition.family
+            );
+        }
+    }
+    // Library menu appears whenever My pieces has copies (even of built-ins) or a lab is linked.
+    assert!(!show_library_menu(&app.equipment));
+    let copy = builtin::find("reshiki/rbf-100-15").unwrap();
+    app.equipment.libraries.mine.pieces = vec![copy.clone()];
+    app.equipment.libraries.index();
+    assert!(
+        app.equipment
+            .libraries
+            .entries
+            .iter()
+            .all(|e| e.source == Source::BuiltIn)
+    );
+    assert!(show_library_menu(&app.equipment));
+    let _ = app.equipment_panel();
+    app.equipment.libraries.mine.pieces.clear();
+    app.equipment.libraries.labs.push((
+        PathBuf::from("/labs/Empty lab"),
+        reshiki::piece_library::Folder {
+            pieces: vec![copy],
+            problems: vec![],
+        },
+    ));
+    app.equipment.libraries.index();
+    assert!(show_library_menu(&app.equipment));
+    app.equipment.libraries.labs.clear();
+    app.equipment.libraries.index();
+    assert!(!show_library_menu(&app.equipment));
+    app.equipment.shelf = Some(Source::BuiltIn);
+    assert!(show_library_menu(&app.equipment));
+}
+
+/// Opt-in real-renderer captures of the Equipment browser for review evidence.
+#[tokio::test]
+#[ignore = "Capture under isolated RESHIKI_DATA_DIR with RESHIKI_EQUIPMENT_QA_DIR set"]
+async fn manual_equipment_browser_renderer_evidence() {
+    use iced::advanced::{renderer::Headless, widget::Tree};
+    let output =
+        PathBuf::from(std::env::var_os("RESHIKI_EQUIPMENT_QA_DIR").expect("Capture folder"));
+    std::env::var_os("RESHIKI_DATA_DIR").expect("Isolated application data folder");
+    std::fs::create_dir_all(&output).unwrap();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        None,
+    )
+    .await
+    .expect("Renderer");
+    let snapshot = |app: &mut App, renderer: &mut iced::Renderer, name: &str| {
+        let size = iced::Size::new(1280., 900.);
+        let mut tree = Tree::empty();
+        for _ in 0..3 {
+            let messages =
+                crate::app::workspace::layout_snapshots::pass(app, renderer, &mut tree, size, None);
+            if messages.is_empty() {
+                break;
+            }
+            for message in messages {
+                let _ = app.update(message);
+            }
+        }
+        let path = output.join(name);
+        let _ = crate::app::workspace::layout_snapshots::pass(
+            app,
+            renderer,
+            &mut tree,
+            size,
+            Some(&path),
+        );
+    };
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.inspector_open = true;
+    let _ = app.update(Message::Tool(Tool::Equipment));
+    snapshot(&mut app, &mut renderer, "01-browse.png");
+    let _ = app.update(Message::Equipment(Action::Category(Filter(Some(
+        Category::Condenser,
+    )))));
+    let _ = app.update(Message::Equipment(Action::Arm(k("reshiki/allihn-29"))));
+    snapshot(&mut app, &mut renderer, "02-condensers-armed.png");
+    let _ = app.update(Message::Equipment(Action::Category(Filter(Some(
+        Category::Schlenk,
+    )))));
+    let _ = app.update(Message::Equipment(Action::Arm(k(
+        "reshiki/jy-storage-flask-50-rising",
+    ))));
+    snapshot(&mut app, &mut renderer, "03-jy-flask-options.png");
+    app.equipment.armed = None;
+    app.status.clear();
+    let _ = app.update(Message::Equipment(Action::GasLine(true)));
+    snapshot(&mut app, &mut renderer, "04-gas-line.png");
+}
+
+#[test]
+fn every_built_in_size_is_reachable_through_the_option_rows() {
+    let (app, _) = App::new();
+    let entries = &app.equipment.libraries.entries;
+    let mut families: Vec<&str> = entries
+        .iter()
+        .map(|e| e.definition.family.as_str())
+        .collect();
+    families.sort();
+    families.dedup();
+    let mut unreachable = Vec::new();
+    for family in families {
+        let sizes: Vec<&Entry> = (entries.iter())
+            .filter(|e| e.definition.family == family)
+            .collect();
+        let choices = options(&sizes);
+        // A card arms the closest size to nothing armed: the first.
+        let mut seen = vec![sizes[0].key.clone()];
+        let mut queue = vec![sizes[0]];
+        while let Some(at) = queue.pop() {
+            for (key, values) in &choices {
+                for value in values {
+                    let next = with_value(&sizes, &at.definition.variant, key, value).unwrap();
+                    if !seen.contains(&next.key) {
+                        seen.push(next.key.clone());
+                        queue.push(next);
+                    }
+                }
+            }
+        }
+        unreachable.extend(
+            (sizes.iter())
+                .filter(|e| !seen.contains(&e.key))
+                .map(|e| e.definition.id.clone()),
+        );
+    }
+    assert!(unreachable.is_empty(), "{unreachable:?}");
 }

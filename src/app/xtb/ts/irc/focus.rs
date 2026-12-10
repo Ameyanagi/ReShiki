@@ -1,4 +1,5 @@
-//! Arrow-key stepping belongs to the focused path, never a document shortcut.
+//! Arrow-key stepping belongs to the focused path, and the 3D box's keys to
+//! the focused box, never a document shortcut.
 use crate::app::Message;
 use iced::advanced::{
     Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, renderer,
@@ -17,18 +18,59 @@ pub(crate) fn scope<'a>(
     content: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     Element::new(Scope {
-        id: Id::from(id.into()),
-        paused,
-        step,
+        id: id.into(),
+        owner: 0,
+        keys: Keys::Steps { paused, step },
         content: content.into(),
     })
 }
 
+/// A focusable picture, named `name` for screen readers, whose keys `keys`
+/// turns into messages. Its focus belongs to `owner` (a document tab and
+/// what the box shows): another owner in the same place starts unfocused.
+/// `shown` hears whether the box is in view whenever that changes.
+pub(crate) fn keys<'a>(
+    id: impl Into<String>,
+    name: String,
+    owner: u64,
+    keys: fn(&Event) -> Option<Message>,
+    shown: fn(bool) -> Message,
+    content: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    Element::new(Scope {
+        id: id.into(),
+        owner,
+        keys: Keys::Map { keys, name, shown },
+        content: content.into(),
+    })
+}
+
+enum Keys {
+    /// Left and Right step the paused path.
+    Steps {
+        paused: bool,
+        step: fn(i32) -> Message,
+    },
+    Map {
+        keys: fn(&Event) -> Option<Message>,
+        name: String,
+        shown: fn(bool) -> Message,
+    },
+}
+
 struct Scope<'a> {
-    id: Id,
-    paused: bool,
-    step: fn(i32) -> Message,
+    id: String,
+    owner: u64,
+    keys: Keys,
     content: Element<'a, Message>,
+}
+
+/// A scope's focus, for whom it holds, and whether its box was last in view.
+#[derive(Default)]
+struct Held {
+    owner: u64,
+    focus: Focus,
+    shown: Option<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -98,15 +140,30 @@ pub(in crate::app) fn step_direction(event: &Event) -> Option<i32> {
 #[allow(clippy::indexing_slicing)] // The widget tree holds exactly one child.
 impl Widget<Message, Theme, Renderer> for Scope<'_> {
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Focus>()
+        tree::Tag::of::<Held>()
     }
     fn state(&self) -> tree::State {
-        tree::State::new(Focus::default())
+        tree::State::new(Held {
+            owner: self.owner,
+            ..Held::default()
+        })
     }
     fn children(&self) -> Vec<Tree> {
         vec![Tree::new(&self.content)]
     }
     fn diff(&self, tree: &mut Tree) {
+        // Iced keeps a widget's state in the same place across tabs: a box
+        // for another drawing or another view starts unfocused, and its
+        // pointer starts over (a click there is no double-click).
+        let held = tree.state.downcast_mut::<Held>();
+        if held.owner != self.owner {
+            *held = Held {
+                owner: self.owner,
+                ..Held::default()
+            };
+            tree.children = self.children();
+            return;
+        }
         tree.diff_children(std::slice::from_ref(&self.content));
     }
     fn size(&self) -> Size<Length> {
@@ -132,14 +189,35 @@ impl Widget<Message, Theme, Renderer> for Scope<'_> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        let focus = tree.state.downcast_mut::<Focus>();
-        operation.custom(Some(&self.id), layout.bounds(), focus);
+        let id = Id::from(self.id.clone());
+        let focus = &mut tree.state.downcast_mut::<Held>().focus;
+        operation.custom(Some(&id), layout.bounds(), focus);
         operation.custom(
-            Some(&self.id),
+            Some(&id),
             layout.bounds(),
             &mut reshiki::accessibility::ButtonFocus,
         );
-        operation.focusable(Some(&self.id), layout.bounds(), focus);
+        // The box itself is the screen reader's node: its name, its focus
+        // and a Focus action, all on the control that takes the keys.
+        if let Keys::Map { name, .. } = &self.keys {
+            operation.custom(
+                Some(&id),
+                layout.bounds(),
+                &mut reshiki::accessibility::Node {
+                    id: self.id.clone(),
+                    name: name.clone(),
+                    role: reshiki::accessibility::Role::FocusImage,
+                    enabled: true,
+                    focused: focus.is_focused(),
+                    checked: None,
+                    expanded: None,
+                    value: None,
+                    bounds: layout.bounds(),
+                    visible_bounds: Some(layout.bounds()),
+                },
+            );
+        }
+        operation.focusable(Some(&id), layout.bounds(), focus);
         self.content
             .as_widget_mut()
             .operate(&mut tree.children[0], layout, renderer, operation);
@@ -155,7 +233,18 @@ impl Widget<Message, Theme, Renderer> for Scope<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        let focus = tree.state.downcast_mut::<Focus>();
+        let held = tree.state.downcast_mut::<Held>();
+        // Whether the box is in view, told once per change: a box scrolled
+        // out of the dock needs no ticks.
+        if let (Keys::Map { shown, .. }, Event::Window(iced::window::Event::RedrawRequested(_))) =
+            (&self.keys, event)
+        {
+            let now = viewport.intersects(&layout.bounds());
+            if held.shown.replace(now) != Some(now) {
+                shell.publish(shown(now));
+            }
+        }
+        let focus = &mut held.focus;
         let pressed = match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => cursor.position(),
             Event::Touch(touch::Event::FingerPressed { position, .. }) => Some(*position),
@@ -170,15 +259,20 @@ impl Widget<Message, Theme, Renderer> for Scope<'_> {
                 shell.request_redraw();
             }
         }
-        if focus.is_focused()
-            && !shell.is_event_captured()
-            && let Some(direction) = step_direction(event)
-        {
-            if self.paused {
-                shell.publish((self.step)(direction));
+        if focus.is_focused() && !shell.is_event_captured() {
+            let message = match self.keys {
+                Keys::Steps { paused, step } => {
+                    step_direction(event).map(|direction| paused.then(|| step(direction)))
+                }
+                Keys::Map { keys, .. } => keys(event).map(Some),
+            };
+            if let Some(message) = message {
+                if let Some(message) = message {
+                    shell.publish(message);
+                }
+                shell.capture_event();
+                return;
             }
-            shell.capture_event();
-            return;
         }
         self.content.as_widget_mut().update(
             &mut tree.children[0],
@@ -210,7 +304,7 @@ impl Widget<Message, Theme, Renderer> for Scope<'_> {
             cursor,
             viewport,
         );
-        if tree.state.downcast_ref::<Focus>().is_focused() {
+        if tree.state.downcast_ref::<Held>().focus.is_focused() {
             renderer.fill_quad(
                 renderer::Quad {
                     bounds: layout.bounds(),

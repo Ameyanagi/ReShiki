@@ -35,6 +35,7 @@ fn outdated_frame_tracks_the_move_preview() {
         selected: &atoms,
         smart_guides: false,
         outdated_models: vec![doc.models[0].linked_atoms.as_slice()],
+        outdated_figures: vec![],
         ..chain_canvas(&doc, reshiki::chains::ChainMode::Straight)
     };
     let bounds = Rectangle::with_size(iced::Size::new(800., 600.));

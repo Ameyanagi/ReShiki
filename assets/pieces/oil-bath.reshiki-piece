@@ -1,48 +1,87 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/oil-bath",
- "revision": 1,
- "family": "oil-bath",
- "variant": {},
- "names": {
-  "en": "Oil bath",
-  "ja": "オイルバス"
- },
- "category": "heating",
- "keywords": [
-  "oil bath",
-  "heating and cooling"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "grounded": true,
- "shapes": [
-  {
-   "layer": "front",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    154,
-    163,
-    170
-   ],
-   "id": "shape-1",
-   "path": "M-62 0L-58 0L-58 58Q-58 64 -52 64L52 64Q58 64 58 58L58 0L62 0L62 4L-62 4Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/oil-bath",
+  "revision": 2,
+  "family": "oil-bath",
+  "variant": {},
+  "names": {
+    "en": "Oil bath",
+    "ja": "オイルバス"
   },
-  {
-   "layer": "front",
-   "material": "liquid",
-   "role": "fill",
-   "color": [
-    231,
-    184,
-    90
-   ],
-   "id": "shape-2",
-   "path": "M-56 6L56 6A0 0 0 0 1 56 6L56 12A0 0 0 0 1 56 12L-56 12A0 0 0 0 1 -56 12L-56 6A0 0 0 0 1 -56 6Z"
-  }
- ]
+  "category": "heating",
+  "keywords": [
+    "oil bath",
+    "heating and cooling"
+  ],
+  "credits": {
+    "author": "ReShiki"
+  },
+  "units": "mm",
+  "grounded": true,
+  "shapes": [
+    {
+      "id": "dish-back",
+      "layer": "back",
+      "depth": 0,
+      "material": "glass",
+      "color": [
+        244,
+        246,
+        248
+      ],
+      "role": "fill",
+      "path": "M-58 2V56Q-58 64 -50 64H50Q58 64 58 56V2Z"
+    },
+    {
+      "id": "oil-back",
+      "layer": "back",
+      "depth": 1,
+      "material": "glass",
+      "color": [
+        248,
+        236,
+        194
+      ],
+      "role": "fill",
+      "path": "M-56.5 14H56.5V56Q56.5 62.5 50 62.5H-50Q-56.5 62.5 -56.5 56Z"
+    },
+    {
+      "id": "oil-front-veil",
+      "layer": "front",
+      "depth": 0,
+      "material": "liquid",
+      "color": [
+        216,
+        174,
+        62
+      ],
+      "role": "fill",
+      "path": "M-56.5 14H56.5V56Q56.5 62.5 50 62.5H-50Q-56.5 62.5 -56.5 56Z"
+    },
+    {
+      "id": "oil-surface",
+      "layer": "front",
+      "depth": 1,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-56.5 14Q0 16.5 56.5 14"
+    },
+    {
+      "id": "dish-inner-wall",
+      "layer": "front",
+      "depth": 2,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-55.5 3V55.5Q-55.5 61.5 -49.5 61.5H49.5Q55.5 61.5 55.5 55.5V3"
+    },
+    {
+      "id": "dish-outline",
+      "layer": "front",
+      "depth": 3,
+      "material": "ink",
+      "role": "outline",
+      "path": "M-61 0H-58V56Q-58 64 -50 64H50Q58 64 58 56V0H61"
+    }
+  ]
 }

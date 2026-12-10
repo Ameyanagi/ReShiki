@@ -22,7 +22,7 @@ fn old_styles_keep_their_bytes_and_default_identity() {
     assert_eq!(explicit, style);
 
     let original = Document::default().file_json().unwrap();
-    assert!(!String::from_utf8_lossy(&original).contains("drawing_style"));
+    assert!(String::from_utf8_lossy(&original).contains("crossing_clearance_pt"));
     let reopened = Document::from_json(&original).unwrap();
     assert!(reopened.drawing_style.is_default());
     assert_eq!(reopened.file_json().unwrap(), original);

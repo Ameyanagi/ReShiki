@@ -19,6 +19,7 @@ use reshiki::{
     editing::{Arrange, Transform},
     graphics::{Effects, GraphicChange, GraphicKind, LinePattern, TitlePlace},
     models3d::Display,
+    naming::element_name,
     rings::Preset as RingPreset,
     typography::{Script, StyleChange, TextAlign},
 };
@@ -376,25 +377,6 @@ const ATOM_KEYS: &[(&str, &str, &str, &str)] = &[
         "rename type label",
     ),
 ];
-
-/// English element name for `symbol`, read from OPSIN's element token list
-/// (which names every element except hydrogen).
-pub(crate) fn element_name(symbol: &str) -> Option<String> {
-    if symbol == "H" {
-        return Some("Hydrogen".into());
-    }
-    let tag = format!("value=\"[{symbol}]\"");
-    include_str!("../../../resources/naming/opsin/elementaryAtoms.xml")
-        .lines()
-        .find(|line| line.contains(&tag))
-        .and_then(|line| line.split('>').nth(1)?.split(['|', '<']).next())
-        .map(|name| {
-            let mut chars = name.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(chars).collect()
-            })
-        })
-}
 
 /// Every command; built when the palette opens, so toggles describe their
 /// current state and the template library is current.
@@ -2346,6 +2328,25 @@ fn view(app: &App) -> Vec<Command> {
             Message::ResetBondDrawing,
         ),
     ];
+    // The scan examples open at a review that needs the xTB build.
+    if super::super::xtb::available() {
+        list.extend([
+            send(
+                "[2+2] orbital symmetry example",
+                View,
+                "Open two ethylenes mapped to cyclobutane, ready to follow the orbitals along the path",
+                "Woodward-Hoffmann cycloaddition ethylene dimerization correlation diagram orbitals along the path scan teaching",
+                Message::OpenScanExample(super::super::shortcut_examples::ScanExample::Cycloaddition),
+            ),
+            send(
+                "[4+2] orbital symmetry example",
+                View,
+                "Open butadiene and ethylene mapped to cyclohexene, ready to follow the orbitals along the path",
+                "Woodward-Hoffmann Diels-Alder cycloaddition correlation diagram orbitals along the path scan teaching",
+                Message::OpenScanExample(super::super::shortcut_examples::ScanExample::DielsAlder),
+            ),
+        ]);
+    }
     for (tab, name) in [
         (InspectorTab::Properties, "Properties panel"),
         (InspectorTab::Predict, "Predict panel"),

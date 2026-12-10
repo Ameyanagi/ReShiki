@@ -1,6 +1,8 @@
 use super::*;
+use crate::app::xtb::level::Level;
 use reshiki::document::{Arrow, Point};
 use reshiki::models3d::{self, Hydrogen, Model3d, Placed};
+use reshiki::qcdata::XtbMethod;
 use reshiki::reactions::{Participant, Reaction, ts_plan::Side};
 
 fn drawing() -> (Document, Vec<u64>) {
@@ -47,6 +49,7 @@ fn input() -> TsInput {
             start_atoms: vec![1],
             mapped: vec![],
             mapped_hydrogens: vec![],
+            dihydrogen: None,
             form: vec![],
             break_: vec![],
             hydrogen_moves: vec![],
@@ -64,10 +67,11 @@ fn input() -> TsInput {
 fn request() -> Request {
     let plan = plan();
     Request {
+        drawings: Default::default(),
         options: vec![StepOptions::default(); plan.steps.len()],
         inputs: vec![Ok(Some(input())); plan.steps.len()],
         plan,
-        method: XtbMethod::Gfn2Xtb,
+        level: Level::gas(XtbMethod::Gfn2Xtb),
         threads: 1,
         retry: None,
         cache: Vec::new(),
@@ -98,7 +102,7 @@ fn distinct_request() -> Request {
     request
 }
 
-fn species_value(index: usize, method: XtbMethod) -> SpeciesValue {
+fn species_value(index: usize, level: Level) -> SpeciesValue {
     let frame = Arc::new(Frame {
         numbers: vec![6],
         positions_angstrom: vec![[0.; 3]],
@@ -109,7 +113,7 @@ fn species_value(index: usize, method: XtbMethod) -> SpeciesValue {
         drawing_atoms: Vec::new(),
     });
     let mut computed = xtb::run::example_computed(-1., 1.);
-    computed.method = driver::worker_method(method);
+    computed.method = driver::worker_method(level.method);
     let mut result = computed
         .to_calc_result(
             &frame,
@@ -121,7 +125,7 @@ fn species_value(index: usize, method: XtbMethod) -> SpeciesValue {
     result.status = qcdata::Status::Converged;
     SpeciesValue {
         species: index,
-        method,
+        level,
         frame,
         result: Arc::new(result),
         launch: None,
@@ -157,7 +161,7 @@ fn thermo_value(index: usize, energy: f64, correction: f64) -> SpeciesValue {
     assert!(transition_thermo(&result, &frame));
     SpeciesValue {
         species: index,
-        method: XtbMethod::Gfn2Xtb,
+        level: Level::gas(XtbMethod::Gfn2Xtb),
         frame,
         result: Arc::new(result),
         launch: None,
@@ -192,6 +196,7 @@ struct Fake {
     mock_optimization: Option<(usize, MockOptimization)>,
     discovered: Option<DiscoveredPath>,
     cancel_after_ts: bool,
+    energies: Vec<f64>,
 }
 
 impl Backend for Fake {
@@ -233,13 +238,13 @@ impl Backend for Fake {
         }
         let SpeciesJob {
             index,
-            method,
+            level,
             frequencies,
             cached,
             ..
         } = job;
         if frequencies && self.cancel_hessian == Some(index) {
-            minimum(&cached.unwrap_or_else(|| species_value(index, method)));
+            minimum(&cached.unwrap_or_else(|| species_value(index, level)));
             cancel.cancel();
             return Err(SpeciesFailure::Calculation(
                 "Scheme calculation canceled".into(),
@@ -253,10 +258,13 @@ impl Backend for Fake {
         }
         Ok(SpeciesComputed {
             value: cached.unwrap_or_else(|| {
+                let energy = self.energies.get(index).copied().unwrap_or(-1.);
                 if self.thermo && frequencies {
-                    thermo_value(index, -1., 0.01 * (index + 1) as f64)
+                    thermo_value(index, energy, 0.01 * (index + 1) as f64)
                 } else {
-                    species_value(index, method)
+                    let mut value = species_value(index, level);
+                    Arc::make_mut(&mut value.result).energy_hartree = Some(energy);
+                    value
                 }
             }),
             warning: (self.frequency_warning && frequencies).then(|| "Fake Hessian failure".into()),
@@ -266,26 +274,26 @@ impl Backend for Fake {
         &mut self,
         job: TransitionJob<'_>,
         cancel: &Cancel,
-        progress: &mut dyn FnMut(job::Event),
+        progress: &mut dyn FnMut(job::Progress),
     ) -> Result<TransitionComputed, String> {
         let TransitionJob {
             optimized,
             arrow,
-            method,
+            level,
             free,
             ..
         } = job;
         self.transitions.push(arrow);
         self.order.push(Job::Transition(arrow));
         self.optimized_starts += usize::from(optimized.is_some());
-        progress(job::Event::Stage(Stage::Saddle));
+        progress(job::Progress::Stage(Stage::Saddle));
         if self.fail_ts.contains(&arrow) {
             return Err("Fake TS worker failure".into());
         }
         let value = if self.thermo && free {
             thermo_value(0, -0.9, 0.05)
         } else {
-            species_value(0, method)
+            species_value(0, level)
         };
         let mut result = (*value.result).clone();
         result.task = qcdata::Task::TransitionState;
@@ -326,7 +334,7 @@ fn d2_defaults_are_electronic_reaction_energy_and_barrier_only() {
 #[test]
 fn all_distinct_minima_finish_before_the_first_ts_job() {
     let mut request = request();
-    request.plan = Plan::example().1;
+    request.plan = plan::example().1;
     let mut fake = Fake::default();
     calculate(&request, &mut fake, &Cancel::default(), |_| {}).unwrap();
     let species = request.plan.species.len();
@@ -347,7 +355,7 @@ fn all_distinct_minima_finish_before_the_first_ts_job() {
 #[test]
 fn endpoint_only_steps_complete_before_an_earlier_arrow_starts_its_ts() {
     let mut request = request();
-    request.plan = Plan::example().1;
+    request.plan = plan::example().1;
     request.options[1].barrier = false;
     let mut fake = Fake::default();
     let mut events = Vec::new();
@@ -376,7 +384,7 @@ fn endpoint_only_steps_complete_before_an_earlier_arrow_starts_its_ts() {
 #[test]
 fn a_free_barrier_only_requests_frequencies_for_its_separate_reactants() {
     let mut request = request();
-    request.plan = Plan::example().1;
+    request.plan = plan::example().1;
     request.options = vec![
         StepOptions {
             reaction_energy: false,
@@ -574,7 +582,15 @@ fn store_chiral_seed(doc: &mut Document, atoms: &[u64], inverted: bool) {
     }
     science::attach(doc, &launch, vec![frame], result).unwrap();
     assert!(
-        transition::energy::scheme_reusable(doc, atoms, 0, 1, XtbMethod::Gfn2Xtb, false).is_some(),
+        transition::energy::scheme_reusable(
+            doc,
+            atoms,
+            0,
+            1,
+            Level::gas(XtbMethod::Gfn2Xtb),
+            false
+        )
+        .is_some(),
         "the fixture must pass the ordinary cache eligibility rules"
     );
 }
@@ -589,13 +605,13 @@ fn seeded_stereo_uses_the_original_drawn_copy_before_reusing_its_energy() {
         state.seed(
             &doc,
             &plan,
-            XtbMethod::Gfn2Xtb,
+            Level::gas(XtbMethod::Gfn2Xtb),
             &[StepOptions::default(); 2],
         );
         assert_eq!(state.cache.len(), usize::from(!inverted));
         let mut request = request();
         request.plan = plan;
-        request.cache = state.request_cache(&request.plan, request.method, false);
+        request.cache = state.request_cache(&request.plan, request.level, false);
         let mut fake = Fake {
             mock_optimization: Some((0, MockOptimization::Unchanged)),
             ..Default::default()
@@ -631,13 +647,13 @@ fn rejected_seed_cannot_supply_energy_when_the_fresh_optimization_also_changes_s
     state.seed(
         &doc,
         &plan,
-        XtbMethod::Gfn2Xtb,
+        Level::gas(XtbMethod::Gfn2Xtb),
         &[StepOptions::default(); 2],
     );
     assert!(state.cache.is_empty());
     let mut request = request();
     request.plan = plan;
-    request.cache = state.request_cache(&request.plan, request.method, false);
+    request.cache = state.request_cache(&request.plan, request.level, false);
     let mut fake = Fake {
         mock_optimization: Some((0, MockOptimization::InvertedCentre)),
         ..Default::default()
@@ -772,10 +788,10 @@ fn frequency_failure_only_affects_steps_that_request_free_energy() {
 #[test]
 fn retry_only_runs_the_requested_ts_and_reuses_shared_species() {
     let mut request = request();
-    let value = species_value(0, request.method);
+    let value = species_value(0, request.level);
     request.cache.push(Cached {
         key: request.plan.species[0].key.clone(),
-        method: request.method,
+        level: request.level,
         frame: value.frame,
         result: value.result,
         launch: value.launch,
@@ -803,7 +819,7 @@ fn retry_keeps_the_exact_minima_used_by_retained_rows() {
     let mut request = distinct_request();
     let originals: Vec<_> = (0..3)
         .map(|index| {
-            let mut value = species_value(index, request.method);
+            let mut value = species_value(index, request.level);
             Arc::make_mut(&mut value.result).energy_hartree = Some(-1. - index as f64);
             value
         })
@@ -813,18 +829,18 @@ fn retry_keeps_the_exact_minima_used_by_retained_rows() {
     Arc::make_mut(&mut newer.result).energy_hartree = Some(-2.01);
     let mut state = State::default();
     state.report.species = originals.clone();
-    let mut retained = StepValue::empty(request.plan.steps[0].arrow, request.method);
+    let mut retained = StepValue::empty(request.plan.steps[0].arrow, request.level);
     retained.energy = Some(-qcdata::KCAL_PER_HARTREE);
     state.report.steps = vec![Some(retained), None];
     state.cache_value(
         request.plan.species[1].key.clone(),
-        request.method,
+        request.level,
         newer.frame,
         newer.result,
         None,
     );
     request.retry = Some(1);
-    request.cache = state.request_cache(&request.plan, request.method, true);
+    request.cache = state.request_cache(&request.plan, request.level, true);
     assert!(
         request
             .cache
@@ -878,7 +894,7 @@ fn cache_seeding_finds_an_eligible_result_on_a_later_drawn_copy() {
     state.seed(
         &doc,
         &plan,
-        XtbMethod::Gfn2Xtb,
+        Level::gas(XtbMethod::Gfn2Xtb),
         &[StepOptions::default(); 2],
     );
     assert_eq!(state.cache.len(), 1);
@@ -1018,15 +1034,15 @@ fn a_balancing_species_is_visited_before_a_later_steps_unrelated_minimum() {
 #[test]
 fn cache_entries_never_cross_electronic_methods() {
     let mut request = request();
-    let value = species_value(0, request.method);
+    let value = species_value(0, request.level);
     request.cache.push(Cached {
         key: request.plan.species[0].key.clone(),
-        method: request.method,
+        level: request.level,
         frame: value.frame,
         result: value.result,
         launch: value.launch,
     });
-    request.method = XtbMethod::GXtb;
+    request.level = Level::gas(XtbMethod::GXtb);
     let mut fake = Fake::default();
     let mut events = Vec::new();
     calculate(&request, &mut fake, &Cancel::default(), |event| {
@@ -1037,7 +1053,7 @@ fn cache_entries_never_cross_electronic_methods() {
     assert!(
         step_values(&events)
             .iter()
-            .all(|(_, value)| value.method == XtbMethod::GXtb)
+            .all(|(_, value)| value.level.method == XtbMethod::GXtb)
     );
 }
 
@@ -1051,7 +1067,7 @@ fn a_proven_frame_correspondence_reuses_the_shared_optimized_ts_start() {
         .iter()
         .map(|atom| atom.id)
         .collect();
-    let mut value = species_value(0, request.method);
+    let mut value = species_value(0, request.level);
     value.launch = Some(Launch {
         frame: Arc::clone(&value.frame),
         atoms: atoms.iter().copied().map(Some).collect(),
@@ -1064,7 +1080,7 @@ fn a_proven_frame_correspondence_reuses_the_shared_optimized_ts_start() {
     }
     request.cache.push(Cached {
         key: species.key.clone(),
-        method: request.method,
+        level: request.level,
         frame: value.frame,
         result: value.result,
         launch: value.launch,
@@ -1120,7 +1136,7 @@ fn state_retains_finished_values_on_cancel_and_rejects_late_events() {
     state.running = true;
     state.steps = vec![StepStatus::Running, StepStatus::Pending];
     state.report.steps = vec![None, None];
-    let value = StepValue::empty(10, XtbMethod::Gfn2Xtb);
+    let value = StepValue::empty(10, Level::gas(XtbMethod::Gfn2Xtb));
     assert!(state.accept(Event {
         serial: 14,
         kind: EventKind::Step { index: 0, value }
@@ -1161,7 +1177,7 @@ fn invalid_thermochemistry_never_replaces_a_valid_cached_frequency_check() {
     let mut state = State::default();
     state.cache_value(
         "water".into(),
-        XtbMethod::Gfn2Xtb,
+        Level::gas(XtbMethod::Gfn2Xtb),
         Arc::clone(&frame),
         Arc::clone(&valid),
         None,
@@ -1170,7 +1186,7 @@ fn invalid_thermochemistry_never_replaces_a_valid_cached_frequency_check() {
     invalid.thermo.as_mut().unwrap().temperature_k = 350.;
     state.cache_value(
         "water".into(),
-        XtbMethod::Gfn2Xtb,
+        Level::gas(XtbMethod::Gfn2Xtb),
         Arc::clone(&frame),
         Arc::new(invalid),
         None,
@@ -1180,7 +1196,7 @@ fn invalid_thermochemistry_never_replaces_a_valid_cached_frequency_check() {
     imaginary.vibrations.as_mut().unwrap().frequencies_cm1[0] = -100.;
     state.cache_value(
         "water".into(),
-        XtbMethod::Gfn2Xtb,
+        Level::gas(XtbMethod::Gfn2Xtb),
         frame,
         Arc::new(imaginary),
         None,
@@ -1196,18 +1212,25 @@ fn native_jobs_check_cancellation_before_any_worker_can_be_spawned() {
     };
     let cancel = Cancel::default();
     cancel.cancel();
-    let input = species_value(0, XtbMethod::Gfn2Xtb);
+    let input = species_value(0, Level::gas(XtbMethod::Gfn2Xtb));
     let error = native
-        .ordinary(&input.frame, XtbMethod::Gfn2Xtb, true, false, &cancel)
+        .ordinary(
+            &input.frame,
+            Level::gas(XtbMethod::Gfn2Xtb),
+            true,
+            false,
+            &cancel,
+        )
         .unwrap_err();
     assert!(error.contains("canceled"));
 }
 
 fn partial_discovered_path() -> DiscoveredPath {
-    let value = species_value(0, XtbMethod::Gfn2Xtb);
+    let value = species_value(0, Level::gas(XtbMethod::Gfn2Xtb));
     DiscoveredPath {
         minima: (0..3)
             .map(|index| DiscoveredMinimum {
+                drawn: None,
                 frame: Arc::clone(&value.frame),
                 energy_hartree: -1. + index as f64 * 0.01,
                 gibbs_correction_hartree: None,
@@ -1284,7 +1307,7 @@ fn cancellation_publishes_discovered_minima_and_gaps_before_stopping_the_queue()
 fn running_scheme_app() -> (crate::app::App, Plan) {
     use crate::app::xtb::ts::scheme::{self, Action};
 
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let (mut app, _) = crate::app::App::new();
     app.tab.doc = doc;
     app.tab.selected = plan.arrows.clone();
@@ -1304,9 +1327,9 @@ fn cancel_action_drains_the_current_arrows_partial_discoveries() {
     use crate::app::xtb::ts::scheme::{self, Action};
 
     let (mut app, plan) = running_scheme_app();
-    let mut value = StepValue::empty(plan.steps[0].arrow, XtbMethod::Gfn2Xtb);
+    let mut value = StepValue::empty(plan.steps[0].arrow, Level::gas(XtbMethod::Gfn2Xtb));
     let mut path = partial_discovered_path();
-    let saddle = species_value(0, XtbMethod::Gfn2Xtb);
+    let saddle = species_value(0, Level::gas(XtbMethod::Gfn2Xtb));
     path.segments.push(DiscoveredSegment {
         reactant: 0,
         product: 2,
@@ -1366,7 +1389,7 @@ fn a_new_run_invalidates_the_canceled_runs_pending_results() {
         serial: 14,
         kind: EventKind::Step {
             index: 0,
-            value: StepValue::empty(10, XtbMethod::Gfn2Xtb),
+            value: StepValue::empty(10, Level::gas(XtbMethod::Gfn2Xtb)),
         },
     };
     work.stop();
@@ -1378,7 +1401,7 @@ fn a_new_run_invalidates_the_canceled_runs_pending_results() {
         serial: work.serial,
         kind: EventKind::Step {
             index: 0,
-            value: StepValue::empty(11, XtbMethod::Gfn2Xtb),
+            value: StepValue::empty(11, Level::gas(XtbMethod::Gfn2Xtb)),
         },
     };
     assert!(work.accept(current));
@@ -1391,7 +1414,7 @@ fn a_chemistry_edit_rejects_the_cancel_drain_without_replacing_the_users_status(
     use crate::app::xtb::ts::scheme::{self, Action};
 
     let (mut app, plan) = running_scheme_app();
-    let mut value = StepValue::empty(plan.steps[0].arrow, XtbMethod::Gfn2Xtb);
+    let mut value = StepValue::empty(plan.steps[0].arrow, Level::gas(XtbMethod::Gfn2Xtb));
     value.discovered = Some(partial_discovered_path());
     let partial = Event {
         serial: 14,
@@ -1446,4 +1469,153 @@ fn free_barrier_request_survives_the_partial_electronic_endpoint_event() {
     assert!(value.energy.is_some());
     assert!(value.gibbs.is_none());
     assert!(fake.transitions.is_empty());
+}
+
+thread_local! {
+    static FAKE_RUN: std::cell::Cell<Option<Fake>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn take_fake_run(
+    request: &Request,
+    cancel: &Cancel,
+) -> Option<mpsc::UnboundedReceiver<Event>> {
+    let mut fake = FAKE_RUN.take()?;
+    let (tx, rx) = mpsc::unbounded();
+    let serial = request.serial;
+    let result = calculate(request, &mut fake, cancel, |kind| {
+        tx.unbounded_send(Event { serial, kind }).unwrap();
+    });
+    tx.unbounded_send(Event {
+        serial,
+        kind: EventKind::Finished(result),
+    })
+    .unwrap();
+    Some(rx)
+}
+
+#[test]
+fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle() {
+    use crate::app::Message;
+    use crate::app::xtb::ts::{
+        profile,
+        scheme::{self, Action, PathSource, Quantity},
+    };
+    use iced::Task;
+
+    let (mut app, _) = crate::app::App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let centers = [(0., -220.), (240., 140.), (-280., 150.)];
+    let bonds = [
+        [(0, 1), (1, 2), (2, 3)],
+        [(0, 1), (1, 2), (1, 3)],
+        [(0, 1), (1, 3), (3, 2)],
+    ];
+    let mut selected = Vec::new();
+    for ((x, y), bonds) in centers.into_iter().zip(bonds) {
+        let atoms = ["C", "C", "C", "O"].map(|element| {
+            let index = selected.len() % 4;
+            let id = doc.add_atom(
+                element,
+                Point::new(x + 31. * index as f32, y + 15. * (index % 2) as f32),
+            );
+            selected.push(id);
+            id
+        });
+        for (a, b) in bonds {
+            doc.add_bond(atoms[a], atoms[b], 1, "plain");
+        }
+    }
+    let (cycle, _) = reshiki::cycles::make(doc, &selected).unwrap();
+    let cycle_data = doc
+        .graphics
+        .iter()
+        .find(|g| g.id == cycle)
+        .unwrap()
+        .cycle
+        .as_ref()
+        .unwrap();
+    let resting = cycle_data.intermediates[1].clone();
+    reshiki::reactions::set_resting_state(doc, &resting, true);
+    app.tab.selected = vec![cycle];
+    let entry = app
+        .context_commands()
+        .into_iter()
+        .find(|entry| entry.menu == "Calculate (xTB)")
+        .unwrap();
+    assert!(entry.enabled);
+    let _ = app.update(entry.message);
+    assert!(app.scheme_sheet_visible(), "{}", app.status);
+    for index in 0..3 {
+        let _ = app.update(scheme::send(Action::Toggle(index, Quantity::Barrier)));
+    }
+    FAKE_RUN.set(Some(Fake {
+        energies: vec![-1., -1.02, -0.98],
+        ..Default::default()
+    }));
+    let task = app.update(scheme::send(Action::Run));
+    iced::futures::executor::block_on(async {
+        let mut pending: Vec<Task<Message>> = vec![task];
+        while let Some(task) = pending.pop() {
+            if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+                while let Some(event) = stream.next().await {
+                    if let iced_runtime::Action::Output(message) = event {
+                        pending.push(app.update(message));
+                    }
+                }
+            }
+        }
+    });
+    assert!(app.status.starts_with("Cycle complete"), "{}", app.status);
+    assert_eq!(app.tab.xtb.palette.view, xtb::results::View::Path);
+    assert!(app.xtb_scheme_selected() && app.xtb_scheme_current());
+    let figure = app.xtb_path_profile(PathSource::Scheme).unwrap();
+    assert_eq!(figure.source, Some(cycle));
+    assert_eq!(figure.cycle_steps, [0, 1, 2]);
+    assert_eq!(figure.states.len(), 4);
+    assert!(figure.steps.iter().all(|step| step.source.is_none()));
+    assert_eq!(figure.states[1].energy_kcal, 0.);
+    assert!(figure.states[0].energy_kcal > 0.);
+    assert_eq!(figure.reference.as_ref().unwrap().label, "Resting state");
+    assert!(app.tab.doc.arrows.is_empty() && app.tab.doc.reactions.is_empty());
+
+    let temporary = app.tab.xtb.scheme.as_ref().unwrap().plan.arrows[0];
+    let before = app.tab.doc.clone();
+    let unrelated = app.tab.doc.add_atom("Ne", Point::new(1200., 1200.));
+    assert_eq!(unrelated, temporary);
+    app.changed(before);
+    assert!(app.xtb_scheme_current());
+    assert!(profile::source_current(&app.tab.doc, &figure));
+
+    app.inspector_open = false;
+    app.viewport = iced::Size::new(850., 460.);
+    app.guides.rulers = true;
+    app.tab.camera.zoom = 2.;
+    let _ = app.update(scheme::send(Action::Place(PathSource::Scheme)));
+    assert!(app.inspector_open);
+    assert_eq!(app.viewport.width, 850. - app.inspector_width());
+    assert!(app.tab.camera.zoom < 2.);
+    let (lo, hi) = reshiki::scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+    let paper = app.guides.paper(iced::Rectangle::with_size(app.viewport));
+    let visible = iced::Rectangle::with_size(paper.size());
+    for corner in [lo, hi] {
+        assert!(visible.contains(app.tab.camera.screen(corner, paper)));
+    }
+    let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let placed = reopened
+        .graphics
+        .last()
+        .unwrap()
+        .energy_profile
+        .as_deref()
+        .unwrap();
+    assert_eq!(placed, &figure);
+    assert!(profile::source_current(&reopened, placed));
+
+    let before = app.tab.doc.clone();
+    app.tab.doc.atom_mut(resting[0]).unwrap().isotope = 13;
+    app.changed(before);
+    assert!(!app.xtb_scheme_current());
+    assert!(!profile::source_current(&app.tab.doc, placed));
+    assert!(app.xtb_path_profile(PathSource::Scheme).is_none());
 }

@@ -11,9 +11,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Beta, Error, Frame, FrameHash, LIGHT_BOND_ORDER_MIN, MAX_COMPACT_VALUES, MAX_HESSIAN_ATOMS,
-    MAX_RUN_EVALUATIONS, MAX_SAVED_CONFORMERS, OrbitalRequest, OrbitalSet, Orbitals, Spin,
-    Trajectory, XtbMethod, check_calculation, compact::Q16_SCALE,
+    Beta, Error, ExcitedState, Frame, FrameHash, LIGHT_BOND_ORDER_MIN, MAX_COMPACT_VALUES,
+    MAX_HESSIAN_ATOMS, MAX_RUN_EVALUATIONS, MAX_SAVED_CONFORMERS, OrbitalRequest, OrbitalSet,
+    Orbitals, Spin, Trajectory, XtbMethod, check_calculation, compact::Q16_SCALE,
 };
 
 /// One calculation or imported job step tied to an exact frame.
@@ -68,6 +68,9 @@ pub struct CalcResult {
     /// Molecular orbital data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orbitals: Option<Orbitals>,
+    /// Electronic excitations at this geometry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excited_states: Vec<ExcitedState>,
     /// Harmonic vibrational analysis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vibrations: Option<Vibrations>,
@@ -109,6 +112,10 @@ impl<'de> Deserialize<'de> for CalcResult {
                 .filter(|_| search.refined_from.is_none());
             irc.restore(band, search.climbing_image)
                 .map_err(serde::de::Error::custom)?;
+            irc.orbitals.validate_for(irc);
+            if let Some(warning) = irc.orbitals.warning() {
+                search.diagnostics.push(("Path orbitals".into(), warning));
+            }
         }
         Ok(result)
     }
@@ -128,12 +135,12 @@ pub struct RunSummary {
     /// Counts from a conformer search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<SearchSummary>,
-    /// Transition-state search details, retained with the light result.
+    /// Reaction-path metadata, retained for transition-state searches and forming-bond scans.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_state: Option<Box<TransitionStateRun>>,
 }
 
-/// Interpretation and audit details of one transition-state search.
+/// Shared reaction-path record. A forming-distance scan has no saddle, Hessian or NEB band.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TransitionStateRun {
     /// Electronic method used for both endpoints, the saddle and its checks.
@@ -142,7 +149,7 @@ pub struct TransitionStateRun {
     /// GFN2-xTB run that supplied the saddle and endpoint geometries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refined_from: Option<TransitionStateId>,
-    /// Ordered IRC geometries and scalar profile. Light saves omit only the geometries.
+    /// Ordered geometries with their scalar profile and full or light orbital diagram.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub irc: Option<crate::IrcPath>,
     /// Drawing arrow, if it still belongs to the document containing this result.
@@ -154,9 +161,17 @@ pub struct TransitionStateRun {
     /// Whether endpoint thermochemistry was requested for this search.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub free_energy: bool,
-    /// Electronic energies of the search's optimized [reactant, product], in hartree.
+    /// Electronic endpoint energies [reactant, product] in hartree. A scan uses its actual
+    /// single-point geometries, including any product displacement recorded on the path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_energies_hartree: Option<[f64; 2]>,
+    /// Energy from independent species optimizations after an unverified search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub independent_endpoints: Option<IndependentEndpoints>,
+    /// A 2→2 search's separated reactants at its own level: electronic and
+    /// Gibbs energy in hartree, the zero its barrier is measured from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub separated_reactants_hartree: Option<(f64, Option<f64>)>,
     /// Corrections for those same endpoints, in [reactant, product] order.
     /// A missing slot means that endpoint's frequency analysis failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,6 +192,18 @@ pub struct TransitionStateRun {
     pub breaking_bonds: Vec<[usize; 2]>,
     pub mapping: TransitionStateMapping,
     pub diagnostics: Vec<(String, String)>,
+}
+
+/// Independently optimized species at the search level, in reaction arrow order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IndependentEndpoints {
+    /// Product minus reactant electronic energy, in kcal/mol.
+    pub energy_kcal: f64,
+    /// Product minus reactant Gibbs energy at 298.15 K, in kcal/mol.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gibbs_kcal: Option<f64>,
+    /// Geometries of the individual species on the reactant and product sides.
+    pub frames: [Vec<FrameHash>; 2],
 }
 
 /// Digest identifying one saved saddle calculation across light and full saves.
@@ -225,6 +252,8 @@ impl TransitionStateRun {
             context: self.context.clone(),
             free_energy: self.free_energy,
             endpoint_energies_hartree: self.endpoint_energies_hartree,
+            independent_endpoints: self.independent_endpoints.clone(),
+            separated_reactants_hartree: self.separated_reactants_hartree,
             endpoint_thermo: self.endpoint_thermo.clone(),
             reached_positions_angstrom: self.reached_positions_angstrom.clone(),
             saddle_converged: self.saddle_converged,
@@ -238,7 +267,7 @@ impl TransitionStateRun {
         }
     }
 
-    /// Optimized product minus reactant electronic energy, independent of the saddle check.
+    /// Product endpoint minus reactant endpoint electronic energy, independent of the saddle check.
     pub fn reaction_energy_hartree(&self) -> Option<f64> {
         let [reactant, product] = self.endpoint_energies_hartree?;
         let delta = product - reactant;
@@ -286,11 +315,42 @@ impl TransitionStateRun {
         if !self.method.capabilities().transition_state
             || matches!(&result.settings, Settings::Xtb(settings) if settings.method != self.method)
             || (self.refined_from.is_some() && self.method != XtbMethod::GXtb)
-            || result.task != Task::TransitionState
+            || !matches!(result.task, Task::TransitionState | Task::FormingBondScan)
+            || (result.task == Task::FormingBondScan)
+                != self
+                    .irc
+                    .as_ref()
+                    .is_some_and(|p| !p.forming_distances_angstrom.is_empty())
+            || (result.task == Task::FormingBondScan
+                && (self.saddle_converged
+                    || self.imaginary != 0
+                    || self.refined_from.is_some()
+                    || self.free_energy
+                    || self.forming_bonds.is_empty()
+                    || result.trajectory.is_some()))
             || self.arrow == Some(0)
             || self.endpoint_energies_hartree.is_some_and(|energies| {
                 result.endpoints.is_none() || energies.iter().any(|energy| !energy.is_finite())
             })
+            || self
+                .separated_reactants_hartree
+                .is_some_and(|(energy, gibbs)| {
+                    !energy.is_finite() || gibbs.is_some_and(|gibbs| !gibbs.is_finite())
+                })
+            || self
+                .independent_endpoints
+                .as_ref()
+                .is_some_and(|endpoints| {
+                    result.task != Task::TransitionState
+                        || !endpoints.energy_kcal.is_finite()
+                        || endpoints
+                            .gibbs_kcal
+                            .is_some_and(|gibbs| !self.free_energy || !gibbs.is_finite())
+                        || endpoints
+                            .frames
+                            .iter()
+                            .any(|side| side.is_empty() || side.len() > atoms)
+                })
             || self.endpoint_thermo.as_ref().is_some_and(|corrections| {
                 !self.free_energy
                     || self.endpoint_energies_hartree.is_none()
@@ -328,7 +388,7 @@ impl TransitionStateRun {
                 .is_some_and(|value| !value.is_finite() || value >= 0.)
             || match &result.trajectory {
                 Some(path) => self.climbing_image >= path.steps(),
-                None => self.refined_from.is_none(),
+                None => self.refined_from.is_none() && result.task != Task::FormingBondScan,
             }
             || self
                 .forming_bonds
@@ -362,6 +422,13 @@ impl TransitionStateRun {
         };
         size_of::<Self>()
             + self.irc.as_ref().map_or(0, crate::IrcPath::heap_bytes)
+            + self.independent_endpoints.as_ref().map_or(0, |endpoints| {
+                endpoints
+                    .frames
+                    .iter()
+                    .map(|side| side.capacity() * size_of::<FrameHash>())
+                    .sum()
+            })
             + self.reached_positions_angstrom.capacity() * size_of::<[f64; 3]>()
             + self.endpoint_thermo.as_ref().map_or(0, |corrections| {
                 corrections
@@ -425,6 +492,8 @@ pub enum Task {
     Conformers,
     /// Search for a transition state between two geometries.
     TransitionState,
+    /// Rigid mapped endpoint interpolation with orbital single points.
+    FormingBondScan,
 }
 
 /// Optimized endpoints of a transition-state search.
@@ -642,6 +711,23 @@ pub enum XtbConventions {
     Xtb68,
 }
 
+impl XtbSettings {
+    /// The SCF's primitive-pair overlap screening: a pair of Gaussians with
+    /// exponents a, b at distance r is skipped when ab·r²/(a+b) exceeds it.
+    /// As axtb sets it: `integral_cutoff_xtb` for axtb conventions, tblite's
+    /// `integral_cutoff` for xtb 6.8, the fixed `INTCUT` for g-xTB.
+    pub fn primitive_cutoff(&self) -> f64 {
+        let accuracy = self.accuracy.unwrap_or(1.);
+        match (self.method, self.conventions) {
+            (XtbMethod::GXtb, _) => 25.,
+            (_, XtbConventions::Axtb) => (25. - 10. * accuracy.log10()).max(20.),
+            (_, XtbConventions::Xtb68) => {
+                (25. - 10. * accuracy.clamp(1e-4, 1e3).log10()).clamp(5., 25.)
+            }
+        }
+    }
+}
+
 impl XtbConventions {
     fn is_default(&self) -> bool {
         *self == Self::default()
@@ -811,9 +897,17 @@ impl CalcResult {
                 "result frame hash does not match geometry".into(),
             ));
         }
-        if self.endpoints.is_some() != (self.task == Task::TransitionState) {
+        if self.endpoints.is_some()
+            != matches!(self.task, Task::TransitionState | Task::FormingBondScan)
+            || self.task == Task::FormingBondScan
+                && self
+                    .run
+                    .as_ref()
+                    .and_then(|r| r.transition_state.as_ref())
+                    .is_none()
+        {
             return Err(Error::Invalid(
-                "endpoints are required exactly for transition-state results".into(),
+                "Invalid reaction path endpoints or missing scan metadata".into(),
             ));
         }
         if let Some(run) = &self.run {
@@ -831,6 +925,29 @@ impl CalcResult {
             }
             if let Some(ts) = &run.transition_state {
                 ts.validate(self, frame)?;
+            }
+        }
+        let n_ao = self
+            .orbitals
+            .as_ref()
+            .and_then(|o| o.basis.as_ref())
+            .map(|basis| {
+                basis
+                    .shells
+                    .iter()
+                    .map(|shell| shell.n_functions())
+                    .sum::<usize>()
+            });
+        for state in &self.excited_states {
+            state.validate()?;
+            // NTO coefficients are a hole and an electron row in the result's basis.
+            if state.ntos.iter().any(|nto| {
+                !nto.coefficients.is_empty() && Some(nto.coefficients.len()) != n_ao.map(|n| 2 * n)
+            }) {
+                return Err(Error::Invalid(format!(
+                    "Excited state {} has NTO coefficients outside the result's basis",
+                    state.index
+                )));
             }
         }
         let n_atoms = frame.numbers.len();
@@ -1091,6 +1208,18 @@ impl CalcResult {
                 .cloned()
                 .collect(),
             orbitals,
+            // NTO shapes are full-result data: a light save keeps the pairs.
+            excited_states: self
+                .excited_states
+                .iter()
+                .map(|state| {
+                    let mut state = state.clone();
+                    for nto in &mut state.ntos {
+                        nto.coefficients = Vec::new();
+                    }
+                    state
+                })
+                .collect(),
             vibrations: self.vibrations.as_ref().map(|v| Vibrations {
                 frequencies_cm1: v.frequencies_cm1.clone(),
                 ir_intensities_km_mol: v.ir_intensities_km_mol.clone(),
@@ -1261,6 +1390,12 @@ impl CalcResult {
                     .map_or(0, TransitionStateRun::heap_bytes);
         }
         bytes
+            + size_of_val(self.excited_states.as_slice())
+            + self
+                .excited_states
+                .iter()
+                .map(ExcitedState::heap_bytes)
+                .sum::<usize>()
             + self.orbitals.as_ref().map_or(0, Orbitals::heap_bytes)
             + self.trajectory.as_ref().map_or(0, Trajectory::heap_bytes)
             + self
@@ -1274,6 +1409,79 @@ impl CalcResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excited_states_round_trip_and_survive_light_saves() {
+        let (frame, mut result) = result();
+        let legacy = serde_json::to_value(&result).unwrap();
+        assert!(legacy.get("excited_states").is_none());
+        assert!(
+            serde_json::from_value::<CalcResult>(legacy)
+                .unwrap()
+                .excited_states
+                .is_empty()
+        );
+
+        let state = crate::ExcitedState {
+            index: 1,
+            label: Some("Singlet-A".into()),
+            multiplicity: Some(1),
+            energy_ev: 4.0,
+            wavelength_nm: Some(309.96),
+            oscillator_strength: Some(0.12),
+            transition_dipole_e_bohr: Some([0.5, 0.2, -0.1]),
+            rotatory_strength_1e40_cgs: Some(-0.4),
+            rotatory_strength_velocity_1e40_cgs: Some(-0.3),
+            configurations: vec![crate::ExcitationConfiguration {
+                from: crate::OrbitalRef {
+                    index: 4,
+                    spin: Some(Spin::Alpha),
+                    row: None,
+                },
+                to: crate::OrbitalRef {
+                    index: 5,
+                    spin: Some(Spin::Alpha),
+                    row: None,
+                },
+                direction: crate::ExcitationDirection::Excitation,
+                coefficient: Some(0.7),
+                weight: None,
+            }],
+            has_nto: true,
+            ntos: Vec::new(),
+        };
+        result.excited_states.push(state.clone());
+        result.validate(&frame).unwrap();
+        let restored: CalcResult =
+            serde_json::from_str(&serde_json::to_string(&result.light(&[])).unwrap()).unwrap();
+        assert_eq!(restored.excited_states, vec![state]);
+
+        result.excited_states[0].oscillator_strength = Some(f64::NAN);
+        assert!(result.validate(&frame).is_err());
+    }
+
+    #[test]
+    fn light_saves_keep_nto_pairs_without_their_shapes() {
+        let (frame, mut result) = result();
+        let mut state: crate::ExcitedState = serde_json::from_value(serde_json::json!({
+            "index": 1, "multiplicity": 1, "energy_ev": 4.0,
+            "ntos": [{"hole": {"index": 4}, "electron": {"index": 5}, "weight": 0.9}]
+        }))
+        .unwrap();
+        state.ntos[0].coefficients = vec![0.5, 0.25];
+        result.excited_states.push(state);
+        // Coefficients belong to the result's basis, which this result lacks.
+        assert!(result.validate(&frame).is_err());
+        let light = result.light(&[]);
+        let nto = &light.excited_states[0].ntos[0];
+        assert!(nto.coefficients.is_empty());
+        assert_eq!(
+            (nto.hole.index, nto.electron.index, nto.weight),
+            (4, 5, 0.9)
+        );
+        light.validate(&frame).unwrap();
+        assert!(result.heap_bytes() > light.heap_bytes());
+    }
 
     fn result() -> (Frame, CalcResult) {
         let frame = Frame {
@@ -1319,6 +1527,7 @@ mod tests {
                 order: 1.0,
             }],
             orbitals: None,
+            excited_states: Vec::new(),
             vibrations: Some(Vibrations {
                 frequencies_cm1: vec![-1e-9, 0.0, 1600.0],
                 ir_intensities_km_mol: vec![0.0; 3],

@@ -1,4 +1,4 @@
-//! The `apply` tool: insert, delete, undo and redo on a session document.
+//! The `apply` tool: insert, delete, set, undo and redo on a session document.
 //!
 //! Every applied edit is ONE atomic store commit and one history step: an
 //! insert as the app's assistant applies a draft (src/app/assistant/drafts.rs),
@@ -18,10 +18,11 @@ use super::{
     catalog::arguments,
     error::{ErrorKind, OpError},
     exec::Context,
-    ids,
+    ids, live,
     policy::{Access, Effect},
     result::ToolResult,
-    store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt, Snapshot},
+    set::{self, Set},
+    store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt, Req, Snapshot},
     wire::{
         DocHandle, IdRemapJson, ObjectId, Principal, Revision, described, handle_schema,
         ids_schema, nullable, revision_schema, warnings,
@@ -58,10 +59,12 @@ pub const STEP_ARGUMENTS: &str = "undo and redo take no source or ids; pass null
 pub const NO_BASE: &str =
     "base_revision is required for delete, for insert with ids, and for undo and redo";
 
+const SET_BASE: &str = "base_revision is required for set";
+
 pub const APPLY: ToolSpec = ToolSpec {
     name: "apply",
     title: Some("Edit document"),
-    description: "Edit a session document as one undo step. Returns the new revision, recorded (false when nothing changed), the inserted IDs, id_remap from source to inserted IDs, and the deleted IDs. Deleted IDs can be reused, so inserted and deleted may share IDs.",
+    description: "Edit a session document as one Undo step. Returns the revision, recorded, inserted and deleted IDs, and id_remap. Deleted IDs may be reused.",
     input_schema: schema,
     hints: Some(Hints {
         read_only: false,
@@ -71,22 +74,51 @@ pub const APPLY: ToolSpec = ToolSpec {
     }),
 };
 
+pub const ATTACH_APPLY: ToolSpec = ToolSpec {
+    description: "Insert or replace from a readable source drawing, delete objects, or set properties without changing IDs. Shared tabs require Edit access, base_revision, and a nonempty idempotency_key. Live changes land as one Undo step owned by the user. Undo and redo are available for scratch drawings.",
+    input_schema: attach_schema,
+    ..APPLY
+};
+
+fn attach_schema() -> Value {
+    schema_for(true)
+}
+
 fn schema() -> Value {
+    schema_for(false)
+}
+
+fn schema_for(attached: bool) -> Value {
+    let (edit, base, key) = if attached {
+        (
+            "Insert copies a source below the drawing or replaces ids. Delete removes ids. Set updates properties and preserves IDs. Undo and redo step through scratch history.",
+            "The last revision you saw. Required for shared tabs and for all scratch edits except insert without ids.",
+            "Required for shared tabs. Use a nonempty key unique to this exact edit to replay its result safely.",
+        )
+    } else {
+        (
+            "insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history, which keeps history_depth undo steps.",
+            "The last revision you saw. Required except for insert without ids. A mismatch gives stale.",
+            "At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key.",
+        )
+    };
     json!({
         "type": "object",
         "properties": {
             "document": handle_schema(),
-            "edit": {"type": "string", "enum": ["insert", "delete", "undo", "redo"], "description": "insert copies every object of source into document: with ids it replaces those objects and puts the copy where they were; with ids null or empty it adds the copy below the drawing. delete removes ids. undo and redo step through the document's history, which keeps history_depth undo steps."},
-            "source": described(nullable(handle_schema()), "The session document insert copies (made by import or compose, for example); null for delete, undo and redo."),
-            "ids": described(nullable(ids_schema()), "The objects insert replaces or delete removes; an abbreviation member pulls in the whole abbreviation. null for undo and redo."),
-            "base_revision": described(nullable(revision_schema()), "The document revision you last saw. Required for delete, for insert with ids, and for undo and redo; a different current revision gives stale and changes nothing."),
+            "edit": {"type": "string", "enum": ["insert", "delete", "set", "undo", "redo"], "description": edit},
+            "source": described(nullable(handle_schema()), "The document to copy for insert. Null for other edits."),
+            "ids": described(nullable(ids_schema()), "Objects to replace or delete, where an abbreviation member pulls in the whole abbreviation. Null for other edits."),
+            "base_revision": described(nullable(revision_schema()), base),
             "idempotency_key": described(nullable(json!({
                 "type": "string",
                 "maxLength": Budgets::default().max_idempotency_key_bytes,
-            })), "At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key."),
+            })), key),
+            "set": set::schema(),
         },
-        "required": ["document", "edit", "source", "ids", "base_revision", "idempotency_key"],
+        "required": ["document", "edit", "source", "ids", "base_revision", "idempotency_key", "set"],
         "additionalProperties": false,
+        "$defs": {"set_target": set::target_schema()},
     })
 }
 
@@ -96,6 +128,7 @@ fn schema() -> Value {
 enum Kind {
     Insert,
     Delete,
+    Set,
     Undo,
     Redo,
 }
@@ -114,6 +147,8 @@ struct Arguments {
     base_revision: Option<Revision>,
     #[serde(default)]
     idempotency_key: Option<String>,
+    #[serde(default)]
+    set: Option<Value>,
 }
 
 /// What an apply does.
@@ -126,6 +161,8 @@ enum Action {
     },
     /// Deletes `ids`, never empty.
     Delete { ids: Vec<ObjectId> },
+    /// Updates the properties of an existing object.
+    Set(Set),
     /// Undoes, or with `redo` redoes, one history step.
     Step { redo: bool },
 }
@@ -154,12 +191,13 @@ pub(super) fn digest(args: &Value) -> u64 {
 ///
 /// - insert needs `source`; its `ids` are the objects to replace.
 /// - delete takes no `source` and needs at least one ID.
+/// - set needs a `set` payload and takes neither `source` nor `ids`.
 /// - undo and redo take neither `source` nor `ids`.
-/// - `base_revision` is required for delete, for insert with IDs, and for
+/// - `base_revision` is required for set, for delete, for insert with IDs, and for
 ///   undo and redo. A replacement is guarded by its revision while an addition
 ///   may land on whatever the drawing is now; a deleted ID can be reused, and
 ///   a blind retried undo must not undo twice.
-pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Apply, OpError> {
+pub(crate) fn decode(args: Value, budgets: &Budgets, attached: bool) -> Result<Apply, OpError> {
     let digest = digest(&args);
     let Arguments {
         document,
@@ -168,10 +206,14 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Apply, OpError> {
         ids,
         base_revision,
         idempotency_key,
+        set,
     } = arguments(args)?;
-    let key = checked_key(idempotency_key, digest, budgets)?;
+    let mut key = checked_key(idempotency_key, digest, budgets)?;
     if let Some(ids) = &ids {
         ids::check_count(ids, budgets)?;
+    }
+    if edit != Kind::Set && set.is_some() {
+        return Err(OpError::invalid("set is only valid with edit set").param("set"));
     }
     let action = match (edit, source, ids) {
         (Kind::Insert, None, _) => return Err(OpError::invalid(NO_SOURCE)),
@@ -182,6 +224,16 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Apply, OpError> {
         (Kind::Delete, Some(_), _) => return Err(OpError::invalid(DELETE_SOURCE)),
         (Kind::Delete, None, Some(ids)) if !ids.is_empty() => Action::Delete { ids },
         (Kind::Delete, None, _) => return Err(OpError::invalid(NO_IDS)),
+        (Kind::Set, None, None) => {
+            let set =
+                set.ok_or_else(|| OpError::invalid("set needs a property edit").param("set"))?;
+            Action::Set(set::decode(set, budgets)?)
+        }
+        (Kind::Set, _, _) => {
+            return Err(OpError::invalid(
+                "set takes no source or ids; pass null for both",
+            ));
+        }
         (Kind::Undo | Kind::Redo, None, None) => Action::Step {
             redo: edit == Kind::Redo,
         },
@@ -189,10 +241,26 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<Apply, OpError> {
     };
     let guarded = match &action {
         Action::Insert { ids, .. } => !ids.is_empty(),
-        Action::Delete { .. } | Action::Step { .. } => true,
+        Action::Delete { .. } | Action::Set(_) | Action::Step { .. } => true,
     };
-    if guarded && base_revision.is_none() {
-        return Err(OpError::invalid(NO_BASE));
+    let live = attached && live::is_tab(&document);
+    if live {
+        if matches!(action, Action::Step { .. }) {
+            // A shared tab cannot step history or replay a history receipt.
+            key = None;
+        } else {
+            if base_revision.is_none() {
+                return Err(OpError::invalid("base_revision is required for live edits")
+                    .param("base_revision"));
+            }
+            require_live_key(key.as_ref())?;
+        }
+    } else if guarded && base_revision.is_none() {
+        return Err(if edit == Kind::Set {
+            OpError::invalid(SET_BASE).param("base_revision")
+        } else {
+            OpError::invalid(NO_BASE)
+        });
     }
     Ok(Apply {
         document,
@@ -221,6 +289,15 @@ pub(super) fn checked_key(
     Ok(key.map(|key| IdempotencyKey { key, digest }))
 }
 
+pub(super) fn require_live_key(key: Option<&IdempotencyKey>) -> Result<(), OpError> {
+    if key.is_none_or(|key| key.key.is_empty()) {
+        return Err(
+            OpError::invalid("idempotency_key is required for live edits").param("idempotency_key"),
+        );
+    }
+    Ok(())
+}
+
 /// The envelope value of an apply.
 #[derive(Debug, Serialize)]
 struct Outcome<'a> {
@@ -241,6 +318,7 @@ struct Report {
     inserted: Vec<ObjectId>,
     id_remap: IdRemapJson,
     deleted: Vec<ObjectId>,
+    warnings: Vec<String>,
 }
 
 fn object_ids(ids: Vec<u64>) -> Vec<ObjectId> {
@@ -248,7 +326,7 @@ fn object_ids(ids: Vec<u64>) -> Vec<ObjectId> {
 }
 
 impl Report {
-    /// A report of no inserted or deleted objects, as for undo and redo.
+    /// A report with no explicit insertions or deletions, as for set, undo and redo.
     fn new(document: DocHandle, versions: Versions) -> Self {
         Self {
             document,
@@ -256,11 +334,17 @@ impl Report {
             inserted: Vec::new(),
             id_remap: IdRemapJson(Vec::new()),
             deleted: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
     /// The successful result documented in [`super::catalog::RESULTS`].
     fn result(self, applied: &Applied) -> ToolResult {
+        let messages = self
+            .warnings
+            .into_iter()
+            .chain(applied.label_notice.iter().cloned())
+            .collect();
         ToolResult::valid(
             Outcome {
                 effect: Effect::Applied,
@@ -271,7 +355,7 @@ impl Report {
                 id_remap: &self.id_remap,
                 deleted: &self.deleted,
             },
-            warnings(applied.label_notice.iter().cloned().collect()),
+            warnings(messages),
             self.versions,
         )
     }
@@ -388,11 +472,11 @@ fn delete(base: &Document, ids: &[u64]) -> Edited {
 /// The principal's document `handle` for editing, at `base` when given.
 pub(super) fn current(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     handle: &DocHandle,
     base: Option<Revision>,
 ) -> Result<Snapshot, OpError> {
-    let snapshot = store.snapshot(who, handle, Access::Edit)?;
+    let snapshot = store.snapshot(req, handle)?;
     check_base(base, snapshot.revision)?;
     Ok(snapshot)
 }
@@ -400,12 +484,12 @@ pub(super) fn current(
 /// The stored receipt for `key`, as the result.
 fn replay(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     document: &DocHandle,
     key: &IdempotencyKey,
 ) -> Result<Option<Prepared>, OpError> {
     Ok(store
-        .receipt(who, document, key)?
+        .receipt(req, document, key)?
         .map(|receipt| Prepared::Done(Arc::unwrap_or_clone(receipt))))
 }
 
@@ -417,9 +501,10 @@ fn replay(
 /// call with the same key may have committed since the first lookup, and its
 /// receipt (or the key's reuse) then wins over what this call made of the
 /// changed document, such as [`ErrorKind::Stale`], as it does in the commit.
+/// Busy, timeout and cancellation leave immediately without another store call.
 pub(super) fn prepare(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     document: &DocHandle,
     key: Option<&IdempotencyKey>,
     edit: impl FnOnce() -> Result<Prepared, OpError>,
@@ -427,12 +512,20 @@ pub(super) fn prepare(
     let Some(key) = key else {
         return edit();
     };
-    if let Some(replayed) = replay(store, who, document, key)? {
+    if let Some(replayed) = replay(store, req, document, key)? {
         return Ok(replayed);
     }
     match edit() {
         Ok(Prepared::Commit(change)) => Ok(Prepared::Commit(change)),
-        outcome => match replay(store, who, document, key)? {
+        Err(error)
+            if matches!(
+                error.kind,
+                ErrorKind::Busy | ErrorKind::Timeout | ErrorKind::Cancelled
+            ) =>
+        {
+            Err(error)
+        }
+        outcome => match replay(store, req, document, key)? {
             Some(replayed) => Ok(replayed),
             None => outcome,
         },
@@ -450,18 +543,23 @@ pub(super) async fn commit(
     store: Arc<dyn Documents>,
     who: Principal,
     document: DocHandle,
-    prepare: impl FnOnce(&dyn Documents, &Principal) -> Result<Prepared, OpError> + Send + 'static,
+    source: Option<DocHandle>,
+    prepare: impl FnOnce(&dyn Documents, &Req) -> Result<Prepared, OpError> + Send + 'static,
 ) -> Result<ToolResult, OpError> {
+    let req = Req {
+        source,
+        ..ctx.request(who, Access::Edit)
+    };
     let prepared = {
-        let (store, who) = (Arc::clone(&store), who.clone());
-        ctx.blocking(move || prepare(store.as_ref(), &who)).await?
+        let (store, req) = (Arc::clone(&store), req.clone());
+        ctx.blocking(move || prepare(store.as_ref(), &req)).await?
     };
     let change = match prepared {
         Prepared::Done(result) => return Ok(result),
         Prepared::Commit(change) => change,
     };
     let receipt = ctx
-        .effect(move || store.commit(&who, &document, change))
+        .effect(move || store.commit(&req, &document, change))
         .await?;
     Ok(Arc::unwrap_or_clone(receipt))
 }
@@ -470,7 +568,7 @@ pub(super) async fn commit(
 /// precompute.
 fn edit(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     versions: Versions,
     apply: Apply,
 ) -> Result<Prepared, OpError> {
@@ -482,7 +580,7 @@ fn edit(
     } = apply;
     let (snapshot, edited) = match action {
         Action::Step { redo } => {
-            let step = store.step_target(who, &document, redo)?;
+            let step = store.step_target(req, &document, redo)?;
             check_base(base_revision, step.revision)?;
             let report = Report::new(document, versions);
             let (chemistry_changed, labels) = match &step.target {
@@ -506,6 +604,8 @@ fn edit(
             };
             return Ok(Prepared::Commit(Change {
                 base: step.revision,
+                label_generation: 0,
+                deleted: Vec::new(),
                 edit: Edit::Step {
                     redo,
                     chemistry_changed,
@@ -516,17 +616,42 @@ fn edit(
             }));
         }
         Action::Insert { source, ids } => {
-            let snapshot = current(store, who, &document, base_revision)?;
+            let snapshot = current(store, req, &document, base_revision)?;
             let ids = ids::resolve(&snapshot.doc, &ids)?;
-            let fragment = store.snapshot(who, &source, Access::Read)?.doc;
+            let source_req = Req {
+                access: Access::Read,
+                ..req.clone()
+            };
+            let fragment = store.snapshot(&source_req, &source)?.doc;
             let edited = insert(&snapshot.doc, &fragment, &ids)?;
             (snapshot, edited)
         }
         Action::Delete { ids } => {
-            let snapshot = current(store, who, &document, base_revision)?;
+            let snapshot = current(store, req, &document, base_revision)?;
             let ids = ids::resolve(&snapshot.doc, &ids)?;
             let edited = delete(&snapshot.doc, &ids);
             (snapshot, edited)
+        }
+        Action::Set(set) => {
+            let snapshot = current(store, req, &document, base_revision)?;
+            let (doc, notices) = set.edit(&snapshot.doc)?;
+            let mut report = Report::new(document, versions.clone());
+            if doc == *snapshot.doc {
+                report.warnings = notices.messages(&doc);
+                return Ok(unchanged(&snapshot, doc, key, report.receipt()));
+            }
+            return replace(store, req, &snapshot, doc, key, &versions, |doc| {
+                // Blank text and GUI reconciliation can remove existing annotations.
+                let kept: HashSet<_> = doc.object_ids().collect();
+                report.deleted = snapshot
+                    .doc
+                    .object_ids()
+                    .filter(|id| !kept.contains(id))
+                    .map(ObjectId)
+                    .collect();
+                report.warnings = notices.messages(doc);
+                report.receipt()
+            });
         }
     };
     let Edited {
@@ -540,26 +665,57 @@ fn edit(
         versions: versions.clone(),
         inserted: object_ids(inserted),
         id_remap: IdRemapJson::from(&id_remap),
-        deleted: object_ids(deleted),
+        deleted: object_ids(deleted.clone()),
+        warnings: Vec::new(),
     };
-    replace(store, who, &snapshot, doc, key, &versions, report.receipt())
+    let prepared = replace(store, req, &snapshot, doc, key, &versions, |_| {
+        report.receipt()
+    })?;
+    Ok(match prepared {
+        Prepared::Commit(change) => Prepared::Commit(Change { deleted, ..change }),
+        done => done,
+    })
+}
+
+/// Commit an unchanged snapshot, so the store checks the revision and can
+/// bind the request's key without running repairs or recording history.
+pub(super) fn unchanged(
+    snapshot: &Snapshot,
+    mut doc: Document,
+    key: Option<IdempotencyKey>,
+    receipt: Receipt,
+) -> Prepared {
+    let reconciled = transaction::replace(&mut doc, (*snapshot.doc).clone());
+    Prepared::Commit(Change {
+        base: snapshot.revision,
+        label_generation: snapshot.label_generation,
+        edit: Edit::Replace { doc, reconciled },
+        deleted: Vec::new(),
+        key,
+        labels: None,
+        receipt,
+    })
 }
 
 /// The commit that replaces the edit snapshot `snapshot` with `doc`:
-/// [`transaction::reconcile`] against it and the label precompute. A
+/// [`transaction::prepare_edit`] against it and the full label precompute. A
 /// rejection is an `is_error` result with validation `rejected` and no
 /// commit.
 pub(super) fn replace(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     snapshot: &Snapshot,
     mut doc: Document,
     key: Option<IdempotencyKey>,
     versions: &Versions,
-    receipt: Receipt,
+    receipt: impl FnOnce(&Document) -> Receipt,
 ) -> Result<Prepared, OpError> {
-    store.fits(who, &snapshot.handle, &snapshot.doc, &doc)?;
-    let reconciled = match transaction::reconcile(&mut doc, (*snapshot.doc).clone()) {
+    store.fits(req, &snapshot.handle, &snapshot.doc, &doc)?;
+    let reconciled = match transaction::prepare_edit(
+        &mut doc,
+        (*snapshot.doc).clone(),
+        transaction::reconcile,
+    ) {
         Ok(reconciled) => reconciled,
         Err(rejection) => {
             return Ok(Prepared::Done(ToolResult::rejected(
@@ -572,9 +728,12 @@ pub(super) fn replace(
     // The inputs `Reconciled::commit` decides with.
     let chemistry_changed = transaction::chemistry_changed(reconciled.before(), &doc);
     let labels = labels(&doc, chemistry_changed);
+    let receipt = receipt(&doc);
     Ok(Prepared::Commit(Change {
         base: snapshot.revision,
+        label_generation: snapshot.label_generation,
         edit: Edit::Replace { doc, reconciled },
+        deleted: Vec::new(),
         key,
         labels,
         receipt,
@@ -583,8 +742,8 @@ pub(super) fn replace(
 
 /// Applies one edit to a session document.
 ///
-/// - Insert and delete: [`insert`] or [`delete`] on an edit snapshot, then
-///   [`replace`], all on the blocking pool.
+/// - Insert, delete and set: edit a copy of the snapshot, then [`replace`]
+///   through the shared reconciliation path, all on the blocking pool.
 /// - Undo and redo: the store's step target, checked against
 ///   `base_revision`; nothing to step gives `recorded: false`, without a
 ///   commit unless the call is keyed.
@@ -603,9 +762,13 @@ pub(crate) async fn apply(
     let document = apply.document.clone();
     let key = apply.key.clone();
     let handle = document.clone();
-    commit(ctx, store, who, document, move |store, who| {
-        prepare(store, who, &handle, key.as_ref(), || {
-            edit(store, who, versions, apply)
+    let source = match &apply.action {
+        Action::Insert { source, .. } => Some(source.clone()),
+        _ => None,
+    };
+    commit(ctx, store, who, document, source, move |store, req| {
+        prepare(store, req, &handle, key.as_ref(), || {
+            edit(store, req, versions, apply)
         })
     })
     .await

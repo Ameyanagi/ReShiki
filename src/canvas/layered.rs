@@ -4,7 +4,7 @@ use iced::advanced::Renderer as _;
 use iced::advanced::graphics::geometry::Renderer as _;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, mouse, renderer,
-    widget::{Tree, tree},
+    widget::{Operation, Tree, tree},
 };
 use iced::widget::canvas::{self, Program};
 use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
@@ -54,10 +54,13 @@ impl<M, P: Program<M>> Program<M> for Shared<P> {
         self.0.mouse_interaction(state, bounds, cursor)
     }
 }
+type Describe<P> = fn(&P, Rectangle, &mut dyn Operation);
+
 pub struct LayeredCanvas<P: Program<M>, M> {
     program: Rc<P>,
     inner: canvas::Canvas<Shared<P>, M>,
     shifts: Option<fn(&P::State) -> Shifts>,
+    describe: Option<Describe<P>>,
 }
 pub fn canvas<P: Program<M>, M>(program: P) -> LayeredCanvas<P, M> {
     let program = Rc::new(program);
@@ -65,12 +68,17 @@ pub fn canvas<P: Program<M>, M>(program: P) -> LayeredCanvas<P, M> {
         inner: canvas::Canvas::new(Shared(program.clone())),
         program,
         shifts: None,
+        describe: None,
     }
 }
 impl<P: Program<M>, M> LayeredCanvas<P, M> {
     /// Read the [`Shifts`] of the layers the program just drew from its state.
     pub fn shifted(mut self, shifts: fn(&P::State) -> Shifts) -> Self {
         self.shifts = Some(shifts);
+        self
+    }
+    pub fn describe(mut self, describe: Describe<P>) -> Self {
+        self.describe = Some(describe);
         self
     }
     pub fn width(mut self, width: impl Into<Length>) -> Self {
@@ -99,6 +107,18 @@ impl<P: Program<M>, M> Widget<M, Theme, Renderer> for LayeredCanvas<P, M> {
         limits: &layout::Limits,
     ) -> layout::Node {
         self.inner.layout(tree, renderer, limits)
+    }
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.inner.operate(tree, layout, renderer, operation);
+        if let Some(describe) = self.describe {
+            describe(&self.program, layout.bounds(), operation);
+        }
     }
     fn update(
         &mut self,
@@ -285,6 +305,34 @@ impl<'a> Frame<'a> {
         let mut text = text.into();
         text.color = crate::appearance::color(self.dark, text.color);
         self.current.fill_text(text);
+    }
+    pub(super) fn uses_tiny_skia(&self) -> bool {
+        #[cfg(all(not(target_arch = "wasm32"), any(windows, test)))]
+        {
+            matches!(self.renderer, Renderer::Secondary(_))
+        }
+        #[cfg(not(all(not(target_arch = "wasm32"), any(windows, test))))]
+        {
+            false
+        }
+    }
+    /// Draw a paper tile whose origin is snapped to its raster sample grid.
+    pub(super) fn draw_tile(&mut self, bounds: Rectangle, image: canvas::Image, samples: f32) {
+        // iced_tiny_skia converts the transformed origin to image pixels with
+        // an integer cast. Rectangle::with_vertices can put a grid-aligned
+        // origin just below that integer, shifting the whole tile by one sample
+        // when a translation changes its clipping or width. Round both static
+        // and dragged tiles to the nearest sample.
+        let bounds = if self.uses_tiny_skia() {
+            Rectangle {
+                x: bounds.x + (0.5 / samples).copysign(bounds.x + self.offset.x),
+                y: bounds.y + (0.5 / samples).copysign(bounds.y + self.offset.y),
+                ..bounds
+            }
+        } else {
+            bounds
+        };
+        self.current.draw_image(bounds, image);
     }
     pub fn split(&mut self) {
         let mut next = canvas::Frame::with_bounds(self.renderer, self.clip);

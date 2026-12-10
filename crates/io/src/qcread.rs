@@ -14,11 +14,14 @@ use reshiki_qcdata::{
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+pub mod cube;
+mod excited;
 mod fchk;
 mod gaussian;
 mod input;
 mod molden;
 mod orca;
+mod orca_excited;
 mod sdf;
 mod xyz;
 
@@ -224,7 +227,8 @@ pub enum JobKind {
     Optimization,
     Frequencies,
     Scan,
-    /// A calculation of another kind (NMR, excited states, ...); its geometry and energy are
+    ExcitedStates,
+    /// A calculation of another kind (NMR, ...); its geometry and energy are
     /// still read.
     Other,
 }
@@ -237,6 +241,7 @@ impl JobKind {
             Self::Optimization => "Optimization",
             Self::Frequencies => "Frequencies",
             Self::Scan => "Scan",
+            Self::ExcitedStates => "Excited states",
             Self::Other => "Calculation",
         }
     }
@@ -383,25 +388,43 @@ impl QcFile {
 
 /// Read a file of any [`Format`], told by [`detect`].
 pub fn read(file_name: &str, bytes: &[u8]) -> Result<QcFile, Error> {
+    read_with_order(file_name, bytes, &mut excited::OrbitalOrder::default())
+}
+
+/// Read an output and attach a matching, same-stem orbital file when available.
+/// The output supplies the calculation provenance, energy and excited states.
+/// A companion must agree with the output's atom order, geometry, electronic
+/// state and orbital energies in each spin channel.
+pub fn read_with_companions(path: &std::path::Path, bytes: &[u8]) -> Result<QcFile, Error> {
+    let mut file = read(&path.to_string_lossy(), bytes)?;
+    match file.format {
+        Format::GaussianLog => excited::pair(&mut file, path, &["fchk", "fch"], false),
+        Format::OrcaOutput => {
+            excited::pair(&mut file, path, &["molden.input", "molden"], true);
+            excited::pair_ntos(&mut file, path);
+        }
+        _ => {}
+    }
+    Ok(file)
+}
+
+fn read_with_order(
+    file_name: &str,
+    bytes: &[u8],
+    order: &mut excited::OrbitalOrder,
+) -> Result<QcFile, Error> {
     check_file_size(bytes.len())?;
     // Program outputs may hold a stray Latin-1 byte (a localized date); it never matters.
     let text = String::from_utf8_lossy(bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let format = detect(file_name, text)
         .ok_or_else(|| Error::Unsupported(format!("{file_name} is not a format ReShiki reads")))?;
-    let origin = Origin {
-        format,
-        file_name: file_name.rsplit(['/', '\\']).next().unwrap_or(file_name),
-        sha256: Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    };
+    let origin = Origin::of(format, file_name, bytes);
     let file = match format {
         Format::Xyz => xyz::read(text)?,
         Format::Sdf => sdf::read(text)?,
-        Format::Molden => molden::read(text, &origin)?,
-        Format::Fchk => fchk::read(text, &origin)?,
+        Format::Molden => molden::read(text, &origin, order)?,
+        Format::Fchk => fchk::read(text, &origin, order)?,
         Format::GaussianLog => gaussian::read(text, &origin)?,
         Format::OrcaOutput => orca::read(text, &origin)?,
         Format::GaussianInput => input::gaussian(text)?,
@@ -421,11 +444,38 @@ fn check_file_size(bytes: usize) -> Result<(), Error> {
     Ok(())
 }
 
+/// Read a Molden file whatever its name, without linking the other readers:
+/// the headless package's scenes take Molden only.
+pub fn read_molden(file_name: &str, bytes: &[u8]) -> Result<QcFile, Error> {
+    check_file_size(bytes.len())?;
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let origin = Origin::of(Format::Molden, file_name, bytes);
+    finish(molden::read(
+        text,
+        &origin,
+        &mut excited::OrbitalOrder::default(),
+    )?)
+}
+
 /// Where a result came from, for its provenance.
 pub(crate) struct Origin<'a> {
     pub format: Format,
     pub file_name: &'a str,
     pub sha256: String,
+}
+
+impl<'a> Origin<'a> {
+    fn of(format: Format, file_name: &'a str, bytes: &[u8]) -> Self {
+        Self {
+            format,
+            file_name: file_name.rsplit(['/', '\\']).next().unwrap_or(file_name),
+            sha256: Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        }
+    }
 }
 
 impl Origin<'_> {
@@ -468,6 +518,7 @@ impl Origin<'_> {
             dipole_e_bohr: None,
             bond_orders: Vec::new(),
             orbitals: None,
+            excited_states: Vec::new(),
             vibrations: None,
             thermo: None,
             trajectory: None,

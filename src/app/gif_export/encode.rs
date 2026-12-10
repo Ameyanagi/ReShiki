@@ -22,22 +22,37 @@ pub(super) fn file_name(stem: &str, extension: &str) -> String {
     )
 }
 
+pub(super) fn orbital_file_name(label: &str, extension: &str) -> String {
+    file_name(&label.replace('π', "pi").replace('σ', "sigma"), extension)
+}
+
 pub(super) fn irc_frames(
     len: usize,
     ts_index: usize,
     mode: PlaybackMode,
     speed: f32,
 ) -> Vec<usize> {
+    irc_frames_at_rate(len, ts_index, mode, speed, FPS)
+}
+
+/// Sample this path at the requested rate; encoders still play it at the movie FPS.
+pub(super) fn irc_frames_at_rate(
+    len: usize,
+    ts_index: usize,
+    mode: PlaybackMode,
+    speed: f32,
+    rate: usize,
+) -> Vec<usize> {
     if len == 0 {
         return Vec::new();
     }
     if len == 1 {
-        return vec![0; 3 * FPS];
+        return vec![0; 3 * rate];
     }
     let reverse = mode == PlaybackMode::BackAndForth;
     let steps = len - 1;
     let seconds = steps as f32 * PATH_FRAME_SECONDS / speed;
-    let fps = FPS as f32;
+    let fps = rate as f32;
     let count = if reverse {
         1 + (seconds * fps).round().clamp(1.5 * fps, 3.0 * fps) as usize
     } else {
@@ -76,7 +91,11 @@ pub(super) fn save(
     let Some(bytes) = encode(options, mode, sequence, work, render)? else {
         return Ok(false);
     };
-    // A cancel before this transition wins, even after the last frame.
+    commit(path, &bytes, work)
+}
+
+pub(super) fn commit(path: &Path, bytes: &[u8], work: &Work) -> Result<bool, String> {
+    // Finish the worker file only while active. The window handles publication.
     if work
         .state
         .compare_exchange(RENDERING, SAVING, Relaxed, Relaxed)
@@ -84,7 +103,7 @@ pub(super) fn save(
     {
         return Ok(false);
     }
-    crate::app::files::write(path, &bytes)?;
+    crate::app::files::write(path, bytes)?;
     Ok(true)
 }
 
@@ -105,23 +124,20 @@ fn encode(
             .set_repeat(gif::Repeat::Infinite)
             .map_err(encoding_error)?;
     }
-    let mut previous = None;
+    let mut frames = super::frame_cache::FrameCache::new(sequence, options.plot);
     for (i, &index) in sequence.iter().enumerate() {
         if work.state.load(Relaxed) == CANCELED {
             return Ok(None);
         }
         // Plot readouts show the encoded frame ordinal, even for repeated geometries.
-        if options.plot || previous.as_ref().is_none_or(|(last, _)| *last != index) {
+        let frame = frames.frame(i, index, || {
             let mut rgba = render(i, index)?;
-            if work.state.load(Relaxed) == CANCELED {
-                return Ok(None);
-            }
-            let frame = quantize(options, &mut rgba)?;
-            previous = Some((index, frame));
+            quantize(options, &mut rgba)
+        })?;
+        if work.state.load(Relaxed) == CANCELED {
+            return Ok(None);
         }
-        if let Some((_, frame)) = &previous {
-            encoder.write_frame(frame).map_err(encoding_error)?;
-        }
+        encoder.write_frame(frame).map_err(encoding_error)?;
         work.completed.store(i + 1, Relaxed);
     }
     encoder.into_inner().map(Some).map_err(encoding_error)
@@ -132,7 +148,7 @@ fn quantize(options: Options, rgba: &mut [u8]) -> Result<gif::Frame<'static>, St
     if rgba.len() != usize::from(side).pow(2) * 4 {
         return Err("The renderer returned an incomplete frame.".into());
     }
-    if options.transparent {
+    if options.background == super::Background::Transparent {
         for pixel in rgba.as_chunks_mut::<4>().0 {
             if pixel[3] < 128 {
                 *pixel = [0; 4];
@@ -141,7 +157,7 @@ fn quantize(options: Options, rgba: &mut [u8]) -> Result<gif::Frame<'static>, St
     }
     let mut frame = gif::Frame::from_rgba_speed(side, side, rgba, 20);
     frame.delay = FRAME_DELAY;
-    if options.transparent {
+    if options.background == super::Background::Transparent {
         frame.dispose = gif::DisposalMethod::Background;
     }
     Ok(frame)
@@ -156,8 +172,11 @@ mod tests {
     use super::*;
 
     const SMALL: Options = Options {
+        multi: super::super::multi::Settings::DEFAULT,
         size: 2,
-        transparent: true,
+        background: super::super::Background::Transparent,
+        turntable: false,
+        orbital: false,
         plot: false,
     };
 
@@ -289,6 +308,34 @@ mod tests {
             duration += frame.delay;
         }
         assert_eq!(duration, 300);
+    }
+
+    #[test]
+    fn returning_to_an_index_reuses_the_finished_gif_frame() {
+        let mut painted = Vec::new();
+        let sequence = [0, 0, 1, 2, 1, 0];
+        let bytes = encode(
+            SMALL,
+            PlaybackMode::BackAndForth,
+            &sequence,
+            &Work::default(),
+            |i, key| {
+                painted.push(key);
+                pixels(i, key)
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(painted, [0, 1, 2]);
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut movie = options.read_info(bytes.as_slice()).unwrap();
+        for key in sequence {
+            let frame = movie.read_next_frame().unwrap().unwrap();
+            assert_eq!(frame.buffer.as_ref(), pixels(0, key).unwrap());
+            assert_eq!(frame.delay, FRAME_DELAY);
+        }
+        assert!(movie.read_next_frame().unwrap().is_none());
     }
 
     #[test]

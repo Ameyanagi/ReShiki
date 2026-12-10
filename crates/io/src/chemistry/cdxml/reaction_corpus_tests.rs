@@ -229,6 +229,13 @@ async fn shared_intermediates_propagate_atom_maps_in_either_step_order() {
                 .await
                 .unwrap();
             assert!(warnings.is_empty(), "{order}.{format}: {warnings:?}");
+            assert!(
+                document
+                    .atoms
+                    .iter()
+                    .all(|a| a.map_origin.pinned() == (a.map_num != 0)),
+                "{order}.{format}"
+            );
             assert_eq!(document.reactions.len(), 10, "{order}.{format}");
             for [first, second] in document.reactions.as_chunks::<2>().0 {
                 let (first, second) = if order == "forward" {

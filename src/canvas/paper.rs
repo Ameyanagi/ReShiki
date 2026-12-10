@@ -3,9 +3,9 @@
 mod bond_text;
 mod draft;
 mod fragment;
+pub(super) use fragment::{CellPlan, ContactPlan, EditPlan, FigurePlan, ScenePart};
 #[cfg(test)]
-pub(super) use fragment::SPLIT;
-pub(super) use fragment::ScenePart;
+pub(super) use fragment::{EDIT_CACHE, LAYOUT_BUILDS, SPLIT};
 mod geometry;
 pub(super) use geometry::SceneGeometryCache;
 mod memo;
@@ -18,8 +18,12 @@ mod overlays;
 #[cfg(test)]
 mod review_tests;
 pub(super) use overlays::OrbitGuideCache;
+#[cfg(test)]
+pub(super) use overlays::outdated_badge_anchor;
 pub(crate) use overlays::{BondChangeKind, BondChangeMark, draw_bond_changes};
 mod placement;
+mod translation;
+pub(super) use translation::Translation;
 #[cfg(test)]
 mod preview_tests;
 
@@ -34,6 +38,12 @@ use reshiki::document::Document;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::canvas) static MOVE_CANDIDATES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+    pub(in crate::canvas) static TRANSLATION_COPIES: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
+}
+
 /// Space above the paper's bottom edge occupied by the hint strip and its gap.
 pub(crate) const HINT_STRIP_HEIGHT_PX: f32 = 34.;
 
@@ -46,6 +56,11 @@ struct Draft<'d> {
     template_notice: Option<(String, bool)>,
     rejection: Option<reshiki::editing::RingRejection>,
     translation: Option<World>,
+    /// Only the selected records' coordinates changed. A split still needs
+    /// independent ink and paint-order clearance at the current offset.
+    direct_translation: bool,
+    /// The resolved move offset, absent when fusion, seating or a drop
+    /// rewrote the candidate. Attachment reconciliation still follows.
     move_delta: Option<World>,
     smart: Vec<Guide>,
     /// Where a part would join a catalytic cycle if dropped now.
@@ -80,6 +95,9 @@ struct SelectionPreview<'a> {
     document: &'a Document,
     ids: &'a [u64],
     translation: Option<World>,
+    figure_camera: Option<Camera>,
+    artwork_offset: Option<World>,
+    memo: Option<&'a PreviewMemo>,
     ink: &'a [(World, World)],
 }
 
@@ -93,6 +111,7 @@ impl<'d> Draft<'d> {
             template_notice: None,
             rejection: None,
             translation: None,
+            direct_translation: false,
             move_delta: None,
             smart: Vec::new(),
             cycle_drop: None,
@@ -110,6 +129,7 @@ impl<'d> Draft<'d> {
             template_notice: self.template_notice,
             rejection: self.rejection,
             translation: self.translation,
+            direct_translation: self.direct_translation,
             move_delta: self.move_delta,
             smart: self.smart,
             cycle_drop: self.cycle_drop,
@@ -161,6 +181,10 @@ impl MoleculeCanvas<'_> {
         state: &State,
         bounds: Rectangle,
     ) -> Draft<'d> {
+        #[cfg(test)]
+        if matches!(state.gesture, Some(super::Gesture::Move { .. })) {
+            MOVE_CANDIDATES.update(|n| n + 1);
+        }
         let mut draft = Draft::new(base);
         self.preview_tilt(&mut draft, state, bounds);
         self.preview_model(&mut draft, state, bounds);
@@ -214,7 +238,10 @@ impl MoleculeCanvas<'_> {
         let (memo, live) = if let Some(record) = previous {
             (Some(record), None)
         } else {
-            let draft = self.build_preview(base, frame, state, bounds);
+            let draft = inputs
+                .as_ref()
+                .and_then(|_| self.translation_preview(base, state, bounds))
+                .unwrap_or_else(|| self.build_preview(base, frame, state, bounds));
             // The rejected template and bond paths can draw directly into the
             // frame. Those paths leave the draft borrowed and stay live.
             match inputs {
@@ -236,6 +263,7 @@ impl MoleculeCanvas<'_> {
             template_notice,
             rejection,
             translation,
+            direct_translation,
             move_delta,
             smart,
             cycle_drop,
@@ -255,14 +283,15 @@ impl MoleculeCanvas<'_> {
         let cached_camera = (self.hidden_annotation.is_none()
             && (translation.is_some()
                 || matches!(preview, Cow::Borrowed(doc) if std::ptr::eq(*doc, self.doc))
-                || memo.as_ref().map_or_else(
-                    || preview.as_ref() == self.doc,
-                    |record| {
-                        *record
-                            .matches_document
-                            .get_or_init(|| preview.as_ref() == self.doc)
-                    },
-                )))
+                || (!*direct_translation || *move_delta == Some(World::default()))
+                    && memo.as_ref().map_or_else(
+                        || preview.as_ref() == self.doc,
+                        |record| {
+                            *record
+                                .matches_document
+                                .get_or_init(|| preview.as_ref() == self.doc)
+                        },
+                    )))
         .then(|| {
             let delta = translation.unwrap_or_default();
             Camera {
@@ -270,31 +299,131 @@ impl MoleculeCanvas<'_> {
                 ..self.camera
             }
         });
+        #[cfg(test)]
+        let cached_camera = cached_camera.filter(|_| fragment::SPLIT.get());
         let preview = preview.as_ref();
         models3d::begin(preview);
         let mut rotation_ink = Vec::new();
         let rotating = matches!(&state.gesture, Some(super::Gesture::Transform(drag)) if matches!(drag.handle, super::Handle::Rotate));
+        let moving = matches!(state.gesture, Some(super::Gesture::Move { .. }));
+        let edited_id = match &state.gesture {
+            Some(
+                super::Gesture::ArrowHandle { id, .. } | super::Gesture::GraphicPoint { id, .. },
+            ) => Some(*id),
+            Some(super::Gesture::PathPoint(drag)) => Some(drag.id),
+            Some(super::Gesture::Move { ids, .. }) => match ids.as_slice() {
+                [id] => Some(*id),
+                _ => None,
+            },
+            _ => None,
+        };
         let live_fragment = OnceCell::new();
-        let fragment = memo
+        let fragment_cache = memo
             .as_ref()
-            .map_or(&live_fragment, |record| &record.fragment)
-            .get_or_init(|| {
-                (cached_camera.is_none() && !rotating)
-                    .then(|| {
-                        Fragment::new(
-                            &mut state.scene.borrow_mut(),
+            .map_or(&live_fragment, |record| &record.fragment);
+        // Playback can highlight the source scheme and replace a picture in the plot.
+        // Check the live overlay even when the cursor and draft memo are unchanged.
+        let fragment = if cached_camera.is_some()
+            || rotating
+            || (self.graphics.profile_animation.is_some()
+                && matches!(
+                    state.gesture,
+                    Some(super::Gesture::Move { .. } | super::Gesture::MoveModelView { .. })
+                )) {
+            None
+        } else {
+            fragment_cache
+                .get_or_init(|| {
+                    let mut cache = state.scene.borrow_mut();
+                    let target = match &state.gesture {
+                        Some(super::Gesture::Move { ids, .. }) => {
+                            Some(reshiki::scene::FigureTarget::Artwork(Cow::Borrowed(ids)))
+                        }
+                        Some(super::Gesture::MoveModelView { id, .. }) => {
+                            Some(reshiki::scene::FigureTarget::ModelView(*id))
+                        }
+                        _ => None,
+                    };
+                    // A group member may have left its group, clearing move_delta.
+                    // All these edits paint the reconciled candidate in place.
+                    let edit = edited_id.filter(|_| {
+                        !moving
+                            || move_delta.is_some()
+                            || (self.doc.groups != preview.groups
+                                && seat_hint.is_none()
+                                && cycle_drop.is_none())
+                    });
+                    #[cfg(test)]
+                    let edit = edit.filter(|_| SPLIT.get() && EDIT_CACHE.get());
+                    let edit = edit.filter(|_| {
+                        self.graphics.profile_animation.is_none()
+                            && self.joining.is_none()
+                            && self.hidden_annotation.is_none()
+                    });
+                    if memo.is_some()
+                        && let Some((target, delta)) = target.zip(*move_delta)
+                        && let Some(plan) =
+                            cache.figure_plan(self.doc, &target, self.camera, bounds)
+                    {
+                        let fragment = if *direct_translation {
+                            plan.translated(self.camera, delta)
+                        } else {
+                            plan.at(&target, self.doc, preview, self.camera, delta)
+                        };
+                        return fragment.or_else(|| {
+                            // A single atom can translate rigidly in clear space and
+                            // still need the touched figure's ordered paint on this move.
+                            cache
+                                .contact_plan(self.doc, preview, edit?, self.camera)?
+                                .at(self.doc, preview, self.camera)
+                        });
+                    }
+                    if let Some(id) = edit {
+                        return Fragment::edit(
+                            &mut cache,
                             self.doc,
                             preview,
                             self.camera,
+                            id,
                             *move_delta,
-                        )
-                    })
-                    .flatten()
-            })
-            .as_ref();
+                        );
+                    }
+                    Fragment::new(&mut cache, self.doc, preview, self.camera, *move_delta)
+                })
+                .as_ref()
+        };
+        #[cfg(test)]
+        super::performance::DRAG_ROUTES.with(|routes| {
+            let mut counts = routes.get();
+            let route = match fragment {
+                Some(f) if f.figure.is_some() => 1,
+                Some(f) if f.shift.is_some() => 2,
+                Some(_) => 3,
+                None if cached_camera.is_some() => 0,
+                None => 4,
+            };
+            counts[route] += 1;
+            routes.set(counts);
+        });
+        let shifted_camera = fragment
+            .and_then(|fragment| fragment.shift)
+            .map(|delta| Camera {
+                center: self.camera.center.offset(-delta.x, -delta.y),
+                ..self.camera
+            });
+        let full_scene = || {
+            let cache_plots = state.gesture.is_some() && self.graphics.profile_animation.is_none();
+            #[cfg(test)]
+            let cache_plots = cache_plots && SPLIT.get();
+            if cache_plots {
+                state.scene.borrow().plots.scene(preview)
+            } else {
+                reshiki::scene::primitives(preview)
+            }
+        };
         if let Some(fragment) = fragment {
             self.reserve_result_label_ink(frame, &fragment.remainder.scene, self.camera, bounds);
-            if !self.reviewing_pair {
+            if !self.reviewing_pair && fragment.figure.is_none() {
                 let live_markers;
                 let markers = if let Some(record) = &memo {
                     record.markers(selected).as_ref()
@@ -302,25 +431,36 @@ impl MoleculeCanvas<'_> {
                     live_markers = markers::Markers::new(preview, selected);
                     &live_markers
                 };
-                markers.draw_with_nmr(frame, self.camera, bounds, true, &nmr_ids);
+                frame.split();
+                markers.draw_selection(frame, self.camera, bounds, &nmr_ids);
             }
             // Its markers are empty: the preview's markers lie below both parts.
-            state.fragment.borrow_mut().draw(
+            fragment.remainder.geometry.borrow_mut().draw(
                 frame,
                 (
                     fragment.remainder.markers.clone(),
                     fragment.remainder.scene.clone(),
                 ),
-                self.camera,
-                bounds,
+                (self.camera, bounds),
+                None,
                 &[],
                 self.reviewing_pair,
             );
-            if let Some(delta) = fragment.shift {
-                let camera = Camera {
-                    center: self.camera.center.offset(-delta.x, -delta.y),
-                    ..self.camera
-                };
+            let draw_band = |frame: &mut layered::Frame<'_>, band: &ScenePart| {
+                self.reserve_result_label_ink(frame, &band.scene, self.camera, bounds);
+                band.geometry.borrow_mut().draw(
+                    frame,
+                    (band.markers.clone(), band.scene.clone()),
+                    (self.camera, bounds),
+                    None,
+                    &[],
+                    self.reviewing_pair,
+                );
+            };
+            if let Some(peers) = &fragment.peers {
+                draw_band(frame, peers);
+            }
+            if let Some(camera) = shifted_camera {
                 self.reserve_result_label_ink(frame, &fragment.scene, camera, bounds);
                 state
                     .scene
@@ -329,10 +469,20 @@ impl MoleculeCanvas<'_> {
                     .get_or_insert_with(SceneGeometryCache::with_pan_margin)
                     .draw(
                         frame,
-                        (fragment.remainder.markers.clone(), fragment.scene.clone()),
-                        camera,
-                        bounds,
-                        &[],
+                        (
+                            fragment.figure.as_ref().map_or_else(
+                                || fragment.remainder.markers.clone(),
+                                |plan| plan.markers.clone(),
+                            ),
+                            fragment.scene.clone(),
+                        ),
+                        (camera, bounds),
+                        fragment.figure.as_ref().map(|_| self.camera),
+                        if fragment.figure.is_some() {
+                            &nmr_ids
+                        } else {
+                            &[]
+                        },
                         self.reviewing_pair,
                     );
             } else if let Some(record) = &memo
@@ -342,8 +492,8 @@ impl MoleculeCanvas<'_> {
                 record.geometry.borrow_mut().draw(
                     frame,
                     (fragment.remainder.markers.clone(), fragment.scene.clone()),
-                    self.camera,
-                    bounds,
+                    (self.camera, bounds),
+                    None,
                     &[],
                     self.reviewing_pair,
                 );
@@ -351,14 +501,25 @@ impl MoleculeCanvas<'_> {
                 self.reserve_result_label_ink(frame, &fragment.scene, self.camera, bounds);
                 draw_primitives(frame, &fragment.scene, self.camera, bounds, 0.);
             }
+            if let Some(after) = &fragment.after {
+                draw_band(frame, after);
+            }
         } else if let Some(camera) = cached_camera {
             let animation = self
                 .graphics
                 .profile_animation
                 .filter(|_| translation.is_none() && state.gesture.is_none());
+            // A playing or turned path animation hides its still frame and
+            // draws its own ink: the rest of the scene stays cached.
+            let path = self
+                .path_animation_ink(state, bounds)
+                .filter(|_| translation.is_none());
             let (markers, scene) = {
                 let mut cache = state.scene.borrow_mut();
-                match animation.and_then(|view| view.hidden_picture) {
+                let hidden = animation
+                    .and_then(|view| view.hidden_picture)
+                    .or(path.as_ref().map(|(id, ..)| (*id, 0)));
+                match hidden {
                     Some(hidden) => {
                         cache.render_without_profile_picture(self.doc, selected, hidden)
                     }
@@ -369,60 +530,96 @@ impl MoleculeCanvas<'_> {
             if rotating {
                 rotation_ink = reshiki::scene::label_ink_boxes(&scene);
             }
+            // A live path animation paints in its own place: the scene below
+            // its slot, its frame, then the scene above.
+            let split = path.as_ref().and_then(|(id, ..)| {
+                let g = self.doc.graphics.iter().find(|g| g.id == *id)?;
+                state.path_slot.borrow_mut().split(&scene, g)
+            });
+            let (below, above) = match split {
+                Some((below, above)) => (below, Some(above)),
+                None => (scene, None),
+            };
             state.geometry.borrow_mut().draw(
                 frame,
-                (markers, scene),
-                camera,
-                bounds,
+                (markers, below),
+                (camera, bounds),
+                None,
                 &nmr_ids,
                 self.reviewing_pair,
             );
             if let Some(animation) = animation {
                 draw_primitives(frame, animation.ink, camera, bounds, 0.);
             }
+            match &path {
+                Some((_, ink, true)) => {
+                    models3d::coarse(|| draw_primitives(frame, ink, camera, bounds, 0.));
+                }
+                Some((_, ink, false)) => draw_primitives(frame, ink, camera, bounds, 0.),
+                None => {}
+            }
+            if let Some(above) = above {
+                let slot = &mut *state.path_slot.borrow_mut();
+                slot.above.draw(
+                    frame,
+                    (slot.no_markers.clone(), above),
+                    (camera, bounds),
+                    None,
+                    &[],
+                    self.reviewing_pair,
+                );
+            }
         } else if let Some(record) = &memo
             && reuse
         {
-            // Render a complete/overlapping preview into the enclosing frame.
-            // Rendering it in a separate layer changes coverage at clip edges.
+            // Match the retained scene’s transparent layer above the page.
+            frame.split();
             if !self.reviewing_pair {
                 record
                     .markers(selected)
-                    .draw_with_nmr(frame, self.camera, bounds, true, &nmr_ids);
+                    .draw_selection(frame, self.camera, bounds, &nmr_ids);
             }
-            let scene = record
-                .whole
-                .get_or_init(|| reshiki::scene::primitives(preview).into());
+            let scene = record.whole.get_or_init(|| full_scene().into());
             self.reserve_result_label_ink(frame, scene, self.camera, bounds);
             draw_primitives(frame, scene, self.camera, bounds, 0.);
         } else {
+            frame.split();
             if !self.reviewing_pair {
-                markers::Markers::new(preview, selected).draw_with_nmr(
+                markers::Markers::new(preview, selected).draw_selection(
                     frame,
                     self.camera,
                     bounds,
-                    true,
                     &nmr_ids,
                 );
             }
             if rotating || self.result_label.is_some() {
-                let scene = reshiki::scene::primitives(preview);
+                let scene = full_scene();
                 if rotating {
                     rotation_ink = reshiki::scene::label_ink_boxes(&scene);
                 }
                 self.reserve_result_label_ink(frame, &scene, self.camera, bounds);
                 draw_primitives(frame, &scene, self.camera, bounds, 0.);
             } else {
-                draw_document(frame, preview, self.camera, bounds);
+                draw_primitives(frame, &full_scene(), self.camera, bounds, 0.);
             }
         }
         if let Some(drawing) = bond_preview {
             draw_document(frame, drawing, self.camera, bounds);
         }
         models3d::end();
+        // Resolve drawing ink before compositing the moving selection handles.
+        // Both the ordered and retained painters then sample an axis crossed by
+        // an antialiased handle in the same layer order.
+        if let Some(id) = edited_id
+            && ((moving && !self.doc.groups.is_empty())
+                || state.scene.borrow_mut().cell_member(self.doc, id))
+        {
+            frame.split();
+        }
         let nmr_cache = (cached_camera.is_some() && translation.is_none()).then_some(&state.scene);
         self.draw_nmr_assignments(frame, preview, selected, bounds, nmr_cache);
         self.draw_outdated_models(frame, preview, bounds);
+        self.draw_path_animation_bars(frame, state, bounds);
         draw_bond_changes(frame, preview, &self.bond_changes, self.camera, bounds);
         self.draw_editor_markers(frame, preview, bounds);
         self.draw_cycle_drop(frame, cycle_drop.as_ref(), bounds);
@@ -458,10 +655,53 @@ impl MoleculeCanvas<'_> {
                 document: preview,
                 ids: selected,
                 translation: cached_camera.map(|_| translation.unwrap_or_default()),
+                figure_camera: shifted_camera
+                    .filter(|_| fragment.is_some_and(|f| f.figure.is_some())),
+                artwork_offset: cached_camera
+                    .map(|_| translation.unwrap_or_default())
+                    .or_else(|| {
+                        let delta = (*move_delta)?;
+                        let retained_figure = fragment.is_some_and(|f| f.figure.is_some());
+                        let rigid_artwork = seat_hint.is_none()
+                            && cycle_drop.is_none()
+                            && self.doc.graphics.iter().all(|g| {
+                                (g.piece.is_none() && g.cycle.is_none() && g.leader.is_none())
+                                    || !selected.contains(&g.id)
+                            })
+                            && self
+                                .doc
+                                .arrows
+                                .iter()
+                                .all(|a| !a.is_attached() || !selected.contains(&a.id));
+                        (retained_figure || rigid_artwork).then_some(delta)
+                    }),
+                memo: memo.as_deref(),
                 ink: &rotation_ink,
             },
         );
         self.draw_tilt_bounds(frame, preview, selected, bounds);
+        if let Some(camera) =
+            cached_camera.or_else(|| fragment.filter(|f| f.figure.is_some()).map(|_| self.camera))
+        {
+            let mut scene = state.scene.borrow_mut();
+            smart_guides::draw_resting_states(
+                frame,
+                scene.resting_state_ink(self.doc),
+                camera,
+                bounds,
+            );
+        } else {
+            let live = OnceCell::new();
+            let ink = memo
+                .as_ref()
+                .map_or(&live, |record| &record.resting_state_ink);
+            smart_guides::draw_resting_states(
+                frame,
+                ink.get_or_init(|| smart_guides::resting_state_ink(preview)),
+                self.camera,
+                bounds,
+            );
+        }
         self.draw_model_generation(frame, bounds, iced::time::Instant::now());
         self.draw_result_label(frame, bounds);
         // Above the selection, so that gap labels stay legible.

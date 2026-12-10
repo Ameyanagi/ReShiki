@@ -3,8 +3,9 @@ use super::{Action as TsAction, Live, StepState, energy::EndpointResult, review,
 use crate::app::workspace::{
     accessible_checkbox, accessible_command, horizontal_line, hover_hint, muted_text,
 };
+use crate::app::xtb::level::Use as LevelUse;
 use crate::app::xtb::tone::{Tone, line, toned_text};
-use crate::app::xtb::{self, Action as XtbAction, EnergyUnit, Outcome};
+use crate::app::xtb::{self, Action as XtbAction, EnergyUnit, Failed, Outcome};
 use crate::app::{App, Message};
 use crate::canvas::{BondChangeKind, BondChangeMark};
 use iced::widget::{
@@ -16,8 +17,11 @@ use reshiki::palette::{Color, Palette};
 use reshiki::qcdata::{
     CalcResult, MappedAtom, TransitionStateMapping, TransitionStateRun, XtbMethod,
 };
+use reshiki::reaction_profile::search_energies;
 use reshiki::reactions::Reaction;
 use reshiki::reactions::ts_plan::{Side, TsPlan, TsPlanError};
+pub(super) use reshiki::xtb_data::arrow::mapped_atom;
+use reshiki::xtb_data::arrow::{self, ReactionLabel, same_hydrogen_sites};
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -30,7 +34,14 @@ pub(in crate::app::xtb) struct State {
     pub(super) barrier: bool,
     pub(super) free_energy: bool,
     pub(in crate::app::xtb) status: Option<(u64, Status, String)>,
+    /// The failed barrier while its endpoint batch uses the outcome slot.
+    pub(in crate::app::xtb) fallback_failure: Option<Box<Failed>>,
     automatic_maps: Vec<(Scope, TsPlan)>,
+    /// Maps run from the review sheet; a rerun with any of them skips it.
+    /// Flagged when the run was energy only, which skips only energy reruns.
+    reviewed_maps: Vec<(Scope, super::review::MapKey, bool)>,
+    /// Hydrogen transfers pinned in the sheet for each reaction's last barrier run.
+    hydrogen_pins: Vec<(Scope, Vec<super::review::HydrogenPin>)>,
     target_stereo: Cell<Option<StereoCacheEntry>>,
     hovered_bond: Option<BondHover>,
 }
@@ -42,12 +53,16 @@ pub(in crate::app::xtb) enum Status {
 
 impl Default for State {
     fn default() -> Self {
+        let card = reshiki::reactions::review::Card::default();
         Self {
-            reaction_energy: true,
-            barrier: true,
-            free_energy: false,
+            reaction_energy: card.reaction_energy,
+            barrier: card.barrier,
+            free_energy: card.free_energy,
             status: None,
+            fallback_failure: None,
             automatic_maps: Vec::new(),
+            reviewed_maps: Vec::new(),
+            hydrogen_pins: Vec::new(),
             target_stereo: Cell::new(None),
             hovered_bond: None,
         }
@@ -61,10 +76,58 @@ impl State {
         self.automatic_maps.push((scope, plan.clone()));
     }
 
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub(super) fn automatic_map(&self, scope: Scope, plan: &TsPlan) -> bool {
         self.automatic_maps
             .iter()
             .any(|(at, mapped)| *at == scope && mapped == plan)
+    }
+
+    pub(super) fn keep_hydrogen_pins(
+        &mut self,
+        scope: Scope,
+        pins: Vec<super::review::HydrogenPin>,
+    ) {
+        self.hydrogen_pins
+            .retain(|(at, _)| at.0 == scope.0 && *at != scope);
+        if !pins.is_empty() {
+            self.hydrogen_pins.push((scope, pins));
+        }
+    }
+
+    pub(super) fn hydrogen_pins(&self, scope: Scope) -> Vec<super::review::HydrogenPin> {
+        self.hydrogen_pins
+            .iter()
+            .find(|(at, _)| *at == scope)
+            .map(|(_, pins)| pins.clone())
+            .unwrap_or_default()
+    }
+
+    /// Keeps the 64 most recently run maps of the open file.
+    pub(super) fn accept_reviewed_map(
+        &mut self,
+        scope: Scope,
+        key: super::review::MapKey,
+        energy_only: bool,
+    ) {
+        self.reviewed_maps.retain(|(at, kept, energy)| {
+            at.0 == scope.0 && (*at != scope || *kept != key || *energy != energy_only)
+        });
+        self.reviewed_maps.push((scope, key, energy_only));
+        if self.reviewed_maps.len() > 64 {
+            self.reviewed_maps.remove(0);
+        }
+    }
+
+    pub(super) fn reviewed_map(
+        &self,
+        scope: Scope,
+        key: &super::review::MapKey,
+        energy_only: bool,
+    ) -> bool {
+        self.reviewed_maps
+            .iter()
+            .any(|(at, kept, energy)| *at == scope && kept == key && *energy == energy_only)
     }
 }
 
@@ -73,7 +136,6 @@ pub(crate) enum Action {
     ReactionEnergy,
     Barrier,
     FreeEnergy,
-    Method(XtbMethod),
     Result(Arc<CalcResult>),
     Refine,
     ShowPath,
@@ -98,110 +160,8 @@ fn send(action: Action) -> Message {
     Message::Xtb(XtbAction::Ts(TsAction::Card(action)))
 }
 
-pub(in crate::app::xtb) struct ReactionLabel {
-    reactants: Vec<SpeciesLabel>,
-    products: Vec<SpeciesLabel>,
-    target_stereo_note: Option<&'static str>,
-}
-
-struct SpeciesLabel {
-    coefficient: u16,
-    name: String,
-    formula: String,
-}
-
-impl ReactionLabel {
-    pub(super) fn has_multiple_species(&self) -> bool {
-        [&self.reactants, &self.products]
-            .into_iter()
-            .any(|side| side.len() > 1 || side.iter().any(|species| species.coefficient > 1))
-    }
-
-    pub(in crate::app::xtb) fn title(&self) -> String {
-        self.line(false)
-    }
-
-    pub(super) fn endpoint_names(&self) -> [String; 2] {
-        [
-            species_line(&self.reactants, false, "Reactants"),
-            species_line(&self.products, false, "Products"),
-        ]
-    }
-
-    fn formula(&self) -> String {
-        self.line(true)
-    }
-
-    fn line(&self, formula: bool) -> String {
-        format!(
-            "{} → {}",
-            species_line(&self.reactants, formula, "Reactants"),
-            species_line(&self.products, formula, "Products")
-        )
-    }
-
-    pub(super) fn first_reactant(&self) -> Option<&str> {
-        self.reactants.first().map(|species| species.name.as_str())
-    }
-
-    pub(super) fn first_reactant_formula(&self) -> Option<&str> {
-        self.reactants
-            .first()
-            .map(|species| species.formula.as_str())
-    }
-}
-
-fn species_line(species: &[SpeciesLabel], formula: bool, empty: &str) -> String {
-    if species.is_empty() {
-        return empty.to_owned();
-    }
-    species
-        .iter()
-        .map(|species| {
-            let name = if formula {
-                &species.formula
-            } else {
-                &species.name
-            };
-            if species.coefficient == 1 {
-                name.clone()
-            } else {
-                format!("{} {name}", species.coefficient)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" + ")
-}
-
-pub(super) fn compound_label<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    reshiki::compound_numbers::label(doc, atoms)
-        .and_then(|label| {
-            doc.annotations
-                .iter()
-                .find(|annotation| annotation.id == label.annotation)
-        })
-        .and_then(|label| nonempty(&label.text))
-}
-
-pub(super) fn authored_molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    reshiki::linked_properties::caption(doc, atoms)
-        .and_then(|link| nonempty(&link.custom_name))
-        .or_else(|| {
-            reshiki::molecule_names::label(doc, atoms).and_then(|name| nonempty(&name.text))
-        })
-}
-
-pub(super) fn molecule_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    authored_molecule_name(doc, atoms).or_else(|| {
-        reshiki::linked_properties::caption(doc, atoms)
-            .filter(|link| !link.needs_name())
-            .and_then(|link| nonempty(&link.name))
-    })
-}
-
-fn drawn_name<'a>(doc: &'a Document, atoms: &[u64]) -> Option<&'a str> {
-    compound_label(doc, atoms).or_else(|| molecule_name(doc, atoms))
-}
+use reshiki::xtb_data::species::drawn_name;
+pub(in crate::app::xtb) use reshiki::xtb_data::species::molecule_name;
 
 #[derive(Clone)]
 pub(super) struct BondChanges(pub(super) TransitionStateMapping);
@@ -222,35 +182,7 @@ fn mapped_label_color(doc: &Document, reaction: &Reaction, atom: &MappedAtom, si
 
 impl BondChanges {
     pub(super) fn from_plan(doc: &Document, plan: &TsPlan) -> Self {
-        let (formed, broken) = match plan.start {
-            Side::Reactant => (&plan.form, &plan.break_),
-            Side::Product => (&plan.break_, &plan.form),
-        };
-        let labels = |bonds: &[(u64, u64)], reverse| {
-            bonds
-                .iter()
-                .filter_map(|&(a, b)| {
-                    let atom = |id| {
-                        let atom = doc.atom(id)?;
-                        Some(MappedAtom {
-                            element: atom.element.clone(),
-                            number: atom.map_num,
-                        })
-                    };
-                    if reverse {
-                        Some([atom(b)?, atom(a)?])
-                    } else {
-                        Some([atom(a)?, atom(b)?])
-                    }
-                })
-                .collect()
-        };
-        Self(TransitionStateMapping {
-            formed: labels(formed, false),
-            broken: labels(broken, false),
-            hydrogen_moves: labels(&plan.hydrogen_moves, plan.start == Side::Product),
-            automatic: false,
-        })
+        Self(arrow::mapping(doc, plan))
     }
 
     fn marks(
@@ -368,7 +300,7 @@ pub(in crate::app::xtb) enum ArrowResult<'a> {
 }
 
 impl<'a> ArrowResult<'a> {
-    fn found(self) -> Option<&'a Arc<CalcResult>> {
+    pub(super) fn found(self) -> Option<&'a Arc<CalcResult>> {
         match self {
             Self::Found(result) => Some(result),
             _ => None,
@@ -376,14 +308,54 @@ impl<'a> ArrowResult<'a> {
     }
 }
 
+/// A barrier from the separated species: ΔE‡ and ΔG‡ in kcal/mol.
+type Separated = Option<(f64, Option<f64>)>;
+
 pub(super) struct ReactionAnswer<'a> {
     pub(super) result: Option<&'a Arc<CalcResult>>,
     pub(super) stale: bool,
     pub(super) presentation: Option<view::Presentation>,
-    pub(super) endpoint_energy: Option<f64>,
-    pub(super) batch: Option<EndpointResult<'a>>,
+    pub(super) search_energies: Option<(f64, f64)>,
+    pub(super) batch: Option<EndpointResult>,
     batch_refusal: Option<&'a str>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
+    /// A 2→2 search's barrier from the separated species, for the result
+    /// and for each of the linked pair, as the card shows them.
+    pub(super) separated: Separated,
+    pub(super) linked_separated: Option<[Separated; 2]>,
+    /// The reaction energy from the same separated species as `separated`.
+    separated_reaction: Option<f64>,
+    /// Levels with energies the card can show instead, after the same checks.
+    other_levels: Vec<crate::app::xtb::level::Level>,
+}
+
+/// The card's energy diagram: the barrier it plots and the product, from
+/// one zero. `barrier` is the one the card shows, from the encounter
+/// complex for 2→2.
+pub(super) fn diagram(
+    answer: &ReactionAnswer<'_>,
+    barrier: Option<f64>,
+) -> (Option<f64>, Option<f64>) {
+    let batch = answer.batch.as_ref().map(|batch| &batch.totals);
+    let reaction = batch
+        .map(|totals| totals.energy)
+        .or(answer.search_energies.map(|(_, energy)| energy));
+    // The two methods can optimize different endpoint geometries.
+    // A 2→2 saddle is plotted from its separated species, as in the
+    // headline and the placed profile: beside the product from those same
+    // species, or, without them, with the path's product moved by the gap.
+    match (answer.separated, barrier) {
+        (Some((separated, _)), Some(complex)) => match answer.separated_reaction {
+            Some(product) => (Some(separated), Some(product)),
+            None if batch.is_none() => (
+                Some(separated),
+                reaction.map(|energy| energy + separated - complex),
+            ),
+            None => (None, reaction),
+        },
+        _ if batch.is_none() => (barrier, reaction),
+        _ => (None, reaction),
+    }
 }
 
 impl App {
@@ -431,6 +403,17 @@ impl App {
         }
     }
 
+    pub(super) fn xtb_ts_failure(&self, arrow: u64) -> Option<&Failed> {
+        let latest = match &self.tab.xtb.outcome {
+            Some(Outcome::Failed(failed)) => Some(failed.as_ref()),
+            _ => None,
+        };
+        latest
+            .into_iter()
+            .chain(self.tab.xtb.ts_card.fallback_failure.as_deref())
+            .find(|failed| failed.ts().is_some_and(|ts| ts.arrow == arrow))
+    }
+
     fn xtb_card_bonds(
         &self,
         arrow: u64,
@@ -446,19 +429,14 @@ impl App {
             .and_then(|run| run.ts.as_ref())
             .map(|live| &live.request)
             .filter(|request| request.arrow == arrow)
-            .or_else(|| match &self.tab.xtb.outcome {
-                Some(Outcome::Failed(failed)) => {
-                    failed.ts().filter(|request| request.arrow == arrow)
-                }
-                _ => None,
-            });
+            .or_else(|| self.xtb_ts_failure(arrow).and_then(Failed::ts));
         let previous = request
             .map(|request| &request.bonds.0)
             .or_else(|| search.map(|search| &search.mapping));
         if let Some(mapping) = previous
             && drawn.0.formed == mapping.formed
             && drawn.0.broken == mapping.broken
-            && drawn.0.hydrogen_moves == mapping.hydrogen_moves
+            && same_hydrogen_sites(&drawn.0, mapping)
         {
             return Some((BondChanges(mapping.clone()), false));
         }
@@ -510,50 +488,22 @@ impl App {
             .flat_map(|participant| {
                 reshiki::reactions::molecules(&self.tab.doc, &participant.atoms)
             })
+            .filter(|atoms| {
+                reshiki::reactions::legacy_species_caption(&self.tab.doc, &reaction, atoms)
+                    .is_none()
+            })
             .find_map(|atoms| self.xtb_species_name_request(&atoms))
     }
 
     pub(in crate::app::xtb) fn xtb_reaction_label(&self, arrow: u64) -> ReactionLabel {
-        let doc = &self.tab.doc;
-        let names = |participants: &[reshiki::reactions::Participant]| {
-            participants
-                .iter()
-                .flat_map(|participant| {
-                    reshiki::reactions::molecules(doc, &participant.atoms)
-                        .into_iter()
-                        .map(|atoms| {
-                            let formula = review::species_formula(doc, &atoms)
-                                .unwrap_or_else(|| "Unnamed molecule".into());
-                            let name = self
-                                .xtb_reaction_species_name(&atoms)
-                                .map_or_else(|| formula.clone(), str::to_owned);
-                            SpeciesLabel {
-                                coefficient: participant.coefficient,
-                                name,
-                                formula,
-                            }
-                        })
-                })
-                .collect()
-        };
-        reshiki::reactions::preview(doc, arrow).map_or(
-            ReactionLabel {
-                reactants: vec![],
-                products: vec![],
-                target_stereo_note: None,
-            },
-            |reaction| {
-                let reactants: Vec<_> = names(&reaction.reactants);
-                let products: Vec<_> = names(&reaction.products);
-                let target_stereo_note =
-                    self.xtb_target_stereo_note(&reaction, (reactants.len(), products.len()));
-                ReactionLabel {
-                    reactants,
-                    products,
-                    target_stereo_note,
-                }
-            },
-        )
+        let reaction = reshiki::reactions::preview(&self.tab.doc, arrow).ok();
+        self.xtb_label_for_reaction(reaction.as_ref())
+    }
+
+    fn xtb_label_for_reaction(&self, reaction: Option<&Reaction>) -> ReactionLabel {
+        arrow::reaction_label(&self.tab.doc, reaction, |atoms| {
+            self.xtb_existing_molecule_name(atoms).map(str::to_owned)
+        })
     }
 
     pub(super) fn xtb_target_stereo_note(
@@ -561,17 +511,9 @@ impl App {
         reaction: &Reaction,
         shape: (usize, usize),
     ) -> Option<&'static str> {
-        let (target, note) = match shape {
-            (1, 1 | 2) => (
-                &reaction.products,
-                "Stereochemistry of the drawn product is not checked; compare it with the result.",
-            ),
-            (2, 1) => (
-                &reaction.reactants,
-                "Stereochemistry of the drawn reactant is not checked; compare it with the result.",
-            ),
-            _ => return None,
-        };
+        if !matches!(shape, (1 | 2, 1 | 2)) {
+            return None;
+        }
         let key = ((self.tab.file_epoch, reaction.arrow), self.tab.revision);
         let cache = &self.tab.xtb.ts_card.target_stereo;
         if let Some((at, note)) = cache.get()
@@ -579,15 +521,16 @@ impl App {
         {
             return note;
         }
-        let doc = &self.tab.doc;
-        let defined = target
-            .iter()
-            .flat_map(|participant| reshiki::reactions::molecules(doc, &participant.atoms))
-            .any(|atoms| {
-                reshiki::naming::selected_identity(doc, &atoms)
-                    .is_ok_and(|identity| identity.smiles.contains(['@', '/', '\\']))
-            });
-        let note = defined.then_some(note);
+        let note = reshiki::reactions::review::species::target_stereo_note(
+            &self.tab.doc,
+            reaction,
+            shape,
+            |doc, atoms| {
+                reshiki::naming::selected_identity(doc, atoms)
+                    .ok()
+                    .map(|id| id.smiles)
+            },
+        );
         cache.set(Some((key, note)));
         note
     }
@@ -651,20 +594,8 @@ impl App {
         let ArrowResult::Found(result) = latest else {
             return (latest, None);
         };
-        let linked = super::refine::linked_pair(doc, result).filter(|pair| {
-            pair.iter().all(|result| {
-                doc.science
-                    .results
-                    .iter()
-                    .find(|stored| Arc::ptr_eq(&stored.result, result))
-                    .and_then(|stored| doc.science.attachment(stored.attachment))
-                    .is_some_and(|link| super::bound_arrow(doc, arrow, &link.atoms).is_some())
-            })
-        });
-        let answer = linked
-            .filter(|pair| !view::presentation(pair[1], None).reliable())
-            .map_or(latest, |pair| ArrowResult::Found(pair[0]));
-        (answer, linked)
+        let (answer, linked) = reshiki::xtb_data::ts::card_answer(doc, arrow, result);
+        (ArrowResult::Found(answer), linked)
     }
 
     pub(super) fn xtb_resolve_reaction<'a>(
@@ -678,28 +609,80 @@ impl App {
         let stale = result.is_some_and(|result| self.xtb_ts_result_stale_in(doc, result));
         let presentation =
             result.map(|result| view::presentation(result, self.xtb_ts_refinement_session(result)));
-        let endpoint_energy = result
-            .zip(presentation.as_ref())
-            .filter(|(result, view)| {
-                view.reliable()
-                    || super::saved_search(result).is_none_or(|s| s.refined_from.is_none())
+        let search_energies =
+            result.and_then(|result| search_energies(result, presentation.as_ref()?.refined_kcal));
+        let (batch, batch_refusal, other_levels) =
+            self.xtb_endpoint_result(doc, arrow, result, finishing_serial);
+        let batch = batch.or_else(|| {
+            if stale || finishing_serial.is_some() {
+                return None;
+            }
+            super::energy::EndpointResult::from_search(doc, result?)
+        });
+        // A stale search reads only the reference saved with it, beside the
+        // stale warning: species run since may be another reaction's, such
+        // as iodides after bromides were relabelled.
+        let encounter = review::two_to_two(doc, arrow);
+        let separated_of = |result: &Arc<CalcResult>| {
+            if !encounter {
+                None
+            } else if self.xtb_ts_result_stale_in(doc, result) {
+                super::energy::saved_separated_barrier(result)
+            } else {
+                self.xtb_separated_barrier(doc, arrow, result)
+            }
+        };
+        let separated = result.and_then(separated_of);
+        let reference = result.filter(|_| encounter).and_then(|result| {
+            if stale {
+                super::energy::EndpointResult::saved_separated(doc, result)
+            } else {
+                self.xtb_separated_reference(doc, arrow, result)
+            }
+        });
+        let separated_reaction = reference.as_ref().map(|reference| reference.totals.energy);
+        // At the saddle's own level, the reaction energy comes from the
+        // species its barrier does, not from another electronic state run
+        // since; species at another level stay as shown, labelled by level.
+        // A stale saddle's species are no longer the drawing's, as after Br
+        // is relabelled I, so they never stand in for those run since.
+        let saddle_level = |shown: &super::energy::EndpointResult| {
+            result.is_some_and(|result| {
+                matches!(&result.settings, reshiki::qcdata::Settings::Xtb(settings)
+                    if shown.totals.level.matches(settings))
             })
-            .and_then(|(result, _)| view::reaction_energy_kcal(result));
-        let (batch, batch_refusal) = self.xtb_endpoint_result(
-            doc,
-            arrow,
-            result.filter(|_| endpoint_energy.is_some()),
-            finishing_serial,
-        );
+        };
+        let batch = match (batch, reference) {
+            (Some(shown), Some(reference)) if !stale && saddle_level(&shown) => Some(reference),
+            (batch, _) => batch,
+        };
+        let linked_separated = linked.map(|pair| pair.map(separated_of));
         ReactionAnswer {
             result,
             stale,
             presentation,
-            endpoint_energy,
+            search_energies,
             batch,
             batch_refusal,
             linked,
+            separated,
+            linked_separated,
+            separated_reaction,
+            other_levels,
         }
+    }
+
+    /// A 2→2 reaction's energies from the separated species, as its card
+    /// shows them.
+    pub(in crate::app::xtb) fn xtb_separated_reaction(
+        &self,
+        arrow: u64,
+    ) -> Option<reshiki::reaction_energy::Totals> {
+        let doc = &self.tab.doc;
+        review::two_to_two(doc, arrow)
+            .then(|| self.xtb_resolve_reaction(doc, arrow, None).batch)
+            .flatten()
+            .map(|batch| batch.totals)
     }
 
     /// Open the saved saddle's imaginary mode without applying its geometry.
@@ -741,11 +724,6 @@ impl App {
             Action::Barrier => self.tab.xtb.ts_card.barrier = !self.tab.xtb.ts_card.barrier,
             Action::FreeEnergy => {
                 self.tab.xtb.ts_card.free_energy = !self.tab.xtb.ts_card.free_energy;
-            }
-            Action::Method(method) => {
-                if !self.xtb_running() && matches!(method, XtbMethod::Gfn2Xtb | XtbMethod::GXtb) {
-                    self.xtb.settings.barrier_method = method;
-                }
             }
             Action::Refine => {
                 let ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) else {
@@ -791,12 +769,29 @@ impl App {
         if self.xtb_show_live_path(arrow) {
             return true;
         }
-        let ArrowResult::Found(result) = self.xtb_ts_card_display_result(arrow) else {
+        // The arrow's search or scan, whichever the palette opens it on. Opening it
+        // is an explicit action on that path: its headline takes the status line.
+        let Some(result) = self.xtb_arrow_result(arrow) else {
             return false;
         };
-        let result = Arc::clone(result);
         self.xtb_open_saved_path(&result);
+        self.xtb_path_headline(true);
         true
+    }
+
+    /// A search shown through the card's choice within its refinement pair: the
+    /// g-xTB result unless it is unreliable.
+    pub(in crate::app::xtb) fn xtb_ts_preferred(
+        &self,
+        result: &Arc<CalcResult>,
+    ) -> Arc<CalcResult> {
+        match self.xtb_ts_linked_pair(result) {
+            Some([parent, refined]) if !view::presentation(refined, None).reliable() => {
+                Arc::clone(parent)
+            }
+            Some([_, refined]) => Arc::clone(refined),
+            None => Arc::clone(result),
+        }
     }
 
     pub(super) fn xtb_open_saved_path(&mut self, result: &Arc<CalcResult>) {
@@ -810,18 +805,24 @@ impl App {
         let doc = &self.tab.doc;
         let unit = self.appearance.energy_unit;
         let state = &self.tab.xtb.ts_card;
-        let label = self.xtb_reaction_label(arrow);
+        let preview = reshiki::reactions::preview(doc, arrow).ok();
+        let label = self.xtb_label_for_reaction(preview.as_ref());
         let plan = review::scheme_plan(doc, arrow);
+        let answer = self.xtb_resolve_reaction(doc, arrow, None);
         let ReactionAnswer {
             result,
             stale,
-            presentation,
-            endpoint_energy,
-            batch,
+            ref presentation,
+            search_energies,
+            ref batch,
             batch_refusal,
             linked,
-        } = self.xtb_resolve_reaction(doc, arrow, None);
-        let batch = batch.map(|batch| batch.totals);
+            separated,
+            linked_separated,
+            ref other_levels,
+            ..
+        } = answer;
+        let batch = batch.as_ref().map(|batch| &batch.totals);
         let barrier_refusal = state
             .barrier
             .then(|| {
@@ -832,14 +833,7 @@ impl App {
             })
             .flatten();
         let search = result.and_then(|result| super::saved_search(result));
-        let failed = match &self.tab.xtb.outcome {
-            Some(Outcome::Failed(failed))
-                if failed.ts().is_some_and(|request| request.arrow == arrow) =>
-            {
-                Some(failed)
-            }
-            _ => None,
-        };
+        let failed = self.xtb_ts_failure(arrow);
         let refine_failed = failed.filter(|failed| {
             failed
                 .ts()
@@ -857,10 +851,11 @@ impl App {
             || result.zip(search).is_some_and(|(result, search)| {
                 search.mapping.automatic && !self.xtb_ts_search_stale(result)
             });
+        let medium = xtb::level::solvent_name(self.xtb_level().solvent());
         let subtitle = if matched {
-            "Gas phase · atoms matched ✓"
+            format!("{medium} · atoms matched ✓")
         } else {
-            "Gas phase"
+            medium
         };
         let mut subtitle = row![line(subtitle, Tone::Muted)]
             .spacing(4)
@@ -881,6 +876,34 @@ impl App {
             tooltip::Position::Top,
         );
         let mut content = column![column![title, subtitle].spacing(3)].spacing(8);
+        let dock_controls = self.xtb_live_path_controls_visible();
+        if let Some(live) = live.filter(|_| !dock_controls) {
+            content = content
+                .push(
+                    row![
+                        container(line(live.line(), Tone::Muted)).width(Length::Fill),
+                        accessible_command(
+                            "xtb-ts-cancel",
+                            "Cancel transition-state search",
+                            "Cancel"
+                        )
+                        .on_press(Message::Xtb(XtbAction::Cancel)),
+                    ]
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
+                )
+                .push(
+                    accessible_command(
+                        "xtb-ts-show-live-path",
+                        "Show the running reaction's live path",
+                        "Show live path",
+                    )
+                    .padding([1, 4])
+                    .style(iced::widget::button::text)
+                    .on_press(send(Action::ShowPath)),
+                );
+        }
+        let endpoint_energy = search_energies.map(|(_, energy)| energy);
         let barrier = presentation
             .as_ref()
             .and_then(|view| view.refined_kcal)
@@ -890,11 +913,20 @@ impl App {
             .map(|totals| totals.energy)
             .or(endpoint_energy);
         let reaction_gibbs = batch.as_ref().map_or_else(
-            || result.and_then(|result| view::reaction_gibbs_kcal(result)),
+            || {
+                endpoint_energy
+                    .and_then(|_| result.and_then(|result| view::reaction_gibbs_kcal(result)))
+            },
             |totals| totals.gibbs,
         );
         let barrier_gibbs =
             barrier.and_then(|_| result.and_then(|result| view::barrier_gibbs_kcal(result)));
+        // 2→2 measures the barrier from the encounter complex, whose
+        // reactant energies ran with this search.
+        let encounter = review::two_to_two(doc, arrow);
+        // With those energies, the barrier from the separated species leads
+        // and the one from the complex becomes a note.
+        let separated = separated.filter(|_| barrier.is_some());
         let unreliable =
             failed.is_some() || presentation.as_ref().is_some_and(|view| !view.reliable());
         let reference = if batch.is_some() {
@@ -903,10 +935,16 @@ impl App {
             result.and_then(|result| self.xtb_ts_reference(result, Some(arrow)))
         };
         let method = result.map(|result| view::method_name(result));
-        let reaction_method = batch
-            .as_ref()
-            .map(|totals| totals.method.label())
-            .or(method);
+        let batch_level = batch.as_ref().map(|totals| totals.level.label());
+        let reaction_method = batch_level.as_deref().or(method);
+        let previous = live.is_some() && (barrier.is_some() || reaction.is_some());
+        if previous {
+            content = content.push(line("Previous run", Tone::Muted));
+        }
+        let faint = move |theme: &iced::Theme| iced::widget::container::Style {
+            text_color: previous.then(|| crate::appearance::muted(theme)),
+            ..Default::default()
+        };
         let reaction_number = energy_number(
             unit,
             reaction_method,
@@ -916,50 +954,100 @@ impl App {
             "ΔG",
             reaction_gibbs,
         );
-        content = if let Some(pair) = linked.filter(|_| barrier_refusal.is_none()) {
+        content = if let Some((pair, separated)) = linked
+            .zip(linked_separated)
+            .filter(|_| barrier_refusal.is_none())
+        {
             content
-                .push(linked_barriers(pair, unit))
-                .push(reaction_number)
+                .push(container(linked_barriers(pair, separated, encounter, unit)).style(faint))
+                .push(container(reaction_number).style(faint))
         } else if unreliable && barrier_refusal.is_none() {
-            content.push(reaction_number)
+            content.push(container(reaction_number).style(faint))
         } else {
             content.push(
                 row![
                     container(if let Some(reason) = &barrier_refusal {
-                        line(format!("Barrier not available: {reason}"), Tone::Muted)
+                        let reason = if reason.starts_with("Barrier ") {
+                            reason.clone()
+                        } else {
+                            format!("Barrier not available: {reason}")
+                        };
+                        line(reason, Tone::Muted)
+                    } else if let Some((energy, gibbs)) = separated {
+                        let complex = unit.format(barrier.unwrap_or_default());
+                        let complex = barrier_gibbs.map_or_else(
+                            || format!("ΔE‡ {complex}"),
+                            |g| format!("ΔE‡ {complex} · ΔG‡ {}", unit.format(g)),
+                        );
+                        column![
+                            energy_number(
+                                unit,
+                                method,
+                                "Barrier ΔE‡",
+                                Some(energy),
+                                Some("separated species"),
+                                "ΔG‡",
+                                gibbs,
+                            ),
+                            line(
+                                format!("From the encounter complex: {complex}"),
+                                Tone::Muted
+                            ),
+                        ]
+                        .spacing(1)
+                        .into()
                     } else {
                         energy_number(
                             unit,
                             method,
-                            if barrier.is_some() && batch.is_some() {
+                            if barrier.is_some() && batch.is_some() && !encounter {
                                 "Previous barrier ΔE‡"
                             } else {
                                 "Barrier ΔE‡"
                             },
                             barrier,
-                            None,
+                            encounter.then_some("from the encounter complex"),
                             "ΔG‡",
                             barrier_gibbs,
                         )
                     })
+                    .style(faint)
                     .width(Length::FillPortion(1)),
-                    container(reaction_number).width(Length::FillPortion(1)),
+                    container(reaction_number)
+                        .style(faint)
+                        .width(Length::FillPortion(1)),
                 ]
                 .spacing(12),
             )
         };
-        if reaction.is_some() {
+        let referenced_path =
+            self.xtb_referenced_arrow_profile(arrow) && self.xtb_scheme_profile_available();
+        if referenced_path {
+            content = content.push(
+                accessible_command(
+                    "xtb-referenced-reaction-path",
+                    "Show the reaction path",
+                    "Show path",
+                )
+                .style(crate::appearance::secondary)
+                .on_press(Message::Xtb(XtbAction::Palette(
+                    super::super::palette::Action::Show,
+                ))),
+            );
+        }
+        if referenced_path || reaction.is_some() {
             content = content.push(
                 accessible_command(
                     "xtb-ts-place-energy-profile",
                     "Place energy profile",
                     "Place energy profile",
                 )
-                .style(crate::appearance::secondary)
+                .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                .style(crate::appearance::outline)
                 .on_press_maybe(
-                    (idle && (batch.is_some() || !stale)).then_some(Message::Xtb(XtbAction::Ts(
-                        TsAction::PlaceEnergyProfile(Some(arrow)),
-                    ))),
+                    (idle && (referenced_path || batch.is_some() || !stale)).then_some(
+                        Message::Xtb(XtbAction::Ts(TsAction::PlaceEnergyProfile(Some(arrow)))),
+                    ),
                 ),
             );
         }
@@ -977,27 +1065,43 @@ impl App {
         }
         if let Some(failed) = failed {
             let (reason, detail) = failed.explain(self.xtb_can_retry(failed));
-            content = content
-                .push(line("No reliable transition state found.", Tone::Warning))
-                .push(line(
-                    if detail.is_empty() { reason } else { detail },
-                    Tone::Muted,
-                ))
-                .push(
-                    xtb::available()
-                        .then(|| failure_actions(view::Recovery::FinerPath, arrow, idle, false)),
-                );
+            content =
+                content
+                    .push(line("No reliable transition state found.", Tone::Warning))
+                    .push(line(
+                        if detail.is_empty() { reason } else { detail },
+                        Tone::Muted,
+                    ))
+                    .push(xtb::available().then(|| {
+                        failure_actions(self, view::Recovery::FinerPath, arrow, idle, false)
+                    }));
             if let Some(result) = result {
                 content = content.push(line(xtb::results::previous_result(result), Tone::Muted));
             }
+            if let Some(search) = &failed.ts_search {
+                if let Some(warning) = &search.scf_warning {
+                    content = content.push(line(warning.clone(), Tone::Warning));
+                }
+                if !search.band.is_empty() {
+                    content = content
+                        .push(line("Last evaluated NEB band", Tone::Muted))
+                        .push(view::failed_band(&search.band, unit));
+                }
+            }
+        } else if let Some(summary) = presentation.as_ref().and_then(|p| p.path_summary.as_ref()) {
+            content = content.push(line(summary.clone(), Tone::Muted));
         } else if let Some(view) = &presentation
             && let Some(reason) = &view.reason
         {
             content = content
                 .push(line("No reliable transition state found.", Tone::Warning))
-                .push(line(reason.clone(), Tone::Muted))
+                .push(
+                    (barrier_refusal.as_ref() != Some(reason))
+                        .then(|| line(reason.clone(), Tone::Muted)),
+                )
                 .push(xtb::available().then(|| {
                     failure_actions(
+                        self,
                         view.recovery,
                         arrow,
                         idle && (view.recovery != view::Recovery::ShowWhere || !stale),
@@ -1016,13 +1120,24 @@ impl App {
             }
             // An early-stopped IRC descent still connects; the Path tab notes it.
         }
+        if failed.is_none()
+            && let Some((_, warning)) = search.and_then(|search| {
+                search
+                    .diagnostics
+                    .iter()
+                    .find(|(name, _)| name == super::SCF_RETRY_WARNING)
+            })
+        {
+            content = content.push(line(warning.clone(), Tone::Warning));
+        }
         if barrier.is_some() || reaction.is_some() {
-            // The two methods can optimize different endpoint geometries.
+            let (plotted, product) = diagram(&answer, barrier);
             content = content.push(
                 canvas(EnergyDiagram {
                     unit,
-                    barrier: barrier.filter(|_| batch.is_none()),
-                    product: reaction,
+                    barrier: plotted,
+                    product,
+                    previous,
                 })
                 .width(Length::Fill)
                 .height(82),
@@ -1100,6 +1215,13 @@ impl App {
                     .on_press_maybe((idle && !stale).then(|| send(Action::Refine))),
                 );
             }
+        } else if self.xtb_scan_for(arrow).is_some() {
+            // A scan-only arrow opens its Path tab from the card, as a search does.
+            content = content.push(
+                accessible_command("xtb-ts-card-path", "Show the reaction path", "Show path")
+                    .style(crate::appearance::secondary)
+                    .on_press(send(Action::ShowPath)),
+            );
         }
 
         if barrier.is_some()
@@ -1139,36 +1261,10 @@ impl App {
 
         if let Some(live) = live {
             let small = live.small_reaction() && live.request.method == XtbMethod::Gfn2Xtb;
-            let mut steps = column![stepper(live)].spacing(4);
-            if self.xtb_palette_live_ts().is_none() || !self.xtb_palette_body_visible() {
-                steps = steps.push(
-                    accessible_command(
-                        "xtb-ts-show-live-path",
-                        "Show the running reaction's live path",
-                        "Show live path",
-                    )
-                    .padding([1, 4])
-                    .style(iced::widget::button::text)
-                    .on_press(send(Action::ShowPath)),
-                );
-            }
             content = content
-                .push(steps)
+                .push(stepper(live))
                 .push(progress_bar(0.0..=1.0, live.fraction().unwrap_or(0.)).girth(3))
-                .push(
-                    row![
-                        column![]
-                            .push(small.then(|| line("usually 4–10 s", Tone::Muted)))
-                            .width(Length::Fill),
-                        accessible_command(
-                            "xtb-ts-cancel",
-                            "Cancel transition-state search",
-                            "Cancel"
-                        )
-                        .on_press(Message::Xtb(XtbAction::Cancel)),
-                    ]
-                    .align_y(iced::Alignment::Center),
-                );
+                .push((small && !dock_controls).then(|| line("usually 4–10 s", Tone::Muted)));
         } else if self.xtb_automatic_mapping_pending(arrow) {
             content = content.push(line("Matching atoms…", Tone::Muted)).push(
                 accessible_command("xtb-ts-mapping-cancel", "Cancel atom matching", "Cancel")
@@ -1185,12 +1281,14 @@ impl App {
             content = content.push(xtb::view::outcome_view(self, outcome));
         }
         let supports_barrier = self.xtb_reaction_supports_barrier(arrow);
-        if supports_barrier {
-            content = content.push(label.target_stereo_note.map(|note| line(note, Tone::Muted)));
+        let level = self.xtb_level();
+        if supports_barrier && let Some(reaction) = &preview {
+            let note = self.xtb_target_stereo_note(reaction, label.shape());
+            content = content.push(note.map(|note| line(note, Tone::Muted)));
         }
         content = content
             .push(self.xtb_scheme_ignored(arrow))
-            .push(self.xtb_energy_feedback(arrow, batch.is_some()))
+            .push(self.xtb_energy_feedback(arrow, batch.is_some(), other_levels.clone()))
             .push(horizontal_line());
         let tick = |id, label, checked, action| {
             accessible_checkbox(id, label, checked, idle.then(|| send(action)))
@@ -1210,49 +1308,28 @@ impl App {
                         state.barrier,
                         Action::Barrier
                     ),
-                    (live.is_none() && self.xtb.settings.barrier_method == XtbMethod::Gfn2Xtb)
-                        .then(
-                            || container(line("about 5–10 s for small molecules", Tone::Muted),)
-                                .padding([0, 19])
-                        ),
+                    (live.is_none() && level.method == XtbMethod::Gfn2Xtb).then(|| container(
+                        line("about 5–10 s for small molecules", Tone::Muted),
+                    )
+                    .padding([0, 19])),
                 ]
                 .spacing(1),
             );
         }
-        let methods = row([(XtbMethod::Gfn2Xtb, "gfn2"), (XtbMethod::GXtb, "gxtb")]
-            .into_iter()
-            .map(|(method, id)| {
-                xtb::view::segment(
-                    format!("xtb-ts-method-{id}"),
-                    method.label(),
-                    self.xtb.settings.barrier_method == method,
-                    idle.then(|| send(Action::Method(method))),
-                    None,
-                )
-            }))
-        .spacing(4);
-        content = content.push(
-            column![
-                line("Method", Tone::Muted),
-                methods,
-                (self.xtb.settings.barrier_method == XtbMethod::GXtb).then(|| {
-                    line(
-                        "closer to DFT energies; slower for large molecules",
-                        Tone::Muted,
-                    )
-                }),
-            ]
-            .spacing(3),
-        );
         let free_label = if supports_barrier && state.barrier && barrier_refusal.is_none() {
             "Free energies ΔG, ΔG‡ at 298 K"
         } else {
             "Free energy ΔG at 298 K"
         };
-        let calculate = if result.is_some() || self.xtb_energy_has_summary(arrow) {
+        let calculate = level.button(if result.is_some() || self.xtb_energy_has_summary(arrow) {
             "Recalculate"
         } else {
             "Calculate"
+        });
+        let task = if supports_barrier && state.barrier && barrier_refusal.is_none() {
+            LevelUse::Barrier
+        } else {
+            LevelUse::Energy
         };
         content = content.push(
             column![
@@ -1266,13 +1343,15 @@ impl App {
             ]
             .spacing(1),
         );
+        content = content.push(xtb::level::block(level, task, idle));
         content = content.push(
             row![
-                accessible_command("xtb-ts-calculate", calculate, calculate)
+                accessible_command("xtb-ts-calculate", calculate.clone(), calculate)
                     .style(crate::appearance::primary)
                     .on_press_maybe(
-                        self.xtb_can_calculate_reaction(arrow)
-                            .then_some(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))))
+                        (self.xtb_can_calculate_reaction(arrow)
+                            && task.refusal(level.method).is_none())
+                        .then_some(Message::Xtb(XtbAction::Ts(TsAction::Calculate(arrow))))
                     ),
                 line(xtb::rerun_keys(), Tone::Muted),
             ]
@@ -1291,12 +1370,15 @@ fn stepper(live: &Live) -> Element<'static, Message> {
                     StepState::Done(elapsed) => (toned_text("✓", Tone::Good), text(label), elapsed),
                     StepState::Current(elapsed) => (
                         text("●"),
-                        text(format!("{} · {}", live.request.method.label(), live.line())).font(
-                            iced::Font {
-                                weight: iced::font::Weight::Bold,
-                                ..iced::Font::DEFAULT
-                            },
-                        ),
+                        text(format!(
+                            "{} · {}",
+                            live.request.level().label(),
+                            live.line()
+                        ))
+                        .font(iced::Font {
+                            weight: iced::font::Weight::Bold,
+                            ..iced::Font::DEFAULT
+                        }),
                         Some(elapsed),
                     ),
                     StepState::Todo => (
@@ -1329,21 +1411,37 @@ fn stepper(live: &Live) -> Element<'static, Message> {
 
 /// Each method keeps its own barrier and checks; a candidate never borrows the
 /// source's successful frequency or connectivity check.
+/// `separated`: each result's 2→2 barrier from the separated species,
+/// ΔE‡ and ΔG‡, shown in place of the one from the encounter complex. With
+/// `encounter`, a 2→2 pair, each barrier names its reference.
 pub(super) fn linked_barriers(
     pair: [&Arc<CalcResult>; 2],
+    separated: [Separated; 2],
+    encounter: bool,
     unit: EnergyUnit,
 ) -> Element<'static, Message> {
-    row(pair.into_iter().map(|result| {
+    row(pair.into_iter().zip(separated).map(|(result, separated)| {
         let presentation = view::presentation(result, None);
+        let separated = separated.filter(|_| presentation.reliable());
+        let (energy, reference, gibbs) = separated.map_or_else(
+            || {
+                (
+                    presentation.refined_kcal,
+                    encounter.then_some("from the encounter complex"),
+                    view::barrier_gibbs_kcal(result),
+                )
+            },
+            |(energy, gibbs)| (Some(energy), Some("separated species"), gibbs),
+        );
         let mut details = column![
             energy_number(
                 unit,
                 Some(&presentation.method),
                 "Barrier ΔE‡",
-                presentation.refined_kcal,
-                None,
+                energy,
+                reference,
                 "ΔG‡",
-                view::barrier_gibbs_kcal(result)
+                gibbs
             ),
             line(
                 format!("{} {}", presentation.method, presentation.verification),
@@ -1410,6 +1508,7 @@ struct EnergyDiagram {
     unit: EnergyUnit,
     barrier: Option<f64>,
     product: Option<f64>,
+    previous: bool,
 }
 
 impl canvas::Program<Message> for EnergyDiagram {
@@ -1466,7 +1565,9 @@ impl canvas::Program<Message> for EnergyDiagram {
                     },
                 );
             }
-            let color = if label == "TS‡" {
+            let color = if self.previous {
+                crate::appearance::muted(theme)
+            } else if label == "TS‡" {
                 theme.palette().primary
             } else {
                 theme.palette().text
@@ -1493,35 +1594,40 @@ impl canvas::Program<Message> for EnergyDiagram {
     }
 }
 
-fn nonempty(value: &str) -> Option<&str> {
-    (!value.trim().is_empty()).then_some(value)
-}
-
 fn failure_actions(
+    app: &App,
     recovery: view::Recovery,
     arrow: u64,
     idle: bool,
     has_endpoint: bool,
 ) -> Element<'static, Message> {
-    row![
-        recovery.button(
-            "xtb-ts-rerun",
-            Some(arrow),
-            idle,
-            has_endpoint,
-            TsAction::ShowWhere(arrow)
-        ),
-        accessible_command(
-            "xtb-ts-card-path",
-            "Show what was found",
-            "Show what was found"
-        )
-        .style(crate::appearance::secondary)
-        .on_press(send(Action::ShowPath)),
+    let recovery = recovery.button(
+        app,
+        "xtb-ts-rerun",
+        Some(arrow),
+        idle,
+        has_endpoint,
+        TsAction::ShowWhere(arrow),
+    );
+    column![
+        recovery
+            .is_none()
+            .then(|| line(view::finer_path_limit_note(), Tone::Muted)),
+        row![
+            recovery,
+            accessible_command(
+                "xtb-ts-card-path",
+                "Show what was found",
+                "Show what was found"
+            )
+            .style(crate::appearance::secondary)
+            .on_press(send(Action::ShowPath)),
+        ]
+        .spacing(5)
+        .wrap()
+        .vertical_spacing(5)
     ]
     .spacing(5)
-    .wrap()
-    .vertical_spacing(5)
     .into()
 }
 

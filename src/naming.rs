@@ -8,6 +8,25 @@ use crate::{
 pub use nazuchem_ir::{AlternativeName, IsotopeStyle, NameReason, NameStatus};
 use std::collections::{HashMap, HashSet};
 
+/// English element name for `symbol`, read from OPSIN's element token list
+/// (which names every element except hydrogen).
+pub fn element_name(symbol: &str) -> Option<String> {
+    if symbol == "H" {
+        return Some("Hydrogen".into());
+    }
+    let tag = format!("value=\"[{symbol}]\"");
+    include_str!("../resources/naming/opsin/elementaryAtoms.xml")
+        .lines()
+        .find(|line| line.contains(&tag))
+        .and_then(|line| line.split('>').nth(1)?.split(['|', '<']).next())
+        .map(|name| {
+            let mut chars = name.chars();
+            chars.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        })
+}
+
 /// Preserve ReShiki's operational limits and shared reservation accounting.
 pub(crate) fn kernel_budget() -> nazuchem_kernel::budget::Budget {
     let budget = reshiki_process_heap::policy::Capabilities::detect().resolve();
@@ -151,7 +170,14 @@ pub struct Record {
     pub warnings: Vec<String>,
     pub provenance: Provenance,
 }
+pub const RETAINED_NAME_DETAIL: &str =
+    "This retained name reconstructs the exact structure. Its IUPAC preference is unaudited.";
+
 impl Record {
+    pub fn is_retained_name(&self) -> bool {
+        matches!(self.provenance, Provenance::OpsinRustRetainedName { .. })
+    }
+
     /// The expanded input read by OPSIN, separate from a generated name.
     pub fn interpreted_name(&self) -> Option<&str> {
         match &self.provenance {
@@ -381,16 +407,21 @@ fn drawing_identity(document: &Document, names: &Document) -> Result<Identity, S
             if let Some(atom) = trial.metadata.atoms.get_mut(idx) {
                 atom.chiral_tag = tag;
             }
-            chemistry::stereo::cip::label::assign(&trial, &Default::default()).is_ok_and(
-                |assignment| {
-                    assignment
-                        .state
-                        .properties
-                        .atoms
-                        .get(idx)
-                        .is_some_and(|atom| atom.cip_code.is_some())
+            chemistry::stereo::cip::label::assign(
+                &trial,
+                &chemistry::stereo::cip::label::Options {
+                    atoms: Some(vec![idx]),
+                    ..Default::default()
                 },
             )
+            .is_ok_and(|assignment| {
+                assignment
+                    .state
+                    .properties
+                    .atoms
+                    .get(idx)
+                    .is_some_and(|atom| atom.cip_code.is_some())
+            })
         });
         if stereogenic {
             *marker |= 1;
@@ -424,16 +455,21 @@ fn drawing_identity(document: &Document, names: &Document) -> Result<Identity, S
             metadata.stereo = 4;
             metadata.stereo_atoms = vec![first, last];
         }
-        if chemistry::stereo::cip::label::assign(&trial, &Default::default()).is_ok_and(
-            |assignment| {
-                assignment
-                    .state
-                    .properties
-                    .bond_codes
-                    .get(idx)
-                    .is_some_and(Option::is_some)
+        if chemistry::stereo::cip::label::assign(
+            &trial,
+            &chemistry::stereo::cip::label::Options {
+                bonds: Some(vec![idx]),
+                ..Default::default()
             },
-        ) {
+        )
+        .is_ok_and(|assignment| {
+            assignment
+                .state
+                .properties
+                .bond_codes
+                .get(idx)
+                .is_some_and(Option::is_some)
+        }) {
             for endpoint in [bond.a, bond.b] {
                 if let Some(marker) = unknown.get_mut(endpoint) {
                     *marker |= 2;

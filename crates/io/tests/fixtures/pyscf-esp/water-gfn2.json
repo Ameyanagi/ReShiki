@@ -1,0 +1,65 @@
+{
+  "frame": {
+    "charge": 0,
+    "multiplicity": 1,
+    "numbers": [8, 1, 1],
+    "positions_angstrom": [
+      [0.0, 0.0, 0.1173],
+      [0.0, 0.7572, -0.4692],
+      [0.0, -0.7572, -0.4692]
+    ]
+  },
+  "orbitals": {
+    "alpha": {
+      "coefficients": "f32:AZAAb/9lHwB1XV3JAJBA5ORv7QBUl5e1AF596+tTNQCQ1NQoAMtOzc3QYQCm6uozAOMMRUXgggDmQ0OpAPXxysrk2QAKFRXSAKBcBgZKUSC1PT2pwDKetbXpUCBNdHSMgGUJFBRWh0A5RUVlAHWiaGg/CyS9Pj6lpT+lPr6+DaW/Pj6Mv6WNpSU/iqW/v7+ipb+kP78=",
+      "energies_hartree": [
+        -0.6816642116152918, -0.5664674572926547, -0.5147063013319634, -0.4474927258415772,
+        0.09013791803726592, 0.24560957276133455
+      ],
+      "occupations": [2.0, 2.0, 2.0, 2.0, 0.0, 0.0],
+      "rows": [0, 1, 2, 3, 4, 5]
+    },
+    "basis": {
+      "shells": [
+        {
+          "atom": 0,
+          "coefficients": [
+            -0.011984117470270441, -0.05472052539123486, 0.5805587176131011, 0.47700799761076446
+          ],
+          "exponents_per_bohr2": [
+            69.13796190619655, 11.906129132707308, 0.956708277443407, 0.36462520496073686
+          ],
+          "l": 0,
+          "pure": false
+        },
+        {
+          "atom": 0,
+          "coefficients": [
+            0.057131702552824334, 0.285745551514126, 0.551787310527278, 0.263231492413013
+          ],
+          "exponents_per_bohr2": [
+            8.212419325778164, 2.1293576997098116, 0.7506644820236091, 0.2988524654328307
+          ],
+          "l": 1,
+          "pure": false
+        },
+        {
+          "atom": 1,
+          "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721],
+          "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+          "l": 0,
+          "pure": false
+        },
+        {
+          "atom": 2,
+          "coefficients": [0.15432896729492274, 0.5353281422823882, 0.4446345421853721],
+          "exponents_per_bohr2": [3.3702276975336, 0.61389118221498, 0.16614291148416],
+          "l": 0,
+          "pure": false
+        }
+      ]
+    },
+    "beta": "restricted",
+    "core_electrons": [2, 0, 0]
+  }
+}

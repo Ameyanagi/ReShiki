@@ -24,7 +24,7 @@ pub struct IrcRelaxedEnd {
     pub positions_angstrom: Vec<f64>,
 }
 
-/// One ordered path from its negative end through the saddle to its positive end.
+/// An ordered IRC or rigid scan. A scan follows the reaction arrow from reactant to product.
 /// The reactant branch is negative when identified; the product branch is positive.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IrcPath {
@@ -37,6 +37,18 @@ pub struct IrcPath {
     /// climbing image to the IRC end distances. Retained when NEB geometries are omitted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub neb_arc_lengths_sqrt_amu_bohr: Vec<f64>,
+    #[serde(default, skip_serializing_if = "crate::walsh::OrbitalCache::is_empty")]
+    pub orbitals: crate::walsh::OrbitalCache,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orbital_geometries: Vec<crate::walsh::SampleGeometry>,
+    /// Mean forming-pair distance at each rigid scan frame (Å). Empty for an IRC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forming_distances_angstrom: Vec<f64>,
+    /// Largest per-atom shift from the optimized product to the symmetric scan endpoint (Å).
+    /// Omitted for displacements below half the 0.01 Å reporting precision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_projection_angstrom: Option<f64>,
+    /// Reference sample for orbital characterization. A scan uses its midpoint.
     pub ts_index: usize,
     /// Negative and positive end classifications, respectively.
     pub reached: [IrcEndpoint; 2],
@@ -62,6 +74,10 @@ impl IrcPath {
             trajectory,
             arc_lengths_sqrt_amu_bohr,
             neb_arc_lengths_sqrt_amu_bohr: Vec::new(),
+            orbitals: Default::default(),
+            orbital_geometries: Vec::new(),
+            forming_distances_angstrom: Vec::new(),
+            product_projection_angstrom: None,
             ts_index,
             reached,
             completed,
@@ -69,6 +85,33 @@ impl IrcPath {
         };
         path.validate()?;
         Ok(path)
+    }
+
+    /// Abscissae in drawing order (forming distance in Å for a scan, signed IRC arc otherwise).
+    pub fn orbital_coordinates(&self) -> &[f64] {
+        if self.forming_distances_angstrom.is_empty() {
+            &self.arc_lengths_sqrt_amu_bohr
+        } else {
+            &self.forming_distances_angstrom
+        }
+    }
+
+    /// Short product endpoint label for distance axes and endpoint energy rows.
+    pub fn product_label(&self) -> &'static str {
+        if self.product_projection_angstrom.is_some() {
+            "P (symmetrized)"
+        } else {
+            "P"
+        }
+    }
+
+    pub fn product_projection_diagnostic(&self) -> Option<(String, String)> {
+        self.product_projection_angstrom.map(|shift| {
+            (
+                "Product made symmetric for the scan".into(),
+                format!("atoms moved up to {shift:.2} Å"),
+            )
+        })
     }
 
     pub fn steps(&self) -> usize {
@@ -184,6 +227,9 @@ impl IrcPath {
         band: Option<&Trajectory>,
         climbing: usize,
     ) -> Result<(), Error> {
+        if !self.forming_distances_angstrom.is_empty() {
+            return self.validate();
+        }
         let legacy = self.relaxed_ends.is_none();
         if legacy {
             self.separate_legacy_ends()?;
@@ -275,6 +321,15 @@ impl IrcPath {
             || self.ts_index >= steps
             || self.trajectory.energies_hartree.len() != steps
             || self.trajectory.masses_amu.len() != self.trajectory.numbers.len()
+            || (!self.forming_distances_angstrom.is_empty()
+                && (self.forming_distances_angstrom.len() != steps
+                    || self
+                        .forming_distances_angstrom
+                        .iter()
+                        .any(|&r| !r.is_finite() || r <= 0.)))
+            || self.product_projection_angstrom.is_some_and(|v| {
+                self.forming_distances_angstrom.is_empty() || !v.is_finite() || v <= 0.
+            })
             || arc.len() != steps
             || arc.iter().any(|value| !value.is_finite())
             || arc.windows(2).any(|pair| pair[0] > pair[1])
@@ -302,6 +357,20 @@ impl IrcPath {
         {
             return Err(Error::Invalid("invalid ordered IRC path".into()));
         }
+        if self.orbital_geometries.len() > steps
+            || self
+                .orbital_geometries
+                .windows(2)
+                .any(|w| w[0].path_index >= w[1].path_index)
+            || self.orbital_geometries.iter().any(|s| {
+                s.path_index >= steps
+                    || s.positions_angstrom.len() != self.trajectory.numbers.len() * 3
+                    || s.positions_angstrom.iter().any(|x| !x.is_finite())
+            })
+        {
+            return Err(Error::Invalid("Invalid orbital sample geometry".into()));
+        }
+        self.orbitals.validate_for(self);
         Ok(())
     }
 
@@ -338,7 +407,14 @@ impl IrcPath {
     }
 
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.trajectory.heap_bytes()
+        self.orbitals.get().map_or(0, |d| d.heap_bytes())
+            + self
+                .orbital_geometries
+                .iter()
+                .map(|s| size_of_val(s.positions_angstrom.as_slice()) + size_of_val(s))
+                .sum::<usize>()
+            + size_of_val(self.forming_distances_angstrom.as_slice())
+            + self.trajectory.heap_bytes()
             + size_of_val(self.arc_lengths_sqrt_amu_bohr.as_slice())
             + size_of_val(self.neb_arc_lengths_sqrt_amu_bohr.as_slice())
             + self
@@ -349,7 +425,8 @@ impl IrcPath {
                 .sum::<usize>()
     }
 
-    pub(crate) fn light(&self) -> Self {
+    /// Scalar path, orbital diagram and geometries needed to regenerate sampled coefficients.
+    pub fn light(&self) -> Self {
         let path = &self.trajectory;
         Self {
             trajectory: Trajectory {
@@ -367,6 +444,22 @@ impl IrcPath {
             },
             arc_lengths_sqrt_amu_bohr: self.arc_lengths_sqrt_amu_bohr.clone(),
             neb_arc_lengths_sqrt_amu_bohr: self.neb_arc_lengths_sqrt_amu_bohr.clone(),
+            orbitals: self.orbitals.light(),
+            orbital_geometries: self
+                .orbital_sample_indices()
+                .into_iter()
+                .filter_map(|path_index| {
+                    Some(crate::walsh::SampleGeometry {
+                        path_index,
+                        positions_angstrom: self
+                            .orbital_frame(path_index)?
+                            .positions_angstrom
+                            .into_flattened(),
+                    })
+                })
+                .collect(),
+            forming_distances_angstrom: self.forming_distances_angstrom.clone(),
+            product_projection_angstrom: self.product_projection_angstrom,
             ts_index: self.ts_index,
             reached: self.reached,
             completed: self.completed,

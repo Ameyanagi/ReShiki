@@ -23,6 +23,23 @@ const SPECTRUM_CONTROLS_WIDTH: f32 = 280.;
 /// Chart height in the inspector; the bottom dock's body is shorter.
 const CHART_HEIGHT: f32 = 156.;
 const DOCK_CHART_HEIGHT: f32 = 128.;
+/// The mode's 3D box: beside the chart in the dock, under it in the inspector.
+const BOX_WIDTH: f32 = 200.;
+const DOCK_BOX_HEIGHT: f32 = 150.;
+const BOX_HEIGHT: f32 = 200.;
+/// A slider's name and value columns, and its shortest usable track.
+const NAME_WIDTH: f32 = 76.;
+const VALUE_WIDTH: f32 = 52.;
+const MIN_TRACK: f32 = 120.;
+/// Space between the dock row's columns, and the dock's own inset from the
+/// drawing column's edges.
+const ROW_SPACING: f32 = 18.;
+const DOCK_INSET: f32 = 40.;
+/// The playback controls' narrowest width that keeps a slider's name, track
+/// and value on one line. The chart and the controls share what the fixed
+/// columns leave, 5 : 3, so that share must be 8/3 of it.
+const CONTROLS_MIN_WIDTH: f32 = NAME_WIDTH + VALUE_WIDTH + 12. + MIN_TRACK;
+const SHARED_MIN_WIDTH: f32 = CONTROLS_MIN_WIDTH * 8. / 3.;
 /// Peaks labelled on the spectrum: at most this many, at least this fraction of the tallest.
 const LABELS: usize = 8;
 const LABEL_FRACTION: f64 = 0.05;
@@ -71,36 +88,72 @@ impl App {
             shown.stale,
             inspector,
         );
-        let left = column![list, thermochemistry(settings, shown)]
-            .spacing(8)
-            .width(if inspector {
-                Length::Fill
-            } else {
-                Length::Fixed(LIST_WIDTH)
-            });
+        let thermo = result
+            .thermo
+            .as_ref()
+            .map(|saved| thermochemistry(settings, shown, saved));
+        let left = column![list, thermo].spacing(8).width(if inspector {
+            Length::Fill
+        } else {
+            Length::Fixed(LIST_WIDTH)
+        });
         let spectrum = Spectrum::new(result, settings, selected);
         let spectrum_controls = spectrum_controls(settings, spectrum.data.can_plot());
         let chart = canvas(spectrum).width(Length::Fill);
         let controls = self.xtb_animation_controls(shown);
+        // The mode plays in its own 3D box; the drawing stays as drawn. The
+        // dock spans the drawing column, beside Properties when that is
+        // docked. The box goes beside the chart only when the animation
+        // sliders keep their usable width, else under the chart; the spectrum
+        // controls go under the playback controls when even that would
+        // squeeze them.
+        let room = self.canvas_column_width() - DOCK_INSET - LIST_WIDTH;
+        let spectrum_column = SPECTRUM_CONTROLS_WIDTH + ROW_SPACING;
+        let beside = room >= BOX_WIDTH + spectrum_column + 3. * ROW_SPACING + SHARED_MIN_WIDTH;
+        let spectrum_under = room < spectrum_column + 2. * ROW_SPACING + SHARED_MIN_WIDTH;
+        let model = self.xtb_vibration_box_viewer().map(|viewer| {
+            let owner = self.xtb_box_owner(1);
+            let (width, height) = if inspector || !beside {
+                (Length::Fill, BOX_HEIGHT)
+            } else {
+                (Length::Fixed(BOX_WIDTH), DOCK_BOX_HEIGHT)
+            };
+            crate::app::xtb::ts::irc::viewer::element(viewer, width, height, owner)
+        });
         if inspector {
             body = body
                 .push(left)
                 .push(chart.height(CHART_HEIGHT))
+                .extend(model)
                 .push(spectrum_controls)
                 .push(controls);
         } else {
-            // Everything fits the dock's short body: list, chart, then the
-            // animation and spectrum controls side by side.
+            // Everything fits the dock's short body: list, chart, the mode's
+            // box, then the animation and spectrum controls side by side.
+            let (beside, under) = if beside { (model, None) } else { (None, model) };
+            let (controls, spectrum_beside) = if spectrum_under {
+                (controls.push(spectrum_controls), None)
+            } else {
+                (
+                    controls,
+                    Some(container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH)),
+                )
+            };
             body = body.push(
                 row![
                     left,
-                    container(chart.height(DOCK_CHART_HEIGHT))
-                        .width(Length::FillPortion(5))
-                        .max_width(CHART_WIDTH),
-                    controls.width(Length::FillPortion(3)),
-                    container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH),
+                    container(
+                        column![chart.height(DOCK_CHART_HEIGHT)]
+                            .extend(under)
+                            .spacing(8)
+                    )
+                    .width(Length::FillPortion(5))
+                    .max_width(CHART_WIDTH),
                 ]
-                .spacing(18)
+                .extend(beside)
+                .push(controls.width(Length::FillPortion(3)))
+                .extend(spectrum_beside.map(Element::from))
+                .spacing(ROW_SPACING)
                 .align_y(Alignment::Start),
             );
         }
@@ -211,8 +264,10 @@ impl App {
                 accessible_command(
                     "xtb-vibration-place-arrows",
                     "Add the displacement arrows to the drawing",
-                    "Add to drawing",
+                    "Place arrows view",
                 )
+                .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                .style(crate::appearance::outline)
                 .on_press_maybe(
                     (live && settings.arrows && self.xtb_model_at_result(shown))
                         .then(|| send(Action::PlaceArrows)),
@@ -223,18 +278,18 @@ impl App {
             .wrap()
             .vertical_spacing(4),
         );
+        let (amplitude, speed) = (settings.amplitude, settings.speed);
         controls = controls.push(labelled_slider(
+            "xtb-vibration-amplitude-track",
             "Amplitude",
-            format!("{:.2} Å", settings.amplitude),
-            slider(0.1..=0.6, settings.amplitude, |v| {
-                send(Action::Amplitude(v))
-            })
-            .step(0.05_f32),
+            format!("{amplitude:.2} Å"),
+            move || slider(0.1..=0.6, amplitude, |v| send(Action::Amplitude(v))).step(0.05_f32),
         ));
         controls = controls.push(labelled_slider(
+            "xtb-vibration-speed-track",
             "Speed",
-            format!("{:.2}×", settings.speed),
-            slider(0.25..=2., settings.speed, |v| send(Action::Speed(v))).step(0.25_f32),
+            format!("{speed:.2}×"),
+            move || slider(0.25..=2., speed, |v| send(Action::Speed(v))).step(0.25_f32),
         ));
         controls = controls.push(
             accessible_command(
@@ -256,38 +311,54 @@ impl App {
     }
 }
 
+/// A slider with its name and value beside it, or above it when that would
+/// leave the track shorter than [`MIN_TRACK`]: a narrow dock keeps a usable
+/// track. The track's container is `id`.
 fn labelled_slider<'a>(
+    id: &'static str,
     name: &'static str,
     value: String,
-    slider: iced::widget::Slider<'a, f32, Message>,
+    slider: impl Fn() -> iced::widget::Slider<'a, f32, Message> + 'a,
 ) -> Element<'a, Message> {
-    row![
-        text(name).size(12).width(76),
-        slider.width(Length::Fill),
-        text(value).size(12).style(muted_text).width(52),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center)
+    let track = move || {
+        container(slider().width(Length::Fill))
+            .id(id)
+            .width(Length::Fill)
+    };
+    iced::widget::responsive(move |size| {
+        let name = text(name).size(12);
+        let value = text(value.clone()).size(12).style(muted_text);
+        if size.width >= NAME_WIDTH + VALUE_WIDTH + 12. + MIN_TRACK {
+            row![name.width(NAME_WIDTH), track(), value.width(VALUE_WIDTH)]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+        } else {
+            column![row![name.width(Length::Fill), value].spacing(6), track()]
+                .spacing(2)
+                .into()
+        }
+    })
+    .height(Length::Shrink)
     .into()
 }
 
 /// The collapsed Thermochemistry block: T and p fields and the values at them.
-fn thermochemistry<'a>(settings: &'a State, shown: &Shown<'a>) -> Element<'a, Message> {
-    let toggle = accessible_command(
+fn thermochemistry<'a>(
+    settings: &'a State,
+    shown: &Shown<'a>,
+    saved: &Thermo,
+) -> Element<'a, Message> {
+    let toggle = crate::app::workspace::disclosure(
         "xtb-thermochemistry",
-        "Show or hide the thermochemistry",
-        if settings.thermo {
-            "Thermochemistry ▾"
-        } else {
-            "Thermochemistry ▸"
-        },
+        "Thermochemistry",
+        settings.thermo,
     )
-    .expanded(settings.thermo)
     .on_press(send(Action::Thermo));
-    let result = &shown.stored.result;
-    let Some(saved) = result.thermo.as_ref().filter(|_| settings.thermo) else {
+    if !settings.thermo {
         return toggle.into();
-    };
+    }
+    let result = &shown.stored.result;
     let field = |id: &'static str,
                  name: &'static str,
                  unit: &'static str,
@@ -498,7 +569,9 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
         .push(
             column![
                 row![
-                    command("xtb-ir-place", "Place in drawing", Action::PlaceSpectrum),
+                    command("xtb-ir-place", "Place IR spectrum", Action::PlaceSpectrum)
+                        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                        .style(crate::appearance::outline),
                     command("xtb-ir-copy-caption", "Copy caption", Action::CopyCaption),
                 ]
                 .spacing(4),
@@ -780,7 +853,7 @@ struct Spectrum {
 impl Spectrum {
     const LEFT: f32 = 14.;
     const RIGHT: f32 = 10.;
-    const TOP: f32 = 18.;
+    const TOP: f32 = 31.;
     const BOTTOM: f32 = 30.;
 
     fn new(result: &Arc<CalcResult>, settings: &State, selected: usize) -> Self {
@@ -887,7 +960,7 @@ impl canvas::Program<Message> for Spectrum {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let muted = crate::appearance::muted(theme);
         let ink = theme.palette().text;
-        let axis_text = Color { a: 0.75, ..ink };
+        let axis_text = muted;
         let accent = theme.palette().primary;
         let plot = self.plot(bounds);
         let base = plot.y + plot.height;
@@ -948,7 +1021,7 @@ impl canvas::Program<Message> for Spectrum {
                 "Relative absorbance"
             }
             .into(),
-            Point::new(plot.x, plot.y - 14.),
+            Point::new(plot.x, 4.),
             axis_text,
             iced::alignment::Horizontal::Left,
         ));
@@ -1012,8 +1085,6 @@ impl canvas::Program<Message> for Spectrum {
                 canvas::Stroke::default().with_color(ink).with_width(1.4),
             );
         }
-        // The selected mode's label and the imaginary note win; then the
-        // tallest peaks, each clear of the text already placed.
         let extent = |text: &str| text_extent(text, CHART_FONT_SIZE);
         let mut placed = Vec::new();
         if let Some(frequency) = self.selected {
@@ -1021,14 +1092,19 @@ impl canvas::Program<Message> for Spectrum {
             let label = format!("{frequency:.0} cm⁻¹");
             let label_width = extent(&label);
             if label_width <= width {
-                let lo = (x + 4.).min(plot.x + width - label_width).max(plot.x);
+                let left = (x - label_width / 2.).clamp(plot.x, plot.x + width - label_width);
                 frame.fill_text(small(
                     label,
-                    Point::new(lo, plot.y + 2.),
-                    accent,
+                    Point::new(left, plot.y - 14.),
+                    ink,
                     iced::alignment::Horizontal::Left,
                 ));
-                placed.push((lo.min(x), (lo + label_width).max(x)));
+                frame.stroke(
+                    &canvas::Path::line(Point::new(x, plot.y - 3.), Point::new(x, plot.y + 5.)),
+                    canvas::Stroke::default().with_color(ink).with_width(1.),
+                );
+                // The leader already identifies the peak at this position.
+                placed.push((x, x));
             }
         }
         if self.imaginary_selected {

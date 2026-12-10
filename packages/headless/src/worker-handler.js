@@ -1,5 +1,8 @@
+import { createScenes, sceneOperations } from "./scenes.js";
+
 // Independent of generated glue so this protocol can be tested without Wasm.
 export function createWorkerHandler(load, wasm, post) {
+  const scenes = createScenes(wasm);
   let loading;
   let fonts = 0;
   const error = (value) => ({
@@ -26,10 +29,11 @@ export function createWorkerHandler(load, wasm, post) {
         wasm.addFont(font);
         fonts += 1;
       }
-      if (!["convert", "renderSvg", "renderPng"].includes(data.operation)) {
+      const scene = sceneOperations.includes(data.operation);
+      if (!scene && !["convert", "renderSvg", "renderPng", "renderEsp"].includes(data.operation)) {
         throw new Error(`Unknown rendering operation ${data.operation}`);
       }
-      const output = await wasm[data.operation](...data.args);
+      const output = await (scene ? scenes : wasm)[data.operation](...data.args);
       // Transfer an owned buffer, never a Wasm memory view.
       const value = output instanceof Uint8Array ? new Uint8Array(output) : output;
       post(

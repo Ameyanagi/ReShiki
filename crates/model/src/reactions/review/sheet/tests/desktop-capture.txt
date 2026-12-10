@@ -1,0 +1,54 @@
+Original desktop Calculate → Run on fc56d767fef3ec68e5d80c46b75413c35784854c.
+Scratch test app::xtb::ts::review::tests::capture_original_pr3 (removed).
+PLAN, LAUNCH and FALLBACK come from the launched run; SPECIES from Dialog::validate
+before Accept; ROLES and MAPS from the document after Accept. LAUNCH fields are
+charge, unpaired, automatic, images, free_energy. ROLES are reactants, products, agents.
+Fixtures and choices:
+auto: drawn_claisen(), finish_mapping (the desktop's proposal callback).
+pinned: wrong_claisen(Automatic), click reactant and product C1 before Accept.
+diels: diels_alder(), edit charge to -2 on species 0 and 2; set two unpaired
+on 2, record SPIN from validate, then two unpaired on 0 and Accept.
+donors: two_donors(false), record H REFUSAL, pin donor C1 to acceptor O4.
+conditions: hydrogenation(true, Some("H₂"), false), replace map-2 atoms by N.
+routing: claisen(), mark its first reactant as resting state, check that
+xtb_calculate_referenced_reaction returns Some.
+All five searches used Calculate's default card and path-point settings.
+
+CASE auto
+PLAN TsPlan { start: Reactant, start_atoms: [1, 2, 3, 4, 5, 6], mapped: [1, 2, 3, 4, 5, 6], mapped_hydrogens: [], dihydrogen: None, form: [(1, 6)], break_: [(3, 4)], hydrogen_moves: [], shape: (1, 1), drawn_charges: (0, 0), atoms: 14 }
+SPECIES [Species { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: 0, multiplicity: 1 }]
+LAUNCH (0, 0, true, 15, false)
+FALLBACK Some([Species { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: 0, multiplicity: 1 }])
+ROLES [[Participant { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1 }], [Participant { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1 }], [Participant { atoms: [14], coefficient: 1 }]]
+MAPS [(1, 1, Automatic), (2, 2, Automatic), (3, 3, Automatic), (4, 4, Automatic), (5, 5, Automatic), (6, 6, Automatic), (7, 1, Automatic), (8, 2, Automatic), (9, 3, Automatic), (10, 4, Automatic), (11, 5, Automatic), (12, 6, Automatic), (14, 0, Unspecified)]
+CASE pinned
+PLAN TsPlan { start: Reactant, start_atoms: [1, 2, 3, 4, 5, 6], mapped: [1, 2, 3, 4, 5, 6], mapped_hydrogens: [], dihydrogen: None, form: [(1, 6)], break_: [(3, 4)], hydrogen_moves: [], shape: (1, 1), drawn_charges: (0, 0), atoms: 14 }
+SPECIES [Species { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: 0, multiplicity: 1 }]
+LAUNCH (0, 0, true, 15, false)
+FALLBACK Some([Species { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: 0, multiplicity: 1 }])
+ROLES [[Participant { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1 }], [Participant { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1 }], []]
+MAPS [(1, 1, User), (2, 2, Automatic), (3, 3, Automatic), (4, 4, Automatic), (5, 5, Automatic), (6, 6, Automatic), (7, 1, User), (8, 2, Automatic), (9, 3, Automatic), (10, 4, Automatic), (11, 5, Automatic), (12, 6, Automatic)]
+SPIN "The reviewed unpaired electron counts cannot share one spin state along the reaction path"
+CASE diels
+PLAN TsPlan { start: Product, start_atoms: [7, 8, 9, 10, 11, 12], mapped: [1, 2, 3, 4, 5, 6], mapped_hydrogens: [], dihydrogen: None, form: [], break_: [(7, 12), (10, 11)], hydrogen_moves: [], shape: (2, 1), drawn_charges: (0, 0), atoms: 16 }
+SPECIES [Species { atoms: [1, 2, 3, 4], coefficient: 1, product: false, charge: -2, multiplicity: 3 }, Species { atoms: [5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: -2, multiplicity: 3 }]
+LAUNCH (-2, 2, false, 15, false)
+FALLBACK Some([Species { atoms: [1, 2, 3, 4], coefficient: 1, product: false, charge: -2, multiplicity: 3 }, Species { atoms: [5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: -2, multiplicity: 3 }])
+ROLES [[Participant { atoms: [1, 2, 3, 4], coefficient: 1 }, Participant { atoms: [5, 6], coefficient: 1 }], [Participant { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1 }], []]
+MAPS [(1, 1, Unspecified), (2, 2, Unspecified), (3, 3, Unspecified), (4, 4, Unspecified), (5, 5, Unspecified), (6, 6, Unspecified), (7, 1, Unspecified), (8, 2, Unspecified), (9, 3, Unspecified), (10, 4, Unspecified), (11, 5, Unspecified), (12, 6, Unspecified)]
+H REFUSAL "Two ways fit. Click the amber H, then the atom that gets it."
+CASE donors
+PLAN TsPlan { start: Reactant, start_atoms: [1, 2, 3, 4, 5, 6], mapped: [1, 2, 3, 4, 5, 6], mapped_hydrogens: [], dihydrogen: None, form: [], break_: [], hydrogen_moves: [(1, 4), (2, 3)], shape: (1, 1), drawn_charges: (0, 0), atoms: 12 }
+SPECIES [Species { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: 0, multiplicity: 1 }]
+LAUNCH (0, 0, false, 15, false)
+FALLBACK Some([Species { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1, product: true, charge: 0, multiplicity: 1 }])
+ROLES [[Participant { atoms: [1, 2, 3, 4, 5, 6], coefficient: 1 }], [Participant { atoms: [7, 8, 9, 10, 11, 12], coefficient: 1 }], []]
+MAPS [(1, 1, Unspecified), (2, 2, Unspecified), (3, 3, Unspecified), (4, 4, Unspecified), (5, 5, Unspecified), (6, 6, Unspecified), (7, 1, Unspecified), (8, 2, Unspecified), (9, 3, Unspecified), (10, 4, Unspecified), (11, 5, Unspecified), (12, 6, Unspecified)]
+CASE conditions
+PLAN TsPlan { start: Product, start_atoms: [6, 7, 8, 9], mapped: [1, 2, 3, 4, 5, 6], mapped_hydrogens: [13, 14], dihydrogen: Some(DihydrogenMapping { assignments: [HydrogenAssignment { reactant_atom: 11, product_atom: 13, product_site: 6, map: 5, implicit_product: true }, HydrogenAssignment { reactant_atom: 12, product_atom: 14, product_site: 7, map: 6, implicit_product: true }], ambiguous: false }), form: [(13, 14)], break_: [(6, 13), (7, 14)], hydrogen_moves: [], shape: (2, 1), drawn_charges: (0, 0), atoms: 13 }
+SPECIES [Species { atoms: [2, 3, 4, 5], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [6, 7, 8, 9], coefficient: 1, product: true, charge: 0, multiplicity: 1 }]
+LAUNCH (0, 0, false, 15, false)
+FALLBACK Some([Species { atoms: [2, 3, 4, 5], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [], coefficient: 1, product: false, charge: 0, multiplicity: 1 }, Species { atoms: [6, 7, 8, 9], coefficient: 1, product: true, charge: 0, multiplicity: 1 }])
+ROLES [[Participant { atoms: [2, 3, 4, 5], coefficient: 1 }], [Participant { atoms: [6, 7, 8, 9], coefficient: 1 }], []]
+MAPS [(2, 1, Unspecified), (3, 2, Unspecified), (4, 3, Unspecified), (5, 4, Unspecified), (6, 1, Unspecified), (7, 2, Unspecified), (8, 3, Unspecified), (9, 4, Unspecified)]
+ROUTING Scheme

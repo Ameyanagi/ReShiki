@@ -446,6 +446,8 @@ mod presentation_tests {
         let ui = ViewHarness::new().await.at_width(330.);
         let both = ui.inspect(crate::app::xtb::ts::card::linked_barriers(
             [&source, &Arc::new(gxtb_result())],
+            [None, None],
+            false,
             EnergyUnit::KjPerMol,
         ));
         for expected in [
@@ -474,6 +476,8 @@ mod presentation_tests {
         let refined = Arc::new(refined);
         let view = ui.inspect(crate::app::xtb::ts::card::linked_barriers(
             [&source, &refined],
+            [None, None],
+            false,
             EnergyUnit::KcalPerMol,
         ));
         assert!(view.texts.iter().any(|text| text == "GFN2-xTB Barrier ΔE‡"));
@@ -541,6 +545,8 @@ mod presentation_tests {
             product: frame.hash(),
         });
         let search = TransitionStateRun {
+            independent_endpoints: None,
+            separated_reactants_hartree: None,
             method: Default::default(),
             refined_from: None,
             irc: None,
@@ -608,6 +614,10 @@ mod presentation_tests {
         search.method = XtbMethod::GXtb;
         search.refined_from = Some(parent);
         search.irc = Some(IrcPath {
+            forming_distances_angstrom: Vec::new(),
+            product_projection_angstrom: None,
+            orbitals: Default::default(),
+            orbital_geometries: vec![],
             trajectory,
             arc_lengths_sqrt_amu_bohr: vec![-1., 0., 1.],
             neb_arc_lengths_sqrt_amu_bohr: vec![],
@@ -1224,6 +1234,35 @@ mod presentation_tests {
             assert_eq!(
                 presentation.status_line(EnergyUnit::KcalPerMol),
                 "GFN2-xTB · No reliable transition state found."
+            );
+        }
+    }
+
+    #[test]
+    fn discovery_summary_replaces_the_barrier_in_the_status_line() {
+        for summary in [
+            "Found an intermediate · path has 2 steps",
+            "1 verified step · No further step found within the search limit",
+        ] {
+            let mut result = result_with_gibbs();
+            result.status = Status::NotConverged {
+                reason: "Found an intermediate. See the steps in the Path tab.".into(),
+            };
+            result
+                .run
+                .as_mut()
+                .unwrap()
+                .transition_state
+                .as_mut()
+                .unwrap()
+                .diagnostics
+                .push((DISCOVERED_PATH.into(), summary.into()));
+            let presented = presentation(&result, None);
+            assert!(!presented.reliable());
+            assert!(
+                presented
+                    .status_line(EnergyUnit::KcalPerMol)
+                    .contains(summary)
             );
         }
     }

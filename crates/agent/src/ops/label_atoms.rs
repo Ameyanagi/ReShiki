@@ -10,9 +10,10 @@ use super::{
     catalog::arguments,
     error::{ErrorKind, OpError},
     exec::Context,
+    live,
     policy::Effect,
     result::ToolResult,
-    store::{Applied, Change, Documents, Edit, IdempotencyKey, Receipt},
+    store::{Applied, Documents, IdempotencyKey, Receipt, Req},
     wire::{
         DocHandle, ObjectId, Principal, Revision, described, handle_schema, nullable,
         object_id_schema, revision_schema, warnings,
@@ -21,7 +22,6 @@ use super::{
 use crate::{
     envelope::Versions,
     tool_spec::{Hints, ToolSpec},
-    transaction,
 };
 use reshiki_io::nmr::{self, LabelFormat, MAX_DECIMALS};
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,11 @@ pub const LABEL_ATOMS: ToolSpec = ToolSpec {
         idempotent: true,
         open_world: false,
     }),
+};
+
+pub const ATTACH_LABEL_ATOMS: ToolSpec = ToolSpec {
+    description: "Write predict_nmr rows onto atoms as atom numbers. Shared tabs require Edit access, base_revision, and a nonempty idempotency_key. Live changes land as one Undo step owned by the user.",
+    ..LABEL_ATOMS
 };
 
 fn schema() -> Value {
@@ -104,7 +109,11 @@ pub(crate) struct LabelAtoms {
 /// Decodes the arguments before any work runs: the shape, the idempotency
 /// key, the row count, the format, then the decimals: 0 to [`MAX_DECIMALS`],
 /// and 2 for null, as for rows that do not name their nucleus.
-pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<LabelAtoms, OpError> {
+pub(crate) fn decode(
+    args: Value,
+    budgets: &Budgets,
+    attached: bool,
+) -> Result<LabelAtoms, OpError> {
     let digest = apply::digest(&args);
     let Arguments {
         document,
@@ -115,6 +124,9 @@ pub(crate) fn decode(args: Value, budgets: &Budgets) -> Result<LabelAtoms, OpErr
         idempotency_key,
     } = arguments(args)?;
     let key = apply::checked_key(idempotency_key, digest, budgets)?;
+    if attached && live::is_tab(&document) {
+        apply::require_live_key(key.as_ref())?;
+    }
     if rows.len() > budgets.max_ids {
         return Err(OpError::new(
             ErrorKind::Budget,
@@ -166,7 +178,7 @@ struct Outcome<'a> {
 /// [`ErrorKind::InvalidArguments`]. Either changes nothing.
 fn edit(
     store: &dyn Documents,
-    who: &Principal,
+    req: &Req,
     versions: Versions,
     args: LabelAtoms,
 ) -> Result<Prepared, OpError> {
@@ -178,7 +190,7 @@ fn edit(
         base_revision,
         key,
     } = args;
-    let snapshot = apply::current(store, who, &document, Some(base_revision))?;
+    let snapshot = apply::current(store, req, &document, Some(base_revision))?;
     if let Some((atom, _)) = rows
         .iter()
         .find(|(atom, _)| snapshot.doc.atom(*atom).is_none())
@@ -208,20 +220,12 @@ fn edit(
         )
     });
     if labelled != *snapshot.doc {
-        return apply::replace(store, who, &snapshot, labelled, key, &versions, receipt);
+        return apply::replace(store, req, &snapshot, labelled, key, &versions, |_| receipt);
     }
     // Nothing to write: commit the snapshot as it is, without reconciliation,
     // which could normalize a drawing this call leaves alone. History
     // records nothing, and a key is bound as for any other commit.
-    let mut doc = labelled;
-    let reconciled = transaction::replace(&mut doc, (*snapshot.doc).clone());
-    Ok(Prepared::Commit(Change {
-        base: snapshot.revision,
-        edit: Edit::Replace { doc, reconciled },
-        key,
-        labels: None,
-        receipt,
-    }))
+    Ok(apply::unchanged(&snapshot, labelled, key, receipt))
 }
 
 /// Writes the rows' labels onto a session document, at `base_revision` and
@@ -238,9 +242,9 @@ pub(crate) async fn label_atoms(
     let document = args.document.clone();
     let key = args.key.clone();
     let handle = document.clone();
-    apply::commit(ctx, store, who, document, move |store, who| {
-        apply::prepare(store, who, &handle, key.as_ref(), || {
-            edit(store, who, versions, args)
+    apply::commit(ctx, store, who, document, None, move |store, req| {
+        apply::prepare(store, req, &handle, key.as_ref(), || {
+            edit(store, req, versions, args)
         })
     })
     .await

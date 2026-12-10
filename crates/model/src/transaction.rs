@@ -51,6 +51,7 @@ pub fn chemistry_changed(before: &Document, after: &Document) -> bool {
 /// decision. Borrowed views avoid cloning strings and presentation payloads.
 fn chemical_atom(atom: &Atom) -> impl PartialEq + '_ {
     let Atom {
+        map_origin: _,
         display: _,
         cip_label: _,
         steroid_label: _,
@@ -59,6 +60,7 @@ fn chemical_atom(atom: &Atom) -> impl PartialEq + '_ {
         marks: _,
         mark_serial: _,
         label_h: _,
+        resting_state: _,
         text_style: _,
         id,
         element,
@@ -316,6 +318,34 @@ pub struct Committed {
     pub chemistry_changed: bool,
     /// The drawing style differs from the pre-edit snapshot.
     pub drawing_style_changed: bool,
+}
+
+/// Refresh edited hydrogen labels before reconciling, so arrows, captions and
+/// layouts see the label ink that the edit will draw.
+pub fn prepare_edit(
+    doc: &mut Document,
+    before: Document,
+    reconcile: impl FnOnce(&mut Document, Document) -> Result<Reconciled, Rejection>,
+) -> Result<Reconciled, Rejection> {
+    crate::atom_labels::refresh::refresh_edited(&before, doc);
+    reconcile(doc, before)
+}
+
+/// Prepare a candidate replacement as an edit. The change flag is measured
+/// before the final caption pass, as it is for desktop document replacements.
+pub fn reconcile_replacement(
+    candidate: &mut Document,
+    before: &Document,
+) -> Result<Option<(Reconciled, bool)>, Rejection> {
+    if candidate == before {
+        return Ok(None);
+    }
+    let edit = prepare_edit(candidate, before.clone(), reconcile)?;
+    let changed = candidate != edit.before();
+    // Reference edits historically ran the caption pass twice. The second pass
+    // detaches a caption moved by the first while its molecule stayed put.
+    crate::molecule_names::reconcile(candidate, edit.before());
+    Ok(Some((edit, changed)))
 }
 
 /// Reconciles `doc` after an edit from `before`, or rolls it back to `before`.

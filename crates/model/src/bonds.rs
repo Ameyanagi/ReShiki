@@ -228,6 +228,22 @@ impl BondPreset {
         };
         bond.secondary_display = secondary.map(str::to_string);
     }
+    /// Style an existing bond with the named atom at the narrow end of a
+    /// wedge. For datives, the donor and acceptor keep their chemical order.
+    pub fn apply_from(self, bond: &mut Bond, a: u64) {
+        if bond.a != a && !bond.is_dative() {
+            bond.reverse();
+        }
+        self.apply(bond);
+        if bond.is_dative() && matches!(self, Self::Wedge | Self::HashedWedge | Self::HollowWedge) {
+            let display = self.parts().1;
+            bond.display = if bond.b == a {
+                narrowed_display(display)
+            } else {
+                display.into()
+            };
+        }
+    }
     /// Shared by committed bond gestures and their live canvas preview. Avoid
     /// replacing an aromatic edge before deciding whether this is only styling.
     pub fn place(self, doc: &mut Document, a: u64, b: u64) {
@@ -237,20 +253,7 @@ impl BondPreset {
             .iter_mut()
             .find(|bond| bond.connects(a, b) && self.preserves_chemistry(bond))
         {
-            if bond.a != a && !bond.is_dative() {
-                bond.reverse();
-            }
-            self.apply(bond);
-            if bond.is_dative()
-                && matches!(self, Self::Wedge | Self::HashedWedge | Self::HollowWedge)
-            {
-                let display = self.parts().1;
-                bond.display = if bond.b == a {
-                    narrowed_display(display)
-                } else {
-                    display.into()
-                };
-            }
+            self.apply_from(bond, a);
             return;
         }
         let (order, display, _) = self.parts();
@@ -316,6 +319,85 @@ impl BondPreset {
             Self::Quadruple => "Quadruple",
         }
     }
+}
+
+/// Finish a newly assigned triple bond by checking both endpoints and
+/// straightening their acyclic substituents.
+pub fn finish_triple_edit(doc: &mut Document, a: u64, b: u64) -> Result<(), String> {
+    for id in [a, b] {
+        let atom = doc.atom(id).ok_or("Missing triple-bond endpoint")?;
+        let nonbonding = atom
+            .explicit_h
+            .saturating_add(u32::from(atom.radical_electrons));
+        if crate::templates::valence(doc, id).saturating_add(nonbonding.saturating_mul(2))
+            > crate::templates::capacity(atom)
+        {
+            return Err("This endpoint would exceed its valence with a triple bond".into());
+        }
+    }
+    straighten_alkyne(doc, a, b)
+}
+
+fn straighten_alkyne(doc: &mut Document, a: u64, b: u64) -> Result<(), String> {
+    use std::collections::{HashMap, HashSet};
+    let mut adjacency = HashMap::<u64, Vec<u64>>::new();
+    for bond in &doc.bonds {
+        adjacency.entry(bond.a).or_default().push(bond.b);
+        adjacency.entry(bond.b).or_default().push(bond.a);
+    }
+    let mut rotations = Vec::new();
+    for (anchor, other) in [(a, b), (b, a)] {
+        let adjacent: Vec<_> = adjacency
+            .get(&anchor)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|id| *id != other)
+            .collect();
+        let [start] = adjacent.as_slice() else {
+            continue;
+        };
+        let mut component = HashSet::new();
+        let mut pending = vec![*start];
+        while let Some(id) = pending.pop() {
+            if id == anchor || !component.insert(id) {
+                continue;
+            }
+            pending.extend(
+                adjacency
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|id| *id != anchor),
+            );
+        }
+        // A ring cannot be straightened by rotating an independent branch.
+        if component.contains(&other) {
+            continue;
+        }
+        if doc.abbreviations.iter().any(|g| {
+            g.members.iter().any(|id| component.contains(id))
+                && !g.members.iter().all(|id| component.contains(id))
+        }) {
+            continue;
+        }
+        let pivot = doc.atom(anchor).ok_or("Missing alkyne anchor")?.position;
+        let other = doc.atom(other).ok_or("Missing alkyne endpoint")?.position;
+        let start = doc.atom(*start).ok_or("Missing substituent")?.position;
+        let angle = (pivot.y - other.y).atan2(pivot.x - other.x)
+            - (start.y - pivot.y).atan2(start.x - pivot.x);
+        rotations.push((
+            component.into_iter().collect::<Vec<_>>(),
+            pivot,
+            angle.to_degrees(),
+        ));
+    }
+    for (ids, pivot, angle) in rotations {
+        crate::editing::transform_about(doc, &ids, pivot, 1., angle);
+    }
+    crate::projection::sync_centroids(doc);
+    Ok(())
 }
 
 fn heavy_neighbor_count(doc: &Document, id: u64) -> usize {

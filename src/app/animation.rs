@@ -152,6 +152,35 @@ impl PathSample {
         })
     }
 
+    /// A sample saved with a placed path animation: frames before the saddle
+    /// lead to the first end, frames after it to the last.
+    pub(crate) fn saved(
+        [s, energy_kcal]: [f32; 2],
+        frame: usize,
+        ts: usize,
+        ends: [IrcEndpoint; 2],
+    ) -> Self {
+        Self {
+            s: f64::from(s),
+            energy_kcal: f64::from(energy_kcal),
+            endpoint: match frame.cmp(&ts) {
+                Ordering::Less => Some(ends[0]),
+                Ordering::Equal => None,
+                Ordering::Greater => Some(ends[1]),
+            },
+        }
+    }
+
+    pub(crate) fn frame_label(self, frame: usize, len: usize) -> String {
+        let direction = self.direction();
+        let (first, rest) = direction.split_at(1);
+        format!(
+            "{}{rest} · frame {} of {len}",
+            first.to_ascii_uppercase(),
+            frame + 1
+        )
+    }
+
     pub(crate) fn readout(self, unit: EnergyUnit, frame: usize, len: usize) -> String {
         let s = if self.s.abs() < 0.05 { 0.0 } else { self.s };
         let s = format!("{s:.1}").replace('-', "−");
@@ -266,6 +295,10 @@ mod tests {
         use IrcEndpoint::{Other, Product, Reactant};
 
         let mut path = IrcPath {
+            forming_distances_angstrom: Vec::new(),
+            product_projection_angstrom: None,
+            orbitals: Default::default(),
+            orbital_geometries: vec![],
             trajectory: reshiki::qcdata::Trajectory {
                 energies_hartree: vec![0.; 3],
                 numbers: vec![1],

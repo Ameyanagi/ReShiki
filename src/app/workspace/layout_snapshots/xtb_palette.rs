@@ -8,6 +8,7 @@ struct Bounds {
     status: Option<Rectangle>,
     dock: Option<Rectangle>,
     body: Option<Rectangle>,
+    body_content: Option<Rectangle>,
     failure_body: Option<(Rectangle, Rectangle)>,
     recovery_actions: Vec<(String, Rectangle)>,
 }
@@ -35,6 +36,7 @@ impl Operation for Bounds {
     ) {
         if id == Some(&Id::from("xtb-results-body")) {
             self.body = Some(bounds);
+            self.body_content = Some(content);
         } else if id == Some(&Id::from("xtb-failure-body")) {
             self.failure_body = Some((bounds, content));
         }
@@ -222,5 +224,54 @@ async fn bottom_results_palette_stays_within_40_percent_of_the_window() {
                 }
             }
         }
+    }
+}
+
+/// At the default window, the docked UV-Vis tab shows its whole chart,
+/// x-axis labels included, without scrolling the results body.
+#[tokio::test]
+#[ignore = "Opt-in renderer bounds; RESHIKI_PERF_RENDERER selects the backend"]
+async fn docked_uv_vis_fits_without_scrolling() {
+    let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        backend.as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    let size = Size::new(1440., 900.);
+    let (mut app, _) = App::new();
+    fixture(&mut app, &renderer, size);
+    let mut result = (*app.tab.doc.science.results[0].result).clone();
+    result.excited_states = serde_json::from_value(serde_json::json!([
+        {"index": 1, "multiplicity": 1, "energy_ev": 3.5, "oscillator_strength": 0.0002},
+        {"index": 2, "multiplicity": 1, "energy_ev": 6.1, "oscillator_strength": 0.4,
+         "configurations": [{"from": {"index": 3}, "to": {"index": 4},
+                             "direction": "excitation", "weight": 0.92}]}
+    ]))
+    .unwrap();
+    let result = std::sync::Arc::new(result);
+    app.tab.doc.science.results[0].result = result.clone();
+    app.xtb_show_result(&result);
+    act(&mut app, palette::Action::View(View::UvVis));
+    let _ = app.update(Message::Xtb(Action::UvVis(
+        crate::app::xtb::uv_vis::Action::Select(1),
+    )));
+    let bounds = measure(&app, &renderer, size);
+    let (body, content) = (bounds.body.unwrap(), bounds.body_content.unwrap());
+    assert!(
+        content.height <= body.height + 0.5,
+        "the UV-Vis body scrolls: {content:?} in {body:?}"
+    );
+    if let Some(output) = std::env::var_os("RESHIKI_XTB_PALETTE_QA_DIR") {
+        let output = std::path::PathBuf::from(output);
+        std::fs::create_dir_all(&output).unwrap();
+        snapshot(
+            &mut app,
+            &mut renderer,
+            size,
+            &output.join("uv-vis-dock.png"),
+        );
     }
 }

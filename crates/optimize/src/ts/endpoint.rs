@@ -1,7 +1,8 @@
 //! Distance-restrained endpoint construction and covalent connectivity.
 //!
 //! Covalent radii are Pyykkö and Atsumi, Chem. Eur. J. 15, 186 (2009) \[Pyykko2009Radii\],
-//! as tabulated by the crate's model Hessian. The TS graph uses a 1.2 cutoff.
+//! as tabulated by the crate's model Hessian. The TS graph uses a 1.2 cutoff
+//! with a separate cutoff for H–H.
 //! Staged harmonic distance restraints preserve rigid-motion invariance and
 //! use the existing molecular minimizer (Wang and Song, J. Chem. Phys. 144,
 //! 214108, 2016 \[Wang2016TRIC\], and Banerjee et al., J. Phys. Chem. 89, 52,
@@ -15,9 +16,15 @@ use crate::{
     model_hessian::covalent_radius,
 };
 
-use super::{Minimum, TsError, mapping, minimize_with_options, validate_geometry};
+use super::{Endpoint, Minimum, TsError, mapping, minimize_with_options, validate_geometry};
 
 const TS_BOND_FACTOR: f64 = 1.2;
+// GFN2-xTB relaxes H₂ to 0.7767 Å. Allow for that geometry and small
+// relaxation differences while keeping the cutoff well below a broken bond.
+// Metal dihydrogen complexes with H–H distances of 0.80–0.90 Å are borderline.
+const H_H_CUTOFF: f64 = 0.82 / ANGSTROM_PER_BOHR;
+const H_H_CLEAR_FORMED: f64 = 0.80 / ANGSTROM_PER_BOHR;
+const H_H_CLEAR_BROKEN: f64 = 1.0 / ANGSTROM_PER_BOHR;
 const RESTRAINT_STIFFNESS: f64 = 0.5; // Eh/bohr², E = k (r - r_target)² / 2.
 const STAGES: usize = 5;
 const BREAK_DISTANCE: f64 = 3.0 / ANGSTROM_PER_BOHR; // bohr.
@@ -26,9 +33,53 @@ const LINEAR_TOLERANCE: f64 = 1e-3; // Maximum distance from the best-fit line, 
 const TRANSVERSE_SEED: f64 = 0.1; // Relative transverse displacement, bohr.
 
 /// Return bonded pairs in index order. Two atoms bond at or below 1.2 times
-/// their covalent-radius sum. Reject invalid atomic numbers, a coordinate count
+/// their covalent-radius sum (0.82 Å for H–H). Reject invalid atomic numbers, a coordinate count
 /// other than 3N, and nonfinite coordinates. Empty and single-atom graphs are valid.
 pub fn bonds(numbers: &[u8], positions: &[f64]) -> Result<Vec<(usize, usize)>, TsError> {
+    validate_input(numbers, positions)?;
+    Ok(bonds_prevalidated(numbers, positions))
+}
+
+/// [`bonds`], refusing as soon as an atom passes `max_neighbours` bonded
+/// neighbours (atoms piled on one another), so the graph never grows past
+/// `max_neighbours` per atom.
+pub fn bonds_at_most(
+    numbers: &[u8],
+    positions: &[f64],
+    max_neighbours: usize,
+) -> Result<Vec<(usize, usize)>, TsError> {
+    validate_input(numbers, positions)?;
+    let mut neighbours = vec![0usize; numbers.len()];
+    let mut result = Vec::new();
+    for (a, b) in bonded_pairs(numbers, positions) {
+        for atom in [a, b] {
+            neighbours[atom] += 1;
+            if neighbours[atom] > max_neighbours {
+                return Err(TsError::Invalid(format!(
+                    "atom {atom} has more than {max_neighbours} bonded neighbours"
+                )));
+            }
+        }
+        result.push((a, b));
+    }
+    Ok(result)
+}
+
+/// Whether hydrogen `h` (an index into `numbers`) sits nearer `acceptor`
+/// than `donor`, each distance over that pair's covalent radii. Bohr.
+pub fn nearer_acceptor(
+    numbers: &[u8],
+    positions: &[f64],
+    [donor, h, acceptor]: [usize; 3],
+) -> bool {
+    let relative = |atom: usize| {
+        distance(positions, h, atom)
+            / (covalent_radius(numbers[h]) + covalent_radius(numbers[atom]))
+    };
+    relative(acceptor) < relative(donor)
+}
+
+fn validate_input(numbers: &[u8], positions: &[f64]) -> Result<(), TsError> {
     if numbers.iter().any(|z| !(1..=118).contains(z)) {
         return Err(TsError::Invalid("atomic numbers must be in 1..=118".into()));
     }
@@ -39,22 +90,30 @@ pub fn bonds(numbers: &[u8], positions: &[f64]) -> Result<Vec<(usize, usize)>, T
             "expected three finite coordinates per atom".into(),
         ));
     }
-    Ok(bonds_prevalidated(numbers, positions))
+    Ok(())
 }
 
 /// Internal graph construction after validating atomic numbers and coordinates.
 pub(super) fn bonds_prevalidated(numbers: &[u8], positions: &[f64]) -> Vec<(usize, usize)> {
-    let mut result = Vec::new();
-    for a in 0..numbers.len() {
-        for b in a + 1..numbers.len() {
-            let cutoff =
-                TS_BOND_FACTOR * (covalent_radius(numbers[a]) + covalent_radius(numbers[b]));
-            if distance(positions, a, b) <= cutoff {
-                result.push((a, b));
-            }
-        }
-    }
-    result
+    bonded_pairs(numbers, positions).collect()
+}
+
+/// Bonded pairs in index order, by the rule [`bonds`] documents.
+fn bonded_pairs<'a>(
+    numbers: &'a [u8],
+    positions: &'a [f64],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let n = numbers.len();
+    (0..n)
+        .flat_map(move |a| (a + 1..n).map(move |b| (a, b)))
+        .filter(move |&(a, b)| {
+            let cutoff = if numbers[a] == 1 && numbers[b] == 1 {
+                H_H_CUTOFF
+            } else {
+                TS_BOND_FACTOR * (covalent_radius(numbers[a]) + covalent_radius(numbers[b]))
+            };
+            distance(positions, a, b) <= cutoff
+        })
 }
 
 /// Reject colliding nuclei before a potential sees a molecular-search input.
@@ -72,21 +131,47 @@ pub(super) fn validate_nuclei_separation(positions: &[f64]) -> Result<(), TsErro
     Ok(())
 }
 
-/// Guard the requested reaction during endpoint preparation. Only the input
-/// mapped bond graphs supply source identity; IRC later uses target endpoints.
-/// Input seeds have already passed search validation.
-pub(super) fn validate_relaxed_identity(
+/// Check that endpoint preparation retains two distinct structures. Only the
+/// input mapped bond graphs supply source identity. IRC uses target endpoints.
+pub(super) fn validate_prepared_endpoints(
     numbers: &[u8],
     source: [&[f64]; 2],
     target: [&Minimum; 2],
+    preserve_identity: bool,
 ) -> Result<(), TsError> {
-    for (seed, point, name) in [
-        (source[0], target[0], "reactant"),
-        (source[1], target[1], "product"),
-    ] {
+    for point in target {
         validate_geometry(numbers, &point.positions)?;
         validate_nuclei_separation(&point.positions)?;
-        if bonds_prevalidated(numbers, &point.positions) != bonds_prevalidated(numbers, seed) {
+    }
+    let seeds = source.map(|positions| BTreeSet::from_iter(bonded_pairs(numbers, positions)));
+    let prepared = target.map(|point| BTreeSet::from_iter(bonded_pairs(numbers, &point.positions)));
+    if seeds[0] != seeds[1]
+        && prepared[0] == prepared[1]
+        && let [Some(reactant), Some(product)] = std::array::from_fn(|index| {
+            clear_bond_changes(
+                ["Reactant", "Product"][index],
+                numbers,
+                &target[index].positions,
+                &seeds[index],
+                &prepared[index],
+            )
+        })
+    {
+        let moved = match (reactant.is_empty(), product.is_empty()) {
+            (false, true) => Some(Endpoint::Reactant),
+            (true, false) => Some(Endpoint::Product),
+            _ => None,
+        };
+        return Err(TsError::CollapsedEndpoints {
+            detail: format!("{reactant}{product}"),
+            moved,
+        });
+    }
+    if preserve_identity {
+        for (index, name) in ["reactant", "product"].into_iter().enumerate() {
+            if seeds[index] == prepared[index] {
+                continue;
+            }
             return Err(TsError::Failed(format!(
                 "target-method {name} relaxation does not preserve the source reaction endpoint"
             )));
@@ -105,11 +190,53 @@ pub(super) fn validate_relaxed_identity(
         .sqrt()
         / (numbers.len() as f64).sqrt();
     if rmsd <= 2.0 * 3.0_f64.sqrt() * crate::Level::Normal.criteria().max_step {
-        return Err(TsError::Failed(
-            "target-method endpoint relaxations collapsed to the same geometry".into(),
-        ));
+        return Err(TsError::CollapsedEndpoints {
+            detail: String::new(),
+            moved: None,
+        });
     }
     Ok(())
+}
+
+fn clear_bond_changes(
+    name: &str,
+    numbers: &[u8],
+    positions: &[f64],
+    seed: &BTreeSet<(usize, usize)>,
+    relaxed: &BTreeSet<(usize, usize)>,
+) -> Option<String> {
+    let mut changes = String::new();
+    // A marginal cutoff crossing may still describe the same bond, notably
+    // when H₂ stretches on a metal. Leave those cases to the geometry test.
+    for (formed, pairs) in [
+        (true, relaxed.difference(seed)),
+        (false, seed.difference(relaxed)),
+    ] {
+        let mut changed = Vec::new();
+        for &(a, b) in pairs {
+            let r = distance(positions, a, b);
+            let sum = covalent_radius(numbers[a]) + covalent_radius(numbers[b]);
+            let clearly_changed = match (formed, numbers[a] == 1 && numbers[b] == 1) {
+                (true, true) => r < H_H_CLEAR_FORMED,
+                (false, true) => r > H_H_CLEAR_BROKEN,
+                (true, false) => r < 1.1 * sum,
+                (false, false) => r > 1.3 * sum,
+            };
+            if !clearly_changed {
+                return None;
+            }
+            changed.push(format!("{}-{}", a + 1, b + 1));
+        }
+        if !changed.is_empty() {
+            let verb = if formed { "formed" } else { "broke" };
+            let noun = if changed.len() == 1 { "bond" } else { "bonds" };
+            changes.push_str(&format!(
+                ". {name} relaxation {verb} {noun} {}",
+                changed.join(", ")
+            ));
+        }
+    }
+    Some(changes)
 }
 
 /// Build an endpoint with five linearly staged, distance-only restrained
@@ -428,7 +555,7 @@ mod tests {
     fn graph_uses_the_ts_cutoff_and_sorted_pairs() {
         assert_eq!(bonds(&[], &[]).unwrap(), []);
         assert_eq!(bonds(&[1], &[0.0; 3]).unwrap(), []);
-        let cutoff = TS_BOND_FACTOR * (covalent_radius(1) + covalent_radius(1));
+        let cutoff = H_H_CUTOFF;
         for (r, expected) in [(cutoff, vec![(0, 1)]), (cutoff + 1e-8, vec![])] {
             assert_eq!(
                 bonds(&[1, 1], &[0.0, 0.0, 0.0, r, 0.0, 0.0]).unwrap(),
@@ -689,6 +816,24 @@ mod tests {
                 ),
                 Err(TsError::Invalid(_))
             ));
+        }
+    }
+
+    #[test]
+    fn bonds_recognizes_optimized_dihydrogen() {
+        let at = |angstrom| [0.0, 0.0, 0.0, angstrom / ANGSTROM_PER_BOHR, 0.0, 0.0];
+        assert_eq!(bonds(&[1, 1], &at(0.7767)).unwrap(), [(0, 1)]);
+        assert!(bonds(&[1, 1], &at(0.85)).unwrap().is_empty());
+        for a in 1..=118 {
+            for b in a..=118 {
+                if [a, b] == [1, 1] {
+                    continue;
+                }
+                let cutoff = TS_BOND_FACTOR * (covalent_radius(a) + covalent_radius(b));
+                let near = |scale| at(cutoff * scale * ANGSTROM_PER_BOHR);
+                assert_eq!(bonds(&[a, b], &near(0.999)).unwrap(), [(0, 1)]);
+                assert!(bonds(&[a, b], &near(1.001)).unwrap().is_empty());
+            }
         }
     }
 

@@ -40,10 +40,12 @@ const PICTURE_FALLBACK_NOTICE: &str = "Editable clipboard data could not be impo
 #[cfg(test)]
 mod browser_tests;
 mod copy_as;
+#[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+mod model_files;
 mod name;
 pub use copy_as::{
     CopyFormat, PreparedCopy, chemical_snapshot, chemical_text_snapshot, prepare_as,
-    prepare_chemical_text, prepare_name, selection_or_drawing, write_prepared,
+    prepare_chemical_text, prepare_model_file, prepare_name, selection_or_drawing, write_prepared,
 };
 /// Copy exact plain text through the acknowledged native clipboard transport.
 #[cfg(not(target_arch = "wasm32"))]
@@ -194,17 +196,26 @@ pub struct CopyOutcome {
     pub notices: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteSource {
+    /// ReShiki palette colors follow the destination.
+    Native,
+    /// ChemDraw colors retain their source appearance.
+    ChemDraw,
+    /// A text structure uses the destination's ink.
+    Unstyled,
+}
+
 #[derive(Debug, Clone)]
 pub struct PasteOutcome {
     pub document: Document,
     pub warnings: Vec<String>,
-    /// ReShiki's own drawing data, whose palette colors can follow the target.
-    pub native: bool,
+    pub source: PasteSource,
 }
 impl PasteOutcome {
     pub fn native(document: Document) -> Self {
         Self {
-            native: true,
+            source: PasteSource::Native,
             ..document.into()
         }
     }
@@ -218,7 +229,7 @@ impl From<Document> for PasteOutcome {
         Self {
             document,
             warnings: Vec::new(),
-            native: false,
+            source: PasteSource::Unstyled,
         }
     }
 }
@@ -413,6 +424,54 @@ pub async fn copy(
     };
     invoke(operation, &representations).await?;
     Ok(outcome)
+}
+
+/// Copy image of a made figure, with plain text such as its data table, so
+/// a document receives the picture and a spreadsheet the numbers.
+pub async fn copy_image_with_text(
+    engine: LocalEngine,
+    figure: Document,
+    pictures: Pictures,
+    text: String,
+) -> Result<CopyOutcome, String> {
+    let (outcome, representations) =
+        prepare_image_with_text(engine, figure, pictures, text).await?;
+    invoke("write", &representations).await?;
+    Ok(outcome)
+}
+
+async fn prepare_image_with_text(
+    engine: LocalEngine,
+    figure: Document,
+    pictures: Pictures,
+    text: String,
+) -> Result<(CopyOutcome, Vec<Representation>), String> {
+    if text.len() > LIMIT {
+        return Err("Clipboard text exceeds 64 MB".into());
+    }
+    #[cfg(target_arch = "wasm32")]
+    let prepared = worker::prepare(&figure, true, pictures).await?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let prepared = None;
+    let (outcome, mut representations) = match prepared {
+        Some(prepared) => prepared,
+        None => {
+            prepare_copy_with_limit(
+                engine,
+                figure,
+                true,
+                cfg!(target_arch = "wasm32"),
+                payload::EMBED_LIMIT,
+                pictures,
+            )
+            .await?
+        }
+    };
+    representations.push(Representation::new(
+        "public.utf8-plain-text",
+        text.as_bytes(),
+    ));
+    Ok((outcome, representations))
 }
 
 #[cfg(test)]
@@ -1051,7 +1110,7 @@ async fn import_candidate(
                             return Ok(Some(PasteOutcome {
                                 document,
                                 warnings: vec![RESTORED_DRAWING_NOTICE.into()],
-                                native: true,
+                                source: PasteSource::Native,
                             }));
                         }
                         Some(Err(error)) => Some(format!(
@@ -1087,7 +1146,7 @@ async fn import_candidate(
                 .map(|document| PasteOutcome {
                     document,
                     warnings: vec![RESTORED_DRAWING_NOTICE.into()],
-                    native: true,
+                    source: PasteSource::Native,
                 })
                 .map(Some)
                 .map_err(|error| {
@@ -1135,6 +1194,11 @@ async fn import_candidate(
         if drawing_failed && !drawing {
             return Ok(None);
         }
+        let source = match request.format.as_deref() {
+            Some("cdxml" | "cdx") => PasteSource::ChemDraw,
+            Some("reshiki") => PasteSource::Native,
+            _ => PasteSource::Unstyled,
+        };
         let response = engine.request(request).await?;
         let doc = response
             .document
@@ -1143,7 +1207,7 @@ async fn import_candidate(
         Ok(Some(PasteOutcome {
             document: doc,
             warnings: response.warnings,
-            native: false,
+            source,
         }))
     }
     .await;

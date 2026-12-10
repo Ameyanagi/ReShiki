@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn measured_popup_keeps_targets_and_opening_pointer_clear_at_window_edges() {
         for window in [
-            Size::new(1040., 680.),
+            crate::MIN_DESKTOP_SIZE,
             Size::new(1280., 820.),
             Size::new(1600., 1000.),
         ] {

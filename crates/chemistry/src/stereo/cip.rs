@@ -29,6 +29,11 @@ pub enum Error {
     #[error(transparent)]
     Rings(#[from] rings::RingError),
 }
+impl Error {
+    pub fn is_budget(&self) -> bool {
+        matches!(self, Self::Iterations | Self::Nodes | Self::Limit)
+    }
+}
 fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
 }

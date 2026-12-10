@@ -8,7 +8,18 @@ use super::{
     commands::{self, CommandSpec},
     input_format, input_formats, output_formats, render_formats,
 };
-use reshiki_io::qc_input::{Job, Program, builtin_templates, nearest_gamess_basis};
+use crate::{
+    graphics::EnergyUnit,
+    qcdata::{Spin, XtbMethod},
+};
+use reshiki_io::{
+    orbital_scene::{DEFAULT_ISO, ISO_RANGE, Pick, Shown, Theme, View},
+    qc_input::{Job, Program, Refinement, builtin_templates, recommended_templates},
+};
+use reshiki_xtb_jobs::conformers::{
+    BASE_SEED, Config as ConformerConfig, DEFAULT_REPRESENTATIVES, DEFAULT_STARTS,
+    DEFAULT_WINDOW_KCAL, Diversity, MAX_CONCURRENT_JOBS, Minimizer, Request as ConformerRequest,
+};
 use reshiki_xtb_worker::protocol::{
     Conventions, Method, ScfRetry, ScfSettings, SolvationState, Solvent, SolventCorrection,
     SolventModel,
@@ -28,7 +39,10 @@ pub(crate) enum Command {
     Info,
     Version,
     Calc(Calc),
+    Conformers(Conformers),
     Ts(Ts),
+    TsRsk(TsRsk),
+    PathOrbitals(PathOrbitals),
     Calculate(Calculate),
     ReadOutput(ReadOutput),
     Tools,
@@ -36,6 +50,7 @@ pub(crate) enum Command {
     Skill(Skill),
     Convert(Convert),
     Render(Render),
+    RenderOrbital(RenderOrbital),
     Compose(Compose),
     Analyze(Input),
     PredictNmr(PredictNmr),
@@ -43,6 +58,18 @@ pub(crate) enum Command {
     Name(Name),
     PiecesCheck(Vec<PathBuf>),
     PiecesRender(PieceRender),
+}
+
+/// `path-orbitals`: a `ts --out-dir` and what to write of its path's orbitals.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PathOrbitals {
+    pub(crate) from: PathBuf,
+    pub(crate) json: Option<PathBuf>,
+    pub(crate) svg: Option<PathBuf>,
+    /// None picks the Path tab's: the correlation diagram when the path is labelled.
+    pub(crate) view: Option<crate::path_orbitals::report::View>,
+    pub(crate) light: bool,
+    pub(crate) coefficients: bool,
 }
 
 /// `calc`: the first XYZ frame and one xTB calculation.
@@ -60,6 +87,21 @@ pub(crate) struct Calc {
     pub(crate) scf: Option<ScfSettings>,
     pub(crate) thermo_temperature_k: Option<f64>,
     pub(crate) threads: u32,
+    pub(crate) cube: Option<CubeRequest>,
+    /// `--localize ibo`: IBO-style localized orbitals and each occupied MO's makeup.
+    pub(crate) localize: bool,
+}
+
+/// `calc --task orbitals --cube DIR`: which orbitals, how finely sampled.
+#[derive(Debug, PartialEq)]
+pub(crate) struct CubeRequest {
+    pub(crate) dir: PathBuf,
+    /// HOMO, LUMO, HOMO-n, LUMO+n or 1-based MO numbers.
+    pub(crate) orbitals: Vec<String>,
+    /// Grid spacing in bohr; the default coarsens to fit the app's cube reader.
+    pub(crate) spacing: Option<f64>,
+    /// `--esp`: also `density.cube` and `esp.cube` on one lattice.
+    pub(crate) esp: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +112,19 @@ pub(crate) enum CalcTask {
     Orbitals,
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct Conformers {
+    pub(crate) input: Input,
+    pub(crate) request: ConformerRequest,
+    pub(crate) solvent: Option<Solvent>,
+    pub(crate) threads: u32,
+    pub(crate) output: PathBuf,
+    pub(crate) json: Option<PathBuf>,
+    pub(crate) force: bool,
+}
+
 /// `ts`: mapped XYZ endpoints, or one XYZ with directed bond changes.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Ts {
     pub(crate) method: Method,
     pub(crate) refine: Option<Method>,
@@ -85,6 +138,9 @@ pub(crate) struct Ts {
     pub(crate) charge: i32,
     pub(crate) charge_explicit: bool,
     pub(crate) uhf: Option<u32>,
+    /// One of the app's ALPB solvents; `None` is the gas phase.
+    pub(crate) solvent: Option<&'static str>,
+    pub(crate) scf: Option<ScfSettings>,
     pub(crate) images: usize,
     pub(crate) workers: usize,
     pub(crate) remap_hydrogens: bool,
@@ -93,10 +149,34 @@ pub(crate) struct Ts {
     pub(crate) json: Option<PathBuf>,
 }
 
+/// `ts --rsk`: one native drawing and the choices for saving its search.
+#[derive(Debug, PartialEq)]
+pub(crate) struct TsRsk {
+    pub(crate) input: PathBuf,
+    pub(crate) output: PathBuf,
+    pub(crate) force: bool,
+    pub(crate) arrow: Option<u64>,
+    pub(crate) method: Option<XtbMethod>,
+    /// Some(None) selects the gas phase instead of the saved solvent.
+    pub(crate) solvent: Option<Option<&'static str>>,
+    pub(crate) unit: EnergyUnit,
+    pub(crate) accept_proposed: bool,
+    pub(crate) pins: Vec<(u64, u64)>,
+    pub(crate) keep_stereo_change: bool,
+    pub(crate) keep_full: bool,
+}
+
 impl Ts {
     #[cfg(any(feature = "xtb", test))]
     pub(crate) fn target_method(&self) -> Method {
         self.refine.unwrap_or(self.method)
+    }
+
+    /// The worker solvent, exactly as the app's Level block opens it.
+    #[cfg(feature = "xtb")]
+    pub(crate) fn solvent(&self) -> Option<Solvent> {
+        self.solvent
+            .map(|name| reshiki_xtb_jobs::method::alpb(self.target_method().xtb_method(), name))
     }
 
     #[cfg(feature = "xtb")]
@@ -178,6 +258,7 @@ pub(crate) struct ExportInput {
     pub(crate) reactant: Option<PathBuf>,
     pub(crate) product: Option<PathBuf>,
     pub(crate) hessian: Option<PathBuf>,
+    pub(crate) refinement: Option<Refinement>,
     pub(crate) method: String,
     pub(crate) basis: String,
     pub(crate) charge: i32,
@@ -248,6 +329,30 @@ pub(crate) struct Render {
     pub(crate) preview: Preview,
 }
 
+/// `render-orbital`: one orbital, drawn to an SVG or PNG file.
+#[derive(Debug, PartialEq)]
+pub(crate) struct RenderOrbital {
+    pub(crate) input: OrbitalInput,
+    pub(crate) output: PathBuf,
+    pub(crate) png_size: Option<u32>,
+    pub(crate) force: bool,
+    pub(crate) shown: Shown,
+    pub(crate) view: View,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum OrbitalInput {
+    Native {
+        file: PathBuf,
+        result: Option<usize>,
+    },
+    Xyz(Calc),
+}
+
+pub(super) const DEFAULT_ORBITAL_PNG_SIZE: u32 = 1200;
+/// The largest PNG edge: 64 MB of pixels.
+pub(super) const MAX_ORBITAL_PNG_SIZE: u32 = 4096;
+
 /// `pieces render`.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PieceRender {
@@ -308,11 +413,15 @@ pub(crate) fn parse(name: &OsStr, rest: &[OsString]) -> Result<Command, String> 
         "skill" => skill(&options(spec, rest)?),
         "pieces" => pieces(spec, rest),
         "calc" => calc(&options(spec, rest)?),
+        "ts" if has_rsk_option(spec, rest) => ts_rsk(&options(&commands::TS_RSK, rest)?),
         "ts" => ts(&options(spec, rest)?),
+        "conformers" => conformers(&options(spec, rest)?),
+        "path-orbitals" => path_orbitals(&options(spec, rest)?),
         "calculate" => calculate(&options(spec, rest)?),
         "read-output" => read_output(&options(spec, rest)?),
         "convert" => convert(&options(spec, rest)?),
         "render" => render(&options(spec, rest)?),
+        "render-orbital" => render_orbital(&options(spec, rest)?),
         "compose" => compose(&options(spec, rest)?),
         "analyze" => input(spec.name, &options(spec, rest)?).map(Command::Analyze),
         "predict-nmr" => {
@@ -359,6 +468,10 @@ fn calc(options: &Options) -> Result<Command, String> {
     {
         return Err("calc needs an XYZ file: FILE.xyz".into());
     }
+    calc_options(file, options, true).map(Command::Calc)
+}
+
+fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<Calc, String> {
     let charge = charge(options.charge.as_deref())?;
     let uhf = uhf(options.uhf.as_deref())?;
     let conventions = match options.conventions.as_deref().map(OsStr::to_str) {
@@ -378,16 +491,341 @@ fn calc(options: &Options) -> Result<Command, String> {
     }
     let method = match options.method.as_deref().map(OsStr::to_str) {
         None | Some(Some("gfn2")) => Method::Gfn2,
-        Some(Some("gfnff")) => Method::Gfnff,
+        Some(Some("gfnff")) if allow_gfnff => Method::Gfnff,
         Some(Some("gxtb")) => Method::Gxtb,
-        _ => return Err("--method must be gfn2, gfnff or gxtb".into()),
+        _ if allow_gfnff => return Err("--method must be gfn2, gfnff or gxtb".into()),
+        _ => return Err("--method must be gfn2 or gxtb".into()),
     };
     let correction = match options.solvent_correction.as_deref().map(OsStr::to_str) {
         None => None,
         Some(Some("gfn2")) => Some(SolventCorrection::Gfn2),
         _ => return Err("--solvent-correction must be gfn2".into()),
     };
-    let solvent = match (&options.alpb, &options.gbsa) {
+    let solvent = solvent(options, correction)?;
+    let thermo_temperature_k = options
+        .thermo_temperature
+        .as_deref()
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| *value > 0.0 && *value <= 10_000.0)
+                .ok_or("--thermo-temperature must be greater than 0 K and at most 10000 K")
+        })
+        .transpose()?;
+    let accuracy = options
+        .accuracy
+        .as_deref()
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|value| value.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .ok_or("--accuracy must be finite and positive")
+        })
+        .transpose()?;
+    let scf = scf_settings(options, accuracy)?;
+    let threads = options
+        .threads
+        .as_deref()
+        .map(|value| {
+            value
+                .to_str()
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|value| (1..=64).contains(value))
+                .ok_or("--threads must be a whole number from 1 to 64")
+        })
+        .transpose()?
+        .unwrap_or(1);
+    let dir = options
+        .cube
+        .as_deref()
+        .map(|dir| {
+            (!dir.is_empty() && dir != "-")
+                .then(|| PathBuf::from(dir))
+                .ok_or("--cube needs a directory path")
+        })
+        .transpose()?;
+    if options.esp && method == Method::Gfnff {
+        return Err("--esp needs --method gfn2 or gxtb; GFN-FF has no electron density".into());
+    }
+    let cube = match dir {
+        None if options.orbitals.is_some() || options.spacing.is_some() || options.esp => {
+            return Err("--orbitals, --spacing and --esp need --cube DIR".into());
+        }
+        None => None,
+        Some(_) if task != CalcTask::Orbitals => {
+            return Err("--cube needs --task orbitals".into());
+        }
+        Some(dir) => Some(CubeRequest {
+            dir,
+            orbitals: match options.orbitals.as_deref() {
+                None if options.esp => vec![],
+                None => vec!["HOMO".into(), "LUMO".into()],
+                // HOMO, HOMO-n, LUMO, LUMO+n or an MO number, with the app's U+2212
+                // minus accepted as copied, so each file name is known before the run.
+                // Numbers parse as u32, so 007 is MO 7 and an overflow is refused.
+                Some(list) => list
+                    .to_str()
+                    .and_then(|list| {
+                        list.split(',')
+                            .map(|name| {
+                                let name = name.trim().replace('−', "-");
+                                let digits = name.find(|c: char| c.is_ascii_digit());
+                                let (kind, digits) = name.split_at(digits.unwrap_or(name.len()));
+                                match (kind.to_ascii_lowercase().as_str(), digits.parse::<u32>()) {
+                                    ("homo" | "lumo", _) if digits.is_empty() => Some(name.clone()),
+                                    ("" | "homo-" | "lumo+", Ok(n @ 1..)) => {
+                                        Some(format!("{kind}{n}"))
+                                    }
+                                    _ => None,
+                                }
+                            })
+                            .collect()
+                    })
+                    .ok_or("--orbitals must be a comma-separated list such as HOMO,LUMO+1,7")?,
+            },
+            spacing: options
+                .spacing
+                .as_deref()
+                .map(|value| {
+                    value
+                        .to_str()
+                        .and_then(|value| value.parse::<f64>().ok())
+                        .filter(|value| (0.05..=1.).contains(value))
+                        .ok_or("--spacing must be from 0.05 to 1 bohr")
+                })
+                .transpose()?,
+            esp: options.esp,
+        }),
+    };
+    let localize = match options.localize.as_deref().map(OsStr::to_str) {
+        None => false,
+        Some(Some("ibo")) if task == CalcTask::Orbitals => true,
+        Some(Some("ibo")) => return Err("--localize needs --task orbitals".into()),
+        _ => return Err("--localize must be ibo".into()),
+    };
+    Ok(Calc {
+        file,
+        task,
+        method,
+        gradient: options.gradient,
+        bond_orders: options.wbo,
+        charge,
+        uhf,
+        conventions,
+        solvent,
+        scf,
+        thermo_temperature_k,
+        threads,
+        cube,
+        localize,
+    })
+}
+
+fn render_orbital(options: &Options) -> Result<Command, String> {
+    let file = options
+        .input
+        .as_ref()
+        .map(PathBuf::from)
+        .ok_or("render-orbital needs a .rsk or .xyz file")?;
+    let input = match extension(&file).to_ascii_lowercase().as_str() {
+        "rsk" => {
+            for (flag, value) in [
+                ("--method", &options.method),
+                ("--charge", &options.charge),
+                ("--uhf", &options.uhf),
+                ("--alpb", &options.alpb),
+            ] {
+                if value.is_some() {
+                    return Err(format!("{flag} is only for .xyz input"));
+                }
+            }
+            OrbitalInput::Native {
+                file,
+                result: optional_integer("--result", options.result.as_deref())?,
+            }
+        }
+        "xyz" => {
+            if options.result.is_some() {
+                return Err("--result is only for .rsk input".into());
+            }
+            let mut calc = calc_options(file, options, false)?;
+            calc.task = CalcTask::Orbitals;
+            OrbitalInput::Xyz(calc)
+        }
+        _ => return Err("render-orbital needs a .rsk or .xyz file".into()),
+    };
+    let output = options
+        .output
+        .as_ref()
+        .map(PathBuf::from)
+        .ok_or("render-orbital needs -o OUT.svg or -o OUT.png")?;
+    let size = integer("--size", options.size.as_deref(), DEFAULT_ORBITAL_PNG_SIZE)?;
+    if !(1..=MAX_ORBITAL_PNG_SIZE).contains(&size) {
+        return Err(format!(
+            "--size must be from 1 to {MAX_ORBITAL_PNG_SIZE} pixels"
+        ));
+    }
+    let png_size = match extension(&output).to_ascii_lowercase().as_str() {
+        "svg" => None,
+        "png" => Some(size),
+        _ => return Err("render-orbital output must have a .svg or .png extension".into()),
+    };
+    let orbital = orbital_pick(option_text("--orbital", options.orbital.as_deref())?)?;
+    let spin = match option_text("--spin", options.spin.as_deref())? {
+        None => None,
+        Some("alpha") => Some(Spin::Alpha),
+        Some("beta") => Some(Spin::Beta),
+        _ => return Err("--spin must be alpha or beta".into()),
+    };
+    let iso = option_text("--iso", options.iso.as_deref())?
+        .map(|value| {
+            value
+                .parse::<f32>()
+                .ok()
+                .filter(|iso| ISO_RANGE.contains(iso))
+                .ok_or("--iso must be a number from 0.005 to 0.2")
+        })
+        .transpose()?
+        .unwrap_or(DEFAULT_ISO);
+    let rotation = option_text("--rotation", options.rotation.as_deref())?
+        .map(|value| {
+            let invalid = "--rotation must be a nonzero quaternion W,X,Y,Z";
+            let components = value
+                .split(',')
+                .map(|part| part.trim().parse::<f32>().map_err(|_| invalid))
+                .collect::<Result<Vec<_>, _>>()?;
+            let norm = components.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if !norm.is_finite() || norm < 1e-6 {
+                return Err(invalid);
+            }
+            <[f32; 4]>::try_from(components).map_err(|_| invalid)
+        })
+        .transpose()?;
+    let theme = match option_text("--theme", options.theme.as_deref())? {
+        None | Some("light") => Theme::Light,
+        Some("dark") => Theme::Dark,
+        _ => return Err("--theme must be light or dark".into()),
+    };
+    let background = option_text("--background", options.background.as_deref())?;
+    if background.is_some_and(|value| {
+        !value
+            .strip_prefix('#')
+            .is_some_and(|hex| hex.len() == 6 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    }) {
+        return Err("--background must be a #rrggbb color".into());
+    }
+    Ok(Command::RenderOrbital(RenderOrbital {
+        input,
+        output,
+        png_size,
+        force: options.force,
+        shown: Shown {
+            orbital,
+            spin,
+            iso,
+            colors: None,
+        },
+        view: View {
+            rotation,
+            theme,
+            background: background.map(str::to_owned),
+            ..View::default()
+        },
+    }))
+}
+
+fn orbital_pick(value: Option<&str>) -> Result<Pick, String> {
+    let value = value.unwrap_or("HOMO").trim();
+    if let Some(index) = value.parse::<usize>().ok().and_then(|n| n.checked_sub(1)) {
+        return Ok(Pick::Index(index));
+    }
+    let name = value.to_ascii_uppercase().replace('−', "-");
+    if matches!(name.as_str(), "HOMO" | "LUMO") {
+        return Ok(Pick::Name(name));
+    }
+    for (prefix, frontier) in [("HOMO-", "HOMO"), ("LUMO+", "LUMO")] {
+        if let Some(offset) = name.strip_prefix(prefix)
+            && !offset.is_empty()
+            && offset.bytes().all(|byte| byte.is_ascii_digit())
+            && let Ok(offset) = offset.parse::<u32>()
+        {
+            return Ok(Pick::Name(if offset == 0 {
+                frontier.into()
+            } else {
+                format!("{prefix}{offset}")
+            }));
+        }
+    }
+    Err("--orbital must be HOMO, LUMO, HOMO-n, LUMO+n or a 1-based MO number".into())
+}
+
+fn scf_settings(options: &Options, accuracy: Option<f64>) -> Result<Option<ScfSettings>, String> {
+    let temperature = |name, value: &OsStr| {
+        value
+            .to_str()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .ok_or_else(|| format!("{name} must be finite and at least 0 K"))
+    };
+    let iterations = |name, value: &OsStr| {
+        value
+            .to_str()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| format!("{name} must be a whole number from 1 to 4294967295"))
+    };
+    let electronic_temperature_k = options
+        .etemp
+        .as_deref()
+        .map(|value| temperature("--etemp", value))
+        .transpose()?;
+    let max_iterations = options
+        .max_iter
+        .as_deref()
+        .map(|value| iterations("--max-iter", value))
+        .transpose()?;
+    let mut retries = Vec::with_capacity(options.scf_retry.len());
+    for retry in &options.scf_retry {
+        let text = retry.to_str().ok_or("--scf-retry must be K or K:N")?;
+        let (kelvin, count) = text
+            .split_once(':')
+            .map_or((text, None), |(kelvin, count)| (kelvin, Some(count)));
+        let kelvin = temperature("--scf-retry temperature", OsStr::new(kelvin))?;
+        if electronic_temperature_k.is_some_and(|initial| kelvin < initial) {
+            return Err("--scf-retry temperature must be at least the explicit --etemp".into());
+        }
+        retries.push(ScfRetry {
+            electronic_temperature_k: Some(kelvin),
+            max_iterations: count
+                .map(|value| iterations("--scf-retry iterations", OsStr::new(value)))
+                .transpose()?,
+        });
+    }
+    Ok(
+        if electronic_temperature_k.is_some()
+            || accuracy.is_some()
+            || max_iterations.is_some()
+            || !retries.is_empty()
+        {
+            Some(ScfSettings {
+                accuracy,
+                electronic_temperature_k,
+                max_iterations,
+                retries,
+            })
+        } else {
+            None
+        },
+    )
+}
+
+fn solvent(
+    options: &Options,
+    correction: Option<SolventCorrection>,
+) -> Result<Option<Solvent>, String> {
+    Ok(match (&options.alpb, &options.gbsa) {
         (Some(_), Some(_)) => return Err("--alpb and --gbsa cannot be combined".into()),
         (None, None) => {
             if correction.is_some() {
@@ -412,110 +850,7 @@ fn calc(options: &Options) -> Result<Command, String> {
                 correction,
             })
         }
-    };
-    let temperature = |name, value: &OsStr| {
-        value
-            .to_str()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && *value >= 0.0)
-            .ok_or_else(|| format!("{name} must be finite and at least 0 K"))
-    };
-    let iterations = |name, value: &OsStr| {
-        value
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok())
-            .filter(|value| *value > 0)
-            .ok_or_else(|| format!("{name} must be a whole number from 1 to 4294967295"))
-    };
-    let electronic_temperature_k = options
-        .etemp
-        .as_deref()
-        .map(|value| temperature("--etemp", value))
-        .transpose()?;
-    let thermo_temperature_k = options
-        .thermo_temperature
-        .as_deref()
-        .map(|value| {
-            value
-                .to_str()
-                .and_then(|value| value.parse::<f64>().ok())
-                .filter(|value| *value > 0.0 && *value <= 10_000.0)
-                .ok_or("--thermo-temperature must be greater than 0 K and at most 10000 K")
-        })
-        .transpose()?;
-    let accuracy = options
-        .accuracy
-        .as_deref()
-        .map(|value| {
-            value
-                .to_str()
-                .and_then(|value| value.parse::<f64>().ok())
-                .filter(|value| value.is_finite() && *value > 0.0)
-                .ok_or("--accuracy must be finite and positive")
-        })
-        .transpose()?;
-    let max_iterations = options
-        .max_iter
-        .as_deref()
-        .map(|value| iterations("--max-iter", value))
-        .transpose()?;
-    let mut retries = Vec::with_capacity(options.scf_retry.len());
-    for retry in &options.scf_retry {
-        let text = retry.to_str().ok_or("--scf-retry must be K or K:N")?;
-        let (kelvin, count) = text
-            .split_once(':')
-            .map_or((text, None), |(kelvin, count)| (kelvin, Some(count)));
-        let kelvin = temperature("--scf-retry temperature", OsStr::new(kelvin))?;
-        if electronic_temperature_k.is_some_and(|initial| kelvin < initial) {
-            return Err("--scf-retry temperature must be at least the explicit --etemp".into());
-        }
-        retries.push(ScfRetry {
-            electronic_temperature_k: Some(kelvin),
-            max_iterations: count
-                .map(|value| iterations("--scf-retry iterations", OsStr::new(value)))
-                .transpose()?,
-        });
-    }
-    let scf = if electronic_temperature_k.is_some()
-        || accuracy.is_some()
-        || max_iterations.is_some()
-        || !retries.is_empty()
-    {
-        Some(ScfSettings {
-            accuracy,
-            electronic_temperature_k,
-            max_iterations,
-            retries,
-        })
-    } else {
-        None
-    };
-    let threads = options
-        .threads
-        .as_deref()
-        .map(|value| {
-            value
-                .to_str()
-                .and_then(|value| value.parse::<u32>().ok())
-                .filter(|value| (1..=64).contains(value))
-                .ok_or("--threads must be a whole number from 1 to 64")
-        })
-        .transpose()?
-        .unwrap_or(1);
-    Ok(Command::Calc(Calc {
-        file,
-        task,
-        method,
-        gradient: options.gradient,
-        bond_orders: options.wbo,
-        charge,
-        uhf,
-        conventions,
-        solvent,
-        scf,
-        thermo_temperature_k,
-        threads,
-    }))
+    })
 }
 
 fn charge(value: Option<&OsStr>) -> Result<i32, &'static str> {
@@ -527,6 +862,221 @@ fn charge(value: Option<&OsStr>) -> Result<i32, &'static str> {
 fn uhf(value: Option<&OsStr>) -> Result<Option<u32>, &'static str> {
     optional_integer("--uhf", value)
         .map_err(|_| "--uhf must be a nonnegative whole number in the unsigned 32-bit range")
+}
+
+/// Find the mode switch without interpreting XYZ option values as flags.
+fn has_rsk_option(spec: &CommandSpec, tokens: &[OsString]) -> bool {
+    let mut tokens = tokens.iter();
+    while let Some(token) = tokens.next() {
+        if token == "--" {
+            break;
+        }
+        if token == "--rsk" {
+            return true;
+        }
+        if spec
+            .options
+            .iter()
+            .any(|option| token == option.flag && option.value.is_some())
+        {
+            tokens.next();
+        }
+    }
+    false
+}
+
+fn ts_rsk(options: &Options) -> Result<Command, String> {
+    if options.input.is_some() {
+        return Err("ts --rsk takes one drawing, supplied after --rsk".into());
+    }
+    let file_path = |value: &OsStr| {
+        let path = Path::new(value);
+        path.extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(crate::compatibility::is_native_extension)
+            .then(|| path.to_owned())
+    };
+    let input = options
+        .rsk
+        .as_deref()
+        .and_then(file_path)
+        .ok_or("ts --rsk needs a drawing file (.rsk)")?;
+    let output = match options.output.as_deref() {
+        Some(path) => file_path(path).ok_or("-o needs a drawing file (.rsk)")?,
+        None if options.force => input.clone(),
+        None => return Err("ts --rsk needs -o OUT.rsk or --force to save in place".into()),
+    };
+    let id = |text: &str| text.parse::<u64>().ok().filter(|&id| id > 0);
+    let arrow = option_text("--arrow", options.arrow.as_deref())?
+        .map(|text| id(text).ok_or("--arrow needs a positive drawing arrow ID"))
+        .transpose()?;
+    let pins = options
+        .pins
+        .iter()
+        .map(|pin| {
+            pin.to_str()
+                .and_then(|text| text.split_once(':'))
+                .and_then(|(a, b)| Some((id(a)?, id(b)?)))
+                .filter(|(a, b)| a != b)
+                .ok_or_else(|| {
+                    format!(
+                        "--pin needs two distinct positive drawing atom IDs as A:B, got `{}`",
+                        pin.to_string_lossy()
+                    )
+                })
+        })
+        .collect::<Result<_, _>>()?;
+    let method = match option_text("--method", options.method.as_deref())? {
+        None => None,
+        Some("gfn2") => Some(XtbMethod::Gfn2Xtb),
+        Some("gxtb") => Some(XtbMethod::GXtb),
+        Some("gfnff") => Some(XtbMethod::GfnFf),
+        _ => return Err("--method must be gfn2, gxtb or gfnff".into()),
+    };
+    let solvent = option_text("--solvent", options.solvent.as_deref())?
+        .map(|name| {
+            if name.eq_ignore_ascii_case("gas") {
+                return Ok(None);
+            }
+            crate::science::SOLVENTS
+                .into_iter()
+                .find(|solvent| solvent.eq_ignore_ascii_case(name))
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "--solvent must be gas or one of {}",
+                        crate::science::SOLVENTS.join(", ")
+                    )
+                })
+        })
+        .transpose()?;
+    let unit = option_text("--unit", options.unit.as_deref())?
+        .map(|name| {
+            EnergyUnit::ALL
+                .into_iter()
+                .find(|unit| unit.label().eq_ignore_ascii_case(name))
+                .ok_or("--unit must be kcal/mol, kJ/mol or eV")
+        })
+        .transpose()?
+        .unwrap_or_default();
+    Ok(Command::TsRsk(TsRsk {
+        input,
+        output,
+        force: options.force,
+        arrow,
+        method,
+        solvent,
+        unit,
+        accept_proposed: options.accept_proposed,
+        pins,
+        keep_stereo_change: options.keep_stereo_change,
+        keep_full: options.keep_full,
+    }))
+}
+
+fn conformers(options: &Options) -> Result<Command, String> {
+    let mut input = input("conformers", options)?;
+    if options.from.is_none()
+        && let Source::File(path) = &input.source
+        && ["sdf", "sd"]
+            .iter()
+            .any(|ext| extension(path).eq_ignore_ascii_case(ext))
+    {
+        input.format = "mol".into();
+    }
+    let minimizer = match option_text("--minimizer", options.minimizer.as_deref())? {
+        None | Some("mmff94s") => Minimizer::Mmff94s,
+        Some("mmff94") => Minimizer::Mmff94,
+        Some("uff") => Minimizer::Uff,
+        Some("gfnff") => Minimizer::GfnFf,
+        Some("gfn2") => Minimizer::Gfn2,
+        _ => return Err("--minimizer must be mmff94s, mmff94, uff, gfnff or gfn2".into()),
+    };
+    let method = match option_text("--method", options.method.as_deref())? {
+        None | Some("gfn2") => crate::qcdata::XtbMethod::Gfn2Xtb,
+        Some("gxtb") => crate::qcdata::XtbMethod::GXtb,
+        Some("gfnff") => crate::qcdata::XtbMethod::GfnFf,
+        _ => return Err("--method must be gfn2, gxtb or gfnff".into()),
+    };
+    let solvent = solvent(options, None)?;
+    if solvent.is_some()
+        && !reshiki_xtb_jobs::method::supports_solvent(minimizer.effective_method(method))
+    {
+        return Err("GFN-FF does not support --alpb or --gbsa".into());
+    }
+    let diversity = match option_text("--diversity", options.diversity.as_deref())? {
+        None => Diversity::default(),
+        Some(label) => Diversity::ALL
+            .into_iter()
+            .find(|choice| choice.label() == label)
+            .ok_or("--diversity must be fine, normal or coarse")?,
+    };
+    let window = match option_text("--window", options.window.as_deref())? {
+        None => DEFAULT_WINDOW_KCAL,
+        Some(value) => value
+            .parse()
+            .map_err(|_| "--window must be a number in kcal/mol")?,
+    };
+    let representatives = integer(
+        "--representatives",
+        options.representatives.as_deref(),
+        DEFAULT_REPRESENTATIVES,
+    )?;
+    let mut config = ConformerConfig::new(
+        integer("--starts", options.starts.as_deref(), DEFAULT_STARTS)?,
+        minimizer,
+        diversity,
+        window,
+        representatives,
+        integer("--per-cluster", options.per_cluster.as_deref(), 1)?,
+    )?;
+    let seed = integer("--seed", options.seed.as_deref(), BASE_SEED)?;
+    if !(0..=reshiki_io::geometry::GENERATION_SEED_MAX).contains(&seed) {
+        return Err(format!(
+            "--seed must be from 0 to {}",
+            reshiki_io::geometry::GENERATION_SEED_MAX
+        ));
+    }
+    config.seed = seed;
+    let keep = integer("--keep", options.keep.as_deref(), DEFAULT_REPRESENTATIVES)?;
+    if keep == 0 {
+        return Err("--keep must be at least 1".into());
+    }
+    let threads = optional_integer("--threads", options.threads.as_deref())?;
+    if threads.is_some_and(|n| !(1..=MAX_CONCURRENT_JOBS).contains(&n)) {
+        return Err(format!("--threads must be from 1 to {MAX_CONCURRENT_JOBS}"));
+    }
+    let output = options
+        .output
+        .as_deref()
+        .filter(|path| !path.is_empty() && *path != "-")
+        .map(PathBuf::from)
+        .ok_or("conformers needs -o OUT.xyz")?;
+    let json = options
+        .json_file
+        .as_deref()
+        .map(|path| {
+            (!path.is_empty() && path != "-")
+                .then(|| PathBuf::from(path))
+                .ok_or("--json needs a file path")
+        })
+        .transpose()?;
+    Ok(Command::Conformers(Conformers {
+        input,
+        request: ConformerRequest {
+            config,
+            method,
+            object: optional_integer("--object", options.object.as_deref())?,
+            charge: optional_integer("--charge", options.charge.as_deref())?,
+            uhf: uhf(options.uhf.as_deref())?,
+            keep: Some(keep),
+        },
+        solvent,
+        threads: reshiki_xtb_jobs::threads(threads.unwrap_or_default()),
+        output,
+        json,
+        force: options.force,
+    }))
 }
 
 fn ts(options: &Options) -> Result<Command, String> {
@@ -608,6 +1158,24 @@ fn ts(options: &Options) -> Result<Command, String> {
             "atom pair {i}-{j} cannot be both formed and broken"
         ));
     }
+    let solvent = options
+        .alpb
+        .as_deref()
+        .map(|name| {
+            name.to_str()
+                .and_then(|name| {
+                    crate::science::SOLVENTS
+                        .into_iter()
+                        .find(|solvent| solvent.eq_ignore_ascii_case(name))
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "--alpb must be one of {}",
+                        crate::science::SOLVENTS.join(", ")
+                    )
+                })
+        })
+        .transpose()?;
     let count = |value: Option<&OsStr>, flag, min, max| {
         value
             .map(|value| {
@@ -619,8 +1187,13 @@ fn ts(options: &Options) -> Result<Command, String> {
             })
             .transpose()
     };
-    let images = count(options.images.as_deref(), "--images", 5, 24)?
-        .unwrap_or_else(|| reshiki_optimize::ts::TsOptions::default().images);
+    let images = count(
+        options.images.as_deref(),
+        "--images",
+        5,
+        crate::qcdata::MAX_TS_IMAGES,
+    )?
+    .unwrap_or_else(|| reshiki_optimize::ts::TsOptions::default().images);
     let workers = count(options.workers.as_deref(), "--workers", 1, 8)?.unwrap_or_else(|| {
         let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         4.min(cpus).min(images - 2)
@@ -637,12 +1210,43 @@ fn ts(options: &Options) -> Result<Command, String> {
         charge: charge(options.charge.as_deref())?,
         charge_explicit: options.charge.is_some(),
         uhf: uhf(options.uhf.as_deref())?,
+        solvent,
+        scf: scf_settings(options, None)?,
         images,
         workers,
         remap_hydrogens: options.remap_hydrogens,
         keep_endpoints: options.keep_endpoints,
         out_dir: path("--out-dir", options.out_dir.as_deref())?,
         json: path("--json", options.json_file.as_deref())?,
+    }))
+}
+
+fn path_orbitals(options: &Options) -> Result<Command, String> {
+    use crate::path_orbitals::report::View;
+    if options.input.is_some() {
+        return Err("path-orbitals takes no positional input; use --from DIR".into());
+    }
+    let path = |flag: &str, value: Option<&OsStr>| match value {
+        Some(value) if value.is_empty() || value == "-" => {
+            Err(format!("{flag} needs a file or directory path"))
+        }
+        value => Ok(value.map(PathBuf::from)),
+    };
+    let view = match option_text("--diagram", options.diagram.as_deref())? {
+        None => None,
+        Some("energy") => Some(View::Energy),
+        Some("symmetry") => Some(View::Symmetry),
+        Some("wh") => Some(View::Wh),
+        _ => return Err("--diagram must be energy, symmetry or wh".into()),
+    };
+    Ok(Command::PathOrbitals(PathOrbitals {
+        from: path("--from", options.from.as_deref())?
+            .ok_or("path-orbitals needs --from DIR, a ts --out-dir")?,
+        json: path("--json", options.json_file.as_deref())?,
+        svg: path("--svg", options.svg.as_deref())?,
+        view,
+        light: options.light,
+        coefficients: options.coefficients,
     }))
 }
 
@@ -863,6 +1467,11 @@ fn unknown_command(name: &str) -> String {
 /// unknown option there, as it was before another command took it. `name`
 /// is excluded from FILE_COMMANDS to preserve these errors for --json.
 fn foreign_option(command: &str, token: &OsStr) -> String {
+    // The app's searches have no GBSA option, so ts offers ALPB only.
+    if command == "ts" && token == "--gbsa" {
+        return "ts uses ALPB, as the app's calculation level does; use --alpb NAME instead of --gbsa"
+            .into();
+    }
     match commands::FILE_COMMANDS
         .iter()
         .flat_map(|command| command.options)
@@ -929,6 +1538,14 @@ struct Options {
     output: Option<OsString>,
     width: Option<OsString>,
     height: Option<OsString>,
+    orbital: Option<OsString>,
+    spin: Option<OsString>,
+    iso: Option<OsString>,
+    result: Option<OsString>,
+    rotation: Option<OsString>,
+    theme: Option<OsString>,
+    background: Option<OsString>,
+    size: Option<OsString>,
     name: Option<OsString>,
     executable: Option<OsString>,
     isotope_style: Option<OsString>,
@@ -942,6 +1559,8 @@ struct Options {
     refine: Option<OsString>,
     ts: Option<OsString>,
     basis: Option<OsString>,
+    refinement_method: Option<OsString>,
+    refinement_basis: Option<OsString>,
     charge: Option<OsString>,
     multiplicity: Option<OsString>,
     cores: Option<OsString>,
@@ -949,6 +1568,15 @@ struct Options {
     title: Option<OsString>,
     extra: Option<OsString>,
     uhf: Option<OsString>,
+    object: Option<OsString>,
+    minimizer: Option<OsString>,
+    starts: Option<OsString>,
+    window: Option<OsString>,
+    representatives: Option<OsString>,
+    diversity: Option<OsString>,
+    per_cluster: Option<OsString>,
+    keep: Option<OsString>,
+    seed: Option<OsString>,
     conventions: Option<OsString>,
     task: Option<OsString>,
     alpb: Option<OsString>,
@@ -969,11 +1597,24 @@ struct Options {
     workers: Option<OsString>,
     remap_hydrogens: bool,
     keep_endpoints: bool,
+    rsk: Option<OsString>,
+    arrow: Option<OsString>,
+    pins: Vec<OsString>,
+    unit: Option<OsString>,
+    accept_proposed: bool,
+    keep_stereo_change: bool,
+    keep_full: bool,
     out_dir: Option<OsString>,
+    cube: Option<OsString>,
+    localize: Option<OsString>,
+    orbitals: Option<OsString>,
+    spacing: Option<OsString>,
     json_file: Option<OsString>,
     solvent: Option<OsString>,
     convergence: Option<OsString>,
     fix: Option<OsString>,
+    svg: Option<OsString>,
+    diagram: Option<OsString>,
     svg_text: SvgText,
     pages: bool,
     dark: bool,
@@ -983,6 +1624,9 @@ struct Options {
     locants: bool,
     gradient: bool,
     wbo: bool,
+    esp: bool,
+    light: bool,
+    coefficients: bool,
 }
 
 /// Splits `tokens` into the command's options and one positional input.
@@ -1018,7 +1662,7 @@ fn parse_options(
             return Err(foreign_option(command, token));
         };
         let name = option.flag;
-        if !matches!(name, "--scf-retry" | "--form" | "--break") && seen.contains(&name) {
+        if !matches!(name, "--scf-retry" | "--form" | "--break" | "--pin") && seen.contains(&name) {
             return Err(format!("{name} given more than once"));
         }
         seen.push(name);
@@ -1034,6 +1678,14 @@ fn parse_options(
                 "--to" => options.to = Some(value),
                 "--width" => options.width = Some(value),
                 "--height" => options.height = Some(value),
+                "--orbital" => options.orbital = Some(value),
+                "--spin" => options.spin = Some(value),
+                "--iso" => options.iso = Some(value),
+                "--result" => options.result = Some(value),
+                "--rotation" => options.rotation = Some(value),
+                "--theme" => options.theme = Some(value),
+                "--background" => options.background = Some(value),
+                "--size" => options.size = Some(value),
                 "--name" => options.name = Some(value),
                 "--executable" => options.executable = Some(value),
                 "--isotope-style" => options.isotope_style = Some(value),
@@ -1047,6 +1699,8 @@ fn parse_options(
                 "--refine" => options.refine = Some(value),
                 "--ts" => options.ts = Some(value),
                 "--basis" => options.basis = Some(value),
+                "--refinement-method" => options.refinement_method = Some(value),
+                "--refinement-basis" => options.refinement_basis = Some(value),
                 "--charge" => options.charge = Some(value),
                 "--multiplicity" => options.multiplicity = Some(value),
                 "--cores" => options.cores = Some(value),
@@ -1054,6 +1708,15 @@ fn parse_options(
                 "--title" => options.title = Some(value),
                 "--extra" => options.extra = Some(value),
                 "--uhf" => options.uhf = Some(value),
+                "--object" => options.object = Some(value),
+                "--minimizer" => options.minimizer = Some(value),
+                "--starts" => options.starts = Some(value),
+                "--window" => options.window = Some(value),
+                "--representatives" => options.representatives = Some(value),
+                "--diversity" => options.diversity = Some(value),
+                "--per-cluster" => options.per_cluster = Some(value),
+                "--keep" => options.keep = Some(value),
+                "--seed" => options.seed = Some(value),
                 "--conventions" => options.conventions = Some(value),
                 "--task" => options.task = Some(value),
                 "--alpb" => options.alpb = Some(value),
@@ -1065,6 +1728,10 @@ fn parse_options(
                 "--max-iter" => options.max_iter = Some(value),
                 "--scf-retry" => options.scf_retry.push(value),
                 "--threads" => options.threads = Some(value),
+                "--rsk" => options.rsk = Some(value),
+                "--arrow" => options.arrow = Some(value),
+                "--pin" => options.pins.push(value),
+                "--unit" => options.unit = Some(value),
                 "--reactant" => options.reactant = Some(value),
                 "--product" => options.product = Some(value),
                 "--hessian" => options.hessian = Some(value),
@@ -1073,10 +1740,16 @@ fn parse_options(
                 "--images" => options.images = Some(value),
                 "--workers" => options.workers = Some(value),
                 "--out-dir" => options.out_dir = Some(value),
+                "--cube" => options.cube = Some(value),
+                "--localize" => options.localize = Some(value),
+                "--orbitals" => options.orbitals = Some(value),
+                "--spacing" => options.spacing = Some(value),
                 "--json" => options.json_file = Some(value),
                 "--solvent" => options.solvent = Some(value),
                 "--convergence" => options.convergence = Some(value),
                 "--fix" => options.fix = Some(value),
+                "--svg" => options.svg = Some(value),
+                "--diagram" => options.diagram = Some(value),
                 "--svg-text" => {
                     options.svg_text = match value.to_str() {
                         Some("live") => SvgText::Live,
@@ -1096,8 +1769,14 @@ fn parse_options(
                 "--locants" => options.locants = true,
                 "--gradient" => options.gradient = true,
                 "--wbo" => options.wbo = true,
+                "--esp" => options.esp = true,
                 "--remap-hydrogens" => options.remap_hydrogens = true,
                 "--keep-endpoints" => options.keep_endpoints = true,
+                "--accept-proposed" => options.accept_proposed = true,
+                "--keep-stereo-change" => options.keep_stereo_change = true,
+                "--keep-full" => options.keep_full = true,
+                "--light" => options.light = true,
+                "--coefficients" => options.coefficients = true,
                 _ => {}
             }
         }
@@ -1225,6 +1904,9 @@ fn input(command: &str, options: &Options) -> Result<Input, String> {
 }
 
 fn unsupported_crystal_input(command: &str, format: &str) -> String {
+    if (command, format) == ("conformers", "xyz") {
+        return "conformers needs bonds and does not accept XYZ input".into();
+    }
     format!(
         "{command} does not support crystal input ({format}); supported input formats: {}",
         input_formats().join(", ")
@@ -1315,18 +1997,22 @@ fn export_input(options: &Options) -> Result<Command, String> {
         return Err("--method and --basis must be given together".into());
     }
     let templates = builtin_templates();
-    let template = integer("--template", options.template.as_deref(), 1_usize)?;
-    let template = template
-        .checked_sub(1)
-        .and_then(|index| templates.get(index))
-        .ok_or_else(|| format!("--template must be from 1 to {}", templates.len()))?;
+    let recommended = recommended_templates(program);
+    let template = if options.template.is_some() {
+        integer("--template", options.template.as_deref(), 1_usize)?
+            .checked_sub(1)
+            .and_then(|index| templates.get(index))
+            .ok_or_else(|| format!("--template must be from 1 to {}", templates.len()))?
+    } else {
+        recommended.first().unwrap_or(&templates[0])
+    };
     if template.only.is_some_and(|only| only != program) {
         return Err(format!("{} is available only for ORCA", template.name));
     }
     let job = match option_text("--job", options.job.as_deref())? {
-        Some(text) => Job::parse(text).ok_or(
-            "--job must be single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc or neb-ts",
-        )?,
+        Some(text) => {
+            Job::parse(text).ok_or("Unknown --job. See reshiki --cli help export-input.")?
+        }
         None => template.job,
     };
     let path = |flag, value: Option<&OsStr>| {
@@ -1375,14 +2061,42 @@ fn export_input(options: &Options) -> Result<Command, String> {
     {
         return Err("use --out PATH to write the main input and its companion files".into());
     }
-    let method = option_text("--method", options.method.as_deref())?.unwrap_or(&template.method);
-    let basis = match option_text("--basis", options.basis.as_deref())? {
-        Some(basis) => basis,
-        None if program == Program::Gamess => {
-            nearest_gamess_basis(&template.basis).unwrap_or(&template.basis)
-        }
-        None => &template.basis,
+    let template = if matches!(job, Job::ExcitedStates | Job::Nmr | Job::TwoLevel)
+        && options.template.is_none()
+        && options.method.is_none()
+    {
+        recommended
+            .iter()
+            .find(|template| template.job == job)
+            .unwrap_or(template)
+    } else {
+        template
     };
+    let refinement_method =
+        option_text("--refinement-method", options.refinement_method.as_deref())?;
+    let refinement_basis = option_text("--refinement-basis", options.refinement_basis.as_deref())?;
+    let refinement = if refinement_method.is_some() || refinement_basis.is_some() {
+        if job != Job::TwoLevel {
+            return Err("Refinement options require --job two-level".into());
+        }
+        let defaults = Refinement::for_program(program);
+        let method = refinement_method.unwrap_or(&defaults.method);
+        let basis = refinement_basis.unwrap_or(&defaults.basis);
+        let extra = if method == defaults.method && basis == defaults.basis {
+            defaults.extra
+        } else {
+            String::new()
+        };
+        Some(Refinement {
+            method: method.into(),
+            basis: basis.into(),
+            extra,
+        })
+    } else {
+        None
+    };
+    let method = option_text("--method", options.method.as_deref())?.unwrap_or(&template.method);
+    let basis = option_text("--basis", options.basis.as_deref())?.unwrap_or(&template.basis);
     Ok(Command::ExportInput(ExportInput {
         input: input.into(),
         program,
@@ -1390,6 +2104,7 @@ fn export_input(options: &Options) -> Result<Command, String> {
         reactant,
         product,
         hessian,
+        refinement,
         method: method.into(),
         basis: basis.into(),
         charge: integer("--charge", options.charge.as_deref(), 0)?,

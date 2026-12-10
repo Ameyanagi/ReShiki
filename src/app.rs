@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 mod abbreviations;
 mod accessibility;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod agent;
 pub(crate) mod animation;
 mod arcs;
 mod arrow_labels;
@@ -41,6 +43,7 @@ mod document_tab;
 mod drawing_panel_capture;
 mod tables;
 use document_tab::DocumentTab;
+mod cube;
 mod engine_jobs;
 pub(crate) mod equipment;
 mod equipment_authoring;
@@ -52,6 +55,7 @@ mod files;
 pub(crate) mod icon_browser;
 #[cfg(target_os = "macos")]
 mod macos_files;
+mod model_export;
 #[cfg(target_os = "macos")]
 pub(crate) use macos_files::install_document_events;
 mod compound_numbers;
@@ -150,7 +154,10 @@ mod xtb;
 pub(crate) use files::Picked;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use files::read_length;
+pub(crate) use shortcuts::keys as shortcut_keys;
 pub(crate) use workspace::text_width;
+#[cfg(test)]
+pub(crate) use xtb::uv_vis::figure::spectrum as uv_vis_figure;
 
 /// The status bar's idle message.
 const READY: &str = "";
@@ -203,6 +210,9 @@ pub enum Message {
     #[cfg(target_os = "linux")]
     LinuxClipboardWindow(iced::window::Id),
     Accessibility(accessibility::Action),
+    /// A request from an attached agent, or the user's answer about its access.
+    #[cfg(not(target_arch = "wasm32"))]
+    Agent(agent::Action),
     ContextMenu(context_menu::Action),
     StyleMenu(color_popover::Action),
     ObjectToolbar(object_toolbar::Action),
@@ -289,6 +299,8 @@ pub enum Message {
     Help(help::Action),
     Commands(command_palette::Action),
     OpenShortcutExamples,
+    /// Help › Examples: a mapped reaction for the orbital-symmetry scan.
+    OpenScanExample(shortcut_examples::ScanExample),
     Viewport(iced::Size),
     ResizeInspector(f32),
     Canvas(Edit),
@@ -356,6 +368,7 @@ pub enum Message {
     /// drawing.
     ExportAgain,
     ExportFigure(&'static str, bool),
+    ExportSelectionFigure(&'static str, bool),
     CopySmiles,
     CopyAnalysis,
     CopyChemicalText,
@@ -407,6 +420,14 @@ pub enum Message {
     ApplyElement,
     InsertTemplate(usize),
     SaveAs,
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAsPicked(
+        document_tab::TabId,
+        u64,
+        Result<Option<std::path::PathBuf>, String>,
+    ),
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAsPath(std::path::PathBuf),
     /// Save as in this format, by its extension.
     SaveFormat(&'static str),
     /// Save a ChemDraw or MOL file in its own format, now and from now on.
@@ -418,6 +439,7 @@ pub enum Message {
     ),
     Restore,
     DismissRecovery,
+    FileFeedback(files::feedback::Action),
     Recovery(recovery_manager::Action),
     Charge(i32),
     Isotope(String),
@@ -446,6 +468,9 @@ pub enum Message {
     )]
     Opened(Option<(PathBuf, Result<Vec<u8>, String>)>),
     FilePrepared(files::Opened),
+    #[cfg(not(target_arch = "wasm32"))]
+    Orca(files::orca::Action),
+    Cube(cube::Action),
     OfficePrepared(crate::session::Binding, files::Opened),
     #[cfg(any(windows, target_os = "linux"))]
     Desktop(desktop::Action),
@@ -505,6 +530,10 @@ enum Pending {
 
 pub struct App {
     accessibility: accessibility::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    agent: agent::State,
+    /// A pointer gesture on the drawing, which agent edits wait for.
+    canvas_pointer: canvas::Pointer,
     /// The active document; see `document_tab` for what is per document.
     tab: DocumentTab,
     tabs: tabs::State,
@@ -537,7 +566,7 @@ pub struct App {
     cleanup_options: reshiki::cleanup::Options,
     appearance: crate::appearance::Settings,
     engine: LocalEngine,
-    figure_exporting: bool,
+    figure_exporting: Option<figure_export::Origin>,
     recent_export: Option<figure_export::Recent>,
     /// Serializes clipboard preparation/publication across document tabs.
     copy_as_busy: bool,
@@ -549,6 +578,7 @@ pub struct App {
     error: bool,
     bond_text_hint: Option<(String, bool, String)>,
     file_io: files::State,
+    file_feedback: Option<files::feedback::Feedback>,
     office: office::State,
     #[cfg(any(windows, target_os = "linux"))]
     desktop: desktop::State,
@@ -558,6 +588,7 @@ pub struct App {
     ring_size: u8,
     aromatic_ring: bool,
     custom_element: String,
+    custom_element_invalid: bool,
     recovered: Vec<Draft>,
     recovery_manager: recovery_manager::State,
     exit: autosave::Exit,
@@ -576,9 +607,13 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     gif_export: Option<gif_export::Dialog>,
     profile_animation: Option<profile_animation::Session>,
+    path_animation: Option<xtb::ts::path_animation::Session>,
     #[cfg(test)]
     profile_reduced_motion: Option<bool>,
     frames_import: Option<frames_import::Dialog>,
+    cubes: cube::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    orca: files::orca::State,
     /// Files of several frames opened together, asked about in turn.
     frames_queue: std::collections::VecDeque<(std::path::PathBuf, frames_import::File)>,
     xtb: xtb::Window,
@@ -633,7 +668,13 @@ impl App {
         self.cancel_engine_job();
         // A file import has no engine job, and its result for the old epoch is ignored.
         self.tab.busy = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.agent_forget_tab(self.tab.id);
         self.tab.file_epoch = self.next_epoch();
+        self.tab.xtb.esp = None;
+        self.tab.xtb.esp_notes.clear();
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        self.tab.xtb.stop_path_orbitals();
         self.tab.stereo_notes.clear();
         self.tab.equipment_authoring = None;
         self.tab.tube_bend = None;
@@ -662,8 +703,21 @@ impl App {
             .as_ref()
             .and_then(|r| r.session.parent().map(PathBuf::from));
         let appearance = crate::appearance::Settings::load();
+        #[cfg(not(target_arch = "wasm32"))]
+        agent::install();
+        // Until Settings › Agents has its switch, the listener starts only
+        // when asked for.
+        #[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
+        if std::env::var_os(crate::attach::ENABLE_VARIABLE).is_some_and(|value| value == "1")
+            && let Err(error) = crate::attach::start("ReShiki")
+        {
+            eprintln!("reshiki: agent attach is unavailable: {error}");
+        }
         let mut app = Self {
             accessibility: accessibility::State::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent: agent::State::default(),
+            canvas_pointer: canvas::Pointer::default(),
             tab: DocumentTab::new(recovery, appearance.canvas_theme),
             tabs: tabs::State::new(recovery_root),
             updates: updates::State::new(),
@@ -700,7 +754,7 @@ impl App {
             },
             appearance,
             engine: LocalEngine::default(),
-            figure_exporting: false,
+            figure_exporting: None,
             recent_export: figure_export::Recent::load(),
             copy_as_busy: false,
             pdf_copy: Default::default(),
@@ -710,6 +764,7 @@ impl App {
             error: false,
             bond_text_hint: None,
             file_io: files::State::default(),
+            file_feedback: None,
             office: office::State::default(),
             #[cfg(any(windows, target_os = "linux"))]
             desktop: desktop::State::default(),
@@ -718,6 +773,7 @@ impl App {
             ring_size: 6,
             aromatic_ring: false,
             custom_element: String::new(),
+            custom_element_invalid: false,
             recovered: Vec::new(),
             recovery_manager: recovery_manager::State::default(),
             exit: autosave::Exit::default(),
@@ -733,9 +789,13 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             gif_export: None,
             profile_animation: None,
+            path_animation: None,
             #[cfg(test)]
             profile_reduced_motion: Some(false),
             frames_import: None,
+            cubes: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            orca: Default::default(),
             frames_queue: Default::default(),
             xtb: xtb::Window::default(),
             help: help::State::default(),
@@ -827,6 +887,8 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             accessibility::subscription(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent::subscription(),
             self.pdf_copy_subscription(),
             #[cfg(any(windows, target_os = "linux"))]
             desktop::subscription(self),
@@ -838,10 +900,12 @@ impl App {
             self.star_subscription(),
             self.properties_subscription(),
             self.engine_subscription(),
+            self.file_feedback_subscription(),
             self.xtb_subscription(),
             #[cfg(not(target_arch = "wasm32"))]
             self.gif_export_subscription(),
             self.profile_animation_subscription(),
+            self.path_animation_subscription(),
             self.pulse_subscription(),
             #[cfg(target_arch = "wasm32")]
             self.naming_subscription(),
@@ -913,13 +977,10 @@ impl App {
         })
     }
     fn changed(&mut self, before: Document) {
-        self.changed_with_reaction_row(before, None);
-    }
-    fn changed_with_reaction_row(&mut self, before: Document, reaction: Option<u64>) {
         if self.tab.doc != before {
             self.tab.erase_stroke = false;
         }
-        self.reconcile_edit(before, false, None, reaction);
+        self.reconcile_edit(before, false, None);
     }
     fn changed_continuing(&mut self, before: Document, continuing: bool) {
         self.changed_continuing_anchored(before, continuing, None);
@@ -930,65 +991,45 @@ impl App {
         continuing: bool,
         anchor: Option<u64>,
     ) {
-        self.reconcile_edit(before, continuing, anchor, None);
+        self.reconcile_edit(before, continuing, anchor);
     }
-    fn reconcile_edit(
-        &mut self,
-        before: Document,
-        continuing: bool,
-        anchor: Option<u64>,
-        reaction: Option<u64>,
-    ) {
+    fn reconcile_edit(&mut self, before: Document, continuing: bool, anchor: Option<u64>) {
         self.prepare_document_change(self.tab.doc != before);
-        // Label the edited molecules before reconciling, so the edit's first
-        // frame and the layout around it already have their hydrogens.
-        reshiki::atom_labels::refresh::refresh_edited(&before, &mut self.tab.doc);
-        let result = match (anchor, reaction) {
-            (Some(id), _) => {
-                reshiki::transaction::reconcile_with_layout_anchor(&mut self.tab.doc, before, id)
-            }
-            (None, Some(arrow)) => {
-                reshiki::transaction::reconcile_with_reaction_row(&mut self.tab.doc, before, arrow)
-            }
-            (None, None) => reshiki::transaction::reconcile(&mut self.tab.doc, before),
-        };
-        let reconciled = match result {
-            Ok(reconciled) => reconciled,
-            Err(rejection) => {
-                self.error = true;
-                self.status = match rejection {
-                    reshiki::transaction::Rejection::Reactions(error) => error,
-                    reshiki::transaction::Rejection::Invalid(error) => {
-                        format!("Edit canceled: {error}")
-                    }
-                };
-                // The rollback removed whatever the edit added and had selected.
-                let ids: std::collections::HashSet<_> = self.tab.doc.object_ids().collect();
-                self.tab.selected.retain(|id| ids.contains(id));
-                return;
+        use reshiki::transaction;
+        let result =
+            transaction::prepare_edit(&mut self.tab.doc, before, |doc, before| match anchor {
+                Some(id) => transaction::reconcile_with_layout_anchor(doc, before, id),
+                None => transaction::reconcile(doc, before),
+            });
+        match result {
+            Ok(reconciled) => self.commit_changed(reconciled, continuing),
+            Err(rejection) => self.reject_edit(rejection),
+        }
+    }
+    fn reject_edit(&mut self, rejection: reshiki::transaction::Rejection) {
+        self.error = true;
+        self.status = match rejection {
+            reshiki::transaction::Rejection::Reactions(error) => error,
+            reshiki::transaction::Rejection::Invalid(error) => {
+                format!("Edit canceled: {error}")
             }
         };
-        self.commit_changed(reconciled, continuing);
+        // The rollback removed whatever the edit added and had selected.
+        let ids: std::collections::HashSet<_> = self.tab.doc.object_ids().collect();
+        self.tab.selected.retain(|id| ids.contains(id));
     }
     fn try_replace_document(
         &mut self,
         mut candidate: Document,
         selected: Vec<u64>,
     ) -> Result<(), String> {
-        if candidate == self.tab.doc {
+        let Some((reconciled, changed)) =
+            reshiki::transaction::reconcile_replacement(&mut candidate, &self.tab.doc)
+                .map_err(|error| error.message().to_owned())?
+        else {
             self.tab.selected = selected;
             return Ok(());
-        }
-        let before = self.tab.doc.clone();
-        reshiki::atom_labels::refresh::refresh_edited(&before, &mut candidate);
-        let reconciled = reshiki::transaction::reconcile(&mut candidate, before)
-            .map_err(|error| error.message().to_owned())?;
-        let changed = candidate != *reconciled.before();
-        // Reference edits used to reconcile twice (a preflight, then changed).
-        // Only the caption pass is not idempotent: run again, it detaches a
-        // linked caption that the first pass moved while its molecule stayed.
-        // Keep that pass so caption links come out as before.
-        reshiki::molecule_names::reconcile(&mut candidate, reconciled.before());
+        };
         if changed {
             self.tab.erase_stroke = false;
         }
@@ -1042,22 +1083,23 @@ impl App {
         }
     }
     fn commit_changed(&mut self, reconciled: reshiki::transaction::Reconciled, continuing: bool) {
-        self.tab.recent_molecules.record(
-            reconciled.before(),
-            &self.tab.doc,
-            self.tab.file_epoch,
-            continuing,
-        );
-        self.tab.keyboard_drawing.record(
-            reconciled.before(),
-            &self.tab.doc,
-            self.tab.file_epoch,
-            continuing,
-        );
+        let unit_cell_removed = self.observe_commit(reconciled.before(), continuing);
+        let committed = reconciled.commit(&mut self.tab.doc, &mut self.tab.history, continuing);
+        self.finish_commit(committed, unit_cell_removed);
+    }
+    /// What follows a change from `before` to the drawing now. Returns
+    /// whether the change removed a unit cell.
+    fn observe_commit(&mut self, before: &Document, continuing: bool) -> bool {
+        self.tab
+            .recent_molecules
+            .record(before, &self.tab.doc, self.tab.file_epoch, continuing);
+        self.tab
+            .keyboard_drawing
+            .record(before, &self.tab.doc, self.tab.file_epoch, continuing);
         self.tab
             .nmr
             .invalidate_if_changed(&self.tab.doc, self.tab.file_epoch);
-        let unit_cell_removed = reconciled.before().models.iter().any(|old| {
+        let unit_cell_removed = before.models.iter().any(|old| {
             old.cell.is_some()
                 && !self.tab.doc.models.iter().any(|m| {
                     m.cell.is_some()
@@ -1065,8 +1107,15 @@ impl App {
                         && old.atoms.iter().all(|atom| m.contains(atom.id))
                 })
         });
-        self.retain_transformed_profile_animation(reconciled.before());
-        let committed = reconciled.commit(&mut self.tab.doc, &mut self.tab.history, continuing);
+        self.retain_transformed_profile_animation(before);
+        unit_cell_removed
+    }
+    /// What every committed edit needs once history has recorded it.
+    fn finish_commit(
+        &mut self,
+        committed: reshiki::transaction::Committed,
+        unit_cell_removed: bool,
+    ) {
         if committed.recorded {
             self.trim_histories(tabs::HISTORY_BYTES);
             self.drawing_revised(committed.chemistry_changed);
@@ -1096,6 +1145,8 @@ impl App {
     /// it or Undo or Redo restored it. Results for the previous revision are
     /// dropped when the chemistry changed and carried over when it did not.
     fn drawing_revised(&mut self, chemistry_changed: bool) {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        self.xtb_reconcile_walsh();
         self.tab.stereo_notes.clear();
         let previous = self.tab.revision;
         self.tab.revision = previous.wrapping_add(1);
@@ -1256,7 +1307,18 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if let Message::GitHub(action) = message {
             let task = self.github_action(action);
-            return Task::batch([task, self.github_follow(), self.accessibility_refresh()]);
+            // Resolving a conflict can bring another drawing forward. The
+            // banner follows it; GitHub's message stays.
+            let said = (self.status.clone(), self.error);
+            let follow = self.agent_follow_front();
+            (self.status, self.error) = said;
+            return Task::batch([
+                task,
+                self.github_follow(),
+                follow,
+                self.accessibility_refresh(),
+                tagged(self.xtb_esp_sync(), self.tab.id),
+            ]);
         }
         // A touch can confirm its mouse press and move/release together. Each
         // edit still passes through the same focus and preview gates as a mouse.
@@ -1291,13 +1353,20 @@ impl App {
             .xtb_vibration_entry()
             .map(|stored| (stored.attachment, Arc::downgrade(&stored.result)));
         let menu = self.context_menu.is_some();
+        let dock_result = self.xtb_dock_result();
         let mut task = self.handle(message);
         self.sync_profile_animation();
+        self.sync_path_animation();
+        self.xtb_irc_viewer_sync();
         self.xtb_sync_conformer_inversion();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         self.xtb_finish_pending_scheme();
         self.xtb_clear_selection_hint();
         let document_changed = document != (self.tab.id, self.tab.file_epoch);
+        #[cfg(not(target_arch = "wasm32"))]
+        if document_changed {
+            task = Task::batch([task, self.agent_follow_front()]);
+        }
         if !xtb_page_was_shown || document_changed {
             self.nmr_clear_status_if_xtb();
         }
@@ -1310,6 +1379,11 @@ impl App {
                     self.xtb_selected_reaction(),
                 ),
         );
+        // Whatever changed what the dock shows (molecule selection, a tab, Undo),
+        // the reaction-path headline in the status line follows it.
+        if self.xtb_dock_result() != dock_result {
+            self.xtb_path_headline(false);
+        }
         self.xtb_invalidate_bond_hover();
         let shown = self
             .xtb_vibration_entry()
@@ -1337,7 +1411,16 @@ impl App {
             self.tab.hover = None;
         }
         self.sync_drawing_panel_context();
-        task = Task::batch([task, self.render_png_preview(), self.xtb_orbitals_sync()]);
+        task = Task::batch([
+            task,
+            self.render_png_preview(),
+            self.xtb_orbitals_sync(),
+            self.xtb_path_orbitals_sync(),
+            self.xtb_uv_sync(),
+            self.path_animation_meshes(),
+            tagged(self.xtb_esp_sync(), self.tab.id),
+            self.cube_sync(),
+        ]);
         // Any message may change the drawing, some (previews, background
         // labels) without a new revision, so the next view compares afresh.
         self.tab.forget_unsaved();
@@ -1409,10 +1492,25 @@ impl App {
     /// Handle them before tab routing, modal gates and the routing tail; their
     /// tasks must not acquire a document tag.
     fn update_untagged(&mut self, message: Message) -> ControlFlow<Task<Message>, Message> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::SaveAsPicked(tab, epoch, result) = message {
+            let task = self.save_as_picked(tab, epoch, result);
+            return ControlFlow::Break(tagged(task, self.tab.id));
+        }
+        if let Message::FileFeedback(
+            action @ (files::feedback::Action::Expired(_) | files::feedback::Action::Hover(_)),
+        ) = message
+        {
+            return ControlFlow::Break(self.file_feedback_action(action));
+        }
         let message = match message {
             Message::WindowSize(size) => {
+                let compact = self.compact_inspector();
                 self.xtb_palette_resized(size);
                 self.window_size = size;
+                if !compact && self.compact_inspector() {
+                    self.inspector_open = false;
+                }
                 return ControlFlow::Break(Task::none());
             }
             Message::Recovery(action) if recovery_manager::completion(&action) => {
@@ -1437,6 +1535,20 @@ impl App {
         }
         if let Message::Accessibility(action) = message {
             return ControlFlow::Break(self.accessibility_action(action));
+        }
+        // Agent requests check the app's state themselves (see agent.rs), so
+        // no gate may drop their tickets. `update` still runs its tail.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::Agent(action) = message {
+            // The user's own actions change the banner or the access list, so
+            // the native tree follows; requests refresh it where they do.
+            let request = matches!(action, agent::Action::Request(..));
+            let task = self.agent_action(action);
+            return ControlFlow::Break(if request {
+                task
+            } else {
+                Task::batch([task, self.accessibility_refresh()])
+            });
         }
         let message = match message {
             Message::Settings(
@@ -1541,7 +1653,7 @@ impl App {
             self.tab.id,
             self.tab.file_epoch,
             self.inspector_open,
-            self.inspector_width(),
+            self.inspector_docked_width(),
             self.viewport,
         );
         let (message, release_point) = match message {
@@ -1556,13 +1668,12 @@ impl App {
                     .map(|(point, _)| point),
             ),
             Message::Canvas(
-                Edit::Click(point) | Edit::SelectAt(_, point) | Edit::SelectBond(_, _, point),
+                Edit::Click(point)
+                | Edit::SelectAt(_, point)
+                | Edit::SelectBond(_, _, point)
+                | Edit::SelectBeforeInspector { point, .. },
             ) => Some(Some(*point)),
             _ => None,
-        };
-        let message = match message {
-            Message::Canvas(Edit::SelectAt(ids, _)) => Message::Canvas(Edit::Select(ids)),
-            message => message,
         };
         // These open the inspector at the section they edit and scroll to it.
         let reveals_section = matches!(
@@ -1604,24 +1715,7 @@ impl App {
         if let Some(point) = release_point {
             self.keyboard_pointer_target(Some(point), true);
         }
-        let task = Task::batch([
-            task,
-            self.start_label_refresh(),
-            self.start_caption_names(),
-            self.start_autosave(),
-        ]);
-        self.tab.nmr.invalidate_if_changed_cached(
-            &self.tab.doc,
-            self.tab.file_epoch,
-            self.tab.revision,
-        );
-        self.invalidate_locant_hover();
-        self.invalidate_locant_numbering();
-        self.sync_numeric_transforms();
-        if refresh_dimensions {
-            self.refresh_numeric_dimensions();
-        }
-        self.sync_mapping_preview();
+        let task = Task::batch([task, self.sync_drawing_follow_ups(refresh_dimensions)]);
         if !background
             && inspector_before.0 == self.tab.id
             && inspector_before.1 == self.tab.file_epoch
@@ -1648,6 +1742,30 @@ impl App {
         } else {
             task
         }
+    }
+
+    /// What follows any update of the drawing in front, whoever changed it:
+    /// labels, caption names and drafts start, and the NMR cache, locant
+    /// hovers, numeric fields and the mapping preview catch up.
+    fn sync_drawing_follow_ups(&mut self, refresh_dimensions: bool) -> Task<Message> {
+        let task = Task::batch([
+            self.start_label_refresh(),
+            self.start_caption_names(),
+            self.start_autosave(),
+        ]);
+        self.tab.nmr.invalidate_if_changed_cached(
+            &self.tab.doc,
+            self.tab.file_epoch,
+            self.tab.revision,
+        );
+        self.invalidate_locant_hover();
+        self.invalidate_locant_numbering();
+        self.sync_numeric_transforms();
+        if refresh_dimensions {
+            self.refresh_numeric_dimensions();
+        }
+        self.sync_mapping_preview();
+        task
     }
 
     /// Open completions bypass modal gates inside the routed front update,
@@ -1681,35 +1799,39 @@ impl App {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
-        let preview = (self.tab.optimization.is_some() || self.tab.equipment_authoring.is_some())
-            && self.inspector_open
-            && self.inspector_tab == InspectorTab::Properties;
+    fn modal_dialog_open(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let github = self.github.dialog_open();
-        #[cfg(target_arch = "wasm32")]
-        let github = false;
-        #[cfg(not(target_arch = "wasm32"))]
-        let gif_open = self.gif_export.is_some();
-        #[cfg(target_arch = "wasm32")]
-        let gif_open = false;
-        let dialog = self.prompt.is_some()
-            || github
+        if self.gif_export.is_some() {
+            return true;
+        }
+        self.prompt.is_some()
+            || self.github_dialog()
             || self.recovery_manager.open()
             || self.updates.open
             || self.assistant.viewed_image.is_some()
             || self.help_open
+            || self.commands.open
             || self.settings.open
             || self.qc_export.is_some()
-            || gif_open
             || self.ts_review_visible()
             || self.scheme_sheet_visible()
             || self.frames_import.is_some()
             || self.tab.atom_text.is_some()
-            || self.palette.is_some();
+            || self.palette.is_some()
+    }
+
+    pub fn view(&self) -> Element<'_, Message> {
+        let preview = (self.tab.optimization.is_some() || self.tab.equipment_authoring.is_some())
+            && self.inspector_open
+            && self.inspector_tab == InspectorTab::Properties;
+        let github = self.github_dialog();
+        #[cfg(not(target_arch = "wasm32"))]
+        let gif_open = self.gif_export.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let gif_open = false;
         // The command palette's Tab cycles its filter, unless a dialog is over it.
         // A visible 3D preview keeps Tab within its own controls.
-        let traverse = (!preview || dialog)
+        let traverse = (!preview || self.modal_dialog_open())
             && (!(self.commands.open || self.help_open)
                 || self.updates.open
                 || self.assistant.viewed_image.is_some());
@@ -1830,7 +1952,8 @@ fn window_title(name: &str, repo: Option<String>, dirty: bool) -> String {
 /// Hydrogen labels are a computed display cache, not unsaved drawing edits.
 fn same_drawing(a: &Document, b: &Document) -> bool {
     // The canvas brightness is view state: saved with the file, never a change.
-    a.version == b.version
+    a.science.orbital_revision == b.science.orbital_revision
+        && a.version == b.version
         && a.color_theme == b.color_theme
         && a.custom_theme == b.custom_theme
         && a.drawing_style == b.drawing_style
@@ -1926,7 +2049,9 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         stereo,
         stereo_group,
         map_num,
+        map_origin,
         label_h: _,
+        resting_state,
         text_style,
         purpose,
     } = a;
@@ -1949,6 +2074,8 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
         && *stereo == b.stereo
         && *stereo_group == b.stereo_group
         && *map_num == b.map_num
+        && *map_origin == b.map_origin
+        && *resting_state == b.resting_state
         && *text_style == b.text_style
         && *purpose == b.purpose
 }
@@ -1956,7 +2083,11 @@ fn same_atom(a: &reshiki::document::Atom, b: &reshiki::document::Atom) -> bool {
 /// Marks the results of `task` as belonging to tab `id`, unless already marked.
 fn tagged(task: Task<Message>, id: document_tab::TabId) -> Task<Message> {
     task.map(move |message| match message {
-        Message::Tab(..) | Message::CopyFrame(..) => message,
+        Message::Tab(..) | Message::CopyFrame(..) | Message::Cube(cube::Action::Built(..)) => {
+            message
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Orca(..) | Message::SaveAsPicked(..) => message,
         Message::Recovery(action) if recovery_manager::completion(&action) => {
             Message::Recovery(action)
         }
@@ -1986,6 +2117,7 @@ fn export_file(
 fn export_format_label(format: &str) -> String {
     match format {
         "svg-office" => inspector::FigureFormat::SvgOffice.to_string(),
+        "glb" => reshiki::model_export::GLB_LABEL.into(),
         _ => format.to_uppercase(),
     }
 }

@@ -1,10 +1,12 @@
 //! ORCA output read job by job into geometries, energies, orbital levels and vibrations.
+use super::excited::warn_state_specific_solvation;
 use super::{
     Completion, Error, Format, Job, JobKind, Origin, QcFile, QcProgram, Step, element, frame,
+    orca_excited,
 };
 use reshiki_qcdata::{
-    AtomicCharges, Beta, ChargeScheme, Frame, MAX_HESSIAN_ATOMS, OrbitalSet, Orbitals, Status,
-    Task, Vibrations,
+    AtomicCharges, Beta, ChargeScheme, ExcitedState, Frame, MAX_HESSIAN_ATOMS, OrbitalSet,
+    Orbitals, Status, Task, Vibrations,
 };
 use std::collections::BTreeMap;
 
@@ -17,6 +19,7 @@ struct Values {
     charges: Option<Vec<f64>>,
     dipole: Option<[f64; 3]>,
     orbitals: Option<Orbitals>,
+    excited_states: Vec<ExcitedState>,
     frequencies: Option<Vec<(usize, f64)>>,
     modes: Option<BTreeMap<usize, Vec<f64>>>,
     intensities: Option<BTreeMap<usize, f64>>,
@@ -70,6 +73,7 @@ pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
         )));
     }
     let mut jobs = Vec::new();
+    let mut warnings = Vec::new();
     let mut inputs = Vec::new();
     let mut next_input = 0;
     let mut invocation_version = None;
@@ -106,7 +110,7 @@ pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
         }
         let input = inputs.get(next_input).map_or(&[][..], Vec::as_slice);
         next_input += 1;
-        jobs.push(read_job(
+        let job = read_job(
             job_lines,
             input,
             start,
@@ -116,15 +120,41 @@ pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
                 .is_some_and(|line| job_banner(line).is_some()),
             origin,
             &program,
-        )?);
+        )?;
+        if job
+            .result
+            .as_ref()
+            .is_some_and(|r| !r.excited_states.is_empty())
+            && state_specific_solvation(input, job_lines)
+        {
+            warn_state_specific_solvation(&mut warnings, job.index);
+        }
+        jobs.push(job);
     }
     Ok(QcFile {
         format: Format::OrcaOutput,
         program: Some("ORCA".into()),
         program_version: version,
         jobs,
-        warnings: Vec::new(),
+        warnings,
     })
+}
+
+fn state_specific_solvation(input: &[&str], lines: &[&str]) -> bool {
+    let keywords: Vec<_> = input
+        .iter()
+        .flat_map(|line| {
+            line.split('#')
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+        })
+        .collect();
+    keywords.array_windows::<2>().any(|&[key, value]| {
+        key.eq_ignore_ascii_case("dosolv") && value.eq_ignore_ascii_case("true")
+    }) || lines
+        .iter()
+        .any(|line| matches!(line.trim(), "CALCULATED SOLVENT SHIFTS" | "SOLVENT SHIFTS"))
 }
 
 fn program_version(lines: &[&str]) -> Option<String> {
@@ -278,6 +308,7 @@ fn read_job(
         }
         result.dipole_e_bohr = data.dipole;
         result.orbitals = data.orbitals.take();
+        result.excited_states = std::mem::take(&mut data.excited_states);
         result.vibrations = vibrations(data, step.frame.numbers.len())?;
         job.result = Some(result);
     }
@@ -347,6 +378,29 @@ fn is_method(word: &str) -> bool {
                 | "QCISD(T)"
                 | "B3LYP"
                 | "B3LYP/G"
+                | "CAM-B3LYP"
+                | "LC-BLYP"
+                | "LC-PBE"
+                | "LC-WPBE"
+                | "WB97"
+                | "WB97X-D"
+                | "WB97X-D3BJ"
+                | "WB97M-D4"
+                | "B3PW91"
+                | "B3P86"
+                | "X3LYP"
+                | "O3LYP"
+                | "BHANDHLYP"
+                | "PW6B95"
+                | "TPSS0"
+                | "REVPBE0"
+                | "PBE0-DH"
+                | "M062X"
+                | "M06L"
+                | "B97M-V"
+                | "B97M-D3BJ"
+                | "B2GP-PLYP"
+                | "PWPB95"
                 | "PBE0"
                 | "PBE"
                 | "BP86"
@@ -400,6 +454,7 @@ fn job_kind(keywords: &[String], input: &[&str], lines: &[&str]) -> JobKind {
     let mut geom = false;
     let mut scan = false;
     let mut other = false;
+    let mut excited = false;
     for line in input {
         let line = line.to_ascii_lowercase();
         if line.starts_with("%geom") {
@@ -411,7 +466,8 @@ fn job_kind(keywords: &[String], input: &[&str], lines: &[&str]) -> JobKind {
         if line.trim() == "end" {
             geom = false;
         }
-        other |= ["%eprnmr", "%tddft", "%cis", "%eom"]
+        excited |= line.starts_with("%tddft");
+        other |= ["%eprnmr", "%cis", "%eom"]
             .iter()
             .any(|prefix| line.starts_with(prefix));
     }
@@ -434,8 +490,15 @@ fn job_kind(keywords: &[String], input: &[&str], lines: &[&str]) -> JobKind {
         JobKind::Optimization
     } else if has(&["freq", "numfreq", "anfreq"]) {
         JobKind::Frequencies
+    } else if excited
+        || has(&["td-dft", "tddft", "tda"])
+        || lines
+            .iter()
+            .any(|line| orca_excited::is_state_section(line.trim()))
+    {
+        JobKind::ExcitedStates
     } else if other
-        || has(&["nmr", "td-dft", "tddft", "eom", "cis", "cis(d)"])
+        || has(&["nmr", "eom", "cis", "cis(d)"])
         || words.iter().any(|word| word.starts_with("eom-"))
     {
         JobKind::Other
@@ -669,6 +732,10 @@ fn read_values(
 ) -> Result<(), Error> {
     let mut cursor = 0;
     let mut scf_failure = values.scf_failure.clone();
+    let states = orca_excited::read(lines);
+    if !states.is_empty() {
+        values.excited_states = states;
+    }
     while let Some(line) = lines.get(cursor) {
         let i = cursor;
         cursor += 1;

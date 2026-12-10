@@ -1,34 +1,6 @@
-//! Element symbols as crystal files write them, and covalent radii for
-//! perceiving bonds.
+//! Element symbols as crystal files write them.
 use reshiki_model::editing::ELEMENTS;
-
-/// Covalent radii in ångström by atomic number from 1 (Cordero et al., Dalton
-/// Trans. 2008, 2832; Mn, Fe and Co between their low- and high-spin values).
-const COVALENT: [f64; 96] = [
-    0.31, 0.28, 1.28, 0.96, 0.84, 0.76, 0.71, 0.66, 0.57, 0.58, // H–Ne
-    1.66, 1.41, 1.21, 1.11, 1.07, 1.05, 1.02, 1.06, // Na–Ar
-    2.03, 1.76, 1.70, 1.60, 1.53, 1.39, 1.50, 1.42, 1.38, 1.24, 1.32, 1.22, // K–Zn
-    1.22, 1.20, 1.19, 1.20, 1.20, 1.16, // Ga–Kr
-    2.20, 1.95, 1.90, 1.75, 1.64, 1.54, 1.47, 1.46, 1.42, 1.39, 1.45, 1.44, // Rb–Cd
-    1.42, 1.39, 1.39, 1.38, 1.39, 1.40, // In–Xe
-    2.44, 2.15, 2.07, 2.04, 2.03, 2.01, 1.99, 1.98, 1.98, 1.96, 1.94, 1.92, 1.92, 1.89, 1.90, 1.87,
-    1.87, // Cs–Lu
-    1.75, 1.70, 1.62, 1.51, 1.44, 1.41, 1.36, 1.36, 1.32, // Hf–Hg
-    1.45, 1.46, 1.48, 1.40, 1.50, 1.50, // Tl–Rn
-    2.60, 2.21, 2.15, 2.06, 2.00, 1.96, 1.90, 1.87, 1.80, 1.69, // Fr–Cm
-];
-/// The radius of heavier elements.
-const DEFAULT_RADIUS: f64 = 1.5;
-
-/// The covalent radius of a valid element symbol.
-pub(super) fn covalent_radius(symbol: &str) -> f64 {
-    ELEMENTS
-        .iter()
-        .position(|e| *e == symbol)
-        .and_then(|i| COVALENT.get(i))
-        .copied()
-        .unwrap_or(DEFAULT_RADIUS)
-}
+pub(super) use reshiki_model::editing::covalent_radius;
 
 fn known(symbol: &str) -> Option<String> {
     match symbol {

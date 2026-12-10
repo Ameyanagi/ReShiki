@@ -388,7 +388,7 @@ def verify_xtb_worker(binary, metadata):
 
 
 def verify_geometry_dependencies(binary):
-    """Reject external chemistry/Python libraries and Windows CRT redistributables."""
+    """Reject external chemistry runtimes and Windows DLLs the editor must start without."""
     binary = Path(binary).resolve(strict=True)
     system = platform.system()
     if system == "Darwin":
@@ -419,6 +419,8 @@ def verify_geometry_dependencies(binary):
         dependencies = re.findall(r"\(NEEDED\).*\[([^\]]+)\]", output)
     for dependency in dependencies:
         name = dependency.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if system == "Windows" and name in {"mfplat.dll", "mfreadwrite.dll"}:
+            raise ValueError(f"Media Foundation must be loaded on demand: {dependency}")
         if (
             "rdkit" in name
             or "cosmolkit" in name

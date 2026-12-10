@@ -1,6 +1,202 @@
 //! Keep the drawing's expensive bond and label scene while a molecular model moves.
-use super::{Document, Primitive, Resolve, SceneGraphics, primitives_with_tables};
+use super::{Document, Point, Primitive, Resolve, SceneGraphics, primitives_with_tables};
 use std::{ops::Range, rc::Rc};
+
+/// An independent canvas drag. Orbital pictures must be laid out against the
+/// original document, even when only their plot moves.
+#[derive(Clone, PartialEq)]
+pub enum FigureTarget<'a> {
+    Artwork(std::borrow::Cow<'a, [u64]>),
+    ModelView(u64),
+}
+
+impl FigureTarget<'_> {
+    pub fn into_owned(self) -> FigureTarget<'static> {
+        match self {
+            Self::Artwork(ids) => FigureTarget::Artwork(ids.into_owned().into()),
+            Self::ModelView(id) => FigureTarget::ModelView(id),
+        }
+    }
+
+    /// Split the ordinary scene at its paint sites, preserving order and source
+    /// context within both bands. The canvas proves that they remain disjoint.
+    /// The layout cache also serves the gesture's ordered fallback.
+    pub fn layers(
+        &self,
+        raw: &Document,
+        plots: &PlotLayouts,
+    ) -> Option<(Vec<Primitive>, Vec<Primitive>)> {
+        let moving = std::cell::RefCell::default();
+        let range = std::cell::Cell::default();
+        let options = match self {
+            Self::Artwork(ids) => SceneGraphics {
+                figure: Some((ids, &moving)),
+                ..Default::default()
+            },
+            Self::ModelView(id) => {
+                let mut shown = raw
+                    .models
+                    .iter()
+                    .filter(|m| m.display != crate::models3d::Display::TwoD);
+                let model = shown.next()?;
+                if shown.next().is_some()
+                    || model.display != crate::models3d::Display::Both
+                    || !model.contains(*id)
+                {
+                    return None;
+                }
+                SceneGraphics {
+                    model_range: Some(&range),
+                    ..Default::default()
+                }
+            }
+        };
+        let mut rest = drag_primitives(
+            raw,
+            raw,
+            SceneGraphics {
+                plots: Some(plots),
+                ..options
+            },
+        );
+        let (start, end) = range.get();
+        let mut moving = moving.into_inner();
+        moving.extend(rest.drain(start..end));
+        (!moving.is_empty()).then_some((rest, moving))
+    }
+}
+
+/// Scientific layouts and saved profile pictures shared across one pointer
+/// gesture, including ordered full-scene fallbacks at contact.
+#[derive(Default)]
+pub struct PlotLayouts {
+    pub(super) mo: std::cell::RefCell<
+        std::collections::HashMap<u64, crate::graphics::mo_diagram::CachedLayout>,
+    >,
+    pub(super) profiles: std::cell::RefCell<
+        std::collections::HashMap<u64, crate::graphics::energy_profile::CachedLayout>,
+    >,
+}
+
+impl PlotLayouts {
+    pub fn irc_profile_hover(
+        &self,
+        doc: &Document,
+        point: Point,
+        tolerance: f32,
+    ) -> Option<String> {
+        use crate::graphics::energy_profile::CachedLayout;
+        let mut cells = None;
+        for graphic in doc.graphics.iter().rev() {
+            let Some(profile) = graphic.energy_profile.as_deref().filter(|profile| {
+                profile
+                    .steps
+                    .iter()
+                    .any(|step| step.transition.is_some() && !step.irc.is_empty())
+            }) else {
+                continue;
+            };
+            let (lo, hi) = graphic.shape_bounds();
+            if point.x < lo.x - tolerance
+                || point.x > hi.x + tolerance
+                || point.y < lo.y - tolerance
+                || point.y > hi.y + tolerance
+            {
+                continue;
+            }
+            let cells = cells.get_or_insert_with(|| super::table::Layout::new(doc));
+            if !cells.contains(graphic.id, point) {
+                continue;
+            }
+            if let Some(name) = CachedLayout::hover_text(
+                &mut self.profiles.borrow_mut(),
+                profile,
+                graphic,
+                doc,
+                point,
+                tolerance,
+                cells,
+            ) {
+                return Some(name);
+            }
+        }
+        None
+    }
+
+    pub fn scene(&self, doc: &Document) -> Vec<Primitive> {
+        drag_primitives(
+            doc,
+            doc,
+            SceneGraphics {
+                plots: Some(self),
+                ..Default::default()
+            },
+        )
+    }
+}
+
+pub fn irc_profile_descriptions(
+    doc: &Document,
+) -> impl Iterator<Item = (u64, (Point, Point), String)> + '_ {
+    let mut cells = None;
+    doc.graphics.iter().filter_map(move |graphic| {
+        let profile = graphic.energy_profile.as_deref()?;
+        let name = profile.irc_description()?;
+        let cells = cells.get_or_insert_with(|| super::table::Layout::new(doc));
+        let corners = graphic.frame_corners();
+        if corners.iter().all(|&p| cells.contains(graphic.id, p)) {
+            return Some((graphic.id, graphic.shape_bounds(), name));
+        }
+        let clipped = cells.polygon(graphic.id, &corners);
+        let (&first, rest) = clipped.split_first()?;
+        let bounds = rest.iter().fold((first, first), |(lo, hi), p| {
+            (
+                Point::new(lo.x.min(p.x), lo.y.min(p.y)),
+                Point::new(hi.x.max(p.x), hi.y.max(p.y)),
+            )
+        });
+        Some((
+            graphic.id,
+            bounds,
+            profile.irc_description_in_cell(graphic, doc, cells)?,
+        ))
+    })
+}
+
+/// Paint a complete selected component with its original plot sources and the
+/// drawing-wide shading budget. The canvas checks independence and clearance.
+pub fn drag_component(source: &Document, part: &Document) -> Option<Vec<Primitive>> {
+    // Cells have their own shading budgets, independent of the outer scene.
+    let cells = crate::graphics::table::Membership::new(source).ok()?;
+    let shaded = super::shading_count(
+        source
+            .graphics
+            .iter()
+            .filter(|g| cells.cell_of(g.id).is_none()),
+    );
+    Some(drag_primitives(
+        source,
+        part,
+        SceneGraphics {
+            shaded: Some(shaded),
+            ..Default::default()
+        },
+    ))
+}
+
+fn drag_primitives(
+    source: &Document,
+    raw: &Document,
+    options: SceneGraphics<'_>,
+) -> Vec<Primitive> {
+    if raw.graphics.iter().any(|g| g.table.is_some()) {
+        super::table::primitives_with_options(source, raw, false, options)
+    } else {
+        let flat = crate::models3d::drawn(raw);
+        let paint = crate::rear_opacity::Paint::new(&flat);
+        primitives_with_tables(source, raw, &flat, &paint, options, Resolve::Scene, false)
+    }
+}
 
 /// The exact paint bands before and after the 3D models. Coordinate-only
 /// updates replace the model band without laying out the unchanged drawing.

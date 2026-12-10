@@ -53,10 +53,11 @@ async fn arrow_keys_only_step_the_focused_paused_path_and_never_escape_while_pla
     let renderer = <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), None)
         .await
         .expect("headless renderer");
+    let step: fn(i32) -> Message = |step| Message::Xtb(XtbAction::Ts(Action::IrcStep(step)));
     let mut scope = Scope {
-        id: Id::new("test-irc-path"),
-        paused: true,
-        step: |step| Message::Xtb(XtbAction::Ts(Action::IrcStep(step))),
+        id: "test-irc-path".into(),
+        owner: 0,
+        keys: Keys::Steps { paused: true, step },
         content: container(text("Reaction path"))
             .width(200)
             .height(100)
@@ -100,7 +101,10 @@ async fn arrow_keys_only_step_the_focused_paused_path_and_never_escape_while_pla
         [Message::Xtb(XtbAction::Ts(Action::IrcStep(1)))]
     ));
 
-    scope.paused = false;
+    scope.keys = Keys::Steps {
+        paused: false,
+        step,
+    };
     let (status, messages) = event(
         &mut scope,
         &mut tree,
@@ -112,7 +116,7 @@ async fn arrow_keys_only_step_the_focused_paused_path_and_never_escape_while_pla
     assert_eq!(status, iced::event::Status::Captured);
     assert!(messages.is_empty());
 
-    scope.paused = true;
+    scope.keys = Keys::Steps { paused: true, step };
     event(
         &mut scope,
         &mut tree,
@@ -229,4 +233,133 @@ async fn a_captured_text_field_press_clears_the_scrolled_timeline() {
         send(key, mouse::Cursor::Unavailable).1.as_slice(),
         [Message::Xtb(XtbAction::Ts(Action::IrcStep(1)))]
     ));
+}
+
+/// The 3D box: one named node whose focus is the box's own, focus that
+/// stays with its document tab, and word of whether it is in view.
+#[tokio::test]
+#[ignore = "requires a headless renderer"]
+async fn the_box_is_one_focusable_node_owned_by_its_tab_and_says_when_it_shows() {
+    use crate::app::xtb::ts::irc::viewer::Action as Box;
+    use crate::app::xtb::{Action as XtbAction, ts::Action};
+    let renderer = <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), None)
+        .await
+        .expect("headless renderer");
+    let boxed = |owner: u64| Scope {
+        id: "test-box".into(),
+        owner,
+        keys: Keys::Map {
+            keys: |event| {
+                step_direction(event)
+                    .map(|_| Message::Xtb(XtbAction::Ts(Action::IrcView(Box::Reset))))
+            },
+            name: "3D view of vibration Mode 1".into(),
+            shown: |shown| Message::Xtb(XtbAction::Ts(Action::IrcView(Box::Shown(shown)))),
+        },
+        content: container(text("Box")).width(200).height(100).into(),
+    };
+    let mut scope = boxed(1);
+    let mut tree = Tree::new(&scope as &dyn Widget<Message, Theme, Renderer>);
+    let node = scope.layout(
+        &mut tree,
+        &renderer,
+        &layout::Limits::new(Size::ZERO, Size::new(200., 100.)),
+    );
+    let nodes = |scope: &mut Scope<'_>, tree: &mut Tree| {
+        let mut collect =
+            reshiki::accessibility::Collect::new(Rectangle::with_size(Size::new(400., 200.)));
+        scope.operate(
+            tree,
+            Layout::new(&node),
+            &renderer,
+            &mut operation::black_box(&mut collect),
+        );
+        collect.snapshot().nodes.clone()
+    };
+    // One node, named for the mode, unfocused until focused.
+    let found = nodes(&mut scope, &mut tree);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].id, "test-box");
+    assert_eq!(found[0].role, reshiki::accessibility::Role::FocusImage);
+    assert_eq!(found[0].name, "3D view of vibration Mode 1");
+    assert!(!found[0].focused);
+    scope.operate(
+        &mut tree,
+        Layout::new(&node),
+        &renderer,
+        &mut operation::focusable::focus::<()>(Id::new("test-box")),
+    );
+    assert!(
+        nodes(&mut scope, &mut tree)[0].focused,
+        "the node is the focus"
+    );
+    let key = || arrow(Named::ArrowRight, Modifiers::empty());
+    let (_, messages) = event(
+        &mut scope,
+        &mut tree,
+        &renderer,
+        &node,
+        key(),
+        mouse::Cursor::Unavailable,
+    );
+    assert_eq!(messages.len(), 1, "the focused box takes its key");
+    // Another drawing's box in the same place starts unfocused.
+    let mut other = boxed(2);
+    Widget::<Message, Theme, Renderer>::diff(&other, &mut tree);
+    let (status, messages) = event(
+        &mut other,
+        &mut tree,
+        &renderer,
+        &node,
+        key(),
+        mouse::Cursor::Unavailable,
+    );
+    assert_eq!(status, iced::event::Status::Ignored);
+    assert!(messages.is_empty(), "focus stays with its own tab");
+    // In view, then scrolled away: told once per change.
+    let redraw = || {
+        Event::Window(iced::window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        ))
+    };
+    let shown = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter_map(|m| match m {
+                Message::Xtb(XtbAction::Ts(Action::IrcView(Box::Shown(shown)))) => Some(*shown),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (_, messages) = event(
+        &mut other,
+        &mut tree,
+        &renderer,
+        &node,
+        redraw(),
+        mouse::Cursor::Unavailable,
+    );
+    assert_eq!(shown(&messages), [true]);
+    let (_, messages) = event(
+        &mut other,
+        &mut tree,
+        &renderer,
+        &node,
+        redraw(),
+        mouse::Cursor::Unavailable,
+    );
+    assert!(shown(&messages).is_empty(), "no change, no word");
+    let mut messages = Vec::new();
+    let mut shell = Shell::new(&mut messages);
+    other.update(
+        &mut tree,
+        &redraw(),
+        Layout::new(&node),
+        mouse::Cursor::Unavailable,
+        &renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut shell,
+        &Rectangle::new(iced::Point::new(0., 500.), Size::new(400., 200.)),
+    );
+    assert_eq!(shown(&messages), [false], "scrolled out of view");
 }

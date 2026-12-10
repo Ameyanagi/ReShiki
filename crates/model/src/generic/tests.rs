@@ -641,7 +641,9 @@ fn owns_label_reports_alternative_and_link_sites() {
 fn two_mixed_anonymous_sites_are_independent_real_fragments() {
     let source = chain(&["*", "C", "C", "*"]);
     let source = atom_text::apply(&source, 1, "[OMe,OPh]", Mode::Auto).unwrap();
-    let source = atom_text::apply(&source, 4, "[Cl,Br]", Mode::Auto).unwrap();
+    let mut source = atom_text::apply(&source, 4, "[Cl,Br]", Mode::Auto).unwrap();
+    source.atom_mut(1).unwrap().map_num = 19;
+    source.atom_mut(1).unwrap().map_origin = crate::document::MapOrigin::User;
     let before = source.clone();
     let products = expand(&source, Limits::default()).unwrap();
     assert_eq!(source, before);
@@ -652,6 +654,11 @@ fn two_mixed_anonymous_sites_are_independent_real_fragments() {
     for product in products {
         assert!(!present(&product));
         assert_eq!(product.atom(1).unwrap().element, "O");
+        assert_eq!(
+            product.atom(1).unwrap().map_origin,
+            crate::document::MapOrigin::User
+        );
+        assert_eq!(product.atom(1).unwrap().map_num, 19);
         let neighbors: Vec<_> = product
             .bonds
             .iter()
@@ -1360,6 +1367,7 @@ fn entering_alternative_and_link_labels_preserves_neighbor_stereochemistry() {
 #[test]
 fn native_current_version_preserves_generic_units_and_still_reads_version19() {
     let mut source = chain(&["O", "C", "C", "N"]);
+    source.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     let mut repeat = unit(
         vec![2, 3],
         Crossing {

@@ -571,13 +571,13 @@ async fn review_close_returns_focus_failed_structure_insert_keeps_editor() {
 }
 
 /// Settings opens on Command+, with its search field focused and keeps every
-/// key; Esc, Command+, and Done each return them to the drawing, also when
+/// key. Esc, Command+, and the close button return focus to the drawing, even when
 /// a field had focus before Settings opened.
 #[tokio::test]
 #[ignore = "Opt-in renderer input check"]
 async fn settings_close_returns_focus_to_the_drawing() {
     let mut ui = Ui::new().await;
-    for closing in ["Esc", "Command+,", "Done"] {
+    for closing in ["Esc", "Command+,", "Close button"] {
         let mut app = drawing_app();
         let drawing = app.tab.doc.clone();
         let selected = app.tab.selected.clone();
@@ -635,7 +635,7 @@ async fn settings_close_returns_focus_to_the_drawing() {
                 )
                 .await
             }
-            _ => click_running_tasks(&mut ui, &mut app, "settings-done").await,
+            _ => click_running_tasks(&mut ui, &mut app, "settings-close").await,
         }
         assert!(!app.settings.open, "{closing}");
         assert_eq!(app.tab.selected, selected);
@@ -713,7 +713,7 @@ async fn review_close_returns_focus_check_findings() {
 async fn check_findings_scroll_to_the_last_one_at_the_minimum_window_size() {
     use reshiki::chemistry::stereo_lint::{Kind, Note};
     let mut ui = Ui::new().await;
-    ui.viewport = Rectangle::with_size(Size::new(1040., 680.));
+    ui.viewport = Rectangle::with_size(crate::MIN_DESKTOP_SIZE);
     let mut app = drawing_app();
     let [first, .., last] = app
         .tab
@@ -838,5 +838,64 @@ async fn review_close_returns_focus_icons() {
     assert_eq!(app.inspector_tab, InspectorTab::Properties);
     assert_eq!(app.tool, Tool::Select);
     assert_eq!(app.tab.selected, selected);
+    assert_canvas_delete(&mut ui, &mut app).await;
+}
+
+#[tokio::test]
+async fn recovery_banner_dismissals_return_focus_to_the_drawing() {
+    use crate::app::recovery_manager::test_draft;
+    use reshiki::recovery::Snapshot;
+
+    let mut app = drawing_app();
+    let (_directory, draft) = test_draft(Snapshot {
+        document: app.tab.doc.clone(),
+        source: Some("Recovery focus.rsk".into()),
+        saved_at: 100,
+    });
+    app.recovered = vec![draft];
+    app.recovery_manager.newer = 1;
+    let mut ui = Ui::with_backend(Some("tiny-skia")).await;
+    let restore = app.update(Message::Restore);
+    ui.run_task(&mut app, restore).await;
+
+    let receipt = ui
+        .semantics(&app)
+        .nodes
+        .into_iter()
+        .find(|node| node.name == "Dismiss recovery confirmation")
+        .expect("restore receipt close button");
+    ui.focus_control(&mut app, &receipt.id).await;
+    assert_eq!(ui.focused(&app), [receipt.id.as_str()]);
+    click_running_tasks(&mut ui, &mut app, &receipt.id).await;
+    assert!(ui.focused(&app).is_empty());
+
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    assert_canvas_delete(&mut ui, &mut app).await;
+    assert_eq!(app.recovery_manager.newer, 1);
+
+    ui.key(
+        &mut app,
+        Key::Named(Named::Enter),
+        Code::Enter,
+        Modifiers::empty(),
+        None,
+    )
+    .await;
+    assert_eq!(app.recovery_manager.newer, 1);
+    ui.key(
+        &mut app,
+        Key::Named(Named::Escape),
+        Code::Escape,
+        Modifiers::empty(),
+        None,
+    )
+    .await;
+
+    ui.focus_control(&mut app, "recovery-dismiss").await;
+    assert_eq!(ui.focused(&app), ["recovery-dismiss"]);
+    click_running_tasks(&mut ui, &mut app, "recovery-dismiss").await;
+    assert_eq!(app.recovery_manager.newer, 0);
+
+    app.tab.selected = app.tab.doc.all_ids();
     assert_canvas_delete(&mut ui, &mut app).await;
 }

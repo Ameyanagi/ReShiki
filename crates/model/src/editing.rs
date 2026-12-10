@@ -58,6 +58,38 @@ pub fn clipboard_json(contents: &str) -> Option<&str> {
         .strip_prefix(CLIPBOARD_PREFIX)
         .or_else(|| contents.strip_prefix("MORUNO_DRAWING_V1\n"))
 }
+/// Two atoms are bonded when closer than their covalent radii plus this, in
+/// ångström.
+pub const BOND_TOLERANCE: f64 = 0.45;
+
+/// Covalent radii in ångström by atomic number from 1 (Cordero et al., Dalton
+/// Trans. 2008, 2832; Mn, Fe and Co between their low- and high-spin values).
+const COVALENT: [f64; 96] = [
+    0.31, 0.28, 1.28, 0.96, 0.84, 0.76, 0.71, 0.66, 0.57, 0.58, // H–Ne
+    1.66, 1.41, 1.21, 1.11, 1.07, 1.05, 1.02, 1.06, // Na–Ar
+    2.03, 1.76, 1.70, 1.60, 1.53, 1.39, 1.50, 1.42, 1.38, 1.24, 1.32, 1.22, // K–Zn
+    1.22, 1.20, 1.19, 1.20, 1.20, 1.16, // Ga–Kr
+    2.20, 1.95, 1.90, 1.75, 1.64, 1.54, 1.47, 1.46, 1.42, 1.39, 1.45, 1.44, // Rb–Cd
+    1.42, 1.39, 1.39, 1.38, 1.39, 1.40, // In–Xe
+    2.44, 2.15, 2.07, 2.04, 2.03, 2.01, 1.99, 1.98, 1.98, 1.96, 1.94, 1.92, 1.92, 1.89, 1.90, 1.87,
+    1.87, // Cs–Lu
+    1.75, 1.70, 1.62, 1.51, 1.44, 1.41, 1.36, 1.36, 1.32, // Hf–Hg
+    1.45, 1.46, 1.48, 1.40, 1.50, 1.50, // Tl–Rn
+    2.60, 2.21, 2.15, 2.06, 2.00, 1.96, 1.90, 1.87, 1.80, 1.69, // Fr–Cm
+];
+/// The radius of heavier elements.
+const DEFAULT_RADIUS: f64 = 1.5;
+
+/// The covalent radius of a valid element symbol, in ångström.
+pub fn covalent_radius(symbol: &str) -> f64 {
+    ELEMENTS
+        .iter()
+        .position(|e| *e == symbol)
+        .and_then(|i| COVALENT.get(i))
+        .copied()
+        .unwrap_or(DEFAULT_RADIUS)
+}
+
 pub const ELEMENTS: &[&str] = &[
     "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne", "Na", "Mg", "Al", "Si", "P", "S", "Cl",
     "Ar", "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn", "Ga", "Ge", "As",
@@ -166,6 +198,23 @@ fn selection_part(doc: &Document, ids: &[u64]) -> Document {
 /// the caller has already charged the work and validated `doc`. Canvas
 /// previews use it to redraw only the components they change.
 pub fn preserved_expansion_selection(doc: &Document, selected: &[u64]) -> Result<Document, String> {
+    expansion_selection(doc, selected, false)
+}
+
+/// A retained paint band still resolves thumbnails and linked plots against
+/// the source drawing. Keep their references even if they cross the split.
+pub fn drag_selection(doc: &Document, selected: &[u64]) -> Option<Document> {
+    let part = expansion_selection(doc, selected, true).ok()?;
+    let ids: HashSet<_> = selected.iter().copied().collect();
+    (part.object_ids().count() == ids.len() && part.object_ids().all(|id| ids.contains(&id)))
+        .then_some(part)
+}
+
+fn expansion_selection(
+    doc: &Document,
+    selected: &[u64],
+    keep_plot_sources: bool,
+) -> Result<Document, String> {
     let chosen = crate::generic::selection(doc, selected);
     let chosen = crate::attachments::selection(doc, &chosen);
     let mut ids: HashSet<_> = doc
@@ -323,20 +372,23 @@ pub fn preserved_expansion_selection(doc: &Document, selected: &[u64]) -> Result
         on_other_canvas: doc.on_other_canvas.clone(),
         seats: doc.seats.clone(),
         science: doc.science.clone(),
+        calc_level: doc.calc_level.clone(),
     };
-    for mo in part.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
-        if mo.molecule.is_some_and(|id| !ids.contains(&id)) {
-            mo.molecule = None;
-            mo.linked = false;
+    if !keep_plot_sources {
+        for mo in part.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
+            if mo.molecule.is_some_and(|id| !ids.contains(&id)) {
+                mo.molecule = None;
+                mo.linked = false;
+            }
         }
-    }
-    for profile in part
-        .graphics
-        .iter_mut()
-        .filter_map(|g| g.energy_profile.as_deref_mut())
-    {
-        if profile.source_ids().any(|id| !ids.contains(&id)) {
-            profile.unlink();
+        for profile in part
+            .graphics
+            .iter_mut()
+            .filter_map(|g| g.energy_profile.as_deref_mut())
+        {
+            if profile.source_ids().any(|id| !ids.contains(&id)) {
+                profile.unlink();
+            }
         }
     }
     crate::science::prune(&mut part);
@@ -479,6 +531,26 @@ pub fn analysis_document(doc: &Document, atoms: &[u64]) -> Document {
 /// inserted part's [`Document::all_ids`], the source `all_ids()` order
 /// remapped, so the remap is `zip(source.all_ids(), returned)`. On failure
 /// nothing is inserted and the result is empty.
+/// Copy `ids` within the same drawing (Duplicate, or a Command-drag): unlike
+/// a paste, copied spectra keep their molecule links.
+pub fn duplicate(doc: &mut Document, ids: &[u64], offset: Point) -> Vec<u64> {
+    let part = selection(doc, ids);
+    let copy = append(doc, &part, offset);
+    let links = part
+        .graphics
+        .iter()
+        .filter_map(|g| Some(g.uv.as_deref()?.attachment));
+    let copies = doc
+        .graphics
+        .iter_mut()
+        .filter(|g| copy.contains(&g.id))
+        .filter_map(|g| g.uv.as_deref_mut());
+    for (copied, link) in copies.zip(links) {
+        copied.attachment = link;
+    }
+    copy
+}
+
 pub fn append(doc: &mut Document, source: &Document, offset: Point) -> Vec<u64> {
     append_in_mode(doc, source, offset, AppendMode::Ordinary)
 }
@@ -599,11 +671,7 @@ fn mapped_append_part(
             .iter_mut()
             .filter_map(|g| g.energy_profile.as_deref_mut())
         {
-            if profile.source.is_none()
-                || profile
-                    .source_ids()
-                    .any(|id| !source.arrows.iter().any(|arrow| arrow.id == id))
-            {
+            if !profile.source_available(source) {
                 profile.unlink();
             }
         }
@@ -703,6 +771,7 @@ fn rename_ids(doc: &mut Document, mapping: &HashMap<u64, u64>) -> Option<()> {
         on_other_canvas: _,
         seats,
         science,
+        calc_level: _,
     } = doc;
     let map = |id: &mut u64| {
         *id = *mapping.get(id)?;
@@ -767,6 +836,14 @@ fn rename_ids(doc: &mut Document, mapping: &HashMap<u64, u64>) -> Option<()> {
         if let Some(text) = &mut g.text {
             map(text)?;
         }
+        // A partial copy loses members, so the copy is no longer rebuilt.
+        if let Some(uv) = &mut g.uv {
+            uv.members = uv
+                .members
+                .iter()
+                .filter_map(|id| mapping.get(id).copied())
+                .collect();
+        }
     }
     for seat in seats {
         map(&mut seat.a.piece)?;
@@ -827,7 +904,12 @@ fn rename_ids(doc: &mut Document, mapping: &HashMap<u64, u64>) -> Option<()> {
     *depth_appearance = crate::depth_appearance::remap(depth_appearance, mapping);
     Some(())
 }
-pub(crate) fn extend_append_part(doc: &mut Document, part: Document) {
+pub(crate) fn extend_append_part(doc: &mut Document, mut part: Document) {
+    // A pasted spectrum is detached: in another drawing its attachment ID
+    // means another molecule. Duplicate restores the link it copied.
+    for uv in part.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
+        uv.attachment = None;
+    }
     doc.atoms.extend(part.atoms);
     doc.bonds.extend(part.bonds);
     doc.annotations.extend(part.annotations);
@@ -839,6 +921,7 @@ pub(crate) fn extend_append_part(doc: &mut Document, part: Document) {
     if doc.arrow_labels.iter().any(|label| label.gap.is_some()) {
         doc.require_version(crate::document::ARROW_LABEL_GAPS);
     }
+    let inserted_graphics = doc.graphics.len();
     doc.graphics.extend(part.graphics);
     doc.seats.extend(part.seats);
     doc.groups.extend(part.groups);
@@ -850,9 +933,21 @@ pub(crate) fn extend_append_part(doc: &mut Document, part: Document) {
     // An insertion that would pass the calculation budget comes without
     // its calculation data.
     let mut science = doc.science.clone();
-    science.extend(part.science);
-    if science.check_budget().is_ok() {
+    let attachments = science.extend(part.science);
+    let kept = science.check_budget().is_ok();
+    if kept {
         doc.science = science;
+    }
+    // A placed orbital diagram or path animation names its result's attachment. Without the
+    // calculation data it names none (0), so it reads as Outdated.
+    for graphic in doc.graphics.iter_mut().skip(inserted_graphics) {
+        if let Some(link) = graphic.path_link_mut() {
+            link.attachment = attachments
+                .get(&link.attachment)
+                .copied()
+                .filter(|_| kept)
+                .unwrap_or(0);
+        }
     }
     if !part.models.is_empty() {
         doc.models.extend(part.models);
@@ -2357,6 +2452,23 @@ pub fn exocyclic_angle(doc: &Document, id: u64, anchor: Point, neighbors: &[Poin
         .map_or_else(|| open_angle(anchor, neighbors), |(angle, _)| angle)
 }
 
+/// A pointer translation may fuse this selection when it reaches another ring.
+pub fn can_snap_ring(doc: &Document, ids: &[u64]) -> bool {
+    snap_ring_atoms(doc, ids).is_some()
+}
+
+fn snap_ring_atoms(doc: &Document, ids: &[u64]) -> Option<Vec<u64>> {
+    if doc
+        .groups
+        .iter()
+        .any(|g| g.members.iter().any(|id| ids.contains(id)))
+    {
+        return None;
+    }
+    let ring = isolated_ring(doc, ids)?;
+    (!ring.iter().any(|id| crate::models3d::hides(doc, *id))).then_some(ring)
+}
+
 /// A standalone, unlabelled saturated ring can be grabbed by its interior.
 fn isolated_ring(doc: &Document, ids: &[u64]) -> Option<Vec<u64>> {
     if !(3..=8).contains(&ids.len()) {
@@ -2497,24 +2609,13 @@ pub fn ring_at_where(doc: &Document, p: Point, allowed: impl Fn(u64) -> bool) ->
 /// The two shared atoms are reused; the remaining ring atoms rotate and scale
 /// together to match that edge. Failed snaps leave the document untouched.
 pub fn snap_ring(doc: &mut Document, ids: &[u64], delta: Point, radius: f32) -> Option<Vec<u64>> {
-    if doc
-        .groups
-        .iter()
-        .any(|g| g.members.iter().any(|id| ids.contains(id)))
-    {
-        return None;
-    }
     struct Candidate {
         score: f32,
         source: [u64; 2],
         target: [u64; 2],
         points: Vec<Point>,
     }
-    let ring = isolated_ring(doc, ids)?;
-    // A ring shown as a 3D model keeps its hidden drawing.
-    if ring.iter().any(|id| crate::models3d::hides(doc, *id)) {
-        return None;
-    }
+    let ring = snap_ring_atoms(doc, ids)?;
     // Every ring atom is the same plain carbon, so one stands for both shared atoms.
     let shared = doc.atom(*ring.first()?)?;
     let mut targets = None;

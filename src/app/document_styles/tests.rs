@@ -115,7 +115,7 @@ fn hydrogen_isotope_modes_preview_cancel_apply_and_undo_without_changing_atoms()
         send(&mut app, Action::HydrogenIsotopes(mode));
         let draft = app.tab.styles.editor.as_ref().unwrap().candidate().unwrap();
         assert_eq!(draft.hydrogen_isotopes, mode);
-        assert_eq!(draft.name, "Custom");
+        assert_eq!(draft.name, before.drawing_style.name);
         assert_eq!(app.tab.doc, before);
         assert!(!app.dirty());
         send(&mut app, Action::Cancel);
@@ -204,7 +204,7 @@ fn radical_order_is_a_previewed_document_style_with_undo() {
     assert_eq!(app.tab.doc, before);
     let draft = app.tab.styles.editor.as_ref().unwrap().candidate().unwrap();
     assert!(draft.charge_before_radical);
-    assert_eq!(draft.name, "Custom");
+    assert_eq!(draft.name, before.drawing_style.name);
     send(&mut app, Action::Cancel);
     assert_eq!(app.tab.doc, before);
     send(&mut app, Action::Open);
@@ -463,7 +463,7 @@ fn stereochemistry_style_choices_apply_cancel_and_undo_with_the_document() {
     send(&mut app, Action::RingFusionHydrogens(false));
     send(&mut app, Action::WavyUnknownAlkenes(true));
     let draft = app.tab.styles.editor.as_ref().unwrap().candidate().unwrap();
-    assert_eq!(draft.name, "Custom");
+    assert_eq!(draft.name, original.drawing_style.name);
     assert!(draft.two_wedge_stereocentres);
     assert!(!draft.ring_fusion_hydrogens);
     assert!(draft.wavy_unknown_alkenes);
@@ -553,6 +553,12 @@ fn preview_cancel_apply_and_history_preserve_the_document() {
     assert!(app.tab.doc.drawing_style.is_default());
     assert_eq!(app.tab.caption_format.style.size_pt, 10.);
     assert_eq!(app.tab.drawing_length_input, "14.4");
+    send(&mut app, Action::Open);
+    let editor = app.tab.styles.editor.as_ref().unwrap();
+    assert_eq!(
+        input(editor, Field::Crossing).text,
+        units::format(0.8, app.appearance.drawing_style_unit)
+    );
 }
 
 fn send(app: &mut App, action: Action) {
@@ -571,6 +577,7 @@ fn legacy_style_app() -> App {
     };
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    app.tab.doc.drawing_style.crossing_clearance_pt = reshiki::style::LEGACY_CROSSING_CLEARANCE_PT;
     let id = app.tab.doc.add_atom("N", Point::new(17.125, 31.75));
     app.tab.doc.atom_mut(id).unwrap().text_style = Some(TextStyle {
         size_pt: 10.0005,
@@ -683,12 +690,27 @@ fn display_only_apply_preserves_imported_style_string_whitespace() {
 
 #[test]
 fn equal_style_deliberate_actions_keep_existing_apply_semantics() {
-    for action in 0..5 {
+    for (action, current_preset) in [
+        (0, false),
+        (0, true),
+        (1, false),
+        (2, false),
+        (3, false),
+        (4, false),
+    ] {
         let mut app = legacy_style_app();
+        if current_preset {
+            app.tab.doc.drawing_style = Preset::Jacs.style();
+            app.tab.saved = app.tab.doc.clone();
+        }
         let before = app.tab.doc.clone();
+        let mut expected = before.drawing_style.clone();
         send(&mut app, Action::Open);
         match action {
-            0 => send(&mut app, Action::Preset(Preset::Jacs)),
+            0 => {
+                send(&mut app, Action::Preset(Preset::Jacs));
+                expected.crossing_clearance_pt = 0.8;
+            }
             1 => {
                 let (serial, epoch) = (app.tab.styles.serial, app.tab.file_epoch);
                 send(
@@ -712,8 +734,10 @@ fn equal_style_deliberate_actions_keep_existing_apply_semantics() {
         send(&mut app, Action::DisplayUnit(Unit::Millimetres));
         let editor = app.tab.styles.editor.as_ref().unwrap();
         assert!(editor.apply_semantics_requested);
-        assert_eq!(editor.candidate().unwrap(), before.drawing_style);
+        assert_eq!(editor.candidate().unwrap(), expected);
+        assert_eq!(app.tab.doc, before);
         send(&mut app, Action::Apply);
+        assert_eq!(app.tab.doc.drawing_style, expected);
         assert_eq!(app.tab.doc.version, 15);
         assert_eq!(
             app.tab.doc.atoms[0].text_style.as_ref().unwrap().size_pt,
@@ -1432,7 +1456,7 @@ fn chain_double_bond_centering_stays_in_the_draft_until_apply_and_has_one_undo_s
     let editor = app.tab.styles.editor.as_ref().unwrap();
     let draft = editor.candidate().unwrap();
     assert!(draft.center_chain_double_bonds);
-    assert_eq!(draft.name, "Custom");
+    assert_eq!(draft.name, before.drawing_style.name);
     assert_eq!(app.tab.doc, before);
     assert!(!app.dirty());
     assert!(!app.tab.history.can_undo());

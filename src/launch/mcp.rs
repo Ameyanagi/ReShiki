@@ -51,14 +51,26 @@ enum McpRequest {
         /// `--allow-write` folders, in order.
         write: Vec<PathBuf>,
     },
+    /// Relay to the running window, or to the one `--instance` names.
+    Attach {
+        instance: Option<String>,
+    },
     Help,
 }
 
 /// Why `reshiki --mcp <args>` cannot start; each exits 2.
 #[derive(Debug, PartialEq, Eq)]
 enum McpUsageError {
-    /// `--attach` is reserved for connecting to a running app.
+    /// `--attach` on a platform without the attach transport yet.
     Attach,
+    /// `--attach` with an option it does not take.
+    AttachOnly(&'static str),
+    /// `--instance` without `--attach`.
+    InstanceWithoutAttach,
+    /// `--instance` without an ID.
+    MissingInstance,
+    /// `--instance` with something other than lowercase hex digits.
+    InvalidInstance,
     /// An option given more than once.
     Duplicate(&'static str),
     /// `--log-level` without a value.
@@ -75,9 +87,20 @@ enum McpUsageError {
 impl fmt::Display for McpUsageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Attach => f.write_str(
-                "reshiki --mcp --attach connects to a running ReShiki app and is not available in \
-                 this version",
+            Self::Attach => {
+                f.write_str("reshiki --mcp --attach is not available on this platform yet")
+            }
+            Self::AttachOnly(option) => write!(
+                f,
+                "reshiki --mcp --attach takes only --instance; agents attached to the app never \
+                 read or write files, so remove {option}"
+            ),
+            Self::InstanceWithoutAttach => {
+                f.write_str("reshiki --mcp: --instance is used with --attach")
+            }
+            Self::MissingInstance => f.write_str("reshiki --mcp: --instance needs an ID"),
+            Self::InvalidInstance => f.write_str(
+                "reshiki --mcp: --instance takes the ID that reshiki --mcp --attach lists",
             ),
             Self::Duplicate(option) => write!(f, "reshiki --mcp: {option} given more than once"),
             Self::MissingLevel => f.write_str("reshiki --mcp: --log-level needs a value"),
@@ -101,6 +124,10 @@ fn mcp_request(args: &[OsString]) -> Result<McpRequest, McpUsageError> {
     let mut help = false;
     let mut read = Vec::new();
     let mut write = Vec::new();
+    let mut attach = false;
+    let mut instance: Option<String> = None;
+    // The first option `--attach` does not take.
+    let mut serving: Option<&'static str> = None;
     let mut tokens = args.iter();
     while let Some(token) = tokens.next() {
         let folders = if token == "--allow-read" {
@@ -111,11 +138,13 @@ fn mcp_request(args: &[OsString]) -> Result<McpRequest, McpUsageError> {
             None
         };
         if let Some((option, folders)) = folders {
+            serving.get_or_insert(option);
             let folder = tokens.next().filter(|folder| !folder.is_empty());
             folders.push(PathBuf::from(
                 folder.ok_or(McpUsageError::MissingFolder(option))?,
             ));
         } else if token == "--log-level" {
+            serving.get_or_insert("--log-level");
             if level.is_some() {
                 return Err(McpUsageError::Duplicate("--log-level"));
             }
@@ -131,13 +160,45 @@ fn mcp_request(args: &[OsString]) -> Result<McpRequest, McpUsageError> {
             }
             help = true;
         } else if token == "--attach" {
-            return Err(McpUsageError::Attach);
+            if attach {
+                return Err(McpUsageError::Duplicate("--attach"));
+            }
+            attach = true;
+        } else if token == "--instance" {
+            if instance.is_some() {
+                return Err(McpUsageError::Duplicate("--instance"));
+            }
+            let id = tokens
+                .next()
+                .filter(|id| !id.is_empty())
+                .ok_or(McpUsageError::MissingInstance)?;
+            let id = id
+                .to_str()
+                .filter(|id| {
+                    id.bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                })
+                .ok_or(McpUsageError::InvalidInstance)?;
+            instance = Some(id.to_owned());
         } else {
             return Err(McpUsageError::Unknown(token.to_string_lossy().into()));
         }
     }
+    if instance.is_some() && !attach {
+        return Err(McpUsageError::InstanceWithoutAttach);
+    }
+    if attach {
+        if let Some(option) = serving {
+            return Err(McpUsageError::AttachOnly(option));
+        }
+        if !help && !cfg!(any(target_os = "macos", target_os = "linux")) {
+            return Err(McpUsageError::Attach);
+        }
+    }
     Ok(if help {
         McpRequest::Help
+    } else if attach {
+        McpRequest::Attach { instance }
     } else {
         McpRequest::Serve {
             level: level.unwrap_or(Level::Warn),
@@ -203,6 +264,14 @@ pub(crate) fn mcp(args: Vec<OsString>) -> ! {
     let protected = protect_standard_handles();
     let (level, read, write) = match mcp_request(&args) {
         Ok(McpRequest::Serve { level, read, write }) => (level, read, write),
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        Ok(McpRequest::Attach { instance }) => super::attach::attach(instance.as_deref()),
+        // mcp_request refuses --attach where there is no transport yet.
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        Ok(McpRequest::Attach { instance }) => {
+            drop(instance);
+            process::exit(USAGE)
+        }
         Ok(McpRequest::Help) => {
             let _ = io::stderr().write_all(MCP_USAGE.as_bytes());
             process::exit(SUCCESS)

@@ -26,6 +26,7 @@ fn pasteboard_types(kind: &str) -> Option<&'static [&'static str]> {
         "chemical/x-cdxml" => Some(CDXML_TYPES),
         "public.html" => Some(&["public.html"]),
         "public.rtf" => Some(&["public.rtf"]),
+        "public.file-url" => Some(&["public.file-url"]),
         _ => READABLE
             .iter()
             .find(|&&name| name == kind)

@@ -1,0 +1,44 @@
+{
+  "version": 35,
+  "atoms": [
+    {"id": 1, "element": "C", "position": {"x": 36.372, "y": -21.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 2, "element": "C", "position": {"x": 0.0, "y": -42.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 3, "element": "C", "position": {"x": -36.372, "y": -21.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 4, "element": "C", "position": {"x": -36.372, "y": 21.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 5, "element": "C", "position": {"x": 0.0, "y": 42.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 6, "element": "C", "position": {"x": 36.372, "y": 21.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 7, "element": "C", "position": {"x": 72.744, "y": -42.0}, "explicit_h": 3, "no_implicit": true},
+    {"id": 8, "element": "C", "position": {"x": 72.744, "y": 42.0}, "explicit_h": 3, "no_implicit": true},
+    {"id": 9, "element": "C", "position": {"x": 313.572, "y": -21.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 10, "element": "C", "position": {"x": 277.19998, "y": -42.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 11, "element": "C", "position": {"x": 240.828, "y": -21.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 12, "element": "C", "position": {"x": 240.828, "y": 21.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 13, "element": "C", "position": {"x": 277.19998, "y": 42.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 14, "element": "C", "position": {"x": 313.572, "y": 21.0}, "explicit_h": 1, "no_implicit": true},
+    {"id": 15, "element": "C", "position": {"x": 349.944, "y": -42.0}, "explicit_h": 3, "no_implicit": true},
+    {"id": 16, "element": "C", "position": {"x": 349.944, "y": 42.0}, "explicit_h": 3, "no_implicit": true}
+  ],
+  "bonds": [
+    {"a": 1, "b": 2, "order": 2, "display": "plain", "color": [0, 0, 0]},
+    {"a": 2, "b": 3, "order": 1, "display": "plain", "color": [0, 0, 0]},
+    {"a": 3, "b": 4, "order": 2, "display": "plain", "color": [0, 0, 0]},
+    {"a": 4, "b": 5, "order": 1, "display": "plain", "color": [0, 0, 0]},
+    {"a": 5, "b": 6, "order": 2, "display": "plain", "color": [0, 0, 0]},
+    {"a": 1, "b": 7, "order": 1, "display": "plain", "color": [0, 0, 0]},
+    {"a": 6, "b": 8, "order": 1, "display": "plain", "color": [0, 0, 0]},
+    {"a": 9, "b": 10, "order": 1, "display": "plain", "color": [0, 0, 0]},
+    {"a": 10, "b": 11, "order": 2, "display": "plain", "color": [0, 0, 0]},
+    {"a": 11, "b": 12, "order": 1, "display": "plain", "color": [0, 0, 0]},
+    {"a": 12, "b": 13, "order": 2, "display": "plain", "color": [0, 0, 0]},
+    {"a": 13, "b": 14, "order": 1, "display": "plain", "color": [0, 0, 0]},
+    {"a": 14, "b": 9, "order": 1, "display": "plain", "color": [0, 0, 0]},
+    {"a": 9, "b": 15, "order": 1, "display": "wedge", "color": [0, 0, 0]},
+    {"a": 14, "b": 16, "order": 1, "display": "wedge", "color": [0, 0, 0]}
+  ],
+  "arrows": [
+    {"id": 17, "start": {"x": 113.4, "y": 0.0}, "end": {"x": 189.0, "y": 0.0}, "kind": "forward"}
+  ],
+  "annotations": [
+    {"id": 18, "position": {"x": 123.9, "y": -39.899998}, "text": "heat"}
+  ]
+}

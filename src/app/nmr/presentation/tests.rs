@@ -34,7 +34,7 @@ fn row_presentation_preserves_proton_and_carbon_text_bytes() {
             "C #4 · 1H",
             concat!(
                 "Select ¹H NMR row Atom #9 · 3H. ",
-                "Predicted 1.250 ppm; shell 2; 7 references; SD 0.125 ppm",
+                "Predicted 1.25 ppm; shell 2; 7 references; SD 0.12 ppm",
             ),
             "Select ¹H NMR row C #4 · 1H. Not predicted: No matching data",
         ),
@@ -44,7 +44,7 @@ fn row_presentation_preserves_proton_and_carbon_text_bytes() {
             "C #4",
             concat!(
                 "Select ¹³C NMR row Atom #9. ",
-                "Predicted 1.250 ppm; shell 2; 7 references; SD 0.125 ppm",
+                "Predicted 1.2 ppm; shell 2; 7 references; SD 0.1 ppm",
             ),
             "Select ¹³C NMR row C #4. Not predicted: No matching data",
         ),
@@ -55,13 +55,17 @@ fn row_presentation_preserves_proton_and_carbon_text_bytes() {
         assert_eq!(presentation.rows[1].label, unsupported_label);
         assert_eq!(presentation.rows[0].description, description);
         assert_eq!(presentation.rows[1].description, unsupported);
-        assert_eq!(presentation.rows[0].shift, "1.250");
-        assert_eq!(presentation.rows[1].shift, "—");
         assert_eq!(
-            presentation.rows[0].details,
-            "Shell 2 · 7 references · SD 0.125 ppm",
+            presentation.rows[0].shift,
+            if nucleus == Nucleus::H1 {
+                "1.25"
+            } else {
+                "1.2"
+            }
         );
-        assert_eq!(presentation.rows[1].details, "Shell — · no references",);
+        assert_eq!(presentation.rows[1].shift, "—");
+        assert_eq!(presentation.rows[0].details, "7 reference shifts",);
+        assert_eq!(presentation.rows[1].details, "No reference shifts",);
         assert_eq!(presentation.value, "local-data-v1. CDCl₃; 298 K");
         assert_eq!(presentation.supported_count, 1);
         assert_eq!(presentation.sorted_ids, [9]);
@@ -71,15 +75,15 @@ fn row_presentation_preserves_proton_and_carbon_text_bytes() {
 #[test]
 fn broad_match_notes_preserve_numeric_presentation_and_supported_owners() {
     let mut report = (*two_sites(Nucleus::H1)).clone();
-    let note = "Broad match · Shell 2 · SD 0.507 ppm";
+    let note = "Broad match · SD 0.51 ppm";
     report.rows[0].limitation = Some(note.into());
     let report = Arc::new(report);
     let presentation = Presentation::new(&report, &ethyl_acetate_doc());
-    assert_eq!(presentation.rows[0].shift, "1.250");
+    assert_eq!(presentation.rows[0].shift, "1.25");
     assert!(
         presentation.rows[0]
             .description
-            .contains("Predicted 1.250 ppm")
+            .contains("Predicted 1.25 ppm")
     );
     assert!(presentation.rows[0].description.ends_with(note));
     assert_eq!(presentation.supported_count, 1);

@@ -202,8 +202,11 @@ impl NativeGraphic {
             table: None,
             tlc: self.tlc,
             ir: self.ir,
+            uv: None,
             mo: None,
             energy_profile: None,
+            orbital_path: None,
+            path_animation: None,
         };
         graphic.validate().map_err(Error::Document)?;
         Ok(graphic)

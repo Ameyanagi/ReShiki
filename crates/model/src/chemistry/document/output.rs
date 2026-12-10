@@ -52,6 +52,8 @@ impl From<&crate::style::DrawingStyle> for DrawingOptions {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Labels {
+    #[serde(skip)]
+    pub warning: Option<&'static str>,
     pub rdkit_version: String,
     pub atoms: Vec<Option<String>>,
     pub bonds: Vec<BondLabel>,
@@ -178,18 +180,15 @@ impl Drawing {
     pub fn molecule(&self) -> &Molecule {
         &self.molecule
     }
-    /// Compute display labels from the prepared drawing. Clear legacy or stale
-    /// codes first; only the complete CIP pass may supply drawing labels.
+    /// Compute display labels from the prepared drawing and report any budget omissions.
     pub fn labels(&self) -> Result<Labels, Error> {
         let mut state = self.molecule.state.clone();
-        for atom in &mut state.properties.atoms {
-            atom.cip_code = None;
-        }
-        state.properties.bond_codes.fill(None);
         // Group membership describes the sample, not an atom's CIP descriptor.
         state.metadata.groups.clear();
-        let state = label::assign(&state, &Default::default())?.state;
+        let assignment = label::assign_for_display(&state)?;
+        let state = assignment.state;
         Ok(Labels {
+            warning: assignment.warning,
             rdkit_version: RDKIT_VERSION.into(),
             atoms: state
                 .properties
@@ -864,8 +863,18 @@ fn reconstruct_atoms(
                 aromatic: a.aromatic,
                 map_num: u32::try_from(metadata.map_number)
                     .map_err(|_| invalid("Negative atom map"))?,
+                map_origin: if metadata.map_number == 0 {
+                    Default::default()
+                } else if let Some(previous) =
+                    old.filter(|a| i64::from(a.map_num) == i64::from(metadata.map_number))
+                {
+                    previous.map_origin
+                } else {
+                    crate::document::MapOrigin::Imported
+                },
                 stereo: None,
                 label_h: 0,
+                resting_state: old.is_some_and(|a| a.resting_state),
                 cip_label: None,
                 steroid_label: None,
                 undefined_stereo: false,

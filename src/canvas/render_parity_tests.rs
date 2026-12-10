@@ -232,6 +232,91 @@ fn assert_same_pixels(name: &str, pixels: &[u8], expected: &[u8]) {
     );
 }
 
+#[tokio::test]
+async fn placed_mo_thumbnails_show_on_both_canvas_themes() {
+    let backend = std::env::var("RESHIKI_PERF_RENDERER").unwrap_or_else(|_| "tiny-skia".into());
+    let mut renderer =
+        <Renderer as Headless>::new(iced::Font::DEFAULT, iced::Pixels(16.), Some(&backend))
+            .await
+            .expect("Headless renderer");
+    let size = iced::Size::new(2280, 1540);
+    let bounds = Rectangle::with_size(iced::Size::new(size.width as f32, size.height as f32));
+    let camera = Camera {
+        center: World::new(75., -65.),
+        zoom: 1.,
+    };
+    let mut doc = Document::from_json(include_bytes!(
+        "../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    // The Light fixture provides the four expected picture locations even if
+    // the Dark scene drops them entirely.
+    let thumbnails: Vec<_> = reshiki::scene::primitives(&doc)
+        .iter()
+        .filter(|primitive| matches!(primitive, Primitive::Surface { .. }))
+        .map(|primitive| {
+            let (lo, hi) = reshiki::scene::bounds(std::slice::from_ref(primitive));
+            (camera.screen(lo, bounds), camera.screen(hi, bounds))
+        })
+        .collect();
+    assert_eq!(thumbnails.len(), 4);
+
+    let evidence = std::env::var_os("RESHIKI_MO_THUMBNAIL_EVIDENCE").map(std::path::PathBuf::from);
+    let mut counts = Vec::new();
+    let state = State::default();
+    for theme in CanvasTheme::ALL {
+        doc.canvas_theme = theme;
+        renderer.reset(bounds);
+        let mut canvas = tests::chain_canvas(&doc, ChainMode::Straight);
+        canvas.camera = camera;
+        for geometry in canvas.draw(
+            &state,
+            &renderer,
+            &Theme::Light,
+            bounds,
+            mouse::Cursor::Unavailable,
+        ) {
+            renderer.draw_geometry(geometry);
+        }
+        let rgba = Headless::screenshot(&mut renderer, size, 1., Color::WHITE);
+        let canvas = image::RgbaImage::from_raw(size.width, size.height, rgba).unwrap();
+        for (lo, hi) in &thumbnails {
+            let blue_pixels = (lo.y.floor() as u32..hi.y.ceil() as u32)
+                .flat_map(|y| (lo.x.floor() as u32..hi.x.ceil() as u32).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let [r, g, b, _] = canvas.get_pixel(x, y).0;
+                    i16::from(b) - i16::from(r) > 35 && i16::from(b) - i16::from(g) > 12
+                })
+                .count();
+            counts.push((theme, blue_pixels));
+        }
+        if let Some(directory) = &evidence {
+            std::fs::create_dir_all(directory).unwrap();
+            let theme = theme.to_string().to_lowercase();
+            canvas
+                .save(directory.join(format!("{backend}-{theme}.png")))
+                .unwrap();
+            let export = reshiki::export::png_preview(
+                &doc,
+                reshiki::export::Background::Canvas,
+                (size.width, size.height),
+                None,
+            )
+            .unwrap();
+            image::RgbaImage::from_raw(export.pixels.0, export.pixels.1, export.rgba)
+                .unwrap()
+                .save(directory.join(format!("export-{theme}.png")))
+                .unwrap();
+        }
+    }
+    for (theme, count) in counts {
+        assert!(
+            count > 40,
+            "{backend} {theme} is missing an orbital lobe ({count} blue pixels)"
+        );
+    }
+}
+
 // Iced decodes Bytes handles asynchronously during ordinary image preparation.
 // Explicit loading synchronously decodes/uploads these tiny fixtures, so the
 // cold frame contains its pictures and can be compared exactly with warm frames.
@@ -749,8 +834,8 @@ async fn retained_paper_scene_matches_live_layers_and_invalidates_draw_inputs() 
                 cache.draw(
                     &mut frame,
                     (markers.clone(), scene.clone()),
-                    camera,
-                    bounds,
+                    (camera, bounds),
+                    None,
                     nmr_ids,
                     reviewing_pair,
                 );
@@ -1326,9 +1411,12 @@ async fn rear_opacity_canvas_matches_reference_alpha_and_keeps_cage_rim_and_mark
                 darkness(World::new(-69.3732, 73.96892)),
                 darkness(mark_anchor.offset(-102.1, 0.)),
             );
+            // Full opacity returns the cage to its automatic drawing style.
+            // The rear stroke uses #9a9a9a on Light and #656565 on Dark.
+            let expected_rear = if alpha == 1. { 101 } else { expected };
             assert!(
-                (i16::from(darkness(World::new(-8.102754, -18.966398))) - expected).abs() <= 2,
-                "Rear ink alpha {alpha} {theme:?}"
+                (i16::from(darkness(World::new(-8.102754, -18.966398))) - expected_rear).abs() <= 2,
+                "Rear ink alpha {alpha} {theme:?} must have darkness {expected_rear}"
             );
             assert_eq!(
                 darkness(World::new(-69.3732, 73.96892)),

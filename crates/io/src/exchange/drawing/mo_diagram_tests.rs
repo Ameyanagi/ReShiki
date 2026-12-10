@@ -29,6 +29,7 @@ fn diagram() -> Document {
                 result,
                 spin: Spin::Alpha,
                 index: 1,
+                localized: false,
             },
             iso: 0.05,
             look: Default::default(),
@@ -64,6 +65,120 @@ fn left_midpoint(a: &Annotation) -> Point {
 }
 
 #[test]
+fn a_saved_mo_diagram_keeps_its_svg_and_cdxml_bytes() {
+    use crate::graphics::MoLayout;
+
+    // Font registration mutates a shared cache. Run this test's registration
+    // in its own process so concurrent layout tests see their normal fonts.
+    const CHILD: &str = "RESHIKI_MO_GOLDEN_FONT_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let name = std::thread::current().name().unwrap().to_owned();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    crate::style::add_font(
+        include_bytes!("../../../../../tests/fixtures/mo-layout/ReShikiMOFixtureSans-Regular.ttf")
+            .to_vec(),
+    )
+    .unwrap();
+    let bytes = include_bytes!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk");
+    let mut opened = Document::from_json(bytes).unwrap();
+    opened.drawing_style.font_family = "ReShiki MO Fixture Sans".into();
+    let saved = Document::from_json(&opened.file_json().unwrap()).unwrap();
+    let svg = include_bytes!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.svg");
+    let cdxml = include_str!("../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.cdxml");
+    for reopened in [&opened, &saved] {
+        assert_eq!(reopened.version, 50);
+        assert_eq!(
+            reopened.graphics[0].mo.as_ref().unwrap().layout,
+            MoLayout::Legacy
+        );
+        assert_eq!(crate::export::drawing(reopened, "svg").unwrap(), svg);
+        assert_eq!(write(reopened, Options::default()).unwrap(), cdxml);
+    }
+}
+
+#[test]
+fn grouped_mo_diagram_cdxml_preserves_each_level_label_and_bar() {
+    use crate::graphics::MoLayout;
+
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk"
+    ))
+    .unwrap();
+    let graphic = &mut doc.graphics[0];
+    let mo = graphic.mo.as_mut().unwrap();
+    mo.layout = MoLayout::Grouped;
+    let (w, h) = mo.natural_size(&doc.drawing_style);
+    graphic.axis_x = Point::new(w, 0.);
+    graphic.axis_y = Point::new(0., h);
+    let (parts, labels) = graphic.mo_parts(&doc.drawing_style);
+    assert_eq!(parts.iter().filter(|part| part.style.flat_caps).count(), 7);
+    assert!(labels.iter().any(|label| label.text == "HOMO−2\n−10.70"));
+    let xml = write(&doc, Options::default()).unwrap();
+    let reopened = crate::chemistry::cdxml::import_cdxml(&xml)
+        .unwrap()
+        .document;
+    for label in labels {
+        assert!(
+            reopened
+                .annotations
+                .iter()
+                .any(|annotation| annotation.text == label.text),
+            "Missing label {:?}",
+            label.text
+        );
+    }
+    let saved = Document::from_json(&doc.file_json().unwrap()).unwrap();
+    assert_eq!(saved.version, crate::document::MO_GROUPED_LAYOUT);
+    assert_eq!(saved.graphics, doc.graphics);
+}
+
+#[test]
+fn frontier_labels_match_the_scene_in_cdxml() {
+    use crate::graphics::MoLayout;
+
+    let mut doc = Document::from_json(include_bytes!(
+        "../../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk"
+    ))
+    .unwrap();
+    let graphic = &mut doc.graphics[0];
+    graphic.mo.as_mut().unwrap().layout = MoLayout::Frontier;
+    let (parts, labels) = graphic.mo_parts(&doc.drawing_style);
+    assert_eq!(parts.iter().filter(|part| part.style.flat_caps).count(), 7);
+    let xml = write(&doc, Options::default()).unwrap();
+    let reopened = crate::chemistry::cdxml::import_cdxml(&xml)
+        .unwrap()
+        .document;
+    let text: Vec<_> = reopened
+        .annotations
+        .iter()
+        .map(|label| label.text.as_str())
+        .collect();
+    assert_eq!(
+        text,
+        labels
+            .iter()
+            .map(|label| label.text.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert!(text.contains(&"HOMO  −8.91"));
+    assert!(text.contains(&"LUMO  1.63"));
+    assert!(!text.iter().any(|label| label.starts_with("HOMO−")));
+}
+
+#[test]
 fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
     let doc = diagram();
     doc.validate().unwrap();
@@ -74,7 +189,8 @@ fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
         .map(|a| a.text)
         .collect();
     assert!(expected.iter().any(|text| text.contains("HOMO")));
-    assert!(expected.iter().any(|text| text.contains("gap 4.93 eV")));
+    assert!(expected.iter().any(|text| text.contains("ΔE = 4.93 eV")));
+    assert!(expected.iter().any(|text| text == "Energy (eV)"));
     // No caller-supplied vector geometry is needed for the diagram.
     let xml = write(&doc, Options::default()).unwrap();
     let decoded = crate::exchange::from_cdx(&crate::exchange::to_cdx(&xml).unwrap()).unwrap();
@@ -100,6 +216,72 @@ fn mo_diagram_exports_grouped_lines_and_text_through_cdxml_and_cdx() {
             .collect();
         assert_eq!(labels, expected);
         assert!(!tree.descendants().any(|n| n.has_tag_name("embeddedobject")));
+    }
+}
+
+#[test]
+fn wide_diagram_exports_the_axis_break_and_both_energy_bands() {
+    let mut doc = diagram();
+    let graphic = &mut doc.graphics[0];
+    let mo = graphic.mo.as_mut().unwrap();
+    mo.layout = crate::graphics::MoLayout::Legacy;
+    mo.pictures.clear();
+    mo.columns[0].energies_ev[0] = -560.;
+    let (w, h) = mo.natural_size(&doc.drawing_style);
+    graphic.axis_x = Point::new(w, 0.);
+    graphic.axis_y = Point::new(0., h);
+    let diagonal = |[x0, y0, x1, y1]: [f64; 4]| x0 < x1 && y0 > y1;
+    let svg = crate::scene::svg(&doc);
+    assert!(!svg.contains("Axis break"));
+    let tree = roxmltree::Document::parse(&svg).unwrap();
+    let svg_slashes = tree
+        .descendants()
+        .filter_map(|n| n.attribute("d"))
+        .filter(|path| {
+            let words: Vec<_> = path.split_whitespace().collect();
+            let [x0, y0, x1, y1] = words.as_slice() else {
+                return false;
+            };
+            let Some(x0) = x0.strip_prefix('M') else {
+                return false;
+            };
+            let Some(x1) = x1.strip_prefix('L') else {
+                return false;
+            };
+            diagonal([x0, y0, x1, y1].map(|s| s.parse().unwrap()))
+        })
+        .count();
+    assert_eq!(svg_slashes, 2);
+    let xml = write(&doc, Options::default()).unwrap();
+    let decoded = crate::exchange::from_cdx(&crate::exchange::to_cdx(&xml).unwrap()).unwrap();
+    for xml in [&xml, &decoded] {
+        assert!(!xml.contains("Axis break"));
+        let tree = roxmltree::Document::parse(xml).unwrap();
+        let curve_slashes = tree
+            .descendants()
+            .filter_map(|n| n.attribute("CurvePoints"))
+            .filter(|points| {
+                let coordinates: Vec<f64> = points
+                    .split_whitespace()
+                    .map(|s| s.parse().unwrap())
+                    .collect();
+                // A straight CDXML curve has six points including its controls.
+                coordinates.len() == 12
+                    && diagonal([
+                        coordinates[0],
+                        coordinates[1],
+                        coordinates[10],
+                        coordinates[11],
+                    ])
+            })
+            .count();
+        assert_eq!(curve_slashes, 2);
+        for name in ["HOMO−1  −560.00 eV", "LUMO  −6.02 eV"] {
+            assert!(
+                tree.descendants().any(|node| node.text() == Some(name)),
+                "missing {name} from exported diagram"
+            );
+        }
     }
 }
 

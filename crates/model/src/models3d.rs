@@ -1,6 +1,6 @@
 //! 3D models of structures (#386): a stored conformer of one molecule, drawn as
-//! vector ball & stick, stick, wireframe or space-filling in place of its 2D
-//! drawing or beside it.
+//! vector ball & stick, stick, wireframe, space-filling or thermal ellipsoids
+//! in place of its 2D drawing or beside it.
 //!
 //! A model links to its molecule by atom IDs and never changes chemistry,
 //! identities or the 2D layout, which stays for switching back. Its frame is
@@ -18,6 +18,7 @@ mod contact;
 mod coordination;
 pub mod crystal;
 mod ellipsoids;
+pub mod export_geometry;
 mod polish;
 pub use bridges::lay_out_bridges;
 pub use coordination::{
@@ -164,6 +165,44 @@ pub struct Hydrogen {
     pub xyz: [f32; 3],
 }
 
+/// The route and level a 2→2 search's encounter complex was placed for. A
+/// search reuses the complex only when both match; an empty route, once its
+/// geometry has no known level, matches none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncounterComplex {
+    /// Bonds formed and broken, as sorted pairs of frame atom indices.
+    pub form: Vec<[usize; 2]>,
+    pub break_: Vec<[usize; 2]>,
+    /// Moved hydrogens as (donor, hydrogen, acceptor) frame atom indices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hydrogen_moves: Vec<[usize; 3]>,
+    pub method: reshiki_qcdata::XtbMethod,
+    /// The ALPB solvent of the reactant geometries; none in the gas phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solvent: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub free_energy: bool,
+}
+
+impl EncounterComplex {
+    /// Whether every index is one of `count` frame atoms, each pair is sorted
+    /// and listed once, and each move names three atoms and its own hydrogen.
+    fn indices_valid(&self, count: usize) -> bool {
+        let pairs = |pairs: &[[usize; 2]]| {
+            pairs.iter().all(|&[a, b]| a < b && b < count)
+                && pairs.windows(2).all(|w| w.first() < w.get(1))
+        };
+        let hydrogens: HashSet<_> = self.hydrogen_moves.iter().map(|&[_, h, _]| h).collect();
+        pairs(&self.form)
+            && pairs(&self.break_)
+            && hydrogens.len() == self.hydrogen_moves.len()
+            && self
+                .hydrogen_moves
+                .iter()
+                .all(|&[d, h, a]| d < count && h < count && a < count && d != h && h != a && d != a)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model3d {
     pub display: Display,
@@ -204,6 +243,9 @@ pub struct Model3d {
     /// Import decisions that affect the atoms shown, retained as provenance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Set on a 2→2 search's encounter complex: what it was placed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encounter: Option<EncounterComplex>,
     /// View rotation as a unit quaternion `[w, x, y, z]`.
     pub rotation: [f32; 4],
     /// Frame centre minus the molecule's 2D centre, in drawing units.
@@ -259,6 +301,9 @@ pub struct Model3d {
     /// An orbital placed on this model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<surface::Figure>,
+    /// Sampled cube fields and their placement, in the model's coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<surface::volume::Volume>,
     /// Small copies of the model under it, each with one captioned orbital.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<surface::Panel>,
@@ -658,6 +703,7 @@ impl Model3d {
             linked_atoms,
             file_geometry: false,
             coordination_guess: false,
+            encounter: None,
             seed: 0,
             cell: None,
             sites: vec![],
@@ -682,6 +728,7 @@ impl Model3d {
             manual_along: false,
             background: Background::default(),
             surface: None,
+            volume: None,
             panels: vec![],
             force_field,
             layout: Layout::Original,
@@ -690,7 +737,7 @@ impl Model3d {
             turning: false,
             overlay: vec![],
         };
-        model.capture_generated(doc);
+        model.freeze_generated(doc);
         model.fit(doc);
         model
     }
@@ -756,8 +803,13 @@ impl Model3d {
     /// Face the opening view and size the frame at the drawing's scale.
     fn fit(&mut self, doc: &Document) {
         self.rotation = self.initial_view(doc);
+        self.size = self.fitted_size(doc);
+    }
+
+    /// The opening frame size, independent of later resizing on the page.
+    fn fitted_size(&self, doc: &Document) -> f32 {
         let units = flat_scale(doc, self);
-        self.size = (self.reach(doc) * units / 0.44).max(1.);
+        (self.reach(doc) * units / 0.44).max(1.)
     }
 
     /// The ball-and-stick and cell reach used to size the model's frame.
@@ -943,6 +995,23 @@ impl Model3d {
             .collect::<Option<Vec<_>>>()?;
         points.extend(self.hydrogens.iter().map(|h| ("H", h.xyz)));
         Some(points)
+    }
+
+    /// ORTEP solids before view rotation. Hydrogens and unusable or absent
+    /// displacement parameters retain the style's small fixed atom balls.
+    fn thermal_ellipsoids(&self, points: &[(&str, [f32; 3])]) -> Vec<Option<Ellipsoid>> {
+        let sites: HashMap<_, _> = self.sites.iter().map(|s| (s.id, s.adp)).collect();
+        points
+            .iter()
+            .enumerate()
+            .map(|(i, (symbol, _))| {
+                if self.style != Style::Ellipsoids || *symbol == "H" {
+                    return None;
+                }
+                let id = self.atoms.get(i)?.id;
+                Ellipsoid::of((*sites.get(&id)?)?, self.cell.as_ref(), self.probability)
+            })
+            .collect()
     }
 
     /// Read values indexed by model atoms and hydrogens in calculation frame order.
@@ -1181,8 +1250,13 @@ struct View<'a> {
     /// Wireframe line width in drawing units.
     wire: f32,
     orbital_meshes: Option<Arc<[surface::mesh::Mesh; 2]>>,
-    orbital_snapshot_reach: Option<f32>,
+    orbital_snapshot: Option<(&'a surface::Snapshot, crate::canvas_theme::CanvasTheme)>,
 }
+
+fn wire_width(size: f32) -> f32 {
+    (size / 190.).max(1.6)
+}
+
 impl View<'_> {
     fn new<'a>(doc: &'a Document, model: &'a Model3d) -> Option<View<'a>> {
         Self::with_meshes(doc, model, surface::draw::meshes(doc, model))
@@ -1211,18 +1285,7 @@ impl View<'_> {
                 *show &= selected.contains(&id);
             }
         }
-        let sites: HashMap<_, _> = model.sites.iter().map(|s| (s.id, s.adp)).collect();
-        let mut ellipsoids: Vec<_> = points
-            .iter()
-            .enumerate()
-            .map(|(i, (symbol, _))| {
-                if model.style != Style::Ellipsoids || *symbol == "H" {
-                    return None;
-                }
-                let id = model.atoms.get(i)?.id;
-                Ellipsoid::of((*sites.get(&id)?)?, model.cell.as_ref(), model.probability)
-            })
-            .collect();
+        let mut ellipsoids = model.thermal_ellipsoids(&points);
         let mut bonds = sticks(doc, model, &shown)?;
         let mut copies = HashMap::new();
         if let Some(cell) = model.cell.as_ref().filter(|_| !molecule_only) {
@@ -1274,12 +1337,12 @@ impl View<'_> {
         } else {
             model.center(&points)
         };
-        let orbital_snapshot_reach = orbital_meshes
+        let orbital_snapshot = orbital_meshes
             .is_none()
-            .then(|| surface::draw::snapshot_reach(doc, model))
+            .then(|| surface::draw::matching_snapshot(doc, model))
             .flatten();
         let surface_reach = orbital_meshes.as_ref().map_or_else(
-            || orbital_snapshot_reach.unwrap_or_default(),
+            || orbital_snapshot.map_or(0., |(saved, _)| saved.reach),
             |meshes| surface::draw::reach(meshes, c),
         );
         // The bounding sphere holds the cell and its labels too.
@@ -1331,9 +1394,9 @@ impl View<'_> {
             scale: 0.44 * model.size / reach,
             camera: reach * (1.2 + 9. * (1. - model.perspective)),
             perspective: model.perspective,
-            wire: (model.size / 190.).max(1.6),
+            wire: wire_width(model.size),
             orbital_meshes,
-            orbital_snapshot_reach,
+            orbital_snapshot,
         })
     }
     /// Drawing point and perspective factor of a rotated point.
@@ -1501,9 +1564,21 @@ pub fn frame(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
     Some(View::new(doc, model)?.bounds())
 }
 
+/// The reach (Å) the model's view is drawn at: its style's balls and its
+/// orbital surface, unlike [`Model3d::reach`].
+pub fn view_reach(doc: &Document, model: &Model3d) -> Option<f32> {
+    Some(View::new(doc, model)?.reach)
+}
+
 /// [`frame`] grown by the model's orbital panels and their captions.
 pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Point)> {
     let (mut lo, mut hi) = frame(doc, model)?;
+    let legend = cube_legend(doc, model, (lo, hi));
+    if !legend.is_empty() {
+        let (a, b) = crate::scene::bounds(&legend);
+        lo = Point::new(lo.x.min(a.x), lo.y.min(a.y));
+        hi = Point::new(hi.x.max(b.x), hi.y.max(b.y));
+    }
     for (small, caption) in panels(doc, model) {
         let boxes = [
             frame(doc, &small),
@@ -1702,11 +1777,27 @@ fn placement_bounds(
 }
 
 /// The document version a drawing's models need: none without models,
+/// [`crate::document::ENCOUNTER_COMPLEXES`] for a 2→2 search's encounter
+/// complex, [`crate::document::COMPUTED_ESP`] for computed ESP surfaces,
+/// [`crate::document::CUBE_SURFACES`] for sampled cube fields,
 /// [`crate::document::MODEL_POLISH`] for generated chemistry or label settings,
 /// [`crate::document::ORTEP`] for thermal ellipsoid settings,
 /// [`crate::document::CRYSTALS`] for imported cells or sites, else
 /// [`crate::document::MODELS_3D`].
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
+    if models.iter().any(|model| model.encounter.is_some()) {
+        return Some(crate::document::ENCOUNTER_COMPLEXES);
+    }
+    if models
+        .iter()
+        .filter_map(|model| model.volume.as_ref())
+        .any(|volume| volume.computed.is_some())
+    {
+        return Some(crate::document::COMPUTED_ESP);
+    }
+    if models.iter().any(|model| model.volume.is_some()) {
+        return Some(crate::document::CUBE_SURFACES);
+    }
     if models.iter().any(Model3d::needs_polish_version) {
         return Some(crate::document::MODEL_POLISH);
     }
@@ -2015,6 +2106,26 @@ fn compose(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
 }
 
 pub fn validate(doc: &Document) -> Result<(), String> {
+    let mut cube_samples = 0;
+    for volume in doc.models.iter().filter_map(|m| m.volume.as_ref()) {
+        volume.validate()?;
+        if volume.computed.is_some() && doc.version < crate::document::COMPUTED_ESP {
+            return Err(format!(
+                "Computed ESP surfaces need document version {} or later",
+                crate::document::COMPUTED_ESP
+            ));
+        }
+        cube_samples += volume.sample_count();
+        if cube_samples > surface::volume::MAX_DRAWING_VALUES {
+            return Err("The drawing has reached its cube sample limit".into());
+        }
+    }
+    if cube_samples > 0 && doc.version < crate::document::CUBE_SURFACES {
+        return Err(format!(
+            "Cube surfaces need document version {} or later",
+            crate::document::CUBE_SURFACES
+        ));
+    }
     if doc.models.is_empty() {
         return Ok(());
     }
@@ -2092,6 +2203,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             || m.hydrogens
                 .iter()
                 .any(|h| !ids.contains(&h.parent) || !finite(&h.xyz))
+            || m.encounter
+                .as_ref()
+                .is_some_and(|complex| !complex.indices_valid(count))
             || !m.rotation.iter().all(|v| v.is_finite())
             || (norm - 1.).abs() > 1e-3
             || !m.offset.is_finite()
@@ -2174,26 +2288,39 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
     crystal::inherit_distance_bonds(doc, before);
     let present: HashSet<_> = doc.atoms.iter().map(|a| a.id).collect();
     let models = std::mem::take(&mut doc.models);
+    let mut diagram_signatures = Vec::new();
     doc.models = models
         .into_iter()
         .filter_map(|mut model| {
             let old = before.models.iter().find(|old| same_geometry(old, &model));
             if model.is_file_derived() {
-                return (whole(doc, &model)
-                    && (old.is_none() || crystal_substitution(before, doc, &model.ids())))
-                .then_some(model);
+                if !whole(doc, &model) {
+                    return None;
+                }
+                if old.is_some() {
+                    if !crystal_substitution(before, doc, &model.ids(), model.file_geometry) {
+                        return None;
+                    }
+                    if model.file_geometry {
+                        match e_z_check(before, doc, &model) {
+                            EzCheck::Unedited => {}
+                            EzCheck::Same => model.notes.retain(|note| note != EZ_UNREAD_NOTE),
+                            EzCheck::Changed => return None,
+                            // Kept with a warning rather than dropped.
+                            EzCheck::Unread => {
+                                if model.notes.len() < 16
+                                    && !model.notes.iter().any(|note| note == EZ_UNREAD_NOTE)
+                                {
+                                    model.notes.push(EZ_UNREAD_NOTE.into());
+                                }
+                            }
+                        }
+                    }
+                }
+                return Some(model);
             }
             if model.fingerprint.is_none() || model.generated.is_none() {
-                let mut baseline = old.cloned().unwrap_or_else(|| model.clone());
-                baseline.capture_generated(if old.is_some() { before } else { doc });
-                if model.generated.is_none() && baseline.generated.is_some() {
-                    model.atoms = baseline.atoms;
-                    model.hydrogens = baseline.hydrogens;
-                    model.generated = baseline.generated;
-                }
-                if model.fingerprint.is_none() {
-                    model.fingerprint = baseline.fingerprint;
-                }
+                model.capture_generated(doc, old.map(|old| (before, old)), &mut diagram_signatures);
             }
             prune_sources(&mut model, &present);
             if model.linked_atoms.is_empty() {
@@ -2214,6 +2341,17 @@ pub fn reconcile(doc: &mut Document, before: &Document) {
             Some(model)
         })
         .collect();
+    for (graphic, picture, view) in diagram_signatures {
+        if let Some(snapshot) = doc
+            .graphics
+            .get_mut(graphic)
+            .and_then(|graphic| graphic.mo.as_mut())
+            .and_then(|mo| mo.pictures.get_mut(picture))
+            .and_then(|picture| picture.figure.snapshot.as_mut())
+        {
+            snapshot.view = view;
+        }
+    }
     require_version(doc);
 }
 
@@ -2266,7 +2404,15 @@ fn prune_sources(model: &mut Model3d, present: &HashSet<u64>) {
 /// editable stereo sources directly instead, allowing only element and charge
 /// differences in the chemical fields. A wildcard or free text is not an
 /// element substitution, and changing a bond's stereo source is not exempt.
-fn crystal_substitution(before: &Document, doc: &Document, ids: &HashSet<u64>) -> bool {
+/// A `molecular` file without a cell (XYZ) also keeps its geometry through
+/// bonds drawn, removed or re-ordered between its atoms, since none moves;
+/// only bonds carrying a stereo source are compared.
+fn crystal_substitution(
+    before: &Document,
+    doc: &Document,
+    ids: &HashSet<u64>,
+    molecular: bool,
+) -> bool {
     if doc.atoms.iter().filter(|a| ids.contains(&a.id)).any(|a| {
         !crate::editing::ELEMENTS.contains(&a.element.as_str())
             && a.attachment != Some(crate::attachments::Kind::MultiCenter)
@@ -2304,9 +2450,131 @@ fn crystal_substitution(before: &Document, doc: &Document, ids: &HashSet<u64>) -
             bond.stereo_atoms = source.stereo_atoms.clone();
             bond.stereo_authoritative = source.stereo_authoritative;
         }
+        if molecular {
+            bonds.retain(|b| {
+                !b.display.is_empty()
+                    || b.stereo.is_some()
+                    || !b.stereo_atoms.is_empty()
+                    || b.stereo_authoritative
+            });
+        }
         (atoms, bonds)
     };
     normalized(before) == normalized(doc)
+}
+
+/// What a file model's geometry says of the drawing's E/Z after an edit.
+#[derive(Debug, PartialEq)]
+enum EzCheck {
+    /// No edit touches the E/Z of the model's molecules.
+    Unedited,
+    Same,
+    Changed,
+    /// No change found, but an edited molecule with a double bond could not
+    /// be read.
+    Unread,
+}
+
+/// Shown on a file model kept although an edited molecule's E/Z could not be
+/// compared with its geometry.
+pub const EZ_UNREAD_NOTE: &str =
+    "E/Z not checked against the file geometry: an edited molecule can't be read";
+
+/// Compare the drawing's E/Z with a file model's geometry at every double
+/// bond of each molecule an edit touched: one holding an atom whose element,
+/// charge or bonds changed. The stereo perception decides which double
+/// bonds have E/Z, so a terminal =CH₂, a small ring and an allene never
+/// count. Each molecule is read alone, so one it cannot read hides no other.
+fn e_z_check(before: &Document, doc: &Document, model: &Model3d) -> EzCheck {
+    let key = |bond: &Bond| (bond.a.min(bond.b), bond.a.max(bond.b), bond.order);
+    let old: HashSet<_> = before.bonds.iter().map(key).collect();
+    let new: HashSet<_> = doc.bonds.iter().map(key).collect();
+    let atoms: HashMap<u64, (&str, i32)> = before
+        .atoms
+        .iter()
+        .map(|atom| (atom.id, (atom.element.as_str(), atom.charge)))
+        .collect();
+    let mut edited: Vec<u64> = old
+        .symmetric_difference(&new)
+        .flat_map(|&(a, b, _)| [a, b])
+        .collect();
+    edited.extend(
+        doc.atoms
+            .iter()
+            .filter(|atom| atoms.get(&atom.id) != Some(&(atom.element.as_str(), atom.charge)))
+            .map(|atom| atom.id),
+    );
+    // Moving an atom on or next to a double bond can redraw its E/Z.
+    let was: HashMap<u64, Point> = before
+        .atoms
+        .iter()
+        .map(|atom| (atom.id, atom.position))
+        .collect();
+    let moved: HashSet<u64> = doc
+        .atoms
+        .iter()
+        .filter(|atom| was.get(&atom.id).is_some_and(|&at| at != atom.position))
+        .map(|atom| atom.id)
+        .collect();
+    let double: HashSet<u64> = doc
+        .bonds
+        .iter()
+        .filter(|bond| bond.order == 2)
+        .flat_map(|bond| [bond.a, bond.b])
+        .collect();
+    edited.extend(
+        doc.bonds
+            .iter()
+            .filter(|bond| double.contains(&bond.a) || double.contains(&bond.b))
+            .flat_map(|bond| [bond.a, bond.b])
+            .filter(|id| moved.contains(id)),
+    );
+    edited.retain(|&id| model.contains(id));
+    if edited.is_empty() {
+        return EzCheck::Unedited;
+    }
+    let placed: HashMap<u64, [f64; 3]> = model
+        .atoms
+        .iter()
+        .map(|atom| (atom.id, atom.xyz.map(f64::from)))
+        .collect();
+    let mut check = EzCheck::Same;
+    for molecule in crate::molecule_names::components(doc, edited) {
+        let members: HashSet<u64> = molecule.iter().copied().collect();
+        if !doc
+            .bonds
+            .iter()
+            .any(|bond| bond.order == 2 && members.contains(&bond.a))
+        {
+            continue;
+        }
+        let (atoms, positions): (Vec<_>, Vec<_>) = molecule
+            .iter()
+            .filter_map(|id| Some((Some(*id), *placed.get(id)?)))
+            .unzip();
+        // Only the positions count; the drawing gives the elements.
+        let frame = reshiki_qcdata::Frame {
+            numbers: vec![0; atoms.len()],
+            positions_angstrom: positions,
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity: 1,
+            drawing_atoms: vec![],
+        };
+        match crate::science::stereo_changes_strict(doc, &atoms, &frame) {
+            Ok(changes)
+                if changes.iter().any(|change| {
+                    matches!(change, crate::science::StereoChange::DoubleBond { .. })
+                }) =>
+            {
+                return EzCheck::Changed;
+            }
+            Ok(_) => {}
+            Err(_) => check = EzCheck::Unread,
+        }
+    }
+    check
 }
 
 /// The chemistry of these atoms and their bonds, without presentation. Bond
@@ -2329,6 +2597,7 @@ fn chemistry(doc: &Document, ids: &HashSet<u64>) -> (Vec<Atom>, Vec<Bond>) {
             marks: vec![],
             mark_serial: 0,
             map_num: 0,
+            map_origin: Default::default(),
             label_h: 0,
             text_style: None,
             stereo: None,
@@ -3039,18 +3308,49 @@ pub(crate) fn panel_model(model: &Model3d, figure: &surface::Figure) -> Model3d 
     let mut small = model.clone();
     small.panels = vec![];
     small.surface = Some(figure.clone());
+    small.volume = None;
     small.size = model.size * PANEL_SCALE;
     small
 }
 
-/// The model's panels as small models side by side under its frame, each
-/// with its orbital, and their captions centred below them.
+fn cube_panel_model(model: &Model3d, panel: &surface::volume::Panel) -> Model3d {
+    let mut small = model.clone();
+    small.panels = vec![];
+    small.surface = None;
+    small.size *= PANEL_SCALE;
+    if let Some(volume) = &mut small.volume {
+        volume.panels.clear();
+        volume.placed = Some(panel.placement);
+        volume.snapshot = panel.snapshot.clone();
+    }
+    small
+}
+
+/// The model's panels as small models side by side under its frame, with captions.
 pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
-    if model.panels.is_empty() {
+    let cubes = model.volume.iter().flat_map(|volume| {
+        volume.panels.iter().filter_map(|panel| {
+            let label = volume.field_label(panel.placement.field)?;
+            Some((cube_panel_model(model, panel), label))
+        })
+    });
+    let mut items = model
+        .panels
+        .iter()
+        .map(|panel| (panel_model(model, &panel.figure), panel.caption.as_str()))
+        .chain(cubes)
+        .peekable();
+    if items.peek().is_none() {
         return vec![];
     }
     let Some((lo, hi)) = frame(doc, model) else {
         return vec![];
+    };
+    let legend = cube_legend(doc, model, (lo, hi));
+    let bottom = if legend.is_empty() {
+        hi.y
+    } else {
+        crate::scene::bounds(&legend).1.y
     };
     let side = (hi.x - lo.x) * PANEL_SCALE;
     let gap = side * 0.15;
@@ -3058,34 +3358,54 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     // Captions wider than a small model still keep clear space between them.
     let between = gap.max(size * 1.5);
     let style = crate::typography::TextStyle::default();
-    // Each panel is as wide as its model or its caption, whichever is wider.
-    let widths: Vec<f32> = model
-        .panels
-        .iter()
-        .map(|panel| crate::style::styled_text_width(&panel.caption, size, &style).max(side))
+    let items: Vec<_> = items
+        .map(|(small, caption)| {
+            let width = crate::style::styled_text_width(caption, size, &style);
+            (small, caption, width)
+        })
         .collect();
-    let total = widths.iter().sum::<f32>() + between * (widths.len() - 1) as f32;
+    let total = items
+        .iter()
+        .map(|(_, _, width)| width.max(side))
+        .sum::<f32>()
+        + between * (items.len() - 1) as f32;
     let mut left = (lo.x + hi.x) / 2. - total / 2.;
     let centre = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
-    model
-        .panels
-        .iter()
-        .zip(widths)
-        .filter_map(|(panel, slot)| {
+    items
+        .into_iter()
+        .filter_map(|(mut small, caption, width)| {
+            let slot = width.max(side);
             let x = left + slot / 2.;
             left += slot + between;
-            let y = hi.y + gap + side / 2.;
-            let mut small = panel_model(model, &panel.figure);
+            let y = bottom + gap + side / 2.;
             small.offset = Point::new(model.offset.x + x - centre.x, model.offset.y + y - centre.y);
-            let width = crate::style::styled_text_width(&panel.caption, size, &style);
-            // A stale result or another geometry shows neither the panel
-            // nor its energy.
-            if !surface::draw::figure_ready(doc, &small) {
+            // A stale result or another geometry hides the panel and its caption.
+            if !surface::draw::figure_ready(doc, &small)
+                && surface::draw::volume_build(doc, &small).is_none()
+                && surface::draw::matching_snapshot(doc, &small).is_none()
+            {
                 return None;
             }
+            let panel_bottom = if small.volume.is_some() {
+                let legend = cube_legend(
+                    doc,
+                    &small,
+                    (
+                        Point::new(x - side / 2., y - side / 2.),
+                        Point::new(x + side / 2., y + side / 2.),
+                    ),
+                );
+                if legend.is_empty() {
+                    y + side / 2.
+                } else {
+                    crate::scene::bounds(&legend).1.y
+                }
+            } else {
+                y + side / 2.
+            };
             let caption = Primitive::Text {
-                position: Point::new(x - width / 2., y + side / 2. + size * 0.4),
-                text: panel.caption.clone(),
+                position: Point::new(x - width / 2., panel_bottom + size * 0.4),
+                text: caption.to_owned(),
                 size,
                 color: doc.canvas_theme.color([24, 24, 24]),
                 style: style.clone(),
@@ -3096,7 +3416,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
 }
 
 /// Each bond between two drawn points as a pair of indices into the model's
-/// points; none in space-filling.
+/// points, but the ones drawn dashed; none in space-filling.
 fn sticks(doc: &Document, model: &Model3d, shown: &[bool]) -> Option<Vec<(usize, usize)>> {
     if model.style == Style::SpaceFilling {
         return Some(vec![]);
@@ -3107,9 +3427,11 @@ fn sticks(doc: &Document, model: &Model3d, shown: &[bool]) -> Option<Vec<(usize,
         .enumerate()
         .map(|(i, a)| (a.id, i))
         .collect();
+    let loose = model.loose_bonds(doc);
     let mut bonds: Vec<(usize, usize)> = model
         .geometry_bonds(doc)
         .into_iter()
+        .filter(|bond| !loose.contains(bond))
         .map(|[a, b]| (a, b))
         .collect();
     for (i, h) in model.hydrogens.iter().enumerate() {
@@ -3451,8 +3773,12 @@ struct ModelPaint {
 
 impl ModelPaint {
     fn new(doc: &Document, model: &Model3d) -> Self {
-        let paper = doc.canvas_theme.background();
-        let dark = doc.canvas_theme.is_dark();
+        Self::on(doc.canvas_theme, model)
+    }
+
+    fn on(canvas: crate::canvas_theme::CanvasTheme, model: &Model3d) -> Self {
+        let paper = canvas.background();
+        let dark = canvas.is_dark();
         // On a dark canvas the card is the paper lightened a little.
         let (card, card_edge) = if dark {
             let lighter = |t| rgb(mix(float(paper), WHITE, t));
@@ -3508,8 +3834,9 @@ impl View<'_> {
             model,
             self,
             surface::draw::SurfacePaint {
-                colors: surface::draw::phase_colors(model, paint.dark),
+                colors: surface::draw::orbital_colors(model, paint.dark),
                 backdrop: float(paint.backdrop),
+                page: float(surface::draw::page(paint.backdrop)),
                 fade: paint.fade(self.reach, 0.),
                 painted,
                 outline: paint.outline(paint.line),
@@ -3539,10 +3866,37 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
             panel.figure = figure;
         }
     }
-    if model.surface.is_none() {
+    if let Some(volume) = &model.volume {
+        let refreshed: Vec<_> = volume
+            .panels
+            .iter()
+            .map(|panel| {
+                let mut small = cube_panel_model(model, panel);
+                refresh_surface_snapshot(doc, &mut small);
+                small.volume.and_then(|v| v.snapshot)
+            })
+            .collect();
+        if let Some(volume) = &mut model.volume {
+            for (panel, snapshot) in volume.panels.iter_mut().zip(refreshed) {
+                panel.snapshot = snapshot;
+            }
+        }
+    }
+    let cube = surface::draw::volume_build(doc, model).is_some();
+    if model.surface.is_none() && !cube {
         return;
     }
-    let Some(meshes) = surface::draw::meshes(doc, model) else {
+    let computed = cube && model.volume.as_ref().is_some_and(|v| v.computed.is_some());
+    if computed && surface::draw::matching_snapshot(doc, model).is_some() {
+        return;
+    }
+    let meshes = surface::draw::meshes(doc, model).or_else(|| {
+        computed.then_some(())?;
+        // A save can race the background mesher just after placement or an iso edit.
+        let build = surface::draw::volume_build(doc, model)?;
+        build.meshes(model.atoms.len() + model.hydrogens.len()).ok()
+    });
+    let Some(meshes) = meshes else {
         return;
     };
     let resting = model.turning.then(|| Model3d {
@@ -3550,24 +3904,163 @@ pub(crate) fn refresh_surface_snapshot(doc: &Document, model: &mut Model3d) {
         ..model.clone()
     });
     let render_model = resting.as_ref().unwrap_or(model);
+    let esp_limit = surface::draw::esp_limit(doc, render_model)
+        .or_else(|| meshes.first()?.esp.as_ref().map(|samples| samples.limit));
     let snapshot = View::with_meshes(doc, render_model, Some(meshes)).and_then(|view| {
         let (_, primitive) =
             view.live_surface(doc, render_model, &ModelPaint::new(doc, render_model))?;
         // Even when occluded, the mesh still sets the projection scale.
         let primitive = primitive.unwrap_or_else(|| Primitive::Surface { groups: vec![] });
         Some(surface::Snapshot {
+            esp_limit,
             shapes: surface::snapshot::encode(&primitive, view.origin)?,
             view: surface::draw::view_signature(doc, render_model),
             reach: view.reach,
         })
     });
-    if let Some(figure) = &mut model.surface {
+    if cube {
+        if let Some(volume) = &mut model.volume {
+            volume.snapshot = snapshot;
+        }
+    } else if let Some(figure) = &mut model.surface {
         figure.snapshot = snapshot;
     }
 }
 
 fn push_model(doc: &Document, model: &Model3d, out: &mut Vec<Primitive>) -> Option<()> {
-    paint_model(doc, model, View::new(doc, model)?, 1., out)
+    let view = View::new(doc, model)?;
+    let bounds = view.bounds();
+    paint_model(doc, model, view, 1., out)?;
+    out.extend(cube_legend(doc, model, bounds));
+    Some(())
+}
+
+/// The potential scale shares the model's bounds, so it travels with figures
+/// in the drawing and in vector or raster exports.
+type LegendStyle = (u32, u32, surface::volume::EspUnits, [u8; 3]);
+
+thread_local! {
+    static CUBE_LEGENDS: std::cell::RefCell<Vec<(LegendStyle, Vec<Primitive>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(any(test, feature = "canvas-metrics"))]
+    pub static CUBE_LEGEND_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn cube_legend(doc: &Document, model: &Model3d, (lo, hi): (Point, Point)) -> Vec<Primitive> {
+    let Some(units) = model
+        .volume
+        .as_ref()
+        .and_then(|volume| Some(volume.esp_units(volume.placed?.esp?)))
+    else {
+        return vec![];
+    };
+    let Some(limit) = surface::draw::esp_limit(doc, model) else {
+        return vec![];
+    };
+    let width = hi.x - lo.x;
+    let color = doc.canvas_theme.color([24, 24, 24]);
+    let key = (width.to_bits(), limit.to_bits(), units, color);
+    let mut ink = CUBE_LEGENDS.with_borrow_mut(|cache| {
+        if let Some(i) = cache.iter().position(|(style, _)| *style == key) {
+            let item = cache.remove(i);
+            let ink = item.1.clone();
+            cache.push(item);
+            return ink;
+        }
+        let ink = cube_legend_ink(width, limit, units, color);
+        if cache.len() == 16 {
+            cache.remove(0);
+        }
+        cache.push((key, ink.clone()));
+        ink
+    });
+    let center = (lo.x + hi.x) * 0.5;
+    let place = |point: &mut Point| *point = point.offset(center, hi.y);
+    for shape in &mut ink {
+        match shape {
+            Primitive::ShadedQuad {
+                corners, from, to, ..
+            } => {
+                corners.iter_mut().for_each(place);
+                place(from);
+                place(to);
+            }
+            Primitive::Text { position, .. } => place(position),
+            _ => {}
+        }
+    }
+    ink
+}
+
+fn cube_legend_ink(
+    width: f32,
+    limit: f32,
+    units: surface::volume::EspUnits,
+    color: [u8; 3],
+) -> Vec<Primitive> {
+    #[cfg(any(test, feature = "canvas-metrics"))]
+    CUBE_LEGEND_BUILDS.set(CUBE_LEGEND_BUILDS.get() + 1);
+    let middle = 0.;
+    let style = crate::typography::TextStyle::default();
+    let labels = surface::volume::esp_labels(limit, units);
+    let unit_widths = labels
+        .each_ref()
+        .map(|label| crate::style::styled_text_width(label, 1., &style));
+    let size = (width * 0.048)
+        .clamp(7., 14.)
+        .min(width / unit_widths.into_iter().fold(0., f32::max));
+    let widths = unit_widths.map(|w| w * size);
+    let y = size * 0.35;
+    let left = -width * 0.3;
+    let right = width * 0.3;
+    let stops = [0., 0.5, 1.].map(surface::volume::esp_color);
+    let height = size * 0.45;
+    let bar = |x1, x2, from, to| Primitive::ShadedQuad {
+        corners: [
+            Point::new(x1, y),
+            Point::new(x1, y + height),
+            Point::new(x2, y + height),
+            Point::new(x2, y),
+        ],
+        cap: vec![],
+        from: Point::new(x1, y),
+        to: Point::new(x2, y),
+        stops: vec![(0., from), (1., to)],
+        outline: None,
+    };
+    let mut result = vec![
+        bar(left, middle, stops[0], stops[1]),
+        bar(middle, right, stops[1], stops[2]),
+    ];
+    let half = width * 0.5;
+    let [negative, zero, positive] = widths;
+    let inline = [
+        (left - negative * 0.5).max(-half),
+        -zero * 0.5,
+        (right - positive * 0.5).min(half - positive),
+    ];
+    let gap = size * 0.25;
+    let (positions, rows) =
+        if inline[0] + negative + gap <= inline[1] && inline[1] + zero + gap <= inline[2] {
+            (inline, [0.; 3])
+        } else {
+            // Give the zero and unit their own line. Wrap both ends on very narrow panels.
+            let last = if negative + positive + gap <= width {
+                0.
+            } else {
+                2.
+            };
+            ([-half, inline[1], half - positive], [0., 1., last])
+        };
+    for ((x, row), text) in positions.into_iter().zip(rows).zip(labels) {
+        result.push(Primitive::Text {
+            position: Point::new(x, y + height + size * (0.42 + row * 1.25)),
+            text,
+            size,
+            color,
+            style: style.clone(),
+        });
+    }
+    result
 }
 
 /// Place a small orbital model while retaining its saved view at its reference scale.
@@ -3579,7 +4072,7 @@ pub(crate) fn push_orbital_picture(
     out: &mut Vec<Primitive>,
 ) -> Option<()> {
     let mut view = View::new(doc, model)?;
-    if view.orbital_meshes.is_none() && view.orbital_snapshot_reach.is_none() {
+    if view.orbital_meshes.is_none() && view.orbital_snapshot.is_none() {
         return None;
     }
     let scale = side / (2. * view.half_side());
@@ -3712,7 +4205,18 @@ fn paint_model(
     } else {
         bonds.iter().flat_map(|&(a, b)| [a, b]).collect()
     };
-    let crossing = crossing_halves(&view, model);
+    let mut crossing = crossing_halves(&view, model);
+    // A bond the geometry does not hold draws dashed, each half from its
+    // atom to the middle.
+    if style != Style::SpaceFilling {
+        for [a, b] in model.loose_bonds(doc) {
+            if view.shown.get(a) == Some(&true) && view.shown.get(b) == Some(&true) {
+                let (pa, pb) = (*rotated.get(a)?, *rotated.get(b)?);
+                let middle = zip3(pa, pb, |a, b| (a + b) / 2.);
+                crossing.extend([(a, middle), (b, middle)]);
+            }
+        }
+    }
     for &(i, end) in &crossing {
         let ps = *rotated.get(i)?;
         let z = (ps[2] + end[2]) / 2. - 0.05;
@@ -4151,15 +4655,24 @@ fn paint_model(
         }
     }
     if let Some(orbital) = orbital.map(|(_, primitive)| primitive).or_else(|| {
-        view.orbital_snapshot_reach?;
+        let (saved, source) = view.orbital_snapshot?;
         if model.morph.is_some_and(|m| m < 1.) {
             return None;
         }
-        let saved = model.surface.as_ref()?.snapshot.as_ref()?;
-        let primitive =
+        let mut primitive =
             surface::snapshot::decode_scaled(&saved.shapes, view.origin, snapshot_scale).ok()?;
-        matches!(&primitive, Primitive::Surface { groups } if !groups.is_empty())
-            .then_some(primitive)
+        let Primitive::Surface { groups } = &mut primitive else {
+            return None;
+        };
+        if groups.is_empty() {
+            return None;
+        }
+        if source != doc.canvas_theme
+            && let Some(figure) = &model.surface
+        {
+            surface::draw::repaint_snapshot(groups, model, figure.look, source, doc.canvas_theme);
+        }
+        Some(primitive)
     }) {
         drawn.push((1., orbital));
         drawn.extend(late);

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>reshiki-viewer demo</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+      }
+      body {
+        margin: 0 auto;
+        max-width: 1100px;
+        padding: 16px;
+      }
+      .grid {
+        display: grid;
+        gap: 24px;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+      }
+      reshiki-viewer {
+        border: 1px solid #8884;
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      pre {
+        font-size: 13px;
+        overflow-x: auto;
+      }
+    </style>
+    <script type="module">
+      import "../src/viewer.js";
+
+      const log = document.querySelector("#log");
+      for (const viewer of document.querySelectorAll("reshiki-viewer")) {
+        viewer.addEventListener("change", (event) => {
+          log.textContent = `${viewer.id}: ${JSON.stringify(event.detail)}`;
+        });
+        viewer.addEventListener("error", (event) => {
+          log.textContent = `${viewer.id}: ${event.message}`;
+        });
+      }
+    </script>
+  </head>
+  <body>
+    <h1>&lt;reshiki-viewer&gt;</h1>
+    <p>
+      Drag to turn; pinch, Ctrl/⌘ with the wheel, or the buttons zoom; two fingers or Shift with a
+      drag pan. The path's slider scrubs from reactant to product, and ▶ plays it.
+    </p>
+    <div class="grid">
+      <figure>
+        <reshiki-viewer
+          id="claisen"
+          src="../../../crates/io/tests/fixtures/orbital-scene/claisen-path.rsk"
+          orbital="HOMO"
+          frame="R"
+        ></reshiki-viewer>
+        <figcaption>Claisen rearrangement: the HOMO along the reaction path (GFN2-xTB).</figcaption>
+      </figure>
+      <figure>
+        <reshiki-viewer
+          id="butadiene"
+          src="../../../crates/io/tests/fixtures/orbital-scene/butadiene.rsk"
+          rotation="0.92 0.38 0 0"
+        ></reshiki-viewer>
+        <figcaption>Butadiene: pick an orbital and an isovalue.</figcaption>
+      </figure>
+      <figure>
+        <reshiki-viewer
+          id="molden"
+          src="../../../crates/io/tests/fixtures/orbital-scene/butadiene-gfn2.molden"
+          orbital="LUMO"
+          theme="dark"
+          controls="zoom reset"
+          style="background: #0f1217"
+        ></reshiki-viewer>
+        <figcaption>From a Molden file, dark, with only zoom and reset.</figcaption>
+      </figure>
+    </div>
+    <pre id="log">Turn a model to see its change event.</pre>
+  </body>
+</html>

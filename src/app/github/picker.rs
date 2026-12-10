@@ -17,10 +17,12 @@ use crate::app::{
     App, Message,
     document_tab::TabId,
     import::{self, Batch},
+    shortcuts,
     workspace::muted_text,
 };
 use chrono::{DateTime, Local};
-use iced::widget::{Space, button, column, container, row, scrollable, text};
+use iced::keyboard::Modifiers;
+use iced::widget::{Space, button, column, container, rich_text, row, scrollable, text};
 use iced::{Alignment, Border, Color, Element, Length, Task, Theme};
 use reshiki::document::Document;
 use reshiki::github::{
@@ -258,6 +260,16 @@ impl Picker {
             None => false,
         };
         listed && self.reference.is_none() && self.repo.as_ref().is_some_and(|repo| repo.push)
+    }
+
+    pub(super) fn compact_sign_in(&self) -> bool {
+        self.mode == Mode::Open
+            && self.signed_out
+            && self.repo.is_none()
+            && self.link.is_none()
+            && self.cant_open.is_none()
+            && !self.limited
+            && self.visible_repos().next().is_none()
     }
 
     /// The application's source repository can still be opened by its link.
@@ -2512,6 +2524,18 @@ impl App {
     }
 
     pub(super) fn picker_view<'a>(&'a self, picker: &'a Picker) -> Element<'a, Message> {
+        if picker.compact_sign_in() {
+            return column![picker_toolbar(picker), row![picker_sidebar(picker, None)],]
+                .push(
+                    picker
+                        .error
+                        .as_ref()
+                        .map(|error| text(error).size(12).style(picker_error_style)),
+                )
+                .push(container(picker_sign_in()).align_right(Length::Fill))
+                .spacing(12)
+                .into();
+        }
         let mut repos = column![].spacing(1);
         match (&picker.link, &picker.repos) {
             (Some(found), _) => repos = repos.push(self.picker_link_row(picker, found)),
@@ -2536,12 +2560,7 @@ impl App {
                 }
             }
         }
-        let left = column![]
-            .push((picker.mode == Mode::Open).then(|| picker_search(picker)))
-            .push(scrollable(repos).height(Length::Fill))
-            .spacing(8)
-            .width(250)
-            .height(Length::Fill);
+        let left = picker_sidebar(picker, Some(repos.into()));
 
         let right = self.picker_files(picker);
         let mut footer = row![].spacing(8).align_y(Alignment::Center);
@@ -2567,17 +2586,22 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
-        footer = footer.push(
-            text(match picker.mode {
-                _ if picker.new_item.is_some() => "Enter Create · Esc Cancel",
-                Mode::Open if picker.tree => {
-                    "↑↓ Move · → Open folder · Enter Open · ⇧Enter Insert · Esc Close"
+        let hint = match picker.mode {
+            _ if picker.new_item.is_some() => "Enter Create · Esc Cancel".to_owned(),
+            Mode::Open => {
+                let insert = shortcuts::keys(Modifiers::SHIFT, "Enter");
+                if picker.tree {
+                    format!("↑↓ Move · → Open folder · Enter Open · {insert} Insert · Esc Close")
+                } else {
+                    format!("Enter Open · {insert} Insert · Backspace Up · Esc Close")
                 }
-                Mode::Open => "Enter Open · ⇧Enter Insert · Backspace Up · Esc Close",
-                Mode::SendTo => "Enter Send · Backspace Up · Esc Close",
-            })
-            .size(11)
-            .style(muted_text),
+            }
+            Mode::SendTo => "Enter Send · Backspace Up · Esc Close".to_owned(),
+        };
+        footer = footer.push(
+            rich_text(shortcuts::spans(&hint))
+                .size(11)
+                .style(muted_text),
         );
         footer = footer.push(Space::new().width(Length::Fill));
         if picker.copy {
@@ -2592,16 +2616,6 @@ impl App {
                 .on_press(msg(Action::ThisComputer)),
             );
         }
-        footer = footer.push(
-            reshiki::accessibility::button(
-                "github-picker-cancel",
-                "Cancel",
-                text("Cancel").size(13),
-            )
-            .padding([7, 12])
-            .style(crate::appearance::secondary)
-            .on_press(Message::GitHub(GitHubAction::Close)),
-        );
         let file = picker.selected_file();
         if picker.mode == Mode::Open {
             footer = footer.push(
@@ -2650,13 +2664,10 @@ impl App {
                     (!picker.busy && picker.new_item.is_none() && ready).then(|| msg(action)),
                 ),
         );
-        let error = picker.error.clone().map(|error| {
-            text(error)
-                .size(12)
-                .style(|theme: &iced::Theme| text::Style {
-                    color: Some(theme.palette().danger),
-                })
-        });
+        let error = picker
+            .error
+            .clone()
+            .map(|error| text(error).size(12).style(picker_error_style));
         column![picker_toolbar(picker)]
             .push((picker.mode == Mode::SendTo).then(|| picker_search(picker)))
             .push(row![left, right].spacing(16).height(Length::Fill))
@@ -2702,34 +2713,14 @@ impl App {
         }
         if picker.limited {
             return center(
-                column![
-                    text(LIMITED).size(13),
-                    reshiki::accessibility::button(
-                        "github-picker-sign-in",
-                        "Sign in…",
-                        text("Sign in…").size(13),
-                    )
-                    .padding([8, 16])
-                    .style(crate::appearance::primary)
-                    .on_press(msg(Action::SignIn)),
-                ]
-                .spacing(12)
-                .align_x(Alignment::Center)
-                .into(),
+                column![text(LIMITED).size(13), picker_sign_in(),]
+                    .spacing(12)
+                    .align_x(Alignment::Center)
+                    .into(),
             );
         }
         if picker.signed_out && picker.repo.is_none() {
-            return center(
-                reshiki::accessibility::button(
-                    "github-picker-sign-in",
-                    "Sign in…",
-                    text("Sign in…").size(13),
-                )
-                .padding([8, 16])
-                .style(crate::appearance::primary)
-                .on_press(msg(Action::SignIn))
-                .into(),
-            );
+            return center(picker_sign_in().into());
         }
         if picker.repo.is_none()
             && picker.repos.is_some()
@@ -3060,7 +3051,84 @@ fn picker_toolbar(picker: &Picker) -> Element<'_, Message> {
         }
         tools = tools.push(new_item_button(true));
     }
-    tools.into()
+    tools
+        .push(
+            reshiki::accessibility::button(
+                "github-picker-close",
+                "Close dialog",
+                text("×").size(20),
+            )
+            .width(32)
+            .height(32)
+            .padding(0)
+            .style(crate::app::workspace::control(false))
+            .on_press(Message::GitHub(GitHubAction::Close)),
+        )
+        .into()
+}
+
+fn picker_sign_in<'a>() -> reshiki::accessibility::Button<'a, Message> {
+    reshiki::accessibility::button(
+        "github-picker-sign-in",
+        "Sign in…",
+        text("Sign in…").size(13),
+    )
+    .padding([8, 16])
+    .style(crate::appearance::primary)
+    .on_press(msg(Action::SignIn))
+}
+
+fn picker_error_style(theme: &Theme) -> text::Style {
+    text::Style {
+        color: Some(theme.palette().danger),
+    }
+}
+
+/// Keep the search in the same widget tree when a link or sign-in expands the picker.
+fn picker_sidebar<'a>(
+    picker: &'a Picker,
+    repos: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let compact = repos.is_none();
+    let heading: Element<'_, Message> = if compact {
+        container(text("Sign in to open your repositories").size(13))
+            .padding(iced::Padding {
+                bottom: 12.,
+                ..Default::default()
+            })
+            .into()
+    } else {
+        Space::new().into()
+    };
+    let repos: Element<'_, Message> = if let Some(repos) = repos {
+        container(scrollable(repos).height(Length::Fill))
+            .padding(iced::Padding {
+                top: 8.,
+                ..Default::default()
+            })
+            .height(Length::Fill)
+            .into()
+    } else {
+        Space::new().into()
+    };
+    iced::widget::keyed::Column::new()
+        .push("sign-in", heading)
+        .push_maybe(
+            "search",
+            (picker.mode == Mode::Open).then(|| picker_search(picker)),
+        )
+        .push("repos", repos)
+        .width(if compact {
+            Length::Fill
+        } else {
+            Length::Fixed(250.)
+        })
+        .height(if compact {
+            Length::Shrink
+        } else {
+            Length::Fill
+        })
+        .into()
 }
 
 fn picker_search(picker: &Picker) -> Element<'_, Message> {
@@ -3076,7 +3144,13 @@ fn picker_search(picker: &Picker) -> Element<'_, Message> {
     .padding([7, 8])
     .style(crate::app::workspace::control(false))
     .on_press(msg(Action::FocusSearch));
-    let (label, hint, size) = if picker.mode == Mode::Open {
+    let (label, hint, size) = if picker.compact_sign_in() {
+        (
+            "Public repository link",
+            "or paste a public repository link",
+            13,
+        )
+    } else if picker.mode == Mode::Open {
         (
             "Search repositories or paste a GitHub URL",
             "Search repositories or paste URL",

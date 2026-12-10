@@ -1,7 +1,8 @@
 //! Placed MO diagram edits and the orbital rows a picture is waiting for.
 use super::{App, Choice, Figure, OrbitalRef, Settings, Stored, View, levels, science};
+use crate::app::shortcuts::undo_key;
 use reshiki::document::{Document, Point};
-use reshiki::graphics::{Graphic, GraphicStyle, MoDiagram, MoPicture};
+use reshiki::graphics::{Graphic, GraphicStyle, MoDiagram, MoLayout, MoPicture};
 use reshiki::scene;
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use std::sync::Arc;
 pub(crate) enum DiagramEdit {
     Below(u8),
     Above(u8),
+    Restyle(MoLayout),
     Unlink,
     RemovePictures,
     Remove,
@@ -150,8 +152,8 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error {
-            self.set_selection(vec![id]);
-            self.status = "Placed the MO diagram · ⌘Z removes it".into();
+            self.select_placed_figure(vec![id]);
+            self.status = format!("Placed the MO diagram · {} removes it", undo_key());
         }
     }
 
@@ -202,7 +204,7 @@ impl App {
         self.tab.xtb.palette.view = View::Orbitals;
         self.tab.xtb.palette.collapsed = false;
         if self.xtb.dock.inspector {
-            let old_width = self.inspector_width();
+            let old_width = self.inspector_docked_width();
             self.inspector_open = true;
             self.inspector_tab = crate::app::InspectorTab::Predict;
             self.xtb.page = super::super::Page::Xtb;
@@ -212,6 +214,13 @@ impl App {
 
     pub(in crate::app) fn xtb_mo_level_click(&mut self, id: u64, column: u8, index: usize) {
         if self.tab.selected.as_slice() != [id] {
+            return;
+        }
+        if let Some(mo) = diagram(&self.tab.doc, id)
+            && mo.layout == MoLayout::Frontier
+            && self.xtb_mo_result(mo).is_none()
+        {
+            self.xtb_mo_describe_level(id, column, index);
             return;
         }
         if let Some(mo) = diagram(&self.tab.doc, id)
@@ -236,6 +245,17 @@ impl App {
         self.xtb_mo_toggle_picture(id, column, index);
     }
 
+    pub(super) fn xtb_mo_describe_level(&mut self, id: u64, column: u8, index: usize) {
+        if self.tab.selected.as_slice() == [id]
+            && let Some(mo) = diagram(&self.tab.doc, id)
+            && mo.layout == MoLayout::Frontier
+            && let Some(description) = mo.level_description(column, index)
+        {
+            self.status = description;
+            self.error = false;
+        }
+    }
+
     pub(super) fn xtb_mo_toggle_picture(&mut self, id: u64, column: u8, index: usize) {
         let Some(mo) = diagram(&self.tab.doc, id) else {
             return;
@@ -255,7 +275,7 @@ impl App {
             self.error = false;
             self.changed(before);
             if !self.error {
-                self.status = "Removed the orbital picture · ⌘Z restores it".into();
+                self.status = format!("Removed the orbital picture · {} restores it", undo_key());
             }
             return;
         }
@@ -278,6 +298,7 @@ impl App {
                     result: mo.result.clone(),
                     spin: spectrum.spin,
                     index: index as u32,
+                    localized: false,
                 },
                 iso,
                 look,
@@ -401,7 +422,7 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error {
-            self.status = "Added the orbital picture · ⌘Z removes it".into();
+            self.status = format!("Added the orbital picture · {} removes it", undo_key());
         }
         true
     }
@@ -472,6 +493,9 @@ impl App {
             DiagramEdit::Above(value) => {
                 edit_layout(&mut self.tab.doc, id, |mo| mo.above = value.min(8))
             }
+            DiagramEdit::Restyle(layout) => {
+                edit_layout(&mut self.tab.doc, id, |mo| mo.layout = layout)
+            }
             DiagramEdit::Unlink => edit_layout(&mut self.tab.doc, id, |mo| mo.linked = false),
             DiagramEdit::RemovePictures => {
                 edit_layout(&mut self.tab.doc, id, |mo| mo.pictures.clear())
@@ -487,7 +511,7 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error && matches!(edit, DiagramEdit::Remove) {
-            self.status = "Removed the MO diagram · ⌘Z restores it".into();
+            self.status = format!("Removed the MO diagram · {} restores it", undo_key());
         }
     }
 }

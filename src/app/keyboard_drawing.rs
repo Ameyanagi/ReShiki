@@ -6,7 +6,7 @@ use iced::advanced::widget::{Id, Operation, operation::Focusable};
 use reshiki::{
     document::{Document, Point},
     hotkeys,
-    keyboard_drawing::{Direction, State, Target, connect_atoms},
+    keyboard_drawing::{Direction, Target, connect_atoms},
 };
 
 #[derive(Debug, Clone)]
@@ -15,6 +15,7 @@ pub enum Action {
     Leave,
     Navigate(Direction, bool),
     Mark,
+    ClearMark,
     Connect,
     Coordinate,
 }
@@ -200,7 +201,7 @@ impl App {
                     self.tab.camera.center,
                     self.tab.file_epoch,
                 );
-                self.status = format!("Keyboard drawing · {}", State::hint());
+                self.status = "Keyboard drawing on".into();
                 self.error = false;
                 return iced::advanced::widget::operate(ReleaseFocus);
             }
@@ -229,6 +230,11 @@ impl App {
                     self.status = "Navigate to an atom, then [ to mark it".into();
                     self.error = false;
                 }
+            }
+            Action::ClearMark if self.keyboard_drawing_active() => {
+                self.tab.keyboard_drawing.clear_mark();
+                self.status = "Mark cleared".into();
+                self.error = false;
             }
             connect @ (Action::Connect | Action::Coordinate) if self.keyboard_drawing_active() => {
                 let coordinate = matches!(connect, Action::Coordinate);

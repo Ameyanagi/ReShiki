@@ -28,11 +28,12 @@ pub(super) use view::footer;
 mod tests;
 
 pub(super) use reshiki_xtb_jobs::conformers::KCAL_PER_HARTREE;
-#[cfg(test)]
-use reshiki_xtb_jobs::conformers::MAX_GFN2_START_ATOMS;
 pub(crate) use reshiki_xtb_jobs::conformers::{
-    Config, Diversity, MAX_ATOMS, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Phase,
+    Config, Diversity, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Phase,
 };
+use reshiki_xtb_jobs::conformers::{DEFAULT_REPRESENTATIVES, DEFAULT_STARTS, DEFAULT_WINDOW_KCAL};
+#[cfg(test)]
+use reshiki_xtb_jobs::conformers::{MAX_ATOMS, MAX_GFN2_START_ATOMS};
 
 /// The card's Conformers fields as typed.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,11 +53,11 @@ pub(crate) struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            starts: "100".into(),
+            starts: DEFAULT_STARTS.to_string(),
             minimizer: Minimizer::default(),
             diversity: Diversity::default(),
-            window: "15".into(),
-            representatives: "20".into(),
+            window: DEFAULT_WINDOW_KCAL.to_string(),
+            representatives: DEFAULT_REPRESENTATIVES.to_string(),
             three: false,
             invert_undefined_stereo: false,
         }

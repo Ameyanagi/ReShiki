@@ -1,6 +1,7 @@
 //! Atoms with three or four radical electrons, as RDKit reads `[C]`,
 //! `[CH]`, `[N]` and `[Si]`, through import, export and analysis.
 use super::*;
+use crate::document::{MAP_PINS, MapOrigin, RADICAL_ELECTRONS};
 
 fn imported(format: &str, text: &str) -> anyhow::Result<Box<Prepared>> {
     let Preparation::Complete(prepared) = prepare(Request::import(format, text))? else {
@@ -46,10 +47,13 @@ fn smiles_radicals_import_as_written_and_round_trip() -> anyhow::Result<()> {
         let atom = &prepared.document.atoms[radical];
         assert_eq!(atom.radical_electrons, electrons, "{text}");
         assert!(!atom.singlet, "{text}");
-        assert_eq!(
-            prepared.document.file_version(),
-            crate::document::RADICAL_ELECTRONS
-        );
+        let (map, origin, version) = if text == "[C:65536]" {
+            (65536, MapOrigin::Imported, MAP_PINS)
+        } else {
+            (0, MapOrigin::Unspecified, RADICAL_ELECTRONS)
+        };
+        assert_eq!((atom.map_num, atom.map_origin), (map, origin), "{text}");
+        assert_eq!(prepared.document.file_version(), version, "{text}");
 
         let assert_state =
             |name: &str, state: &State, atom_order: &[usize]| -> anyhow::Result<()> {
@@ -99,7 +103,9 @@ fn smiles_radicals_import_as_written_and_round_trip() -> anyhow::Result<()> {
         let reopened =
             Document::from_native_file(&prepared.document.file_json().map_err(anyhow::Error::msg)?)
                 .map_err(anyhow::Error::msg)?;
-        assert_eq!(reopened.version, crate::document::RADICAL_ELECTRONS);
+        assert_eq!(reopened.version, version, "{text}");
+        let atom = &reopened.atoms[radical];
+        assert_eq!((atom.map_num, atom.map_origin), (map, origin), "{text}");
         assert_eq!(
             molecular::prepare(&reopened)?.state.graph,
             prepared.molecule.state.graph,

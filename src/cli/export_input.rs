@@ -40,8 +40,12 @@ pub(crate) fn run(
     let settings = Settings {
         program: command.program,
         job: command.job,
+        excited_states: Default::default(),
+        refinement: command.refinement,
         method: command.method,
         basis: command.basis,
+        metal_basis: String::new(),
+        solvation: qc_input::Solvation::GasPhase,
         charge: command.charge,
         multiplicity: command.multiplicity,
         cores: command.cores,
@@ -50,6 +54,7 @@ pub(crate) fn run(
         extra: command.extra,
         irc_points: 30,
         neb_images: 12,
+        neb_use_guess: true,
     };
     let file_stem = match &command.output {
         Output::File(path) => file_stem(path, command.program),
@@ -116,6 +121,7 @@ fn read_hessian(path: &Path, frame: &Frame, limit: usize) -> Result<CalcResult, 
         dipole_e_bohr: None,
         bond_orders: vec![],
         orbitals: None,
+        excited_states: Vec::new(),
         vibrations: None,
         thermo: None,
         trajectory: None,

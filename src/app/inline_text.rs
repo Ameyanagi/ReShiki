@@ -917,6 +917,7 @@ pub(super) fn commits_draft(message: &Message) -> bool {
             | Message::New
             | Message::Open
             | Message::OpenShortcutExamples
+            | Message::OpenScanExample(_)
             | Message::Tabs(
                 super::tabs::Action::Select(_)
                     | super::tabs::Action::Cycle(_)
@@ -931,6 +932,7 @@ pub(super) fn commits_draft(message: &Message) -> bool {
             | Message::Export(_)
             | Message::ExportAgain
             | Message::ExportFigure(..)
+            | Message::ExportSelectionFigure(..)
             | Message::Copy(_)
             | Message::CopyImage
             | Message::CopyForOffice

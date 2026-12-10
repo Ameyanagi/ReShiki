@@ -5,7 +5,7 @@ use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line, toned_text};
 use crate::app::xtb::{Action as XtbAction, EnergyUnit, view::segment};
 use crate::app::{App, Message};
-use iced::widget::{Column, Space, column, container, row, text, tooltip};
+use iced::widget::{Column, column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length};
 use reshiki::qcdata::{CalcResult, Settings};
 use reshiki::science::{self, TetrahedralStereo};
@@ -146,7 +146,7 @@ impl App {
         target: Option<&[u64]>,
     ) -> Element<'_, Message> {
         let settings = &self.xtb.conformers;
-        let method = self.xtb.settings.method;
+        let method = self.xtb_level().method;
         let set = |action: Action| idle.then(|| send(action));
         let on = |f: fn(String) -> Action| idle.then_some(f);
 
@@ -823,9 +823,9 @@ fn duration(seconds: f64) -> String {
 }
 
 /// The Conformers tab's footer: export every kept conformer.
-pub(crate) fn footer<'a>(result: &CalcResult, wrapping: text::Wrapping) -> Element<'a, Message> {
+pub(crate) fn footer(result: &CalcResult) -> Element<'_, Message> {
     let count = result.trajectory.as_ref().map_or(0, |path| path.steps());
-    let mut footer = row([
+    row([
         (Format::Sdf, "sdf", "SDF"),
         (Format::Xyz, "xyz", "XYZ"),
         (Format::Tsv, "tsv", "TSV"),
@@ -838,12 +838,7 @@ pub(crate) fn footer<'a>(result: &CalcResult, wrapping: text::Wrapping) -> Eleme
             .into()
     }))
     .spacing(10)
-    .align_y(Alignment::Center);
-    footer = footer.push(Space::new().width(8)).push(
-        text("Kept conformers are saved as compact frames (at most 32).")
-            .size(11)
-            .style(muted_text)
-            .wrapping(wrapping),
-    );
-    footer.wrap().into()
+    .align_y(Alignment::Center)
+    .wrap()
+    .into()
 }

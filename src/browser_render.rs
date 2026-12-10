@@ -8,6 +8,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
+#[cfg(target_arch = "wasm32")]
+pub mod cube;
 mod snapshot;
 pub use snapshot::Snapshot;
 
@@ -161,6 +163,8 @@ enum Request<'a> {
     },
     Publication {
         document: Snapshot<'a>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selection: Option<Vec<u64>>,
         format: String,
         pages: bool,
         editable: bool,
@@ -256,6 +260,7 @@ async fn respond_inner(request: &[u8]) -> Result<export::Publication, String> {
         }),
         Request::Publication {
             document,
+            selection,
             format,
             pages,
             editable,
@@ -270,9 +275,10 @@ async fn respond_inner(request: &[u8]) -> Result<export::Publication, String> {
                 "pdf" => "pdf",
                 _ => return Err(format!("Unknown figure format {format}")),
             };
-            export::publication(
+            export::publication_scoped(
                 &engine,
                 document.into_document(),
+                selection.as_deref(),
                 format,
                 pages,
                 editable,
@@ -336,8 +342,28 @@ pub async fn publication(
     dpi: u32,
     max_pixels: u64,
 ) -> Result<export::Publication, String> {
+    publication_scoped(
+        engine, document, None, format, pages, editable, background, dpi, max_pixels,
+    )
+    .await
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+pub async fn publication_scoped(
+    engine: &LocalEngine,
+    document: Document,
+    selection: Option<&[u64]>,
+    format: &'static str,
+    pages: bool,
+    editable: bool,
+    background: export::Background,
+    dpi: u32,
+    max_pixels: u64,
+) -> Result<export::Publication, String> {
     let request = Request::Publication {
         document: Snapshot::borrowed(&document),
+        selection: selection.map(<[u64]>::to_vec),
         format: format.into(),
         pages,
         editable,
@@ -348,8 +374,8 @@ pub async fn publication(
     if let Some(output) = dispatch(&request, &Default::default()).await? {
         return Ok(output);
     }
-    export::publication(
-        engine, document, format, pages, editable, background, dpi, max_pixels,
+    export::publication_scoped(
+        engine, document, selection, format, pages, editable, background, dpi, max_pixels,
     )
     .await
 }

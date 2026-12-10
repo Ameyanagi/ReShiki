@@ -12,8 +12,8 @@ use crate::{
 };
 
 use super::{
-    Counted, Event, Minimum, Search, Stage, TsError, TsReport, characterize, emit, endpoint,
-    mapping, minimize, modes, neb::Band, saddle, validate_geometry, validate_saved_band,
+    Counted, Event, Minimum, SaddleReference, Search, Stage, TsError, TsReport, characterize, emit,
+    endpoint, mapping, minimize, modes, neb::Band, saddle, validate_geometry, validate_saved_band,
 };
 
 /// A failed candidate and its geometry-specific Cartesian Hessian (Eh/bohr²,
@@ -81,20 +81,32 @@ pub fn refine_with_verification<P: Potential, T>(
     };
     emit(&mut on_event, Event::Stage(Stage::Endpoints))?;
     let mut endpoint = |product, positions: &[f64]| {
-        minimize(&mut counted, search.numbers, positions, |step, energy| {
+        let minimum = minimize(&mut counted, search.numbers, positions, |step, energy| {
             on_event(Event::Endpoint {
                 product,
                 step,
                 energy,
             })
-        })
+        })?;
+        emit(
+            &mut on_event,
+            Event::PreparedEndpoint {
+                product,
+                minimum: &minimum,
+                relaxed: true,
+                electronic_temperature_k: counted
+                    .electronic_temperature_k(&minimum.positions, minimum.energy),
+            },
+        )?;
+        Ok::<_, TsError>(minimum)
     };
     let reactant = endpoint(false, search.reactant)?;
     let mut product = endpoint(true, search.product)?;
-    endpoint::validate_relaxed_identity(
+    endpoint::validate_prepared_endpoints(
         search.numbers,
         [search.reactant, search.product],
         [&reactant, &product],
+        true,
     )?;
     product.positions =
         mapping::superpose(&reactant.positions, &product.positions, search.masses_amu);
@@ -117,11 +129,13 @@ pub fn refine_with_verification<P: Potential, T>(
         climbing: 1,
         tangent: reference,
     };
+    let reference = SaddleReference::HigherEndpoint(reactant.energy.max(product.energy));
     let (mut report, verification) = characterize(
         &mut counted,
         search,
         &band,
         [reactant, product],
+        reference,
         refinement,
         &mut on_event,
         &mut verify,
@@ -175,6 +189,7 @@ pub fn refine_from_candidate<P: Potential, T>(
         ));
     }
     let band = Band::from_saved(path, search.masses_amu, neb_converged);
+    let reference = SaddleReference::band(&band);
     let mut counted = Counted {
         potential,
         evaluations: 0,
@@ -225,6 +240,7 @@ pub fn refine_from_candidate<P: Potential, T>(
                     search,
                     &band,
                     [path[0].clone(), path[path.len() - 1].clone()],
+                    reference,
                     refinement,
                     &mut on_event,
                     &mut verify,
@@ -254,7 +270,7 @@ pub fn refine_from_candidate<P: Potential, T>(
                         last = Some((report, verification));
                     }
                 }
-                Err(error @ (TsError::Scf(_) | TsError::Failed(_))) => {
+                Err(error @ (TsError::Scf(_) | TsError::Failed(_) | TsError::InvalidSaddle(_))) => {
                     if diagnostics.len() < MAX_DIAGNOSTICS {
                         diagnostics.push(format!(
                             "extra imaginary mode {} ({:+.1} bohr): {error}",

@@ -34,12 +34,13 @@ fn assert_fully_visible(node: &reshiki::accessibility::Node) {
 #[ignore = "Opt-in real header layout and pointer dispatch check"]
 async fn search_header_fits_and_opens_a_focused_palette() {
     use crate::appearance::Mode;
-    for size in [Size::new(1040., 680.), Size::new(1280., 820.)] {
+    for size in [crate::MIN_DESKTOP_SIZE, Size::new(1280., 820.)] {
         for mode in [Mode::Light, Mode::Dark] {
             let mut ui = Ui::new().await;
             ui.viewport = Rectangle::with_size(size);
             let mut app = drawing_app();
             app.appearance.mode = mode;
+            let _ = app.update(Message::WindowSize(size));
             for name in [
                 "Long reaction scheme.rsk",
                 "Detailed supporting information.rsk",
@@ -69,9 +70,8 @@ async fn search_header_fits_and_opens_a_focused_palette() {
                         .is_some_and(|suffix| suffix.parse::<u64>().is_ok())
                 })
                 .count();
-            assert_eq!(
-                tabs,
-                3,
+            assert!(
+                (2..=3).contains(&tabs),
                 "{size:?}: {:?}",
                 snapshot
                     .nodes
@@ -80,6 +80,13 @@ async fn search_header_fits_and_opens_a_focused_palette() {
                         || node.id.starts_with("document-tab-"))
                     .map(|node| (&node.id, node.bounds))
                     .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                snapshot
+                    .nodes
+                    .iter()
+                    .any(|node| node.id == "document-tabs-more"),
+                tabs < 3,
             );
             let search_left = snapshot
                 .nodes
@@ -193,6 +200,7 @@ async fn search_aliases_leave_text_intact_and_focus_the_palette() {
     let mut ui = Ui::new().await;
     for (key, code, modifiers, text) in aliases() {
         let mut app = drawing_app();
+        let _ = app.update(Message::Tool(crate::canvas::Tool::Text));
         let drawing = app.tab.doc.clone();
         let draft = app.tab.font_size_input.clone();
         ui.focus_control(&mut app, "text-style-size").await;
@@ -223,6 +231,7 @@ async fn search_aliases_leave_text_intact_and_focus_the_palette() {
         }
     }
     let mut app = drawing_app();
+    let _ = app.update(Message::Tool(crate::canvas::Tool::Text));
     ui.focus_control(&mut app, "text-style-size").await;
     ui.key(
         &mut app,

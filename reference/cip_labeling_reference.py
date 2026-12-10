@@ -426,8 +426,14 @@ def main():
         )
         oracle = Oracle(stack)
         for mol, case in cases(corpus):
+            options = case["options"]
+            # #1512: pruning equivalent ring ligands resolves VS226 inside
+            # ReShiki's default budget. Compare both complete passes (including
+            # carrier order) with RDKit, which needs more comparisons here.
+            if case["name"] == "validation/VS226/0":
+                options = {**options, "max_iterations": 0}
             expected = oracle.evaluate(
-                mol, case["options"], case["before"]["rings"]["kind"], case["passes"]
+                mol, options, case["before"]["rings"]["kind"], case["passes"]
             )
             diagnostic = {
                 key: expected.pop(key)

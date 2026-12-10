@@ -272,16 +272,21 @@ fn generate_qc_input(
         } else {
             input.qc_job
         },
+        excited_states: Default::default(),
+        refinement: Default::default(),
         method: input.method.clone(),
         basis: input.basis.clone(),
+        metal_basis: String::new(),
         charge,
         multiplicity,
         cores: 8,
         memory_gb: 16,
         title: format!("{} - ReShiki 3D Studio", structure.name),
         extra,
+        solvation: Default::default(),
         irc_points: 30,
         neb_images: 12,
+        neb_use_guess: true,
     };
     let geometry = Geometry {
         frame: &frame,

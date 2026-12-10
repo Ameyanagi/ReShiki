@@ -5,6 +5,7 @@ fn mcp_usage_bytes_pin_help_exit_status_environment_and_docs() {
     const EXPECTED: &str = "\
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --mcp [--log-level <level>] [--allow-read <folder>]... [--allow-write <folder>]...
+       reshiki --mcp --attach [--instance <id>]
 
 Serves the Model Context Protocol on stdin and stdout; it is meant to be
 launched by an MCP client. Diagnostics go to stderr.
@@ -13,6 +14,10 @@ Options:
   --log-level <level>     error, warn (default), info or debug
   --allow-read <folder>   Let file_open read files in <folder>; repeatable
   --allow-write <folder>  Let file_save write files in <folder>; repeatable
+  --attach                Connect to the open ReShiki window instead, which
+                          asks you before it shares a drawing (macOS and
+                          Linux; start ReShiki with RESHIKI_ATTACH=1)
+  --instance <id>         With --attach, the window to use when several are open
   -h, --help              Show this help
 
 Exit status:

@@ -24,6 +24,40 @@ fn place(app: &mut App, arrow: u64) -> u64 {
 }
 
 #[test]
+fn placing_an_energy_profile_reveals_it_beside_compact_properties() {
+    let (mut app, arrow) = irc_profile::finished();
+    let _ = app.update(Message::WindowSize(iced::Size::new(1024., 700.)));
+    app.inspector_open = false;
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.tab.fit_to_view = false;
+    let viewport = iced::Size::new(app.canvas_column_width(), 490.);
+    let _ = app.update(Message::Viewport(viewport));
+    let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+    let doc = &app.tab.doc;
+    let (lo, hi) = scene::selection_bounds(doc, &doc.all_ids()).unwrap();
+    app.tab.camera.zoom = 1.;
+    app.tab.camera.center = Point::new((lo.x + hi.x) * 0.5 - paper.width * 0.27, hi.y + 150.);
+    let before = app.tab.camera;
+
+    let id = place(&mut app, arrow);
+
+    assert!(app.inspector_open);
+    assert_eq!(app.inspector_tab, crate::app::InspectorTab::Properties);
+    assert_eq!(app.viewport, viewport);
+    let width = app.uncovered_paper_width(paper.width);
+    let visible = iced::Rectangle::with_size(iced::Size::new(width, paper.height));
+    let (lo, hi) = scene::selection_bounds(&app.tab.doc, &[id]).unwrap();
+    assert!(before.screen(hi, paper).x > width);
+    for point in [lo, hi] {
+        let screen = app.tab.camera.screen(point, paper);
+        assert!(
+            visible.contains(screen),
+            "The placed energy profile must stay outside Properties: {screen:?} vs {visible:?}"
+        );
+    }
+}
+
+#[test]
 fn placed_profile_sits_below_the_model_row_and_skips_an_obstacle() {
     let (mut app, arrow) = irc_profile::finished();
     let doc = &mut app.tab.doc;
@@ -94,7 +128,7 @@ fn rerun_updates_the_profile_with_one_undo_and_keeps_its_frame_and_style() {
     app.changed(before);
     select(&mut app, arrow);
     let before = app.tab.doc.clone();
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     if app.tab.model_job.is_some() {
         finish_model(&mut app);
     }
@@ -133,7 +167,7 @@ fn reassigned_reactant_keeps_the_finished_rerun_off_the_card_and_profile() {
     let id = place(&mut app, arrow);
     let placed = app.tab.doc.graphics.last().unwrap().clone();
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     if app.tab.model_job.is_some() {
         finish_model(&mut app);
     }
@@ -185,7 +219,7 @@ fn equivalent_map_relabeling_keeps_the_link_but_changed_pairs_do_not() {
     ));
     assert_eq!(place(&mut app, arrow), id);
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     let run = app.tab.xtb.run.as_ref().unwrap();
     let serial = run.serial;
     let mut report = Arc::unwrap_or_clone(example_report(run.launch.as_ref().unwrap()));
@@ -320,7 +354,7 @@ fn units_follow_the_live_link_and_source_changes_leave_the_snapshot() {
     assert!(!frozen.energy_profile.as_ref().unwrap().linked);
     app.update_energy_profile_units(EnergyUnit::Ev);
     select(&mut app, arrow);
-    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    calculate(&mut app, arrow);
     if app.tab.model_job.is_some() {
         finish_model(&mut app);
     }

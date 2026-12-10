@@ -32,31 +32,11 @@ from check_runtime_dependencies import (
     verify_payload,
     verify_runtime,
 )
+from retrying_temp_directory import RetryingTemporaryDirectory
 
 # An upgrade over a running MCP server that takes longer than this has hung.
 UPGRADE_LIMIT = 300
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.reshiki.editor_is1"
-
-
-class InstallerCheckDirectory(tempfile.TemporaryDirectory):
-    def cleanup(self):
-        # Inno's clone deletes the original EXE after that process returns:
-        # https://jrsoftware.org/ishelp/topic_uninstexitcodes.htm
-        deadline = time.monotonic() + 30
-        delay = 0.05
-        while True:
-            try:
-                super().cleanup()
-                return
-            except OSError as error:
-                if getattr(error, "winerror", None) not in {5, 32, 33}:
-                    raise
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    error.add_note("Installer check cleanup remained locked after 30 seconds.")
-                    raise
-                time.sleep(min(delay, remaining))
-                delay = min(delay * 2, 0.25)
 
 
 def inno_compiler():
@@ -285,7 +265,8 @@ def verify_windows_installer(installer, source):
     import winreg
 
     ole_key = r"Software\Classes\CLSID\{3BAC2B7E-73A2-4F3A-9CE7-5E9B438C59B4}\LocalServer32"
-    with InstallerCheckDirectory(prefix="ReShiki installer check ") as temporary:
+    # Inno can delete its executable after the checked process has exited.
+    with RetryingTemporaryDirectory(prefix="ReShiki installer check ") as temporary:
         root = Path(temporary)
         destination = root / "Installed ReShiki"
         user_data = root / "User data"
@@ -404,7 +385,7 @@ def verify_windows_upgrade_with_running_agent(installer, source):
     """
     if sys.platform != "win32":
         raise ValueError("Windows installer verification requires Windows")
-    with InstallerCheckDirectory(prefix="ReShiki agent upgrade check ") as temporary:
+    with RetryingTemporaryDirectory(prefix="ReShiki agent upgrade check ") as temporary:
         root = Path(temporary)
         destination = root / "Installed ReShiki"
         binary = destination / "reshiki.exe"

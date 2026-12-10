@@ -8,6 +8,7 @@ fn copy_key(app: &App) -> CopyAsKey {
         revision: app.tab.revision,
         selected: app.tab.selected.clone(),
         format: CopyFormat::Smiles,
+        model: None,
         what: None,
     }
 }
@@ -34,6 +35,43 @@ fn drawing_points(document: &Document) -> Vec<Point> {
         ]);
     }
     points
+}
+
+#[tokio::test]
+async fn copy_model_file_prepares_selected_geometry_and_rejects_an_old_selection() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    let (mut app, _) = App::new();
+    let id = app.tab.doc.add_atom("O", Point::default());
+    app.tab.doc.models.push(Model3d::new(
+        &app.tab.doc,
+        vec![Placed { id, xyz: [0.; 3] }],
+        vec![],
+        ForceField::default(),
+    ));
+    app.tab.inspector_ui.stl_size = Some("85.5".into());
+    for format in [CopyFormat::Glb, CopyFormat::Stl] {
+        if !format.available() {
+            continue;
+        }
+        app.tab.selected = vec![id];
+        let (index, output) = app.model_copy_target(format).unwrap();
+        if let reshiki::model_export::Format::Stl { longest_mm } = output {
+            assert_eq!(longest_mm, 85.5);
+        }
+        let expected =
+            reshiki::model_export::encode(&app.tab.doc, &app.tab.doc.models[index], output)
+                .unwrap();
+        let (key, copy) = prepared_text(app.copy_as(format)).await;
+        assert_eq!(key.model, Some(index));
+        assert_eq!(
+            copy,
+            reshiki::clipboard::prepare_model_file(format, expected).unwrap()
+        );
+        app.tab.selected.clear();
+        assert_eq!(app.copy_as_prepared(key, Ok(copy)).units(), 0);
+        assert!(!app.clipboard_working());
+        assert!(app.status.contains("Clipboard unchanged"));
+    }
 }
 
 fn energy_profile_scheme() -> Document {
@@ -400,7 +438,7 @@ async fn chemdraw_paste_keeps_all_authored_vectors_through_labels_undo_and_redo(
         app.tab.doc.drawing_style.bond_length_world = 70.;
         app.tab.doc.add_atom("O", Point::new(-160., 40.));
         app.tab.busy = false;
-        app.viewport = iced::Size::new(1040., 680.);
+        app.viewport = crate::MIN_DESKTOP_SIZE;
         let before = app.tab.doc.clone();
         assert_ne!(
             before.drawing_style.bond_length_pt,
@@ -412,7 +450,11 @@ async fn chemdraw_paste_keeps_all_authored_vectors_through_labels_undo_and_redo(
             Ok(PasteOutcome {
                 document: part,
                 warnings,
-                native,
+                source: if native {
+                    PasteSource::Native
+                } else {
+                    PasteSource::ChemDraw
+                },
             }),
         );
         assert!(!app.error, "{name}: {}", app.status);
@@ -1144,9 +1186,11 @@ fn reshiki_pastes_keep_palette_colors_and_other_sources_stay_exact() {
     app.clipboard_read(
         app.tab.file_epoch,
         app.tab.revision,
-        Ok(reshiki::canvas_theme::resolved_document(&part)
-            .into_owned()
-            .into()),
+        Ok(PasteOutcome {
+            document: reshiki::canvas_theme::resolved_document(&part).into_owned(),
+            warnings: vec![],
+            source: PasteSource::ChemDraw,
+        }),
     );
     assert_eq!(app.tab.doc.bonds[2].color, Color::Custom(teal));
     assert!(
@@ -1168,7 +1212,7 @@ fn external_metadata_warnings_remain_visible_after_paste_and_file_import() {
         Ok(PasteOutcome {
             document: doc.clone(),
             warnings: vec![warning.into()],
-            native: false,
+            source: PasteSource::Unstyled,
         }),
     );
     assert!(app.status.starts_with("Editable drawing pasted"));
@@ -1619,4 +1663,29 @@ fn a_paste_into_a_clipped_panel_scrolls_only_for_the_new_content() {
     assert_eq!(app.tab.selected, app.tab.doc.groups[0].members);
     assert_eq!(app.tab.camera.center, camera.center);
     assert_eq!(app.tab.camera.zoom, camera.zoom);
+}
+
+#[test]
+fn wave_zero_unstyled_paste_uses_the_target_canvas_ink() {
+    use reshiki::{
+        canvas_theme::CanvasTheme,
+        palette::{Color, Palette},
+    };
+    let (mut app, _) = App::new();
+    app.tab.doc.canvas_theme = CanvasTheme::Dark;
+    let mut ethanol = Document::default();
+    let a = ethanol.add_atom("C", Point::default());
+    let b = ethanol.add_atom("C", Point::new(36., -21.));
+    let c = ethanol.add_atom("O", Point::new(72., 0.));
+    ethanol.add_bond(a, b, 1, "plain");
+    ethanol.add_bond(b, c, 1, "plain");
+
+    app.clipboard_read(app.tab.file_epoch, app.tab.revision, Ok(ethanol.into()));
+
+    for bond in &app.tab.doc.bonds {
+        assert_eq!(bond.color, Color::Ink);
+        assert_eq!(Palette::of(&app.tab.doc).rgb(bond.color), [255; 3]);
+    }
+    let ink = reshiki::canvas_theme::atom_color(&app.tab.doc, &app.tab.doc.atoms[2]);
+    assert_eq!(CanvasTheme::Dark.color(ink), [255; 3]);
 }

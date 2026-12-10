@@ -84,6 +84,7 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-io", "pdf_gradients"): 0,
     ("reshiki-io", "spacefill_seams"): 0,
     ("reshiki-io", "tlc_plate"): 0,
+    ("reshiki-io", "orca_esp"): 0,
     ("reshiki-macos", "native_print"): 0,
     ("reshiki-geometry", "c60"): 0,
     ("reshiki-geometry", "embedding"): 0,
@@ -96,8 +97,11 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-process-heap", "global_allocator_unwind"): 0,
     ("reshiki-python", "bitmap_budget"): 0,
     ("reshiki-qcdata", "file_size"): 0,
+    ("reshiki-qcdata", "walsh_character"): 0,
+    ("reshiki-qcdata", "walsh_tracking"): 0,
     ("reshiki-qcdata", "irc_path"): 0,
     ("reshiki-qcdata", "json_round_trip"): 0,
+    ("reshiki-qcdata", "uv_vis"): 0,
 }
 
 

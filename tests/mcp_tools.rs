@@ -13,6 +13,11 @@ use crate::headless;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use headless::{McpSession, StderrMode};
+use reshiki::{
+    arrow_anchors::{Anchor, Target},
+    arrows::{ArrowStyle, Preset},
+    document::{Arrow, Document, Point},
+};
 use reshiki_agent::{
     Proposal,
     ops::{
@@ -51,7 +56,11 @@ struct Client {
 impl Client {
     /// Starts a session; a legacy client first completes `initialize`.
     fn start(era: Era) -> Self {
-        let session = McpSession::start(&[], StderrMode::Captured);
+        Self::with_args(era, &[])
+    }
+
+    fn with_args(era: Era, args: &[&str]) -> Self {
+        let session = McpSession::start(args, StderrMode::Captured);
         let mut client = Self {
             session,
             era,
@@ -130,6 +139,199 @@ impl Client {
         assert_eq!(self.session.wait_exit(LINE_TIMEOUT).code(), Some(0));
         assert_eq!(self.session.rest(LINE_TIMEOUT), Vec::<Value>::new());
     }
+}
+
+#[test]
+fn set_bond_wedge_keeps_the_drawing_and_its_links_in_one_undo_step() {
+    let mut drawing = Document::default();
+    // Methylcyclopropane with a caption linked to the atom instances.
+    let first = drawing.add_atom("C", Point::new(0., 0.));
+    let second = drawing.add_atom("C", Point::new(21., 36.373));
+    let third = drawing.add_atom("C", Point::new(-21., 36.373));
+    let methyl = drawing.add_atom("C", Point::new(0., -42.));
+    for (a, b) in [
+        (first, second),
+        (second, third),
+        (third, first),
+        (first, methyl),
+    ] {
+        drawing.add_bond(a, b, 1, "plain");
+    }
+    drawing.atom_mut(second).unwrap().map_num = 7;
+    reshiki::compound_numbers::number(
+        &mut drawing,
+        &[first, second, third, methyl],
+        Default::default(),
+    )
+    .unwrap();
+    let caption = drawing.compound_numbers[0].annotation;
+    let mut arrow = Arrow::new(
+        drawing.next_id(),
+        drawing.atom(second).unwrap().position,
+        Point::new(105., 36.373),
+        Preset::Forward,
+        ArrowStyle::preset(Preset::Forward),
+    );
+    arrow.start_anchor = Some(Anchor {
+        target: Target::Atom { atom: second },
+        offset: Point::default(),
+        direction: Point::new(1., 0.),
+        gap: 0.,
+    });
+    drawing.arrows.push(arrow);
+    use reshiki::atom_labels::refresh::Refresh;
+    Refresh::calculate(&drawing, &Refresh::default())
+        .unwrap()
+        .apply(&mut drawing);
+    let _ = reshiki::transaction::reconcile(&mut drawing, Document::default()).unwrap();
+
+    let files = tempfile::tempdir().unwrap();
+    let mut client = Client::with_args(
+        Era::Modern,
+        &["--allow-write", files.path().to_str().unwrap()],
+    );
+    let imported = client.ok(
+        "import",
+        json!({"format": "reshiki", "text": String::from_utf8(drawing.file_json().unwrap()).unwrap()}),
+    );
+    let document = handle(&imported["structuredContent"]["value"]);
+    let save = |client: &mut Client, filename: &str| {
+        let path = files.path().join(filename);
+        client.ok(
+            "file_save",
+            json!({"document": document, "path": path, "format": "reshiki", "overwrite": false}),
+        );
+        Document::from_native_file(&std::fs::read(path).unwrap()).unwrap()
+    };
+    let before = save(&mut client, "before.rsk");
+    assert_eq!(before.compound_numbers[0].annotation, caption);
+    assert_eq!(
+        before.arrows[0].start_anchor.as_ref().unwrap().target,
+        Target::Atom { atom: second }
+    );
+    assert_eq!(before.atom(second).unwrap().map_num, 7);
+
+    let result = client.ok(
+        "apply",
+        json!({
+            "document": document,
+            "edit": "set",
+            "source": null,
+            "ids": null,
+            "base_revision": "0",
+            "idempotency_key": null,
+            "set": {"kind": "bond", "a": first.to_string(), "b": methyl.to_string(), "style": "wedge", "order": null, "stereo": null},
+        }),
+    );
+    let value = &result["structuredContent"]["value"];
+    assert_eq!(value["revision"], "1");
+    assert_eq!(value["recorded"], true);
+    for field in ["inserted", "deleted", "id_remap"] {
+        assert_eq!(value[field], json!([]));
+    }
+    let after = save(&mut client, "after.rsk");
+    assert_eq!(after.all_ids(), before.all_ids());
+    let mut expected = before.clone();
+    let bond = expected.bond_position(first, methyl).unwrap();
+    expected.bonds[bond].display = "wedge".into();
+    assert_eq!(after, expected);
+
+    let undo = |client: &mut Client, revision: &str| {
+        client.ok(
+            "apply",
+            json!({"document": document, "edit": "undo", "base_revision": revision}),
+        )["structuredContent"]["value"]["recorded"]
+            .clone()
+    };
+    assert_eq!(undo(&mut client, "1"), true);
+    assert_eq!(save(&mut client, "undone.rsk"), before);
+    assert_eq!(undo(&mut client, "2"), false);
+    client.finish();
+}
+
+fn exported_smiles(client: &mut Client, document: &str) -> String {
+    client.ok("export", json!({"document": document, "format": "smiles"}))["content"][1]["resource"]
+        ["text"]
+        .as_str()
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn set_uses_the_requested_narrow_end_and_can_flip_an_existing_wedge() {
+    let mut client = Client::start(Era::Modern);
+    let result = client.ok("import", json!({"format": "smiles", "text": "CC(O)CC"}));
+    let document = handle(&result["structuredContent"]["value"]);
+    let set = |client: &mut Client, revision: &str, a: &str, b: &str, style: &str| {
+        let result = client.ok(
+            "apply",
+            json!({
+                "document": document, "edit": "set", "base_revision": revision,
+                "set": {"kind": "bond", "a": a, "b": b, "style": style},
+            }),
+        );
+        assert_eq!(result["structuredContent"]["value"]["recorded"], true);
+        let result = client.ok("inspect", json!({"document": document}));
+        let bonds = result["structuredContent"]["value"]["bonds"]
+            .as_array()
+            .unwrap();
+        assert!(
+            bonds
+                .iter()
+                .any(|bond| bond["a"] == a && bond["b"] == b && bond["display"] == style)
+        );
+    };
+
+    set(&mut client, "0", "1", "2", "wedge");
+    assert_eq!(exported_smiles(&mut client, &document), "CCC(C)O");
+    set(&mut client, "1", "2", "1", "wedge");
+    assert_eq!(exported_smiles(&mut client, &document), "CC[C@H](C)O");
+    set(&mut client, "2", "2", "1", "hash");
+    assert_eq!(exported_smiles(&mut client, &document), "CC[C@@H](C)O");
+    set(&mut client, "3", "1", "2", "hollow_wedge");
+    assert_eq!(exported_smiles(&mut client, &document), "CCC(C)O");
+    client.finish();
+}
+
+#[test]
+fn set_warns_when_captured_double_bond_stereo_disagrees_with_the_drawing() {
+    let mut client = Client::start(Era::Modern);
+    let result = client.ok("import", json!({"format": "smiles", "text": "F/C=C/F"}));
+    let document = handle(&result["structuredContent"]["value"]);
+    let set = |client: &mut Client, revision: &str, value: &str| {
+        client.ok("apply", json!({
+            "document": document, "edit": "set", "base_revision": revision,
+            "set": {"kind": "bond", "a": "3", "b": "2", "stereo": {"value": value, "atoms": ["4", "1"]}},
+        }))["structuredContent"].clone()
+    };
+    let agreed = set(&mut client, "0", "e");
+    assert_eq!(agreed["warnings"], json!([]));
+    let disagreed = set(
+        &mut client,
+        agreed["value"]["revision"].as_str().unwrap(),
+        "z",
+    );
+    assert!(
+        disagreed["warnings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"message": "E/Z disagrees with the drawing"}))
+    );
+    let result = client.ok("inspect", json!({"document": document}));
+    let bonds = result["structuredContent"]["value"]["bonds"]
+        .as_array()
+        .unwrap();
+    let double = bonds.iter().find(|bond| bond["order"] == 2).unwrap();
+    assert_eq!(double["stereo"], "z");
+    let expected = if double["a"] == "2" {
+        json!(["1", "4"])
+    } else {
+        json!(["4", "1"])
+    };
+    assert_eq!(double["stereo_atoms"], expected);
+    assert_eq!(exported_smiles(&mut client, &document), r"F/C=C\F");
+    client.finish();
 }
 
 /// An in-process HeadlessHost, to compare with on the same machine.

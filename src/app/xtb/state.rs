@@ -9,64 +9,18 @@ pub(crate) use method::supports_scf as electronic;
 pub(super) const CLOSED_SHELL: &str =
     "GFN-FF calculates closed shells only: set Unpaired electrons to 0";
 
-/// A task the Calculate card runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Task {
-    Energy,
-    #[default]
-    Optimize,
-    OptFreq,
-    Frequencies,
-    /// A conformer search, set up in the card's Conformers fields.
-    Conformers,
-}
-
-impl Task {
-    pub(crate) const ALL: [(Self, &'static str); 5] = [
-        (Self::Energy, "Energy"),
-        (Self::Optimize, "Optimize"),
-        (Self::OptFreq, "Opt + freq"),
-        (Self::Frequencies, "Frequencies"),
-        (Self::Conformers, "Conformers"),
-    ];
-
-    pub(crate) fn optimizes(self) -> bool {
-        matches!(self, Self::Optimize | Self::OptFreq)
-    }
-
-    pub(crate) fn frequencies(self) -> bool {
-        matches!(self, Self::OptFreq | Self::Frequencies)
-    }
-
-    pub(crate) fn limit(self) -> usize {
-        match self {
-            Self::Energy | Self::Optimize => qcdata::MAX_CALC_ATOMS,
-            Self::OptFreq | Self::Frequencies => qcdata::MAX_HESSIAN_ATOMS,
-            Self::Conformers => super::conformers::MAX_ATOMS,
-        }
-    }
-}
+pub(crate) use reshiki::calculation_result::CalcTask as Task;
 
 /// Shown disabled, each with the reason, until their tabs arrive.
 /// The methods in the card's order; GFN2-xTB is the default.
 pub(crate) const METHODS: [XtbMethod; 3] = [XtbMethod::Gfn2Xtb, XtbMethod::GXtb, XtbMethod::GfnFf];
-/// The electronic temperature "Retry at 1000 K" uses.
-pub(crate) const RETRY_TEMPERATURE_K: f64 = 1000.;
+#[cfg(test)]
+pub(crate) use reshiki::calculation_result::RETRY_TEMPERATURE_K;
 /// The default when Max SCF iterations is left blank.
 pub(crate) const DEFAULT_SCF_ITERATIONS: u32 = 250;
-/// ALPB solvents offered first; xtb also accepts these names.
-pub(crate) const SOLVENTS: [&str; 9] = [
-    "water",
-    "methanol",
-    "DMSO",
-    "chloroform",
-    "toluene",
-    "acetone",
-    "acetonitrile",
-    "THF",
-    "hexane",
-];
 pub(crate) use reshiki::XTB_NEAR_DEGENERATE as NEAR_DEGENERATE;
+/// ALPB solvents offered first; xtb also accepts these names.
+pub(crate) use reshiki::science::SOLVENTS;
 
 /// The one-line note under Method, if the method limits the card.
 pub(crate) fn method_note(method: XtbMethod, solvent: bool) -> Option<&'static str> {
@@ -81,42 +35,7 @@ pub(crate) fn method_note(method: XtbMethod, solvent: bool) -> Option<&'static s
     }
 }
 
-/// What one run calculates and how: from the card, a stored result's
-/// Recalculate, or an entry point with the card's last settings.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Config {
-    pub task: Task,
-    pub method: XtbMethod,
-    pub charge: i32,
-    pub unpaired: u32,
-    /// One of [`SOLVENTS`]; `None` for the gas phase and for GFN-FF.
-    pub solvent: Option<&'static str>,
-    /// "xtb 6.8 compatible" numerical conventions.
-    pub xtb68: bool,
-    /// SCF overrides; `None` is the method's default. Always `None` for GFN-FF.
-    pub accuracy: Option<f64>,
-    pub temperature_k: Option<f64>,
-    pub max_iterations: Option<u32>,
-    pub threads: u32,
-    pub tight: bool,
-    /// Drawing atoms the optimizer holds fixed.
-    pub fixed: Vec<u64>,
-}
-
-impl Config {
-    /// The same calculation at the retry electronic temperature, unless it
-    /// already runs that hot (or has no SCF).
-    pub(crate) fn hotter(&self) -> Option<Self> {
-        (electronic(self.method)
-            && self
-                .temperature_k
-                .is_none_or(|kelvin| kelvin < RETRY_TEMPERATURE_K))
-        .then(|| Self {
-            temperature_k: Some(RETRY_TEMPERATURE_K),
-            ..self.clone()
-        })
-    }
-}
+pub(crate) use reshiki::calculation_result::JobConfig as Config;
 
 pub(crate) use reshiki_xtb_jobs::Failure;
 
@@ -187,13 +106,7 @@ pub(super) fn capitalized(text: &str) -> String {
     })
 }
 
-/// "U" for 92.
-pub(crate) fn symbol(z: u8) -> &'static str {
-    reshiki::editing::ELEMENTS
-        .get(usize::from(z).wrapping_sub(1))
-        .copied()
-        .unwrap_or("?")
-}
+pub(crate) use reshiki::xtb_data::symbol;
 
 /// Typed SCF overrides: accuracy, electronic temperature (K), maximum iterations.
 pub(crate) type Scf = (Option<f64>, Option<f64>, Option<u32>);
@@ -205,8 +118,6 @@ pub(crate) type Scf = (Option<f64>, Option<f64>, Option<u32>);
 pub(crate) struct Settings {
     pub task: Task,
     pub method: XtbMethod,
-    /// Last barrier-search choice, shared by reaction cards in this window.
-    pub barrier_method: XtbMethod,
     pub charge: String,
     pub unpaired: String,
     /// One of [`SOLVENTS`]; `None` is the gas phase.
@@ -229,7 +140,6 @@ impl Default for Settings {
         Self {
             task: Task::default(),
             method: XtbMethod::Gfn2Xtb,
-            barrier_method: XtbMethod::Gfn2Xtb,
             charge: String::new(),
             unpaired: String::new(),
             solvent: None,
@@ -342,29 +252,7 @@ impl Settings {
     }
 }
 
-/// The live check under Charge: "94 electrons · multiplicity 1", or why the
-/// numbers cannot describe a molecule with `protons`.
-pub(crate) fn electrons(protons: u32, charge: i32, unpaired: u32) -> Result<String, String> {
-    let count = i64::from(protons) - i64::from(charge);
-    if count < 0 {
-        return Err("The charge leaves fewer than zero electrons".into());
-    }
-    if i64::from(unpaired) > count {
-        return Err(format!("Unpaired electrons must be between 0 and {count}"));
-    }
-    if (count - i64::from(unpaired)) % 2 != 0 {
-        return Err(if count % 2 != 0 {
-            "Odd electron count needs an odd number of unpaired electrons".into()
-        } else {
-            "Even electron count needs an even number of unpaired electrons".into()
-        });
-    }
-    Ok(format!(
-        "{count} electron{} · multiplicity {}",
-        if count == 1 { "" } else { "s" },
-        u64::from(unpaired) + 1
-    ))
-}
+pub(crate) use reshiki::reactions::review::electrons;
 
 /// Hill formula of atomic numbers, e.g. "C8H10N4O2".
 pub(crate) fn formula(numbers: &[u8]) -> String {

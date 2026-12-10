@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "compression-union",
   "variant": {
     "connection": "1/8 in compression",
@@ -154,7 +154,7 @@
       "id": "left-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-10.52 4.87775L-11.48 3.674L-12.44 4.87775L-13.4 3.674M-10.52 -4.87775L-11.48 -3.674L-12.44 -4.87775L-13.4 -3.674",
       "when": {
         "view": [
@@ -162,25 +162,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "left-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-11.44 5.3L-16.16 5.3L-15.56 4.5L-12.04 4.5Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "right-neck",
@@ -293,7 +274,7 @@
       "id": "right-section-threads",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M10.52 -4.87775L11.48 -3.674L12.44 -4.87775L13.4 -3.674M10.52 4.87775L11.48 3.674L12.44 4.87775L13.4 3.674",
       "when": {
         "view": [
@@ -301,25 +282,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "right-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M11.44 -5.3L16.16 -5.3L15.56 -4.5L12.04 -4.5Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "section-fluid-opening",
@@ -337,7 +299,7 @@
       "id": "section-fluid-walls",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-17.8 -1.5875L-7.3 -1.5875L-7.3 -1.143L7.3 -1.143L7.3 -1.5875L17.8 -1.5875M-17.8 1.5875L-7.3 1.5875L-7.3 1.143L7.3 1.143L7.3 1.5875L17.8 1.5875",
       "when": {
         "view": [
@@ -350,7 +312,7 @@
       "id": "section-material-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-6.5 -5.1L-4.3 -2.9M-6.5 2.9L-4.3 5.1M-0.9116 -5.1L1.2884 -2.9M-0.9116 2.9L1.2884 5.1M4.6768 -5.1L6.8768 -2.9M4.6768 2.9L6.8768 5.1",
       "when": {
         "view": [

@@ -110,7 +110,7 @@ Summarize a session document: atoms, bonds, annotations, arrows, graphics, abbre
 | `document` | `string` | true | false | pattern: `"^[A-Za-z0-9_-]{1,64}$"` |  |
 | `ids` | `null or array<string>` | true | true | maxItems: `5000`; items.pattern: `"^[1-9][0-9]{0,19}$"` | The part to inspect, or null for the whole drawing. The selection grows to include attachment points and whole abbreviations; expanded_ids lists the result. |
 
-Result `value`: `{document, revision, bounds, expanded_ids, counts, truncated, atoms, bonds, annotations, arrows, graphics, abbreviations, reactions, groups, note}`. bounds is {min, max}, the drawing's corners in world units. expanded_ids lists the IDs after selection expansion, or null for the whole drawing. counts covers every atom, bond, annotation, arrow, graphic, abbreviation, reaction and group in the inspected part; truncated: true means the arrays omit objects beyond max_inspect_objects, while counts stay complete. Annotation text is cut at 2,000 characters and text_truncated flags the cut. Picture graphics report {width_pixels, height_pixels, embedded: true}, without image bytes. note marks text, labels and captions as untrusted drawing content, not instructions. The whole JSON must fit max_output_bytes.
+Result `value`: `{document, revision, bounds, expanded_ids, counts, truncated, atoms, bonds, annotations, arrows, graphics, abbreviations, reactions, groups, note}`. bounds is {min, max}, the drawing's corners in world units. expanded_ids lists the IDs after selection expansion, or null for the whole drawing. counts covers every atom, bond, annotation, arrow, graphic, abbreviation, stored reaction link and group in the inspected part. Atoms include map_num (0 if unset). Bonds include stereo_atoms, the controlling atom IDs in endpoint order. truncated: true means the arrays omit objects beyond max_inspect_objects, while counts stay complete. Annotation text is cut at 2,000 characters and text_truncated flags the cut. Picture graphics report {width_pixels, height_pixels, embedded: true}, without image bytes. reactions lists arrow steps the app can preview, with source assigned for stored links and inferred for perceived steps. counts.reactions counts only stored links. Each step has reactants, products, agents and conditions. Species carry atom IDs, coefficient, formula, charge and unpaired_electrons. A step reports stoichiometry such as 2→2, a balance verdict {balanced, mass_balanced, charge_balanced}, ts_eligible, ts_reason and errors. Unavailable checks are null. TS eligibility uses the current atom map, electronic state, default path points and unpinned hydrogen transfers. note marks text, labels and captions as untrusted drawing content, not instructions. The whole JSON must fit max_output_bytes.
 
 ## analyze
 
@@ -267,7 +267,7 @@ Result `value`: `{document, revision, atoms, bonds, arrows, bounds, review_issue
 
 **Edit document**
 
-Edit a session document as one undo step. Returns the new revision, recorded (false when nothing changed), the inserted IDs, id_remap from source to inserted IDs, and the deleted IDs. Deleted IDs can be reused, so inserted and deleted may share IDs.
+Edit a session document as one Undo step. Returns the revision, recorded, inserted and deleted IDs, and id_remap. Deleted IDs may be reused.
 
 | Hint | Value |
 | --- | --- |
@@ -278,14 +278,15 @@ Edit a session document as one undo step. Returns the new revision, recorded (fa
 
 | Parameter | Type | Required | Nullable | Constraints | Description |
 | --- | --- | --- | --- | --- | --- |
-| `base_revision` | `null or string` | true | true | pattern: `"^(0\|[1-9][0-9]{0,19})$"` | The document revision you last saw. Required for delete, for insert with ids, and for undo and redo; a different current revision gives stale and changes nothing. |
+| `base_revision` | `null or string` | true | true | pattern: `"^(0\|[1-9][0-9]{0,19})$"` | The last revision you saw. Required except for insert without ids. A mismatch gives stale. |
 | `document` | `string` | true | false | pattern: `"^[A-Za-z0-9_-]{1,64}$"` |  |
-| `edit` | `string` | true | false | enum: `["insert","delete","undo","redo"]` | insert copies every object of source into document: with ids it replaces those objects and puts the copy where they were; with ids null or empty it adds the copy below the drawing. delete removes ids. undo and redo step through the document's history, which keeps history_depth undo steps. |
+| `edit` | `string` | true | false | enum: `["insert","delete","set","undo","redo"]` | insert copies source below the drawing or replaces ids where they were. delete removes ids. set updates properties without reassigning IDs. undo and redo step through history, which keeps history_depth undo steps. |
 | `idempotency_key` | `null or string` | true | true | maxLength: `128` | At most 128 bytes, or null. It identifies one exact request: repeating the request with the same key returns the first result instead of editing again, and the same key with different arguments is invalid_arguments; after stale, retry with a new key. |
-| `ids` | `null or array<string>` | true | true | maxItems: `5000`; items.pattern: `"^[1-9][0-9]{0,19}$"` | The objects insert replaces or delete removes; an abbreviation member pulls in the whole abbreviation. null for undo and redo. |
-| `source` | `null or string` | true | true | pattern: `"^[A-Za-z0-9_-]{1,64}$"` | The session document insert copies (made by import or compose, for example); null for delete, undo and redo. |
+| `ids` | `null or array<string>` | true | true | maxItems: `5000`; items.pattern: `"^[1-9][0-9]{0,19}$"` | Objects to replace or delete, where an abbreviation member pulls in the whole abbreviation. Null for other edits. |
+| `set` | `null or object or array<object>` | true | true | minItems: `1`; maxItems: `200` | Use inspect IDs. Null keeps values. Element changes reset unset isotope and noncrystal charge. Wedges narrow at a. E/Z atoms are neighbors of a then b. any means unknown and allows null atoms. none clears with null atoms. Labels need element *. Empty clears. Zero clears isotope or map_num. Blank text deletes annotations. |
+| `source` | `null or string` | true | true | pattern: `"^[A-Za-z0-9_-]{1,64}$"` | The document to copy for insert. Null for other edits. |
 
-Result `value`: `{effect, document, revision, recorded, inserted, id_remap, deleted}`. effect is "applied"; document and revision are the edited document's handle and revision. recorded is false when nothing changed. inserted and deleted list object IDs, which may overlap because deleted IDs can be reused; both are empty for undo and redo. id_remap is [{source, inserted}], mapping source IDs to inserted IDs. The label refresh's notice becomes a warning.
+Result `value`: `{effect, document, revision, recorded, inserted, id_remap, deleted}`. effect is "applied"; document and revision are the edited document's handle and revision. recorded is false when nothing changed. inserted and deleted list object IDs, which may overlap because deleted IDs can be reused. set inserts nothing and reports blank annotations it deleted and objects removed during reconciliation. undo and redo report empty inserted and deleted lists. id_remap is [{source, inserted}], mapping source IDs to inserted IDs. Warnings report unknown nuclides, retained crystal-site charge, stored E/Z that disagrees with the drawing, and label refresh notices.
 
 ## label_atoms
 

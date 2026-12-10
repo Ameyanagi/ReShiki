@@ -221,7 +221,7 @@ pub(crate) fn ring_stroke_with(
         }
         let axis = Point::new(ab.x / length, ab.y / length);
         // A front double bond's side rail must clear the curve too.
-        let rails = sides.rails(bond);
+        let rails = sides.rails(bond, opacity);
         let (lo, hi) = rails.band();
         // The cut curve's round caps reach back half its width.
         let curve_half = doc.drawing_style.world(style.width_pt) * 0.5;

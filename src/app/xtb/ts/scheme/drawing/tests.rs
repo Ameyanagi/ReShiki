@@ -3,11 +3,11 @@ use crate::app::xtb::{
     self,
     ts::scheme::{
         State,
-        plan::Plan,
+        plan::{self, Plan},
         run::{self, DiscoveredGap, DiscoveredMinimum, DiscoveredSegment, StepOptions, StepValue},
     },
 };
-use reshiki::qcdata::{CalcResult, Status, Task, XtbMethod};
+use reshiki::qcdata::{CalcResult, Status, Task};
 use std::{cell::Cell, sync::Arc};
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,6 +46,7 @@ fn result(frame: &Frame) -> Arc<CalcResult> {
 fn path(count: usize) -> DiscoveredPath {
     let minima: Vec<_> = (0..count)
         .map(|i| DiscoveredMinimum {
+            drawn: None,
             frame: water(i as f64 * 0.01),
             energy_hartree: -5. - i as f64 * 0.01,
             gibbs_correction_hartree: None,
@@ -73,7 +74,7 @@ fn report(path: DiscoveredPath, arrow: u64) -> Report {
         species: vec![],
         steps: vec![Some(StepValue {
             arrow,
-            method: XtbMethod::Gfn2Xtb,
+            level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
             transition_state_requested: true,
             ts: None,
             discovered: Some(path),
@@ -90,7 +91,7 @@ fn report(path: DiscoveredPath, arrow: u64) -> Report {
 
 #[test]
 fn ordered_minima_become_editable_structures_with_shared_explicit_roles() {
-    let (original, _) = Plan::example();
+    let (original, _) = plan::example();
     let mut discovered = path(3);
     discovered.order = vec![2, 0, 1];
     discovered.segments[0].reactant = 2;
@@ -424,13 +425,15 @@ fn imported_physical_atom_order_ignores_auxiliary_attachment_anchors() {
     doc.validate().unwrap();
     assert_eq!(doc.atom(anchor).unwrap().map_num, 0);
     for (index, id) in physical.iter().enumerate() {
-        assert_eq!(doc.atom(*id).unwrap().map_num, (index + 1) as u32);
+        let atom = doc.atom(*id).unwrap();
+        assert_eq!(atom.map_num, (index + 1) as u32);
+        assert_eq!(atom.map_origin, reshiki::document::MapOrigin::Automatic);
     }
     assert_eq!(doc.models[0].frame_positions().len(), frame.numbers.len());
 }
 
 fn app() -> App {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let result = report(path(3), plan.arrows[0]);
     let (mut app, _) = App::new();
     app.tab.busy = false;
@@ -442,7 +445,8 @@ fn app() -> App {
     app.tab.xtb.scheme = Some(State {
         options: vec![StepOptions::default(); plan.steps.len()],
         plan,
-        method: XtbMethod::Gfn2Xtb,
+        endpoint_warning: false,
+        level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
         sheet: false,
         original: None,
         reviews: None,
@@ -462,7 +466,7 @@ fn app() -> App {
 fn placement_preserves_authored_layout_and_is_one_undoable_edit() {
     let mut app = app();
     let before = app.tab.doc.clone();
-    app.xtb_place_discovered_scheme();
+    app.xtb_place_discovered_scheme(PathSource::Scheme);
     assert!(!app.error, "{}", app.status);
     let placed = app.tab.doc.clone();
     assert_eq!(&placed.atoms[..before.atoms.len()], before.atoms);
@@ -485,7 +489,7 @@ fn placement_preserves_authored_layout_and_is_one_undoable_edit() {
     assert_eq!(app.tab.doc, placed);
     // The command explicitly places copies. A repeat adds another complete
     // editable chain and never updates or replaces the previously placed one.
-    app.xtb_place_discovered_scheme();
+    app.xtb_place_discovered_scheme(PathSource::Scheme);
     assert!(!app.error, "{}", app.status);
     assert_eq!(app.tab.doc.models.len(), placed.models.len() + 3);
     assert_eq!(&app.tab.doc.atoms[..placed.atoms.len()], placed.atoms);
@@ -501,10 +505,40 @@ fn no_discovery_and_busy_or_stale_source_cannot_place_a_scheme() {
     let mut app = app();
     let original = app.tab.doc.clone();
     app.tab.busy = true;
-    app.xtb_place_discovered_scheme();
+    app.xtb_place_discovered_scheme(PathSource::Scheme);
     assert_eq!(app.tab.doc, original);
     app.tab.busy = false;
     app.tab.file_epoch += 1;
-    app.xtb_place_discovered_scheme();
+    app.xtb_place_discovered_scheme(PathSource::Scheme);
     assert_eq!(app.tab.doc, original);
+}
+
+#[test]
+fn single_arrow_path_plots_its_complexes_and_keeps_a_gap_without_placing_anything() {
+    let (doc, arrow) = crate::app::xtb::ts::card::tests::hydrogen_transfer();
+    let plan = Plan::single(&doc, arrow).unwrap();
+    let mut path = path(3);
+    path.segments.pop();
+    path.gaps.push(DiscoveredGap {
+        reactant: 1,
+        product: 2,
+        reason: "No further step found within the search limit".into(),
+    });
+    let original = doc.clone();
+    let profile = reshiki::reaction_profile::path::build(
+        &doc,
+        &plan,
+        &report(path, arrow),
+        false,
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(profile.steps.len(), 2);
+    assert!(profile.steps[0].transition.is_some());
+    assert!(profile.steps[1].unresolved && profile.steps[1].transition.is_none());
+    assert_eq!(profile.states[2].label, "I1.1");
+    assert!(
+        (profile.states[2].energy_kcal + 0.01 * reshiki::qcdata::KCAL_PER_HARTREE).abs() < 1e-8
+    );
+    assert_eq!(doc, original);
 }

@@ -4,11 +4,12 @@ use crate::document::{Annotation, Point};
 #[test]
 fn journal_presets_use_publisher_settings() {
     let mut ids = std::collections::HashSet::new();
-    for preset in Preset::ALL {
+    for preset in Preset::ALL.into_iter().chain([Preset::Presentation]) {
         assert!(ids.insert(preset.id()));
         let style: DrawingStyle = serde_json::from_str(preset.json()).unwrap();
         style.validate().unwrap();
         assert_eq!(style.name, preset.to_string());
+        assert_eq!(style.crossing_clearance_pt, 0.8);
     }
     assert_eq!(Preset::Jacs.style(), DrawingStyle::default());
     assert_eq!(Preset::Nature.style().font_family, "Helvetica");
@@ -38,7 +39,13 @@ fn chemdraw_acs_1996_stationery_imports_as_its_preset() {
         <fonttable><font id="3" charset="iso-8859-1" name="Arial"/></fonttable></CDXML>"#;
     let name = std::path::Path::new("ACS Document 1996.cdxml");
     let style = load_bytes(name, xml.as_bytes().to_vec()).unwrap();
-    assert_eq!(style, Preset::Acs1996.style());
+    assert_eq!(
+        style,
+        DrawingStyle {
+            crossing_clearance_pt: 1.1,
+            ..Preset::Acs1996.style()
+        }
+    );
     // Saving it as stationery writes ChemDraw's own numbers back.
     let cds = std::path::Path::new("acs.cds");
     assert_eq!(
@@ -109,6 +116,7 @@ fn crossing_clearance_survives_native_and_cdxml_style_roundtrips() {
 
     for (clearance, attribute) in [
         (1.1, None),
+        (0.8, Some("0.8")),
         (0.35, Some("0.3499999940395355")),
         (0., Some("0.0")),
     ] {
@@ -219,12 +227,13 @@ fn absent_hydrogen_isotope_style_fields_keep_auto_and_reject_unknown_values() {
     use crate::style::HydrogenIsotopes;
 
     let source = include_str!("../../../../assets/drawing_style.json");
-    let defaults = NativeDrawingStyle::defaults().unwrap();
+    let mut defaults = NativeDrawingStyle::defaults().unwrap();
     assert_eq!(defaults.hydrogen_isotopes, HydrogenIsotopes::Auto);
     assert_eq!(
         serde_json::to_string_pretty(&defaults).unwrap(),
         source.trim_end()
     );
+    defaults.crossing_clearance_pt = f64::from(crate::style::LEGACY_CROSSING_CLEARANCE_PT);
     for preset in Preset::ALL.into_iter().chain([Preset::Presentation]) {
         let style = preset.style();
         assert_eq!(style.hydrogen_isotopes, HydrogenIsotopes::Auto);
@@ -320,7 +329,10 @@ fn absent_stereochemistry_style_fields_keep_native_defaults_and_old_assets() {
     let xml = presentation::parse("<CDXML BondLength=\"14.4\"/>").unwrap();
     assert_eq!(
         presentation::drawing_style(xml.root_element()).unwrap(),
-        defaults
+        NativeDrawingStyle {
+            crossing_clearance_pt: f64::from(crate::style::LEGACY_CROSSING_CLEARANCE_PT),
+            ..defaults.clone()
+        }
     );
     assert!(defaults.into_document().unwrap().is_default());
     for preset in Preset::ALL.into_iter().chain([Preset::Presentation]) {

@@ -224,6 +224,8 @@ pub enum Role {
     Detail,
     /// A stroke only, at the ordinary 0.6 pt outline weight (preview format 0).
     Outline,
+    /// A fine stroke only, 0.25 pt (preview format 0): micro tubing, bellows, packing.
+    Fine,
 }
 
 impl Role {
@@ -240,6 +242,14 @@ pub enum StyleKind {
     Shaded,
 }
 
+/// Whether a shape appears in all views, only at full size, or only in browser cards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeDetail {
+    Full,
+    Card,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shape {
@@ -253,6 +263,8 @@ pub struct Shape {
     pub role: Role,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<StyleKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ShapeDetail>,
     /// SVG path data in millimetres.
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,6 +344,9 @@ pub enum Joint {
         poses: BTreeMap<String, BTreeMap<String, Pose>>,
         #[serde(default = "standard")]
         draw: JointDraw,
+        /// Optional bevelled glass drip tip extending below an unseated male cone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        drip_tip: bool,
     },
     /// Rubber, probes, hose barbs, work-tube seals, and metal tube or pipe fittings.
     Plug {
@@ -397,6 +412,10 @@ impl Joint {
             } => taper(size),
             _ => None,
         }
+    }
+    /// Whether this joint draws a bevelled glass drip tip when unseated.
+    pub fn drip_tip(&self) -> bool {
+        matches!(self, Self::Taper { drip_tip: true, .. })
     }
 }
 

@@ -29,6 +29,35 @@ pub(in crate::app) struct Thumbnail {
     palettes: [Palette; 2],
 }
 
+/// A thumbnail's model scene, before its images are made on the UI thread.
+#[derive(Debug)]
+pub(in crate::app) struct Parts {
+    artwork: [Vec<reshiki::scene::Primitive>; 2],
+    lo: World,
+    hi: World,
+    changes: Vec<Change>,
+    palettes: [Palette; 2],
+}
+
+impl Parts {
+    pub(in crate::app) fn finish(self) -> Thumbnail {
+        let Self {
+            artwork,
+            lo,
+            hi,
+            changes,
+            palettes,
+        } = self;
+        Thumbnail {
+            images: artwork.map(|primitives| ModelImage::new(primitives, lo, hi)),
+            lo,
+            hi,
+            changes,
+            palettes,
+        }
+    }
+}
+
 impl Thumbnail {
     /// `bonds` and change pairs use the exact frame atom order. Changed bonds
     /// are shown only as dashed overlays, rather than solid model sticks.
@@ -39,6 +68,30 @@ impl Thumbnail {
         breaking: &[[usize; 2]],
         rotation: [f32; 4],
     ) -> Option<Self> {
+        Self::with_surface(frame, bonds, forming, breaking, rotation, None)
+    }
+
+    /// The same thumbnail with an orbital figure on its model.
+    pub(in crate::app) fn with_surface(
+        frame: &Frame,
+        bonds: &[[usize; 2]],
+        forming: &[[usize; 2]],
+        breaking: &[[usize; 2]],
+        rotation: [f32; 4],
+        surface: Option<reshiki::models3d::surface::Figure>,
+    ) -> Option<Self> {
+        Some(Self::prepare(frame, bonds, forming, breaking, rotation, surface)?.finish())
+    }
+
+    /// The scene work of [`Self::with_surface`], which can run off the UI thread.
+    pub(in crate::app) fn prepare(
+        frame: &Frame,
+        bonds: &[[usize; 2]],
+        forming: &[[usize; 2]],
+        breaking: &[[usize; 2]],
+        rotation: [f32; 4],
+        surface: Option<reshiki::models3d::surface::Figure>,
+    ) -> Option<Parts> {
         frame.validate().ok()?;
         if frame.numbers.is_empty() {
             return None;
@@ -106,6 +159,7 @@ impl Thumbnail {
                     .any(|change| pair == change || pair == &[change[1], change[0]])
             });
         }
+        model.surface = surface;
         doc.models.push(model);
         let artwork = themed_primitives(&mut doc);
         if artwork.iter().any(Vec::is_empty) {
@@ -125,8 +179,8 @@ impl Thumbnail {
         // Keep outlines and the antialiased sphere edges inside the image.
         let lo = lo.offset(-1., -1.);
         let hi = hi.offset(1., 1.);
-        Some(Self {
-            images: artwork.map(|primitives| ModelImage::new(primitives, lo, hi)),
+        Some(Parts {
+            artwork,
             lo,
             hi,
             changes,

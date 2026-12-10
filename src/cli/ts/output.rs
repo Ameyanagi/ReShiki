@@ -16,10 +16,26 @@ fn xyz(text: &mut String, numbers: &[u8], positions: &[f64], comment: &str, anno
     }
 }
 
-fn path_xyz(numbers: &[u8], path: &[Minimum], annotation: &str) -> String {
+fn energy_comment(label: &str, energy: f64) -> String {
+    if energy.is_finite() {
+        format!("{label} E={energy:.8} Eh")
+    } else {
+        label.to_owned()
+    }
+}
+
+fn path_xyz(
+    numbers: &[u8],
+    path: &[Minimum],
+    temperatures_k: &[Option<f64>],
+    annotation: &str,
+) -> String {
     let mut text = String::new();
     for (i, point) in path.iter().enumerate() {
-        let comment = format!("image {} E={:.8} Eh", i + 1, point.energy);
+        let mut comment = energy_comment(&format!("image {}", i + 1), point.energy);
+        if let Some(Some(temperature)) = temperatures_k.get(i) {
+            let _ = write!(comment, " etemp={temperature}K");
+        }
         xyz(&mut text, numbers, &point.positions, &comment, annotation);
     }
     text
@@ -28,20 +44,12 @@ fn path_xyz(numbers: &[u8], path: &[Minimum], annotation: &str) -> String {
 fn irc_xyz(
     numbers: &[u8],
     ts: &Minimum,
-    branches: Option<&[IrcBranch; 2]>,
+    branches: &[IrcBranch; 2],
+    center: &str,
     annotation: &str,
 ) -> String {
     let mut text = String::new();
-    let Some([plus, minus]) = branches else {
-        xyz(
-            &mut text,
-            numbers,
-            &ts.positions,
-            &format!("TS E={:.8} Eh", ts.energy),
-            annotation,
-        );
-        return text;
-    };
+    let [plus, minus] = branches;
     let ((left, left_mode), (right, right_mode)) =
         if (plus.reached, minus.reached) == (Reached::Reactant, Reached::Product) {
             ((plus, "+mode"), (minus, "-mode"))
@@ -68,7 +76,7 @@ fn irc_xyz(
     for point in left.path.iter().rev() {
         frame(point, left_mode);
     }
-    frame(ts, "TS");
+    frame(ts, center);
     for point in &right.path {
         frame(point, right_mode);
     }
@@ -83,7 +91,9 @@ mod report {
     use super::*;
     use crate::cli::{args::Ts, host::CliError, io};
     use reshiki_io::{qc_input::write_orca_hess, qcdata::Frame};
-    use reshiki_optimize::ts::{IMAGINARY_CM1, ReactiveStart, SaddleReason, TsReport};
+    use reshiki_optimize::ts::{
+        Event, IMAGINARY_CM1, ReactiveStart, SaddleReason, TsError, TsReport,
+    };
     use reshiki_xtb_worker::protocol::{Engine, Method};
     use serde_json::json;
     use std::{
@@ -93,15 +103,20 @@ mod report {
     };
 
     use crate::cli::ts::{geometry::MovingHydrogen, worker::HessianAnalysis};
+    use crate::xtb_pool::{ScfSummary, ScfTrace};
 
-    const OUTPUTS: [&str; 7] = [
+    const OUTPUTS: [&str; 11] = [
         "reactant.xyz",
         "product.xyz",
         "ts.xyz",
+        "candidate.xyz",
         "path.xyz",
         "irc.xyz",
+        "candidate-irc.xyz",
         "ts.hess",
+        "candidate.hess",
         "report.json",
+        "irc-path.json",
     ];
 
     fn resolve_destination(path: &Path) -> std::io::Result<PathBuf> {
@@ -168,6 +183,250 @@ mod report {
         Ok(())
     }
 
+    fn write_report(command: &Ts, report: serde_json::Value) -> Result<(), String> {
+        let mut text = report.to_string();
+        text.push('\n');
+        let mut written = None;
+        if let Some(dir) = &command.out_dir {
+            let path = dir.join("report.json");
+            io::write_output(&path, text.as_bytes(), false)?;
+            written = Some(resolve(&path)?);
+        }
+        if let Some(path) = &command.json
+            && written != Some(resolve(path)?)
+        {
+            io::write_output(path, text.as_bytes(), false)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::cli::ts) struct PartialRun {
+        stage: &'static str,
+        pub numbers: Vec<u8>,
+        pub scf: ScfTrace,
+        pub exporting: bool,
+        image_index: Option<usize>,
+        endpoints: [EndpointSnapshot; 2],
+        band: Vec<Minimum>,
+        band_temperatures_k: Vec<Option<f64>>,
+        iteration: Option<usize>,
+        rejected_saddle: bool,
+    }
+
+    #[derive(Default)]
+    struct EndpointSnapshot {
+        point: Option<Minimum>,
+        relaxed: bool,
+        electronic_temperature_k: Option<f64>,
+    }
+
+    impl Default for PartialRun {
+        fn default() -> Self {
+            Self {
+                stage: "input",
+                numbers: Vec::new(),
+                scf: ScfTrace::default(),
+                exporting: false,
+                image_index: None,
+                endpoints: Default::default(),
+                band: Vec::new(),
+                band_temperatures_k: Vec::new(),
+                iteration: None,
+                rejected_saddle: false,
+            }
+        }
+    }
+
+    impl PartialRun {
+        pub fn enter(&mut self, stage: &'static str) {
+            self.stage = stage;
+            self.scf.enter(stage);
+        }
+
+        pub fn search_error(&mut self, command: &Ts, error: TsError) -> CliError {
+            if let TsError::Image { index, .. } = &error {
+                self.image_index = Some(*index);
+            }
+            self.rejected_saddle = matches!(error, TsError::InvalidSaddle(_));
+            let reason = match &error {
+                TsError::CollapsedEndpoints { .. } if command.target_method() != Method::Gxtb => {
+                    format!("{error}. Try --keep-endpoints or a different starting complex.")
+                }
+                TsError::CollapsedEndpoints { .. } if command.refine.is_some() => {
+                    format!("target-method {error}. Try a different starting complex.")
+                }
+                TsError::CollapsedEndpoints { .. } => {
+                    format!("{error}. Try a different starting complex.")
+                }
+                _ => error.to_string(),
+            };
+            CliError::Failed(reason)
+        }
+
+        pub fn save_endpoints(&mut self, positions: [Option<Vec<f64>>; 2], relaxed: [bool; 2]) {
+            for ((snapshot, positions), relaxed) in
+                self.endpoints.iter_mut().zip(positions).zip(relaxed)
+            {
+                snapshot.point = positions.map(|positions| Minimum {
+                    positions,
+                    energy: f64::NAN,
+                });
+                snapshot.relaxed = relaxed;
+            }
+        }
+
+        pub fn endpoints_relaxed(&self) -> [bool; 2] {
+            self.endpoints.each_ref().map(|endpoint| endpoint.relaxed)
+        }
+
+        fn endpoint_temperatures(&self) -> [Option<f64>; 2] {
+            self.endpoints
+                .each_ref()
+                .map(|endpoint| endpoint.electronic_temperature_k)
+        }
+
+        pub fn path_temperatures(&self, points: usize) -> Vec<Option<f64>> {
+            if self.band_temperatures_k.len() == points {
+                return self.band_temperatures_k.clone();
+            }
+            let mut temperatures = vec![None; points];
+            if let [reactant, .., product] = temperatures.as_mut_slice() {
+                [*reactant, *product] = self.endpoint_temperatures();
+            }
+            temperatures
+        }
+
+        pub fn observe(&mut self, event: Event<'_>, save_band: bool) {
+            match event {
+                Event::Stage(stage) => self.enter(stage.key()),
+                Event::PreparedEndpoint {
+                    product,
+                    minimum,
+                    relaxed,
+                    electronic_temperature_k,
+                } => {
+                    let [reactant, product_endpoint] = &mut self.endpoints;
+                    let endpoint = if product { product_endpoint } else { reactant };
+                    endpoint.point = Some(minimum.clone());
+                    endpoint.relaxed |= relaxed;
+                    endpoint.electronic_temperature_k = electronic_temperature_k;
+                }
+                Event::Band {
+                    iteration,
+                    positions,
+                    energies,
+                    electronic_temperatures_k,
+                } if save_band => {
+                    self.iteration = Some(iteration);
+                    self.band = positions
+                        .iter()
+                        .cloned()
+                        .zip(energies.iter().copied())
+                        .map(|(positions, energy)| Minimum { positions, energy })
+                        .collect();
+                    self.band_temperatures_k = electronic_temperatures_k.to_vec();
+                    let endpoint_temperatures = self.endpoint_temperatures();
+                    if let [reactant, .., product] = self.band_temperatures_k.as_mut_slice() {
+                        [*reactant, *product] = endpoint_temperatures;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        pub fn write_failure(&self, command: &Ts, reason: &str) -> Result<(), String> {
+            if command.out_dir.is_none() && command.json.is_none() {
+                return Ok(());
+            }
+            let candidate = self
+                .rejected_saddle
+                .then(|| {
+                    self.band
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .take(self.band.len().saturating_sub(2))
+                        .filter(|(_, point)| point.energy.is_finite())
+                        .max_by(|(_, a), (_, b)| a.energy.total_cmp(&b.energy))
+                })
+                .flatten();
+            if let Some(dir) = &command.out_dir {
+                fs::create_dir_all(dir)
+                    .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+                let annotation = format!(" method={} verification=failed", command.method_key());
+                for (snapshot, name) in self.endpoints.iter().zip(["reactant", "product"]) {
+                    if let Some(point) = &snapshot.point {
+                        let mut text = String::new();
+                        let comment = energy_comment(name, point.energy);
+                        xyz(
+                            &mut text,
+                            &self.numbers,
+                            &point.positions,
+                            &comment,
+                            &annotation,
+                        );
+                        io::write_output(&dir.join(format!("{name}.xyz")), text.as_bytes(), false)?;
+                    }
+                }
+                if !self.band.is_empty() {
+                    let text = path_xyz(
+                        &self.numbers,
+                        &self.band,
+                        &self.band_temperatures_k,
+                        &annotation,
+                    );
+                    io::write_output(&dir.join("path.xyz"), text.as_bytes(), false)?;
+                }
+                if let Some((image, point)) = candidate {
+                    let mut text = String::new();
+                    let comment = energy_comment(
+                        &format!("Highest interior NEB image {}", image + 1),
+                        point.energy,
+                    );
+                    xyz(
+                        &mut text,
+                        &self.numbers,
+                        &point.positions,
+                        &comment,
+                        &format!(" method={} verification=path-seed", command.method_key()),
+                    );
+                    io::write_output(&dir.join("candidate.xyz"), text.as_bytes(), false)?;
+                }
+            }
+            write_report(
+                command,
+                json!({
+                    "schema_version": 2,
+                    "status": "failed",
+                    "verified": false,
+                    "operation": if command.refine.is_some() { "refine" } else { "search" },
+                    "stage": self.stage,
+                    "image_index": self.image_index,
+                    "failure_reason": reason,
+                    "candidate": candidate.map(|(image, point)| json!({
+                        "kind": "highest_neb_image",
+                        "image": image + 1,
+                        "energy_eh": point.energy,
+                        "numbers": self.numbers,
+                        "positions_bohr": point.positions,
+                    })),
+                    "endpoints_relaxed": self.endpoints_relaxed(),
+                    "settings": {
+                        "method": command.method_key(),
+                        "solvent": command.solvent(),
+                        "charge": command.charge,
+                        "uhf": command.uhf,
+                        "scf": reshiki_xtb_jobs::scf::ts_settings(command.scf.clone().unwrap_or_default()),
+                    },
+                    "neb": {"iteration": self.iteration},
+                    "scf_retried_evaluations": self.scf.summary().by_stage,
+                    "path_energies_eh": self.band.iter().map(|image| image.energy).collect::<Vec<_>>(),
+                    "path_electronic_temperatures_k": self.band_temperatures_k,
+                }),
+            )
+        }
+    }
+
     pub(in crate::cli::ts) struct Summary<'a> {
         pub command: &'a Ts,
         pub numbers: &'a [u8],
@@ -183,6 +442,9 @@ mod report {
         pub moving_hydrogens: Vec<MovingHydrogen>,
         pub reactive_start: Option<ReactiveStart>,
         pub source_report: Option<&'a serde_json::Value>,
+        pub scf: ScfSummary,
+        pub endpoints_relaxed: [bool; 2],
+        pub path_temperatures_k: Vec<Option<f64>>,
     }
 
     fn imaginary(frequencies: &[f64]) -> usize {
@@ -293,8 +555,18 @@ mod report {
             let reverse = (ts - product) * reshiki_optimize::KCAL_PER_HARTREE;
             let trace = retained_irc_trace_detail(source)
                 .map_or_else(String::new, |detail| format!(" · {detail}"));
+            // The Level block's spelling of the source's solvent: "DMSO", not "dmso".
+            let solvent = source
+                .pointer("/settings/solvent/name")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|name| {
+                    crate::science::SOLVENTS
+                        .into_iter()
+                        .find(|solvent| solvent.eq_ignore_ascii_case(name))
+                })
+                .map_or_else(String::new, |solvent| format!(" · {solvent}"));
             writeln!(out,
-                "Retained GFN2-xTB · forward {forward:.2} kcal/mol · reverse {reverse:.2} kcal/mol · one imaginary mode in both checks · IRC connects reactant and product{trace}"
+                "Retained GFN2-xTB{solvent} · forward {forward:.2} kcal/mol · reverse {reverse:.2} kcal/mol · one imaginary mode in both checks · IRC connects reactant and product{trace}"
             ).map_err(CliError::Stdout)?;
         }
         Ok(())
@@ -325,11 +597,22 @@ mod report {
                         .map(|reason| format!("IRC failed: {reason}"))
                 })
                 .or_else(|| {
-                    skipped_irc_reason(
+                    let reason = skipped_irc_reason(
                         self.report.saddle_converged,
                         self.report.saddle_reason,
                         self.report.imaginary,
-                    )
+                    )?;
+                    let images = self.command.images;
+                    let finer = crate::qcdata::finer_ts_images(images);
+                    if (!self.report.saddle_converged
+                        || self.report.saddle_reason != SaddleReason::Stationary)
+                        && self.command.refine.is_none()
+                        && self.report.neb_converged
+                        && finer > images
+                    {
+                        return Some(format!("{reason} · try a finer band with --images {finer}"));
+                    }
+                    Some(reason)
                 })
                 .or_else(|| {
                     let reached = self
@@ -347,14 +630,13 @@ mod report {
                         ))
                     .then(|| "IRC did not connect the reactant and product".into())
                 })
-        }
-
-        fn barriers_allowed(&self) -> bool {
-            self.command.target_method() != Method::Gxtb || self.failure_reason().is_none()
+                .or_else(|| self.scf.verification_warning())
         }
 
         pub fn write_table(&self, out: &mut dyn Write) -> Result<(), CliError> {
             let report = &self.report;
+            let failure = self.failure_reason();
+            let verified = failure.is_none();
             let irc = match &report.irc {
                 Some(branches @ [plus, minus]) => {
                     let mut text = if report.connects {
@@ -412,17 +694,28 @@ mod report {
             if let Some(source) = self.source_report {
                 write_retained(source, out)?;
             }
-            let barrier = if self.barriers_allowed() {
+            let barrier = if verified {
                 format!(
                     "forward {:.2} kcal/mol · reverse {:.2} kcal/mol",
                     report.forward_barrier_kcal(),
                     report.reverse_barrier_kcal()
                 )
+            } else if let Some(stage) = self.scf.verification_stage()
+                && failure == self.scf.verification_warning()
+            {
+                format!("unavailable · SCF retry settings used during {stage}")
             } else {
-                "unavailable · g-xTB candidate is unverified".into()
+                format!(
+                    "unavailable · {} candidate is unverified",
+                    self.command.method_label()
+                )
             };
             let path = if self.command.refine.is_some() {
-                format!("R / TS / P profile · saddle {saddle} {} steps", self.steps)
+                let center = if verified { "TS" } else { "candidate" };
+                format!(
+                    "R / {center} / P profile · saddle {saddle} {} steps",
+                    self.steps
+                )
             } else {
                 format!(
                     "{} images · NEB {neb} {} iterations · saddle {saddle} {} steps",
@@ -431,18 +724,26 @@ mod report {
                     self.steps
                 )
             };
+            let (headline, energy_label) = if verified {
+                ("Transition state", "TS")
+            } else {
+                ("Unverified candidate", "Candidate")
+            };
             writeln!(
                 out,
-                "Transition state · {} · {} {}/{} · charge {} · uhf {}\n\
+                "{headline} · {} · {} {}/{} · charge {} · uhf {}\n\
 Reactant      {:.8} Eh\n\
 Product       {:.8} Eh\n\
-TS            {:.8} Eh\n\
+{energy_label:14}{:.8} Eh\n\
 Barrier       {barrier}\n\
 Imaginary     {} · {} ({worker_check})\n\
 IRC           {irc}\n\
 Path          {path}\n\
 Work          {} gradients · {} Hessians · {:.1} s",
-                self.command.method_label(),
+                match self.command.solvent {
+                    Some(solvent) => format!("{} · {solvent}", self.command.method_label()),
+                    None => self.command.method_label().into(),
+                },
                 self.engine.name,
                 self.engine.version,
                 self.engine.rev,
@@ -463,31 +764,16 @@ Work          {} gradients · {} Hessians · {:.1} s",
         pub fn write_files(&self) -> Result<(), String> {
             if let Some(dir) = &self.command.out_dir {
                 self.write_structures(dir)?;
-                self.write_json(&dir.join("report.json"))?;
             }
-            if let Some(path) = &self.command.json {
-                let already_written = self
-                    .command
-                    .out_dir
-                    .as_ref()
-                    .map(|dir| resolve(&dir.join("report.json")))
-                    .transpose()?
-                    == Some(resolve(path)?);
-                if !already_written {
-                    self.write_json(path)?;
-                }
+            if self.command.out_dir.is_some() || self.command.json.is_some() {
+                write_report(self.command, self.json())?;
             }
             Ok(())
         }
 
-        fn write_json(&self, path: &Path) -> Result<(), String> {
-            let mut text = self.json().to_string();
-            text.push('\n');
-            io::write_output(path, text.as_bytes(), false)
-        }
-
         fn write_structures(&self, dir: &Path) -> Result<(), String> {
             let report = &self.report;
+            let verified = self.failure_reason().is_none();
             let frame = Frame {
                 numbers: self.numbers.to_vec(),
                 positions_angstrom: report
@@ -507,12 +793,14 @@ Work          {} gradients · {} Hessians · {:.1} s",
             let hessian = self
                 .worker_check
                 .as_ref()
-                .map_or(&report.hessian, |analysis| &analysis.hessian);
+                .map_or(report.hessian.as_slice(), |analysis| {
+                    analysis.hessian.as_slice()
+                });
             let hessian = write_orca_hess(&frame, hessian).map_err(|error| error.to_string())?;
             let annotation = format!(
                 " method={} verification={}",
                 self.command.method_key(),
-                if self.failure_reason().is_none() {
+                if verified {
                     "verified"
                 } else {
                     "unverified-candidate"
@@ -534,34 +822,148 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 .first()
                 .filter(|&&f| f < -IMAGINARY_CM1)
                 .map_or_else(|| "none".into(), |f| format!("{f:.1} cm-1"));
-            let outputs = [
-                single(
-                    &report.reactant,
-                    format!("Reactant E={:.8} Eh", report.reactant.energy),
-                ),
-                single(
-                    &report.product,
-                    format!("Product E={:.8} Eh", report.product.energy),
-                ),
-                single(
-                    &report.ts,
+            let (filename, center, comment) = if verified {
+                (
+                    "ts.xyz",
+                    "TS",
                     format!("TS E={:.8} Eh imaginary={imaginary}", report.ts.energy),
+                )
+            } else {
+                (
+                    "candidate.xyz",
+                    "Unverified candidate",
+                    energy_comment("Unverified candidate", report.ts.energy),
+                )
+            };
+            let outputs = [
+                (
+                    "reactant.xyz",
+                    single(
+                        &report.reactant,
+                        energy_comment("Reactant", report.reactant.energy),
+                    ),
                 ),
-                path_xyz(self.numbers, &report.path, &annotation),
-                irc_xyz(self.numbers, &report.ts, report.irc.as_ref(), &annotation),
-                hessian,
+                (
+                    "product.xyz",
+                    single(
+                        &report.product,
+                        energy_comment("Product", report.product.energy),
+                    ),
+                ),
+                (filename, single(&report.ts, comment)),
+                (
+                    "path.xyz",
+                    path_xyz(
+                        self.numbers,
+                        &report.path,
+                        &self.path_temperatures_k,
+                        &annotation,
+                    ),
+                ),
             ];
             fs::create_dir_all(dir)
                 .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
-            for (name, text) in OUTPUTS.into_iter().zip(outputs) {
+            for (name, text) in outputs {
                 io::write_output(&dir.join(name), text.as_bytes(), false)?;
             }
+            let hessian_file = if verified {
+                "ts.hess"
+            } else {
+                "candidate.hess"
+            };
+            io::write_output(&dir.join(hessian_file), hessian.as_bytes(), false)?;
+            if let Some(branches) = &report.irc {
+                let irc_file = if verified {
+                    "irc.xyz"
+                } else {
+                    "candidate-irc.xyz"
+                };
+                let text = irc_xyz(self.numbers, &report.ts, branches, center, &annotation);
+                io::write_output(&dir.join(irc_file), text.as_bytes(), false)?;
+            }
+            if let Some(text) = self.irc_path(&frame)? {
+                io::write_output(&dir.join("irc-path.json"), text.as_bytes(), false)?;
+            }
             Ok(())
+        }
+
+        /// The IRC as the app keeps it for its Path tab, with the level and bond
+        /// changes `path-orbitals` needs: the same path, settings and pairs.
+        fn irc_path(&self, frame: &Frame) -> Result<Option<String>, String> {
+            let report = &self.report;
+            // A refinement's band is the source's GFN2-xTB band, as the app's g-xTB retry.
+            let has_neb_band = self.command.refine.is_none()
+                && report.path.first() == Some(&report.reactant)
+                && report.path.last() == Some(&report.product);
+            let Some(path) = crate::path_orbitals::irc::ordered_irc(report, frame, has_neb_band)?
+            else {
+                return Ok(None);
+            };
+            let (form, break_) = if self.command.form.is_empty() && self.command.break_.is_empty() {
+                let bonds = |positions: &[f64]| {
+                    reshiki_optimize::ts::bonds(self.numbers, positions)
+                        .map(std::collections::BTreeSet::from_iter)
+                        .map_err(|error| error.to_string())
+                };
+                let (reactant, product) = (
+                    bonds(&report.reactant.positions)?,
+                    bonds(&report.product.positions)?,
+                );
+                let one_based =
+                    |pairs: std::collections::btree_set::Difference<'_, (usize, usize)>| {
+                        pairs.map(|&(i, j)| (i + 1, j + 1)).collect()
+                    };
+                (
+                    one_based(product.difference(&reactant)),
+                    one_based(reactant.difference(&product)),
+                )
+            } else {
+                (self.command.form.clone(), self.command.break_.clone())
+            };
+            let settings = reshiki_io::qcdata::XtbSettings {
+                method: self.command.target_method().xtb_method(),
+                conventions: reshiki_io::qcdata::XtbConventions::Axtb,
+                solvent: self.command.solvent(),
+                electronic_temperature_k: None,
+                accuracy: None,
+                max_iterations: None,
+                scf_retries: Vec::new(),
+                gfnff: None,
+                threads: Some(1),
+                convergence: None,
+                fixed_atoms: Vec::new(),
+            };
+            let pairs = |pairs: Vec<(usize, usize)>| -> Vec<[usize; 2]> {
+                pairs.into_iter().map(|(i, j)| [i, j]).collect()
+            };
+            let sidecar = crate::path_orbitals::irc::Sidecar::new(
+                self.failure_reason().is_none(),
+                settings,
+                (pairs(form), pairs(break_)),
+                path,
+            );
+            let mut text = serde_json::to_string(&sidecar).map_err(|error| error.to_string())?;
+            text.push('\n');
+            Ok(Some(text))
         }
 
         fn json(&self) -> serde_json::Value {
             let report = &self.report;
             let method = self.command.method_key();
+            let failure = self.failure_reason();
+            let stage = failure.as_ref().map(|_| {
+                if self.worker_failure_reason().is_some() {
+                    "frequencies"
+                } else if !report.saddle_converged {
+                    "saddle"
+                } else if report.imaginary != 1 {
+                    "frequencies"
+                } else if failure == self.scf.verification_warning() {
+                    self.scf.verification_stage().unwrap_or("irc")
+                } else {
+                    "irc"
+                }
+            });
             let [plus, minus] = report.irc_diagnostics();
             let [plus_energies, minus_energies] =
                 report.irc.as_ref().map_or([None; 2], |branches| {
@@ -583,15 +985,20 @@ Work          {} gradients · {} Hessians · {:.1} s",
             };
             json!({
                 "schema_version": 2,
-                "verified": self.failure_reason().is_none(),
+                "status": if failure.is_some() { "failed" } else { "ok" },
+                "stage": stage,
+                "image_index": null,
+                "endpoints_relaxed": self.endpoints_relaxed,
+                "verified": failure.is_none(),
                 "operation": if self.command.refine.is_some() { "refine" } else { "search" },
                 "engine": self.engine,
                 "settings": {
                     "method": method,
                     "conventions": "axtb",
-                    "solvent": null,
+                    "solvent": self.command.solvent(),
                     "charge": self.command.charge,
                     "uhf": self.uhf,
+                    "scf": reshiki_xtb_jobs::scf::ts_settings(self.command.scf.clone().unwrap_or_default()),
                     "images": self.command.images,
                     "workers": if self.command.refine.is_some() { 1 } else { self.command.workers },
                     "threads_per_worker": 1,
@@ -605,14 +1012,16 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "units": "hartree",
                     "reactant": report.reactant.energy,
                     "product": report.product.energy,
-                    "ts": report.ts.energy,
+                    "ts": failure.is_none().then_some(report.ts.energy),
+                    "candidate": failure.is_some().then_some(report.ts.energy),
                 },
                 "barriers": {
                     "method": method,
                     "units": "kcal/mol",
-                    "verified": self.failure_reason().is_none(),
-                    "forward": self.barriers_allowed().then(|| report.forward_barrier_kcal()),
-                    "reverse": self.barriers_allowed().then(|| report.reverse_barrier_kcal()),
+                    "verified": failure.is_none(),
+                    "reason": failure.as_deref(),
+                    "forward": failure.is_none().then(|| report.forward_barrier_kcal()),
+                    "reverse": failure.is_none().then(|| report.reverse_barrier_kcal()),
                 },
                 "methods": {
                     "energies": method,
@@ -633,7 +1042,8 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "method": method,
                     "reactant": report.reactant.positions,
                     "product": report.product.positions,
-                    "ts": report.ts.positions,
+                    "ts": failure.is_none().then_some(&report.ts.positions),
+                    "candidate": failure.is_some().then_some(&report.ts.positions),
                 },
                 "source_result": self.source_report,
                 "source_seed": (self.command.from.is_some() && self.source_report.is_none()).then(|| json!({
@@ -648,7 +1058,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
                 "worker_check_error": self.worker_failure_reason(),
                 "hessian_source": if self.worker_check.is_ok() { "worker" } else { "engine" },
                 "imaginary_count": report.imaginary,
-                "failure_reason": self.failure_reason(),
+                "failure_reason": failure,
                 "irc_error": report.irc_error.as_ref().map(ToString::to_string),
                 "irc": (plus.is_some() || minus.is_some()).then(|| json!({
                     "method": method,
@@ -656,7 +1066,9 @@ Work          {} gradients · {} Hessians · {:.1} s",
                     "minus": minus.map(|trace| branch(trace, minus_energies)),
                 })),
                 "connects": report.connects,
+                "scf_retried_evaluations": self.scf.by_stage,
                 "path_energies_eh": report.path.iter().map(|image| image.energy).collect::<Vec<_>>(),
+                "path_electronic_temperatures_k": self.path_temperatures_k,
                 "neb": {"method": method, "performed": self.command.refine.is_none(), "converged": report.neb_converged, "iterations": self.iterations},
                 "saddle": {
                     "method": method,
@@ -706,7 +1118,7 @@ Work          {} gradients · {} Hessians · {:.1} s",
 }
 
 #[cfg(feature = "xtb")]
-pub(super) use report::{Summary, check_destinations, write_retained};
+pub(super) use report::{PartialRun, Summary, check_destinations, write_retained};
 
 #[cfg(test)]
 mod tests {
@@ -744,12 +1156,17 @@ mod tests {
             path_length: 0.15,
             gradient_calls: 5,
         };
-        let path = path_xyz(&numbers, &[reactant, ts.clone(), product], "");
+        let path = path_xyz(
+            &numbers,
+            &[reactant, ts.clone(), product],
+            &[Some(300.), Some(1000.), None],
+            "",
+        );
         assert_eq!(
             path.lines().skip(1).step_by(4).collect::<Vec<_>>(),
             [
-                "image 1 E=-3.00000000 Eh",
-                "image 2 E=-1.00000000 Eh",
+                "image 1 E=-3.00000000 Eh etemp=300K",
+                "image 2 E=-1.00000000 Eh etemp=1000K",
                 "image 3 E=-2.00000000 Eh",
             ]
         );
@@ -757,7 +1174,7 @@ mod tests {
         assert_eq!(read.numbers, numbers);
         assert_eq!(read.positions, [[0., 0., 0.], [0., 0., 1.0583544211]]);
         let branches = [plus, minus];
-        let irc = irc_xyz(&numbers, &ts, Some(&branches), "");
+        let irc = irc_xyz(&numbers, &ts, &branches, "TS", "");
         assert_eq!(
             irc.lines().skip(1).step_by(4).collect::<Vec<_>>(),
             [
@@ -779,10 +1196,10 @@ mod tests {
                 ..minus
             },
         ];
-        let irc = irc_xyz(&numbers, &ts, Some(&unlabelled), "");
+        let irc = irc_xyz(&numbers, &ts, &unlabelled, "Unverified candidate", "");
         assert_eq!(irc.lines().nth(1), Some("-mode E=-2.00000000 Eh"));
         assert_eq!(irc.lines().count(), 20);
-        assert_eq!(irc_xyz(&numbers, &ts, None, "").lines().count(), 4);
+        assert!(irc.contains("Unverified candidate E=-1.00000000 Eh"));
     }
 
     #[test]
@@ -807,7 +1224,7 @@ mod tests {
                 branch(plus_steps, -1., Reached::Reactant),
                 branch(minus_steps, 1., Reached::Product),
             ];
-            let text = irc_xyz(&numbers, &ts, Some(&branches), "");
+            let text = irc_xyz(&numbers, &ts, &branches, "TS", "");
             let file = reshiki_io::qcread::read("irc.xyz", text.as_bytes()).unwrap();
             // The neutral/lowest-spin assumption is existing XYZ metadata
             // behavior. In particular, no frames were dropped by the reader.

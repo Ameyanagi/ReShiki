@@ -23,11 +23,13 @@ enum Completion {
     /// Xtb(Event | Palette(Exported)): a calculation's progress and finish,
     /// and the results table's export.
     Xtb,
+    /// Cube(Built), which releases the shared mesh worker slot.
+    CubeMesh,
     /// Exported.
     Export,
     /// FigureExported.
     FigureExport,
-    /// GifExport(Picked | Finished), handled by the export dialog.
+    /// Encoder availability, file picking and worker completion for the export dialog.
     #[cfg(not(target_arch = "wasm32"))]
     GifExport,
     /// Printing(Prepared | Finished).
@@ -91,6 +93,9 @@ enum Completion {
     /// MacFiles(Open), the native file-open receipt.
     #[cfg(target_os = "macos")]
     MacFiles,
+    /// Agent(Request), answered before tab routing and modal gates.
+    #[cfg(not(target_arch = "wasm32"))]
+    Agent,
 }
 
 impl Completion {
@@ -127,6 +132,7 @@ impl Completion {
             | Self::Updates
             | Self::Accessibility
             | Self::Recovery
+            | Self::CubeMesh
             | Self::PngPreview => Owner::App,
             #[cfg(not(target_arch = "wasm32"))]
             Self::GifExport => Owner::App,
@@ -134,6 +140,8 @@ impl Completion {
             Self::Desktop => Owner::App,
             #[cfg(target_os = "macos")]
             Self::MacFiles => Owner::App,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Agent => Owner::App,
         }
     }
 }
@@ -237,10 +245,11 @@ fn admission(completion: Completion) -> Admission {
         // early_results_gate handles Templates, and discards Generic while any of these modals
         // is open (generic_expansion_blocked), so no modal gate sees them.
         Completion::Templates | Completion::Generic => NOWHERE,
-        // Handled in App::update or update_front before any gate.
+        // Handled before modal admission.
         Completion::OfficePrepared
         | Completion::Accessibility
         | Completion::Recovery
+        | Completion::CubeMesh
         | Completion::PngPreview => NOWHERE,
         #[cfg(not(target_arch = "wasm32"))]
         Completion::GifExport => NOWHERE,
@@ -248,6 +257,8 @@ fn admission(completion: Completion) -> Admission {
         Completion::Desktop => NOWHERE,
         #[cfg(target_os = "macos")]
         Completion::MacFiles => NOWHERE,
+        #[cfg(not(target_arch = "wasm32"))]
+        Completion::Agent => NOWHERE,
     }
 }
 
@@ -287,7 +298,8 @@ fn completion(message: &Message) -> Option<Completion> {
             | super::recovery_manager::Action::RestoreAll
             | super::recovery_manager::Action::Discard
             | super::recovery_manager::Action::ConfirmDiscard
-            | super::recovery_manager::Action::Close => None,
+            | super::recovery_manager::Action::Close
+            | super::recovery_manager::Action::DismissReceipt => None,
             #[cfg(not(target_arch = "wasm32"))]
             super::recovery_manager::Action::OpenFolder => None,
         },
@@ -299,6 +311,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Close
                 | Action::Section(..)
                 | Action::Query(..)
+                | Action::ClearQuery
                 | Action::NewCanvas(..)
                 | Action::DrawingUnit(..)
                 | Action::EnergyUnit(..)
@@ -347,6 +360,9 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ResolutionMenu(..)
                 | Action::ExportEditable(..)
                 | Action::ExportBackground(..)
+                | Action::ExportModel(..)
+                | Action::StlOptions(..)
+                | Action::StlSize(..)
                 | Action::Chemical(..)
                 | Action::ChemicalMenu(..)
                 | Action::RefreshProperties
@@ -370,6 +386,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Predict(..)
                 | Action::ToggleCollapsed
                 | Action::ToggleDetails
+                | Action::ToggleSources
                 | Action::TogglePlot
                 | Action::ToggleLabels
                 | Action::LabelMode(..)
@@ -546,6 +563,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Open
                 | Action::Connect
                 | Action::SetupHelp(..)
+                | Action::CopySignInCommand
                 | Action::ImageExample
                 | Action::Input(..)
                 | Action::Paste { .. }
@@ -727,6 +745,12 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::EngineDone { .. } | Message::EngineFinished { .. } => Some(Completion::Engine),
         Message::Opened(..) => Some(Completion::Opened),
         Message::FilePrepared(..) => Some(Completion::FilePrepared),
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Orca(super::files::orca::Action::Finished(..)) => Some(Completion::FilePrepared),
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Orca(super::files::orca::Action::Cancel(..)) => None,
+        Message::Cube(super::cube::Action::Built(..)) => Some(Completion::CubeMesh),
+        Message::Cube(super::cube::Action::Edit(..)) => None,
         Message::OfficePrepared(..) => Some(Completion::OfficePrepared),
         #[cfg(any(windows, target_os = "linux"))]
         Message::Desktop(action) => {
@@ -745,7 +769,23 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Open(..) => Some(Completion::MacFiles),
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::Agent(action) => match action {
+            super::agent::Action::Request(..) => Some(Completion::Agent),
+            super::agent::Action::Answer { .. }
+            | super::agent::Action::Banner(..)
+            | super::agent::Action::Scope(..)
+            | super::agent::Action::PickScope(..)
+            | super::agent::Action::Pill
+            | super::agent::Action::ClosePopover
+            | super::agent::Action::HidePopover
+            | super::agent::Action::Armed
+            | super::agent::Action::Revoke(..)
+            | super::agent::Action::Disconnect(..) => None,
+        },
         Message::Saved(..) => Some(Completion::Save),
+        #[cfg(not(target_arch = "wasm32"))]
+        Message::SaveAsPicked(..) | Message::SaveAsPath(..) => None,
         Message::Exported(..) | Message::QcExport(super::qc_export::Action::Saved(..)) => {
             Some(Completion::Export)
         }
@@ -754,10 +794,27 @@ fn completion(message: &Message) -> Option<Completion> {
         Message::GifExport(action) => {
             use super::gif_export::Action;
             match action {
-                Action::Picked(..) | Action::Finished(..) => Some(Completion::GifExport),
+                #[cfg(any(
+                    windows,
+                    target_os = "linux",
+                    all(test, feature = "xtb", target_os = "macos")
+                ))]
+                Action::Mp4Available(..) => Some(Completion::GifExport),
+                Action::Picked(..) | Action::Finished(..) | Action::CloseTimeout(..) => {
+                    Some(Completion::GifExport)
+                }
                 Action::OpenIrc
                 | Action::OpenMode
                 | Action::OpenProfile
+                | Action::Replace
+                | Action::OpenOrbitals
+                | Action::Separate(_)
+                | Action::Spin(_)
+                | Action::Speed(_)
+                | Action::OpenPath(_)
+                | Action::Background(_)
+                | Action::Turntable(_)
+                | Action::Orbital(_)
                 | Action::Format(_)
                 | Action::Size(_)
                 | Action::Transparent(_)
@@ -772,22 +829,34 @@ fn completion(message: &Message) -> Option<Completion> {
             match action {
                 #[cfg(not(target_arch = "wasm32"))]
                 Action::Event(..) | Action::Search(..) => Some(Completion::Xtb),
+                Action::Esp(super::xtb::esp::Action::Done(..)) => Some(Completion::Xtb),
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::Esp(super::xtb::esp::Action::Progress(..)) => Some(Completion::Xtb),
                 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
                 Action::TsEvent(..)
+                | Action::Ts(super::xtb::ts::Action::Walsh(
+                    super::xtb::ts::walsh::Action::Done(..)
+                    | super::xtb::ts::walsh::Action::Progress(..),
+                ))
                 | Action::Ts(super::xtb::ts::Action::Scheme(
                     super::xtb::ts::scheme::Action::Event(_),
+                ))
+                | Action::Ts(super::xtb::ts::Action::Scan(
+                    super::xtb::ts::wh::Action::Progress(..) | super::xtb::ts::wh::Action::Done(..),
                 )) => Some(Completion::Xtb),
                 Action::Ts(super::xtb::ts::Action::Scheme(
                     super::xtb::ts::scheme::Action::Next(_),
                 )) => Some(Completion::Mapping),
                 Action::Ts(super::xtb::ts::Action::ReviewSheet(
-                    super::xtb::ts::review::Action::Ready(..),
+                    super::xtb::ts::review::Action::Ready(..)
+                    | super::xtb::ts::review::Action::Remapped(..),
                 )) => Some(Completion::Mapping),
                 Action::Page(..)
                 | Action::Task(..)
                 | Action::Charge(..)
                 | Action::Unpaired(..)
                 | Action::Solvent(..)
+                | Action::Level(..)
                 | Action::HoldFixed(..)
                 | Action::Tight(..)
                 | Action::Threads(..)
@@ -802,6 +871,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Retry
                 | Action::RunAgain
                 | Action::ResetRetry
+                | Action::RetryScf(..)
                 | Action::CopyDetails
                 | Action::Cancel
                 | Action::ApplyAnyway
@@ -809,15 +879,26 @@ fn completion(message: &Message) -> Option<Completion> {
                 Action::Palette(
                     super::xtb::palette::Action::Exported(..)
                     | super::xtb::palette::Action::IrcExported(..)
-                    | super::xtb::palette::Action::IrExported(..),
+                    | super::xtb::palette::Action::IrExported(..)
+                    | super::xtb::palette::Action::UvExported(..),
                 ) => Some(Completion::Xtb),
-                Action::Conformers(..) | Action::Palette(..) | Action::Ts(..) => None,
+                // Path orbital work finishes in the drawing that asked for it.
+                Action::Ts(super::xtb::ts::Action::OrbitalDiagram(
+                    super::xtb::ts::orbital_diagram::Action::Surface(..)
+                    | super::xtb::ts::orbital_diagram::Action::Pictures(..)
+                    | super::xtb::ts::orbital_diagram::Action::Labels(..)
+                    | super::xtb::ts::orbital_diagram::Action::Settle,
+                )) => Some(Completion::Xtb),
+                Action::Conformers(..) | Action::Esp(..) | Action::Palette(..) | Action::Ts(..) => {
+                    None
+                }
                 Action::Vibrations(super::xtb::VibrationsAction::CaptionCopied(..)) => {
                     Some(Completion::Clipboard)
                 }
                 Action::Orbitals(
                     super::xtb::orbitals::Action::Computed(..)
-                    | super::xtb::orbitals::Action::Built(..),
+                    | super::xtb::orbitals::Action::Built(..)
+                    | super::xtb::orbitals::Action::Localizing(..),
                 ) => Some(Completion::Xtb),
                 Action::Orbitals(..) => None,
                 #[cfg(not(target_arch = "wasm32"))]
@@ -825,16 +906,34 @@ fn completion(message: &Message) -> Option<Completion> {
                     Some(Completion::Xtb)
                 }
                 Action::Vibrations(..) => None,
+                // Like path orbitals, pictures finish in the drawing that asked.
+                Action::UvVis(
+                    super::xtb::uv_vis::Action::Copied(..)
+                    | super::xtb::uv_vis::Action::FileChosen(..)
+                    | super::xtb::uv_vis::Action::Surface(..)
+                    | super::xtb::uv_vis::Action::Drawn(..),
+                ) => Some(Completion::Xtb),
+                Action::UvVis(..) => None,
             }
         }
         Message::FigureExported(..) => Some(Completion::FigureExport),
+        Message::FileFeedback(super::files::feedback::Action::ExportWriteFailed(_, export)) => {
+            Some(
+                if matches!(export.kind, super::figure_export::Kind::Figure) {
+                    Completion::FigureExport
+                } else {
+                    Completion::Export
+                },
+            )
+        }
         Message::ExportReady(export) | Message::SaveExport(_, export) => Some(match export.kind {
             super::figure_export::Kind::Figure => Completion::FigureExport,
             super::figure_export::Kind::Structure => Completion::Export,
             super::figure_export::Kind::Nmr => Completion::Nmr,
             super::figure_export::Kind::Xtb
             | super::figure_export::Kind::Irc
-            | super::figure_export::Kind::Ir => Completion::Xtb,
+            | super::figure_export::Kind::Ir
+            | super::figure_export::Kind::Uv => Completion::Xtb,
         }),
         // Tab wraps a routed message; its inner message is classified where it is delivered.
         Message::Tab(..) => None,
@@ -902,6 +1001,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::Help(..)
         | Message::Commands(..)
         | Message::OpenShortcutExamples
+        | Message::OpenScanExample(_)
         | Message::Viewport(..)
         | Message::ResizeInspector(..)
         | Message::Canvas(..)
@@ -962,6 +1062,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::Export(..)
         | Message::ExportAgain
         | Message::ExportFigure(..)
+        | Message::ExportSelectionFigure(..)
         | Message::CopySmiles
         | Message::CopyAnalysis
         | Message::CopyChemicalText
@@ -994,6 +1095,7 @@ fn completion(message: &Message) -> Option<Completion> {
         | Message::Tick
         | Message::Restore
         | Message::DismissRecovery
+        | Message::FileFeedback(..)
         | Message::Charge(..)
         | Message::Isotope(..)
         | Message::ApplyIsotope

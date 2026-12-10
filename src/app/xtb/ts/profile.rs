@@ -1,23 +1,33 @@
 //! Place a reaction result on the drawing and keep its linked figure current.
-use super::{card::ReactionAnswer, energy::EndpointResult, irc, optimized_reactant_energy, view};
+use super::scheme::PathSource;
+use super::{card::ReactionAnswer, irc};
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
+use iced::{
+    Element, Length,
+    widget::{column, row, text},
+};
 use reshiki::document::{Document, Point};
 use reshiki::graphics::{
-    EnergyProfile, EnergyProfileGeometry, EnergyProfileModels, EnergyProfileSample,
-    EnergyProfileState, EnergyProfileStateKind as Kind, EnergyProfileStep, EnergyUnit, Graphic,
-    GraphicStyle,
+    EnergyProfile, EnergyProfileGeometry, EnergyProfileModels, EnergyProfileSample, EnergyUnit,
+    Graphic, GraphicStyle,
 };
-use reshiki::qcdata::{CalcResult, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
-use reshiki::reactions::{self, Reaction, Role};
+use reshiki::qcdata::{CalcResult, KCAL_PER_HARTREE};
+#[cfg(any(test, not(target_arch = "wasm32")))]
+pub(in crate::app) use reshiki::reaction_profile::source_reaction_prefix;
+pub(in crate::app) use reshiki::reaction_profile::source_reactions;
+use reshiki::reaction_profile::{self, irc_trace, iter_irc_points};
+pub(in crate::app) use reshiki::reaction_profile::{IrcSample, source_key, state};
+use reshiki::reactions::{self, Reaction};
 use reshiki::scene;
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Edit {
     Models(EnergyProfileModels),
     Unlink,
+    SetZero(usize),
 }
 
 pub(in crate::app) fn edit_message(id: u64, edit: Edit) -> Message {
@@ -26,157 +36,114 @@ pub(in crate::app) fn edit_message(id: u64, edit: Edit) -> Message {
     )))
 }
 
-/// Hash the role chemistry and correspondence in drawing order. Atom
-/// positions and first-seen stereo group labels survive paste renumbering.
-pub(in crate::app) fn source_key(doc: &Document, reaction: &Reaction) -> String {
-    let mut mapped = [HashMap::<u32, Vec<usize>>::new(), HashMap::new()];
-    let mut stereo_groups = HashMap::new();
-    let roles = Role::ALL.map(|role| {
-        let mut participants: Vec<_> = reaction
-            .participants(role)
-            .iter()
-            .map(|participant| {
-                let atoms: Vec<_> = doc
-                    .atoms
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, atom)| participant.atoms.contains(&atom.id))
-                    .collect();
-                (atoms, participant.coefficient)
-            })
-            .collect();
-        participants.sort_by_key(|(atoms, _)| atoms.first().map(|(i, _)| *i));
-        let side = match role {
-            Role::Reactant => Some(&mut mapped[0]),
-            Role::Product => Some(&mut mapped[1]),
-            Role::Agent => None,
-        };
-        if let Some(side) = side {
-            for (i, (_, atom)) in participants.iter().flat_map(|(atoms, _)| atoms).enumerate() {
-                if atom.map_num != 0 {
-                    side.entry(atom.map_num).or_default().push(i);
-                }
-            }
-        }
-        participants
-            .into_iter()
-            .map(|(atoms, coefficient)| {
-                let ids: Vec<_> = atoms.iter().map(|(_, atom)| atom.id).collect();
-                let baseline =
-                    reshiki::science::baseline_with_stereo_groups(doc, &ids, |mut group| {
-                        let next = stereo_groups.len() as u32 + 1;
-                        group.number = *stereo_groups.entry(group).or_insert(next);
-                        group
-                    });
-                (coefficient, baseline)
-            })
-            .collect::<Vec<_>>()
-    });
-    let [reactants, mut products] = mapped;
-    let mut pairs: Vec<_> = reactants
-        .into_iter()
-        .filter_map(|(map, atoms)| Some((atoms, products.remove(&map)?)))
-        .collect();
-    pairs.sort_unstable();
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(roles, pairs)).unwrap_or_default())
-    )
+pub(in crate::app) fn zero_controls(
+    figure: &EnergyProfile,
+    prefix: &str,
+    action: impl Fn(usize) -> Message,
+) -> Element<'static, Message> {
+    let label = figure
+        .reference
+        .as_ref()
+        .map_or("First reactants", |r| r.label.as_str());
+    let mut controls = column![text(format!("Energy zero · {label}")).size(11)].spacing(4);
+    for (index, state) in figure.states.iter().enumerate() {
+        let selected = figure.reference.as_ref().and_then(|r| r.state) == Some(index);
+        controls = controls.push(
+            row![
+                text(state.label.clone()).size(11).width(Length::Fill),
+                crate::app::workspace::accessible_command(
+                    format!("{prefix}-zero-{index}"),
+                    format!("Set {} as energy zero", state.label),
+                    "Set as zero",
+                )
+                .padding([2, 6])
+                .on_press_maybe((!selected).then(|| action(index))),
+            ]
+            .spacing(4),
+        );
+    }
+    controls.into()
 }
 
+#[cfg(test)]
 pub(in crate::app) fn source_current(doc: &Document, profile: &EnergyProfile) -> bool {
     source_reactions(doc, profile).is_some()
 }
 
-/// Resolve every authored step before treating a linked figure as current.
-/// Version 43 figures may carry only a chemistry key for a later step.
-pub(in crate::app) fn source_reactions(
-    doc: &Document,
-    profile: &EnergyProfile,
-) -> Option<Vec<Reaction>> {
-    let reactions = source_reaction_prefix(doc, profile);
-    (reactions.len() == profile.steps.len() && !reactions.is_empty()).then_some(reactions)
+#[derive(Default)]
+pub(in crate::app::xtb) struct SourceCache {
+    stamp: Option<(u64, u64)>,
+    cycles: BTreeMap<u64, Option<Arc<Document>>>,
+    figures: BTreeMap<u64, CachedSources>,
 }
 
-/// A stale later step may still leave earlier, independently verified scheme
-/// highlights available. Refreshes require the complete sequence above.
-pub(in crate::app) fn source_reaction_prefix(
-    doc: &Document,
-    profile: &EnergyProfile,
-) -> Vec<Reaction> {
-    if profile.steps.is_empty() {
-        return vec![];
-    }
-    // Before format 44, inferred roles used reactions::preview even for a
-    // scheme. Its end-side inference can include a molecule above the shaft
-    // as a reactant/product where the newer scheme preview calls it an agent.
-    // Resolve against the roles that produced the saved key so playback also
-    // highlights the saved participants until a rerun replaces the figure.
-    let legacy = profile.steps.iter().all(|step| step.source.is_none());
-    let preview = |id, key: &str| {
-        let matches = |reaction: &Reaction| source_key(doc, reaction) == key;
-        if profile.steps.len() > 1 {
-            let current = super::scheme::plan::preview(doc, id).ok().filter(matches);
-            if current.is_some() || !legacy {
-                return current;
-            }
-        }
-        reactions::preview(doc, id).ok().filter(matches)
-    };
-    let Some(first) = profile
-        .source
-        .and_then(|id| preview(id, &profile.source_key))
-    else {
-        return vec![];
-    };
-    let first_arrow = first.arrow;
-    let mut reactions = vec![first];
-    let mut visited = BTreeSet::from([first_arrow]);
-    for step in profile.steps.iter().skip(1) {
-        let Some(key) = step.source_key.as_deref() else {
-            break;
-        };
-        if let Some(id) = step.source {
-            let Some(reaction) = preview(id, key) else {
-                break;
+struct CachedSources {
+    prefix: Arc<[Reaction]>,
+    current: Option<bool>,
+}
+
+impl SourceCache {
+    fn at(&mut self, stamp: (u64, u64)) {
+        if self.stamp != Some(stamp) {
+            *self = Self {
+                stamp: Some(stamp),
+                ..Self::default()
             };
-            if !visited.insert(id) && reactions.last().is_some_and(|last| last.arrow != id) {
-                break;
-            }
-            reactions.push(reaction);
-            continue;
         }
-        // Older figures have no arrow ID. Resolve only an unambiguous match.
-        let candidates: Vec<_> = doc
-            .arrows
-            .iter()
-            .filter(|arrow| !visited.contains(&arrow.id))
-            .filter_map(|arrow| preview(arrow.id, key))
-            .collect();
-        let side = |reaction: &Reaction, role| {
-            reaction
-                .participants(role)
-                .iter()
-                .flat_map(|part| part.atoms.iter().copied())
-                .collect::<BTreeSet<_>>()
-        };
-        let Some(current) = reactions.last() else {
-            break;
-        };
-        let products = side(current, Role::Product);
-        let connected: Vec<_> = candidates
-            .iter()
-            .filter(|candidate| !side(candidate, Role::Reactant).is_disjoint(&products))
-            .collect();
-        let next = match (connected.as_slice(), candidates.as_slice()) {
-            ([reaction], _) => (*reaction).clone(),
-            ([], [reaction]) => reaction.clone(),
-            _ => break,
-        };
-        visited.insert(next.arrow);
-        reactions.push(next);
     }
-    reactions
+
+    fn cycle(&mut self, doc: &Document, id: u64) -> Option<Arc<Document>> {
+        self.cycles
+            .entry(id)
+            .or_insert_with(|| {
+                reshiki::cycles::steps::calculation_reactions(doc, id)
+                    .ok()
+                    .map(|(drawing, _)| Arc::new(drawing))
+            })
+            .clone()
+    }
+
+    fn figure_cycle(&mut self, doc: &Document, profile: &EnergyProfile) -> Option<Arc<Document>> {
+        if profile.cycle_steps.is_empty() {
+            return None;
+        }
+        self.cycle(doc, profile.source?)
+    }
+
+    fn prefix(&mut self, doc: &Document, id: u64, profile: &EnergyProfile) -> Arc<[Reaction]> {
+        if let Some(cached) = self.figures.get(&id) {
+            return cached.prefix.clone();
+        }
+        let cycle = self.figure_cycle(doc, profile);
+        let prefix: Arc<[Reaction]> =
+            reaction_profile::source_reaction_prefix_from(doc, profile, cycle.as_deref()).into();
+        self.figures.insert(
+            id,
+            CachedSources {
+                prefix: prefix.clone(),
+                current: None,
+            },
+        );
+        prefix
+    }
+
+    fn current(
+        &mut self,
+        doc: &Document,
+        id: u64,
+        profile: &EnergyProfile,
+    ) -> Option<Arc<[Reaction]>> {
+        let prefix = self.prefix(doc, id, profile);
+        if let Some(current) = self.figures.get(&id).and_then(|cached| cached.current) {
+            return current.then_some(prefix);
+        }
+        let cycle = self.figure_cycle(doc, profile);
+        let current = reaction_profile::matches_sources(doc, profile, cycle.as_deref(), &prefix);
+        if let Some(cached) = self.figures.get_mut(&id) {
+            cached.current = Some(current);
+        }
+        current.then_some(prefix)
+    }
 }
 
 fn profile(doc: &Document, id: u64) -> Option<&EnergyProfile> {
@@ -187,53 +154,74 @@ fn profile(doc: &Document, id: u64) -> Option<&EnergyProfile> {
         .as_deref()
 }
 
-/// Keep the authored frame and appearance on the same graphic during a rerun.
-fn refresh(doc: &mut Document, fresh: EnergyProfile) {
-    for placed in doc
-        .graphics
-        .iter_mut()
-        .filter_map(|g| g.energy_profile.as_deref_mut())
-    {
-        if placed.linked
-            && placed.steps.len() == 1
-            && placed.source == fresh.source
-            && placed.source_key == fresh.source_key
-        {
-            placed.relink(fresh.clone());
+impl App {
+    pub(in crate::app::xtb) fn note_profile_zero_reset(&mut self) {
+        if !self.status.is_empty() {
+            self.status.push_str(" · ");
+        }
+        self.status
+            .push_str("The plotted states changed. The profile uses its default zero.");
+    }
+
+    pub(super) fn xtb_cycle_drawing(&self, id: u64) -> Option<Arc<Document>> {
+        let mut cache = self.tab.xtb.profile_sources.borrow_mut();
+        cache.at((self.tab.file_epoch, self.tab.revision));
+        cache.cycle(&self.tab.doc, id)
+    }
+
+    pub(in crate::app) fn xtb_placed_profile_reactions(
+        &self,
+        id: u64,
+        figure: &EnergyProfile,
+    ) -> Option<Arc<[Reaction]>> {
+        let mut cache = self.tab.xtb.profile_sources.borrow_mut();
+        cache.at((self.tab.file_epoch, self.tab.revision));
+        cache.current(&self.tab.doc, id, figure)
+    }
+
+    pub(in crate::app) fn xtb_placed_profile_prefix(
+        &self,
+        id: u64,
+        figure: &EnergyProfile,
+    ) -> Arc<[Reaction]> {
+        let mut cache = self.tab.xtb.profile_sources.borrow_mut();
+        cache.at((self.tab.file_epoch, self.tab.revision));
+        cache.prefix(&self.tab.doc, id, figure)
+    }
+
+    pub(super) fn xtb_profile_reactions(&self, figure: &EnergyProfile) -> Option<Arc<[Reaction]>> {
+        if let Some(graphic) = self.tab.doc.graphics.iter().find(|graphic| {
+            graphic
+                .energy_profile
+                .as_deref()
+                .is_some_and(|profile| std::ptr::eq(profile, figure))
+        }) {
+            self.xtb_placed_profile_reactions(graphic.id, figure)
+        } else {
+            source_reactions(&self.tab.doc, figure).map(Arc::from)
         }
     }
-}
 
-fn linked_reaction(doc: &Document, arrow: u64) -> Option<Reaction> {
-    let linked = doc
-        .graphics
-        .iter()
-        .filter_map(|g| g.energy_profile.as_deref())
-        .any(|profile| profile.linked && profile.steps.len() == 1 && profile.source == Some(arrow));
-    linked
-        .then(|| reactions::preview(doc, arrow).ok())
-        .flatten()
-}
-
-impl App {
     pub(super) fn xtb_place_energy_profile(&mut self, arrow: Option<u64>) {
         if self.tab.busy || self.tab.drawing_edit_active() {
             return;
         }
-        if arrow.is_none() && self.xtb_scheme_selected() && self.xtb_scheme_profile_available() {
-            self.xtb_place_scheme_profile();
-            return;
-        }
-        if arrow.is_none()
-            && let Some(graphic) = self.selected_energy_profile()
-            && graphic
-                .energy_profile
-                .as_ref()
-                .is_some_and(|profile| profile.steps.len() > 1)
+        if self.xtb_scheme_result_selected()
+            && self.xtb_scheme_profile_available()
+            && arrow.is_none_or(|arrow| self.xtb_referenced_arrow_profile(arrow))
         {
-            self.select_energy_profile(graphic.id);
+            self.xtb_place_path_profile(PathSource::Scheme);
             return;
         }
+        let selected_path = self
+            .selected_energy_profile()
+            .filter(|g| {
+                arrow.is_none()
+                    && g.energy_profile
+                        .as_deref()
+                        .is_some_and(|p| p.steps.len() > 1)
+            })
+            .map(|g| g.id);
         let arrow = arrow
             .or_else(|| self.selected_reaction_arrow().map(|arrow| arrow.id))
             .or_else(|| match self.tab.selected.as_slice() {
@@ -242,6 +230,30 @@ impl App {
                 _ => None,
             })
             .or_else(|| self.xtb_review_target());
+        if let Some(arrow) = arrow
+            && let Some(result) = self.xtb_ts_card_result(arrow).found().cloned()
+        {
+            self.xtb_restore_single_path(&result);
+            if self.xtb_single_path_for(&result) {
+                if let Some(id) = selected_path {
+                    self.xtb_select_single_path_profile(id);
+                    return;
+                }
+                // The arrow card can show newer endpoint energies after a failed rerun.
+                if self
+                    .xtb_resolve_reaction(&self.tab.doc, arrow, None)
+                    .batch
+                    .is_none()
+                {
+                    self.xtb_place_path_profile(PathSource::Single);
+                    return;
+                }
+            }
+        }
+        if let Some(id) = selected_path {
+            self.select_energy_profile(id);
+            return;
+        }
         let doc = &self.tab.doc;
         let Some(reaction) = arrow.and_then(|id| reactions::preview(doc, id).ok()) else {
             self.status = "Select a reaction arrow with a calculated energy".into();
@@ -285,9 +297,14 @@ impl App {
         self.error = false;
         self.changed(before);
         if !self.error {
-            self.select_energy_profile(id);
-            self.status = "Placed the energy profile · ⌘Z removes it".into();
+            self.xtb_finish_energy_profile_placement(id);
         }
+    }
+
+    pub(in crate::app::xtb) fn xtb_finish_energy_profile_placement(&mut self, id: u64) {
+        self.xtb_end_preview();
+        self.select_placed_figure(vec![id]);
+        self.status = format!("Placed the energy profile · {} removes it", undo_key());
     }
 
     pub(in crate::app::xtb) fn select_energy_profile(&mut self, id: u64) {
@@ -325,6 +342,11 @@ impl App {
                 );
             }
             Edit::Unlink => profile.unlink(),
+            Edit::SetZero(index) => {
+                if !profile.set_zero(index) {
+                    return;
+                }
+            }
         }
         self.error = false;
         self.changed(before);
@@ -338,7 +360,10 @@ impl App {
                 .iter()
                 .filter_map(|g| {
                     let p = g.energy_profile.as_deref()?;
-                    (p.linked && p.unit != unit && source_current(doc, p)).then_some(g.id)
+                    (p.linked
+                        && p.unit != unit
+                        && app.xtb_placed_profile_reactions(g.id, p).is_some())
+                    .then_some(g.id)
                 })
                 .collect();
             if ids.is_empty() {
@@ -356,105 +381,27 @@ impl App {
         });
     }
 
-    fn xtb_saved_energy_profile(
-        &self,
-        doc: &Document,
-        reaction: &Reaction,
-        result: &CalcResult,
-        presentation: view::Presentation,
-        energy: f64,
-    ) -> Option<EnergyProfile> {
-        let [reactant, product] = self.xtb_reaction_label(reaction.arrow).endpoint_names();
-        let mut states = vec![state(Kind::Reactant, reactant, 0.)];
-        let mut samples = vec![];
-        if let Some(barrier) = presentation.refined_kcal.filter(|e| e.is_finite()) {
-            states.push(state(Kind::TransitionState, "TS‡".into(), barrier));
-            if let Some(reference) = optimized_reactant_energy(result)
-                && let Some(path) = irc::saved(result)
-            {
-                samples = irc_samples(path, reference, barrier, energy);
-            }
-        }
-        states.push(state(Kind::Product, product, energy));
-        let mut profile =
-            self.make_energy_profile(doc, reaction, presentation.method, states, samples);
-        if let Some((models, rotation)) = super::thumbnails::profile_geometry(doc, result) {
-            profile.rotation = rotation;
-            let [r, ts, p] = models;
-            let [reactant, middle @ .., product] = profile.states.as_mut_slice() else {
-                return None;
-            };
-            reactant.geometry = Some(r);
-            if let [transition] = middle {
-                transition.geometry = Some(ts);
-            }
-            product.geometry = Some(p);
-        }
-        Some(profile)
-    }
-
-    fn xtb_endpoint_energy_profile(
-        &self,
-        doc: &Document,
-        reaction: &Reaction,
-        EndpointResult { totals, frames }: EndpointResult<'_>,
-    ) -> EnergyProfile {
-        let [reactant, product] = self.xtb_reaction_label(reaction.arrow).endpoint_names();
-        let mut states = vec![
-            state(Kind::Reactant, reactant, 0.),
-            state(Kind::Product, product, totals.energy),
-        ];
-        for (state, frames) in states.iter_mut().zip(frames) {
-            state.geometry = super::thumbnails::profile_side(&frames);
-        }
-        self.make_energy_profile(doc, reaction, totals.method.label().into(), states, vec![])
-    }
-
-    fn make_energy_profile(
-        &self,
-        doc: &Document,
-        reaction: &Reaction,
-        method: String,
-        states: Vec<EnergyProfileState>,
-        irc: Vec<EnergyProfileSample>,
-    ) -> EnergyProfile {
-        let to = states.len() - 1;
-        let step = EnergyProfileStep {
-            unresolved: false,
-            from: 0,
-            to,
-            transition: (to == 2).then_some(1),
-            source: None,
-            source_key: None,
-            irc,
-        };
-        let mut profile = EnergyProfile::new(
-            reaction.arrow,
-            source_key(doc, reaction),
-            method,
-            states,
-            vec![step],
-        );
-        profile.unit = self.appearance.energy_unit;
-        profile
-    }
-
     fn xtb_resolved_profile(
         &self,
         doc: &Document,
         reaction: &Reaction,
         answer: ReactionAnswer<'_>,
     ) -> Option<EnergyProfile> {
-        if let Some(batch) = answer.batch {
-            return Some(self.xtb_endpoint_energy_profile(doc, reaction, batch));
-        }
-        let result = answer.result.filter(|_| !answer.stale)?;
-        self.xtb_saved_energy_profile(
+        reaction_profile::arrow_profile(
             doc,
             reaction,
-            result,
-            answer.presentation?,
-            answer.endpoint_energy?,
+            reaction_profile::Answer {
+                search: answer.result.map(Arc::as_ref),
+                stale: answer.stale,
+                refined_kcal: answer
+                    .presentation
+                    .as_ref()
+                    .and_then(|view| view.refined_kcal),
+                batch: answer.batch.as_ref(),
+            },
+            self.xtb_species_batches(doc, reaction.arrow),
+            || self.xtb_reaction_label(reaction.arrow).endpoint_names(),
+            self.appearance.energy_unit,
         )
     }
 
@@ -463,59 +410,76 @@ impl App {
         doc: &mut Document,
         arrow: u64,
         finishing_serial: Option<u64>,
-    ) {
-        let Some(reaction) = linked_reaction(doc, arrow) else {
-            return;
+    ) -> bool {
+        let Some(reaction) = reaction_profile::linked_reaction(doc, arrow) else {
+            return false;
         };
         let answer = self.xtb_resolve_reaction(doc, arrow, finishing_serial);
-        // An unsuccessful search or refinement can leave the card on an older result.
-        let new_answer = if finishing_serial.is_some() {
-            answer.batch.is_some()
-        } else {
-            answer
-                .result
-                .zip(doc.science.results.last())
-                .is_some_and(|(shown, stored)| Arc::ptr_eq(shown, &stored.result))
-        };
+        let new_answer = reaction_profile::is_new_arrow_answer(
+            doc,
+            answer.result,
+            finishing_serial.is_some(),
+            answer.batch.as_ref(),
+        );
         if new_answer && let Some(fresh) = self.xtb_resolved_profile(doc, &reaction, answer) {
-            refresh(doc, fresh);
+            return reaction_profile::refresh_arrow(doc, fresh);
         }
+        false
     }
 
-    pub(super) fn xtb_follow_energy_batch_profile(&mut self, arrow: u64) {
+    /// After a species batch on `arrow`: its energies saved with the searches
+    /// it answers and the placed profile refreshed, joining the last
+    /// species' Undo step when `continuing`.
+    pub(super) fn xtb_follow_energy_batch_profile(
+        &mut self,
+        arrow: u64,
+        unverified_searches: &[Weak<CalcResult>],
+        continuing: bool,
+    ) {
         let doc = &self.tab.doc;
-        if let Some(reaction) = linked_reaction(doc, arrow)
-            && let Some(batch) = self.xtb_resolve_reaction(doc, arrow, None).batch
-        {
-            let fresh = self.xtb_endpoint_energy_profile(doc, &reaction, batch);
-            let before = doc.clone();
-            refresh(&mut self.tab.doc, fresh);
-            if self.tab.doc != before {
-                let status = self.status.clone();
-                self.changed(before);
-                if !self.error {
-                    self.status = status;
+        let answer = self.xtb_resolve_reaction(doc, arrow, None);
+        let Some(batch) = &answer.batch else {
+            return;
+        };
+        let mut next = doc.clone();
+        let mut save_error = batch
+            .record_for_searches(&mut next.science, unverified_searches)
+            .err();
+        // A current 2→2 search whose reference these species now are saves
+        // them, so a reopened drawing gives the card the same barrier as the
+        // profile.
+        for (search, batch) in reshiki::reaction_energy::separated_updates(
+            doc,
+            arrow,
+            |result| self.xtb_ts_result_stale_in(doc, result),
+            |result| self.xtb_separated_batch(doc, arrow, result),
+        ) {
+            if let Err(reason) = batch.record_separated(&mut next.science, search) {
+                save_error.get_or_insert(reason);
+            }
+        }
+        // Through the resolver, so a placed 2→2 profile keeps its saddle
+        // when these species are not its reference.
+        let reset = reaction_profile::linked_reaction(doc, arrow).is_some_and(|reaction| {
+            self.xtb_resolved_profile(doc, &reaction, answer)
+                .is_some_and(|fresh| reaction_profile::refresh_arrow(&mut next, fresh))
+        });
+        if next != *doc {
+            let status = self.status.clone();
+            self.xtb_follow_results(&next);
+            let before = std::mem::replace(&mut self.tab.doc, next);
+            self.changed_continuing(before, continuing);
+            if !self.error {
+                self.status = status;
+                if reset {
+                    self.note_profile_zero_reset();
                 }
             }
         }
-    }
-}
-
-pub(in crate::app::xtb) fn state(
-    kind: Kind,
-    label: String,
-    energy_kcal: f64,
-) -> EnergyProfileState {
-    let mut label = label.replace(char::is_control, " ");
-    if label.len() > 256 {
-        label.truncate(label.floor_char_boundary(253));
-        label.push('…');
-    }
-    EnergyProfileState {
-        kind,
-        label,
-        energy_kcal,
-        geometry: None,
+        if let Some(reason) = save_error {
+            self.status = format!("Could not save the reaction energy with the drawing. {reason}");
+            self.error = true;
+        }
     }
 }
 
@@ -523,13 +487,6 @@ pub(in crate::app::xtb) fn state(
 pub(in crate::app) struct ProfileIrc {
     result: Arc<CalcResult>,
     pub samples: Vec<IrcSample>,
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::app) struct IrcSample {
-    pub point: EnergyProfileSample,
-    pub coordinate: f64,
-    pub frame: usize,
 }
 
 impl ProfileIrc {
@@ -555,7 +512,7 @@ impl App {
         // Match its full geometry and trace below, step by step.
         let resolved = profile
             .source
-            .filter(|_| profile.steps.len() == 1 && source_current(doc, profile))
+            .filter(|_| profile.steps.len() == 1 && self.xtb_profile_reactions(profile).is_some())
             .and_then(|arrow| self.xtb_resolve_reaction(doc, arrow, None).result);
         let transient = self.xtb_scheme_profile_results(profile);
         profile
@@ -622,91 +579,6 @@ impl App {
     }
 }
 
-pub(in crate::app::xtb) fn irc_samples(
-    path: &IrcPath,
-    reference: f64,
-    barrier: f64,
-    product: f64,
-) -> Vec<EnergyProfileSample> {
-    irc_trace(path, reference, barrier).map_or_else(Vec::new, |trace| {
-        iter_irc_points(
-            &trace,
-            [
-                EnergyProfileSample {
-                    x: 0.,
-                    energy_kcal: 0.,
-                },
-                EnergyProfileSample {
-                    x: 1.,
-                    energy_kcal: product,
-                },
-            ],
-        )
-        .collect()
-    })
-}
-
-fn iter_irc_points(
-    trace: &[IrcSample],
-    [from, to]: [EnergyProfileSample; 2],
-) -> impl Iterator<Item = EnergyProfileSample> {
-    std::iter::once(from)
-        .chain(trace.iter().map(|p| p.point))
-        .chain(std::iter::once(to))
-}
-
-fn irc_trace(path: &IrcPath, reference: f64, barrier: f64) -> Option<Vec<IrcSample>> {
-    use IrcEndpoint::{Product, Reactant};
-    let reversed = match path.reached {
-        [Reactant, Product] => false,
-        [Product, Reactant] => true,
-        _ => return None,
-    };
-    let arc = &path.arc_lengths_sqrt_amu_bohr;
-    let energies = &path.trajectory.energies_hartree;
-    let &[lo, .., hi] = arc.as_slice() else {
-        return None;
-    };
-    if arc.len() != energies.len()
-        || !(1..arc.len() - 1).contains(&path.ts_index)
-        || !(lo < 0. && hi > 0.)
-    {
-        return None;
-    }
-    let mut samples: Vec<_> = arc
-        .iter()
-        .zip(energies)
-        .enumerate()
-        .filter(|&(index, (&s, _))| index == path.ts_index || s != 0.)
-        .map(|(index, (&s, &energy))| {
-            // Leave room to connect the traced ends to the optimized states.
-            let x = if index < path.ts_index {
-                0.5 - 0.46 * s / lo
-            } else {
-                0.5 + 0.46 * s / hi
-            };
-            let energy_kcal = if index == path.ts_index {
-                barrier
-            } else {
-                (energy - reference) * KCAL_PER_HARTREE
-            };
-            IrcSample {
-                point: EnergyProfileSample {
-                    x: if reversed { 1. - x } else { x },
-                    energy_kcal,
-                },
-                coordinate: if reversed { -s } else { s },
-                frame: index,
-            }
-        })
-        .collect();
-    if reversed {
-        samples.reverse();
-    }
-    samples.dedup_by(|a, b| a.point.x == b.point.x);
-    Some(samples)
-}
-
 fn profile_origin(doc: &Document, reaction: &Reaction, size: Point) -> Option<Point> {
     profile_origin_for_ids(doc, &reaction.ids(), size)
 }
@@ -741,68 +613,4 @@ pub(in crate::app::xtb) fn profile_origin_for_ids(
         }
     }
     Some(Point::new(x, y))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn figure(steps: usize, energy: f64) -> EnergyProfile {
-        let mut states = vec![state(Kind::Reactant, "R".into(), 0.)];
-        let mut path = Vec::new();
-        for index in 0..steps {
-            states.push(state(
-                Kind::TransitionState,
-                format!("TS{}‡", index + 1),
-                20.,
-            ));
-            states.push(state(
-                if index + 1 == steps {
-                    Kind::Product
-                } else {
-                    Kind::Intermediate
-                },
-                "P".into(),
-                energy,
-            ));
-            path.push(EnergyProfileStep {
-                unresolved: false,
-                from: index * 2,
-                to: index * 2 + 2,
-                transition: Some(index * 2 + 1),
-                source: None,
-                source_key: (index > 0).then(|| "b".repeat(64)),
-                irc: vec![],
-            });
-        }
-        EnergyProfile::new(7, "a".repeat(64), "GFN2-xTB".into(), states, path)
-    }
-
-    #[test]
-    fn single_arrow_refresh_cannot_replace_a_scheme_with_the_same_first_arrow() {
-        let mut doc = Document::default();
-        for (index, profile) in [figure(1, -3.), figure(2, -8.)].into_iter().enumerate() {
-            doc.graphics.push(Graphic::energy_profile(
-                index as u64 + 1,
-                Point::new(0., 0.),
-                Point::new(100., 100.),
-                profile,
-                Default::default(),
-            ));
-        }
-        let scheme = doc.graphics[1].clone();
-        refresh(&mut doc, figure(1, -5.));
-        assert_eq!(
-            doc.graphics[0]
-                .energy_profile
-                .as_deref()
-                .unwrap()
-                .states
-                .last()
-                .unwrap()
-                .energy_kcal,
-            -5.
-        );
-        assert_eq!(doc.graphics[1], scheme);
-    }
 }

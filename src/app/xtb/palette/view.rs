@@ -1,11 +1,14 @@
 //! The results palette's widgets: headline, key numbers, the stale banner,
 //! the result tabs, and the footer with file sizes.
+use super::super::level::Level;
 use super::super::results::{self, View};
 use super::super::tone::{Tone, line};
-use super::super::{Action as XtbAction, Failed, state};
+use super::super::ts::scheme::PathSource;
+use super::super::{Action as XtbAction, Failed, ScfRetry, state};
 use super::{Action, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::inspector::card;
+use crate::app::popover::popover;
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, panel};
 use crate::app::{App, Message};
 use iced::widget::{
@@ -15,6 +18,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 
 const FOOTER_LINE_HEIGHT: f32 = 32.;
+const CONFORMER_FOOTER_WRAP_WIDTH: f32 = 900.;
 /// Failure details and the previous result scroll within this height.
 const DETAILS_HEIGHT: f32 = 150.;
 const LABEL_WIDTH: f32 = 130.;
@@ -28,6 +32,56 @@ pub(super) fn effective_view(selected: View, available: &[View]) -> View {
     }
 }
 
+impl App {
+    /// "Orbitals along the path · TS path" when the shown arrow has both, so the other is one click away.
+    pub(in crate::app::xtb) fn xtb_path_switch(
+        &self,
+        shown: &Shown<'_>,
+    ) -> Option<Element<'static, Message>> {
+        use super::super::ts;
+        let result = &shown.stored.result;
+        let scan_shown = ts::wh::is_scan(result);
+        if !scan_shown && !ts::is_ts(result) {
+            return None;
+        }
+        // The arrow as the palette judges the shown result, like the card does.
+        let arrow = shown.arrow?;
+        let search = self.xtb_ts_preferred(&self.xtb_arrow_pick(arrow, super::PathKind::Search)?);
+        let scan = self.xtb_arrow_pick(arrow, super::PathKind::Scan)?;
+        let choice = |id: &'static str,
+                      name: &'static str,
+                      label: &'static str,
+                      target: std::sync::Arc<reshiki::qcdata::CalcResult>,
+                      active: bool| {
+            accessible_command(id, name, label)
+                .padding([2, 6])
+                .checked(active)
+                .style(control(active))
+                .on_press_maybe((!active).then(|| send(Action::Path(target))))
+        };
+        Some(
+            row![
+                choice(
+                    "xtb-path-switch-scan",
+                    "Show the orbitals along the path",
+                    "Orbitals along the path",
+                    scan,
+                    scan_shown
+                ),
+                choice(
+                    "xtb-path-switch-ts",
+                    "Show the transition-state path",
+                    "TS path",
+                    search,
+                    !scan_shown
+                ),
+            ]
+            .spacing(1)
+            .into(),
+        )
+    }
+}
+
 fn send(action: Action) -> Message {
     Message::Xtb(XtbAction::Palette(action))
 }
@@ -37,10 +91,11 @@ fn header_command(
     (icon, label, hint): (Icon, &'static str, &'static str),
     action: Action,
     expanded: Option<bool>,
+    compact: bool,
 ) -> Element<'static, Message> {
     let content = row![
         canvas(Glyph(icon, true)).width(24).height(24),
-        text(label).size(12),
+        (!compact).then(|| text(label).size(12)),
     ]
     .spacing(2)
     .align_y(Alignment::Center);
@@ -61,7 +116,7 @@ fn toggle<'a>(
     checked: bool,
     action: Action,
     inspector: bool,
-) -> Element<'a, Message> {
+) -> reshiki::accessibility::Button<'a, Message> {
     let message = send(action);
     reshiki::accessibility::button(
         id,
@@ -83,7 +138,6 @@ fn toggle<'a>(
         text_color: theme.palette().text,
         ..Default::default()
     })
-    .into()
 }
 
 fn wrapping(inspector: bool) -> text::Wrapping {
@@ -118,30 +172,37 @@ impl App {
         if self.xtb.dock.inspector {
             return None;
         }
-        let content = self.xtb_palette_content(false)?;
+        let (content, _) = self.xtb_palette_content(false)?;
+        let collapsed = self.tab.xtb.palette.collapsed;
+        let view = self.tab.xtb.palette.view;
         // The Path figure needs a taller budget for molecular thumbnails;
         // the middle still scrolls between the pinned header and footer.
-        let height = if self.tab.xtb.palette.collapsed {
+        let height = if collapsed {
             Length::Shrink
         } else {
-            Length::Fixed(
-                if self.tab.xtb.palette.view == View::Path || self.xtb_scheme_palette_visible() {
-                    super::sizing::path_dock_height(self.window_size.height)
-                } else {
-                    super::sizing::dock_height(self.window_size.height)
-                },
-            )
+            let tall_uv_vis = view == View::UvVis
+                && !self.compact_inspector()
+                && self.xtb_uv_vis_stacks_in_dock();
+            Length::Fixed(if tall_uv_vis {
+                super::sizing::stacked_spectrum_dock_height(self.window_size.height)
+            } else if view == View::Path || self.xtb_scheme_palette_visible() {
+                super::sizing::path_dock_height(self.window_size.height)
+            } else {
+                super::sizing::dock_height(self.window_size.height)
+            })
         };
         Some(
-            container(card(container(content).padding(10).height(
-                if self.tab.xtb.palette.collapsed {
-                    Length::Shrink
-                } else {
-                    Length::Fill
-                },
-            )))
+            container(card(
+                container(content)
+                    .padding(if collapsed { 0 } else { 10 })
+                    .height(if collapsed {
+                        Length::Shrink
+                    } else {
+                        Length::Fill
+                    }),
+            ))
             .id("xtb-results-bottom")
-            .padding([4, 6])
+            .padding([if collapsed { 2 } else { 4 }, 6])
             .width(Length::Fill)
             .height(height)
             .style(panel)
@@ -149,16 +210,31 @@ impl App {
         )
     }
 
-    /// Results use the same surface and padding as the other inspector cards.
+    /// The inspector's palette with its pinned Path controls under it.
+    #[cfg(test)]
     pub(in crate::app) fn xtb_inspector_palette(&self) -> Option<Element<'_, Message>> {
+        self.xtb_inspector_palette_parts()
+            .map(|(palette, pinned)| column![palette].extend(pinned).spacing(8).into())
+    }
+
+    /// Results use the same surface and padding as the other inspector cards.
+    /// The Path tab's Play and slider come apart, for the inspector to pin.
+    pub(in crate::app) fn xtb_inspector_palette_parts(
+        &self,
+    ) -> Option<(Element<'_, Message>, Option<Element<'_, Message>>)> {
         if !self.xtb.dock.inspector {
             return None;
         }
         self.xtb_palette_content(true)
-            .map(|content| card(container(content).padding(10)))
+            .map(|(content, pinned)| (card(container(content).padding(10)), pinned))
     }
 
-    fn xtb_palette_content(&self, inspector: bool) -> Option<Element<'_, Message>> {
+    /// The palette, and in the inspector the Path tab's Play and slider,
+    /// which the inspector pins below its scroll area.
+    fn xtb_palette_content(
+        &self,
+        inspector: bool,
+    ) -> Option<(Element<'_, Message>, Option<Element<'_, Message>>)> {
         if !self.tab.xtb.palette.open {
             return None;
         }
@@ -170,99 +246,202 @@ impl App {
                 View::Path,
                 inspector,
             );
-            return Some(if collapsed {
-                header
-            } else {
-                let path = self.xtb_scheme_path(inspector);
-                let body = if inspector {
-                    path
+            return Some((
+                if collapsed {
+                    header
                 } else {
-                    scrollable(path).height(Length::Fill).into()
-                };
-                column![header, body].spacing(8).into()
-            });
+                    let path = self.xtb_discovered_path(PathSource::Scheme, inspector);
+                    let body = if inspector {
+                        path
+                    } else {
+                        scrollable(path).height(Length::Fill).into()
+                    };
+                    column![header, body].spacing(8).into()
+                },
+                None,
+            ));
         }
-        if let Some(live) = self.xtb_palette_live_ts() {
-            let title = results::title(None, Some(&live.request.context.title));
-            let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
-            return Some(if collapsed {
-                header
-            } else {
-                let chart = self.xtb_ts_live_path(live);
-                let body = if inspector {
-                    chart
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(progress) = self.xtb_scan_progress() {
+            let header = self.xtb_palette_header(
+                "Orbitals along the path".into(),
+                vec![View::Path],
+                View::Path,
+                inspector,
+            );
+            return Some((
+                if collapsed {
+                    header
                 } else {
-                    scrollable(chart).height(Length::Fill).into()
-                };
-                column![header, body].spacing(8).into()
-            });
+                    column![header, progress].spacing(8).into()
+                },
+                None,
+            ));
+        }
+        let drawing_name = || {
+            self.tab
+                .path
+                .as_deref()?
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+        };
+        if let Some(live) = self.xtb_palette_live_ts() {
+            let saved = live
+                .request
+                .display_title
+                .as_deref()
+                .unwrap_or(&live.request.context.title);
+            let title = results::title(Some(results::single_reaction_title(saved)));
+            let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
+            let progress = row![
+                container(line(live.line(), Tone::Muted)).width(Length::Fill),
+                accessible_command(
+                    "xtb-path-cancel",
+                    "Cancel transition-state search",
+                    "Cancel"
+                )
+                .on_press(Message::Xtb(XtbAction::Cancel)),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            return Some((
+                if collapsed {
+                    header
+                } else {
+                    let path = if live.energies.is_empty() {
+                        line("Path appears after the first iteration", Tone::Muted)
+                    } else {
+                        let chart = self.xtb_ts_live_path(live);
+                        if inspector {
+                            chart
+                        } else {
+                            scrollable(chart).height(Length::Fill).into()
+                        }
+                    };
+                    column![header, progress, path].spacing(8).into()
+                },
+                None,
+            ));
+        }
+        if self.tab.xtb.palette.view == View::Reaction
+            && let Some((arrow, level)) = self.tab.xtb.palette.reaction_energy
+        {
+            let mut views = vec![View::Reaction];
+            if let Some((_, shown)) = self.xtb_palette_result() {
+                views.extend(View::available(&shown.result));
+            }
+            let title = self.xtb_reaction_label(arrow).title();
+            let header = self.xtb_palette_header(title, views, View::Reaction, inspector);
+            return Some((
+                if collapsed {
+                    header
+                } else {
+                    let body = self.xtb_reaction_energy_results(arrow, level);
+                    let body = if inspector {
+                        body
+                    } else {
+                        scrollable(body).height(Length::Fill).into()
+                    };
+                    column![header, body].spacing(8).into()
+                },
+                None,
+            ));
         }
         let shown = self.xtb_shown();
         let arrow = self.xtb_palette_arrow(shown.as_ref());
         let failed = self.xtb_palette_failure(arrow);
-        let reaction = failed
-            .and_then(|failed| failed.ts())
-            .map(|request| request.context.title.clone())
-            .or_else(|| {
-                let shown = shown.as_ref()?;
-                super::ts::is_ts(&shown.stored.result).then(|| {
-                    if !shown.stale
-                        && let Some(arrow) = shown.arrow
-                    {
-                        self.xtb_reaction_label(arrow).title()
-                    } else {
-                        self.xtb_saved_reaction_title(&shown.stored.result, shown.arrow)
-                    }
+        let result_formula = || {
+            shown
+                .as_ref()
+                .map(|shown| results::display_formula(&state::formula(&shown.frame.numbers)))
+        };
+        let name = if let Some(shown) = shown.as_ref().filter(|shown| shown.stale) {
+            super::ts::saved_search(&shown.stored.result)
+                .and_then(|search| search.context.as_ref())
+                .map(|context| {
+                    let ends = shown.stored.result.endpoints.map_or([None; 2], |ends| {
+                        [ends.reactant, ends.product]
+                            .map(|frame| self.tab.doc.science.frame(&frame).map(AsRef::as_ref))
+                    });
+                    results::display_saved_reaction_title(&context.title, ends)
                 })
-            });
-        let title = results::title(
-            shown.as_ref().map(|shown| shown.stored.result.as_ref()),
-            reaction.as_deref(),
-        );
+                .or_else(result_formula)
+        } else {
+            arrow
+                .and_then(|arrow| self.xtb_reaction_label(arrow).distinct_title())
+                .or_else(|| {
+                    let shown = shown.as_ref()?;
+                    let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
+                    super::ts::card::molecule_name(&self.tab.doc, &atoms)
+                        .or_else(|| self.xtb_existing_molecule_name(&atoms))
+                        .map(str::to_owned)
+                })
+                .or_else(drawing_name)
+                .or_else(result_formula)
+        };
+        let title = results::title(name.as_deref());
         if let Some(failed) = failed.filter(|failed| failed.ts().is_none() || shown.is_none()) {
-            let header = self.xtb_palette_header(title, vec![], View::Summary, inspector);
-            return Some(if collapsed {
-                header
-            } else {
-                {
-                    let card = column![self.xtb_failure_card(failed, inspector)]
-                        .extend(self.xtb_previous_result(failed, inspector))
-                        .spacing(8);
-                    let card: Element<'_, Message> = if inspector {
-                        card.into()
-                    } else {
-                        scrollable(card).height(Length::Fill).into()
-                    };
-                    column![header, card].spacing(8).into()
-                }
-            });
+            let views = self
+                .tab
+                .xtb
+                .palette
+                .reaction_energy
+                .map_or_else(Vec::new, |_| vec![View::Reaction, View::Summary]);
+            let header = self.xtb_palette_header(title, views, View::Summary, inspector);
+            return Some((
+                if collapsed {
+                    header
+                } else {
+                    {
+                        let card = column![self.xtb_failure_card(failed, inspector)]
+                            .extend(self.xtb_previous_result(failed, inspector))
+                            .spacing(8);
+                        let card: Element<'_, Message> = if inspector {
+                            card.into()
+                        } else {
+                            scrollable(card).height(Length::Fill).into()
+                        };
+                        column![header, card].spacing(8).into()
+                    }
+                },
+                None,
+            ));
         }
         let Some(shown) = shown else {
             if arrow.is_some() {
                 return None;
             }
             let header = self.xtb_palette_header(title, vec![], View::Summary, inspector);
-            return Some(if collapsed {
-                header
-            } else {
-                column![
-                    header,
-                    line("No xTB result for the selected molecule yet.", Tone::Muted),
-                ]
-                .spacing(8)
-                .into()
-            });
+            return Some((
+                if collapsed {
+                    header
+                } else {
+                    column![
+                        header,
+                        line("No xTB result for the selected molecule yet.", Tone::Muted),
+                    ]
+                    .spacing(8)
+                    .into()
+                },
+                None,
+            ));
         };
         let palette = &self.tab.xtb.palette;
-        let views = View::available(&shown.stored.result);
+        let mut views = View::available(&shown.stored.result);
+        if palette.reaction_energy.is_some() {
+            views.insert(0, View::Reaction);
+        }
         let view = effective_view(palette.view, &views);
         let header = self.xtb_palette_header(title, views, view, inspector);
         if collapsed {
-            return Some(header);
+            return Some((header, None));
         }
 
         // A failed rerun stays above the scrolling body, before its previous result.
         let mut dock = column![header].spacing(4);
+        if let Some(switch) = self.xtb_path_switch(&shown) {
+            dock = dock.push(switch);
+        }
         if let Some(failed) = failed.filter(|failed| failed.ts().is_some()) {
             dock = dock.push(self.xtb_failure_card(failed, inspector));
             dock = dock.push(line(
@@ -270,13 +449,25 @@ impl App {
                 Tone::Muted,
             ));
         }
+        let mut esp_model = None;
+        if view == View::Summary {
+            let placed = self.xtb_esp_placed(&shown);
+            let progress = self.xtb_esp_progress();
+            if progress.is_none() {
+                esp_model = placed;
+            }
+            dock = dock
+                .push(self.xtb_esp_button(&shown, placed.is_some(), inspector))
+                .extend(progress);
+        }
         let mut content = column![].spacing(4);
         if view != View::Path {
             content =
                 content.push(text(results::headline(&shown.stored.result, shown.frame)).size(12));
         }
-        // The Conformers table lists every energy; its rows need the room.
-        if !matches!(view, View::Conformers | View::Path) {
+        // The Conformers table lists every energy; its rows need the room, as
+        // the docked UV-Vis chart needs it for its axes.
+        if !matches!(view, View::Conformers | View::Path) && (inspector || view != View::UvVis) {
             content = content.extend(key_tiles(&shown, inspector, false));
         }
         // The semi-empirical caveat is about xTB, not imported results.
@@ -299,13 +490,25 @@ impl App {
         {
             content = content.push(alert(true, warning, String::new(), vec![]));
         }
+        // Play and the slider never scroll away.
+        let mut transport = None;
         let body = match view {
-            View::Summary => summary(&shown, inspector, false),
+            View::Reaction | View::Summary => summary(&shown, inspector, false),
             View::Vibrations => self.xtb_vibrations(&shown, inspector),
+            View::UvVis => self.xtb_uv_vis(&shown, inspector),
             View::Steps => self.xtb_steps(&shown, inspector),
             View::Orbitals => self.xtb_orbitals_tab(inspector),
             View::Conformers => self.xtb_conformers_tab(&shown, inspector),
-            View::Path => self.xtb_ts_path(&shown, inspector),
+            View::Path if self.xtb_single_path_for(&shown.stored.result) => {
+                self.xtb_discovered_path(PathSource::Single, inspector)
+            }
+            View::Path if super::ts::wh::is_scan(&shown.stored.result) => {
+                self.xtb_scan_path(&shown, inspector)
+            }
+            View::Path => {
+                transport = self.xtb_irc_transport(&shown);
+                self.xtb_ts_path(&shown, inspector)
+            }
             View::Log => log(&shown, &shown.method(), self.appearance.energy_unit),
         };
         content = content.push(container(body).padding([6, 0]));
@@ -318,23 +521,30 @@ impl App {
                 .into()
         };
         let footer = if inspector {
-            self.xtb_footer(&shown, view, None)
+            self.xtb_footer(&shown, view, None, esp_model)
         } else {
-            responsive(move |size| self.xtb_footer(&shown, view, Some(size.width)))
+            responsive(move |size| self.xtb_footer(&shown, view, Some(size.width), esp_model))
                 .height(Length::Shrink)
                 .into()
         };
-        Some(dock.push(middle).push(footer).into())
+        if inspector {
+            return Some((dock.push(middle).push(footer).into(), transport));
+        }
+        Some((
+            dock.push(middle).extend(transport).push(footer).into(),
+            None,
+        ))
     }
 
     /// The result title, tabs with `view` chosen, and dock commands.
-    fn xtb_palette_header(
+    pub(in crate::app::xtb) fn xtb_palette_header(
         &self,
         title: String,
         views: Vec<View>,
         view: View,
         inspector: bool,
     ) -> Element<'_, Message> {
+        let compact = !inspector && self.tab.xtb.palette.collapsed;
         let has_tabs = !views.is_empty();
         let tabs = row(views.into_iter().map(|choice| {
             let active = choice == view;
@@ -367,19 +577,20 @@ impl App {
             },
             Action::Dock,
             None,
+            compact,
         );
         let mut actions = row([dock]).spacing(4);
         if !inspector {
-            let collapsed = self.tab.xtb.palette.collapsed;
             actions = actions.push(header_command(
                 "xtb-results-collapse",
-                if collapsed {
+                if compact {
                     (Icon::ChevronUp, "Expand", "Expand the xTB results")
                 } else {
                     (Icon::ChevronDown, "Collapse", "Collapse the xTB results")
                 },
                 Action::Collapse,
-                Some(!collapsed),
+                Some(!compact),
+                compact,
             ));
         }
         actions = actions.push(header_command(
@@ -387,14 +598,130 @@ impl App {
             (Icon::Close, "Close", "Close the xTB results"),
             Action::Close,
             None,
+            compact,
         ));
-        let heading = row![text(title).size(13).width(Length::Fill), actions]
-            .spacing(6)
-            .align_y(Alignment::Center);
+        if compact {
+            let title = container(text(title).size(13).wrapping(text::Wrapping::None))
+                .width(Length::Fill)
+                .clip(true);
+            return row![title, has_tabs.then_some(tabs), actions]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into();
+        }
+        // The narrow inspector gives a long title, such as two IUPAC names, its own
+        // full-width line below the commands, where it can wrap without overlap.
+        let title = text(title)
+            .size(13)
+            .width(Length::Fill)
+            .wrapping(text::Wrapping::WordOrGlyph);
+        let heading: Element<'_, Message> = if inspector {
+            column![
+                row![Space::new().width(Length::Fill), actions].align_y(Alignment::Center),
+                title
+            ]
+            .spacing(4)
+            .into()
+        } else {
+            row![title, actions]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .into()
+        };
         column![heading]
             .extend(has_tabs.then(|| tabs.wrap().vertical_spacing(4).into()))
             .spacing(6)
             .into()
+    }
+
+    fn xtb_reaction_energy_results(
+        &self,
+        arrow: u64,
+        level: Option<Level>,
+    ) -> Element<'_, Message> {
+        let unit = self.appearance.energy_unit;
+        let numbers = |energy, gibbs: Option<f64>, stale| {
+            row![
+                text(format!("ΔE {}", unit.format(energy)))
+                    .size(22)
+                    .style(greyed(stale)),
+                gibbs.map(|gibbs| text(format!("ΔG {}", unit.format(gibbs)))
+                    .size(22)
+                    .style(greyed(stale))),
+            ]
+            .spacing(18)
+            .wrap()
+            .vertical_spacing(6)
+        };
+        let Some((species, inputs, totals)) =
+            level.and_then(|level| self.xtb_reaction_energy_for_dock(arrow, level))
+        else {
+            if let Some((shown, energy, gibbs, label)) = self.xtb_palette_path_reaction(arrow) {
+                return column![]
+                    .push(shown.stale.then(|| self.xtb_stale_banner(&shown)))
+                    .push(numbers(energy, gibbs, shown.stale))
+                    .push(line(label, Tone::Muted))
+                    .spacing(6)
+                    .into();
+            }
+            let message = level.map_or_else(
+                || "Calculate again for current reaction energies.".into(),
+                |level| {
+                    format!(
+                        "No current reaction energy at {}. Calculate again for current energies.",
+                        level.label()
+                    )
+                },
+            );
+            return line(message, Tone::Muted);
+        };
+        let mut rows = column![
+            numbers(totals.energy, totals.gibbs, false),
+            line(totals.level.label(), Tone::Muted)
+        ]
+        .spacing(6);
+        for (index, (species, input)) in species.iter().zip(inputs).enumerate() {
+            let Some(frame) = input.frame(&self.tab.doc) else {
+                continue;
+            };
+            let formula = state::formula(&frame.numbers);
+            let role = if species.product {
+                "Product"
+            } else {
+                "Reactant"
+            };
+            let name = if species.coefficient > 1 {
+                format!("{role} · {} × {formula}", species.coefficient)
+            } else {
+                format!("{role} · {formula}")
+            };
+            let energy = input.result().energy_hartree.map_or_else(
+                || "Energy unavailable".into(),
+                |energy| format!("{energy:.6} Eh"),
+            );
+            let values = row![
+                text(name.clone()).size(13).width(Length::Fill),
+                text(energy.clone()).size(13)
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+            let can_open = input.attachment().is_some();
+            rows = rows.push(if can_open {
+                reshiki::accessibility::button(
+                    format!("xtb-reaction-species-{index}"),
+                    format!("Show {name}, {energy}"),
+                    values,
+                )
+                .padding([5, 8])
+                .width(Length::Fill)
+                .style(crate::app::workspace::control(false))
+                .on_press(send(Action::ReactionSpecies(arrow, index)))
+                .into()
+            } else {
+                Element::from(container(values).padding([5, 8]))
+            });
+        }
+        rows.into()
     }
 
     /// The last run's failure and the actions available for it.
@@ -411,6 +738,18 @@ impl App {
         let actions = match failed.failure.reason() {
             state::Failure::Scf(_) if retry => {
                 let mut actions = vec![];
+                for (retry, id, label) in [
+                    (
+                        ScfRetry::Iterations,
+                        "xtb-retry-500",
+                        "Retry with 500 SCF iterations",
+                    ),
+                    (ScfRetry::ForceField, "xtb-retry-gfn-ff", "Try GFN-FF"),
+                ] {
+                    if failed.supports_scf_retry(retry) {
+                        actions.push(button(id, label, label, XtbAction::RetryScf(retry)));
+                    }
+                }
                 if failed.scf_iteration_limit().is_some() {
                     actions.push(button(
                         "xtb-reset-retry",
@@ -479,15 +818,9 @@ impl App {
         if let Some(finished) = results::finished_local(&shown.stored.result) {
             label.push_str(&format!(" · {}", finished.format("%-d %b %Y %H:%M")));
         }
-        let arrow = if expanded { '▾' } else { '▸' };
         let mut previous = column![
-            accessible_command(
-                "xtb-results-previous",
-                label.clone(),
-                format!("{label} {arrow}")
-            )
-            .expanded(expanded)
-            .on_press(send(Action::Previous))
+            crate::app::workspace::disclosure("xtb-results-previous", label, expanded)
+                .on_press(send(Action::Previous))
         ]
         .spacing(6);
         if expanded {
@@ -721,11 +1054,52 @@ impl App {
         .into()
     }
 
+    fn xtb_esp_button(
+        &self,
+        shown: &Shown<'_>,
+        placed: bool,
+        inspector: bool,
+    ) -> Element<'static, Message> {
+        let label = if placed {
+            "Remove ESP surface"
+        } else {
+            "ESP surface"
+        };
+        let problem = if placed {
+            None
+        } else {
+            self.xtb_esp_target(shown).err()
+        };
+        let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
+        let button = reshiki::accessibility::button(
+            "xtb-esp-surface",
+            label,
+            text(label).size(12).wrapping(wrapping(inspector)),
+        )
+        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+        .style(crate::appearance::outline)
+        .on_press_maybe(
+            (enabled && problem.is_none())
+                .then(|| super::super::esp::send(super::super::esp::Action::Toggle)),
+        );
+        if let Some(problem) = problem {
+            hover_hint(
+                button.value(problem.clone()),
+                problem,
+                tooltip::Position::Bottom,
+            )
+            .into()
+        } else {
+            button.into()
+        }
+    }
+
     fn xtb_footer<'a>(
         &'a self,
         shown: &Shown<'a>,
         view: View,
         bottom_width: Option<f32>,
+        esp_model: Option<usize>,
     ) -> Element<'a, Message> {
         let inspector = bottom_width.is_none();
         let mut actions = row![].spacing(10).align_y(Alignment::Center);
@@ -739,6 +1113,7 @@ impl App {
             .style(control(false))
         };
         match view {
+            View::Reaction => {}
             View::Summary => {
                 actions = actions
                     .push(
@@ -768,34 +1143,23 @@ impl App {
                         command(
                             "xtb-place-charges",
                             "Place the partial charges in the drawing as atom labels",
-                            "Place charges in drawing",
+                            "Place partial charges",
                         )
+                        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                        .style(crate::appearance::outline)
                         .on_press_maybe(
                             (!shown.stale && !shown.stored.result.charges.is_empty())
                                 .then(|| send(Action::PlaceCharges)),
                         ),
                     );
             }
-            View::Vibrations => {
-                actions = actions.push(footer_note(
-                    "Normal modes are recomputed when shown; the file keeps frequencies, intensities and thermochemistry.",
-                ));
-            }
-            View::Steps => {
-                actions = actions.push(footer_note(
-                    "The file keeps the first and last steps; keep full results to save every step.",
-                ));
-            }
-            View::Orbitals => {
-                actions = actions.push(self.xtb_orbitals_note(shown, text::Wrapping::default()))
-            }
+            View::UvVis | View::Vibrations | View::Steps | View::Orbitals => {}
             View::Conformers => {
-                actions = actions.push(super::super::conformers::footer(
-                    &shown.stored.result,
-                    text::Wrapping::default(),
-                ));
+                actions = actions.push(super::super::conformers::footer(&shown.stored.result));
             }
-            View::Path if !inspector => actions = actions.push(self.xtb_profile_controls(shown)),
+            View::Path if !inspector && !super::ts::wh::is_scan(&shown.stored.result) => {
+                actions = actions.push(self.xtb_profile_controls(shown))
+            }
             View::Path => {}
             View::Log => {
                 actions = actions.push(
@@ -803,36 +1167,87 @@ impl App {
                 );
             }
         }
-        let (saved, full) = self.xtb_sizes(shown);
+        let esp_controls = esp_model.and_then(|index| {
+            let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
+            let controls = self.cube_controls(index, enabled, true)?;
+            Some(if inspector {
+                controls
+            } else {
+                container(scrollable(controls).height(Length::Shrink))
+                    .max_height(DETAILS_HEIGHT)
+                    .into()
+            })
+        });
+        let (saved, extra) = self.xtb_sizes(shown);
         let keep = shown.stored.keep_full;
-        let sizes = row![
+        let storage = match view {
+            View::Vibrations => {
+                "Normal modes are recomputed when shown. Frequencies, intensities and thermochemistry stay in the file."
+            }
+            View::Steps => {
+                "Keep full results to save every step. Otherwise, the file keeps the first and last steps."
+            }
+            View::Orbitals => match shown.stored.result.settings {
+                reshiki::qcdata::Settings::Xtb(_) => {
+                    "Orbitals are recomputed when shown. Placed orbitals stay in the drawing."
+                }
+                reshiki::qcdata::Settings::Imported { .. } => {
+                    "Placed orbitals stay in the drawing. Keep full results to retain the orbital data from the imported file."
+                }
+            },
+            View::Conformers => "Up to 32 ranked conformers stay in the file as compact frames.",
+            _ => "Keep the complete calculation data in the drawing file.",
+        };
+        let mut storage_details = format!("{storage}\nSaved in file: {}", results::size(saved));
+        if extra > 0 {
+            storage_details.push_str(" · Keep full adds +");
+            storage_details.push_str(&results::size(extra));
+        }
+        let toggle = hover_hint(
             toggle(
                 "xtb-keep-full",
-                format!("Keep full results in this file (+{})", results::size(full)),
+                "Keep full results in this file".into(),
                 keep,
                 Action::KeepFull(!keep),
                 inspector,
-            ),
-            text(format!("Saved in file: {}", results::size(saved)))
-                .size(12)
-                .wrapping(wrapping(inspector)),
-        ]
-        .spacing(14)
-        .align_y(Alignment::Center);
+            )
+            .value(storage_details.clone()),
+            storage_details.clone(),
+            tooltip::Position::Top,
+        );
+        let expanded = self.tab.xtb.palette.storage_details;
+        let details = accessible_command("xtb-storage-details", "Storage details", "Details")
+            .padding([2, 6])
+            .expanded(expanded)
+            .on_press(send(Action::StorageDetails(!expanded)));
+        let popup = expanded.then(|| {
+            container(text(storage_details).size(12))
+                .width(260)
+                .padding(10)
+                .style(crate::app::color_popover::surface)
+                .into()
+        });
+        let details =
+            Element::new(popover(details, popup, send(Action::StorageDetails(false))).align_end());
+        let sizes = row![toggle, details].spacing(8).align_y(Alignment::Center);
         let note = shown.stored.result.omitted_bytes.map(|bytes| {
             // Imported results whose heavy data did not fit; the import lane
             // adds the source file and the reopen action here.
             footer_note(format!("Not saved in the file ({}).", results::size(bytes)))
         });
         let Some(width) = bottom_width else {
-            return column![actions.wrap(), sizes.wrap()]
+            return column![actions.wrap()]
                 .spacing(6)
+                .extend(esp_controls)
+                .push(sizes)
                 .extend(note)
                 .into();
         };
-        // The Summary commands need two lines in a narrow dock. Reserve the
-        // same space on its other tabs without taking a row from a wide table.
-        let action_height = if width < 760. && view != View::Path {
+        // Reserve space for the wrapping Summary and Conformers commands on every tab.
+        let wraps = width < 760.
+            || (shown.stored.result.task == reshiki::qcdata::Task::Conformers
+                && width < CONFORMER_FOOTER_WRAP_WIDTH);
+        let action_height = if wraps && view != View::Path {
             2. * FOOTER_LINE_HEIGHT + 4.
         } else {
             FOOTER_LINE_HEIGHT
@@ -842,11 +1257,14 @@ impl App {
                 .width(Length::Fill)
                 .center_y(action_height)
                 .clip(true),
+        ]
+        .extend(esp_controls)
+        .push(
             container(sizes)
                 .width(Length::Fill)
                 .padding([2, 0])
                 .clip(true),
-        ]
+        )
         .spacing(4);
         column![main]
             .extend(note.map(|note| container(note).clip(true).into()))

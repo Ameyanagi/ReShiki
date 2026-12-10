@@ -1,6 +1,7 @@
 //! A run from Run to its finish, with the worker's events written by hand.
 use super::run::{self, Event, Report};
 use super::*;
+use reshiki::science::isotope_masses;
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
@@ -63,6 +64,105 @@ fn metal_cluster_drawing() -> App {
     app.tab.doc.models.clear();
     assert_eq!(app.tab.doc.atoms.len(), 28);
     app
+}
+
+/// An opened XYZ of an SN2 saddle, Cl···CH₃···Br with the chloride not
+/// bonded: its model holds two molecules, and Frequencies runs on all six
+/// atoms from the model exactly as opened.
+#[test]
+fn frequencies_on_an_opened_complex_run_on_its_whole_model() {
+    let xyz = include_str!("../../../tests/fixtures/xtb/sn2_saddle_gxtb.xyz");
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    let chlorine = app
+        .tab
+        .doc
+        .atoms
+        .iter()
+        .find(|a| a.element == "Cl")
+        .unwrap()
+        .id;
+    assert_eq!(
+        reshiki::molecule_names::component(&app.tab.doc, chlorine),
+        [chlorine],
+        "the chloride is a molecule of its own"
+    );
+    // The user marks the chloride; the run on the methyl bromide's model
+    // takes the whole model's charge without typing it.
+    app.tab.doc.atom_mut(chlorine).unwrap().charge = -1;
+    let opened = app.tab.doc.models[0].frame_positions();
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    app.xtb.settings.task = CalcTask::Frequencies;
+    send(&mut app, Action::Run);
+    assert!(!app.error, "{}", app.status);
+    let run = app.tab.xtb.run.as_ref().expect("a calculation in flight");
+    let launch = run.launch.as_ref().expect("the opened model launched");
+    assert_eq!(launch.frame.numbers, [6, 35, 1, 1, 1, 17]);
+    assert_eq!((launch.frame.charge, launch.frame.multiplicity), (-1, 1));
+    assert!(launch.atoms.contains(&Some(chlorine)));
+    assert_eq!(app.tab.doc.models[0].frame_positions(), opened);
+}
+
+/// An opened water dimer: Conformers on one of its atoms says the model
+/// holds two molecules instead of asking for one again and again.
+#[test]
+fn conformers_on_an_opened_complex_say_it_needs_one_molecule() {
+    let xyz = "6\n\nO 0 0 0\nH 0.96 0 0\nH -0.24 0.93 0\n\
+               O 2.9 0 0\nH 3.86 0 0\nH 2.66 0.93 0\n";
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    app.tab.selected = vec![app.tab.doc.atoms[0].id];
+    app.xtb.settings.task = CalcTask::Conformers;
+    send(&mut app, Action::Run);
+    assert!(app.tab.xtb.run.is_none() && app.tab.model_job.is_none());
+    let Some(Outcome::Failed(failed)) = &app.tab.xtb.outcome else {
+        panic!("no failure: {}", app.status);
+    };
+    assert!(
+        matches!(&failed.failure, state::Failure::Other(text) if text == "Conformers needs a model of one molecule"),
+        "{:?}",
+        failed.failure
+    );
+}
+
+/// A model of one molecule that gained an atom in 2D is regenerated, not
+/// refused as a complex.
+#[test]
+fn conformers_on_a_stale_model_of_one_molecule_regenerates_it() {
+    use reshiki::models3d::{ForceField, Model3d, Placed};
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let doc = &mut app.tab.doc;
+    let carbons: Vec<_> = (0..4)
+        .map(|i| doc.add_atom("C", Point::new(i as f32 * 28., 0.)))
+        .collect();
+    for pair in carbons.windows(2) {
+        doc.add_bond(pair[0], pair[1], 1, "plain");
+    }
+    let placed = carbons
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| Placed {
+            id,
+            xyz: [i as f32 * 1.5, 0., 0.],
+        })
+        .collect();
+    let model = Model3d::new(doc, placed, vec![], ForceField::default());
+    doc.models.push(model);
+    reshiki::models3d::require_version(doc);
+    let added = doc.add_atom("C", Point::new(112., 0.));
+    doc.add_bond(carbons[3], added, 1, "plain");
+    app.tab.selected = vec![carbons[0]];
+    app.xtb.settings.task = CalcTask::Conformers;
+    send(&mut app, Action::Run);
+    assert!(
+        !matches!(&app.tab.xtb.outcome, Some(Outcome::Failed(_))),
+        "{}",
+        app.status
+    );
+    assert!(app.tab.model_job.is_some(), "{}", app.status);
 }
 
 #[test]
@@ -199,15 +299,38 @@ impl App {
         start: &[[f64; 3]],
         end: &[[f64; 3]],
     ) {
+        self.xtb_test_finish(optimization(start, end));
+    }
+
+    /// Finish the running single point at `positions`, at its own level.
+    #[cfg(feature = "xtb")]
+    pub(in crate::app) fn xtb_test_finish_energy(&mut self, positions: &[[f64; 3]]) {
+        let mut report = optimization(positions, positions);
+        report.steps = 0;
+        report.optimizers.clear();
+        report.energies = vec![report.energy];
+        report.path.clear();
+        report.computed.gradient = None;
+        self.xtb_test_finish(report);
+    }
+
+    /// Finish the running calculation with `report`, in its charge, spin
+    /// and solvent.
+    fn xtb_test_finish(&mut self, mut report: Report) {
         let config = &self.tab.xtb.run.as_ref().unwrap().config;
-        let mut report = optimization(start, end);
         report.computed.settings.charge = config.charge;
         report.computed.settings.uhf = config.unpaired;
+        report.computed.settings.solvent = config.solvent.map(|name| reshiki::qcdata::Solvent {
+            model: reshiki::qcdata::SolventModel::Alpb,
+            name: name.into(),
+            state: Default::default(),
+            correction: None,
+        });
         event(self, Event::Done(Ok(Arc::new(report))));
     }
 }
 
-fn optimization(start: &[[f64; 3]], end: &[[f64; 3]]) -> Report {
+pub(in crate::app) fn optimization(start: &[[f64; 3]], end: &[[f64; 3]]) -> Report {
     // An optimization's last compute carries the gradient.
     let mut computed = run::example_computed(-5.070176, 14.01);
     computed.gradient = Some(vec![[0.; 3]; end.len()]);
@@ -876,6 +999,21 @@ fn canceling_the_calculate_card_while_waiting_also_drops_its_model_job() {
     }
 }
 
+#[test]
+fn escape_clears_the_keyboard_mark_before_canceling_a_calculation() {
+    let (mut app, oxygen) = water(CalcTask::Optimize);
+    app.sync_keyboard_drawing();
+    assert!(app.keyboard_drawing_active());
+    app.tab.keyboard_drawing.mark(oxygen);
+
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.keyboard_drawing.marked().is_none());
+    assert!(app.xtb_running());
+
+    let _ = app.update(Message::Escape);
+    assert!(!app.xtb_running());
+}
+
 #[cfg(feature = "xtb")]
 #[test]
 fn dropping_a_refinement_for_a_changed_drawing_stops_the_waiting_run() {
@@ -1119,7 +1257,9 @@ fn optimize_with_gfn2_shows_the_card_and_runs() {
         assert!(!app.xtb_running());
         return;
     }
-    assert_eq!(app.xtb.settings.method, qcdata::XtbMethod::Gfn2Xtb);
+    // The drawing's level changes; the default for new drawings does not.
+    assert_eq!(app.xtb_level().method, qcdata::XtbMethod::Gfn2Xtb);
+    assert_eq!(app.xtb.settings.method, qcdata::XtbMethod::GfnFf);
     assert_eq!(app.xtb.settings.task, CalcTask::Optimize);
     assert_eq!(app.xtb.page, Page::Xtb);
     assert!(app.inspector_open);
@@ -1150,7 +1290,7 @@ fn orbitals_entry_requires_an_orbital_method_but_plain_energy_keeps_the_method()
         app.xtb.settings.method = method;
         send(&mut app, Action::Entry(entry));
         assert_eq!(app.xtb.settings.task, CalcTask::Energy);
-        assert_eq!(app.xtb.settings.method, expected);
+        assert_eq!(app.xtb_level().method, expected);
         let run = app.tab.xtb.run.as_ref().expect("the entry starts a run");
         assert_eq!(
             (run.config.task, run.config.method),
@@ -1195,6 +1335,69 @@ fn retry_runs_the_failed_request_at_1000_k() {
     assert_eq!(run.config.task, CalcTask::Optimize);
     assert_eq!(run.config.temperature_k, Some(state::RETRY_TEMPERATURE_K));
     assert!(app.tab.xtb.outcome.is_none());
+}
+
+#[test]
+fn scf_retry_can_raise_the_limit_or_use_closed_shell_force_field() {
+    for retry in [ScfRetry::Iterations, ScfRetry::ForceField] {
+        let (mut app, _) = water(CalcTask::Optimize);
+        let drawing_level = level::Level {
+            method: qcdata::XtbMethod::Gfn2Xtb,
+            solvent: Some("water"),
+        };
+        app.xtb_set_level(drawing_level);
+        app.xtb.settings.iterations = "120".into();
+        event(
+            &mut app,
+            Event::Done(Err(state::Failure::Scf("not converged".into()))),
+        );
+        send(&mut app, Action::RetryScf(retry));
+        let run = app
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .expect("one action starts the retry");
+        assert_eq!(run.config.task, CalcTask::Optimize);
+        match retry {
+            ScfRetry::Iterations => {
+                assert_eq!(run.config.max_iterations, Some(500));
+                event(&mut app, optimized(&START, &MOVED));
+            }
+            ScfRetry::ForceField => {
+                assert_eq!(run.config.method, qcdata::XtbMethod::GfnFf);
+                assert!(run.config.solvent.is_none() && run.config.max_iterations.is_none());
+                let mut answer = optimized(&START, &MOVED);
+                let Event::Done(Ok(report)) = &mut answer else {
+                    unreachable!()
+                };
+                let computed = &mut Arc::get_mut(report).unwrap().computed;
+                computed.method = reshiki_xtb_jobs::run::worker_method(qcdata::XtbMethod::GfnFf);
+                computed.settings.gfnff = Some(reshiki_xtb_worker::protocol::GfnFfSettings {
+                    reference_positions_bohr: START
+                        .iter()
+                        .map(|xyz| xyz.map(|v| v / qcdata::ANGSTROM_PER_BOHR))
+                        .collect(),
+                    fragment_charges: vec![0],
+                });
+                event(&mut app, answer);
+                let shown = app.xtb_shown().expect("the retry opens its own result");
+                assert!(shown.method().contains("GFN-FF"));
+            }
+        }
+        assert_eq!(app.xtb.settings.iterations, "120");
+        assert_eq!(app.xtb_level(), drawing_level);
+        send(&mut app, Action::Run);
+        let next = app
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .expect("another calculation starts");
+        assert_eq!(next.config.max_iterations, Some(120));
+        assert_eq!(next.config.method, drawing_level.method);
+        assert_eq!(next.config.solvent, drawing_level.solvent());
+    }
 }
 
 #[test]

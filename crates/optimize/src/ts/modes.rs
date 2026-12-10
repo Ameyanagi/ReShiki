@@ -126,6 +126,42 @@ pub(super) fn imaginary_count(eigenvalues: &[f64]) -> usize {
         .count()
 }
 
+/// Return physical harmonic wavenumbers in ascending order and one unit
+/// Cartesian displacement row per mode. Positions are in bohr, the Hessian
+/// in Eh/bohr², and masses in amu. Rigid translations and rotations are omitted.
+pub fn harmonic_modes(
+    x: &[f64],
+    h: &[f64],
+    masses: &[f64],
+) -> Result<(Vec<f64>, Vec<f64>), TsError> {
+    let n = x.len();
+    if x.is_empty()
+        || masses.len().checked_mul(3) != Some(n)
+        || n.checked_mul(n) != Some(h.len())
+        || masses.iter().any(|m| !m.is_finite() || *m <= 0.0)
+        || x.iter().chain(h).any(|value| !value.is_finite())
+    {
+        return Err(TsError::Failed("invalid harmonic mode data".into()));
+    }
+    let inverse_sqrt: Vec<_> = masses.iter().flat_map(|m| [m.sqrt().recip(); 3]).collect();
+    let weighted = mass_weight(h, &inverse_sqrt);
+    let (eigenvalues, mut modes) = spectrum(x, &weighted, masses)?;
+    for mode in modes.chunks_exact_mut(n) {
+        normalize_cartesian_mode(mode, &inverse_sqrt);
+    }
+    Ok((wavenumbers(&eigenvalues).collect(), modes))
+}
+
+fn normalize_cartesian_mode(mode: &mut [f64], inverse_sqrt: &[f64]) {
+    for (value, mass_scale) in mode.iter_mut().zip(inverse_sqrt) {
+        *value *= mass_scale;
+    }
+    let length = norm(mode);
+    if length > 0.0 {
+        mode.iter_mut().for_each(|value| *value /= length);
+    }
+}
+
 /// Harmonic wavenumbers [cm^-1], ascending with imaginary values negative,
 /// and the lowest mass-weighted eigenvector converted to a unit Cartesian
 /// displacement. The Hessian is in Eh/bohr² and masses are in amu.
@@ -139,16 +175,8 @@ pub(super) fn frequencies(
     let weighted = mass_weight(h, &inverse_sqrt);
     let (eigenvalues, vectors) = spectrum(x, &weighted, masses)?;
     let frequencies = wavenumbers(&eigenvalues).collect();
-    let mut mode: Vec<_> = vectors
-        .iter()
-        .take(n)
-        .zip(&inverse_sqrt)
-        .map(|(v, m)| v * m)
-        .collect();
-    let length = norm(&mode);
-    if length > 0.0 {
-        mode.iter_mut().for_each(|v| *v /= length);
-    }
+    let mut mode: Vec<_> = vectors.into_iter().take(n).collect();
+    normalize_cartesian_mode(&mut mode, &inverse_sqrt);
     Ok((frequencies, mode))
 }
 

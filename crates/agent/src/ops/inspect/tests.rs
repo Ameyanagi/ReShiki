@@ -5,6 +5,7 @@ use crate::{
     ops::{
         headless::HeadlessHost,
         host::{Call, ToolHost},
+        store::Req,
         wire::RequestId,
     },
     pictures::Picture,
@@ -19,13 +20,15 @@ use std::{
 const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQv8BD/kD/YURmXYAAAAASUVORK5CYII=";
 
 /// The JSON keys a summary may hold numbers under, besides `counts`.
-const NUMERIC_KEYS: [&str; 10] = [
+const NUMERIC_KEYS: [&str; 12] = [
     "x",
     "y",
     "charge",
     "isotope",
+    "map_num",
     "explicit_h",
     "radical_electrons",
+    "unpaired_electrons",
     "order",
     "coefficient",
     "width_pixels",
@@ -159,7 +162,10 @@ fn everything() -> (Document, Ids) {
 /// A host holding `doc` as a session document, and its handle.
 fn hosting(doc: Document, budgets: Budgets) -> (HeadlessHost, String) {
     let host = host_with(budgets);
-    let created = host.store().create(&Principal::local(), doc).unwrap();
+    let created = host
+        .store()
+        .create(&Req::detached(Principal::local(), Access::Edit), doc)
+        .unwrap();
     (host, created.handle.as_str().to_owned())
 }
 
@@ -193,6 +199,304 @@ fn listed_ids(summary: &Value, list: &str) -> Value {
         .iter()
         .map(|entry| entry["id"].clone())
         .collect()
+}
+
+#[tokio::test]
+async fn inspect_perceives_the_unassigned_sn2_scheme_as_one_balanced_step() {
+    let text = include_str!("fixtures/sn2.rsk");
+    let doc = Document::from_native_file(text.as_bytes()).unwrap();
+    assert!(doc.reactions.is_empty());
+    let preview = crate::reactions::preview(&doc, 7).unwrap();
+    assert_eq!(preview.reactants.len(), 2);
+    assert_eq!(preview.products.len(), 2);
+
+    let host = host_with(Budgets::default());
+    let imported = host
+        .call(call("import", json!({"format": "reshiki", "text": text})))
+        .await
+        .unwrap();
+    assert!(!imported.is_error, "{:?}", imported.value);
+    let handle = imported.value["value"]["document"].as_str().unwrap();
+    let summary = inspect_ok(&host, handle, Value::Null).await;
+    let steps = summary["reactions"].as_array().unwrap();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    let step = &steps[0];
+    assert_eq!(step["arrow"], "7");
+    assert_eq!(step["source"], "inferred");
+    assert_eq!(step["stoichiometry"], "2→2");
+    assert_eq!(step["balance"]["balanced"], true);
+    assert_eq!(step["errors"], json!([]));
+    assert_eq!(step["ts_eligible"], false);
+    assert_eq!(
+        step["ts_reason"],
+        "Atom map: 0 of 6 heavy atoms. Map every heavy atom first. The app can propose an atom map for review."
+    );
+    for (entry, formula, charge, ids) in [
+        (&step["reactants"][0], "Cl", -1, &[1][..]),
+        (&step["reactants"][1], "CH3Br", 0, &[2, 3][..]),
+        (&step["products"][0], "CH3Cl", 0, &[4, 5][..]),
+        (&step["products"][1], "Br", -1, &[6][..]),
+    ] {
+        assert_eq!(entry["formula"], formula);
+        assert_eq!(entry["charge"], charge);
+        assert_eq!(entry["unpaired_electrons"], 0);
+        assert_eq!(entry["atoms"], strings(ids));
+    }
+    assert_eq!(summary["counts"]["reactions"], 0);
+    let arrow_only = inspect_ok(&host, handle, strings(&[7])).await;
+    assert_eq!(arrow_only["reactions"], json!([]));
+    let unchanged = inspect_ok(&host, handle, Value::Null).await;
+    assert_eq!(unchanged["revision"], summary["revision"]);
+    assert_eq!(unchanged["reactions"], summary["reactions"]);
+}
+
+#[tokio::test]
+async fn inspect_reports_balance_errors_and_ignores_electron_flow_arrows() {
+    let mut doc = Document::from_native_file(include_bytes!("fixtures/sn2.rsk")).unwrap();
+    let chlorine = doc.add_atom("Cl", Point::new(390., 0.));
+    doc.atom_mut(chlorine).unwrap().no_implicit = true;
+    let mut flow = doc.arrows[0].clone();
+    flow.id = doc.next_id();
+    flow.kind = "curved".into();
+    flow.start.y += 100.;
+    flow.end.y += 100.;
+    doc.arrows.push(flow);
+    let pointer = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        pointer,
+        Point::new(0., 200.),
+        Point::new(70., 200.),
+        Default::default(),
+        Default::default(),
+    ));
+    let (host, handle) = hosting(doc, Budgets::default());
+    let summary = inspect_ok(&host, &handle, Value::Null).await;
+    assert_eq!(summary["counts"]["arrows"], 3);
+    assert_eq!(summary["counts"]["reactions"], 0);
+    assert_eq!(summary["reactions"].as_array().unwrap().len(), 1);
+    let step = &summary["reactions"][0];
+    assert_eq!(
+        step["balance"],
+        json!({
+            "balanced": false, "mass_balanced": false, "charge_balanced": true,
+        })
+    );
+    let message = "Products have one more Cl relative to reactants";
+    assert_eq!(step["errors"], json!([message]));
+    assert_eq!(step["ts_reason"], message);
+}
+
+#[tokio::test]
+async fn inspect_reports_a_mapped_radical_recombination_and_its_reagent() {
+    let mut doc = Document::default();
+    let mut carbon = |x, map_num, radical_electrons| {
+        let id = doc.add_atom("C", Point::new(x, 0.));
+        let atom = doc.atom_mut(id).unwrap();
+        atom.map_num = map_num;
+        atom.radical_electrons = radical_electrons;
+        atom.explicit_h = 3;
+        atom.no_implicit = true;
+        id
+    };
+    let a = carbon(-170., 1, 1);
+    let b = carbon(-90., 2, 1);
+    let c = carbon(90., 1, 0);
+    let d = carbon(132., 2, 0);
+    doc.add_bond(c, d, 1, "plain");
+    let agent = doc.add_atom("O", Point::new(0., -24.));
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-42., 0.),
+        Point::new(42., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let (host, handle) = hosting(doc.clone(), Budgets::default());
+    let summary = inspect_ok(&host, &handle, Value::Null).await;
+    let step = &summary["reactions"][0];
+    assert_eq!(step["reactants"][0]["atoms"], strings(&[a]));
+    assert_eq!(step["reactants"][1]["atoms"], strings(&[b]));
+    assert_eq!(step["reactants"][0]["unpaired_electrons"], 1);
+    assert_eq!(step["agents"][0]["atoms"], strings(&[agent]));
+    assert_eq!(step["agents"][0]["formula"], "H2O");
+    assert_eq!(step["products"][0]["formula"], "C2H6");
+    assert_eq!(step["stoichiometry"], "2→1");
+    assert_eq!(step["balance"]["balanced"], true);
+    assert_eq!(step["ts_eligible"], true);
+    assert_eq!(step["ts_reason"], Value::Null);
+
+    for atom in &mut doc.atoms {
+        atom.map_num = 0;
+    }
+    let (host, handle) = hosting(doc, Budgets::default());
+    let summary = inspect_ok(&host, &handle, Value::Null).await;
+    let step = &summary["reactions"][0];
+    assert_eq!(step["ts_eligible"], false);
+    assert!(
+        step["ts_reason"]
+            .as_str()
+            .unwrap()
+            .contains("The app can propose an atom map for review.")
+    );
+}
+
+#[tokio::test]
+async fn inspect_reports_the_same_missing_catalyst_as_reaction_review() {
+    let mut doc = Document::default();
+    let mut carbon = |x, map_num| {
+        let id = doc.add_atom("C", Point::new(x, 0.));
+        doc.atom_mut(id).unwrap().map_num = map_num;
+        id
+    };
+    let a = carbon(-205., 1);
+    let b = carbon(-163., 2);
+    let c = carbon(90., 1);
+    let d = carbon(132., 2);
+    doc.add_bond(a, b, 2, "plain");
+    doc.add_bond(c, d, 1, "plain");
+    for id in crate::reactions::review::draw_hydrogen(&mut doc) {
+        doc.atom_mut(id).unwrap().position.x -= 95.;
+    }
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-30., 0.),
+        Point::new(40., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let (host, handle) = hosting(doc, Budgets::default());
+    let summary = inspect_ok(&host, &handle, Value::Null).await;
+    let step = &summary["reactions"][0];
+    assert_eq!(step["stoichiometry"], "2→1");
+    assert_eq!(step["balance"]["balanced"], true);
+    assert_eq!(step["ts_eligible"], false);
+    assert_eq!(
+        step["ts_reason"],
+        "Barrier needs the catalyst in the drawing"
+    );
+}
+
+#[tokio::test]
+async fn inspect_blocks_a_search_until_ambiguous_hydrogen_transfers_are_pinned() {
+    use crate::reactions::{Participant, Reaction};
+    let mut doc = Document::default();
+    let mut side = |offset: f32, bonds: &[(usize, usize, u8)]| {
+        let atoms: Vec<_> = [
+            ("C", 0., 0.),
+            ("C", 60., 0.),
+            ("O", 0., 30.),
+            ("O", 0., -30.),
+            ("C", 28., 6.),
+            ("C", 45., 6.),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (element, x, y))| {
+            let id = doc.add_atom(element, Point::new(offset + x, y));
+            doc.atom_mut(id).unwrap().map_num = i as u32 + 1;
+            id
+        })
+        .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a], atoms[b], order, "plain");
+        }
+        Participant {
+            atoms,
+            coefficient: 1,
+        }
+    };
+    let left = side(
+        -150.,
+        &[(0, 4, 1), (4, 2, 2), (4, 5, 1), (5, 3, 2), (5, 1, 1)],
+    );
+    let right = side(
+        90.,
+        &[(0, 4, 2), (4, 2, 1), (4, 5, 1), (5, 3, 1), (5, 1, 2)],
+    );
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-40., 0.),
+        Point::new(40., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    reaction.reactants.push(left);
+    reaction.products.push(right);
+    doc.reactions.push(reaction);
+    let (host, handle) = hosting(doc, Budgets::default());
+    let summary = inspect_ok(&host, &handle, Value::Null).await;
+    let step = &summary["reactions"][0];
+    assert_eq!(step["source"], "assigned");
+    assert_eq!(step["balance"]["balanced"], true);
+    assert_eq!(step["ts_eligible"], false);
+    assert_eq!(
+        step["ts_reason"],
+        crate::reactions::review::HYDROGEN_CHOICE_NOTE
+    );
+}
+
+/// A 2→2 step whose bond changes all stay inside one reactant, as an allyl
+/// bromide 1,3-shift beside a spectator chloride, has no encounter complex
+/// to start from, so its search is not offered.
+#[tokio::test]
+async fn inspect_refuses_a_two_to_two_search_whose_reactants_never_bond() {
+    use crate::reactions::{Participant, Reaction};
+    let mut doc = Document::default();
+    let mut side = |offset: f32, bonds: &[(usize, usize, u8)]| {
+        let atoms: Vec<_> = [
+            ("C", 0., 0.),
+            ("C", 30., 0.),
+            ("C", 60., 0.),
+            ("Br", 30., 30.),
+        ]
+        .into_iter()
+        .zip([1, 2, 3, 5])
+        .map(|((element, x, y), map)| {
+            let id = doc.add_atom(element, Point::new(offset + x, y));
+            doc.atom_mut(id).unwrap().map_num = map;
+            id
+        })
+        .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a], atoms[b], order, "plain");
+        }
+        let chloride = doc.add_atom("Cl", Point::new(offset + 90., 0.));
+        let atom = doc.atom_mut(chloride).unwrap();
+        atom.map_num = 4;
+        atom.charge = -1;
+        [atoms, vec![chloride]].map(|atoms| Participant {
+            atoms,
+            coefficient: 1,
+        })
+    };
+    let reactants = side(-200., &[(0, 1, 1), (1, 2, 2), (0, 3, 1)]);
+    let products = side(100., &[(0, 1, 2), (1, 2, 1), (2, 3, 1)]);
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-40., 0.),
+        Point::new(40., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    reaction.reactants = reactants.into();
+    reaction.products = products.into();
+    doc.reactions.push(reaction);
+    let (host, handle) = hosting(doc, Budgets::default());
+    let summary = inspect_ok(&host, &handle, Value::Null).await;
+    let step = &summary["reactions"][0];
+    assert_eq!(step["stoichiometry"], "2→2");
+    assert_eq!(step["errors"], json!([]));
+    assert_eq!(step["ts_eligible"], false);
+    assert_eq!(
+        step["ts_reason"],
+        "A 2→2 search needs a bond forming between the two reactants"
+    );
 }
 
 #[tokio::test]
@@ -261,7 +565,8 @@ fn ids_over_the_budget_are_refused_at_decode_time() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_whole_drawing_is_summarized_with_string_ids() {
-    let (doc, ids) = everything();
+    let (mut doc, ids) = everything();
+    doc.atom_mut(ids.oxide).unwrap().map_num = 19;
     let (host, handle) = hosting(doc.clone(), Budgets::default());
     let summary = inspect_ok(&host, &handle, Value::Null).await;
     assert_eq!(summary["document"], handle.as_str());
@@ -294,6 +599,7 @@ async fn the_whole_drawing_is_summarized_with_string_ids() {
     assert_eq!(atom(ids.variable)["variable"], "R");
     assert_eq!(atom(ids.metal)["variable"], Value::Null);
     let oxide = atom(ids.oxide);
+    assert_eq!(oxide["map_num"], 19);
     assert_eq!(
         (
             &oxide["charge"],
@@ -306,7 +612,7 @@ async fn the_whole_drawing_is_summarized_with_string_ids() {
     );
     assert_eq!(
         summary["bonds"][2],
-        json!({"a": ids.ring[2].to_string(), "b": ids.ring[0].to_string(), "order": 1, "display": "wedge", "stereo": null})
+        json!({"a": ids.ring[2].to_string(), "b": ids.ring[0].to_string(), "order": 1, "display": "wedge", "stereo": null, "stereo_atoms": []})
     );
     assert_eq!(
         summary["annotations"],
@@ -329,14 +635,29 @@ async fn the_whole_drawing_is_summarized_with_string_ids() {
     );
     let mut reactants = ids.ring.to_vec();
     reactants.extend([ids.point, ids.metal]);
+    let unsupported = summary["reactions"][0]["errors"][0].as_str().unwrap();
+    assert!(unsupported.contains("Multi-center/variable attachment targets"));
     assert_eq!(
         summary["reactions"],
         json!([{
             "arrow": ids.arrow.to_string(),
-            "reactants": [{"atoms": strings(&reactants), "coefficient": 2}],
-            "products": [{"atoms": [ids.oxide.to_string()], "coefficient": 1}],
+            "reactants": [{
+                "atoms": strings(&reactants), "coefficient": 2,
+                "formula": null, "charge": null, "unpaired_electrons": null,
+            }],
+            "products": [{
+                "atoms": [ids.oxide.to_string()], "coefficient": 1,
+                "formula": null, "charge": null, "unpaired_electrons": null,
+            }],
             "agents": [],
             "annotations": [ids.caption.to_string()],
+            "conditions": ["heat"],
+            "stoichiometry": null,
+            "balance": null,
+            "errors": [unsupported],
+            "source": "assigned",
+            "ts_eligible": null,
+            "ts_reason": unsupported,
         }])
     );
     assert_eq!(
@@ -370,15 +691,15 @@ async fn two_sided_abbreviation_inspection_includes_the_exit_id() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn numbers_appear_only_under_allowlisted_keys() {
-    let (doc, _) = everything();
-    let (host, handle) = hosting(doc, Budgets::default());
-    let mut summary = inspect_ok(&host, &handle, Value::Null).await;
-    let object = summary.as_object_mut().unwrap();
-    let counts = object.remove("counts").unwrap();
-    assert!(counts.as_object().unwrap().values().all(Value::is_u64));
     let mut found = BTreeSet::new();
-    numeric_keys(&summary, "", &mut found);
-    // The fixture reaches every allowlisted key, and nothing else is numeric.
+    let sn2 = Document::from_native_file(include_bytes!("fixtures/sn2.rsk")).unwrap();
+    for doc in [everything().0, sn2] {
+        let (host, handle) = hosting(doc, Budgets::default());
+        let mut summary = inspect_ok(&host, &handle, Value::Null).await;
+        let counts = summary.as_object_mut().unwrap().remove("counts").unwrap();
+        assert!(counts.as_object().unwrap().values().all(Value::is_u64));
+        numeric_keys(&summary, "", &mut found);
+    }
     assert_eq!(found, NUMERIC_KEYS.map(str::to_owned).into());
 }
 

@@ -345,7 +345,7 @@ fn native_files_and_copies_keep_labels() {
     let below = type_text(&mut doc, "quant.", Point::new(60., 14.));
     let bytes = doc.file_json().unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], crate::document::DISTANCE_BONDS);
+    assert_eq!(json["version"], crate::document::MULTI_NODE_ARROWS);
     assert_eq!(json["arrow_labels"][0]["side"], "above");
     let reopened = Document::from_native_file(&bytes).unwrap();
     assert_eq!(reopened.arrow_labels, doc.arrow_labels);
@@ -455,6 +455,7 @@ fn custom_gap_survives_arrow_edits_and_multiline_format_changes() {
 #[test]
 fn custom_gap_copy_clipboard_and_old_destination_promote_only_when_needed() {
     let mut doc = scheme();
+    doc.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     let id = type_text(&mut doc, "NaBH4, MeOH", Point::new(60., -20.));
     edit(&mut doc, |doc| set_gap(doc, &[id], Some(48.)).unwrap());
     let part = crate::editing::selection(&doc, &[ARROW]);
@@ -482,6 +483,7 @@ fn custom_gap_copy_clipboard_and_old_destination_promote_only_when_needed() {
 #[test]
 fn custom_gap_native_version_auto_reset_and_authoritative_load() {
     let mut doc = scheme();
+    doc.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     let id = type_text(&mut doc, "heat", Point::new(60., -12.));
     assert_eq!(doc.current().version, 30);
     edit(&mut doc, |doc| set_gap(doc, &[id], Some(0.)).unwrap());

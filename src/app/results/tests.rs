@@ -80,7 +80,10 @@ fn receipts_outside_the_matrix_preserve_predicates_and_wrapper_routing() {
         ),
         (
             Message::Settings(crate::app::settings_page::Action::CloseUps(
-                (crate::app::document_tab::TabId(0), 0, 0, 0),
+                (
+                    (crate::app::document_tab::TabId(0), 0, 0, 0),
+                    reshiki::canvas_theme::CanvasTheme::Light,
+                ),
                 Err("failure".into()),
             )),
             [false; 4],

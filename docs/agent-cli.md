@@ -22,37 +22,42 @@ has every help text as the program prints it.
 
 ## Commands
 
-| Command                       | What it does                                                      |
-| ----------------------------- | ----------------------------------------------------------------- |
-| [convert](#convert)           | Convert a structure or drawing to another file format             |
-| [render](#render)             | Render a preview image of a structure or drawing                  |
-| [compose](#compose)           | Lay out a Proposal (JSON) and write it as a file                  |
-| [analyze](#analyze)           | Print molecular properties as one JSON line                       |
-| [predict-nmr](#predict-nmr)   | Print predicted NMR shifts as one JSON line                       |
-| [calculate](#calculate)       | Print a compact xTB calculation summary as one JSON line          |
-| [read-output](#read-output)   | Print quantum-chemistry job summaries as one JSON line            |
-| [export-input](#export-input) | Write a quantum-chemistry input from an XYZ structure             |
-| [name](#name)                 | Print the systematic name of a structure                          |
-| [calc](#calc)                 | Print an xTB calculation as one JSON line                         |
-| [ts](#ts)                     | Search for a transition state with GFN2-xTB                       |
-| [pieces](#pieces)             | Check or render equipment piece files                             |
-| [info](#info)                 | Print versions, limits and formats as one JSON line               |
-| [tools](#tools)               | Print the agent tool catalog as one JSON line                     |
-| [schema](#schema)             | Print the Proposal JSON Schema                                    |
-| [skill](#skill)               | Write an Agent Skill folder that teaches AI agents to use ReShiki |
-| [help](#help)                 | Show the help, or one command's help, as text or JSON             |
+| Command                           | What it does                                                      |
+| --------------------------------- | ----------------------------------------------------------------- |
+| [convert](#convert)               | Convert a structure or drawing to another file format             |
+| [render](#render)                 | Render a preview image of a structure or drawing                  |
+| [render-orbital](#render-orbital) | Render a molecular orbital surface to SVG or PNG                  |
+| [compose](#compose)               | Lay out a Proposal (JSON) and write it as a file                  |
+| [analyze](#analyze)               | Print molecular properties as one JSON line                       |
+| [predict-nmr](#predict-nmr)       | Print predicted NMR shifts as one JSON line                       |
+| [calculate](#calculate)           | Print a compact xTB calculation summary as one JSON line          |
+| [conformers](#conformers)         | Search one molecule and write ranked conformers as XYZ            |
+| [read-output](#read-output)       | Print quantum-chemistry job summaries as one JSON line            |
+| [export-input](#export-input)     | Write a quantum-chemistry input from an XYZ structure             |
+| [name](#name)                     | Print the systematic name of a structure                          |
+| [calc](#calc)                     | Print an xTB calculation as one JSON line                         |
+| [ts](#ts)                         | Search for a transition state with GFN2-xTB                       |
+| [path-orbitals](#path-orbitals)   | Compute the orbitals along a `ts` path, as the Path tab does      |
+| [pieces](#pieces)                 | Check or render equipment piece files                             |
+| [info](#info)                     | Print versions, limits and formats as one JSON line               |
+| [tools](#tools)                   | Print the agent tool catalog as one JSON line                     |
+| [schema](#schema)                 | Print the Proposal JSON Schema                                    |
+| [skill](#skill)                   | Write an Agent Skill folder that teaches AI agents to use ReShiki |
+| [help](#help)                     | Show the help, or one command's help, as text or JSON             |
 
 ## Rules for every command
 
 - Each run takes one command. A command accepts only its own options; any
   other option is a usage error, such as `render does not take --pages`.
-- `calc --scf-retry`, `ts --form` and `ts --break` can repeat. Other options are allowed once each.
+- `--scf-retry` can repeat on `calc` and `ts`. `--form` and `--break` can repeat on `ts`. Other options are allowed once each.
 - An option that takes a value uses the next argument as the value, even one
   that starts with `-`.
 - `--` ends the options. Every argument after it is the input, so a file
   whose name starts with `-` still works: `reshiki --cli analyze -- -sample.mol`.
 - A lone `-` means standard input, or standard output after `-o`.
-- Usage errors are found before anything is read or written.
+- Exit 2 means the command line, including the selected object, needs to change.
+  Not every flag problem uses it: a charge or spin the method cannot run, such as
+  `--method gfnff --uhf 2`, exits 1.
 
 ## Input
 
@@ -292,6 +297,60 @@ figures to publish.
 ```sh
 reshiki --cli render scheme.rsk -o preview.png
 reshiki --cli render --smiles 'c1ccccc1O' -o phenol.png --width 800 --height 600
+```
+
+## render-orbital
+
+```text
+reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
+    [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]
+```
+
+Draws one orbital from a calculation result in a ReShiki `.rsk` file. By
+default it uses the first result that keeps coefficient rows: a single-geometry
+result, else a reaction path at its transition state. When no result keeps
+rows, it uses the first single-geometry result with orbitals. Any build can
+draw stored coefficient rows. A light save keeps only the rows of placed
+orbitals; for any other orbital of a single-geometry xTB result, builds with
+xTB recompute the coefficients from the calculation's stored settings, as the
+app does. Choose **Keep full results** when saving a file for use with a build
+without xTB, or for reaction-path orbitals: a light save drops those even when
+placed.
+
+With an XYZ file, an xTB build calculates the orbitals of the first frame.
+The calculation options follow [calc](xtb-worker.md#command-line). For g-xTB
+with ALPB, the command applies the app's GFN2-xTB solvent correction.
+
+| Option                 | Commands       | Meaning                                                                                                      |
+| ---------------------- | -------------- | ------------------------------------------------------------------------------------------------------------ |
+| `-o OUT`               | render-orbital | Required output file ending in `.svg` or `.png`.                                                             |
+| `--force`              | render-orbital | Replace an existing output file.                                                                             |
+| `--orbital NAME`       | render-orbital | HOMO (default), LUMO, HOMO-n, LUMO+n or a 1-based MO number. Names ignore case and accept the Unicode minus. |
+| `--spin SPIN`          | render-orbital | Select `alpha` (default) or `beta` for an open shell.                                                        |
+| `--iso X`              | render-orbital | Surface isovalue in bohr⁻³⁄², from 0.005 to 0.2. Defaults to 0.05.                                           |
+| `--result N`           | render-orbital | Zero-based index of a calculation result in the `.rsk` file.                                                 |
+| `--rotation W,X,Y,Z`   | render-orbital | Nonzero quaternion, normalized before drawing. Defaults to the identity.                                     |
+| `--theme THEME`        | render-orbital | Light (default) or dark drawing colors.                                                                      |
+| `--background #rrggbb` | render-orbital | Background color. Defaults to transparent.                                                                   |
+| `--size PX`            | render-orbital | Edge length of the square PNG, from 1 to 4096 pixels. Defaults to 1200.                                      |
+| `--method METHOD`      | render-orbital | Use `gfn2` (default) or `gxtb` for XYZ input.                                                                |
+| `--charge N`           | render-orbital | Molecular charge for XYZ input. Defaults to 0.                                                               |
+| `--uhf N`              | render-orbital | Unpaired electrons for XYZ input. The worker infers the count when omitted.                                  |
+| `--alpb NAME`          | render-orbital | ALPB solvent for XYZ input. Defaults to the gas phase.                                                       |
+
+Standard output is one JSON line with `file` (the output path), `orbital`
+(the name `--orbital` accepts, such as `HOMO-1`, or a 1-based MO number), `spin` (`alpha`, `beta` or `null` for a closed shell),
+`energy_ev`, `iso`, `recomputed` and `near_degenerate`. `recomputed` is true
+when xTB recomputed that orbital's row because the file did not keep it.
+`near_degenerate` is true when an XYZ calculation found a near-degenerate
+electronic structure; stderr then carries the same warning as `calc`. A
+`.rsk` input may be up to 128 MiB, the limit for quantum-chemistry outputs.
+
+```sh
+reshiki --cli render-orbital butadiene.rsk --orbital LUMO -o lumo.svg
+reshiki --cli render-orbital water.xyz --method gfn2 --size 800 -o homo.png
 ```
 
 ## compose
@@ -535,6 +594,78 @@ atoms or 200 for a task that computes frequencies. The calculation deadline
 is 30 minutes. This command requires a build with xTB. A build without it
 writes `reshiki: xTB is not included in this build` to stderr and exits 1.
 
+### conformers
+
+```text
+reshiki --cli conformers (INPUT | - | --smiles S) [--from FORMAT] [--object ID]
+    [--minimizer mmff94s|mmff94|uff|gfnff|gfn2] [--method gfn2|gxtb|gfnff]
+    [--alpb NAME | --gbsa NAME] [--charge N] [--uhf N]
+    [--starts N] [--window KCAL] [--representatives N] [--diversity fine|normal|coarse] [--per-cluster 1|3]
+    [--keep N] [--seed N] [--threads N] -o OUT.xyz [--json REPORT.json] [--force]
+```
+
+Search one bonded molecule with the desktop's Calculate → Conformers pipeline
+in a build with xTB. Give SMILES or a structure file such as MOL, single-record
+SDF, CDXML or ReShiki `.rsk`. Read standard input with `-` and `--from FORMAT`,
+as for [convert](#convert). To search one component of a drawing, pass its
+atom or molecule group ID to `--object`. The search reuses a current 3D model
+or builds a new model with the desktop's preparation settings.
+Charge and spin come from the drawing unless overridden. If xTB refines a new
+starting model, the search can adjust the drawn spin to match the electron count.
+GFN-FF runs closed shells in the gas phase.
+
+The defaults are 100 ETKDG starts minimized with MMFF94s, normal diversity
+(0.75 Å heavy-atom RMSD), a 15 kcal/mol window, up to 20 representatives, and
+one start per cluster. GFN2-xTB in the gas phase re-ranks the representatives.
+An xTB minimizer sets the method for the whole search and keeps the lowest
+member of each cluster before ranking. Auto threads use the available CPUs up
+to eight. `--seed` sets the ETKDG base seed, which defaults to the desktop
+card's fixed seed (5395275).
+
+| Option                | Command    | Meaning                                                                  |
+| --------------------- | ---------- | ------------------------------------------------------------------------ |
+| `--smiles S`          | conformers | Read a SMILES string instead of a file or standard input.                |
+| `--from FORMAT`       | conformers | Choose the input format. Required for standard input.                    |
+| `--object ID`         | conformers | Select the molecule identified by an atom or molecule group.             |
+| `--minimizer METHOD`  | conformers | Minimize starts with `mmff94s`, `mmff94`, `uff`, `gfnff` or `gfn2`.      |
+| `--method METHOD`     | conformers | Re-rank with `gfn2`, `gxtb` or `gfnff` when using a classical minimizer. |
+| `--alpb NAME`         | conformers | Use the named ALPB solvent.                                              |
+| `--gbsa NAME`         | conformers | Use the named GBSA solvent.                                              |
+| `--charge N`          | conformers | Override the drawn charge.                                               |
+| `--uhf N`             | conformers | Override the drawn number of unpaired electrons.                         |
+| `--starts N`          | conformers | Generate 1 to 300 starts.                                                |
+| `--window KCAL`       | conformers | Keep starts within 0.1 to 100 kcal/mol of the lowest minimized start.    |
+| `--representatives N` | conformers | Re-rank up to 60 representatives.                                        |
+| `--diversity LEVEL`   | conformers | Use `fine` (0.5 Å), `normal` (0.75 Å) or `coarse` (1.25 Å).              |
+| `--per-cluster N`     | conformers | Re-rank the lowest 1 or 3 starts per cluster.                            |
+| `--keep N`            | conformers | Write up to N ranked conformers.                                         |
+| `--seed N`            | conformers | Use a nonnegative ETKDG base seed.                                       |
+| `--threads N`         | conformers | Run 1 to 8 xTB jobs concurrently.                                        |
+| `-o OUT.xyz`          | conformers | Write a multi-frame XYZ. Required.                                       |
+| `--json REPORT.json`  | conformers | Write a JSON report for the same conformers.                             |
+| `--force`             | conformers | Replace existing output files.                                           |
+
+The XYZ contains the lowest-energy conformer first. Its comments give
+relative energy, population, cluster size, charge, multiplicity and absolute
+energy in Eh. The title comes from the molecule label, the file stem for
+`.rsk`, `.cdxml`, `.cdx` and `.mol` files, or the molecular formula, in that order.
+By default the command writes up to 20 ranked conformers. `--keep N` limits
+both outputs to the lowest N, within the desktop's
+32-conformer export limit. Populations are calculated over the conformers
+written. The JSON report adds the method, start and cluster counts,
+re-ranking counts, notes, best optimization, ranked conformer data,
+base seed and ReShiki version. Its `xyz` field contains the exported XYZ. The
+command prints a short summary to stdout and notes to stderr. Output paths
+must be new unless you pass `--force`.
+XYZ input is refused because the search needs bonds.
+
+```sh
+reshiki --cli conformers --smiles 'CCCCC' -o pentane.xyz
+reshiki --cli conformers mixture.rsk --object 12 --keep 1 -o lowest.xyz --json conformers.json
+```
+
+See the [full command help](agent-reference.md#reshiki---cli-conformers).
+
 ## read-output
 
 ```text
@@ -558,6 +689,7 @@ MCP tool's `path` argument.
 ```text
 reshiki --cli export-input INPUT.xyz --program gaussian|orca|gamess|xyz
     [--job JOB] [--template N|--method M --basis B]
+    [--refinement-method M] [--refinement-basis B]
     [--charge C] [--multiplicity M] [--cores N] [--memory-gb G] [--title T] [--extra TEXT]
     [--reactant R.xyz] [--product P.xyz] [--hessian H.hess] [--out PATH]
 ```
@@ -568,23 +700,33 @@ The command shares its XYZ parser and input writer with the MCP `export_input`
 tool. The command also supports XYZ output and transition-state jobs.
 `--title` defaults to the input file's stem.
 
-| Option              | Commands     | Meaning                                                                                              |
-| ------------------- | ------------ | ---------------------------------------------------------------------------------------------------- |
-| `--program PROGRAM` | export-input | gaussian, orca, gamess or xyz                                                                        |
-| `--job JOB`         | export-input | single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc or neb-ts                   |
-| `--template N`      | export-input | Built-in template 1 to 3                                                                             |
-| `--method M`        | export-input | Method, with `--basis`                                                                               |
-| `--basis B`         | export-input | Basis, which can be empty for ORCA composites                                                        |
-| `--charge C`        | export-input | Total charge (0)                                                                                     |
-| `--multiplicity M`  | export-input | 2S + 1 (1)                                                                                           |
-| `--cores N`         | export-input | Cores (8)                                                                                            |
-| `--memory-gb G`     | export-input | Memory in GB (16)                                                                                    |
-| `--title T`         | export-input | Title                                                                                                |
-| `--extra TEXT`      | export-input | More keywords                                                                                        |
-| `--reactant R.xyz`  | export-input | First reactant XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.                           |
-| `--product P.xyz`   | export-input | First product XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.                            |
-| `--hessian H.hess`  | export-input | ORCA Cartesian Hessian for ORCA ts or irc.                                                           |
-| `--out PATH`        | export-input | Replaces the main file and writes new companions beside it. Required for ORCA neb-ts or `--hessian`. |
+| Option                  | Commands     | Meaning                                                                                                                                                          |
+| ----------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--program PROGRAM`     | export-input | gaussian, orca, gamess or xyz                                                                                                                                    |
+| `--job JOB`             | export-input | single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts, excited-states, frequencies, stability, nmr, hirshfeld, nbo, nbo7 or two-level |
+| `--template N`          | export-input | Built-in template 1 to 3                                                                                                                                         |
+| `--method M`            | export-input | Method, with `--basis`                                                                                                                                           |
+| `--basis B`             | export-input | Basis, which can be empty for ORCA composites                                                                                                                    |
+| `--refinement-method M` | export-input | Method for the single-point step of `--job two-level`                                                                                                            |
+| `--refinement-basis B`  | export-input | Basis for the single-point step of `--job two-level`                                                                                                             |
+| `--charge C`            | export-input | Total charge (0)                                                                                                                                                 |
+| `--multiplicity M`      | export-input | 2S + 1 (1)                                                                                                                                                       |
+| `--cores N`             | export-input | Cores (8)                                                                                                                                                        |
+| `--memory-gb G`         | export-input | Memory in GB (16)                                                                                                                                                |
+| `--title T`             | export-input | Title                                                                                                                                                            |
+| `--extra TEXT`          | export-input | More keywords                                                                                                                                                    |
+| `--reactant R.xyz`      | export-input | First reactant XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.                                                                                       |
+| `--product P.xyz`       | export-input | First product XYZ frame. Required for Gaussian qst2/qst3 and ORCA neb-ts.                                                                                        |
+| `--hessian H.hess`      | export-input | ORCA Cartesian Hessian for ORCA ts or irc.                                                                                                                       |
+| `--out PATH`            | export-input | Replaces the main file and writes new companions beside it. Required for ORCA neb-ts or `--hessian`.                                                             |
+
+For Gaussian and ORCA, `--job excited-states` requests ten TD-DFT roots and
+uses CAM-B3LYP/def2-TZVP by default. A template or an explicit method and
+basis can override it.
+
+For Gaussian and ORCA, `--job two-level` writes optimization, frequencies,
+and a single-point refinement in one input. The two refinement flags
+override the program’s default method and basis for the single-point step.
 
 Endpoint flags are only for Gaussian `qst2` and `qst3` and ORCA `neb-ts`.
 All XYZ files are read in ångströms and must list the same elements in the
@@ -681,6 +823,13 @@ This is `name --smiles 'CC(=NN)C' --json`, shown on several lines:
 | `detail`       | One sentence that explains the status                                                                      |
 | `aliases`      | Curated alias names for this exact graph; an empty array when no catalog entry matches                     |
 | `alternatives` | Other generated names independently reconstructed to this exact graph; otherwise an empty array            |
+
+Locally reconstructed retained names use `reason: "retained_name"`. The
+detail confirms the structure match and explains the IUPAC preference status.
+
+If naming fails after parsing the command, `--json` and `--locants` print one
+JSON object with `error.code` and `error.message` instead of a `value`.
+The command still exits with a failure status and writes its diagnostic to stderr.
 
 ## pieces
 
@@ -940,20 +1089,31 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--charge N] [--uhf N] [--conventions axtb|xtb-6.8]
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
-    [--thermo-temperature K] [--gradient] [--wbo] FILE.xyz
+    [--thermo-temperature K] [--gradient] [--wbo]
+    [--cube DIR [--orbitals LIST] [--spacing BOHR] [--esp]] [--localize ibo] FILE.xyz
 ```
 
 Runs one GFN2-xTB (default), GFN-FF or g-xTB 2.0.1 calculation through the
 [isolated worker](xtb-worker.md) on the first frame of an XYZ file (1 to 500
 atoms, Ångström). It has no MCP tool. `--task` is `energy` (default),
 `gradient`, `hessian` (with vibrations and thermochemistry, at most 200 atoms)
-or `orbitals` (every coefficient row and the basis); `--gradient` and `--wbo`
+or `orbitals` (every coefficient row and the basis; `--cube DIR` also writes
+chosen orbitals as Gaussian cube files, `--esp` adds the density and its
+electrostatic potential as `density.cube` and `esp.cube` on one grid, and
+`--localize ibo` adds the localized orbitals and each occupied MO's share of
+them); `--gradient` and `--wbo`
 (bond orders) add to any task; `--energy` is accepted for compatibility.
 `--scf-retry K[:N]` repeats to build an SCF retry ladder. g-xTB in solvent
 needs `--solvent-correction gfn2`. GFN-FF takes no solvent, SCF settings,
 orbitals or bond orders. Unsupported combinations exit 1 with the capability
 message. The options and output are described in
 [the worker's command line](xtb-worker.md#command-line).
+
+The `--esp` potential is the solute's own, with no solvent reaction field.
+With `--alpb` or `--gbsa`, GFN2-xTB's density is polarized by the solvent
+through the SCF; g-xTB's is the gas-phase electronic structure, since only the
+GFN2-xTB correction adds solvent to its energies. See
+[the worker's command line](xtb-worker.md#command-line) for the grid and units.
 
 It prints the worker's `Computed` JSON plus `engine`, with binary arrays as
 `{"shape":[rows,columns],"values":[...]}`, and no experimental envelope. A gap
@@ -968,12 +1128,13 @@ to stderr and exits 1.
 ```text
 reshiki --cli ts [--reactant R.xyz] [--product P.xyz] [--form I-J]... [--break I-J]...
     [--method gfn2|gxtb] [--refine gxtb (--ts TS.xyz | --from DIR)]
-    [--charge N] [--uhf N] [--images N] [--workers N] [--remap-hydrogens] [--keep-endpoints]
-    [--out-dir DIR] [--json FILE]
+    [--etemp K] [--max-iter N] [--scf-retry K[:N]]...
+    [--charge N] [--uhf N] [--alpb NAME] [--images N] [--workers N] [--remap-hydrogens]
+    [--keep-endpoints] [--out-dir DIR] [--json FILE]
 ```
 
-Searches for a gas-phase transition state with GFN2-xTB (default) or g-xTB,
-using axtb conventions. The selected method computes the entire path, endpoint
+Searches for a transition state with GFN2-xTB (default) or g-xTB, using axtb
+conventions, in the gas phase or, with `--alpb`, in implicit solvent. The selected method computes the entire path, endpoint
 relaxation, saddle, Hessian, frequencies and IRC. g-xTB is closer to DFT energies;
 slower for large molecules. The command requires the `xtb` feature.
 The `calc`, `calculate` and `ts` commands are absent from discovery help and
@@ -994,24 +1155,36 @@ An accepted fold appears on stderr and in the JSON `reactive_start` object, with
 1-based `pairs`, parallel `before_angstrom` and `after_angstrom` arrays, and the
 physical energy change `energy_change_kcal` in kcal/mol. Otherwise the field is `null`.
 
-| Option              | Command | Meaning                                                                                                              |
-| ------------------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
-| `--method METHOD`   | ts      | `gfn2` (default) or `gxtb` for the full search and verification.                                                     |
-| `--refine gxtb`     | ts      | Start P-RFO from a supplied TS with a g-xTB Hessian; relax endpoints and rerun frequencies and IRC with g-xTB.       |
-| `--ts TS.xyz`       | ts      | TS geometry for `--refine gxtb`, with the usual endpoint files or one endpoint and bond changes.                     |
-| `--from DIR`        | ts      | Read `reactant.xyz`, `product.xyz`, `ts.xyz` and a verified GFN2-xTB `report.json` from a previous output directory. |
-| `--reactant R.xyz`  | ts      | Read the reactant XYZ.                                                                                               |
-| `--product P.xyz`   | ts      | Read the product XYZ.                                                                                                |
-| `--form I-J`        | ts      | Form a bond using 1-based atom numbers. Repeatable.                                                                  |
-| `--break I-J`       | ts      | Break a bond using 1-based atom numbers. Repeatable.                                                                 |
-| `--charge N`        | ts      | Molecular charge. Defaults to 0.                                                                                     |
-| `--uhf N`           | ts      | Unpaired electron count. The worker infers it from the valence electron count when omitted.                          |
-| `--images N`        | ts      | Use 5 to 24 NEB images, including the endpoints. Defaults to 15.                                                     |
-| `--workers N`       | ts      | Use 1 to 8 single-threaded xTB sessions. Defaults to the smallest of 4, available CPUs and interior images.          |
-| `--remap-hydrogens` | ts      | Map heavy atoms by order and assign hydrogens by least motion. Print changed nearest heavy atoms on stderr.          |
-| `--keep-endpoints`  | ts      | Skip GFN2 endpoint relaxation. A missing endpoint is still constructed. Incompatible with g-xTB and refinement.      |
-| `--out-dir DIR`     | ts      | Write `reactant.xyz`, `product.xyz`, `ts.xyz`, `path.xyz`, `irc.xyz`, `ts.hess` and `report.json` to new files.      |
-| `--json FILE`       | ts      | Write the machine-readable report to a new file.                                                                     |
+| Option              | Command | Meaning                                                                                                                          |
+| ------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `--method METHOD`   | ts      | `gfn2` (default) or `gxtb` for the full search and verification.                                                                 |
+| `--refine gxtb`     | ts      | Start P-RFO from a supplied TS with a g-xTB Hessian; relax endpoints and rerun frequencies and IRC with g-xTB.                   |
+| `--ts TS.xyz`       | ts      | TS geometry for `--refine gxtb`, with the usual endpoint files or one endpoint and bond changes.                                 |
+| `--from DIR`        | ts      | Read `reactant.xyz`, `product.xyz`, `ts.xyz` and a verified GFN2-xTB `report.json` from a previous output directory.             |
+| `--reactant R.xyz`  | ts      | Read the reactant XYZ.                                                                                                           |
+| `--product P.xyz`   | ts      | Read the product XYZ.                                                                                                            |
+| `--form I-J`        | ts      | Form a bond using 1-based atom numbers. Repeatable.                                                                              |
+| `--break I-J`       | ts      | Break a bond using 1-based atom numbers. Repeatable.                                                                             |
+| `--charge N`        | ts      | Molecular charge. Defaults to 0.                                                                                                 |
+| `--uhf N`           | ts      | Unpaired electron count. The worker infers it from the valence electron count when omitted.                                      |
+| `--alpb NAME`       | ts      | Run every step in ALPB solvent, as the app's Level block does. See [Solvent](#ts-solvent).                                       |
+| `--etemp K`         | ts      | Initial electronic temperature in kelvin, finite and at least zero. Defaults to the selected method's temperature.               |
+| `--max-iter N`      | ts      | Initial SCF iteration limit, a positive 32-bit unsigned integer. Defaults to the selected method's limit.                        |
+| `--scf-retry K[:N]` | ts      | Replace automatic retries. Repeat in the desired order. The optional limit inherits the initial limit when omitted.              |
+| `--images N`        | ts      | Use 5 to 24 NEB images, including the endpoints. Defaults to 15.                                                                 |
+| `--workers N`       | ts      | Use 1 to 8 single-threaded xTB sessions. Defaults to the smallest of 4, available CPUs and interior images.                      |
+| `--remap-hydrogens` | ts      | Map heavy atoms by order and assign hydrogens by least motion. Print changed nearest heavy atoms on stderr.                      |
+| `--keep-endpoints`  | ts      | Skip GFN2 endpoint relaxation. A missing endpoint is still constructed. Incompatible with g-xTB and refinement.                  |
+| `--out-dir DIR`     | ts      | Write the endpoints, available paths and `report.json`, plus `ts.xyz` and `ts.hess` if verified or `candidate.xyz` if available. |
+| `--json FILE`       | ts      | Write the machine-readable report to a new file.                                                                                 |
+
+When an SCF calculation fails, the worker retries it at 1000 K and then 3000 K
+with a limit of 1000 iterations. Automatic retries respect higher explicit
+initial temperatures and iteration limits. Explicit `--scf-retry` values
+replace those retries and must be at least the explicit `--etemp`, if given.
+Each evaluation starts with the initial settings. A successful retry supplies
+that evaluation's energy and gradient at its retry temperature and the selected
+xTB method.
 
 For refinement, choose exactly one of `--ts` and `--from`, and omit `--method`,
 `--keep-endpoints` and `--remap-hydrogens`. With `--from`, omit endpoint and bond
@@ -1020,6 +1193,23 @@ explicit `--charge` or `--uhf` must agree with it. Source atom order and the
 exported coordinates must match the report. A present report with missing,
 failed or mixed-method verification is rejected; use explicit `--ts` and
 endpoint inputs to treat its geometry as a new seed.
+
+<a id="ts-solvent"></a>
+`--alpb NAME` takes the solvents of the app's Level block: water, methanol,
+DMSO, chloroform, toluene, acetone, acetonitrile, THF and hexane, in any letter
+case. The workers open the same ALPB model as the app. With g-xTB, which has no
+solvation model of its own, the GFN2-xTB solvation energy is added, as in the
+app. Every step uses the solvent: endpoint relaxation, the path, the saddle, both
+frequency checks and the IRC. The table names the solvent after the method,
+for example `Transition state · g-xTB · water · …`, and `settings.solvent` in the
+JSON report records it (`null` in the gas phase). `irc-path.json` stores it too,
+so `path-orbitals` computes the path's orbitals in the same solvent. On a
+g-xTB path (`--method gxtb` or `--refine gxtb`), the solvent enters only through
+the GFN2-xTB correction to the energies and gradients, so the g-xTB orbitals along
+it are gas-phase. Refinement `--from` a solvated
+GFN2-xTB directory keeps its solvent. An `--alpb` that disagrees with the
+source report is an error. `--gbsa` is refused because the app's searches have
+no GBSA option.
 
 Older output directories have no `report.json`. For those directories only,
 `--from` accepts their three XYZ files as geometry seeds, says so on stderr,
@@ -1048,9 +1238,44 @@ measured-to-predicted energy and squared-force ratios alongside the decision.
 The trace also gives projected gradients, followed curvatures, mode overlaps,
 trust radii and stopping reasons.
 
-An unverified g-xTB candidate prints `Barrier unavailable`; both numeric
-`barriers` fields are `null` in JSON. Its structures and absolute energies remain
-available with `verification=unverified-candidate` in XYZ comments. A failed refinement
+The JSON report has `status: "ok"` and `null` for `stage` and `image_index`
+when verification succeeds. A failed run exits 1 and records `status: "failed"`,
+`failure_reason`, and the stage (`input`, `worker`, `endpoint_build`,
+`endpoints`, `interpolation`, `neb`, `saddle`, `frequencies`, or `irc`).
+`image_index` is 1-based in band order including endpoints, or `null` if no
+NEB image was identified. `endpoints_relaxed` contains two booleans in reactant,
+product order. Each flag indicates whether the saved endpoint was relaxed.
+
+With `--out-dir`, an interrupted search writes the available endpoints and
+the last NEB band to `path.xyz` when available. Its `neb.iteration` is the
+zero-based index of the saved band iteration, or `null` if NEB had no band.
+`path_electronic_temperatures_k` follows the same image order as
+`path_energies_eh`. Unavailable values are `null`. Images without a converged
+energy have no energy in their XYZ comment. The `path.xyz` comment includes
+`etemp=<value>K` when the image's electronic temperature is known.
+
+`scf_retried_evaluations` maps stages to counts of completed evaluations that
+used a retry rung. When retries are exhausted, the failure reason lists the
+attempts. If endpoint, saddle, frequency or IRC evaluations used retry settings,
+the report marks the barrier unverified, gives the reason in `barriers.reason`,
+and withholds both numeric barriers. The candidate and its diagnostics remain
+available.
+
+An unverified candidate prints `Barrier unavailable`. Both numeric
+`barriers` fields are `null` in JSON. Its structure is saved as `candidate.xyz`.
+Its coordinates and energy are available under `structures.candidate` and
+`energies.candidate`, with the corresponding `ts` fields set to `null`.
+Use `candidate.hess` with `candidate.xyz` to retry the refinement in ORCA.
+If refinement produces an unphysical geometry, the program skips frequency
+analysis and saves the highest evaluated interior NEB image as `candidate.xyz`
+when a band is available. The failed report's top-level `candidate` object
+records its `kind` (`highest_neb_image`), 1-based `image`, `energy_eh`, atomic
+`numbers`, and flattened Cartesian `positions_bohr`, including with `--json` alone.
+The geometry check allows up to 100 kcal/mol above the evaluated band or,
+for a supplied TS guess, 250 kcal/mol above the higher prepared endpoint.
+If saddle refinement fails after NEB convergence, the search suggests
+a larger `--images` value when the band can still be made finer. The suggestion
+is part of the stderr diagnostic, `failure_reason`, and `barriers.reason`. A failed refinement
 keeps the verified GFN2 result, its checks and barrier in `source_result` and
 shows the retained result on stdout. Each result keeps its own method labels.
 
@@ -1069,9 +1294,9 @@ stopping reason in `saddle.reason` and optional SCF failures in
 from the reactant side through the TS to the product side. The two relaxed
 ends are included when they fit within the 1,000-frame import limit. When refinement
 is unconverged or the engine imaginary count differs from one, IRC is skipped.
-If IRC is skipped or fails, `irc.xyz` contains the TS frame. `ts.hess` can be
-read with ORCA's `InHess Read`. It uses the worker's Cartesian Hessian when
-available and the engine's Cartesian Hessian if the worker computation fails.
+For an unverified saddle, available branches are saved in `candidate-irc.xyz`.
+The ORCA-format `ts.hess` or `candidate.hess` uses the worker's Cartesian Hessian
+when available and the engine's Hessian otherwise.
 The version 2 JSON report includes spectra, IRC branch labels and energies, convergence,
 work counts and the hydrogen mapping review. `irc_error` and `worker_check_error`
 record verification failures when present. For each of `irc.plus` and `irc.minus`,
@@ -1090,8 +1315,26 @@ objects and each IRC branch also carry their method and units. `structures`
 stores atom numbers and the R/TS/P coordinates in bohr for provenance checks;
 `verified` reports the combined saddle, spectrum and connectivity checks.
 Output files must be new. The JSON destination must differ from the output
-directory and its six structure/Hessian files. `--json DIR/report.json` may name
+directory and its structure, path, and Hessian files. `--json DIR/report.json` may name
 the automatic report itself; it is written once.
+
+<a id="irc-path-json"></a>
+When IRC ran, `--out-dir` also writes `irc-path.json`, the input of
+[path-orbitals](#path-orbitals). It is one JSON object, `schema_version` 1:
+
+| Key                     | Meaning                                                                                                                                                                                                           |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verified`              | The same combined check as `report.json`.                                                                                                                                                                         |
+| `settings`              | The xTB settings the app stores with a path result: `method` (`gfn2_xtb` or `g_xtb`), `solvent` when set and `threads`.                                                                                           |
+| `form`                  | 1-based atom pairs whose bonds form: the `--form` pairs, or, without `--form` and `--break`, the relaxed endpoints' bond changes.                                                                                 |
+| `break`                 | 1-based atom pairs whose bonds break, chosen the same way.                                                                                                                                                        |
+| `path`                  | The IRC as the app keeps it for its Path tab: ångström frames from the reactant side, hartree energies, arc lengths in √amu·bohr with the NEB band projected onto them, and the relaxed ends.                     |
+| `positions_angstrom`    | The frames' positions at full precision, step-major. `path` stores its positions in the app's compact single-precision form; `path-orbitals` reads these instead, so it computes at the live search's geometries. |
+| `relaxed_ends_angstrom` | The relaxed ends' positions at full precision, reactant end first, when the path has them.                                                                                                                        |
+
+The path is built by the same code as the app's, so `path-orbitals` gives the
+app's numbers. `irc.xyz` rounds coordinates and has no arc lengths, so it
+cannot stand in for it.
 
 ```sh
 reshiki --cli ts --reactant hcn.xyz --product hnc.xyz --out-dir results
@@ -1099,6 +1342,129 @@ reshiki --cli ts --reactant hcn.xyz --form 2-3 --break 1-3 --json ts.json
 reshiki --cli ts --method gxtb --reactant hcn.xyz --product hnc.xyz --out-dir gxtb
 reshiki --cli ts --refine gxtb --from results --out-dir refined
 reshiki --cli ts --refine gxtb --ts TS.xyz --reactant hcn.xyz --product hnc.xyz --out-dir refined
+```
+
+### Search a drawing
+
+```text
+reshiki --cli ts --rsk SCHEME.rsk [--arrow ID] (-o OUT.rsk | --force)
+    [--accept-proposed] [--pin A:B]... [--keep-stereo-change] [--keep-full]
+    [--method gfn2|gxtb|gfnff] [--solvent NAME|gas] [--unit kcal/mol|kJ/mol|eV]
+```
+
+Drawing mode runs one arrow using the desktop Calculate card's defaults. The
+arrow must be forward, equilibrium or bent and have a valid reaction preview.
+Omit `--arrow` when exactly one arrow qualifies. Otherwise the command lists
+the arrows with their stable IDs and reaction previews. Resting-state schemes
+require the desktop app.
+
+Use `--pin A:B` for each reactant/product atom pair to fix, using drawing atom
+IDs. `--accept-proposed` confirms an ambiguous mapping or a drawn endpoint
+marked as a transition state. If Calculate switches to endpoint energy because
+the automatic map cannot support a barrier, the command warns and runs the
+endpoint jobs. If an endpoint optimization changes stereochemistry, its result
+is discarded unless `--keep-stereo-change` is set.
+The command prints review warnings and calculation diagnostics on stderr.
+
+The saved level supplies the method and solvent, with GFN2-xTB in the gas
+phase as the default. `--method` and `--solvent` save overrides to the drawing.
+Use `--solvent gas` to clear the saved solvent. A barrier requires GFN2-xTB or
+g-xTB. `--unit` applies to the summary and any refreshed reaction profiles.
+The default is kcal/mol.
+
+Use `-o OUT.rsk` for a new file. An existing output requires `--force`.
+With only `--force`, the command saves in place. The drawing is saved once after
+calculation, including available path orbitals. New calculation results use
+the desktop's light save format unless `--keep-full` is set. Discovered-route
+segments use the desktop's light format.
+
+Exit 0 means the search verified a transition state or a discovered route.
+Exit 1 includes unverified searches, endpoint-only calculations and failures.
+An unverified search can still be saved along with independently optimized
+endpoints. Exit 2 means a usage, arrow selection or review error. If nothing
+was stored, the destination is left untouched.
+
+## path-orbitals
+
+```text
+reshiki --cli path-orbitals --from DIR [--json FILE] [--svg FILE]
+    [--diagram energy|symmetry|wh] [--light] [--coefficients]
+```
+
+Computes the canonical and localized orbitals along the IRC of a `ts --out-dir`,
+as the app's Path tab "Orbitals along the path" does, and reports what the tab
+shows. The command requires the `xtb` feature and the directory's
+[`irc-path.json`](#irc-path-json); an older directory without it needs a new `ts` run.
+
+It runs at the path's own level: the method, solvent, charge and unpaired electrons
+of the `ts` run. An `irc-path.json` from an earlier version has no
+`solvent` key, so its orbitals are gas-phase even when `report.json` names a
+solvent; rerun `ts` to fix it. There is no `--method` or `--alpb`, because the app never shows a
+path's orbitals at another level. Rerun `ts` for another level, for example
+`ts --refine gxtb --from DIR`.
+
+| Option           | Command       | Meaning                                                                                                                                                                                            |
+| ---------------- | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--from DIR`     | path-orbitals | A `ts --out-dir`. Its `irc-path.json` gives the path, the level and the bonds that form and break.                                                                                                 |
+| `--json FILE`    | path-orbitals | Write the report below to a new file.                                                                                                                                                              |
+| `--svg FILE`     | path-orbitals | Write the figure the Path tab exports for the view, the one "Place in drawing" adds, to a new file.                                                                                                |
+| `--diagram VIEW` | path-orbitals | `energy` (lines by energy and filling), `symmetry` (S/A mirror labels) or `wh` (Woodward–Hoffmann correlation diagram).                                                                            |
+| `--light`        | path-orbitals | Promote one electron from HOMO to LUMO in the `wh` view, as the tab's light switch does: the verdict, figure, correlation levels and track summaries. Other views ignore it with a note on stderr. |
+| `--coefficients` | path-orbitals | Add each frame's AO basis and the phase-aligned MO and IBO coefficients to `--json`.                                                                                                               |
+
+Without `--diagram`, a path with mirror planes through its forming bonds at the
+saddle opens on `wh`, and any other path on `energy`; `symmetry.reason` says why
+there are no labels. `--diagram wh` on such a path also shows `energy`, with a note
+on stderr, so `--light` is then ignored.
+
+The SVG is what the Path tab's Export writes from a new document, so it matches
+the app's export when both use the same appearance:
+
+- the drawing style: the CLI always uses the default style (JACS / ACS), while the
+  app uses the open document's style;
+- Settings › Export at their defaults: outlined text (`svg-office`), the canvas
+  background, the editable drawing included, 1200 dpi.
+
+Neither file holds the path result, so the figure in it links to no result.
+`--json` and `--svg` must name different new files; both are checked before
+any computation.
+
+The stdout summary names the view, the verdict, the five top-ranked
+tracks, the first five circled crossings and the localized orbitals the Path tab
+lists (up to five that move at least 0.1 e). Progress goes to
+stderr. A path whose `ts` checks failed gets a warning on stderr.
+
+The JSON object (`schema_version` 1) has these keys:
+
+| Key         | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `view`      | The view reported: `energy`, `symmetry` or `wh`. `light` repeats `--light`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `path`      | `samples`, `ts_sample` (0-based), `ends` (`R`, `P` or `End`), `coordinate_units`, `span`, `atoms`, 1-based `forming` and `breaking` pairs, and `unrestricted`.                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `frames`    | One entry per sampled frame: `sample`, `path_index` (frame of the IRC), `coordinate`, `energy_hartree`, 0-based `homo` and `lumo`, and `channels` with each spin's `energies_ev` and `occupations` in energy order.                                                                                                                                                                                                                                                                                                                                            |
+| `tracks`    | Each orbital followed by overlap: `id`, `channel`, `name`, `summary` (the tab's line), `rank` (1 is the largest energy span × reacting-atom share, `score_hartree`), `levels` (0-based energy rank per frame), `energies_ev`, `occupations`, `overlaps` (\|⟨ψ(k−1)\|ψ(k)⟩\|), characters, and `labels` per frame in the labelled views.                                                                                                                                                                                                                        |
+| `crossings` | Each encounter: `tracks`, `sample`, `path_index`, `coordinate`, `kind` (`avoided_candidate`, `unresolved_exchange` or `degenerate`), `gap_ev`, `circled` (drawn in this view) and `text`.                                                                                                                                                                                                                                                                                                                                                                      |
+| `symmetry`  | `status` (`labelled`; `unavailable`, with the `reason`; or `not_requested` for `--diagram energy`), `mirrors`, `legend`, `note`, `crossings` (the rings the Symmetry view draws: filled–empty crossings of different symmetry, with the two `samples` they lie between, `coordinate`, `energy_ev` and `resolved`, false where the path is too coarse to place it), and in the `wh` view `correlation`: the `verdict` (`allowed`, `forbidden` or `unknown`), its `text`, `columns`, the `samples` read, and `levels` with their energies, labels and electrons. |
+| `ibos`      | `status`, `warning`, `listed` (how many the tab lists), and the localized `tracks` ranked by the electrons they move: `label` ("π C1=C2 → σ C1–C6 · 0.95 e", atoms named by element and XYZ number), `transferred_electrons`, `population_change` per frame (the tab's sparkline), `populations` per frame and atom, the candidate curly `arrow`, and each change of character.                                                                                                                                                                                |
+
+Each frame also has `ibo_weights`, the makeup of every occupied canonical
+track there from the localized orbitals. With `status` `complete`, `rows` has
+one entry per occupied track (one per occupied spin for open shells that share
+spatial orbitals): `track` (the `tracks` id), `spin`, `weights` (squared
+overlaps keyed by the localized track's `rank`, those below 0.001 left out)
+and `sum` over all of them. The sum is reported as is: the localized orbitals
+span the occupied space at that frame, so a row sums to 1 unless tracking mixed
+occupied and virtual parts into that level, which lowers it. A level that
+simply swaps across the Fermi level joins or leaves `rows`. `status` is
+`not_run` when the path was never localized, and `unavailable` when
+localization failed or the path keeps no coefficients (a light save).
+
+With `--coefficients`, each frame also has `basis` and `coefficients` (track id to
+its AO row), and each localized track its rows per frame.
+
+```sh
+reshiki --cli ts --reactant butadiene-ethylene.xyz --form 1-6 --form 4-5 --out-dir da
+reshiki --cli path-orbitals --from da --json orbitals.json --svg wh.svg
+reshiki --cli path-orbitals --from da --diagram energy --svg energy.svg
 ```
 
 ## help
@@ -1123,10 +1489,12 @@ Prints the overview, or one command's help. `--help` and `-h` work in place of
 ## Output and messages
 
 Standard output carries only the result: a file, a text report, one JSON line,
-or one receipt line with `--receipt`. With `-o OUTPUT` and no `--receipt` it stays
-empty. Every JSON line has `"experimental": true` and an `api` object with
-`operation_api` and `stability`, except the raw schema from `schema proposal`
-and the worker calculation result from `calc`.
+or one receipt line with `--receipt`. With `-o OUTPUT` and no `--receipt` it
+stays empty, except for `render-orbital`, which prints the orbital details.
+Every JSON line has `"experimental": true` and an `api` object with
+`operation_api` and `stability`, except the raw schema from `schema proposal`,
+the worker calculation result from `calc` and the orbital details from
+`render-orbital`.
 
 Messages go to standard error, one per line:
 
@@ -1143,7 +1511,7 @@ Messages go to standard error, one per line:
 | ---- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 0    | Success                                                                                                                                            |
 | 1    | The operation failed, the input could not be read, the output could not be written (or exists, without `--force`), or standard output closed early |
-| 2    | A usage error, including an invalid `RESHIKI_AGENT_HEAP_MB`. Nothing was read or written.                                                          |
+| 2    | A usage error, including an invalid `RESHIKI_AGENT_HEAP_MB` or an existing conformer output without `--force`.                                     |
 | 75   | The memory ceiling was reached. Standard error has a `RESHIKI_HEAP_LIMIT <budget> <used> <requested>` line.                                        |
 
 ## Memory ceiling

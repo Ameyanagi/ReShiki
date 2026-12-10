@@ -4,15 +4,19 @@
 #![allow(clippy::indexing_slicing)]
 use super::mesh::{self, Grid, Mesh};
 use super::visible::{self, Input, Line, Occluder, Visible};
-use super::{Figure, Fill, Look, OrbitalRef, fit};
+use super::{Figure, Fill, Look, OrbitalRef, fit, volume};
+use crate::canvas_theme::CanvasTheme;
 use crate::document::{Document, Point};
 use crate::graphics::PathCommand;
-use crate::models3d::{BLACK, Model3d, Style, View, WHITE, dot, mix, rgb, rotate, sub};
+use crate::models3d::{
+    BLACK, Model3d, ModelPaint, Style, View, WHITE, dot, float, mix, rgb, rotate, sub,
+};
 use crate::scene::{Outline, Primitive, SurfaceFill, SurfaceGroup, SurfaceStroke};
 use crate::science::{self, Freshness};
 use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -24,6 +28,12 @@ pub const DETAIL: [usize; 2] = [20_000, 4_000];
 /// drawing units.
 pub(super) const FIT_ERROR: f32 = 0.04;
 const TONE_FIT_ERROR: f32 = 0.75;
+// ESP outlines trace the fitted fill. Allow a sub-pixel fit at ordinary
+// drawing scale so the stroke does not pick out the mesh's small corners.
+const ESP_FIT_ERROR: f32 = 0.25;
+const ESP_CONTOUR_RADIUS_ANGSTROM: f32 = 0.15;
+// Include the neutral midpoint and both ends of the fixed colour ramp.
+const ESP_TONES: usize = 97;
 pub(super) const MIN_AREA: f32 = 0.05;
 pub(super) const MIN_WIDTH: f32 = 0.12;
 const MIN_RUN: f32 = 1.;
@@ -109,8 +119,67 @@ type Meshes = Arc<[Mesh; 2]>;
 static REGISTERED: Mutex<Vec<(u64, Meshes)>> = Mutex::new(Vec::new());
 const REGISTERED_LIMIT: usize = 24;
 
-/// The mesh identity of the model's placed orbital and geometry.
+type SameGeometry = (Arc<reshiki_qcdata::Frame>, u64, bool);
+
+thread_local! {
+    static CUBE_GEOMETRIES: RefCell<Vec<SameGeometry>> = const { RefCell::new(Vec::new()) };
+}
+
+fn cube_geometry_matches(doc: &Document, model: &Model3d, volume: &volume::Volume) -> Option<bool> {
+    // Rotation, translation and panel placement leave physical coordinates
+    // unchanged. Hash the source symbols as well to catch atom label edits.
+    let mut stamp = DefaultHasher::new();
+    for (i, atom) in model.atoms.iter().enumerate() {
+        (model.symbol(doc, i)?, atom.xyz.map(f32::to_bits)).hash(&mut stamp);
+    }
+    for hydrogen in &model.hydrogens {
+        hydrogen.xyz.map(f32::to_bits).hash(&mut stamp);
+    }
+    (
+        model.atoms.len(),
+        model.hydrogens.len(),
+        &model.frame_atom_order,
+    )
+        .hash(&mut stamp);
+    let stamp = stamp.finish();
+    CUBE_GEOMETRIES.with_borrow_mut(|entries| {
+        if let Some(index) = entries
+            .iter()
+            .position(|(geometry, key, _)| *key == stamp && Arc::ptr_eq(geometry, &volume.geometry))
+        {
+            let entry = entries.remove(index);
+            let matches = entry.2;
+            entries.push(entry);
+            return Some(matches);
+        }
+        let matches = volume.matches(&model.in_frame_order(model.points(doc)?));
+        if entries.len() == REGISTERED_LIMIT {
+            entries.remove(0);
+        }
+        entries.push((Arc::clone(&volume.geometry), stamp, matches));
+        Some(matches)
+    })
+}
+
+/// A cube surface that still matches the atoms of the displayed model.
+pub fn volume_build(doc: &Document, model: &Model3d) -> Option<volume::Build> {
+    cube_volume(doc, model)?.build()
+}
+
+fn cube_volume<'a>(doc: &Document, model: &'a Model3d) -> Option<&'a volume::Volume> {
+    if !supported(model) || model.display == crate::models3d::Display::TwoD {
+        return None;
+    }
+    let volume = model.volume.as_ref()?;
+    volume.placed?;
+    cube_geometry_matches(doc, model, volume)?.then_some(volume)
+}
+
+/// The mesh identity of the model's placed surface and geometry.
 pub fn key(doc: &Document, model: &Model3d) -> Option<u64> {
+    if let Some(build) = volume_build(doc, model) {
+        return Some(volume_key(&build));
+    }
     let figure = model.surface.as_ref()?;
     let points = model.points(doc)?;
     if points.is_empty() {
@@ -121,6 +190,7 @@ pub fn key(doc: &Document, model: &Model3d) -> Option<u64> {
         &figure.orbital.result,
         figure.orbital.spin,
         figure.orbital.index,
+        figure.orbital.localized,
         figure.iso.to_bits(),
     )
         .hash(&mut hash);
@@ -128,6 +198,12 @@ pub fn key(doc: &Document, model: &Model3d) -> Option<u64> {
         (element, xyz.map(f32::to_bits)).hash(&mut hash);
     }
     Some(hash.finish())
+}
+
+pub fn volume_key(build: &volume::Build) -> u64 {
+    let mut hash = DefaultHasher::new();
+    ("cube", build.identity()).hash(&mut hash);
+    hash.finish()
 }
 
 /// Counts registrations, so a cached picture of an unchanged drawing knows a
@@ -152,6 +228,86 @@ pub fn register(key: u64, meshes: Arc<[Mesh; 2]>) {
     entries.push((key, meshes));
 }
 
+/// Prefix of [`super::OrbitalRef::result`] for an orbital along a reaction path.
+/// Such a figure lives only in a playback or thumbnail document: its meshes come
+/// from [`register_path`], keyed by the whole reference, not from a stored result.
+pub const PATH_ORBITAL: &str = "path:";
+static PATH_REGISTERED: Mutex<Vec<(String, Meshes)>> = Mutex::new(Vec::new());
+/// Every sample of one path (at most `walsh::MAX_SAMPLES`), twice over, so
+/// scrubbing and a second selected orbital never evict each other.
+const PATH_LIMIT: usize = 64;
+
+/// Registers drawing and turning meshes of a path orbital, in that order.
+pub fn register_path(key: String, meshes: Meshes) {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let Ok(mut entries) = PATH_REGISTERED.lock() else {
+        return;
+    };
+    entries.retain(|(k, _)| *k != key);
+    if entries.len() == PATH_LIMIT {
+        entries.remove(0);
+    }
+    entries.push((key, meshes));
+}
+
+thread_local! {
+    static EXPORT_MESHES: std::cell::RefCell<Option<Meshes>> = const { std::cell::RefCell::new(None) };
+    /// Lobe colours of each orbital in the export meshes, when a scene gives them.
+    static EXPORT_COLORS: std::cell::RefCell<Vec<[[u8; 3]; 2]>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The page colour a scene paints behind the model, when it gives one.
+    static EXPORT_PAPER: std::cell::Cell<Option<[u8; 3]>> = const { std::cell::Cell::new(None) };
+}
+
+/// Resolve the export worker's figure without changing the canvas mesh generation.
+pub const EXPORT_ORBITAL: &str = "path:export";
+
+pub fn with_export_meshes<T>(meshes: Meshes, draw: impl FnOnce() -> T) -> T {
+    with_scene_meshes(meshes, Vec::new(), None, draw)
+}
+
+/// [`with_export_meshes`] for meshes merging several orbitals
+/// ([`Mesh::orbital`]), with one positive and negative colour per orbital.
+pub fn with_scene_meshes<T>(
+    meshes: Meshes,
+    colors: Vec<[[u8; 3]; 2]>,
+    paper: Option<[u8; 3]>,
+    draw: impl FnOnce() -> T,
+) -> T {
+    struct Restore(Option<Meshes>, Vec<[[u8; 3]; 2]>, Option<[u8; 3]>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EXPORT_MESHES.with_borrow_mut(|active| *active = self.0.take());
+            EXPORT_COLORS.with_borrow_mut(|active| *active = std::mem::take(&mut self.1));
+            EXPORT_PAPER.set(self.2);
+        }
+    }
+    let _restore = Restore(
+        EXPORT_MESHES.replace(Some(meshes)),
+        EXPORT_COLORS.replace(colors),
+        EXPORT_PAPER.replace(paper),
+    );
+    draw()
+}
+
+/// The page colour an outline or empty fill paints: the scene's, when it
+/// gives one, or the model's backdrop.
+pub(in crate::models3d) fn page(backdrop: [u8; 3]) -> [u8; 3] {
+    EXPORT_PAPER.get().unwrap_or(backdrop)
+}
+
+/// A registered path orbital, promoted as recently used.
+pub fn path_registered(key: &str) -> Option<Meshes> {
+    if key == EXPORT_ORBITAL {
+        return EXPORT_MESHES.with_borrow(Clone::clone);
+    }
+    let mut entries = PATH_REGISTERED.lock().ok()?;
+    let at = entries.iter().position(|(k, _)| k == key)?;
+    let entry = entries.remove(at);
+    let meshes = Arc::clone(&entry.1);
+    entries.push(entry);
+    Some(meshes)
+}
+
 /// Finds and promotes a recently registered pair of meshes.
 pub fn registered(key: u64) -> Option<Arc<[Mesh; 2]>> {
     let mut entries = REGISTERED.lock().ok()?;
@@ -164,6 +320,14 @@ pub fn registered(key: u64) -> Option<Arc<[Mesh; 2]>> {
 
 /// Identity of the rendered view, independent of the frame's position.
 pub fn view_signature(doc: &Document, model: &Model3d) -> String {
+    view_signature_on(doc, model, doc.canvas_theme)
+}
+
+pub(in crate::models3d) fn view_signature_on(
+    doc: &Document,
+    model: &Model3d,
+    canvas: CanvasTheme,
+) -> String {
     use crate::models3d as m;
 
     // Keep the original wire representation so existing snapshots still match.
@@ -261,8 +425,17 @@ pub fn view_signature(doc: &Document, model: &Model3d) -> String {
             .map(|(element, xyz)| (element, xyz.map(f32::to_bits)))
             .collect::<Vec<_>>()
     });
-    let bytes =
-        serde_json::to_vec(&(WithoutSnapshot(model), doc.canvas_theme, points)).unwrap_or_default();
+    let mut bytes =
+        serde_json::to_vec(&(WithoutSnapshot(model), canvas, points)).unwrap_or_default();
+    if let Some(volume) = cube_volume(doc, model)
+        && let Some(placement) = volume.placed
+    {
+        if volume.computed_only() {
+            bytes.extend(serde_json::to_vec(&(placement, &volume.computed)).unwrap_or_default());
+        } else if let Some(build) = volume.build() {
+            bytes.extend(serde_json::to_vec(&(placement, build.identity())).unwrap_or_default());
+        }
+    }
     format!("{:x}", Sha256::digest(bytes))
 }
 
@@ -287,14 +460,31 @@ pub(crate) fn ready_result<'a>(
     model: &Model3d,
     orbital: &OrbitalRef,
 ) -> Option<(usize, &'a science::Stored)> {
+    let result = matching_frame_result(doc, model, orbital)?;
+    (doc.science.attachment(result.1.attachment)?.freshness(doc) == Freshness::Current)
+        .then_some(result)
+}
+
+/// The calculation attachment controlling this picture's availability when
+/// only drawing positions can change. Its model XYZ and result already match.
+pub fn figure_attachment<'a>(
+    doc: &'a Document,
+    model: &Model3d,
+) -> Option<&'a science::Attachment> {
+    let orbital = &model.surface.as_ref()?.orbital;
+    let (_, stored) = matching_frame_result(doc, model, orbital)?;
+    doc.science.attachment(stored.attachment)
+}
+
+fn matching_frame_result<'a>(
+    doc: &'a Document,
+    model: &Model3d,
+    orbital: &OrbitalRef,
+) -> Option<(usize, &'a science::Stored)> {
     if !supported(model) {
         return None;
     }
     let (index, stored) = science::figure_result_for(doc, model, orbital)?;
-    let attachment = doc.science.attachment(stored.attachment)?;
-    if attachment.freshness(doc) != Freshness::Current {
-        return None;
-    }
     let frame = doc.science.frame(&stored.result.frame)?;
     let points = model.in_frame_order(model.points(doc)?);
     (points.len() == frame.numbers.len()
@@ -318,7 +508,13 @@ pub(crate) fn ready_result<'a>(
 }
 
 pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Meshes> {
-    if model.surface.is_some() {
+    if let Some(volume) = cube_volume(doc, model) {
+        return registered(volume_key(&volume.build()?));
+    }
+    if let Some(figure) = &model.surface {
+        if figure.orbital.result.starts_with(PATH_ORBITAL) {
+            return path_registered(&figure.orbital.result).filter(|_| supported(model));
+        }
         registered(key(doc, model)?).filter(|_| figure_ready(doc, model))
     } else if supported(model) {
         demo_meshes(doc, model)
@@ -327,13 +523,46 @@ pub(in crate::models3d) fn meshes(doc: &Document, model: &Model3d) -> Option<Mes
     }
 }
 
-pub(in crate::models3d) fn snapshot_reach(doc: &Document, model: &Model3d) -> Option<f32> {
-    let saved = model.surface.as_ref()?.snapshot.as_ref()?;
-    (saved.reach.is_finite()
-        && saved.reach > 0.
-        && figure_ready(doc, model)
-        && saved.view == view_signature(doc, model))
-    .then_some(saved.reach)
+pub(in crate::models3d) fn matching_snapshot<'a>(
+    doc: &Document,
+    model: &'a Model3d,
+) -> Option<(&'a super::Snapshot, CanvasTheme)> {
+    let cube = cube_volume(doc, model);
+    let saved = if let Some(volume) = cube {
+        volume.snapshot.as_ref()
+    } else {
+        model.surface.as_ref()?.snapshot.as_ref()
+    }?;
+    if !saved.reach.is_finite()
+        || saved.reach <= 0.
+        || (cube.is_none() && !figure_ready(doc, model))
+    {
+        return None;
+    }
+    let canvas = doc.canvas_theme;
+    if saved.view == view_signature(doc, model) {
+        return Some((saved, canvas));
+    }
+    // A saved orbital's signature identifies its original paint as well as
+    // its geometry. Reuse that geometry when only its canvas changed.
+    let other = canvas.toggled();
+    (cube.is_none() && saved.view == view_signature_on(doc, model, other)).then_some((saved, other))
+}
+
+/// The manual range, or the range measured on the cached isosurface.
+pub fn esp_limit(doc: &Document, model: &Model3d) -> Option<f32> {
+    let volume = cube_volume(doc, model)?;
+    let esp = volume.placed?.esp?;
+    esp.limit
+        .or_else(|| {
+            registered(volume_key(&volume.build()?))?
+                .first()?
+                .esp
+                .as_ref()
+                .map(|samples| samples.limit)
+        })
+        .or_else(|| matching_snapshot(doc, model)?.0.esp_limit)
+        .filter(|limit| limit.is_finite() && *limit > 0.)
 }
 
 fn demo_meshes(doc: &Document, model: &Model3d) -> Option<Meshes> {
@@ -536,8 +765,27 @@ fn mesh_lines(
     lines
 }
 
+/// The phase colours of each orbital the model's meshes hold.
+pub(in crate::models3d) fn orbital_colors(model: &Model3d, dark: bool) -> Vec<[[f32; 3]; 2]> {
+    let scene = model
+        .surface
+        .as_ref()
+        .is_some_and(|figure| figure.orbital.result == EXPORT_ORBITAL);
+    let colors = EXPORT_COLORS.with_borrow(|colors| {
+        colors
+            .iter()
+            .map(|pair| pair.map(|c| c.map(f32::from)))
+            .collect::<Vec<_>>()
+    });
+    if scene && !colors.is_empty() {
+        colors
+    } else {
+        vec![phase_colors(model, dark)]
+    }
+}
+
 pub(in crate::models3d) fn phase_colors(model: &Model3d, dark: bool) -> [[f32; 3]; 2] {
-    if model.surface.is_none() {
+    if model.surface.is_none() && model.volume.as_ref().and_then(|v| v.placed).is_none() {
         demo_colors(dark)
     } else {
         figure_colors(dark).map(|c| c.map(f32::from))
@@ -569,6 +817,77 @@ fn shade(base: [f32; 3], light: f32, backdrop: [f32; 3], fade: f32) -> [f32; 3] 
         mix(base, WHITE, (light - 0.6) / 0.4 * 0.5)
     };
     mix(color, backdrop, fade)
+}
+
+fn mesh_color(base: [f32; 3], backdrop: [f32; 3], fade: f32) -> [u8; 3] {
+    rgb(mix(mix(base, BLACK, 0.45), backdrop, fade))
+}
+
+/// Translate the saved phase and tone colors without changing the saved paths.
+pub(in crate::models3d) fn repaint_snapshot(
+    groups: &mut [SurfaceGroup],
+    model: &Model3d,
+    look: Look,
+    source: CanvasTheme,
+    target: CanvasTheme,
+) {
+    let [source, target] = [source, target].map(|canvas| ModelPaint::on(canvas, model));
+    let [old, new] = [&source, &target].map(|paint| float(paint.backdrop));
+    let [old_colors, new_colors] = [&source, &target].map(|paint| phase_colors(model, paint.dark));
+    let fade = model.depth_fade * 0.5; // Surface paint uses the fade at the model centre.
+    let counts = phase_tone_counts(look, &old_colors, old, fade);
+    // Snapshots store RGB colors. Rebuild the original palette to recover
+    // the phase and lightness used for each contour.
+    let mut fills = HashMap::from([(source.backdrop, target.backdrop)]);
+    for (from, to) in old_colors.into_iter().zip(new_colors) {
+        match look.fill {
+            Fill::Shaded => {
+                let ramp = Ramp::new(from, old, fade);
+                for &count in &counts {
+                    for tone in 0..count {
+                        let light = ramp.lightness((tone as f32 + 0.5) / count as f32);
+                        fills.insert(shaded(from, light, old, fade), shaded(to, light, new, fade));
+                    }
+                }
+            }
+            Fill::Solid => {
+                fills.insert(rgb(mix(from, old, fade)), rgb(mix(to, new, fade)));
+            }
+            Fill::Outline | Fill::None => {}
+        }
+    }
+    let mesh = [0, 1].map(|i| {
+        (
+            mesh_color(old_colors[i], old, fade),
+            mesh_color(new_colors[i], new, fade),
+        )
+    });
+    let rims = source.outline(1.).zip(target.outline(1.));
+    let repaint = |color: &mut [u8; 3]| {
+        if let Some(&paint) = fills.get(color) {
+            *color = paint;
+        }
+    };
+    for group in groups {
+        for fill in &mut group.fills {
+            repaint(&mut fill.color);
+            for (_, color) in &mut fill.tones {
+                repaint(color);
+            }
+        }
+        for stroke in &mut group.strokes {
+            if let Some((from, to)) = rims
+                && stroke.outline.color == from.color
+            {
+                stroke.outline.color = to.color;
+                stroke.outline.alpha = to.alpha;
+            } else if let Some((_, to)) =
+                mesh.iter().find(|(from, _)| stroke.outline.color == *from)
+            {
+                stroke.outline.color = *to;
+            }
+        }
+    }
 }
 
 /// The bend of every shading ramp (lightness 0.6) on the Lambert axis
@@ -629,12 +948,7 @@ fn group_weight(alpha: f32, depth: usize) -> f32 {
     alpha * (1. - alpha).powi(depth as i32)
 }
 
-fn phase_tone_counts(
-    look: Look,
-    colors: [[f32; 3]; 2],
-    backdrop: [f32; 3],
-    fade: f32,
-) -> Vec<usize> {
+fn phase_tone_counts(look: Look, colors: &[[f32; 3]], backdrop: [f32; 3], fade: f32) -> Vec<usize> {
     let alpha = look.alpha();
     let groups = (1..MAX_GROUPS)
         .find(|&depth| group_weight(alpha, depth) < 1. / 50.)
@@ -644,8 +958,8 @@ fn phase_tone_counts(
         Fill::Solid | Fill::Outline => vec![1; groups],
         Fill::Shaded => {
             let levels = colors
-                .map(|base| Ramp::new(base, backdrop, fade).levels())
-                .into_iter()
+                .iter()
+                .map(|&base| Ramp::new(base, backdrop, fade).levels())
                 .fold(0., f32::max);
             (0..groups)
                 .map(|depth| {
@@ -659,8 +973,11 @@ fn phase_tone_counts(
 
 #[derive(PartialEq)]
 pub(in crate::models3d) struct SurfacePaint {
-    pub colors: [[f32; 3]; 2],
+    /// Positive and negative colour of each orbital in the meshes.
+    pub colors: Vec<[[f32; 3]; 2]>,
     pub backdrop: [f32; 3],
+    /// What an outline or empty fill paints the lobes with.
+    pub page: [f32; 3],
     pub fade: f32,
     pub painted: f32,
     pub outline: Option<Outline>,
@@ -703,9 +1020,14 @@ pub(in crate::models3d) fn live(
     if model.morph.is_some_and(|m| m < 1.) {
         return None;
     }
-    let look = match &model.surface {
-        Some(figure) => figure.look,
-        None => switch()?.2,
+    let look = if volume_build(doc, model).is_some() {
+        model.volume.as_ref()?.placed?.look
+    } else {
+        model
+            .surface
+            .as_ref()
+            .map(|figure| figure.look)
+            .or_else(|| switch().map(|(_, _, look)| look))?
     };
     // Changing angles need fresh coarse geometry. Skip key construction and
     // retention until a turning view is requested again at the same angle.
@@ -713,6 +1035,15 @@ pub(in crate::models3d) fn live(
         let (prepared, primitive) = prepare(meshes, model, view, look, &paint);
         return Some((Rc::new(prepared), primitive));
     }
+    // Only an outline or empty fill paints the page colour: other looks
+    // share their picture across page colours.
+    let paint = match look.fill {
+        Fill::Outline | Fill::None => paint,
+        Fill::Solid | Fill::Shaded => SurfacePaint {
+            page: paint.backdrop,
+            ..paint
+        },
+    };
     let key = LiveKey {
         signature: view_signature(doc, model),
         turning: model.turning,
@@ -767,13 +1098,7 @@ fn prepare(
     paint: &SurfacePaint,
 ) -> (Prepared, Option<Primitive>) {
     let prepared = Prepared::new(meshes, model, view, look, paint);
-    let primitive = prepared.paint(
-        paint.colors,
-        paint.backdrop,
-        paint.fade,
-        paint.outline,
-        paint.line_width,
-    );
+    let primitive = prepared.paint(paint, view.scale);
     (prepared, primitive)
 }
 
@@ -810,6 +1135,7 @@ pub(in crate::models3d) struct Prepared {
     look: Look,
     tones: Vec<usize>,
     turning: bool,
+    mapped: bool,
 }
 
 impl Prepared {
@@ -822,12 +1148,13 @@ impl Prepared {
         paint: &SurfacePaint,
     ) -> Self {
         let SurfacePaint {
-            colors,
+            ref colors,
             backdrop,
             fade,
             painted,
             ..
         } = *paint;
+        let colors: Vec<[f32; 3]> = colors.iter().flatten().copied().collect();
         let mesh = &meshes[usize::from(model.turning)];
         let rotated: Vec<[f32; 3]> = mesh
             .positions
@@ -849,24 +1176,44 @@ impl Prepared {
         let l = [-0.38f32, 0.42, 0.82];
         let length = dot(l, l).sqrt();
         let light = l.map(|v| v / length);
-        // Tone coordinates even in colour, by each vertex's phase.
-        let ramps = colors.map(|base| Ramp::new(base, backdrop, fade));
+        // Tone coordinates even in colour, by each vertex's orbital and phase.
+        let ramps: Vec<_> = colors
+            .iter()
+            .map(|&base| Ramp::new(base, backdrop, fade))
+            .collect();
         let mut phase = vec![0; mesh.positions.len()];
-        for (t, &positive) in mesh.triangles.iter().zip(&mesh.positive) {
+        for (i, (t, &positive)) in mesh.triangles.iter().zip(&mesh.positive).enumerate() {
+            let orbital = usize::from(mesh.orbital.get(i).copied().unwrap_or(0));
             for &v in t {
-                phase[v as usize] = usize::from(!positive);
+                phase[v as usize] = 2 * orbital + usize::from(!positive);
             }
         }
-        let lightness: Vec<f32> = mesh
-            .normals
-            .iter()
-            .zip(&phase)
-            .map(|(n, &phase)| {
-                ramps[phase].tone(dot(rotate(model.rotation, *n), light).clamp(0., 1.))
-            })
-            .collect();
-        let mut tones = phase_tone_counts(look, colors, backdrop, fade);
-        if model.turning {
+        let esp = model
+            .volume
+            .as_ref()
+            .and_then(|v| v.placed)
+            .and_then(|p| p.esp);
+        let mapped = esp.zip(mesh.esp.as_ref());
+        let lightness: Vec<f32> = if let Some((esp, samples)) = mapped {
+            let limit = esp.limit.unwrap_or(samples.limit);
+            samples
+                .values
+                .iter()
+                .map(|&v| (0.5 + 0.5 * (v / limit)).clamp(0., 1.))
+                .collect()
+        } else {
+            mesh.normals
+                .iter()
+                .zip(&phase)
+                .map(|(n, &phase)| {
+                    ramps[phase].tone(dot(rotate(model.rotation, *n), light).clamp(0., 1.))
+                })
+                .collect()
+        };
+        let mut tones = phase_tone_counts(look, &colors, backdrop, fade);
+        if mapped.is_some() {
+            tones = vec![if model.turning { 12 } else { ESP_TONES }];
+        } else if model.turning {
             tones.truncate(1);
             for count in &mut tones {
                 *count = (*count).min(TURNING_TONES);
@@ -890,6 +1237,7 @@ impl Prepared {
             positions: &positions,
             triangles: &mesh.triangles,
             positive: &mesh.positive,
+            orbital: &mesh.orbital,
             front: &front,
             lightness: &lightness,
             occluders: &occluders,
@@ -899,6 +1247,8 @@ impl Prepared {
         };
         let visible = if model.turning {
             visible::visible_while_turning(&input)
+        } else if mapped.is_some() {
+            visible::visible_esp(&input)
         } else {
             visible::visible(&input)
         };
@@ -910,6 +1260,7 @@ impl Prepared {
             look,
             tones,
             turning: model.turning,
+            mapped: mapped.is_some(),
         }
     }
 
@@ -923,6 +1274,7 @@ impl Prepared {
             positions: &self.positions,
             triangles: &self.triangles,
             positive: &[],
+            orbital: &[],
             front: &self.front,
             lightness: &[],
             occluders: &[],
@@ -934,18 +1286,26 @@ impl Prepared {
     }
 
     /// Fit the visible shapes and paint each depth as a group.
-    pub(in crate::models3d) fn paint(
-        &self,
-        colors: [[f32; 3]; 2],
-        backdrop: [f32; 3],
-        fade: f32,
-        outline: Option<Outline>,
-        line_width: f32,
-    ) -> Option<Primitive> {
+    fn paint(&self, paint: &SurfacePaint, scale: f32) -> Option<Primitive> {
+        let SurfacePaint {
+            ref colors,
+            backdrop,
+            page,
+            fade,
+            outline,
+            line_width,
+            ..
+        } = *paint;
         let alpha = self.look.alpha();
         // Layers fit independently: in parallel. A sign and depth's first
         // layer is its outline; later ones are tone contours under a clip.
         let layers = &self.visible.layers;
+        let outline_error = if self.mapped {
+            ESP_FIT_ERROR
+        } else {
+            FIT_ERROR
+        };
+        let contour_radius = self.mapped.then_some(ESP_CONTOUR_RADIUS_ANGSTROM * scale);
         let fitted = if self.turning {
             layers
                 .iter()
@@ -959,10 +1319,15 @@ impl Prepared {
                 |_, i| {
                     let first = i == 0 || {
                         let (a, b) = (&layers[i - 1], &layers[i]);
-                        (a.depth, a.positive) != (b.depth, b.positive)
+                        (a.depth, a.orbital, a.positive) != (b.depth, b.orbital, b.positive)
                     };
-                    let error = if first { FIT_ERROR } else { TONE_FIT_ERROR };
-                    fit::region(&layers[i].region, error, MIN_AREA, MIN_WIDTH)
+                    let error = if first { outline_error } else { TONE_FIT_ERROR };
+                    let region = &layers[i].region;
+                    if let Some(radius) = contour_radius {
+                        fit::region_with_smoothing(region, error, MIN_AREA, MIN_WIDTH, radius)
+                    } else {
+                        fit::region(region, error, MIN_AREA, MIN_WIDTH)
+                    }
                 },
             )
         };
@@ -970,20 +1335,27 @@ impl Prepared {
         for (depth, &count) in self.tones.iter().enumerate().rev() {
             let mut fills = Vec::new();
             let mut strokes = Vec::new();
-            for (sign, (positive, base)) in [true, false].into_iter().zip(colors).enumerate() {
+            for (class, base) in colors.iter().flatten().copied().enumerate() {
+                let (orbital, positive) = ((class / 2) as u8, class % 2 == 0);
                 let ramp = Ramp::new(base, backdrop, fade);
-                let color = |tone: usize| match self.look.fill {
-                    Fill::Shaded => {
-                        let light = ramp.lightness((tone as f32 + 0.5) / count as f32);
-                        shaded(base, light, backdrop, fade)
+                let color = |tone: usize| {
+                    if self.mapped {
+                        return volume::esp_color(
+                            tone as f32 / count.saturating_sub(1).max(1) as f32,
+                        );
                     }
-                    Fill::Solid => rgb(mix(base, backdrop, fade)),
-                    Fill::Outline | Fill::None => rgb(backdrop),
+                    match self.look.fill {
+                        Fill::Shaded => {
+                            let light = ramp.lightness((tone as f32 + 0.5) / count as f32);
+                            shaded(base, light, backdrop, fade)
+                        }
+                        Fill::Solid => rgb(mix(base, backdrop, fade)),
+                        Fill::Outline | Fill::None => rgb(page),
+                    }
                 };
-                let mut layers = layers
-                    .iter()
-                    .zip(&fitted)
-                    .filter(|(layer, _)| layer.depth == depth && layer.positive == positive);
+                let mut layers = layers.iter().zip(&fitted).filter(|(layer, _)| {
+                    (layer.depth, layer.orbital, layer.positive) == (depth, orbital, positive)
+                });
                 if let Some((first, region)) = layers.next()
                     && !region.is_empty()
                 {
@@ -999,12 +1371,12 @@ impl Prepared {
                 }
                 if self.look.mesh {
                     let paths =
-                        fit::runs(&self.visible.lines[depth][sign], FIT_ERROR, MIN_MESH_RUN);
+                        fit::runs(&self.visible.lines[depth][class], FIT_ERROR, MIN_MESH_RUN);
                     if !paths.is_empty() {
                         strokes.push(SurfaceStroke {
                             paths,
                             outline: Outline {
-                                color: rgb(mix(mix(base, BLACK, 0.45), backdrop, fade)),
+                                color: mesh_color(base, backdrop, fade),
                                 alpha: 0.9,
                                 width: outline
                                     .map_or(0.45 * line_width, |o| (0.45 * o.width).max(0.35)),
@@ -1014,7 +1386,16 @@ impl Prepared {
                 }
             }
             if let Some(outline) = outline {
-                let paths = fit::runs(&self.visible.rims[depth], FIT_ERROR, MIN_RUN);
+                let paths = if self.mapped && !self.turning {
+                    // Trace the same closed contour that clips the colours.
+                    // Separate mesh rims can leave isolated fragments inside it.
+                    fills
+                        .iter()
+                        .flat_map(|fill| fill.region.iter().cloned())
+                        .collect()
+                } else {
+                    fit::runs(&self.visible.rims[depth], FIT_ERROR, MIN_RUN)
+                };
                 if !paths.is_empty() {
                     strokes.push(SurfaceStroke { paths, outline });
                 }

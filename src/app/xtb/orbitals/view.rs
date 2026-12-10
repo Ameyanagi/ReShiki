@@ -5,12 +5,10 @@
 use super::levels::{Diagram, window};
 use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS, send};
 use crate::app::workspace::{accessible_checkbox, accessible_command, control, muted_text};
-use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
 use iced::widget::{Column, Space, canvas, column, container, row, slider, text};
 use iced::{Alignment, Color, Element, Length, Theme};
-use reshiki::qcdata::Settings;
 
 /// The height of the diagram and level list in the bottom dock.
 const LEVELS_HEIGHT: f32 = 142.;
@@ -22,18 +20,80 @@ impl App {
         };
         let choice = self.xtb_orbital_choice(&target);
         let live = target.problem.is_none();
+        let localized = self.xtb_localized_shown(&target);
         let diagram = canvas(Diagram {
             columns: target.columns.clone(),
-            selected: Some((choice.column, choice.index)),
+            selected: (!localized).then_some((choice.column, choice.index)),
             live,
         })
         .width(Diagram::width(target.columns.len()))
         .height(if inspector { 220. } else { LEVELS_HEIGHT });
 
-        // The list: HOMO and LUMO first, the spin switch for open shells,
-        // then the levels around the gap, highest first.
-        let spectrum = &target.columns[choice.column];
+        // The Canonical | Localized switch for xTB results, then either list.
         let mut list = Column::new().spacing(2);
+        let xtb = self
+            .xtb_orbital_stored()
+            .is_some_and(|(_, s)| matches!(s.result.settings, reshiki::qcdata::Settings::Xtb(_)));
+        if xtb {
+            let mode = |id: &'static str, name: &'static str, label: &'static str, on: bool| {
+                let active = localized == on;
+                accessible_command(id, name, label)
+                    .padding([2, 6])
+                    .checked(active)
+                    .style(control(active))
+                    .on_press(send(Action::Localized(on)))
+            };
+            list = list.push(
+                row![
+                    mode(
+                        "xtb-orbital-canonical",
+                        "Show canonical orbitals",
+                        "Canonical",
+                        false
+                    ),
+                    mode(
+                        "xtb-orbital-localized",
+                        "Show localized orbitals",
+                        "Localized",
+                        true
+                    ),
+                ]
+                .spacing(4),
+            );
+        }
+        let list = if localized {
+            list.push(self.xtb_localized_list(&target, live))
+        } else {
+            self.xtb_canonical_list(&target, &choice, live, list)
+        };
+        let list: Element<'_, Message> = if inspector {
+            list.into()
+        } else {
+            iced::widget::scrollable(container(list).padding(iced::Padding::ZERO.right(10)))
+                .height(LEVELS_HEIGHT)
+                .width(230)
+                .into()
+        };
+
+        let controls = self.xtb_orbital_controls(&target, &choice, live);
+        if inspector {
+            return column![diagram, list, controls].spacing(10).into();
+        }
+        row![diagram, list, container(controls).width(Length::Fill)]
+            .spacing(18)
+            .into()
+    }
+
+    /// HOMO and LUMO first, the spin switch for open shells, then the levels
+    /// around the gap, highest first, each occupied one with its makeup.
+    fn xtb_canonical_list<'a>(
+        &'a self,
+        target: &super::Target,
+        choice: &super::Choice,
+        live: bool,
+        mut list: Column<'a, Message>,
+    ) -> Column<'a, Message> {
+        let spectrum = &target.columns[choice.column];
         let quick = |id: &'static str, label: &'static str, action, on: bool| {
             reshiki::accessibility::button(id, format!("Show the {label}"), text(label).size(12))
                 .padding([4, 10])
@@ -86,15 +146,21 @@ impl App {
                 "{} eV",
                 super::super::state::signed(spectrum.energies_ev[index], 2)
             );
+            let mut content = Column::new().push(
+                row![
+                    text(name.clone()).size(12).width(Length::Fill),
+                    text(energy.clone()).size(12),
+                ]
+                .spacing(8),
+            );
+            if let Some(makeup) = self.xtb_makeup(target, spectrum, index) {
+                content = content.push(makeup).spacing(3);
+            }
             list = list.push(
                 reshiki::accessibility::button(
                     format!("xtb-orbital-{}-{index}", choice.column),
                     format!("{name}, {energy}"),
-                    row![
-                        text(name).size(12).width(Length::Fill),
-                        text(energy).size(12),
-                    ]
-                    .spacing(8),
+                    content,
                 )
                 .padding([3, 8])
                 .width(Length::Fill)
@@ -107,22 +173,7 @@ impl App {
             "Click a level, then ↑/↓ move through the levels.",
             Tone::Muted,
         ));
-        let list: Element<'_, Message> = if inspector {
-            list.into()
-        } else {
-            iced::widget::scrollable(container(list).padding(iced::Padding::ZERO.right(10)))
-                .height(LEVELS_HEIGHT)
-                .width(230)
-                .into()
-        };
-
-        let controls = self.xtb_orbital_controls(&target, &choice, live);
-        if inspector {
-            return column![diagram, list, controls].spacing(10).into();
-        }
-        row![diagram, list, container(controls).width(Length::Fill)]
-            .spacing(18)
-            .into()
+        list
     }
 
     fn xtb_orbital_controls<'a>(
@@ -236,12 +287,6 @@ impl App {
 
         // What a chemist needs first: the frontier figure, then this orbital.
         let column = &target.columns[choice.column];
-        let primary = |id: &'static str, name: &'static str, label: &'static str, action| {
-            reshiki::accessibility::button(id, name, text(label).size(12))
-                .padding([6, 14])
-                .style(crate::appearance::primary)
-                .on_press_maybe(action)
-        };
         let frontier: Element<'_, Message> = if target.frontier {
             accessible_command(
                 "xtb-orbital-remove-frontier",
@@ -251,10 +296,14 @@ impl App {
             .on_press(send(Action::RemoveFrontier))
             .into()
         } else {
-            primary(
+            accessible_command(
                 "xtb-orbital-place-frontier",
                 "Place the HOMO and LUMO side by side under the molecule",
                 "Place HOMO + LUMO figure",
+            )
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+            .style(crate::appearance::outline)
+            .on_press_maybe(
                 (live && self.xtb_orbital_frontier_ready(target))
                     .then(|| send(Action::PlaceFrontier)),
             )
@@ -277,8 +326,10 @@ impl App {
             accessible_command(
                 "xtb-orbital-place",
                 "Place this orbital on the model",
-                "Place this orbital",
+                "Place orbital",
             )
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+            .style(crate::appearance::outline)
             .on_press_maybe(
                 (live && self.xtb_orbital_ready(target, choice)).then(|| send(Action::Place)),
             )
@@ -297,34 +348,19 @@ impl App {
                 "Place MO diagram",
                 "Place MO diagram",
             )
-            .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(
-                || {
-                    send(Action::PlaceDiagram {
-                        for_selection: false,
-                    })
-                },
-            ))
+            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+            .style(crate::appearance::outline)
+            .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(|| {
+                send(Action::PlaceDiagram {
+                    for_selection: false,
+                })
+            }))
         };
         let mut chosen = row![this].spacing(10).align_y(Alignment::Center);
-        if let Some(id) = target.diagram
-            && let Some(mo) = self
-                .tab
-                .doc
-                .graphics
-                .iter()
-                .find(|g| g.id == id)
-                .and_then(|g| g.mo.as_deref())
-            && let Some(column) = mo.columns.iter().position(|c| c.label == column.label)
-        {
-            let column = column as u8;
-            let label = if super::diagram::has_picture(mo, column, choice.index) {
-                "Remove from MO diagram"
-            } else {
-                "Add to MO diagram"
-            };
+        if let Some((id, column, index, label)) = self.xtb_diagram_toggle(target, choice) {
             chosen = chosen.push(
                 accessible_command("xtb-orbital-toggle-diagram-picture", label, label)
-                    .on_press(send(Action::ToggleDiagramPicture(id, column, choice.index))),
+                    .on_press(send(Action::ToggleDiagramPicture(id, column, index))),
             );
         }
         let mut controls = column![
@@ -335,9 +371,9 @@ impl App {
         ]
         .spacing(8)
         .max_width(400);
-        // A degenerate level: which member is shown, and its partner.
+        // A degenerate canonical level: which member is shown, and its partner.
         let group = column.group(choice.index);
-        if group.end() > group.start() {
+        if group.end() > group.start() && !self.xtb_localized_shown(target) {
             let members = group.end() - group.start() + 1;
             let partner = if choice.index == *group.end() {
                 *group.start()
@@ -366,19 +402,8 @@ impl App {
         // Appearance, folded away until asked for.
         let open = self.tab.xtb.orbitals.appearance;
         controls = controls.push(
-            reshiki::accessibility::button(
-                "xtb-orbital-appearance",
-                "Show or hide the orbital appearance",
-                text(if open {
-                    "Appearance ▾"
-                } else {
-                    "Appearance ▸ (isovalue, look, opacity, colors)"
-                })
-                .size(12),
-            )
-            .padding([4, 0])
-            .style(control(false))
-            .on_press(send(Action::Appearance(!open))),
+            crate::app::workspace::disclosure("xtb-orbital-appearance", "Appearance", open)
+                .on_press(send(Action::Appearance(!open))),
         );
         if open {
             controls = controls.push(
@@ -402,24 +427,27 @@ impl App {
         controls.into()
     }
 
-    /// The footer line under the Orbitals tab.
-    pub(in crate::app::xtb) fn xtb_orbitals_note(
+    /// The chosen canonical level's MO diagram toggle: diagram, column, level
+    /// and label. None while localized orbitals are shown, since an MO diagram
+    /// holds canonical levels.
+    pub(super) fn xtb_diagram_toggle(
         &self,
-        shown: &Shown<'_>,
-        wrapping: text::Wrapping,
-    ) -> Element<'_, Message> {
-        let note = match &shown.stored.result.settings {
-            Settings::Xtb(_) => {
-                "Orbitals are recomputed when shown (≈0.1 s); a placed orbital is saved with the file."
-            }
-            Settings::Imported { .. } => {
-                "Orbitals from the opened file; a placed orbital is saved with the file."
-            }
+        target: &super::Target,
+        choice: &super::Choice,
+    ) -> Option<(u64, u8, usize, &'static str)> {
+        if self.xtb_localized_shown(target) {
+            return None;
+        }
+        let id = target.diagram?;
+        let graphic = self.tab.doc.graphics.iter().find(|g| g.id == id)?;
+        let mo = graphic.mo.as_deref()?;
+        let label = &target.columns[choice.column].label;
+        let column = mo.columns.iter().position(|c| c.label == *label)? as u8;
+        let label = if super::diagram::has_picture(mo, column, choice.index) {
+            "Remove from MO diagram"
+        } else {
+            "Add to MO diagram"
         };
-        text(note)
-            .size(11)
-            .style(muted_text)
-            .wrapping(wrapping)
-            .into()
+        Some((id, column, choice.index, label))
     }
 }

@@ -1,15 +1,17 @@
 //! Chemical atom correspondence, independent of printed custom atom numbers.
 //! Automatic proposals are detached, bounded, and require explicit acceptance.
 use crate::{
-    document::{Document, Point},
+    document::{Atom, Document, MapOrigin, Point},
     reactions::{Reaction, Role},
 };
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, HashSet},
 };
+mod remapping;
 mod search;
-pub use search::{Budget, Proposal, Score, propose};
+pub use remapping::RemapError;
+pub use search::{Budget, Proposal, Score, propose, remap, remap_replacing_imported};
 pub(crate) use search::{Graph, correspond};
 
 pub const MAX_MAP: u32 = i32::MAX as u32;
@@ -89,7 +91,13 @@ fn unique(doc: &Document, atoms: &[u64]) -> Result<BTreeMap<u32, u64>, String> {
     }
     Ok(maps)
 }
-fn validate_edited_atoms(doc: &Document, atoms: &[u64], before: &Document) -> Result<(), String> {
+/// Validate the final drawing after assigning maps to the listed atoms.
+/// Checking the finished edits together allows map swaps without transient duplicates.
+pub fn validate_edited_atoms(
+    doc: &Document,
+    atoms: &[u64],
+    before: &Document,
+) -> Result<(), String> {
     struct Side {
         role: Role,
         atoms: Vec<u64>,
@@ -164,16 +172,27 @@ fn validate_edited_atoms(doc: &Document, atoms: &[u64], before: &Document) -> Re
 fn check_edit(doc: &Document, atom: u64, before: &Document) -> Result<(), String> {
     validate_edited_atoms(doc, &[atom], before)
 }
+
+/// Write an authored map to a draft atom. The caller validates the final drawing.
+pub fn assign_user_map(atom: &mut Atom, number: u32) {
+    atom.map_num = number;
+    atom.map_origin = if number == 0 {
+        MapOrigin::Unspecified
+    } else {
+        MapOrigin::User
+    };
+}
+
 /// Return a validated replacement; errors leave the caller's document untouched.
 pub fn set_map(doc: &Document, atom: u64, number: u32) -> Result<Document, String> {
     if number > MAX_MAP {
         return Err(map_range_error());
     }
     let mut candidate = doc.clone();
-    candidate
+    let edited = candidate
         .atom_mut(atom)
-        .ok_or("Select one atom to edit its map")?
-        .map_num = number;
+        .ok_or("Select one atom to edit its map")?;
+    assign_user_map(edited, number);
     if number != 0 {
         check_edit(&candidate, atom, doc)?;
     }
@@ -204,6 +223,14 @@ pub fn pair(doc: &Document, arrow: u64, selected: &[u64]) -> Result<Document, St
         .copied()
         .find(|id| products.contains(id))
         .ok_or("Select one reactant atom and one product atom")?;
+    let mut candidate = doc.clone();
+    pin_pair(&mut candidate, a, b, 0)?;
+    validate_edited_atoms(&candidate, &[a, b], doc)?;
+    candidate.validate()?;
+    Ok(candidate)
+}
+
+fn pin_pair(doc: &mut Document, a: u64, b: u64, preferred: u32) -> Result<(), String> {
     if !compatible(doc, a, b) {
         return Err("Pair atoms with the same element and isotope".into());
     }
@@ -217,23 +244,21 @@ pub fn pair(doc: &Document, arrow: u64, selected: &[u64]) -> Result<Document, St
         a_map
     } else if b_map != 0 {
         b_map
+    } else if preferred != 0 && !used.contains(&preferred) {
+        preferred
     } else {
         (1..=MAX_MAP)
             .find(|n| !used.contains(n))
             .ok_or("No atom map numbers are available")?
     };
-    let mut candidate = doc.clone();
-    candidate
-        .atom_mut(a)
-        .ok_or("The selected atom is no longer available")?
-        .map_num = number;
-    candidate
-        .atom_mut(b)
-        .ok_or("The selected atom is no longer available")?
-        .map_num = number;
-    validate_edited_atoms(&candidate, &[a, b], doc)?;
-    candidate.validate()?;
-    Ok(candidate)
+    for id in [a, b] {
+        let atom = doc
+            .atom_mut(id)
+            .ok_or("The selected atom is no longer available")?;
+        atom.map_num = number;
+        atom.map_origin = crate::document::MapOrigin::User;
+    }
+    Ok(())
 }
 
 /// Fit each complete product participant with a proper 2D rotation/translation.

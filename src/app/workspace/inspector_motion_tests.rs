@@ -219,3 +219,25 @@ fn positioning_marks_keeps_properties_scroll_but_reveals_other_pages() {
         assert!(app.reveals_inspector(&Message::Tool(Tool::Graphic(GraphicKind::Ellipse))));
     }
 }
+
+#[test]
+fn inspector_width_cap_preserves_canvas_in_docked_and_compact_windows() {
+    let mut app = ready(InspectorTab::Properties, 1.);
+    for (window, docked, overlay) in [
+        (1280., 640., 0.),
+        (1180., 590., 0.),
+        (1179., 0., 367.),
+        (1024., 0., 305.),
+    ] {
+        app.window_size.width = window;
+        let _ = app.update(Message::ResizeInspector(10000.));
+        assert_eq!(app.inspector_docked_width(), docked);
+        assert_eq!(app.inspector_overlay_width(), overlay);
+        let canvas = app.canvas_column_width();
+        assert_eq!(canvas, window - PALETTE_WIDTH - docked);
+        assert!(canvas >= 160.);
+        if overlay > 0. {
+            assert!(app.uncovered_paper_width(canvas) >= 0.6 * window);
+        }
+    }
+}

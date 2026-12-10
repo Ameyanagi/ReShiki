@@ -238,6 +238,188 @@ fn rotate(doc: &mut Document, degrees: f64) {
         a.depth = (center[2] + y * sin + z * cos) as f32;
     }
 }
+
+fn orient_cage(source: &Document, orientation: u64, stretch: f64) -> Document {
+    let mut doc = source.clone();
+    let n = doc.atoms.len() as f64;
+    let center = doc.atoms.iter().fold([0.; 3], |mut center, atom| {
+        for (value, coordinate) in center.iter_mut().zip([
+            f64::from(atom.position.x),
+            f64::from(atom.position.y),
+            f64::from(atom.depth),
+        ]) {
+            *value += coordinate / n;
+        }
+        center
+    });
+    let mut state = orientation + 1;
+    let angles: [(f64, f64); 3] = std::array::from_fn(|_| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (std::f64::consts::TAU * (state >> 32) as f64 / u32::MAX as f64).sin_cos()
+    });
+    for atom in &mut doc.atoms {
+        let [mut x, mut y, mut z] = [
+            f64::from(atom.position.x) - center[0],
+            (f64::from(atom.position.y) - center[1]) * stretch,
+            f64::from(atom.depth) - center[2],
+        ];
+        let [(sx, cx), (sy, cy), (sz, cz)] = angles;
+        (y, z) = (y * cx - z * sx, y * sx + z * cx);
+        (x, z) = (x * cy + z * sy, -x * sy + z * cy);
+        (x, y) = (x * cz - y * sz, x * sz + y * cz);
+        atom.position = Point::new((x + center[0]) as f32, (y + center[1]) as f32);
+        atom.depth = (z + center[2]) as f32;
+    }
+    doc
+}
+
+fn assert_seen_projected_rim_bonds(
+    source: &str,
+    stretch: f64,
+    expected_faces: usize,
+) -> (usize, usize) {
+    let source = cage(source);
+    let mut tested = 0;
+    let mut hidden = 0;
+    let mut normal_misses = 0;
+    for orientation in 0..300 {
+        let doc = orient_cage(&source, orientation, stretch);
+        let cages = projected_cages(&doc);
+        assert_eq!(cages.len(), 1, "Missing cage at orientation {orientation}");
+        assert_eq!(cages[0].faces.len(), expected_faces);
+        let normal_seen: BTreeSet<_> = cages[0]
+            .faces
+            .iter()
+            .filter(|face| face.seen)
+            .flat_map(|face| crate::polygon::closed_edges(&face.atoms))
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .collect();
+        let seen: BTreeSet<_> = cages[0]
+            .faces
+            .iter()
+            .flat_map(|face| {
+                crate::polygon::closed_edges(&face.atoms).filter(|(a, b)| face.sees_bond(*a, *b))
+            })
+            .map(|(a, b)| (a.min(b), a.max(b)))
+            .collect();
+        let mut rim = BTreeSet::new();
+        for bond in &doc.bonds {
+            let a = doc.atom(bond.a).unwrap().position;
+            let b = doc.atom(bond.b).unwrap().position;
+            let mut positive = false;
+            let mut negative = false;
+            for atom in &doc.atoms {
+                let side = cross2(a, b, atom.position);
+                positive |= side > 0.;
+                negative |= side < 0.;
+            }
+            // A supporting bond is on the projected rim, independently of the
+            // inferred face normal or centroid depth used by the renderer.
+            if a.distance(b) > 0.001 && !(positive && negative) {
+                tested += 1;
+                let edge = (bond.a.min(bond.b), bond.a.max(bond.b));
+                rim.insert(edge);
+                hidden += usize::from(!seen.contains(&edge));
+                normal_misses += usize::from(!normal_seen.contains(&edge));
+            }
+        }
+        let mut retained = BTreeSet::new();
+        for face in &cages[0].faces {
+            for edge in &face.rim_bonds {
+                assert!(
+                    rim.contains(edge),
+                    "An interior bond received a rim fallback"
+                );
+                assert!(
+                    !normal_seen.contains(edge),
+                    "A seen face needed no fallback"
+                );
+                assert!(retained.insert(*edge), "Two faces own one rim fallback");
+                assert!(
+                    cages[0]
+                        .faces
+                        .iter()
+                        .filter(|other| {
+                            crate::polygon::closed_edges(&other.atoms)
+                                .any(|(a, b)| (a.min(b), a.max(b)) == *edge)
+                        })
+                        .all(|other| face.depth >= other.depth),
+                    "The farther incident face owns the rim fallback"
+                );
+            }
+        }
+        assert_eq!(retained, rim.difference(&normal_seen).copied().collect());
+        crate::scene::assert_seen_cage_double_rails(&doc, &seen, orientation);
+    }
+    assert!(
+        tested > 300,
+        "The orientations must exercise actual rim bonds"
+    );
+    assert_eq!(
+        hidden, 0,
+        "{hidden} of {tested} projected rim bonds were hidden across 300 orientations"
+    );
+    (tested, normal_misses)
+}
+
+#[test]
+fn stretched_c60_face_visibility_keeps_every_projected_rim_bond_seen() {
+    assert_eq!(
+        assert_seen_projected_rim_bonds(sources()[0], 1.15, 32),
+        (5575, 20)
+    );
+}
+
+#[test]
+fn c70_face_visibility_keeps_every_projected_rim_bond_seen() {
+    assert_eq!(
+        assert_seen_projected_rim_bonds(sources()[1], 1., 37),
+        (5710, 46)
+    );
+}
+
+#[test]
+fn exact_edge_on_cage_keeps_coincident_rear_rim_bonds_hidden() {
+    let mut doc = Document::default();
+    let mut ids = Vec::new();
+    for z in [-10., 10.] {
+        for y in [-10., 10.] {
+            for x in [-10., 10.] {
+                let id = doc.add_atom("C", Point::new(x, y));
+                doc.atom_mut(id).unwrap().depth = z;
+                ids.push(id);
+            }
+        }
+    }
+    for index in 0..8 {
+        for axis in [1, 2, 4] {
+            if index & axis == 0 {
+                doc.add_bond(ids[index], ids[index | axis], 1, "plain");
+            }
+        }
+    }
+    let cages = projected_cages(&doc);
+    assert_eq!(cages.len(), 1);
+    assert_eq!(cages[0].faces.len(), 6);
+    assert_eq!(cages[0].faces.iter().filter(|face| face.seen).count(), 1);
+    assert!(cages[0].faces.iter().all(|face| face.rim_bonds.is_empty()));
+    for bond in &doc.bonds {
+        let front =
+            doc.atom(bond.a).unwrap().depth == 10. && doc.atom(bond.b).unwrap().depth == 10.;
+        assert_eq!(
+            cages[0]
+                .faces
+                .iter()
+                .filter(|face| face.atoms.contains(&bond.a) && face.atoms.contains(&bond.b))
+                .any(|face| face.sees_bond(bond.a, bond.b)),
+            front,
+            "Coincident back bond {}-{} was restored",
+            bond.a,
+            bond.b
+        );
+    }
+}
+
 #[test]
 fn view_visibility_cages_keep_entire_rim_and_fade_hidden_interior() {
     for source in sources() {
@@ -272,7 +454,7 @@ fn view_visibility_cages_keep_entire_rim_and_fade_hidden_interior() {
                 let x = doc.atom(a).unwrap().position;
                 let y = doc.atom(b).unwrap().position;
                 let width = doc.drawing_style.line_width() * 3.;
-                let parts = paint.bond_parts(&doc, bond, vec![Primitive::Line(x, y, width)]);
+                let parts = paint.bond_parts(&doc, bond, vec![Primitive::Line(x, y, width)], false);
                 assert!(
                     matches!(parts.as_slice(),[Primitive::Line(first,last,w)] if *first==x&&*last==y&&*w==width),
                     "Complete rim stroke changed"
@@ -380,7 +562,8 @@ fn view_visibility_rotations_are_live_and_opaque_output_is_exact() {
                             );
                         }
                         let width = doc.drawing_style.line_width() * 3.;
-                        let parts = paint.bond_parts(&doc, b, vec![Primitive::Line(a, z, width)]);
+                        let parts =
+                            paint.bond_parts(&doc, b, vec![Primitive::Line(a, z, width)], false);
                         assert!(
                             matches!(parts.as_slice(),[Primitive::Line(first,last,w)] if *first==a&&*last==z&&*w==width),
                             "Rotated full stroke at {angle}/{alpha}"
@@ -476,6 +659,7 @@ fn view_visibility_hidden_middle_is_split_without_fading_exposed_endpoints() {
             doc.atom(bond.b).unwrap().position,
             2.,
         )],
+        false,
     );
     assert!(
         parts
@@ -715,6 +899,7 @@ fn view_visibility_rim_backbone_and_inward_rail_have_independent_depth() {
                 &b,
                 &rail,
                 vec![Primitive::Line(first, last, doc.drawing_style.line_width())],
+                false,
             );
             if parts
                 .iter()
@@ -887,7 +1072,7 @@ fn view_visibility_external_foreground_clips_cap_without_hitting_rim_anchor() {
                 doc.atom(bond.b).unwrap().position,
             );
             let image = raster(
-                &paint.bond_parts(&doc, bond, vec![Primitive::Polygon(outline)]),
+                &paint.bond_parts(&doc, bond, vec![Primitive::Polygon(outline)], false),
                 width,
             );
             let actual = image.pixel(448, 512).unwrap().alpha();
@@ -970,6 +1155,7 @@ fn view_visibility_centered_double_rails_do_not_erase_managed_rear_ink() {
             Point::new(50., 0.),
             1.,
         )],
+        false,
     );
     assert!(
         parts
@@ -1099,7 +1285,7 @@ fn view_visibility_svg_raster_keeps_full_rim_stroke_and_real_hidden_alpha_on_bot
 }
 
 #[test]
-fn view_visibility_exposed_miter_sectors_retain_opaque_compound_ink() {
+fn view_visibility_exposed_miter_sectors_retain_opaque_bond_ink() {
     let mut doc = cage(sources()[0]);
     let ids = doc.all_ids();
     depth::set_rear_opacity(&mut doc, &ids, 0.).unwrap();
@@ -1113,7 +1299,24 @@ fn view_visibility_exposed_miter_sectors_retain_opaque_compound_ink() {
     for alpha in [0., 1.] {
         depth::set_rear_opacity(&mut doc, &ids, alpha).unwrap();
         let mut summaries = vec![];
+        let mut covered_by_stroke = false;
         for primitive in scene::primitives(&doc) {
+            if alpha == 1.
+                && let Primitive::Path {
+                    commands,
+                    style,
+                    filled: false,
+                } = &primitive
+                && style.stroke == crate::palette::Color::Ink
+            {
+                // At full rear opacity, automatic cage ink draws this rim
+                // as a stroke instead of a filled compound outline.
+                use crate::graphics::{PathCommand, segment_distance};
+                covered_by_stroke |= commands.as_chunks::<2>().0.iter().any(|pair| {
+                    matches!(pair, [PathCommand::Move(a), PathCommand::Line(b)]
+                        if segment_distance(p, *a, *b) <= style.width() * 0.5)
+                });
+            }
             if let Primitive::Path {
                 commands,
                 filled: true,
@@ -1155,7 +1358,7 @@ fn view_visibility_exposed_miter_sectors_retain_opaque_compound_ink() {
             }
         }
         assert!(
-            summaries.iter().any(|(_, _, winding)| *winding != 0),
+            covered_by_stroke || summaries.iter().any(|(_, _, winding)| *winding != 0),
             "Shared exposed miter sector disappeared: compound ink alpha{alpha}, rim13-5 body probe{p:?}: (positive contours,negative contours,winding)={summaries:?}"
         );
     }

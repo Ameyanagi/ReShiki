@@ -47,11 +47,14 @@ pub enum Occluder {
 }
 
 /// Mesh indices must address `positions` and `lightness`; `positive` and
-/// `front` must have one entry per triangle. Coordinates and shading are finite.
+/// `front` must have one entry per triangle, and `orbital` one or none.
+/// Coordinates and shading are finite.
 pub struct Input<'a> {
     pub positions: &'a [[f32; 3]],
     pub triangles: &'a [[u32; 3]],
     pub positive: &'a [bool],
+    /// Each triangle's orbital in a scene of several; empty for one orbital.
+    pub orbital: &'a [u8],
     pub front: &'a [bool],
     /// Per-vertex shading coordinate, from darkest (0) to lightest (1).
     pub lightness: &'a [f32],
@@ -73,6 +76,7 @@ pub struct Line {
 #[derive(Clone, Debug)]
 pub struct Layer {
     pub positive: bool,
+    pub orbital: u8,
     pub depth: usize,
     /// The region includes this tone and all lighter tones of this sign and depth.
     pub tone: usize,
@@ -95,12 +99,13 @@ pub struct Stats {
 
 #[derive(Clone, Debug, Default)]
 pub struct Visible {
-    /// Nearest depth first, then positive sign first and ascending occupied tone.
+    /// Nearest depth first, then by orbital, positive sign first, and
+    /// ascending occupied tone.
     pub layers: Vec<Layer>,
     /// Silhouette runs at each resolved depth.
     pub rims: Vec<Vec<Vec<[f32; 2]>>>,
-    /// Mesh lines at each resolved depth, positive then negative.
-    pub lines: Vec<[Vec<Vec<[f32; 2]>>; 2]>,
+    /// Mesh lines at each resolved depth and [`Input::class`].
+    pub lines: Vec<Vec<Vec<Vec<[f32; 2]>>>>,
     pub stats: Stats,
 }
 
@@ -950,7 +955,7 @@ fn shade(contour: Polygon, light: Affine, tones: &mut [Vec<Polygon>]) {
 }
 
 struct Batch {
-    // One entry per (depth, sign), then one list of polygons per tone.
+    // One entry per (depth, class), then one list of polygons per tone.
     shades: Vec<Vec<Vec<Polygon>>>,
     regions: Vec<Vec<Polygon>>,
     rims: Vec<Vec<Segment>>,
@@ -960,13 +965,13 @@ struct Batch {
 }
 
 impl Batch {
-    fn new(tones: &[usize]) -> Self {
+    fn new(tones: &[usize], classes: usize) -> Self {
         Self {
             shades: tones
                 .iter()
-                .flat_map(|&n| [vec![Vec::new(); n], vec![Vec::new(); n]])
+                .flat_map(|&n| std::iter::repeat_n(vec![Vec::new(); n], classes))
                 .collect(),
-            regions: vec![Vec::new(); 2 * tones.len()],
+            regions: vec![Vec::new(); classes * tones.len()],
             rims: vec![Vec::new(); tones.len()],
             lines: Vec::new(),
             fragments: 0,
@@ -995,6 +1000,7 @@ impl Batch {
 fn merge_layers(
     shades: &[Vec<Vec<Polygon>>],
     regions: &[Vec<Polygon>],
+    classes: usize,
     adapter: &FloatPointAdapter<[f64; 2], i64>,
     tolerance: f64,
 ) -> Vec<Layer> {
@@ -1109,7 +1115,8 @@ fn merge_layers(
         };
         (!contours.is_empty()).then(|| Layer {
             positive: group % 2 == 0,
-            depth: group / 2,
+            orbital: (group % classes / 2) as u8,
+            depth: group / classes,
             tone,
             region: contours
                 .iter()
@@ -1122,20 +1129,47 @@ fn merge_layers(
     .collect()
 }
 
+impl Input<'_> {
+    /// Colour classes: a positive and a negative one per orbital.
+    pub fn classes(&self) -> usize {
+        2 * (usize::from(self.orbital.iter().copied().max().unwrap_or(0)) + 1)
+    }
+
+    /// The colour class of a triangle: twice its orbital, plus one when negative.
+    pub fn class(&self, triangle: usize) -> usize {
+        let orbital = self.orbital.get(triangle).copied().unwrap_or(0);
+        2 * usize::from(orbital) + usize::from(!self.positive[triangle])
+    }
+}
+
 /// Resolve coverage counts on the molecule-clipped pieces and their mesh lines.
 pub fn visible(input: &Input<'_>) -> Visible {
-    visible_with_quality(input, false)
+    visible_with_quality(input, ViewKind::Still)
 }
 
 pub(super) fn visible_while_turning(input: &Input<'_>) -> Visible {
-    visible_with_quality(input, true)
+    visible_with_quality(input, ViewKind::Turning)
 }
 
-fn visible_with_quality(input: &Input<'_>, turning: bool) -> Visible {
+/// A mapped density surface has one visible depth and one colour class.
+pub(super) fn visible_esp(input: &Input<'_>) -> Visible {
+    visible_with_quality(input, ViewKind::Esp)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewKind {
+    Still,
+    Turning,
+    Esp,
+}
+
+fn visible_with_quality(input: &Input<'_>, kind: ViewKind) -> Visible {
     #[cfg(not(target_arch = "wasm32"))]
     let started = std::time::Instant::now();
     let groups = input.tones.len();
     assert!(groups > 0, "at least one depth group is required");
+    let turning = kind == ViewKind::Turning;
+    let projected_outline = kind == ViewKind::Esp;
     let mut lines_by_triangle = HashMap::<usize, Vec<usize>>::new();
     for (id, line) in input.lines.iter().enumerate() {
         let triangle = line.triangle as usize;
@@ -1153,7 +1187,8 @@ fn visible_with_quality(input: &Input<'_>, turning: bool) -> Visible {
     let mut result = Visible::default();
     result.stats.front = input.front.iter().filter(|&&front| front).count();
     result.stats.pieces = pieces.len();
-    let mut all = Batch::new(input.tones);
+    let classes = input.classes();
+    let mut all = Batch::new(input.tones, classes);
     let tolerance = f64::from(input.tolerance);
     if !pieces.is_empty() {
         let grid = Buckets::new(&pieces);
@@ -1161,14 +1196,14 @@ fn visible_with_quality(input: &Input<'_>, turning: bool) -> Visible {
         result.stats.overlaps = nearer.iter().map(Vec::len).sum();
 
         for batch in batches(pieces.len(), 512, |range| {
-            let mut batch = Batch::new(input.tones);
+            let mut batch = Batch::new(input.tones, classes);
             let mut seen = vec![usize::MAX; pieces.len()];
             let mut candidates = Vec::new();
             let mut stamp = 0;
             for i in range {
                 let piece = &pieces[i];
                 let front = input.front[piece.triangle];
-                let sign = usize::from(!input.positive[piece.triangle]);
+                let class = input.class(piece.triangle);
                 let lines = lines_by_triangle.get(&piece.triangle);
                 if groups > 1 || lines.is_some() || !coverage::fully_covered(i, &pieces, &nearer) {
                     let (kept, limited) = coverage::resolve(
@@ -1192,10 +1227,11 @@ fn visible_with_quality(input: &Input<'_>, turning: bool) -> Visible {
                                 }
                             }
                             if front && depth < groups {
-                                if input.tones[depth] > 0 {
-                                    batch.regions[2 * depth + sign].push(polygon.clone());
+                                if !projected_outline && input.tones[depth] > 0 {
+                                    batch.regions[classes * depth + class].push(polygon.clone());
                                 }
-                                shade(polygon, piece.light, &mut batch.shades[2 * depth + sign]);
+                                let shades = &mut batch.shades[classes * depth + class];
+                                shade(polygon, piece.light, shades);
                             }
                         },
                     );
@@ -1247,7 +1283,16 @@ fn visible_with_quality(input: &Input<'_>, turning: bool) -> Visible {
         // The turning preview paints polygons directly. Skip thinning and
         // its pairwise edge checks.
         let thinning = if turning { 0. } else { tolerance };
-        result.layers = merge_layers(&all.shades, &all.regions, &adapter, thinning);
+        if projected_outline {
+            // A front face can hide another at a pixel without changing the
+            // silhouette. Use the atom-clipped projection for the boundary:
+            // splitting it at overlapping faces leaves hairline slivers that
+            // become barbs when the outline is stroked.
+            for piece in pieces.iter().filter(|p| input.front[p.triangle]) {
+                all.regions[input.class(piece.triangle)].push(piece.polygon.clone());
+            }
+        }
+        result.layers = merge_layers(&all.shades, &all.regions, classes, &adapter, thinning);
     }
     result.stats.fragments = all.fragments;
     result.stats.fragment_limit_hits = all.limit_hits;

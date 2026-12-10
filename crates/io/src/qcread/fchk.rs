@@ -15,6 +15,7 @@ use reshiki_qcdata::{
     Task, Vibrations, mo_from_molden,
 };
 
+use super::excited::{OrbitalOrder, source_order};
 use super::{Error, Format, Job, JobKind, Origin, QcFile, QcProgram, Step, frame};
 
 #[derive(Debug)]
@@ -264,7 +265,11 @@ fn fields<'a>(
 }
 
 /// Read one checkpoint geometry and the calculated properties attached to it.
-pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
+pub(super) fn read(
+    text: &str,
+    origin: &Origin<'_>,
+    order: &mut OrbitalOrder,
+) -> Result<QcFile, Error> {
     let mut lines = text.lines().enumerate().map(|(i, line)| (i + 1, line));
     let (_, title) = lines
         .next()
@@ -445,6 +450,7 @@ pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
         job.method.as_deref(),
         &job.keywords,
         &mut warnings,
+        order,
     )?;
     if n_atoms <= MAX_HESSIAN_ATOMS {
         // Optimization checkpoints may carry an approximate update Hessian. Only a
@@ -728,6 +734,7 @@ fn orbitals(
     method: Option<&str>,
     keywords: &[String],
     warnings: &mut Vec<String>,
+    order: &mut OrbitalOrder,
 ) -> Result<Option<Orbitals>, Error> {
     if natural_orbital_route(keywords) {
         warnings.push(
@@ -889,10 +896,13 @@ fn orbitals(
             coefficients,
         }
     };
+    order.alpha = source_order(alpha_order.iter().map(|&(i, _)| i));
     let alpha = set(n_alpha, alpha_coefficients, &alpha_order);
     let beta = match beta_energies {
         Some(energies) => {
-            Beta::Unrestricted(set(n_beta, beta_coefficients, &permutation(energies)))
+            let beta_order = permutation(energies);
+            order.beta = source_order(beta_order.iter().map(|&(i, _)| i));
+            Beta::Unrestricted(set(n_beta, beta_coefficients, &beta_order))
         }
         None if shared_open => Beta::SameOrbitals {
             occupations: alpha_order

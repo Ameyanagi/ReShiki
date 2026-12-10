@@ -92,6 +92,9 @@ impl Transport<RoleServer> for Stdio {
                     .map(|key| error_line(Some(key), INTERNAL_ERROR, "Internal error"))
             }
         };
+        if let (Some(key), Some(_)) = (&key, &line) {
+            self.tracker.answered(key);
+        }
         let sender = self.outbound.clone();
         let tracker = Arc::clone(&self.tracker);
         async move {
@@ -144,6 +147,7 @@ impl Transport<RoleServer> for Stdio {
                     Ok(_) | Err(_) => {
                         self.log.event(Level::Debug, "invalid request", &[]);
                         let line = error_line(Some(&key), INVALID_REQUEST, "Invalid Request");
+                        self.tracker.answered(&key);
                         self.pending = Some(Outbound {
                             key: Some(key),
                             line,

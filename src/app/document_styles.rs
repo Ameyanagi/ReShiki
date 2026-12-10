@@ -16,7 +16,9 @@ use reshiki::{
 };
 
 fn command(label: &str) -> iced::widget::Button<'_, Message> {
-    button(text(label).size(12)).padding([7, 9])
+    button(text(label).size(12))
+        .padding([7, 9])
+        .style(crate::appearance::secondary)
 }
 
 #[cfg(test)]
@@ -143,6 +145,7 @@ pub enum Choice {
 impl std::fmt::Display for Choice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Journal(Preset::Jacs) => f.write_str("JACS"),
             Self::Journal(preset) => preset.fmt(f),
             Self::Custom => f.write_str("Custom"),
             Self::Details => f.write_str("Manage styles…"),
@@ -383,9 +386,6 @@ impl Editor {
 
     fn mark_custom(&mut self) {
         self.apply_semantics_requested = true;
-        if Preset::ALL.iter().any(|p| self.name == p.to_string()) || self.name == "Presentation" {
-            self.name = "Custom".into();
-        }
     }
 }
 
@@ -772,9 +772,7 @@ impl App {
             .ok()
             .and_then(|style| Preset::ALL.into_iter().find(|p| p.style() == *style));
         let mut header = column![
-            command("‹ Properties")
-                .on_press(action(Action::Cancel))
-                .style(button::text),
+            command("‹ Properties").on_press(action(Action::Cancel)),
             text("Drawing style").size(19),
             text("Physical sizes for this document")
                 .size(12)
@@ -802,11 +800,7 @@ impl App {
                         .size(12)
                         .style(super::workspace::muted_text),
                 )
-                .push(
-                    command("Publisher instructions ↗")
-                        .on_press(action(Action::Source(preset)))
-                        .style(button::text),
-                );
+                .push(command("Publisher instructions ↗").on_press(action(Action::Source(preset))));
         } else {
             header = header.push(
                 text("Customize the current settings, then save a reusable style file.")
@@ -916,13 +910,12 @@ impl App {
             );
         }
         body = body.push(
-            command(if editor.advanced {
-                "▾ Advanced stroke settings"
-            } else {
-                "▸ Advanced stroke settings"
-            })
-            .on_press(action(Action::Advanced(!editor.advanced)))
-            .style(button::text),
+            crate::app::workspace::disclosure(
+                "drawing-style-advanced",
+                "Advanced stroke settings",
+                editor.advanced,
+            )
+            .on_press(action(Action::Advanced(!editor.advanced))),
         );
         body = body
             .push(
@@ -1045,11 +1038,9 @@ impl App {
                     column![
                         command("ReShiki style (.reshiki-style)")
                             .on_press(action(Action::Save(SaveFormat::Native)))
-                            .style(crate::appearance::secondary)
                             .width(Length::Fill),
                         command("ChemDraw stationery (.cds)")
                             .on_press(action(Action::Save(SaveFormat::Cds)))
-                            .style(crate::appearance::secondary)
                             .width(Length::Fill),
                     ]
                     .spacing(5),

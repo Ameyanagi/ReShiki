@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 mod hessian;
 mod keywords;
+mod metal_basis;
 mod roundtrip;
 mod structure;
 mod validation;
@@ -100,8 +101,12 @@ fn geometry(frame: &Frame) -> Geometry<'_> {
 }
 
 fn settings(program: Program, job: Job) -> Settings {
-    let mut settings =
-        Settings::from_template(&builtin_templates()[0], program, 0, 1, "water".into());
+    let template = if job == Job::ExcitedStates {
+        excited_states_template()
+    } else {
+        builtin_templates()[0].clone()
+    };
+    let mut settings = Settings::from_template(&template, program, 0, 1, "water".into());
     settings.job = job;
     // The first template's def2-SVP is unavailable in GAMESS built-in bases.
     if program == Program::Gamess {
@@ -142,6 +147,7 @@ fn result(frame: &Frame) -> CalcResult {
         dipole_e_bohr: None,
         bond_orders: vec![],
         orbitals: None,
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: vec![-412.3, 1600.0, 3700.0],
             ir_intensities_km_mol: vec![],
@@ -182,7 +188,18 @@ fn fixture(name: &str) -> String {
 
 fn golden(program: Program, scenario: &str, stem: &str, output: &Output) {
     if program == Program::Orca {
-        for name in output.main.text.split('"').skip(1).step_by(2) {
+        for name in output.main.text.lines().filter_map(|line| {
+            let key = line.split_whitespace().next()?;
+            [
+                "InHessName",
+                "Hess_Filename",
+                "NEB_End_XYZFile",
+                "NEB_TS_XYZFile",
+            ]
+            .contains(&key)
+            .then(|| line.split('"').nth(1))
+            .flatten()
+        }) {
             assert!(
                 output.companions.iter().any(|file| file.name == name),
                 "Missing ORCA companion file {name}"
@@ -237,7 +254,12 @@ fn water_goldens_cover_every_program_and_available_job() {
                 Job::Qst3 => 3,
                 _ => 1,
             };
-            structure::check(program, &output.main.text, 3, sections);
+            let first = output
+                .main
+                .text
+                .split_once("--Link1--")
+                .map_or(output.main.text.as_str(), |(first, _)| first);
+            structure::check(program, first, 3, sections);
         }
     }
 }
@@ -316,5 +338,138 @@ fn composite_and_open_shell_goldens() {
             Program::Xyz => unreachable!(),
         };
         assert!(output.main.text.contains(keyword));
+    }
+}
+
+#[test]
+fn excited_states_writers_have_program_specific_defaults() {
+    let frame = water();
+    for (program, expected) in [
+        (
+            Program::Gaussian,
+            "%nprocshared=8\n%mem=16GB\n%chk=water.chk\n#p CAM-B3LYP/Def2TZVP TD=(NStates=10) SCF=Tight",
+        ),
+        (
+            Program::Orca,
+            "# water\n! CAM-B3LYP def2-TZVP TightSCF\n%pal nprocs 8 end\n%maxcore 1536\n%output\n  Print[P_OrbEn] 2\nend\n%tddft\n  NRoots 10\n  TDA false\nend",
+        ),
+    ] {
+        let settings =
+            Settings::from_template(&excited_states_template(), program, 0, 1, "water".into());
+        let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
+        assert!(
+            output.main.text.starts_with(expected),
+            "{}",
+            output.main.text
+        );
+    }
+}
+
+#[test]
+fn excited_states_writers_combined_with_solvation_and_metal_basis() {
+    let mut frame = water();
+    frame.numbers[0] = 46;
+    let template = excited_states_template();
+    for (program, route, basis) in [
+        (
+            Program::Gaussian,
+            "#p CAM-B3LYP/GenECP TDA=(50-50,NStates=3) SCF=Tight SCRF=(SMD,Solvent=Water)",
+            "Pd 0\nDef2SVP\n****",
+        ),
+        (
+            Program::Orca,
+            "! CAM-B3LYP def2-TZVP TightSCF",
+            "NewGTO Pd \"def2-SVP\" end",
+        ),
+    ] {
+        let mut settings = Settings::from_template(&template, program, 0, 1, "palladium".into());
+        settings.excited_states = ExcitedStateSettings {
+            n_states: 3,
+            tda: true,
+            triplets: true,
+            nto_states: if program == Program::Orca {
+                vec![1, 3]
+            } else {
+                Vec::new()
+            },
+        };
+        settings.metal_basis = "def2-SVP".into();
+        settings.solvation = Solvation::Smd(Solvent::Water);
+        let output = write(&settings, &geometry(&frame), "pd", GENERATOR).unwrap();
+        assert!(
+            output.main.text.lines().any(|line| line == route),
+            "{}",
+            output.main.text
+        );
+        assert!(output.main.text.contains(basis), "{}", output.main.text);
+        if program == Program::Orca {
+            assert!(
+                output
+                    .main
+                    .text
+                    .contains("%cpcm\n  smd true\n  SMDsolvent \"Water\"\nend")
+            );
+            assert!(output.main.text.contains("%tddft\n  NRoots 3\n  TDA true\n  Triplets true\n  DoNTO true\n  NTOStates 1,3\nend"));
+        }
+    }
+}
+
+#[test]
+fn excited_states_writer_rejects_invalid_root_options() {
+    let frame = water();
+    let mut settings = Settings::from_template(
+        &excited_states_template(),
+        Program::Orca,
+        0,
+        1,
+        "water".into(),
+    );
+    settings.excited_states.n_states = 0;
+    assert!(write(&settings, &geometry(&frame), "water", GENERATOR).is_err());
+    settings.excited_states = ExcitedStateSettings::default();
+    settings.excited_states.nto_states = vec![11];
+    assert!(write(&settings, &geometry(&frame), "water", GENERATOR).is_err());
+    settings.program = Program::Gaussian;
+    settings.excited_states.nto_states = vec![1];
+    assert!(write(&settings, &geometry(&frame), "water", GENERATOR).is_err());
+}
+
+#[test]
+fn two_level_decks_repeat_solvation_and_pass_the_optimized_geometry() {
+    let frame = water();
+    for program in [Program::Gaussian, Program::Orca] {
+        let template = recommended_templates(program)
+            .into_iter()
+            .find(|template| template.job == Job::TwoLevel)
+            .unwrap();
+        let mut settings = Settings::from_template(&template, program, 0, 1, "water".into());
+        settings.solvation = Solvation::Smd(Solvent::Water);
+        let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
+        assert!(output.companions.is_empty());
+        assert!(
+            output
+                .warnings
+                .iter()
+                .any(|note| note.contains("G = E(high) + (G − E)(low)"))
+        );
+        let input = &output.main.text;
+        match program {
+            Program::Gaussian => {
+                let (low, high) = input.split_once("--Link1--\n").unwrap();
+                assert!(low.contains("Opt=Tight Freq SCF=Tight SCRF=(SMD,Solvent=Water)"));
+                assert!(high.starts_with("%oldchk=water.chk\n"));
+                assert!(high.contains("%chk=water_refine.chk\n"));
+                assert!(high.ends_with("SCRF=(SMD,Solvent=Water) Geom=AllCheck\n\n"));
+            }
+            Program::Orca => {
+                assert_eq!(input.matches("* xyz").count(), 1);
+                assert_eq!(input.matches("SMDsolvent \"Water\"").count(), 2);
+                assert!(input.contains("NewStep\n    ! r2SCAN-3c TightOpt NumFreq TightSCF"));
+                assert!(
+                    input.contains("NewStep\n    ! wB97M-V def2-TZVPP SP TightSCF def2/J RIJCOSX")
+                );
+            }
+            _ => unreachable!(),
+        }
     }
 }

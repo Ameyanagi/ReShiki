@@ -564,6 +564,22 @@ class GeometryWorkerTests(unittest.TestCase):
                     ):
                         build_release.verify_geometry_worker(binary, "2026.03.6", signed=True)
 
+    def test_windows_import_audit_rejects_optional_media_foundation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary) / "reshiki.exe"
+            binary.touch()
+            for name in ("MFPlat.DLL", "MFReadWrite.DLL"):
+                with (
+                    self.subTest(name=name),
+                    patch("build_release.platform.system", return_value="Windows"),
+                    patch(
+                        "build_release.run",
+                        return_value=subprocess.CompletedProcess([], 0, f"    {name}\n"),
+                    ),
+                    self.assertRaisesRegex(ValueError, "loaded on demand"),
+                ):
+                    build_release.verify_geometry_dependencies(binary)
+
     def test_import_audit_rejects_chemistry_and_windows_redistributable_libraries(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary = Path(temporary) / "reshiki"

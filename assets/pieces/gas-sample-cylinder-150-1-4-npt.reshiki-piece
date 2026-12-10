@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-sample-cylinder-150-1-4-npt",
-  "revision": 1,
+  "revision": 2,
   "family": "gas-sample-cylinder",
   "variant": {
     "capacity": "150 mL",
@@ -51,44 +51,6 @@
         216,
         223
       ]
-    },
-    {
-      "id": "cylinder-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-50.5 -10C-45.5 -10 -38.5 -20 -26.5 -20H26.5C38.5 -20 45.5 -10 50.5 -10V-5C45.5 -5 38.5 -10 26.5 -10H-26.5C-38.5 -10 -45.5 -5 -50.5 -5Z",
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "color": [
-        238,
-        242,
-        245
-      ],
-      "depth": 6,
-      "style": "shaded"
-    },
-    {
-      "id": "cylinder-lower-reflection",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-50.5 7C-45.5 7 -38.5 14 -26.5 14H26.5C38.5 14 45.5 7 50.5 7V10C45.5 10 38.5 21 26.5 21H-26.5C-38.5 21 -45.5 10 -50.5 10Z",
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "color": [
-        177,
-        192,
-        204
-      ],
-      "depth": 6,
-      "style": "shaded"
     },
     {
       "id": "cylinder-outer-profile",

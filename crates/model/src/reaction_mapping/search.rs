@@ -1,5 +1,7 @@
 //! Bounded maximum-cardinality graph matching. Chemistry-changing properties
 //! are preferences, never candidate filters. IDs only make traversal repeatable.
+mod six_center_cycle;
+
 use super::{
     MAX_MAP, cross_side_conflict, ids, reaction, same_isotope_element, unique,
     validate_edited_atoms,
@@ -29,12 +31,14 @@ impl Default for Budget {
 pub struct Score {
     pub heavy_adjacency: u32,
     pub adjacency: u32,
+    /// All bond edits trace one alternating six-electron cycle.
+    six_center_cycle: bool,
     pub unchanged_bonds: u32,
     pub changed_atoms: u32,
     pub property_delta: u64,
 }
 /// Most bonds kept first, then fewest hydrogen, charge and radical changes,
-/// then most bond orders kept. Hydrogens rank above bond orders: where π
+/// then a six-center bond-edit cycle, then most bond orders kept. Where π
 /// bonds shift and no hydrogen moves, as in a Diels–Alder reaction, a map
 /// that keeps a bond order by moving hydrogens is wrong.
 impl Ord for Score {
@@ -43,6 +47,7 @@ impl Ord for Score {
             self.heavy_adjacency,
             self.adjacency,
             Reverse(self.property_delta),
+            self.six_center_cycle,
             self.unchanged_bonds,
             Reverse(self.changed_atoms),
         )
@@ -50,6 +55,7 @@ impl Ord for Score {
                 other.heavy_adjacency,
                 other.adjacency,
                 Reverse(other.property_delta),
+                other.six_center_cycle,
                 other.unchanged_bonds,
                 Reverse(other.changed_atoms),
             ))
@@ -66,11 +72,13 @@ pub struct Proposal {
     /// The arrow of the reaction mapped.
     pub arrow: u64,
     assignments: Vec<(u64, u32)>,
+    origins: Vec<(u64, crate::document::MapOrigin)>,
     pub pairs: Vec<(u64, u64)>,
     pub unmatched_reactants: usize,
     pub unmatched_products: usize,
     pub complete: bool,
-    /// True means at least two distinct equal-best mappings were found.
+    /// Review is needed for equal-best mappings or when an otherwise possible
+    /// six-center cycle cannot be checked with the supported Kekulé assignments.
     pub multiple_best: bool,
     pub score: Score,
     pub states: u64,
@@ -87,7 +95,7 @@ impl Proposal {
     pub fn number(&self, atom: u64) -> Option<u32> {
         self.assignments
             .iter()
-            .find(|(id, _)| *id == atom)
+            .find(|(id, number)| *id == atom && *number != 0)
             .map(|(_, n)| *n)
     }
     pub fn current(&self, doc: &Document) -> bool {
@@ -102,10 +110,21 @@ impl Proposal {
         }
         let mut candidate = doc.clone();
         for (id, number) in &self.assignments {
-            candidate
+            let atom = candidate
                 .atom_mut(*id)
-                .ok_or("A mapped atom is no longer available")?
-                .map_num = *number;
+                .ok_or("A mapped atom is no longer available")?;
+            if *number == 0 {
+                atom.map_origin = Default::default();
+            } else if atom.map_num != *number {
+                atom.map_origin = crate::document::MapOrigin::Automatic;
+            }
+            atom.map_num = *number;
+        }
+        for &(id, origin) in &self.origins {
+            candidate
+                .atom_mut(id)
+                .ok_or("Missing mapped atom")?
+                .map_origin = origin;
         }
         let atoms: Vec<_> = self.assignments.iter().map(|(id, _)| *id).collect();
         validate_edited_atoms(&candidate, &atoms, doc)?;
@@ -121,6 +140,7 @@ pub(crate) struct Atom {
     map: u32,
     charge: i32,
     h: u32,
+    undrawn_h: u32,
     radical: u8,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +154,7 @@ pub(crate) struct BondClass {
 pub(crate) struct Graph {
     pub(crate) atoms: Vec<Atom>,
     pub(crate) edges: BTreeMap<(usize, usize), BondClass>,
+    aromatic: Vec<six_center_cycle::System>,
     /// Compare's graphs: a bond is kept only as one of the same order and
     /// ring membership.
     strict: bool,
@@ -145,7 +166,7 @@ impl Graph {
     /// Compare's graph of one drawn molecule: atom maps and isotopes are
     /// ignored, as users edit them, and bonds know whether they are in a ring.
     pub(crate) fn compared(doc: &Document, ids: &[u64]) -> Result<Self, String> {
-        let mut graph = Self::build(doc, ids)?;
+        let mut graph = Self::build(doc, ids, true)?;
         for atom in &mut graph.atoms {
             (atom.map, atom.isotope) = (0, 0);
         }
@@ -172,7 +193,6 @@ impl Graph {
                 class.ring = seen.contains(&b);
             }
         }
-        graph.strict = true;
         Ok(graph)
     }
     /// The bond between `x` and `y` that a bond of `class` is kept as.
@@ -181,7 +201,7 @@ impl Graph {
             .get(&edge(x, y))
             .filter(|other| !self.strict || (other.order, other.ring) == (class.order, class.ring))
     }
-    fn build(doc: &Document, ids: &[u64]) -> Result<Self, String> {
+    fn build(doc: &Document, ids: &[u64], strict: bool) -> Result<Self, String> {
         let part = crate::editing::selection(doc, ids);
         if part.bonds.len() > 768 {
             return Err(
@@ -204,13 +224,15 @@ impl Graph {
                 .valences
                 .get(i)
                 .ok_or("Missing chemical valence")?;
+            let undrawn_h = u32::from(chemical.explicit_hydrogens) + valence.implicit_hydrogens;
             atoms.push(Atom {
                 id: *id,
                 element: a.element.clone(),
                 isotope: a.isotope,
                 map: a.map_num,
                 charge: i32::from(chemical.charge),
-                h: u32::from(chemical.explicit_hydrogens) + valence.implicit_hydrogens,
+                h: undrawn_h,
+                undrawn_h,
                 radical: chemical.radical_electrons,
             });
         }
@@ -242,10 +264,25 @@ impl Graph {
                 }
             }
         }
+        let aromatic = if !strict && edges.values().any(|bond| bond.order == 4) {
+            let kekule = crate::chemistry::document::kekule(&molecule).ok();
+            let orders = kekule.as_ref().map(|k| {
+                k.assignment
+                    .graph
+                    .bonds
+                    .iter()
+                    .map(|b| (edge(b.a, b.b), b.order))
+                    .collect()
+            });
+            six_center_cycle::systems(&atoms, &edges, orders.as_ref())
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             atoms,
             edges,
-            strict: false,
+            aromatic,
+            strict,
         })
     }
     fn heavy(&self, a: usize, b: usize) -> bool {
@@ -276,9 +313,6 @@ fn charge(work: &mut u64, budget: Budget, n: u64) -> Result<(), String> {
     } else {
         Ok(())
     }
-}
-fn score_work(source: &Graph, target: &Graph, count: usize) -> u64 {
-    (source.edges.len() + target.edges.len()) as u64 * (count as u64 + 1) + count as u64 * 4
 }
 fn same_bond(
     a: &BondClass,
@@ -327,7 +361,13 @@ fn delta(a: &Atom, b: &Atom) -> u64 {
         + u64::from(a.h.abs_diff(b.h))
         + u64::from(a.radical.abs_diff(b.radical))
 }
-fn score(source: &Graph, target: &Graph, map: &HashMap<usize, usize>) -> Score {
+fn score(
+    source: &Graph,
+    target: &Graph,
+    map: &HashMap<usize, usize>,
+    cycle_possible: bool,
+    extra_work: &mut u64,
+) -> Score {
     let mut result = Score::default();
     for (&(a, b), &order) in &source.edges {
         if let Some((x, y)) = map.get(&a).zip(map.get(&b))
@@ -367,6 +407,8 @@ fn score(source: &Graph, target: &Graph, map: &HashMap<usize, usize>) -> Score {
         });
         result.changed_atoms += u32::from(delta != 0 || left_changed || right_changed);
     }
+    result.six_center_cycle = cycle_possible
+        && six_center_cycle::matches(source, target, map, &inverse, &result, extra_work);
     result
 }
 struct Search<'a> {
@@ -379,6 +421,8 @@ struct Search<'a> {
     /// Each source atom's bonded neighbours.
     next: Vec<Vec<usize>>,
     k: usize,
+    cycle_possible: bool,
+    score_work: u64,
     map: HashMap<usize, usize>,
     used: HashSet<usize>,
     decided: HashSet<usize>,
@@ -491,10 +535,20 @@ impl Search<'_> {
             return;
         }
         if self.map.len() == self.k {
-            if !self.spend(score_work(self.source, self.target, self.map.len())) {
+            if !self.spend(self.score_work) {
                 return;
             }
-            let value = self.ranked(score(self.source, self.target, &self.map));
+            let mut resonance_work = 0;
+            let value = self.ranked(score(
+                self.source,
+                self.target,
+                &self.map,
+                self.cycle_possible,
+                &mut resonance_work,
+            ));
+            if !self.spend(resonance_work) {
+                return;
+            }
             if self.ties.is_some() {
                 if (value, Reverse(self.cost)) > (self.best_score, Reverse(self.best_cost)) {
                     self.best_score = value;
@@ -589,6 +643,14 @@ impl Search<'_> {
                 return;
             };
             upper.property_delta = changes;
+            // At this adjacency bound a cycle needs a sigma bond edit, or
+            // two hydrogen-count changes for an undrawn H in flight.
+            upper.six_center_cycle = self.cycle_possible
+                && self.source.edges.len() + self.target.edges.len() - 2 * upper.adjacency as usize
+                    <= 6
+                && ((upper.adjacency as usize)
+                    < self.source.edges.len().max(self.target.edges.len())
+                    || changes >= 2);
         }
         let upper = self.ranked(upper);
         // Costs are never negative, so the cost so far bounds any completion.
@@ -759,7 +821,30 @@ fn run<'a>(
     let mut incumbent = seeds.clone();
     incumbent.extend(maximum.into_iter().map(|(t, s)| (s, t)));
     let k = incumbent.len();
-    charge(&mut work, budget, score_work(source, target, k))?;
+    // A feasible unchanged correspondence already wins both primary criteria.
+    // This inexpensive witness also covers a large spectator drawn on both
+    // sides in the same order. A corrective seed can invalidate the witness.
+    let unchanged = ties.is_none()
+        && source.edges == target.edges
+        && source.atoms.len() == target.atoms.len()
+        && seeds.iter().all(|(s, t)| s == t)
+        && source
+            .atoms
+            .iter()
+            .zip(&target.atoms)
+            .all(|(a, b)| can_pair(a, b) && delta(a, b) == 0);
+    if unchanged {
+        // The identity signature is the lexicographically first optimal map.
+        // Continue searching so a second optimum still sets multiple_best.
+        incumbent = (0..k).map(|i| (i, i)).collect();
+    }
+    let cycle_possible =
+        ties.is_none() && !unchanged && six_center_cycle::possible(source, target, k);
+    let edges = (source.edges.len() + target.edges.len()) as u64;
+    let count = k as u64;
+    let score_work =
+        edges * (count + 1) + count * 4 + if cycle_possible { edges + count } else { 0 };
+    charge(&mut work, budget, score_work)?;
     let least = domains
         .iter()
         .zip(&source.atoms)
@@ -779,6 +864,17 @@ fn run<'a>(
             }
         }
     }
+    let mut resonance_work = 0;
+    let best_score = score(
+        source,
+        target,
+        &incumbent,
+        cycle_possible,
+        &mut resonance_work,
+    );
+    // A scored, feasible incumbent is available even when its resonance
+    // checks have spent the last of the search budget.
+    work = work.saturating_add(resonance_work);
     let mut search = Search {
         source,
         target,
@@ -786,11 +882,13 @@ fn run<'a>(
         least,
         next,
         k,
+        cycle_possible,
+        score_work,
         map: seeds.clone(),
         used,
         decided: seeds.keys().copied().collect(),
         best: incumbent.clone(),
-        best_score: score(source, target, &incumbent),
+        best_score,
         multiple: false,
         cost: 0,
         best_cost: 0,
@@ -798,7 +896,7 @@ fn run<'a>(
         states: 0,
         work,
         budget,
-        stopped: false,
+        stopped: work > budget.work,
     };
     search.best_score = search.ranked(search.best_score);
     search.best_cost = incumbent
@@ -897,18 +995,57 @@ pub(crate) fn correspond(
     }
 }
 
+/// Complete a map around every existing number, including automatic assignments.
 pub fn propose(doc: &Document, arrow: u64, budget: Budget) -> Result<Proposal, String> {
+    solve(doc, arrow, budget, None).map_err(|error| error.to_string())
+}
+
+/// Re-solve one step around its authored/imported numbers and any additional
+/// (reactant ID, product ID) pins. Only accepting the proposal installs them.
+/// A number pinned on just one side is kept there; matching pinned numbers
+/// on both sides fix the correspondence. Old native files have no pins.
+/// Neighboring atoms follow their existing pairs outward from the step. In a
+/// closed loop an automatic pair can change where the two renumberings meet.
+pub fn remap(
+    doc: &Document,
+    arrow: u64,
+    pins: &[(u64, u64)],
+    budget: Budget,
+) -> Result<Proposal, super::RemapError> {
+    remap_replacing_imported(doc, arrow, pins, &[], budget)
+}
+
+/// Retry a corrective pin after the user confirms the listed imported numbers.
+/// Unrelated imports and all user pins remain hard constraints.
+pub fn remap_replacing_imported(
+    doc: &Document,
+    arrow: u64,
+    pins: &[(u64, u64)],
+    confirmed: &[u32],
+    budget: Budget,
+) -> Result<Proposal, super::RemapError> {
+    solve(doc, arrow, budget, Some((pins, confirmed)))
+}
+
+type PinRequest<'a> = (&'a [(u64, u64)], &'a [u32]);
+
+fn solve(
+    original: &Document,
+    arrow: u64,
+    budget: Budget,
+    pins: Option<PinRequest<'_>>,
+) -> Result<Proposal, super::RemapError> {
     if budget.work == 0 {
-        return Err(budget_error());
+        return Err(budget_error().into());
     }
     let mut work = 0;
     charge(
         &mut work,
         budget,
-        (doc.atoms.len() + doc.bonds.len() + doc.reactions.len() + 1) as u64,
+        (original.atoms.len() + original.bonds.len() + original.reactions.len() + 1) as u64,
     )?;
-    doc.validate()?;
-    let r = reaction(doc, arrow)?;
+    original.validate()?;
+    let r = reaction(original, arrow)?;
     if !r.ready() {
         return Err("Assign reactants and products first".into());
     }
@@ -926,6 +1063,12 @@ pub fn propose(doc: &Document, arrow: u64, budget: Budget) -> Result<Proposal, S
     if left_ids.len() > 128 || right_ids.len() > 128 {
         return Err("Auto-map supports at most 128 explicit atoms per reaction side; map this reaction manually".into());
     }
+    let working = pins
+        .map(|(pairs, confirmed)| {
+            super::remapping::prepare(original, arrow, &left_ids, &right_ids, pairs, confirmed)
+        })
+        .transpose()?;
+    let doc = working.as_ref().map_or(original, |w| &w.doc);
     let left_maps = unique(doc, &left_ids)?;
     let right_maps = unique(doc, &right_ids)?;
     // Both maps are ordered by number, preserving the first shared conflict.
@@ -933,7 +1076,8 @@ pub fn propose(doc: &Document, arrow: u64, budget: Budget) -> Result<Proposal, S
     if let Some((number, _, _)) = cross_side_conflict(doc, &left_maps, &right_mapped_ids) {
         return Err(format!(
             "Atom map {number} has different elements or isotopes across the reaction"
-        ));
+        )
+        .into());
     }
     let participant_ids: HashSet<_> = left_ids.iter().chain(&right_ids).copied().collect();
     let bond_count = doc
@@ -949,8 +1093,8 @@ pub fn propose(doc: &Document, arrow: u64, budget: Budget) -> Result<Proposal, S
         budget,
         (2 * (doc.atoms.len() + doc.bonds.len()) + left_ids.len() + right_ids.len()) as u64,
     )?;
-    let left = Graph::build(doc, &left_ids)?;
-    let right = Graph::build(doc, &right_ids)?;
+    let left = Graph::build(doc, &left_ids, false)?;
+    let right = Graph::build(doc, &right_ids, false)?;
     if left.edges.len() + right.edges.len() > 768 {
         return Err(
             "Auto-map exceeds the 768-bond search limit; map this reaction manually".into(),
@@ -987,10 +1131,16 @@ pub fn propose(doc: &Document, arrow: u64, budget: Budget) -> Result<Proposal, S
     for (s, t) in Search::signature(&search.best) {
         let a = source.atoms.get(s).ok_or("Missing mapping source")?;
         let b = target.atoms.get(t).ok_or("Missing mapping target")?;
+        let (reactant, product) = if swapped { (b.id, a.id) } else { (a.id, b.id) };
+        let previous = pins
+            .and_then(|_| original.atom(reactant))
+            .map_or(0, |atom| atom.map_num);
         let number = if a.map != 0 {
             a.map
         } else if b.map != 0 {
             b.map
+        } else if previous != 0 && numbers.insert(previous) {
+            previous
         } else {
             while numbers.contains(&next) {
                 next = next
@@ -1003,24 +1153,52 @@ pub fn propose(doc: &Document, arrow: u64, budget: Budget) -> Result<Proposal, S
         };
         assignments.push((a.id, number));
         assignments.push((b.id, number));
-        pairs.push(if swapped { (b.id, a.id) } else { (a.id, b.id) });
+        pairs.push((reactant, product));
     }
     pairs.sort_unstable();
+    // A released automatic label can belong to an unmatched atom (for
+    // instance when the coproduct is missing). Clear it on acceptance too.
+    if pins.is_some() {
+        let assigned: HashSet<_> = assignments.iter().map(|&(id, _)| id).collect();
+        assignments.extend(
+            left_ids
+                .iter()
+                .chain(&right_ids)
+                .filter(|id| {
+                    !assigned.contains(id)
+                        && doc.atom(**id).is_some_and(|a| a.map_num == 0)
+                        && original.atom(**id).is_some_and(|a| a.map_num != 0)
+                })
+                .map(|id| (*id, 0)),
+        );
+    }
+    let origins = match &working {
+        Some(plan) => plan.propagate(original, &mut assignments)?,
+        None => Vec::new(),
+    };
     let proposal = Proposal {
-        source: snapshot(doc),
+        source: snapshot(original),
         arrow,
         assignments,
+        origins,
         pairs,
         unmatched_reactants: left.atoms.len() - search.k,
         unmatched_products: right.atoms.len() - search.k,
         complete: !search.stopped,
-        multiple_best: search.multiple,
+        multiple_best: search.multiple
+            || (search.cycle_possible
+                && six_center_cycle::needs_review(
+                    source,
+                    target,
+                    &search.best,
+                    &search.best_score,
+                )),
         score: search.best_score,
         states: search.states,
     };
     // Shared intermediates can belong to several reaction steps. Inherited
     // labels must remain unique and compatible in every affected scope.
-    proposal.apply(doc, true)?;
+    proposal.apply(original, true)?;
     Ok(proposal)
 }
 

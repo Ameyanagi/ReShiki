@@ -7,9 +7,11 @@ mod ir_figure;
 pub mod mo_diagram;
 pub mod panel;
 mod path;
+pub mod path_animation;
 mod superscript;
 pub mod table;
 mod tlc;
+mod uv_figure;
 use crate::{document::Point, style};
 pub use arc::ArcGeometry;
 pub(crate) use effects::bounding_frame;
@@ -23,12 +25,14 @@ pub use energy_profile::{
 };
 pub use heads::PathHeads;
 pub use ir_figure::{BandShape, Columns, Frame, IrFigure, Journal, YAxis};
-pub use mo_diagram::{MoDiagram, MoPicture};
+pub use mo_diagram::{MoDiagram, MoLayout, MoPicture};
 pub use panel::{Divider, Panel, TitlePlace};
 pub use path::{MIN_CLOSED_NODES, MIN_OPEN_NODES, PathHandle, PathNodeType, PathSummary};
+pub use path_animation::{PathAnimation, PathOrbital, StillFrame};
 use serde::{Deserialize, Serialize};
 pub use superscript::GraphicLabel;
 pub use tlc::{MAX_TLC_LANES, MAX_TLC_SPOTS, TlcLane, TlcPlate, TlcRfLabel, TlcSpot};
+pub use uv_figure::{LineShape, UvFigure};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -38,6 +42,8 @@ pub enum GraphicKind {
     TlcPlate,
     MoDiagram,
     EnergyProfile,
+    /// A placed reaction-path animation; see [`path_animation`].
+    PathAnimation,
     /// Lab equipment drawn from a piece definition; see [`crate::equipment`].
     Piece,
     Symbol(crate::scientific::SymbolKind),
@@ -80,7 +86,10 @@ impl GraphicKind {
         matches!(self, Self::Brackets | Self::Parentheses | Self::Braces)
     }
     pub(crate) fn frame_hit(self) -> bool {
-        matches!(self, Self::Picture | Self::MoDiagram | Self::EnergyProfile)
+        matches!(
+            self,
+            Self::Picture | Self::MoDiagram | Self::EnergyProfile | Self::PathAnimation
+        )
     }
 }
 impl std::fmt::Display for GraphicKind {
@@ -102,6 +111,7 @@ impl std::fmt::Display for GraphicKind {
             Self::TlcPlate => "TLC plate",
             Self::MoDiagram => "MO diagram",
             Self::EnergyProfile => "Energy profile",
+            Self::PathAnimation => "Reaction path",
             Self::Piece => "Equipment piece",
             Self::Icon => "Icon",
             Self::Table => "Table",
@@ -357,6 +367,18 @@ fn zero_depth(value: &[f32; 3]) -> bool {
     *value == [0.; 3]
 }
 
+/// The calculation a placed orbital correlation diagram was drawn from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrbitalPathLink {
+    /// [`crate::science::result_key`] of the reaction path result.
+    pub result: String,
+    /// The science attachment the result was stored with. Links written before
+    /// it was recorded read as 0, which no attachment uses: they show Outdated.
+    #[serde(default)]
+    pub attachment: u64,
+}
+
 /// An affine frame preserves rotated and reflected shapes without flattening them.
 // The remote derive supplies wire helpers; arc.rs adds the compatible path fallback.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -386,6 +408,15 @@ pub struct Graphic {
     /// Original IR bands and presentation parameters for a spectrum pen path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ir: Option<Box<IrFigure>>,
+    /// Transitions, presentation and source result for a UV–vis spectrum pen path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<Box<UvFigure>>,
+    /// The reaction path result of a placed orbital correlation diagram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orbital_path: Option<Box<OrbitalPathLink>>,
+    /// The path result, view and still frame of a placed reaction-path animation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_animation: Option<Box<PathAnimation>>,
     pub id: u64,
     pub kind: GraphicKind,
     pub origin: Point,
@@ -450,6 +481,15 @@ impl Graphic {
             (delta.x * self.axis_y.y - delta.y * self.axis_y.x) / determinant,
             (self.axis_x.x * delta.y - self.axis_x.y * delta.x) / determinant,
         )
+    }
+    /// Whether a point is inside the graphic's frame, including a rotated frame.
+    pub fn frame_contains(&self, point: Point) -> bool {
+        let determinant = self.frame_determinant();
+        if determinant.abs() <= f32::EPSILON {
+            return false;
+        }
+        let local = self.world_to_local(point, determinant);
+        (0. ..=1.).contains(&local.x) && (0. ..=1.).contains(&local.y)
     }
     /// Identity drawing frame, for paths stored in world units.
     pub(crate) fn reset_frame(&mut self) {
@@ -536,6 +576,9 @@ impl Graphic {
                 mo: None,
                 energy_profile: None,
                 ir: None,
+                uv: None,
+                orbital_path: None,
+                path_animation: None,
                 id,
                 kind,
                 origin: start,
@@ -595,6 +638,9 @@ impl Graphic {
             mo: None,
             energy_profile: None,
             ir: None,
+            uv: None,
+            orbital_path: None,
+            path_animation: None,
             id,
             kind,
             origin,
@@ -656,7 +702,8 @@ impl Graphic {
             GraphicKind::Rectangle
             | GraphicKind::Picture
             | GraphicKind::MoDiagram
-            | GraphicKind::EnergyProfile => vec![
+            | GraphicKind::EnergyProfile
+            | GraphicKind::PathAnimation => vec![
                 Move(p(0., 0.)),
                 Line(p(1., 0.)),
                 Line(p(1., 1.)),
@@ -798,7 +845,7 @@ impl Graphic {
         // legacy mean-radius circle, rather than that storage placeholder.
         let commands = if matches!(
             self.kind,
-            GraphicKind::MoDiagram | GraphicKind::EnergyProfile
+            GraphicKind::MoDiagram | GraphicKind::EnergyProfile | GraphicKind::PathAnimation
         ) {
             self.commands()
         } else {
@@ -824,7 +871,10 @@ impl Graphic {
                 .iter()
                 .map(|p| p.style.width() * 0.5)
                 .fold(0., f32::max),
-            GraphicKind::Picture | GraphicKind::MoDiagram | GraphicKind::EnergyProfile => 0.,
+            GraphicKind::Picture
+            | GraphicKind::MoDiagram
+            | GraphicKind::EnergyProfile
+            | GraphicKind::PathAnimation => 0.,
             // A piece's outline is painted twice as wide as its style says.
             GraphicKind::Piece => self.style.width(),
             _ => self.style.width() * 0.5,
@@ -920,7 +970,10 @@ impl Graphic {
         }
         if matches!(
             self.kind,
-            GraphicKind::TlcPlate | GraphicKind::MoDiagram | GraphicKind::EnergyProfile
+            GraphicKind::TlcPlate
+                | GraphicKind::MoDiagram
+                | GraphicKind::EnergyProfile
+                | GraphicKind::PathAnimation
         ) {
             return Ok(());
         }
@@ -1007,8 +1060,22 @@ impl Graphic {
         if let Some(profile) = &self.energy_profile {
             profile.validate(self)?;
         }
+        if (self.kind == GraphicKind::PathAnimation) != self.path_animation.is_some() {
+            return Err("Path animation data does not match the graphic kind".into());
+        }
+        if let Some(animation) = &self.path_animation {
+            animation.validate()?;
+        }
         if self.ir.is_some() && self.kind != GraphicKind::Path {
             return Err("IR figure parameters require a pen path".into());
+        }
+        if self.uv.is_some() && (self.kind != GraphicKind::Path || self.ir.is_some()) {
+            return Err("UV–vis figure parameters require a pen path".into());
+        }
+        if self.orbital_path.as_ref().is_some_and(|link| {
+            self.kind != GraphicKind::Path || link.result.is_empty() || link.result.len() > 64
+        }) {
+            return Err("An orbital diagram link requires a pen path and a result key".into());
         }
         if self.superscript.is_some() && !self.kind.brackets() {
             return Err("A superscript requires a bracket graphic".into());
@@ -1311,6 +1378,15 @@ mod tests {
         let value = serde_json::to_value(&graphic).unwrap();
         assert_eq!(value["ir"]["bands"], serde_json::json!([[1700., 120.]]));
         assert_eq!(serde_json::from_value::<Graphic>(value).unwrap(), graphic);
+        let doc = crate::document::Document {
+            graphics: vec![graphic.clone()],
+            ..Default::default()
+        };
+        let selection = crate::editing::selection(&doc, &[graphic.id]);
+        let saved =
+            crate::document::Document::from_native_file(&selection.file_json().unwrap()).unwrap();
+        assert_eq!(saved.version, crate::document::CALCULATIONS);
+        assert_eq!(saved.graphics[0].ir, graphic.ir);
         for kind in [
             GraphicKind::Rectangle,
             GraphicKind::Curve,

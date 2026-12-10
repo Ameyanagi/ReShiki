@@ -363,7 +363,7 @@ jobs:
           shared-key: rust
           # rust-extra warms and saves this cache.
           save-if: false
-      - uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.150
       - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
@@ -438,7 +438,7 @@ jobs:
         with:
           shared-key: rust
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: runner.os == 'Windows'
         with:
           tool: cargo-nextest@0.9.150
@@ -534,7 +534,7 @@ jobs:
       - *actions_runtime
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *native_checkout
-      - uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.150
       - name: Fetch the tests that rust-build compiled
@@ -626,6 +626,9 @@ jobs:
         run: cargo test --locked --features rdkit-reference --test inchi_reader --test depict_geometry --test depict_rings --test depict_attachment --test depict_seeds --test depict_templates --test depict_collision --test depict_expansion --test depict_finalize --no-fail-fast
       - name: Replay complete aromatic response fixtures
         run: cargo test --locked --features rdkit-reference --test native_aromatic complete_aromatic_responses_match_goldens -- --exact
+      - name: Test conformer CLI parity on Apple silicon
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test --locked --test it --features xtb -- cli::conformers
       # The performance harnesses run in a release test build, which has no
       # debug assertions; only this step compiles the tests that way.
       - name: Build the release test executable for the performance harnesses
@@ -695,23 +698,28 @@ jobs:
         with:
           arch: ${{ matrix.msvc_arch }}
       - name: Check the application with xTB enabled (and the conformer benchmark)
-        run: cargo clippy --locked --target ${{ matrix.target }} --features xtb,conformer-bench --bin reshiki --all-targets -- -D warnings
+        run: cargo clippy --locked --target ${{ matrix.target }} --features xtb,conformer-bench,test-fixtures --bin reshiki --all-targets -- -D warnings
       - name: Test the xTB worker engine
         run: cargo test --locked --target ${{ matrix.target }} -p reshiki-xtb-worker --features engine
       - name: Test xTB application integration
-        run: cargo test --locked --target ${{ matrix.target }} --test it xtb --features xtb
+        env:
+          RESHIKI_INCHI_HELPER: ${{ github.workspace }}/target/${{ matrix.target }}/debug/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: cargo test --locked --target ${{ matrix.target }} --test it --features xtb -- xtb cli::conformers
       # The workspace jobs build without xTB, so these unit tests either do not
       # exist there, return early when `xtb::available()` is false, or check
       # menus and commands that change with it. Keep any new test that depends
       # on the engine inside one of these modules. The step above built
       # the target's debug/reshiki, which serves as the InChI and naming helper.
+      # `test-fixtures` compiles the app tests that present real ts_search
+      # results; without it they are skipped silently.
       - name: Test the application's xTB code paths
         env:
           RESHIKI_INCHI_HELPER: ${{ github.workspace }}/target/${{ matrix.target }}/debug/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
           RESHIKI_NAMING_HELPER: ${{ github.workspace }}/target/${{ matrix.target }}/debug/reshiki${{ runner.os == 'Windows' && '.exe' || '' }}
           RESHIKI_REQUIRE_INCHI_HELPER: "1"
+          RESHIKI_DATA_DIR: ${{ runner.temp }}/reshiki-xtb-tests
         run: |
-          cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb --lib --bin reshiki -- app::xtb:: app::nmr:: app::context_menu:: app::workspace:: app::command_palette:: app::models3d:: app::updates:: app::shortcuts:: app::dispatch app::shortcut_focus app::help:: app::inspector_pages:: app::document_styles:: app::theme_generator:: app::github:: app::joining:: app::graphics:: app::compound_numbers:: app::profile_animation:: cli:: xtb_agent:: launch::mcp
+          cargo test --locked --target ${{ matrix.target }} -p reshiki --features xtb,test-fixtures --lib --bin reshiki -- app::xtb:: app::nmr:: app::context_menu:: app::workspace:: app::command_palette:: app::models3d:: app::updates:: app::shortcuts:: app::dispatch app::shortcut_focus app::help:: app::inspector_pages:: app::document_styles:: app::theme_generator:: app::github:: app::joining:: app::graphics:: app::compound_numbers:: app::profile_animation:: calculation_model:: cli:: ts_search:: xtb_agent:: xtb_pool:: launch::mcp
   xtb-windows-packages:
     name: Unsigned Windows xTB (${{ matrix.arch }})
     needs: scope

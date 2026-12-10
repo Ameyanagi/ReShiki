@@ -394,7 +394,8 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--charge N] [--uhf N] [--conventions axtb|xtb-6.8]
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
-    [--thermo-temperature K] [--gradient] [--wbo] FILE.xyz
+    [--thermo-temperature K] [--gradient] [--wbo]
+    [--cube DIR [--orbitals LIST] [--spacing BOHR] [--esp]] [--localize ibo] FILE.xyz
 ```
 
 reads the first structure of an XYZ file (1 to 500 atoms, finite Ångström
@@ -416,6 +417,102 @@ Each `--scf-retry K[:N]` adds a rung with electronic temperature `K` in kelvin
 and an optional iteration limit `N`. No rung may go below an explicitly given `--etemp`.
 With `--task hessian`, `--thermo-temperature K` sets the thermochemistry
 temperature (default 298.15 K). It must be greater than 0 K and at most 10000 K.
+
+With `--task orbitals`, `--localize ibo` adds an `ibos` object: the IBO-style
+localized orbitals of the geometry, as the Path tab's Localized view computes
+them at each frame (fourth-power Pipek–Mezey on Löwdin populations of the xTB
+valence basis), and how each occupied MO is made of them.
+
+```json
+"ibos": {
+  "method": "IBO-style: Pipek–Mezey (fourth power) on Löwdin populations of the xTB valence basis",
+  "warning": null,
+  "orbitals": [{"index": 0, "spin": null, "occupation": 2.0, "kind": "lone_pair",
+                "atoms": [1], "label": "n O1", "populations": [...], "coefficients": [...]}],
+  "mo_weights": [{"mo": 3, "spin": null, "label": "HOMO",
+                  "ibo_weights": [0.0, 1.0, 0.0, 0.0], "degenerate_with": []}]
+}
+```
+
+`orbitals` lists lone pairs, then σ, π and delocalized orbitals, with
+1-based atoms, per-atom electron populations and AO coefficients in the
+basis order of `orbitals.basis`. Each `mo_weights` row is one occupied MO:
+`mo` is its 0-based row in `orbitals` (the `data-index` of an exported MO
+diagram level), `label` its name in the MO diagram, and `ibo_weights[j]`
+the squared overlap with `ibos.orbitals[j]`. Weights sum to 1 over the IBOs
+of the MO's own spin; open shells localize α and β separately and give 0 for
+the other spin. `degenerate_with` lists the other MOs of its degenerate set.
+Individual weights within a set depend on the arbitrary rotation inside it, so
+for a stable split sum the rows of a fully occupied set. A set that straddles
+the HOMO–LUMO gap also lists virtual partners, which have no row. Virtual MOs,
+the LUMO and above, have no weights. The overlap used is the SCF's, with its
+screening at the chosen accuracy and conventions, so each row sums to 1. If
+localization fails, for example with fractional occupations at a high
+electronic temperature, `warning` says why and both lists are empty.
+
+With `--task orbitals`, `--cube DIR` also writes each chosen orbital as a
+Gaussian cube file in DIR, which is created if missing. The cube files must be new.
+`--orbitals LIST` picks them by the app's names, `HOMO`, `LUMO`, `HOMO-1` or
+`LUMO+2`, or by 1-based MO number, comma-separated; the default is `HOMO,LUMO`.
+A closed shell writes `homo.cube`, `lumo+1.cube` or `mo-7.cube`; an open
+shell writes `alpha-…` and `beta-…` files, each spin with its own HOMO. The
+shell is the one the worker resolves: without `--uhf` it counts valence
+electrons, so neutral CeF₃ (85 electrons in all) is a closed shell.
+
+Names may use the app's minus (`HOMO−1`) as copied from it, and numbers may have
+leading zeros (`007` is MO 7). Files named by
+level (`HOMO`, `LUMO+1`, in either spin) are checked before the calculation, and
+stderr gives an estimate of the total size; a file named by MO number is
+checked after it. Each cube is written to a staging folder in DIR as it is
+made, and all of them are linked in at the end. A link never replaces a file, so
+two runs into one DIR cannot overwrite each other's cubes, and a run that cannot
+link every cube removes the ones it linked, so a failed run adds no files. On a
+file system without hard links (FAT, exFAT, some network shares) each cube is
+moved in after checking that its name is free, and stderr warns that two runs
+writing the same names at the same moment could then replace each other's cubes.
+A failed run also removes DIR if it created it. Interrupting a run (Ctrl-C) can
+leave its `.reshiki-cubes-*` staging folder in DIR, and, while it publishes, some
+of its cubes.
+
+ψ is sampled in bohr^-3/2 with the code that draws the app's orbital surfaces.
+The grid covers the atoms and every lobe down to |ψ| = 0.01, a fifth of the
+app's default isovalue. `--spacing BOHR` sets the grid step, from 0.05 to 1 bohr.
+The default is 0.25 bohr, made coarser until the app opens the cube at full
+resolution: at most 1024 points on an axis, which some viewers such as Avogadro
+also require, and (nx+2)(ny+2)(nz+2) of at most 4,000,000. An explicit
+`--spacing` may go up to the app's 8,000,000-point cube limit, and exceeding that
+is an error. The app then opens a cube over the first two limits at half
+resolution, and some viewers refuse it.
+The files use the cube orbital form (a negative atom count and the MO number),
+so the app opens each one as an orbital. The JSON line gains `cubes`, one entry per file: `file`,
+`orbital`, `spin` (`alpha`, `beta` or null), the 1-based `number`, `energy_ev`,
+`spacing_bohr` and `points` per axis.
+
+`--esp` (GFN2-xTB or g-xTB, not GFN-FF) adds `density.cube` and `esp.cube` to
+DIR on one lattice. Without `--orbitals` it writes no orbital cubes.
+`density.cube` is the spin-summed electron density in bohr^-3 of the valence
+electrons the xTB basis holds; core electrons count with the nuclei.
+`esp.cube` is the electrostatic potential in hartree/e of those nuclear
+charges and that density, from nuclear-attraction integrals over the full
+density matrix, the same calculation as the app's ESP surface. It is calculated
+at every grid node, never interpolated. The grid step is `--spacing` (default
+0.25 bohr, never coarsened), and the box covers the density down to 1e-6
+bohr^-3. Cropping there dropped under 1e-4 electrons for benzene and anisole,
+less than the 0.25 bohr grid itself misses. A box over 4,000,000 points
+before cropping is an error that asks for a larger `--spacing`, and so is a
+node exactly on a nucleus, where the potential is infinite. The potential runs
+on up to `--threads` threads (default 1) and reports progress on stderr in
+tenths. Both files use the plain cube form, and their first comment line names
+the field, so the app opens them as a density and a potential and can map one
+onto the other. The JSON line gains `density_cube` and `esp_cube`, each with
+`file`, `unit` (`bohr^-3` or `hartree/e`), `spacing_bohr` and `points`; `cubes`
+is then empty unless `--orbitals` names some.
+
+With `--alpb` or `--gbsa`, the GFN2-xTB density is the solvated one: the
+solvent polarizes it through the SCF. g-xTB has no solvation model of its own,
+so its density is the gas-phase electronic structure, and
+`--solvent-correction gfn2` changes only the energies and gradients. Either
+way, `esp.cube` is the solute's own potential, with no solvent reaction field.
 
 When `near_degenerate` is `true`, stderr carries the warning below.
 

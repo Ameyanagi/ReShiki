@@ -210,8 +210,9 @@ fn cached_surface_matches_fresh_surface_translated_to_a_new_origin() {
     assert!(Rc::ptr_eq(&warm, &same));
 
     let inputs = SurfacePaint {
-        colors: phase_colors(model, paint.dark),
+        colors: vec![phase_colors(model, paint.dark)],
         backdrop: float(paint.backdrop),
+        page: float(paint.backdrop),
         fade: paint.fade(view.reach, 0.),
         painted: paint.line,
         outline: paint.outline(paint.line),
@@ -613,6 +614,7 @@ fn translated_mesh_line_crosses_the_diagonal_in_one_run() {
         positions: &positions,
         triangles: &mesh.triangles,
         positive: &mesh.positive,
+        orbital: &[],
         front: &front,
         lightness: &[0.; 4],
         occluders: &[],
@@ -637,22 +639,30 @@ fn mesh_strokes_keep_subunit_runs() {
         triangles: Rc::from([]),
         front: Rc::from([]),
         visible: Rc::new(Visible {
-            lines: vec![[short.clone(), Vec::new()]],
+            lines: vec![vec![short.clone(), Vec::new()]],
             rims: vec![short],
             ..Visible::default()
         }),
         look: Look::new(Fill::None, true, 100).unwrap(),
         tones: vec![0],
         turning: false,
+        mapped: false,
     };
     let outline = Outline {
         color: [0; 3],
         alpha: 1.,
         width: 1.,
     };
-    let Some(Primitive::Surface { groups }) =
-        prepared.paint(demo_colors(false), [255.; 3], 0., Some(outline), 1.)
-    else {
+    let paint = SurfacePaint {
+        colors: vec![demo_colors(false)],
+        backdrop: [255.; 3],
+        page: [255.; 3],
+        fade: 0.,
+        painted: 1.,
+        outline: Some(outline),
+        line_width: 1.,
+    };
+    let Some(Primitive::Surface { groups }) = prepared.paint(&paint, 1.) else {
         panic!("the 0.3-unit mesh line should be painted");
     };
     assert_eq!(groups.len(), 1);
@@ -779,8 +789,9 @@ fn finishing_a_turn_restores_the_same_surface_primitives() {
         assert!(Arc::ptr_eq(view.orbital_meshes.as_ref().unwrap(), &meshes));
         let paint = ModelPaint::new(&doc, model);
         let inputs = SurfacePaint {
-            colors: phase_colors(model, paint.dark),
+            colors: vec![phase_colors(model, paint.dark)],
             backdrop: float(paint.backdrop),
+            page: float(paint.backdrop),
             fade: paint.fade(view.reach, 0.),
             painted: paint.line,
             outline: paint.outline(paint.line),
@@ -826,12 +837,12 @@ fn tone_counts_follow_the_faded_endpoint_range_and_group_weights() {
     // The ramp bends at lightness 0.6: 33 levels below it (blue), 80 above (red).
     let colors = demo_colors(false);
     assert_eq!(
-        phase_tone_counts(Look::default(), colors, backdrop, fade),
+        phase_tone_counts(Look::default(), &colors, backdrop, fade),
         [114]
     );
     let film = Look::new(Fill::Shaded, false, 60).unwrap();
     assert_eq!(
-        phase_tone_counts(film, colors, backdrop, fade),
+        phase_tone_counts(film, &colors, backdrop, fade),
         [68, 28, 11, 5]
     );
 }

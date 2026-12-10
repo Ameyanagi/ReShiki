@@ -2,7 +2,8 @@ use crate::atom_labels::HydrogenIsotopeLabels;
 use crate::document::{Atom, Bond, Document, Point};
 use crate::style::DEFAULT as STYLE;
 use bond_pass::{BondInputs, BondPass, Resolve};
-pub(crate) use bond_rails::bond_rails;
+use bond_rails::labelled_side_rail;
+pub(crate) use bond_rails::{bond_rails, secondary_rail_width};
 use charge_placement::{ChargeLayout, place_automatic_charge};
 use depth_field::{DepthField, bond_depth_field_with_faces};
 pub(crate) use occlusion::{OcclusionSource, occlusion_ink};
@@ -10,20 +11,26 @@ use projected_bonds::FaceIndex;
 pub(crate) mod attachment_ink;
 mod bond_pass;
 mod bond_rails;
+mod cage_bonds;
+#[cfg(test)]
+pub(crate) use cage_bonds::tests::assert_seen_cage_double_rails;
+mod cage_crossings;
 mod charge_placement;
 pub(crate) mod depth_field;
 pub(crate) mod graph;
 mod group_labels;
 mod model_preview;
 pub(crate) use group_labels::clearer_orientation;
-pub use model_preview::ModelScene;
+pub use model_preview::{
+    FigureTarget, ModelScene, PlotLayouts, drag_component, irc_profile_descriptions,
+};
 mod occlusion;
 pub(crate) mod projected_bonds;
 mod svg;
 pub mod table;
 pub use table::annotation_layout as table_annotation_layout;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Primitive {
     /// A native table cell's affine content boundary. Children retain their
     /// complete editable geometry; every backend clips this same scene group.
@@ -37,6 +44,13 @@ pub enum Primitive {
         primitive: Box<Primitive>,
     },
     Picture(Box<crate::graphics::Graphic>),
+    /// A placed MO diagram level's ink: vector export groups it under the
+    /// level's orbital, over a transparent box a reader can click; other
+    /// backends draw `primitives` alone.
+    MoLevel {
+        level: Box<crate::graphics::mo_diagram::MoLevel>,
+        primitives: Vec<Primitive>,
+    },
     /// Text runs ([`Primitive::Text`]) turned `angle` degrees clockwise
     /// about `pivot`.
     Rotated {
@@ -174,7 +188,7 @@ pub enum Primitive {
     },
 }
 /// An anisotropic ellipsoid's visible principal sections and darker octant.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EllipsoidSection {
     pub octant: Vec<Point>,
     pub arcs: Vec<Vec<Point>>,
@@ -252,6 +266,30 @@ pub(crate) fn label_trims_bonds(
 ) -> bool {
     label_trims_bonds_with(atom, doc, opacity, || visible(atom, doc))
 }
+
+fn bond_label_boxes(
+    faces: &FaceIndex<'_>,
+    atom: &Atom,
+    opacity: Option<&crate::rear_opacity::Paint>,
+) -> Vec<(Point, Point)> {
+    let doc = faces.doc();
+    if label_trims_bonds_with(atom, doc, opacity, || faces.graph().visible(atom)) {
+        atom_label_ink_boxes(atom, doc)
+    } else {
+        vec![]
+    }
+}
+
+pub(crate) fn measured_side_rail(
+    faces: &FaceIndex<'_>,
+    bond: &Bond,
+    opacity: Option<&crate::rear_opacity::Paint>,
+) -> Option<Option<projected_bonds::RailDepth>> {
+    labelled_side_rail(faces, bond, |atom| {
+        bond_label_boxes(faces, atom, opacity).into()
+    })
+}
+
 fn label_trims_bonds_with(
     atom: &Atom,
     doc: &Document,
@@ -1482,6 +1520,11 @@ pub fn label_ink_boxes(runs: &[Primitive]) -> Vec<(Point, Point)> {
                     .map(|(lo, hi)| (position.offset(lo.x, lo.y), position.offset(hi.x, hi.y))),
             ),
             Primitive::Opacity { alpha, primitive } if *alpha > 0. => collect(primitive, boxes),
+            Primitive::MoLevel { primitives, .. } => {
+                for run in primitives {
+                    collect(run, boxes);
+                }
+            }
             // The upright box around each turned glyph box.
             Primitive::Rotated {
                 pivot,
@@ -1556,15 +1599,24 @@ pub fn drawing_selection_bounds(
     ids: &[u64],
     axes: Option<(Point, f32)>,
 ) -> Option<(Point, Point)> {
+    drawing_selections_bounds(doc, &[ids.to_vec()], axes)
+        .pop()
+        .flatten()
+}
+
+/// Measure several disjoint drawing selections in a single pass.
+pub fn drawing_selections_bounds(
+    doc: &Document,
+    selections: &[Vec<u64>],
+    axes: Option<(Point, f32)>,
+) -> Vec<Option<(Point, Point)>> {
     selections_bounds_with_indicators(
         doc,
-        &[ids.to_vec()],
+        selections,
         axes,
         true,
         &[crate::models3d::Display::ThreeD],
     )
-    .pop()
-    .flatten()
 }
 
 pub(crate) fn selections_bounds_in_axes(
@@ -1674,7 +1726,9 @@ fn selections_bounds_with_indicators(
     for g in doc.graphics.iter().filter(|g| owners.contains_key(&g.id)) {
         if matches!(
             g.kind,
-            crate::graphics::GraphicKind::MoDiagram | crate::graphics::GraphicKind::EnergyProfile
+            crate::graphics::GraphicKind::MoDiagram
+                | crate::graphics::GraphicKind::EnergyProfile
+                | crate::graphics::GraphicKind::PathAnimation
         ) {
             for corner in g.frame_corners() {
                 grow(g.id, &mut std::iter::once(corner));
@@ -1839,16 +1893,9 @@ pub(crate) fn bond_segment_with_faces(
         return None;
     }
     let (a, b) = doc.atom(bond.a).zip(doc.atom(bond.b))?;
-    let boxes = |a: &Atom| {
-        if label_trims_bonds(a, doc, opacity) {
-            atom_label_ink_boxes(a, doc)
-        } else {
-            vec![]
-        }
-    };
     let margin = doc.drawing_style.world(doc.drawing_style.margin_width_pt);
-    let mut a_boxes = boxes(a);
-    let mut b_boxes = boxes(b);
+    let mut a_boxes = bond_label_boxes(faces, a, opacity);
+    let mut b_boxes = bond_label_boxes(faces, b, opacity);
     let mut span = trimmed_span(a.position, b.position, &a_boxes, &b_boxes, margin)?;
     if dative_needs_core(bond, &span) {
         let core = |atom: &Atom, boxes: &[_]| {
@@ -2454,6 +2501,11 @@ pub fn primitives(doc: &Document) -> Vec<Primitive> {
     let opacity = crate::rear_opacity::Paint::new(&flat);
     primitives_with_opacity(doc, &flat, &opacity)
 }
+#[cfg(feature = "canvas-metrics")]
+thread_local! {
+    /// Complete scene builds, including builds of a retained subdocument.
+    pub static SCENE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 /// [`primitives`] for SVG, PDF and EMF: opaque plain bonds are stroked
 /// [`Primitive::Polyline`]s with the same ink, so an editor that changes the
 /// stroke width changes every bond, not only the lines drawn as strokes.
@@ -2471,6 +2523,37 @@ pub fn vector_primitives(doc: &Document) -> Vec<Primitive> {
         SceneGraphics::default(),
         Resolve::Scene,
         true,
+    )
+}
+
+/// Paint the selected picture, using the source drawing only for linked plot data.
+pub fn selection_primitives(doc: &Document, source: &Document, lines: bool) -> Vec<Primitive> {
+    let mut part = doc.clone();
+    for graphic in &mut part.graphics {
+        if let Some(mo) = &mut graphic.mo {
+            // Selection detaches the native copy. Restore this reference on
+            // the render-only copy so its orbital pictures can use the model.
+            mo.molecule = source
+                .graphics
+                .iter()
+                .find(|original| original.id == graphic.id)
+                .and_then(|original| original.mo.as_deref())
+                .and_then(|original| original.molecule);
+        }
+    }
+    if part.graphics.iter().any(|graphic| graphic.table.is_some()) {
+        return table::primitives_with_options(source, &part, lines, SceneGraphics::default());
+    }
+    let flat = crate::models3d::drawn(&part);
+    let opacity = crate::rear_opacity::Paint::new(&flat);
+    primitives_with_tables(
+        source,
+        &part,
+        &flat,
+        &opacity,
+        SceneGraphics::default(),
+        Resolve::Scene,
+        lines,
     )
 }
 /// Drawing primitives using shared rear-opacity paint. `flat` must be
@@ -2499,7 +2582,15 @@ fn primitives_with_profile_view(
     hidden_picture: Option<(u64, usize)>,
 ) -> Vec<Primitive> {
     if raw.graphics.iter().any(|g| g.table.is_some()) {
-        return table::primitives_with_profile_view(raw, false, hidden_picture);
+        return table::primitives_with_options(
+            raw,
+            raw,
+            false,
+            SceneGraphics {
+                hidden_picture,
+                ..Default::default()
+            },
+        );
     }
     primitives_with_tables(
         raw,
@@ -2520,7 +2611,7 @@ fn primitives_in_cell(
     doc: &Document,
     backdrop: crate::canvas_theme::FillBackdrop<'_>,
     lines: bool,
-    hidden_picture: Option<(u64, usize)>,
+    options: SceneGraphics<'_>,
 ) -> Vec<Primitive> {
     let flat = crate::models3d::drawn(doc);
     let opacity = crate::rear_opacity::Paint::new(&flat);
@@ -2529,10 +2620,7 @@ fn primitives_in_cell(
         doc,
         &flat,
         &opacity,
-        SceneGraphics {
-            hidden_picture,
-            ..Default::default()
-        },
+        options,
         Resolve::SceneOn(backdrop),
         lines,
     )
@@ -2540,9 +2628,43 @@ fn primitives_in_cell(
 
 #[derive(Clone, Copy, Default)]
 struct SceneGraphics<'a> {
+    plots: Option<&'a PlotLayouts>,
+    table_ranges: Option<&'a std::cell::RefCell<table::PaintRanges>>,
     tables: Option<&'a std::collections::HashMap<u64, Vec<Primitive>>>,
     hidden_picture: Option<(u64, usize)>,
+    figure: Option<(&'a [u64], &'a std::cell::RefCell<Vec<Primitive>>)>,
+    shaded: Option<usize>,
     model_range: Option<&'a std::cell::Cell<(usize, usize)>>,
+}
+
+impl SceneGraphics<'_> {
+    // Record an object's paint at its usual position within the moving band.
+    fn paint(self, id: u64, out: &mut Vec<Primitive>, draw: impl FnOnce(&mut Vec<Primitive>)) {
+        if let Some((_, moving)) = self.figure.filter(|(ids, _)| ids.contains(&id)) {
+            draw(&mut moving.borrow_mut());
+        } else {
+            let start = out.len();
+            draw(out);
+            if let Some(ranges) = self.table_ranges
+                && self.tables.is_some_and(|tables| tables.contains_key(&id))
+            {
+                ranges.borrow_mut().insert(id, start..out.len());
+            }
+        }
+    }
+}
+
+fn shading_count<'a>(graphics: impl Iterator<Item = &'a crate::graphics::Graphic>) -> usize {
+    graphics
+        .map(|g| match g.kind {
+            crate::graphics::GraphicKind::Orbital(_) => g
+                .parts()
+                .iter()
+                .filter(|part| part.style.effects.shaded)
+                .count(),
+            _ => usize::from(g.style.effects.shaded),
+        })
+        .sum()
 }
 
 fn primitives_with_tables(
@@ -2554,6 +2676,8 @@ fn primitives_with_tables(
     resolve: Resolve<'_>,
     lines: bool,
 ) -> Vec<Primitive> {
+    #[cfg(feature = "canvas-metrics")]
+    SCENE_BUILDS.update(|n| n + 1);
     let cell_text = matches!(&resolve, Resolve::SceneOn(_));
     let inputs = BondInputs::prepare(flat, opacity, resolve);
     let doc = inputs.doc();
@@ -2562,17 +2686,9 @@ fn primitives_with_tables(
     let mut graphics: Vec<_> = doc.graphics.iter().collect();
     graphics.sort_by_key(|g| g.layer);
     // All shadings of the drawing share one band budget.
-    let shaded = graphics
-        .iter()
-        .map(|g| match g.kind {
-            crate::graphics::GraphicKind::Orbital(_) => g
-                .parts()
-                .iter()
-                .filter(|part| part.style.effects.shaded)
-                .count(),
-            _ => usize::from(g.style.effects.shaded),
-        })
-        .sum();
+    let shaded = options
+        .shaded
+        .unwrap_or_else(|| shading_count(graphics.iter().copied()));
     let mut halos = orbital_halos(doc, &graphics, &inputs.labels().runs, opacity);
     let cells = crate::models3d::flat_cells(&raw.models, doc);
     for id in cells.haloed {
@@ -2582,34 +2698,45 @@ fn primitives_with_tables(
     }
     push_underlays(&mut out, doc, source, &graphics, shaded, opacity, options);
     out.extend(cells.behind);
-    let rings = push_ring_strokes(&mut out, doc, opacity);
+    let cage = cage_bonds::CageBonds::new(flat, opacity);
     let pass = BondPass::new(&inputs);
+    let cage_ink = cage.ink(&pass.faces, opacity);
+    let rings = push_ring_strokes(&mut out, doc, opacity, &cage, &cage_ink);
     let doc = pass.doc;
-    let mut joined = Joined::default();
     let scene = BondScene {
         lines,
         ..pass.scene(style, &rings, opacity)
     };
-    let bond_paint_start = out.len();
-    for (bond_index, b) in doc
-        .bonds
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| pass.graph().bond_visible(b.a, b.b))
+    for cage_crossings::Layer {
+        bonds,
+        junctions,
+        rear,
+        front,
+    } in cage_crossings::layers(doc, &cage, cage_ink, &pass.joins, &rings.crossing_gaps)
     {
-        push_bond(scene, &mut out, &mut joined, bond_index, b, None);
-    }
-    push_junctions(
-        &mut out,
-        &mut joined,
-        &pass.joins,
-        &rings.crossing_gaps,
-        doc,
-        opacity,
-    );
-    push_joined_outlines(&mut out, joined);
-    if opacity.has_visibility() {
-        paint_rear_before_front(&mut out, bond_paint_start);
+        out.extend(rear);
+        let bond_paint_start = out.len();
+        let mut joined = Joined::default();
+        for (bond_index, b) in bonds
+            .into_iter()
+            .filter_map(|index| doc.bonds.get(index).map(|bond| (index, bond)))
+            .filter(|(_, bond)| !cage.contains(bond) && pass.graph().bond_visible(bond.a, bond.b))
+        {
+            push_bond(scene, &mut out, &mut joined, bond_index, b, None);
+        }
+        push_junctions(
+            &mut out,
+            &mut joined,
+            junctions,
+            &rings.crossing_gaps,
+            doc,
+            opacity,
+        );
+        push_joined_outlines(&mut out, joined);
+        if opacity.has_visibility() {
+            paint_rear_before_front(&mut out, bond_paint_start);
+        }
+        out.extend(front);
     }
     out.extend(cells.front);
     let runs = &pass.labels.runs;
@@ -2621,7 +2748,7 @@ fn primitives_with_tables(
     if let Some(range) = options.model_range {
         range.set((model_start, out.len()));
     }
-    push_arrows_and_annotations(&mut out, doc, cell_text);
+    push_arrows_and_annotations(&mut out, doc, cell_text, options);
     let held: std::collections::HashMap<_, _> = doc
         .graphics
         .iter()
@@ -2634,11 +2761,15 @@ fn primitives_with_tables(
         })
         .collect();
     for graphic in graphics.iter().filter(|g| g.layer >= 0) {
-        out.extend(table_graphic_primitive(
-            graphic, doc, source, shaded, options,
-        ));
+        options.paint(graphic.id, &mut out, |out| {
+            out.extend(table_graphic_primitive(
+                graphic, doc, source, shaded, options,
+            ));
+        });
         if let Some(text) = graphic.text.and_then(|t| held.get(&t)) {
-            push_annotation(&mut out, text, cell_text);
+            options.paint(text.id, &mut out, |out| {
+                push_annotation(out, text, cell_text)
+            });
         }
         if halos.front.contains(&graphic.id) {
             push_label_halo(&mut out, doc, runs, opacity, &halos.above(Some(graphic.id)));
@@ -2660,7 +2791,14 @@ fn table_graphic_primitive(
         .cloned()
         .unwrap_or_else(|| {
             let hidden = options.hidden_picture.filter(|&(id, _)| id == g.id);
-            graphic_primitive(g, doc, source, shaded, hidden.map(|(_, state)| state))
+            graphic_primitive(
+                g,
+                doc,
+                source,
+                shaded,
+                hidden.map(|(_, state)| state),
+                options.plots,
+            )
         })
 }
 
@@ -2754,15 +2892,44 @@ fn graphic_primitive(
     source: &Document,
     shaded: usize,
     hide_picture: Option<usize>,
+    plots: Option<&PlotLayouts>,
 ) -> Vec<Primitive> {
+    if g.path_animation.is_some() {
+        return crate::graphics::path_animation::still_primitives(
+            g,
+            source,
+            hide_picture.is_some(),
+        );
+    }
     let diagram = if let Some(mo) = &g.mo {
-        Some(mo.draw(g, &doc.drawing_style, source))
-    } else if g.energy_profile.is_some() {
-        Some(match hide_picture {
-            Some(state) => {
-                g.energy_profile_scene_without_picture(&doc.drawing_style, source, state)
+        Some(if let Some(plots) = plots {
+            crate::graphics::mo_diagram::CachedLayout::draw(
+                &mut plots.mo.borrow_mut(),
+                mo,
+                g,
+                &doc.drawing_style,
+                source,
+            )
+        } else {
+            mo.draw(g, &doc.drawing_style, source)
+        })
+    } else if let Some(profile) = &g.energy_profile {
+        Some(if let Some(plots) = plots {
+            crate::graphics::energy_profile::CachedLayout::draw(
+                &mut plots.profiles.borrow_mut(),
+                profile,
+                g,
+                &doc.drawing_style,
+                source,
+                hide_picture,
+            )
+        } else {
+            match hide_picture {
+                Some(state) => {
+                    g.energy_profile_scene_without_picture(&doc.drawing_style, source, state)
+                }
+                None => g.energy_profile_scene(&doc.drawing_style, source),
             }
-            None => g.energy_profile_scene(&doc.drawing_style, source),
         })
     } else if g.kind == crate::graphics::GraphicKind::TlcPlate {
         Some((g.parts(), g.tlc_labels(), vec![]))
@@ -3013,12 +3180,19 @@ pub(crate) fn glow_primitive(
 const GLOW_ALPHA: f32 = 0.9;
 /// `primitive` at `opacity`, or as it is when opaque.
 fn see_through(primitive: Primitive, opacity: Option<f32>) -> Primitive {
-    match opacity {
-        Some(alpha) => Primitive::Opacity {
+    match (opacity, primitive) {
+        // Each stroke fades on its own, so overlaps composite as before.
+        (Some(_), Primitive::MoLevel { level, primitives }) => Primitive::MoLevel {
+            level,
+            primitives: (primitives.into_iter())
+                .map(|p| see_through(p, opacity))
+                .collect(),
+        },
+        (Some(alpha), primitive) => Primitive::Opacity {
             alpha,
             primitive: Box::new(primitive),
         },
-        None => primitive,
+        (None, primitive) => primitive,
     }
 }
 /// `commands` filled with `gradient` from its start color into `fill`, in
@@ -3088,12 +3262,13 @@ fn push_underlays(
     opacity: &crate::rear_opacity::Paint,
     options: SceneGraphics<'_>,
 ) {
-    out.extend(
-        graphics
-            .iter()
-            .filter(|g| g.layer < 0)
-            .flat_map(|g| table_graphic_primitive(g, doc, source, shaded, options)),
-    );
+    for graphic in graphics.iter().filter(|g| g.layer < 0) {
+        options.paint(graphic.id, out, |out| {
+            out.extend(table_graphic_primitive(
+                graphic, doc, source, shaded, options,
+            ));
+        });
+    }
     for fill in &doc.ring_fills {
         out.extend(opacity.owned_parts(
             doc,
@@ -3124,6 +3299,8 @@ fn push_ring_strokes(
     out: &mut Vec<Primitive>,
     doc: &Document,
     opacity: &crate::rear_opacity::Paint,
+    cage: &cage_bonds::CageBonds,
+    cage_ink: &cage_bonds::CageInk,
 ) -> RingStrokes {
     // Ring knockouts decide crossings with a Paint of the canonical document
     // they cut: its RGB colors can split one ring arc into several pieces, so
@@ -3136,7 +3313,7 @@ fn push_ring_strokes(
     // A partial curve replaces the ring's circle, not its aromatic membership.
     // Retain every ring here so its other edges do not gain fallback dashes.
     let circles = crate::aromatic::circles(doc);
-    let mut crossing_gaps = crate::crossings::gaps_with_opacity(doc, opacity);
+    let mut crossing_gaps = cage_crossings::gaps(doc, opacity, cage, cage_ink);
     let sides = crate::crossings::Sides::new(doc);
     for circle in circles.iter().filter(|c| !arcs.intersects(c)) {
         for part in circle.graphic().parts() {
@@ -3244,36 +3421,43 @@ fn collect_atom_labels(doc: &Document, opacity: &crate::rear_opacity::Paint) -> 
 fn push_junctions(
     out: &mut Vec<Primitive>,
     joined: &mut Joined,
-    joins: &crate::bond_joins::Joins<'_>,
+    junctions: Vec<crate::bond_joins::Junction>,
     crossing_gaps: &[Vec<crate::crossings::Gap>],
     doc: &Document,
     opacity: &crate::rear_opacity::Paint,
 ) {
-    for junction in joins.junctions() {
+    for junction in junctions {
         use crate::graphics::PathCommand;
         let mut batches: std::collections::BTreeMap<u32, Vec<PathCommand>> = Default::default();
         for (bond_index, points) in junction.parts {
-            let parts = crate::crossings::cut(
-                vec![Primitive::Polygon(points)],
-                crossing_gaps
-                    .get(bond_index)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-            );
+            let gaps = crossing_gaps
+                .get(bond_index)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let outline = Primitive::Polygon(points);
             let parts = if let Some(bond) = doc.bonds.get(bond_index) {
-                opacity.bond_parts(doc, bond, parts)
+                let rounded_cut = !gaps.is_empty() && bond.display == "plain";
+                let cut = crate::crossings::cut_bond(outline, gaps, rounded_cut);
+                opacity.bond_parts(doc, bond, cut, rounded_cut)
             } else {
-                parts
+                crate::crossings::cut(vec![outline], gaps)
             };
             for part in parts {
                 let (alpha, part) = take_opacity(part);
-                if let Primitive::Polygon(points) = part
+                if let Primitive::Polygon(points) = &part
                     && let Some(first) = points.first()
                 {
                     let commands = batches.entry(alpha.to_bits()).or_default();
                     commands.push(PathCommand::Move(*first));
                     commands.extend(points.iter().skip(1).copied().map(PathCommand::Line));
                     commands.push(PathCommand::Close);
+                } else if let Primitive::Path {
+                    commands,
+                    filled: true,
+                    ..
+                } = part
+                {
+                    batches.entry(alpha.to_bits()).or_default().extend(commands);
                 }
             }
         }
@@ -3454,7 +3638,12 @@ fn atom_label_parts(
     opacity.atom_parts(a.id, parts)
 }
 
-fn push_arrows_and_annotations(out: &mut Vec<Primitive>, doc: &Document, cell_text: bool) {
+fn push_arrows_and_annotations(
+    out: &mut Vec<Primitive>,
+    doc: &Document,
+    cell_text: bool,
+    options: SceneGraphics<'_>,
+) {
     for unit in &doc.generic.repeats {
         if let Some(position) = unit.label_position(doc) {
             let style = doc.drawing_style.text_style();
@@ -3468,20 +3657,22 @@ fn push_arrows_and_annotations(out: &mut Vec<Primitive>, doc: &Document, cell_te
         }
     }
     for a in &doc.arrows {
-        for mut p in a.paths() {
-            // A gradient body fills exactly as a gradient shape does.
-            if let Some(gradient) = &mut p.style.effects.gradient {
-                gradient.from = drawn_paper(doc, a.id);
-                let shape = crate::arrows::shape(a.id, p.commands, &p.style, p.filled);
-                out.extend(graphic_primitive(&&shape, doc, doc, 1, None));
-            } else {
-                out.push(Primitive::Path {
-                    commands: p.commands,
-                    style: p.style,
-                    filled: p.filled,
-                });
+        options.paint(a.id, out, |out| {
+            for mut p in a.paths() {
+                // A gradient body fills exactly as a gradient shape does.
+                if let Some(gradient) = &mut p.style.effects.gradient {
+                    gradient.from = drawn_paper(doc, a.id);
+                    let shape = crate::arrows::shape(a.id, p.commands, &p.style, p.filled);
+                    out.extend(graphic_primitive(&&shape, doc, doc, 1, None, None));
+                } else {
+                    out.push(Primitive::Path {
+                        commands: p.commands,
+                        style: p.style,
+                        filled: p.filled,
+                    });
+                }
             }
-        }
+        });
     }
     // Text in a shape in front of the drawing is drawn right after its shape.
     let front: std::collections::HashSet<_> = doc
@@ -3491,10 +3682,14 @@ fn push_arrows_and_annotations(out: &mut Vec<Primitive>, doc: &Document, cell_te
         .filter_map(|g| g.text)
         .collect();
     for a in doc.annotations.iter().filter(|a| !front.contains(&a.id)) {
-        push_annotation(out, a, cell_text);
+        options.paint(a.id, out, |out| push_annotation(out, a, cell_text));
     }
 }
-fn push_annotation(out: &mut Vec<Primitive>, a: &crate::document::Annotation, cell_text: bool) {
+pub(crate) fn push_annotation(
+    out: &mut Vec<Primitive>,
+    a: &crate::document::Annotation,
+    cell_text: bool,
+) {
     let layout = if cell_text {
         crate::typography::cell_layout(&a.text, &a.format)
     } else {
@@ -3549,6 +3744,7 @@ struct BondFrame<'a> {
     nx: f32,
     ny: f32,
     rounded: bool,
+    collapsed: bool,
     /// Trimmed against full-size glyphs only (see `dative_needs_core`).
     core: bool,
     /// A plain dative's arrowhead length; its tip is `end`.
@@ -3701,7 +3897,9 @@ fn bond_frame<'a>(scene: BondScene<'a, '_>, b: &Bond) -> Option<BondFrame<'a>> {
     // A plain dative always keeps at least its head.
     let head = (b.is_dative() && b.display == "plain").then(|| dative_head_length(span.along));
     // Unlike bond_segment, rendering retains a NaN visible span.
-    if span.along <= 0.1 && head.is_none() {
+    let collapsed = span.along <= 0.1 && head.is_none();
+    // A sided double may still have room on its offset ray.
+    if collapsed && !bond_rails::can_draw_sided_rail(b) {
         return None;
     }
     let TrimmedSpan {
@@ -3719,6 +3917,7 @@ fn bond_frame<'a>(scene: BondScene<'a, '_>, b: &Bond) -> Option<BondFrame<'a>> {
         nx,
         ny,
         rounded,
+        collapsed,
         core,
         head,
     })
@@ -3730,6 +3929,7 @@ fn bond_frame<'a>(scene: BondScene<'a, '_>, b: &Bond) -> Option<BondFrame<'a>> {
 struct BondPiece {
     primitive: Primitive,
     depth: Option<projected_bonds::RailDepth>,
+    flat_cut: bool,
 }
 impl BondPiece {
     /// A non-rail piece, painted with the bond's own depth.
@@ -3737,6 +3937,7 @@ impl BondPiece {
         Self {
             primitive,
             depth: None,
+            flat_cut: false,
         }
     }
 }
@@ -3821,7 +4022,7 @@ fn push_bond(
     if let Some(length) = frame.head {
         head(&mut pieces, tip, ux, uy, length);
     }
-    finish_bond_paint(scene, out, b, bond_index, bond_start, pieces, ink_sources);
+    finish_bond_paint(scene, out, b, bond_index, pieces, ink_sources);
     collect_joined_outlines(scene, out, joined, bond_start, b);
     recolor_bond(out, bond_start, b);
 }
@@ -3833,7 +4034,6 @@ fn finish_bond_paint(
     out: &mut Vec<Primitive>,
     b: &Bond,
     bond_index: usize,
-    bond_start: usize,
     pieces: Vec<BondPiece>,
     ink_sources: Option<&mut Vec<(DepthField, Vec<Primitive>)>>,
 ) {
@@ -3847,24 +4047,35 @@ fn finish_bond_paint(
             sources.push((field, vec![piece.primitive.clone()]));
         }
     }
-    if !scene.opacity.has_visibility() {
+    let gaps = scene
+        .crossing_gaps
+        .get(bond_index)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let has_visibility = scene.opacity.has_visibility();
+    if gaps.is_empty() && !has_visibility {
         out.extend(pieces.into_iter().map(|piece| piece.primitive));
-        cut_bond_crossings(scene, out, bond_index, bond_start);
-    } else {
-        for BondPiece { primitive, depth } in pieces {
-            let cut = crate::crossings::cut(
-                vec![primitive],
+        return;
+    }
+    let round_cuts = !gaps.is_empty() && b.display == "plain";
+    for BondPiece {
+        primitive,
+        depth,
+        flat_cut,
+    } in pieces
+    {
+        let rounded_cut = round_cuts && !flat_cut;
+        let cut = crate::crossings::cut_bond(primitive, gaps, rounded_cut);
+        if !has_visibility {
+            out.extend(cut);
+        } else if let Some(rail) = depth {
+            out.extend(
                 scene
-                    .crossing_gaps
-                    .get(bond_index)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
+                    .opacity
+                    .rail_parts(scene.doc, b, &rail, cut, rounded_cut),
             );
-            if let Some(rail) = depth {
-                out.extend(scene.opacity.rail_parts(scene.doc, b, &rail, cut));
-            } else {
-                out.extend(scene.opacity.bond_parts(scene.doc, b, cut));
-            }
+        } else {
+            out.extend(scene.opacity.bond_parts(scene.doc, b, cut, rounded_cut));
         }
     }
 }
@@ -3964,6 +4175,7 @@ fn push_bond_rails(
         nx,
         ny,
         rounded,
+        collapsed,
         core,
         ..
     } = frame;
@@ -4001,6 +4213,11 @@ fn push_bond_rails(
             trim: (0., 0.),
         }]
     };
+    let mut side_rail = if order == b.order {
+        labelled_side_rail(faces, b, |atom| trim_boxes(scene, atom.id, core))
+    } else {
+        None
+    };
     for (index, rail) in rails.iter().enumerate() {
         let offset = rail.offset.0;
         let trim = rail.trim;
@@ -4009,7 +4226,13 @@ fn push_bond_rails(
         } else {
             &b.display
         };
-        let projected = if matches!(order, 2 | 7)
+        let own_span = index == 1 && side_rail.is_some();
+        if collapsed && !own_span {
+            continue;
+        }
+        let resolved_rail = if own_span {
+            side_rail.take()
+        } else if matches!(order, 2 | 7)
             && b.double_position == DoublePosition::Auto
             && offset != 0.
         {
@@ -4034,7 +4257,7 @@ fn push_bond_rails(
                 None => continue,
             }
         } else {
-            match projected.as_ref() {
+            match resolved_rail.as_ref() {
                 Some(Some(rail)) => rail.points,
                 Some(None) => continue,
                 None => rail.points(start, end),
@@ -4044,7 +4267,7 @@ fn push_bond_rails(
         if available <= 0.1 {
             continue;
         }
-        let first = if centered {
+        let first = if centered || own_span {
             first
         } else if rounded {
             rounded_label_end(
@@ -4065,7 +4288,7 @@ fn push_bond_rails(
                 style.world(style.margin_width_pt),
             )
         };
-        let last = if centered {
+        let last = if centered || own_span {
             last
         } else if rounded {
             rounded_label_end(
@@ -4089,7 +4312,7 @@ fn push_bond_rails(
         if (last.x - first.x) * ux + (last.y - first.y) * uy <= 0.1 {
             continue;
         }
-        let depth = depth.then(|| match projected {
+        let depth = depth.then(|| match resolved_rail {
             Some(Some(mut rail)) => {
                 rail.points = (first, last);
                 rail
@@ -4161,7 +4384,11 @@ fn push_bond_rails(
                 },
             )
         };
-        pieces.push(BondPiece { primitive, depth });
+        pieces.push(BondPiece {
+            primitive,
+            depth,
+            flat_cut: false,
+        });
     }
     if b.order == 4
         && !arcs.contains(b.a, b.b)
@@ -4270,18 +4497,6 @@ fn stroked_outline(
     }
     parts
 }
-fn cut_bond_crossings(
-    scene: BondScene<'_, '_>,
-    out: &mut Vec<Primitive>,
-    bond_index: usize,
-    bond_start: usize,
-) {
-    let BondScene { crossing_gaps, .. } = scene;
-    if let Some(gaps) = crossing_gaps.get(bond_index).filter(|g| !g.is_empty()) {
-        let bond_primitives = out.drain(bond_start..).collect();
-        out.extend(crate::crossings::cut(bond_primitives, gaps));
-    }
-}
 fn collect_joined_outlines(
     scene: BondScene<'_, '_>,
     out: &mut Vec<Primitive>,
@@ -4294,7 +4509,7 @@ fn collect_joined_outlines(
         use crate::graphics::PathCommand;
         let mut secondary = Vec::new();
         for primitive in out.drain(bond_start..) {
-            let (alpha, primitive) = take_opacity(primitive);
+            let (alpha, mut primitive) = take_opacity(primitive);
             if let Primitive::Polygon(points) = primitive {
                 if let Some(first) = points.first() {
                     let commands = joined.fills.entry((b.color, alpha.to_bits())).or_default();
@@ -4302,6 +4517,19 @@ fn collect_joined_outlines(
                     commands.extend(points.iter().skip(1).copied().map(PathCommand::Line));
                     commands.push(PathCommand::Close);
                 }
+            } else if let Primitive::Path {
+                commands,
+                style,
+                filled: true,
+            } = &mut primitive
+                && style.width_pt == 0.
+            {
+                // Cap contours and adjoining outlines share one fill.
+                joined
+                    .fills
+                    .entry((b.color, alpha.to_bits()))
+                    .or_default()
+                    .append(commands);
             } else if let Primitive::Polyline { points, width, .. } = &primitive
                 && let &[first, last] = points.as_slice()
             {
@@ -4391,11 +4619,14 @@ pub(crate) fn dative_head_length(span: f32) -> f32 {
 fn head(pieces: &mut Vec<BondPiece>, tip: Point, ux: f32, uy: f32, length: f32) {
     let half = length * DATIVE_HEAD_HALF_WIDTH / DATIVE_HEAD_LENGTH;
     let base = tip.offset(-ux * length, -uy * length);
-    pieces.push(BondPiece::plain(Primitive::Polygon(vec![
-        tip,
-        base.offset(-uy * half, ux * half),
-        base.offset(uy * half, -ux * half),
-    ])));
+    pieces.push(BondPiece {
+        flat_cut: true,
+        ..BondPiece::plain(Primitive::Polygon(vec![
+            tip,
+            base.offset(-uy * half, ux * half),
+            base.offset(uy * half, -ux * half),
+        ]))
+    });
 }
 /// The corners of a [`Primitive::Polyline`]'s ink: its butt ends and the
 /// tips of the mitres within the limit, where the bond outlines had theirs.
@@ -4454,6 +4685,11 @@ pub fn bounds(drawing: &[Primitive]) -> (Point, Point) {
             Primitive::Picture(g) => {
                 let (lo, hi) = g.bounds();
                 points.extend([lo, hi]);
+            }
+            Primitive::MoLevel { primitives, .. } => {
+                let (lo, hi) = bounds(primitives);
+                let pad = STYLE.world(4.);
+                points.extend([lo.offset(pad, pad), hi.offset(-pad, -pad)]);
             }
             Primitive::Rotated {
                 pivot,
@@ -4648,7 +4884,74 @@ pub fn svg_with_background(doc: &Document) -> String {
 pub fn svg_on(doc: &Document, paper: Option<[u8; 3]>) -> String {
     svg_of(doc, primitives(doc), paper)
 }
+/// `svg` with its IDs, and the references to them in its markup, prefixed so
+/// pictures inlined in one HTML page never take each other's gradients, clips
+/// or masks. Callers inlining copies pass a `prefix` per picture
+/// ([`valid_id_prefix`]); without one it is a hash of the content. Text stays
+/// as written.
+///
+/// Only for SVG produced by ReShiki: it rewrites ` id="…"`, `url(#…)` and
+/// `href="#…"` in tags, and does not read `<style>` rules, quoted `url('#…')`
+/// or CDATA, which ReShiki never writes.
+pub fn inline_ids(svg: &str, prefix: Option<&str>) -> String {
+    if !svg.contains(" id=\"") {
+        return svg.to_owned();
+    }
+    let prefix = match prefix {
+        Some(prefix) => format!("{prefix}-"),
+        None => {
+            let hash = svg.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+            });
+            format!("r{:012x}-", hash >> 16)
+        }
+    };
+    let mut out = String::with_capacity(svg.len() + svg.len() / 16);
+    let mut rest = svg;
+    // Text runs between tags pass through; only tags carry IDs and references.
+    while let Some(open) = rest.find('<') {
+        let (text, tag) = rest.split_at(open);
+        out.push_str(text);
+        // The tag ends at the first `>` outside a quoted attribute value.
+        let mut quote = None;
+        let end = tag
+            .char_indices()
+            .find(|&(_, c)| match quote {
+                Some(q) if c == q => {
+                    quote = None;
+                    false
+                }
+                Some(_) => false,
+                None if c == '"' || c == '\'' => {
+                    quote = Some(c);
+                    false
+                }
+                None => c == '>',
+            })
+            .map_or(tag.len(), |(i, _)| i + 1);
+        let (tag, after) = tag.split_at(end);
+        out.push_str(
+            &tag.replace(" id=\"", &format!(" id=\"{prefix}"))
+                .replace("url(#", &format!("url(#{prefix}"))
+                .replace("href=\"#", &format!("href=\"#{prefix}")),
+        );
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
 
+/// An [`inline_ids`] prefix: a letter, then letters, digits, `-` or `_`.
+pub fn valid_id_prefix(prefix: &str) -> bool {
+    prefix.len() <= 64
+        && prefix.starts_with(|c: char| c.is_ascii_alphabetic())
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+#[cfg(test)]
+mod cage_crossing_tests;
 #[cfg(test)]
 mod charge_placement_tests;
 #[cfg(test)]

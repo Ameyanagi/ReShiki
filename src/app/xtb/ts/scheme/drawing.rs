@@ -1,5 +1,7 @@
 //! Detached, editable copies of the minima and confirmed connections in a search.
-use super::run::{DiscoveredPath, Report};
+use super::PathSource;
+use super::run::{DiscoveredPath, Report, minimum_label};
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Request, frames_import};
 use reshiki::{
     arrow_labels::{ArrowLabel, Side},
@@ -87,6 +89,7 @@ fn finish_minimum(host: &Document, frame: &Frame, mut doc: Document) -> Result<D
     for (index, id) in physical.iter().enumerate() {
         if let Some(atom) = doc.atom_mut(*id) {
             atom.map_num = (index + 1) as u32;
+            atom.map_origin = reshiki::document::MapOrigin::Automatic;
         }
     }
     if let [id] = physical.as_slice() {
@@ -243,7 +246,7 @@ fn row(
         } else if position + 1 == path.order.len() {
             format!("Step {} · Product", step + 1)
         } else {
-            format!("I{}.{}", step + 1, position)
+            minimum_label(value, host, step, position)
         };
         let (atoms, right) = match minimum(host, &value.frame) {
             Ok(part) => {
@@ -411,11 +414,11 @@ pub(super) fn build(doc: &Document, report: &Report) -> Result<Placed, String> {
 }
 
 impl App {
-    pub(in crate::app) fn xtb_place_discovered_scheme(&mut self) {
-        if self.tab.busy || self.tab.drawing_edit_active() || !self.xtb_scheme_current() {
+    pub(in crate::app) fn xtb_place_discovered_scheme(&mut self, source: PathSource) {
+        if self.tab.busy || self.tab.drawing_edit_active() || !self.xtb_path_current(source) {
             return;
         }
-        let Some(state) = &self.tab.xtb.scheme else {
+        let Some(state) = source.state(&self.tab.xtb) else {
             return;
         };
         if state.busy() {
@@ -441,7 +444,10 @@ impl App {
             {
                 self.pan_to_show(lo, hi);
             }
-            self.status = "Placed editable scheme · Inferred bonds · ⌘Z to undo".into();
+            self.status = format!(
+                "Placed editable scheme · Inferred bonds · {} to undo",
+                undo_key()
+            );
             if !placed.warnings.is_empty() {
                 self.status
                     .push_str(&format!(" · {}", placed.warnings.join(" · ")));

@@ -1,17 +1,20 @@
 //! A single setup sheet and the multistep reaction's progress and Path result.
-use super::run::{StepOptions, StepStatus, StepValue};
-use super::{Action, BARRIER_SKIPPED, Quantity, State, send};
-use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style};
+use super::run::{StepOptions, StepStatus, StepValue, minimum_label};
+use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State, send};
+use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style, relaxation_stroke};
 use crate::app::help::{Placement, modal};
 use crate::app::models3d::thumbnail::Thumbnail;
 use crate::app::workspace::{accessible_command, named_checkbox};
+use crate::app::xtb::level::{self, Level};
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::xtb::{self, EnergyUnit};
 use crate::app::{App, Message};
 use iced::widget::{Space, canvas, column, container, progress_bar, row, scrollable, text};
 use iced::{Alignment, Element, Length, Rectangle, Renderer, Theme, mouse};
-use reshiki::graphics::{EnergyProfile, EnergyProfileStateKind};
-use reshiki::qcdata::XtbMethod;
+use reshiki::graphics::{EnergyProfile, EnergyProfileSample, EnergyProfileStateKind};
+
+const CYCLE_SESSION_NOTE: &str =
+    "Step details are available during this session. Calculate again after reopening to see them.";
 
 fn quantities(options: &StepOptions) -> [(Quantity, &'static str, &'static str, bool); 4] {
     [
@@ -67,7 +70,7 @@ fn completed(state: &State) -> usize {
         .count()
 }
 
-fn result_method(state: &State) -> XtbMethod {
+fn result_level(state: &State) -> Level {
     state
         .work
         .report
@@ -75,7 +78,7 @@ fn result_method(state: &State) -> XtbMethod {
         .iter()
         .flatten()
         .next()
-        .map_or(state.method, |value| value.method)
+        .map_or(state.level, |value| value.level)
 }
 
 fn global_error(state: &State) -> Option<&str> {
@@ -104,9 +107,9 @@ fn status_line(status: &StepStatus) -> (&str, Tone) {
 fn energy_rows(value: &StepValue, unit: EnergyUnit) -> Vec<(String, String)> {
     [
         ("ΔE", value.energy),
-        ("ΔE‡", value.barrier),
+        ("ΔE‡ from step reactants", value.barrier),
         ("ΔG (298 K)", value.gibbs),
-        ("ΔG‡ (298 K)", value.free_barrier),
+        ("ΔG‡ from step reactants (298 K)", value.free_barrier),
     ]
     .into_iter()
     .filter_map(|(name, value)| {
@@ -132,6 +135,85 @@ fn overall(state: &State, free: bool) -> Option<f64> {
 }
 
 impl App {
+    pub(super) fn xtb_reference_barriers(&self, source: PathSource, state: &State) -> Vec<String> {
+        if state.plan.reference.is_none() && state.work.reference_state.is_none()
+            || state
+                .work
+                .reference_state
+                .as_ref()
+                .is_some_and(|choice| choice.kind == EnergyProfileStateKind::TransitionState)
+        {
+            return Vec::new();
+        }
+        let key = super::run::SummaryKey {
+            file: (self.tab.file_epoch, self.tab.revision),
+            unit: self.appearance.energy_unit,
+            cyclic: state.plan.cyclic,
+        };
+        if let Some((_, summary)) = state
+            .work
+            .reference_summary
+            .borrow()
+            .as_ref()
+            .filter(|(cached, _)| *cached == key)
+        {
+            return summary.clone();
+        }
+        let result: Vec<_> = [false, true]
+            .into_iter()
+            .filter_map(|gibbs| {
+                use super::plan::RestingState;
+                let figure = self.xtb_path_profile_for(source, gibbs)?;
+                let reference = figure.reference.as_ref()?;
+                let reference_position = reference
+                    .state
+                    .or_else(|| match state.plan.reference {
+                        Some(RestingState::Level(level)) => {
+                            state.work.report.plotted_level(&figure, level)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                let origin = if reference.state.is_none() {
+                    "the resting state"
+                } else {
+                    &reference.label
+                };
+                let turnover =
+                    figure.states.last()?.energy_kcal - figure.states.first()?.energy_kcal;
+                let values: Vec<_> = figure
+                    .states
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, point)| point.kind == EnergyProfileStateKind::TransitionState)
+                    .filter_map(|(index, point)| {
+                        let wraps = index < reference_position;
+                        if wraps && !key.cyclic {
+                            return None;
+                        }
+                        let relative = point.energy_kcal + if wraps { turnover } else { 0. };
+                        let next = if wraps { " (next turnover)" } else { "" };
+                        Some(format!(
+                            "{} {}{next}",
+                            point.label,
+                            key.unit.format(relative)
+                        ))
+                    })
+                    .collect();
+                let quantity = match (key.cyclic, gibbs) {
+                    (true, false) => "Transition-state ΔE",
+                    (true, true) => "Transition-state ΔG",
+                    (false, false) => "ΔE‡",
+                    (false, true) => "ΔG‡",
+                };
+                (!values.is_empty())
+                    .then(|| format!("{quantity} from {origin} · {}", values.join(" · ")))
+            })
+            .collect();
+        *state.work.reference_summary.borrow_mut() = Some((key, result.clone()));
+        result
+    }
+
     pub(in crate::app) fn with_scheme_sheet<'a>(
         &'a self,
         base: Element<'a, Message>,
@@ -141,18 +223,22 @@ impl App {
         };
         let current = self.xtb_scheme_current();
         let idle = !self.xtb_running() && !self.tab.busy;
+        let title = if state.plan.cycle.is_some() {
+            "Calculate catalytic cycle"
+        } else {
+            "Calculate scheme"
+        };
         let mut content = column![
-            text(format!("Calculate scheme · {} steps", state.plan.steps.len())).size(21),
+            text(format!("{title} · {} steps", state.plan.steps.len())).size(21),
             line(format!("{} unique species · shared species are calculated once", state.plan.species.len()), Tone::Muted),
-            text("Method · gas phase").size(12),
-            row([(XtbMethod::Gfn2Xtb, "gfn2"), (XtbMethod::GXtb, "gxtb")].map(|(method, id)| {
-                xtb::view::segment(
-                    format!("xtb-scheme-method-{id}"), method.label(), state.method == method,
-                    idle.then(|| send(Action::Method(method))), None,
-                )
-            })).spacing(4),
             line("Free energies use frequencies at 298.15 K. For a barrier, review the atom map when prompted.", Tone::Muted),
         ].spacing(10);
+        if state.endpoint_warning {
+            content = content.push(line(super::super::review::ENDPOINT_WARNING, Tone::Warning));
+        }
+        if state.plan.cycle.is_some() && state.work.steps.is_empty() {
+            content = content.push(line(CYCLE_SESSION_NOTE, Tone::Muted));
+        }
         for (index, (options, reaction)) in state.options.iter().zip(&state.plan.steps).enumerate()
         {
             let [energy, barrier, free_energy, free_barrier] =
@@ -169,7 +255,7 @@ impl App {
                 text(format!(
                     "Step {} · {}",
                     index + 1,
-                    state.plan.step_label(index)
+                    super::plan::step_label(&state.plan, index)
                 ))
                 .size(13),
                 row![energy, barrier].spacing(18).wrap().vertical_spacing(5),
@@ -204,21 +290,28 @@ impl App {
         if let Some(reason) = xtb::unavailable() {
             content = content.push(line(reason, Tone::Muted));
         }
+        let level = self.xtb_level();
+        content = content.push(level::block(level, level::Use::Scheme, idle));
+        let run = if state.endpoint_warning {
+            "Continue".into()
+        } else {
+            level.button(title)
+        };
         content = content.push(
             row![
                 accessible_command("xtb-scheme-cancel-setup", "Cancel scheme setup", "Cancel")
                     .on_press(send(Action::Close)),
                 Space::new().width(Length::Fill),
-                accessible_command(
-                    "xtb-scheme-calculate",
-                    "Calculate the reaction scheme",
-                    "Run"
-                )
-                .style(crate::appearance::primary)
-                .on_press_maybe(
-                    (idle && current && xtb::available() && any_quantity(&state.options))
+                accessible_command("xtb-scheme-calculate", run.clone(), run)
+                    .style(crate::appearance::primary)
+                    .on_press_maybe(
+                        (idle
+                            && current
+                            && xtb::available()
+                            && any_quantity(&state.options)
+                            && level::Use::Scheme.refusal(level.method).is_none())
                         .then(|| send(Action::Run))
-                ),
+                    ),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -241,10 +334,26 @@ impl App {
             .scheme
             .as_ref()
             .filter(|_| self.xtb_scheme_selected());
+        let cycle = self.selected_cycle().is_some();
+        let setup_error = self.xtb_cycle_setup_error();
         let mut content = column![
-            text(state.map_or_else(|| "Reaction scheme".to_owned(), |s| s.plan.title())).size(14)
+            text(state.map_or_else(
+                || {
+                    if cycle {
+                        "Catalytic cycle"
+                    } else {
+                        "Reaction scheme"
+                    }
+                    .to_owned()
+                },
+                |s| super::plan::title(&s.plan)
+            ))
+            .size(14)
         ]
         .spacing(8);
+        if let Some(reason) = setup_error {
+            content = content.push(line(reason, Tone::Error));
+        }
         if let Some(state) = state {
             content = content.push(line(
                 format!(
@@ -252,13 +361,21 @@ impl App {
                     state.plan.steps.len(),
                     if state.plan.cyclic { " in a cycle" } else { "" },
                     state.plan.species.len(),
-                    result_method(state).label()
+                    result_level(state).label()
                 ),
                 Tone::Muted,
             ));
             if state.busy() {
                 content = content.push(self.xtb_scheme_progress(state, true));
             } else {
+                if state
+                    .plan
+                    .steps
+                    .iter()
+                    .any(|step| super::plan::skipped_barrier(step).is_some())
+                {
+                    content = content.push(line(state.completion_summary(), Tone::Warning));
+                }
                 for (name, value) in [
                     ("Overall ΔE", overall(state, false)),
                     ("Overall ΔG", overall(state, true)),
@@ -295,18 +412,31 @@ impl App {
                 if let Some(error) = global_error(state) {
                     content = content.push(line(error, Tone::Error));
                 }
+                for barrier in self.xtb_reference_barriers(PathSource::Scheme, state) {
+                    content = content.push(line(barrier, Tone::Muted));
+                }
             }
-        } else {
-            content = content.push(line(
-                "Calculate the selected steps together. Shared species are calculated once.",
-                Tone::Muted,
-            ));
+        } else if setup_error.is_none() {
+            let note = if cycle {
+                CYCLE_SESSION_NOTE
+            } else {
+                "Calculate the selected steps together. Shared species are calculated once."
+            };
+            content = content.push(line(note, Tone::Muted));
         }
         content = content.push(
             accessible_command(
                 "xtb-scheme-setup",
-                "Choose quantities for the reaction scheme",
-                "Calculate scheme…",
+                if cycle {
+                    "Choose quantities for the catalytic cycle"
+                } else {
+                    "Choose quantities for the reaction scheme"
+                },
+                if cycle {
+                    "Calculate (xTB)"
+                } else {
+                    "Calculate scheme…"
+                },
             )
             .on_press_maybe(self.xtb_scheme_open_action()),
         );
@@ -333,14 +463,16 @@ impl App {
                     .on_press(send(Action::Cancel)),
                 );
             } else if self.xtb_scheme_current() && self.xtb_scheme_profile_available() {
-                content = content.push(self.xtb_scheme_place_button("xtb-scheme-place-card"));
+                content = content.push(
+                    self.xtb_scheme_place_button("xtb-scheme-place-card", PathSource::Scheme),
+                );
             }
         }
         crate::app::inspector::card(container(content).padding(10).width(Length::Fill))
     }
 
     pub(in crate::app::xtb) fn xtb_scheme_palette_visible(&self) -> bool {
-        self.tab.xtb.palette.open && self.xtb_scheme_selected() && self.tab.xtb.scheme.is_some()
+        self.tab.xtb.palette.open && self.xtb_scheme_result_selected()
     }
 
     fn xtb_scheme_progress<'a>(&'a self, state: &'a State, details: bool) -> Element<'a, Message> {
@@ -392,7 +524,7 @@ impl App {
                                         .chain(&step.products)
                                         .any(|term| term.species == index)
                             });
-                    if !used {
+                    if !used && super::plan::detached_reference(&state.plan) != Some(index) {
                         continue;
                     }
                     let status = if progress.species == Some(index) {
@@ -434,7 +566,7 @@ impl App {
                         text(format!(
                             "Step {} · {}",
                             index + 1,
-                            state.plan.step_label(index)
+                            super::plan::step_label(&state.plan, index)
                         ))
                         .size(12),
                         line(status, tone),
@@ -446,28 +578,38 @@ impl App {
         content.into()
     }
 
-    fn xtb_scheme_place_button(&self, id: &'static str) -> Element<'_, Message> {
+    fn xtb_scheme_place_button(
+        &self,
+        id: &'static str,
+        source: PathSource,
+    ) -> Element<'_, Message> {
         accessible_command(
             id,
             "Place the scheme energy profile in the drawing",
             "Place energy profile",
         )
-        .on_press(send(Action::Place))
+        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+        .style(crate::appearance::outline)
+        .on_press(send(Action::Place(source)))
         .into()
     }
 
-    pub(in crate::app::xtb) fn xtb_scheme_path(&self, inspector: bool) -> Element<'_, Message> {
-        let Some(state) = &self.tab.xtb.scheme else {
+    pub(in crate::app::xtb) fn xtb_discovered_path(
+        &self,
+        source: PathSource,
+        inspector: bool,
+    ) -> Element<'_, Message> {
+        let Some(state) = source.state(&self.tab.xtb) else {
             return Space::new().into();
         };
         let unit = self.appearance.energy_unit;
-        let current = self.xtb_scheme_current();
-        let profile = self.xtb_scheme_profile();
+        let current = self.xtb_path_current(source);
+        let profile = self.xtb_path_profile(source);
         let has_profile = profile.is_some();
         let mut content = column![line(
             format!(
-                "{} · gas phase · {} unique species",
-                result_method(state).label(),
+                "{} · {} unique species",
+                result_level(state).label(),
                 state.plan.species.len()
             ),
             Tone::Muted
@@ -475,7 +617,11 @@ impl App {
         .spacing(8);
         if !current {
             content = content.push(line(
-                "The scheme changed. These energies refer to the earlier drawing.",
+                if state.plan.cycle.is_some() {
+                    "The catalytic cycle changed. These energies refer to the earlier drawing."
+                } else {
+                    "The scheme changed. These energies refer to the earlier drawing."
+                },
                 Tone::Warning,
             ));
         }
@@ -483,6 +629,17 @@ impl App {
             content = content.push(self.xtb_scheme_progress(state, false));
         }
         if let Some(profile) = profile {
+            let controls = (!state.busy()).then(|| {
+                super::super::profile::zero_controls(&profile, "xtb-path", |index| {
+                    send(Action::SetZero(source, index))
+                })
+            });
+            if !state.busy() && state.plan.reference.is_some() && profile.reference.is_none() {
+                content = content.push(line(
+                    "The resting-state energy is unavailable. The profile uses the first reactants as zero.",
+                    Tone::Warning,
+                ));
+            }
             let chart = SchemeChart::new(profile, &self.tab.doc, !current);
             let accessible = chart.accessible_name();
             content = content.push(reshiki::accessibility::image(
@@ -492,13 +649,19 @@ impl App {
                     .width(Length::Fill)
                     .height(if inspector { 290. } else { 260. }),
             ));
+            if let Some(controls) = controls {
+                content = content.push(controls);
+                for barrier in self.xtb_reference_barriers(source, state) {
+                    content = content.push(line(barrier, Tone::Muted));
+                }
+            }
         }
         for index in 0..state.plan.steps.len() {
             let mut step = column![
                 text(format!(
                     "Step {} · {}",
                     index + 1,
-                    state.plan.step_label(index)
+                    super::plan::step_label(&state.plan, index)
                 ))
                 .size(12)
             ]
@@ -522,15 +685,22 @@ impl App {
                         .spacing(8),
                     );
                 }
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                if let Some(result) = &value.ts
+                    && let Some(controls) =
+                        self.xtb_walsh_controls(result, format!("xtb-step-{index}-orbitals"))
+                {
+                    step = step.push(controls);
+                }
                 if let Some(path) = &value.discovered {
-                    let label = |node| {
+                    let label = |node: usize| {
                         let position = path.order.iter().position(|id| *id == node)?;
                         Some(if position == 0 {
                             "Reactant".to_owned()
                         } else if position + 1 == path.order.len() {
                             "Product".to_owned()
                         } else {
-                            format!("I{}.{position}", index + 1)
+                            minimum_label(path.minima.get(node)?, &self.tab.doc, index, position)
                         })
                     };
                     for pair in path.order.array_windows::<2>() {
@@ -545,7 +715,9 @@ impl App {
                             && let Some(minimum) = path.minima.get(pair[0])
                         {
                             let reference = |free| {
-                                if Some(&pair[0]) == path.order.first() {
+                                if state.plan.steps.len() > 1
+                                    && Some(&pair[0]) == path.order.first()
+                                {
                                     let reactants = &state.plan.steps.get(index)?.reactants;
                                     super::plan::sum_energy(reactants.iter().copied(), |id| {
                                         super::run::species_energy(
@@ -562,16 +734,29 @@ impl App {
                             let mut detail = format!("{from} → {to} · IRC verified");
                             if let Some(origin) = reference(false) {
                                 let barrier = (saddle - origin) * reshiki::qcdata::KCAL_PER_HARTREE;
-                                detail.push_str(&format!(" · ΔE‡ {}", unit.format(barrier)));
+                                detail.push_str(&format!(
+                                    " · ΔE‡ from {from} {}",
+                                    unit.format(barrier)
+                                ));
                             }
                             if let Some(origin) = reference(true)
                                 && let Some(thermo) = &segment.ts.thermo
                             {
                                 let barrier = (saddle + thermo.gibbs_correction_hartree - origin)
                                     * reshiki::qcdata::KCAL_PER_HARTREE;
-                                detail.push_str(&format!(" · ΔG‡ {}", unit.format(barrier)));
+                                detail.push_str(&format!(
+                                    " · ΔG‡ from {from} {}",
+                                    unit.format(barrier)
+                                ));
                             }
                             step = step.push(line(detail, Tone::Good));
+                            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                            if let Some(controls) = self.xtb_walsh_controls(
+                                &segment.ts,
+                                format!("xtb-segment-{index}-{}-orbitals", segment.reactant),
+                            ) {
+                                step = step.push(controls);
+                            }
                         }
                     }
                     for gap in &path.gaps {
@@ -662,7 +847,7 @@ impl App {
             );
         } else if current {
             if has_profile {
-                content = content.push(self.xtb_scheme_place_button("xtb-scheme-place"));
+                content = content.push(self.xtb_scheme_place_button("xtb-scheme-place", source));
             }
             if super::drawing::available(&state.work.report) {
                 content = content.push(
@@ -671,7 +856,9 @@ impl App {
                         "Place a separate editable drawing of the discovered reaction steps",
                         "Place discovered scheme",
                     )
-                    .on_press(send(Action::PlaceDiscovered)),
+                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+                    .style(crate::appearance::outline)
+                    .on_press(send(Action::PlaceDiscovered(source))),
                 );
             }
         }
@@ -685,6 +872,7 @@ struct SchemeChart {
     energy_kind: &'static str,
     thumbnails: Vec<Thumbnail>,
     untraced_steps: Vec<Vec<Sample>>,
+    irc_joins: Vec<[Sample; 2]>,
     traced: bool,
 }
 
@@ -692,31 +880,25 @@ impl SchemeChart {
     fn new(energy: EnergyProfile, doc: &reshiki::document::Document, stale: bool) -> Self {
         let coordinates = profile_coordinates(&energy);
         let mut thumbnails = vec![];
-        let mut stationary: Vec<_> = energy
-            .states
-            .iter()
-            .zip(&coordinates)
-            .map(|(state, &x)| Sample {
-                x,
-                energy: state.energy_kcal,
-            })
-            .collect();
-        stationary.sort_by(|a, b| a.x.total_cmp(&b.x));
-        let (traces, untraced_steps) = step_traces(&energy, &coordinates);
-        let traced = !traces.is_empty();
+        let StepTraces {
+            samples,
+            untraced_steps,
+            irc_joins,
+        } = step_traces(&energy, &coordinates);
+        let traced = !samples.is_empty();
         let samples = if traced {
-            let mut samples = vec![];
-            for trace in traces {
-                if !samples.is_empty() {
-                    samples.push(Sample {
-                        x: f64::NAN,
-                        energy: f64::NAN,
-                    });
-                }
-                samples.extend(trace);
-            }
             samples
         } else {
+            let mut stationary: Vec<_> = energy
+                .states
+                .iter()
+                .zip(&coordinates)
+                .map(|(state, &x)| Sample {
+                    x,
+                    energy: state.energy_kcal,
+                })
+                .collect();
+            stationary.sort_by(|a, b| a.x.total_cmp(&b.x));
             stationary
         };
         let markers = energy
@@ -769,6 +951,7 @@ impl SchemeChart {
             energy_kind: energy.energy_kind.label(),
             thumbnails,
             untraced_steps,
+            irc_joins,
             traced,
         }
     }
@@ -792,45 +975,68 @@ impl SchemeChart {
     }
 }
 
-/// Only saved IRC samples make a curve; an untraced step has a dashed guide
-/// between its calculated stationary states, with no invented barrier.
-fn step_traces(
-    profile: &EnergyProfile,
-    coordinates: &[f64],
-) -> (Vec<Vec<Sample>>, Vec<Vec<Sample>>) {
-    let mut traces = vec![];
-    let mut untraced = vec![];
+#[derive(Default)]
+struct StepTraces {
+    samples: Vec<Sample>,
+    untraced_steps: Vec<Vec<Sample>>,
+    irc_joins: Vec<[Sample; 2]>,
+}
+
+/// Draw saved IRC samples as a curve, with dotted joins to separated minima.
+/// An untraced step has a dashed guide between its stationary states.
+fn step_traces(profile: &EnergyProfile, coordinates: &[f64]) -> StepTraces {
+    let stationary = |index: usize| {
+        Some(Sample {
+            x: *coordinates.get(index)?,
+            energy: profile.states.get(index)?.energy_kcal,
+        })
+    };
+    let mut traces = StepTraces::default();
     for (index, step) in profile.steps.iter().enumerate() {
         if step.unresolved {
             continue;
         }
+        let [start, end] = profile.separated_irc_ends(step);
+        let plot_sample = |sample: &EnergyProfileSample| Sample {
+            x: index as f64 + sample.x,
+            energy: sample.energy_kcal,
+        };
         let trace: Vec<_> = step
             .irc
             .iter()
             .filter(|sample| sample.x.is_finite() && sample.energy_kcal.is_finite())
-            .map(|sample| Sample {
-                x: index as f64 + sample.x,
-                energy: sample.energy_kcal,
+            .filter(|sample| {
+                start.is_none_or(|start| sample.x >= start.x)
+                    && end.is_none_or(|end| sample.x <= end.x)
             })
+            .map(plot_sample)
             .collect();
         if trace.len() >= 2 {
-            traces.push(trace);
+            if !traces.samples.is_empty() {
+                traces.samples.push(Sample {
+                    x: f64::NAN,
+                    energy: f64::NAN,
+                });
+            }
+            traces.samples.extend(trace);
+            for (sample, state) in [(start, step.from), (end, step.to)] {
+                if let Some(sample) = sample
+                    && let Some(minimum) = stationary(state)
+                {
+                    traces.irc_joins.push([plot_sample(&sample), minimum]);
+                }
+            }
         } else {
-            untraced.push(
+            traces.untraced_steps.push(
                 std::iter::once(step.from)
                     .chain(step.transition)
                     .chain(std::iter::once(step.to))
-                    .filter_map(|index| {
-                        Some(Sample {
-                            x: *coordinates.get(index)?,
-                            energy: profile.states.get(index)?.energy_kcal,
-                        })
-                    })
+                    .filter_map(stationary)
                     .collect(),
             );
         }
     }
-    (traces, untraced)
+    traces
 }
 
 fn profile_coordinates(profile: &EnergyProfile) -> Vec<f64> {
@@ -891,6 +1097,13 @@ impl canvas::Program<Message> for SchemeChart {
                     },
                     ..canvas::Stroke::default().with_color(ink).with_width(0.8)
                 },
+            );
+        }
+        let muted = crate::appearance::muted(theme);
+        for &[end, minimum] in &self.irc_joins {
+            frame.stroke(
+                &canvas::Path::line(layout.point(end), layout.point(minimum)),
+                relaxation_stroke(muted),
             );
         }
         if self.traced {

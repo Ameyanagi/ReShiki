@@ -2,11 +2,12 @@ use super::{Owner, Result};
 use anyhow::Context;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io::Cursor, time::Duration};
+use std::{collections::BTreeMap, io::Cursor, path::Path, time::Duration};
 use windows::{
     Win32::{
         Foundation::*,
-        System::{DataExchange::*, Memory::*},
+        System::{DataExchange::*, Memory::*, Ole::CF_HDROP},
+        UI::Shell::DROPFILES,
     },
     core::PCWSTR,
 };
@@ -18,6 +19,7 @@ const LIMIT: usize = 64 * 1024 * 1024;
 const UNICODE: u32 = 13;
 const DIB: u32 = 8;
 const DIB_V5: u32 = 17;
+const HDROP: u32 = CF_HDROP.0 as u32;
 const CDX_KINDS: &[&str] = &[
     "com.revvity.chemdraw.cdx-clipboard",
     "com.perkinelmer.chemdraw.cdx-clipboard",
@@ -198,6 +200,28 @@ fn cf_html(fragment: &str) -> Vec<u8> {
     bytes
 }
 
+fn file_drop(data: &[u8]) -> Result<Vec<u8>> {
+    let path = std::str::from_utf8(data)?;
+    if path.contains('\0') || !Path::new(path).is_absolute() {
+        return Err(anyhow::anyhow!(
+            "Clipboard file path must be absolute without NUL characters"
+        ));
+    }
+    let header_size = std::mem::size_of::<DROPFILES>();
+    let size = header_size + (path.encode_utf16().count() + 2) * 2;
+    if size > LIMIT {
+        return Err(anyhow::anyhow!("Clipboard file path exceeds 64 MB"));
+    }
+    // DROPFILES precedes a double-NUL-terminated list of UTF-16 file paths.
+    // Encode fields explicitly so no uninitialized struct padding is copied.
+    let mut bytes = vec![0; header_size];
+    bytes[..4].copy_from_slice(&(header_size as u32).to_le_bytes());
+    let wide = std::mem::offset_of!(DROPFILES, fWide);
+    bytes[wide..wide + 4].copy_from_slice(&1i32.to_le_bytes());
+    bytes.extend(path.encode_utf16().chain([0, 0]).flat_map(u16::to_le_bytes));
+    Ok(bytes)
+}
+
 pub(super) fn bitmap(data: &[u8]) -> Result<image::RgbaImage> {
     let mut reader = image::ImageReader::new(Cursor::new(data)).with_guessed_format()?;
     let mut limits = image::Limits::default();
@@ -342,7 +366,9 @@ fn prepare_formats(
                 Err(_) => {}
             }
         }
-        let (id, bytes) = if rep.kind == "public.utf8-plain-text" {
+        let (id, bytes) = if rep.kind == "dev.reshiki.file-path" {
+            (HDROP, file_drop(&bytes)?)
+        } else if rep.kind == "public.utf8-plain-text" {
             (
                 UNICODE,
                 std::str::from_utf8(&bytes)?

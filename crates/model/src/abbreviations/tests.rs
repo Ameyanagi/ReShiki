@@ -123,6 +123,7 @@ fn bridge() -> (Document, [u64; 5]) {
 #[test]
 fn custom_two_sided_contraction_validates_boundaries_and_versions() {
     let (mut doc, [left, anchor, middle, exit, right]) = bridge();
+    doc.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     doc.contract(&[anchor, middle, exit], "Bridge", "").unwrap();
     let group = &doc.abbreviations[0];
     assert_eq!((group.anchor, group.exit), (anchor, Some(exit)));
@@ -163,6 +164,7 @@ fn custom_two_sided_contraction_validates_boundaries_and_versions() {
 #[test]
 fn two_sided_group_moves_copies_deletes_and_expands_as_one_fragment() {
     let (mut doc, [left, anchor, middle, exit, right]) = bridge();
+    doc.drawing_style.crossing_clearance_pt = crate::style::LEGACY_CROSSING_CLEARANCE_PT;
     let expanded = doc.clone();
     doc.contract(&[anchor, middle, exit], "Bridge", "").unwrap();
     let contracted = doc.clone();

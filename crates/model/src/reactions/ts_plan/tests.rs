@@ -53,7 +53,7 @@ fn assign(
     arrow
 }
 
-fn claisen() -> (Document, u64, BTreeMap<u32, u64>) {
+pub(in crate::reactions) fn claisen() -> (Document, u64, BTreeMap<u32, u64>) {
     let mut doc = Document::default();
     let atoms = [("C", 1), ("C", 2), ("O", 3), ("C", 4), ("C", 5), ("C", 6)];
     let left = molecule(
@@ -68,6 +68,88 @@ fn claisen() -> (Document, u64, BTreeMap<u32, u64>) {
     );
     let arrow = assign(&mut doc, &[&left], &[&right]);
     (doc, arrow, left)
+}
+
+#[test]
+fn drawn_dihydrogen_maps_to_new_product_hydrogens_in_a_copy() {
+    for other in ["C", "O", "N"] {
+        let mut doc = Document::default();
+        let heavy = [("C", 1), (other, 2)];
+        let left = molecule(&mut doc, &heavy, &[(1, 2, 2)]);
+        let hydrogen = molecule(&mut doc, &[("H", 3), ("H", 4)], &[(3, 4, 1)]);
+        for id in hydrogen.values() {
+            doc.atom_mut(*id).unwrap().map_num = 0;
+        }
+        let right = molecule(&mut doc, &heavy, &[(1, 2, 1)]);
+        let arrow = assign(&mut doc, &[&left, &hydrogen], &[&right]);
+        let before = doc.clone();
+        let result = plan(&doc, arrow).unwrap();
+        assert_eq!(result.start, Side::Product);
+        assert_eq!(
+            result.start_atoms,
+            right.values().copied().collect::<Vec<_>>()
+        );
+        assert_eq!(result.form.len(), 1);
+        assert_eq!(result.break_.len(), 2);
+        assert_eq!(result.mapped_hydrogens.len(), 2);
+        let mapping = result.dihydrogen.unwrap();
+        assert!(
+            !mapping.ambiguous,
+            "the two H from one H₂ are interchangeable"
+        );
+        assert!(
+            mapping
+                .assignments
+                .iter()
+                .all(|assignment| assignment.implicit_product)
+        );
+        assert_eq!(doc, before);
+    }
+}
+
+#[test]
+fn two_dihydrogen_molecules_are_ambiguous_when_the_site_pairs_can_change() {
+    for (other, ambiguous) in [("C", false), ("O", true)] {
+        let mut doc = Document::default();
+        let left = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 2)]);
+        let second = molecule(&mut doc, &[("C", 3), (other, 4)], &[(3, 4, 2)]);
+        let h1 = molecule(&mut doc, &[("H", 5), ("H", 6)], &[(5, 6, 1)]);
+        let h2 = molecule(&mut doc, &[("H", 7), ("H", 8)], &[(7, 8, 1)]);
+        for id in h1.values().chain(h2.values()) {
+            doc.atom_mut(*id).unwrap().map_num = 0;
+        }
+        let right = molecule(&mut doc, &[("C", 1), ("C", 2)], &[(1, 2, 1)]);
+        let second_product = molecule(&mut doc, &[("C", 3), (other, 4)], &[(3, 4, 1)]);
+        let arrow = assign(
+            &mut doc,
+            &[&left, &second, &h1, &h2],
+            &[&right, &second_product],
+        );
+        let (_, mapping) = map_dihydrogen(&doc, arrow).unwrap().unwrap();
+        assert_eq!(mapping.assignments.len(), 4);
+        assert_eq!(mapping.ambiguous, ambiguous);
+        if ambiguous {
+            // Pin both H from the first molecule. The remaining two H share
+            // one donor, even though their destination sites differ.
+            for ((&map, &reactant_atom), &site) in h1.iter().zip(right.values()) {
+                doc.atom_mut(reactant_atom).unwrap().map_num = map;
+                let product_atom = doc.add_atom("H", Point::default());
+                doc.atom_mut(product_atom).unwrap().map_num = map;
+                doc.add_bond(site, product_atom, 1, "plain");
+                doc.reactions[0].products[0].atoms.push(product_atom);
+            }
+            let (_, mapping) = map_dihydrogen(&doc, arrow).unwrap().unwrap();
+            assert!(!mapping.ambiguous);
+            assert!(
+                mapping
+                    .assignments
+                    .iter()
+                    .filter(|item| !item.implicit_product)
+                    .count()
+                    == 2
+            );
+        }
+    }
 }
 
 #[test]
@@ -88,6 +170,7 @@ fn claisen_starts_on_reactants_and_ignores_order_changes_and_agents() {
             start_atoms: left.values().copied().collect(),
             mapped: vec![1, 2, 3, 4, 5, 6],
             mapped_hydrogens: vec![],
+            dihydrogen: None,
             form: vec![(left[&1], left[&6])],
             break_: vec![(left[&3], left[&4])],
             hydrogen_moves: vec![],
@@ -332,6 +415,232 @@ fn hydrogen_moves_use_nearest_start_positions_then_map_order() {
     );
 }
 
+/// Two enol-forming transfers drawn so that both pairings move the
+/// hydrogens equally far: C1 and C2 each give one H to O3 or O4.
+pub(in crate::reactions) fn tied_transfers() -> (Document, u64, BTreeMap<u32, u64>) {
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("C", 2), ("O", 3), ("O", 4), ("C", 5), ("C", 6)];
+    let left = molecule(
+        &mut doc,
+        &atoms,
+        &[(1, 5, 1), (5, 3, 2), (5, 6, 1), (6, 4, 2), (6, 2, 1)],
+    );
+    let right = molecule(
+        &mut doc,
+        &atoms,
+        &[(1, 5, 2), (5, 3, 1), (5, 6, 1), (6, 4, 1), (6, 2, 2)],
+    );
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [(1, 0., 0.), (2, 2., 0.), (3, 0., 1.), (4, 0., -1.)] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    (doc, arrow, left)
+}
+
+#[test]
+fn a_near_tie_between_different_transfers_is_a_guess_until_one_is_pinned() {
+    let (doc, arrow, left) = tied_transfers();
+    let plan = plan(&doc, arrow).unwrap();
+    let solved = pin_transfers(&doc, arrow, &plan, &[]).unwrap();
+    assert_eq!(
+        solved.moves, plan.hydrogen_moves,
+        "no pins keep least motion"
+    );
+    assert!(
+        solved.ambiguous.is_some(),
+        "a 1,3 or a 1,4 shift fit equally"
+    );
+
+    // Pinning the other pairing for C1 leaves C2 only O3.
+    let pinned = pin_transfers(&doc, arrow, &plan, &[(left[&1], left[&4])]).unwrap();
+    assert_eq!(pinned.moves, [(left[&1], left[&4]), (left[&2], left[&3])]);
+    assert_eq!(pinned.ambiguous, None);
+
+    // Drawn apart, least motion is clear.
+    let mut clear = doc.clone();
+    clear.atom_mut(left[&3]).unwrap().position = Point::new(2., 1.);
+    let plan = super::plan(&clear, arrow).unwrap();
+    assert_eq!(
+        pin_transfers(&clear, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
+}
+
+#[test]
+fn pins_that_do_not_fit_name_the_side_without_room() {
+    let (doc, arrow, left) = tied_transfers();
+    let plan = plan(&doc, arrow).unwrap();
+    let refused = |pins: &[(u64, u64)]| pin_transfers(&doc, arrow, &plan, pins).unwrap_err();
+    let refusal = |donor, pinned| PinRefusal { donor, pinned };
+    assert_eq!(refused(&[(left[&3], left[&4])]), (0, refusal(true, false)));
+    assert_eq!(refused(&[(left[&1], left[&5])]), (0, refusal(false, false)));
+    assert_eq!(
+        refused(&[(left[&1], left[&3]), (left[&1], left[&4])]),
+        (1, refusal(true, true))
+    );
+    assert_eq!(
+        refused(&[(left[&1], left[&3]), (left[&2], left[&3])]),
+        (1, refusal(false, true))
+    );
+}
+
+#[test]
+fn transfers_tied_by_bond_changes_are_a_guess_even_in_a_symmetric_ring() {
+    // Cyclobutane-1,3-dione to its bis-enol. C2→O5 with C4→O6 keeps each
+    // H next to the C=C it forms; the crossed pair does not. The ring's
+    // symmetry maps each route onto itself, never one onto the other.
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("C", 2), ("C", 3), ("C", 4), ("O", 5), ("O", 6)];
+    let left = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 1),
+            (2, 3, 1),
+            (3, 4, 1),
+            (4, 1, 1),
+            (1, 5, 2),
+            (3, 6, 2),
+        ],
+    );
+    let right = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 2),
+            (2, 3, 1),
+            (3, 4, 2),
+            (4, 1, 1),
+            (1, 5, 1),
+            (3, 6, 1),
+        ],
+    );
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [
+        (1, -1., 0.),
+        (2, 0., -1.),
+        (3, 1., 0.),
+        (4, 0., 1.),
+        (5, -2., 0.),
+        (6, 2., 0.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    assert!(
+        pin_transfers(&doc, arrow, &plan, &[])
+            .unwrap()
+            .ambiguous
+            .is_some()
+    );
+}
+
+#[test]
+fn symmetry_equivalent_transfers_are_not_a_guess() {
+    // Two ammonium groups each give one H to either of two geminal
+    // alkoxides. Swapping the oxygens maps one pairing onto the other.
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("N", 2), ("N", 3), ("O", 4), ("O", 5)];
+    let bonds = [(1, 2, 1), (1, 3, 1), (1, 4, 1), (1, 5, 1)];
+    let left = molecule(&mut doc, &atoms, &bonds);
+    let right = molecule(&mut doc, &atoms, &bonds);
+    for map in [2, 3] {
+        doc.atom_mut(left[&map]).unwrap().charge = 1;
+    }
+    for map in [4, 5] {
+        doc.atom_mut(left[&map]).unwrap().charge = -1;
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [
+        (1, 0., 0.),
+        (2, -1., 0.),
+        (3, 1., 0.),
+        (4, 0., 1.),
+        (5, 0., -1.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
+
+    // Map numbers of another drawing on the page belong to it alone.
+    for (element, map) in [("N", 2), ("O", 4)] {
+        let other = doc.add_atom(element, Point::new(10., 10. * map as f32));
+        let atom = doc.atom_mut(other).unwrap();
+        atom.map_num = map;
+        atom.charge = 1;
+    }
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
+}
+
+/// C1 and C2 drawn on a line with O3 and O4: x = 0, 3 and −2, 1.
+fn line_transfers(o4: f32) -> (Document, u64, BTreeMap<u32, u64>) {
+    let (mut doc, arrow, left) = tied_transfers();
+    for (map, x) in [(1, 0.), (2, 3.), (3, -2.), (4, o4)] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, 0.);
+    }
+    (doc, arrow, left)
+}
+
+#[test]
+fn least_motion_is_the_shortest_total_route_not_the_nearest_pair_first() {
+    // Nearest pair first sends C1 to O4 and C2 the long way (1 + 25); the
+    // shortest total sends both 2 units (4 + 4).
+    let (doc, arrow, left) = line_transfers(1.);
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(
+        plan.hydrogen_moves,
+        [(left[&1], left[&3]), (left[&2], left[&4])]
+    );
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
+}
+
+#[test]
+fn a_small_redraw_keeps_the_guess_unless_the_ratio_crosses_the_threshold() {
+    let ambiguous = |o4: f32| {
+        let (doc, arrow, _) = line_transfers(o4);
+        let plan = plan(&doc, arrow).unwrap();
+        pin_transfers(&doc, arrow, &plan, &[])
+            .unwrap()
+            .ambiguous
+            .is_some()
+    };
+    // O4 at x = 1 is clear: the routes cost 4 + 4 and 1 + 25.
+    assert!(!ambiguous(1.));
+    assert!(!ambiguous(1.05));
+    // O4 at x = −2 sits on O3, so both routes cost 29; at −1.95 they cost
+    // 28.5 and 28.8.
+    assert!(ambiguous(-2.));
+    assert!(ambiguous(-1.95));
+}
+
+#[test]
+fn too_many_routes_to_check_ask_for_a_pin() {
+    let (doc, arrow, _) = tied_transfers();
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(
+        transfers::pin_transfers_within(&doc, arrow, &plan, &[], 1)
+            .unwrap()
+            .ambiguous,
+        Some(Ambiguity::TooMany)
+    );
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        Some(Ambiguity::NearTie)
+    );
+}
+
 #[test]
 fn one_pair_is_emitted_per_hydrogen() {
     let mut doc = Document::default();
@@ -376,22 +685,58 @@ fn unmapped_counts_cover_both_sides() {
     );
 }
 
+/// Cl⁻ + CH₃Br → CH₃Cl + Br⁻ starts from both reactants: C–Cl forms and
+/// C–Br breaks. Grouping two molecules in one participant counts them apart.
 #[test]
-fn two_to_two_is_unsupported_even_when_components_share_one_participant() {
+fn two_to_two_starts_from_both_reactants() {
+    let mut doc = Document::default();
+    let chloride = molecule(&mut doc, &[("Cl", 1)], &[]);
+    let methyl_bromide = molecule(&mut doc, &[("C", 2), ("Br", 3)], &[(2, 3, 1)]);
+    let methyl_chloride = molecule(&mut doc, &[("Cl", 1), ("C", 2)], &[(1, 2, 1)]);
+    let bromide = molecule(&mut doc, &[("Br", 3)], &[]);
+    doc.atom_mut(chloride[&1]).unwrap().charge = -1;
+    doc.atom_mut(bromide[&3]).unwrap().charge = -1;
+    let arrow = assign(
+        &mut doc,
+        &[&chloride, &methyl_bromide],
+        &[&methyl_chloride, &bromide],
+    );
+    let planned = plan(&doc, arrow).unwrap();
+    assert_eq!(planned.start, Side::Reactant);
+    assert_eq!(planned.shape, (2, 2));
+    let mut start = planned.start_atoms.clone();
+    start.sort_unstable();
+    assert_eq!(
+        start,
+        [chloride[&1], methyl_bromide[&2], methyl_bromide[&3]]
+    );
+    assert_eq!(planned.form, [(chloride[&1], methyl_bromide[&2])]);
+    assert_eq!(planned.break_, [(methyl_bromide[&2], methyl_bromide[&3])]);
+    let grouped = doc.reactions[0].products.pop().unwrap();
+    doc.reactions[0].products[0].atoms.extend(grouped.atoms);
+    assert_eq!(plan(&doc, arrow).map(|p| p.shape), Ok((2, 2)));
+}
+
+/// Three molecules on a side stay out of reach.
+#[test]
+fn three_molecules_on_a_side_are_unsupported() {
     let mut doc = Document::default();
     let a = molecule(&mut doc, &[("C", 1)], &[]);
     let b = molecule(&mut doc, &[("O", 2)], &[]);
-    let c = molecule(&mut doc, &[("C", 1)], &[]);
-    let d = molecule(&mut doc, &[("O", 2)], &[]);
-    let arrow = assign(&mut doc, &[&a, &b], &[&c, &d]);
-    let expected = Err(TsPlanError::Shape {
-        reactants: 2,
-        products: 2,
-    });
-    assert_eq!(plan(&doc, arrow), expected);
-    let grouped = doc.reactions[0].products.pop().unwrap();
-    doc.reactions[0].products[0].atoms.extend(grouped.atoms);
-    assert_eq!(plan(&doc, arrow), expected);
+    let c = molecule(&mut doc, &[("N", 3)], &[]);
+    let d = molecule(
+        &mut doc,
+        &[("C", 1), ("O", 2), ("N", 3)],
+        &[(1, 2, 1), (2, 3, 1)],
+    );
+    let arrow = assign(&mut doc, &[&a, &b, &c], &[&d]);
+    assert_eq!(
+        plan(&doc, arrow),
+        Err(TsPlanError::Shape {
+            reactants: 3,
+            products: 1,
+        })
+    );
 }
 
 #[test]
@@ -492,4 +837,534 @@ fn unsupported_drawing_features_fail_before_planning() {
             Err(TsPlanError::Unsupported(_))
         ));
     }
+}
+
+#[test]
+fn every_moving_hydrogen_gets_a_partner_even_far_from_the_rest() {
+    let (mut doc, arrow, left) = tied_transfers();
+    for (map, x, y) in [
+        (1, 28.000_002, 5000.),
+        (2, 28., 28.),
+        (3, 0., 0.),
+        (4, 28., 0.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2, "{:?}", plan.hydrogen_moves);
+}
+
+/// Cyclobutane-1,3-dione to its bis-enol, drawn so either pairing of the
+/// two CH₂ with the two O is equally short.
+fn dione_to_bis_enol() -> (Document, u64, BTreeMap<u32, u64>) {
+    let mut doc = Document::default();
+    let atoms = [("C", 1), ("C", 2), ("C", 3), ("C", 4), ("O", 5), ("O", 6)];
+    let ring = [
+        (1, 2, 1),
+        (2, 3, 1),
+        (3, 4, 1),
+        (4, 1, 1),
+        (1, 5, 2),
+        (3, 6, 2),
+    ];
+    let left = molecule(&mut doc, &atoms, &ring);
+    let right = molecule(
+        &mut doc,
+        &atoms,
+        &[
+            (1, 2, 2),
+            (2, 3, 1),
+            (3, 4, 2),
+            (4, 1, 1),
+            (1, 5, 1),
+            (3, 6, 1),
+        ],
+    );
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [
+        (1, -1., 0.),
+        (2, 0., -1.),
+        (3, 1., 0.),
+        (4, 0., 1.),
+        (5, -2., 0.),
+        (6, 2., 0.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    (doc, arrow, left)
+}
+
+#[test]
+fn the_symmetry_check_reads_this_arrows_products_not_a_siblings() {
+    let (mut doc, arrow, left) = dione_to_bis_enol();
+    // A second arrow from the same dione to an unchanged copy, listed first.
+    let atoms = [("C", 1), ("C", 2), ("C", 3), ("C", 4), ("O", 5), ("O", 6)];
+    let ring = [
+        (1, 2, 1),
+        (2, 3, 1),
+        (3, 4, 1),
+        (4, 1, 1),
+        (1, 5, 2),
+        (3, 6, 2),
+    ];
+    let copy = molecule(&mut doc, &atoms, &ring);
+    let sibling = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        sibling,
+        Point::new(0., 50.),
+        Point::new(100., 50.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(sibling);
+    reaction.reactants = vec![Participant {
+        atoms: left.values().copied().collect(),
+        coefficient: 1,
+    }];
+    reaction.products = vec![Participant {
+        atoms: copy.values().copied().collect(),
+        coefficient: 1,
+    }];
+    doc.reactions.insert(0, reaction);
+    let plan = plan(&doc, arrow).unwrap();
+    assert!(
+        pin_transfers(&doc, arrow, &plan, &[])
+            .unwrap()
+            .ambiguous
+            .is_some()
+    );
+}
+
+/// A centre with four alkene arms: two end in N⁺H₃, which each give one H,
+/// two in O⁻, which each take one. Every N is as far from every O. The
+/// reactant is drawn without stereo, the product all on one line.
+fn four_arms() -> (Document, u64, BTreeMap<u32, u64>, BTreeMap<u32, u64>) {
+    let mut doc = Document::default();
+    let elements = [
+        ("C", 1),
+        ("C", 2),
+        ("C", 3),
+        ("N", 4),
+        ("C", 5),
+        ("C", 6),
+        ("N", 7),
+        ("C", 8),
+        ("C", 9),
+        ("O", 10),
+        ("C", 11),
+        ("C", 12),
+        ("O", 13),
+    ];
+    let bonds = [
+        (1, 2, 1),
+        (2, 3, 2),
+        (3, 4, 1),
+        (1, 5, 1),
+        (5, 6, 2),
+        (6, 7, 1),
+        (1, 8, 1),
+        (8, 9, 2),
+        (9, 10, 1),
+        (1, 11, 1),
+        (11, 12, 2),
+        (12, 13, 1),
+    ];
+    let left = molecule(&mut doc, &elements, &bonds);
+    let right = molecule(&mut doc, &elements, &bonds);
+    for map in [4, 7] {
+        doc.atom_mut(left[&map]).unwrap().charge = 1;
+    }
+    for map in [10, 13] {
+        doc.atom_mut(left[&map]).unwrap().charge = -1;
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [
+        (1, 0., 0.),
+        (2, -10., 0.),
+        (3, -25., 0.),
+        (4, -40., 0.),
+        (5, 10., 0.),
+        (6, 25., 0.),
+        (7, 40., 0.),
+        (8, 0., 10.),
+        (9, 0., 25.),
+        (10, 0., 40.),
+        (11, 0., -10.),
+        (12, 0., -25.),
+        (13, 0., -40.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    (doc, arrow, left, right)
+}
+
+/// Draw the product arms Z, E, Z, E: no symmetry then swaps just one pair.
+fn draw_z_e_arms(doc: &mut Document, right: &BTreeMap<u32, u64>) {
+    for (map, x, y) in [
+        (1, 200., 0.),
+        (2, 210., 10.),
+        (3, 220., 30.),
+        (4, 200., 45.),
+        (5, 190., 10.),
+        (6, 180., 30.),
+        (7, 160., 20.),
+        (8, 210., -10.),
+        (9, 220., -30.),
+        (10, 200., -45.),
+        (11, 190., -10.),
+        (12, 180., -30.),
+        (13, 160., -20.),
+    ] {
+        doc.atom_mut(right[&map]).unwrap().position = Point::new(x, y);
+    }
+}
+
+/// The ambiguity of the four-arm reaction.
+fn four_arm_ambiguity(doc: &Document, arrow: u64) -> Option<Ambiguity> {
+    let plan = plan(doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    pin_transfers(doc, arrow, &plan, &[]).unwrap().ambiguous
+}
+
+#[test]
+fn product_e_z_tells_apart_routes_a_bare_graph_would_swap() {
+    let (mut doc, arrow, _, right) = four_arms();
+    assert_eq!(four_arm_ambiguity(&doc, arrow), None, "no stereo anywhere");
+    draw_z_e_arms(&mut doc, &right);
+    assert_eq!(four_arm_ambiguity(&doc, arrow), Some(Ambiguity::NearTie));
+}
+
+#[test]
+fn e_z_labels_count_even_when_the_drawing_shows_no_geometry() {
+    let (mut doc, arrow, _, right) = four_arms();
+    // Arms drawn on one line, labelled Z, E, Z, E.
+    for (double, carriers, label) in [
+        ((2, 3), (1, 4), "z"),
+        ((5, 6), (1, 7), "e"),
+        ((8, 9), (1, 10), "z"),
+        ((11, 12), (1, 13), "e"),
+    ] {
+        let (index, _) = doc
+            .bond_between(right[&double.0], right[&double.1])
+            .unwrap();
+        let bond = &mut doc.bonds[index];
+        bond.stereo = Some(label.into());
+        bond.stereo_atoms = vec![right[&carriers.0], right[&carriers.1]];
+        bond.stereo_authoritative = true;
+    }
+    assert_eq!(four_arm_ambiguity(&doc, arrow), Some(Ambiguity::NearTie));
+}
+
+#[test]
+fn unknown_double_bond_stereo_tells_routes_nothing() {
+    let (mut doc, arrow, _, right) = four_arms();
+    draw_z_e_arms(&mut doc, &right);
+    for double in [(2, 3), (5, 6), (8, 9), (11, 12)] {
+        let (index, _) = doc
+            .bond_between(right[&double.0], right[&double.1])
+            .unwrap();
+        doc.bonds[index].stereo = Some("any".into());
+    }
+    assert_eq!(four_arm_ambiguity(&doc, arrow), None);
+}
+
+#[test]
+fn an_exact_tie_picks_the_same_pairs_after_renumbering() {
+    let (mut doc, arrow, left) = tied_transfers();
+    let before = plan(&doc, arrow).unwrap().hydrogen_moves;
+    // O3 and O4 swap numbers on both sides.
+    let right: Vec<_> = doc.reactions[0].products[0].atoms.clone();
+    for atom in &mut doc.atoms {
+        let swapped = match atom.map_num {
+            3 => 4,
+            4 => 3,
+            other => other,
+        };
+        if left.values().any(|&id| id == atom.id) || right.contains(&atom.id) {
+            atom.map_num = swapped;
+        }
+    }
+    let mut after = plan(&doc, arrow).unwrap().hydrogen_moves;
+    let mut before = before;
+    before.sort_unstable();
+    after.sort_unstable();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn too_many_moving_hydrogens_name_the_count_and_the_limit() {
+    // 121 separate acetaldehydes, each to vinyl alcohol.
+    let mut doc = Document::default();
+    let mut sides = [Vec::new(), Vec::new()];
+    for unit in 0..121u32 {
+        let (a, b, o) = (3 * unit + 1, 3 * unit + 2, 3 * unit + 3);
+        let atoms = [("C", a), ("C", b), ("O", o)];
+        sides[0].push(molecule(&mut doc, &atoms, &[(a, b, 1), (b, o, 2)]));
+        sides[1].push(molecule(&mut doc, &atoms, &[(a, b, 2), (b, o, 1)]));
+    }
+    let [left, right] = sides;
+    let arrow = assign(
+        &mut doc,
+        &left.iter().collect::<Vec<_>>(),
+        &right.iter().collect::<Vec<_>>(),
+    );
+    let error = map_review(&doc, arrow).err().unwrap();
+    assert_eq!(error.to_string(), "121 hydrogens move; the limit is 120");
+}
+
+#[test]
+fn plain_bonds_have_no_direction() {
+    // The geminal alkoxide case, numbered so the centre falls between its
+    // neighbours: atom order must not tell the two N or the two O apart.
+    let mut doc = Document::default();
+    let atoms = [("N", 1), ("O", 2), ("C", 3), ("N", 4), ("O", 5)];
+    let bonds = [(3, 1, 1), (3, 2, 1), (3, 4, 1), (3, 5, 1)];
+    let left = molecule(&mut doc, &atoms, &bonds);
+    let right = molecule(&mut doc, &atoms, &bonds);
+    for map in [1, 4] {
+        doc.atom_mut(left[&map]).unwrap().charge = 1;
+    }
+    for map in [2, 5] {
+        doc.atom_mut(left[&map]).unwrap().charge = -1;
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    for (map, x, y) in [
+        (3, 0., 0.),
+        (1, -1., 0.),
+        (4, 1., 0.),
+        (2, 0., 1.),
+        (5, 0., -1.),
+    ] {
+        doc.atom_mut(left[&map]).unwrap().position = Point::new(x, y);
+    }
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        None
+    );
+}
+
+#[test]
+fn a_hundred_and_twenty_transfers_are_solved_fast_or_declined() {
+    // 120 separate acetaldehydes, each to vinyl alcohol.
+    let mut doc = Document::default();
+    let mut sides = [Vec::new(), Vec::new()];
+    for unit in 0..120u32 {
+        let atoms = [
+            ("C", 3 * unit + 1),
+            ("C", 3 * unit + 2),
+            ("O", 3 * unit + 3),
+        ];
+        let (a, b, o) = (3 * unit + 1, 3 * unit + 2, 3 * unit + 3);
+        let left = molecule(&mut doc, &atoms, &[(a, b, 1), (b, o, 2)]);
+        let right = molecule(&mut doc, &atoms, &[(a, b, 2), (b, o, 1)]);
+        for (side, molecule) in sides.iter_mut().zip([left, right]) {
+            for (index, (_, &id)) in molecule.iter().enumerate() {
+                let x = 100. * unit as f32 + 28. * index as f32;
+                doc.atom_mut(id).unwrap().position = Point::new(x, 0.);
+            }
+            side.push(molecule);
+        }
+    }
+    let [left, right] = sides;
+    let arrow = assign(
+        &mut doc,
+        &left.iter().collect::<Vec<_>>(),
+        &right.iter().collect::<Vec<_>>(),
+    );
+    let start = std::time::Instant::now();
+    let review = map_review(&doc, arrow).unwrap();
+    assert_eq!(review.hydrogen_moves.len(), 120);
+    let plan = TsPlan {
+        start: Side::Reactant,
+        start_atoms: left.iter().flat_map(|m| m.values().copied()).collect(),
+        mapped: Vec::new(),
+        mapped_hydrogens: Vec::new(),
+        dihydrogen: None,
+        form: Vec::new(),
+        break_: Vec::new(),
+        hydrogen_moves: review.hydrogen_moves,
+        shape: (120, 120),
+        drawn_charges: (0, 0),
+        atoms: 0,
+    };
+    let solved = pin_transfers(&doc, arrow, &plan, &[]).unwrap();
+    let elapsed = start.elapsed();
+    assert_eq!(solved.moves.len(), 120);
+    assert!(
+        elapsed < std::time::Duration::from_millis(100)
+            || solved.ambiguous == Some(Ambiguity::TooMany),
+        "{elapsed:?}, {:?}",
+        solved.ambiguous
+    );
+}
+
+#[test]
+fn crossed_double_bonds_drawn_from_either_end_tell_routes_nothing() {
+    let (mut doc, arrow, _, right) = four_arms();
+    draw_z_e_arms(&mut doc, &right);
+    for (index, double) in [(2, 3), (5, 6), (8, 9), (11, 12)].into_iter().enumerate() {
+        let (bond, _) = doc
+            .bond_between(right[&double.0], right[&double.1])
+            .unwrap();
+        let bond = &mut doc.bonds[bond];
+        bond.display = "wavy".into();
+        // One donor arm and one acceptor arm stored from the other end.
+        if index % 2 == 0 {
+            std::mem::swap(&mut bond.a, &mut bond.b);
+        }
+    }
+    assert_eq!(four_arm_ambiguity(&doc, arrow), None);
+}
+
+/// Like [`four_arms`], but each arm's double bond is in a cyclopropene
+/// (`ring`) or is the first bond of an allene; each double bond in the
+/// product is labelled Z, E, Z, E in turn.
+fn labelled_arms(ring: bool) -> (Document, u64) {
+    let mut doc = Document::default();
+    // Per arm: its first atom's map, the atoms after the centre, and bonds.
+    let mut atoms = vec![("C", 1)];
+    let mut bonds = Vec::new();
+    let mut labels = Vec::new();
+    for arm in 0..4u32 {
+        let base = 2 + 4 * arm;
+        let end = if arm < 2 { "N" } else { "O" };
+        let (first, second, third, fourth) = (base, base + 1, base + 2, base + 3);
+        if ring {
+            // C1–Ca=Cb–X with Cr closing Ca, Cb into a three-ring.
+            atoms.extend([("C", first), ("C", second), (end, third), ("C", fourth)]);
+            bonds.extend([
+                (1, first, 1),
+                (first, second, 2),
+                (second, third, 1),
+                (first, fourth, 1),
+                (second, fourth, 1),
+            ]);
+            labels.push(((first, second), (1, third)));
+        } else {
+            // C1–Ca=Cb=Cc–X.
+            atoms.extend([("C", first), ("C", second), ("C", third), (end, fourth)]);
+            bonds.extend([
+                (1, first, 1),
+                (first, second, 2),
+                (second, third, 2),
+                (third, fourth, 1),
+            ]);
+            labels.push(((first, second), (1, third)));
+        }
+    }
+    let left = molecule(&mut doc, &atoms, &bonds);
+    let right = molecule(&mut doc, &atoms, &bonds);
+    let ends: Vec<u32> = (0..4u32)
+        .map(|arm| 2 + 4 * arm + if ring { 2 } else { 3 })
+        .collect();
+    for (arm, &end) in ends.iter().enumerate() {
+        doc.atom_mut(left[&end]).unwrap().charge = if arm < 2 { 1 } else { -1 };
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    // Reactant arms point along the four axes, each the same drawing turned.
+    for (arm, (dx, dy)) in [(-1., 0.), (1., 0.), (0., 1.), (0., -1.)]
+        .into_iter()
+        .enumerate()
+    {
+        let base = 2 + 4 * arm as u32;
+        let along = if ring {
+            [10., 25., 40., 0.]
+        } else {
+            [10., 20., 30., 40.]
+        };
+        for (offset, distance) in along.into_iter().enumerate() {
+            let (mut x, mut y) = (dx * distance, dy * distance);
+            if ring && offset == 3 {
+                // The ring atom sits beside the double bond.
+                (x, y) = (dx * 17. - dy * 8., dy * 17. + dx * 8.);
+            }
+            doc.atom_mut(left[&(base + offset as u32)])
+                .unwrap()
+                .position = Point::new(x, y);
+        }
+    }
+    doc.atom_mut(left[&1]).unwrap().position = Point::new(0., 0.);
+    for (((a, b), (x, y)), label) in labels.into_iter().zip(["z", "e", "z", "e"]) {
+        let (index, _) = doc.bond_between(right[&a], right[&b]).unwrap();
+        let bond = &mut doc.bonds[index];
+        bond.stereo = Some(label.into());
+        bond.stereo_atoms = vec![right[&x], right[&y]];
+        bond.stereo_authoritative = true;
+    }
+    (doc, arrow)
+}
+
+#[test]
+fn e_z_labels_on_small_ring_or_cumulene_bonds_tell_routes_nothing() {
+    for ring in [true, false] {
+        let (doc, arrow) = labelled_arms(ring);
+        assert_eq!(four_arm_ambiguity(&doc, arrow), None, "ring: {ring}");
+    }
+}
+
+/// Four stereocentre arms on one carbon, C1–C*(F)(Cl)–X: two end in N⁺H₃,
+/// which each give one H, two in O⁻, which each take one. Within each pair
+/// the arms differ only in R or S.
+#[test]
+fn arms_that_differ_only_in_r_or_s_are_told_apart() {
+    let mut doc = Document::default();
+    let mut atoms = vec![("C", 1)];
+    let mut bonds = Vec::new();
+    for arm in 0..4u32 {
+        let base = 2 + 4 * arm;
+        let end = if arm < 2 { "N" } else { "O" };
+        atoms.extend([
+            ("C", base),
+            ("F", base + 1),
+            ("Cl", base + 2),
+            (end, base + 3),
+        ]);
+        bonds.extend([
+            (1, base, 1),
+            (base, base + 1, 1),
+            (base, base + 2, 1),
+            (base, base + 3, 1),
+        ]);
+    }
+    let left = molecule(&mut doc, &atoms, &bonds);
+    let right = molecule(&mut doc, &atoms, &bonds);
+    for arm in 0..4u32 {
+        let end = 2 + 4 * arm + 3;
+        doc.atom_mut(left[&end]).unwrap().charge = if arm < 2 { 1 } else { -1 };
+    }
+    let arrow = assign(&mut doc, &[&left], &[&right]);
+    let draw = |doc: &mut Document, side: &BTreeMap<u32, u64>, x0: f32| {
+        doc.atom_mut(side[&1]).unwrap().position = Point::new(x0, 0.);
+        for (arm, (dx, dy)) in [(-1., 0.), (1., 0.), (0., 1.), (0., -1.)]
+            .into_iter()
+            .enumerate()
+        {
+            let base = 2 + 4 * arm as u32;
+            let (px, py) = (-dy, dx);
+            // Every C–F bond is wedged; arms 1 and 3 draw F and Cl on
+            // swapped sides, so only their configuration differs.
+            let flip = if arm % 2 == 0 { 1. } else { -1. };
+            for (offset, (along, across)) in
+                [(20., 0.), (20., 10. * flip), (20., -10. * flip), (40., 0.)]
+                    .into_iter()
+                    .enumerate()
+            {
+                doc.atom_mut(side[&(base + offset as u32)])
+                    .unwrap()
+                    .position = Point::new(x0 + dx * along + px * across, dy * along + py * across);
+            }
+            let (index, _) = doc.bond_between(side[&base], side[&(base + 1)]).unwrap();
+            doc.bonds[index].display = "wedge".into();
+        }
+    };
+    draw(&mut doc, &left, 0.);
+    draw(&mut doc, &right, 200.);
+    let plan = plan(&doc, arrow).unwrap();
+    assert_eq!(plan.hydrogen_moves.len(), 2);
+    assert_eq!(
+        pin_transfers(&doc, arrow, &plan, &[]).unwrap().ambiguous,
+        Some(Ambiguity::NearTie)
+    );
 }

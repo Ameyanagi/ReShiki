@@ -46,6 +46,20 @@ class CopyLintTest(unittest.TestCase):
         # Only the first line shows in the status bar.
         self.assertEqual(problems(f'self.status = format!("Copied\\n{"x" * 70}");'), [])
 
+    def test_reports_hard_coded_shortcut_labels(self):
+        for shortcut in ["⌘Z", "⇧Enter", "⌥←", "⌃Tab", "Cmd+Z"]:
+            with self.subTest(shortcut=shortcut):
+                self.assertIn(
+                    "format shortcut labels for the platform",
+                    problems(f'let hint = "{shortcut} undoes";')[0],
+                )
+
+    def test_allows_shortcut_symbols_in_formatters_search_and_tests(self):
+        for path in ["src/app/shortcuts.rs", "src/app/help/search.rs", "src/platform.rs"]:
+            self.assertEqual(problems('let symbol = "⌥";', Path(path)), [])
+            self.assertEqual(len(problems('let hint = "⌥ drag";', Path(path))), 1)
+        self.assertEqual(problems('// "⌘Z" in docs\n#[cfg(test)]\nmod tests { let s = "⌘Z"; }'), [])
+
     def test_measures_constant_and_conditional_statuses(self):
         long = "x" * 61
         found = problems(
@@ -106,6 +120,7 @@ class CopyLintTest(unittest.TestCase):
         )
         self.assertTrue(copy_lint.is_test_file(Path("src/app/context_menu/tests.rs")))
         self.assertTrue(copy_lint.is_test_file(Path("src/app/workspace/model_face_qa.rs")))
+        self.assertTrue(copy_lint.is_test_file(Path("src/app/workspace/layout_snapshots.rs")))
         self.assertFalse(copy_lint.is_test_file(Path("src/app/context_menu.rs")))
 
 

@@ -83,6 +83,13 @@ impl<'a> AttachmentInk<'a> {
     pub(crate) fn segment(&self, index: usize, faces: &FaceIndex<'_>) -> Option<(Point, Point)> {
         bond_segment_with_faces(faces, faces.doc().bonds.get(index)?, self.opacity())
     }
+    pub(crate) fn side_rail(
+        &self,
+        index: usize,
+        faces: &FaceIndex<'_>,
+    ) -> Option<Option<projected_bonds::RailDepth>> {
+        measured_side_rail(faces, faces.doc().bonds.get(index)?, self.opacity())
+    }
     pub(crate) fn label_hit(&self, p: Point, radius: f32) -> Option<u64> {
         let isotopes = HydrogenIsotopeLabels::new(&self.drawn);
         self.doc
@@ -163,7 +170,7 @@ impl<'a> AttachmentInk<'a> {
     }
 }
 
-fn rendered_bond_parts(
+pub(super) fn rendered_bond_parts(
     doc: &Document,
     opacity: &crate::rear_opacity::Paint,
 ) -> Vec<Vec<Primitive>> {
@@ -174,14 +181,24 @@ fn rendered_bond_parts(
     // eligible. The one-time result is shared by all candidate bonds of this
     // pointer/commit query.
     let inputs = BondInputs::from_drawn(doc, opacity, Resolve::Scene);
-    let rings = push_ring_strokes(&mut Vec::new(), inputs.doc(), opacity);
+    let cage = cage_bonds::CageBonds::new(doc, opacity);
     let pass = BondPass::new(&inputs);
+    let cage_ink = cage.ink(&pass.faces, opacity);
+    let rings = push_ring_strokes(&mut Vec::new(), inputs.doc(), opacity, &cage, &cage_ink);
     let doc = pass.doc;
     let scene = pass.scene(&doc.drawing_style, &rings, opacity);
     doc.bonds
         .iter()
         .enumerate()
         .map(|(index, bond)| {
+            if cage.contains(bond) {
+                let gaps = rings
+                    .crossing_gaps
+                    .get(index)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                return cage_crossings::bond_parts(&cage_ink, index, gaps);
+            }
             let mut parts = Vec::new();
             let mut joined = Default::default();
             if doc.bond_drawn(bond.a, bond.b) {
@@ -216,6 +233,9 @@ fn intersects_fraction(part: &Primitive, origin: Point, axis: Point, at: f32) ->
         Primitive::Opacity { alpha, primitive } => {
             *alpha > 0. && intersects_fraction(primitive, origin, axis, at)
         }
+        Primitive::MoLevel { primitives, .. } => primitives
+            .iter()
+            .any(|p| intersects_fraction(p, origin, axis, at)),
         Primitive::Line(a, b, width) => *width > 0. && range(&[*a, *b], *width * 0.5),
         Primitive::Polygon(points) => signed_area(points).abs() > 1e-10 && range(points, 0.),
         Primitive::Path {

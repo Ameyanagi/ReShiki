@@ -47,11 +47,23 @@ NAME = re.compile(r"\b[A-Z][A-Z0-9_]+\b")
 PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 CONTINUATION = re.compile(r"\\\n\s*")
 TEST_MODULE = re.compile(r"#\[cfg\(test\)\]\s*mod \w+\s*\{")
+SHORTCUT_SYMBOL = re.compile(r"[⌘⇧⌥⌃]|\bCmd\b")
+# The formatters emit these individual symbols. Help also accepts them in queries.
+SHORTCUT_LITERALS = {
+    Path("src/app/shortcuts.rs"): {"⌘", "⇧", "⌥", "⌃"},
+    Path("src/app/help/search.rs"): {"⌘", "⇧", "⌥", "⌃"},
+    Path("src/platform.rs"): {"⌥"},
+}
 
 
 def is_test_file(path: Path) -> bool:
     name = path.name
-    return "tests" in path.parts or name == "tests.rs" or name.endswith(("_tests.rs", "_qa.rs"))
+    return (
+        "tests" in path.parts
+        or "layout_snapshots" in path.parts
+        or name in {"tests.rs", "layout_snapshots.rs"}
+        or name.endswith(("_tests.rs", "_qa.rs"))
+    )
 
 
 def app_code(text: str) -> str:
@@ -125,11 +137,14 @@ def problems(path: Path, text: str, shared: dict[str, str] | None = None):
     """Rule breaks in one file; `shared` holds string constants from other files."""
     code = app_code(text)
     named = {**(shared or {}), **constants(code)}
+    shortcut_literals = SHORTCUT_LITERALS.get(path, ())
 
     def line(offset: int) -> int:
         return code.count("\n", 0, offset) + 1
 
     for offset, literal in literals(code):
+        if SHORTCUT_SYMBOL.search(literal) and literal not in shortcut_literals:
+            yield line(offset), f"format shortcut labels for the platform: {literal!r}"
         for pattern, rule in RULES:
             found = pattern.search(literal)
             if found:
@@ -166,8 +181,9 @@ def main() -> int:
         shared.update(constants(app_code(text)))
     found = 0
     for path, text in texts.items():
-        for number, message in problems(path, text, shared):
-            print(f"{path.relative_to(ROOT)}:{number}: {message}")
+        relative = path.relative_to(ROOT)
+        for number, message in problems(relative, text, shared):
+            print(f"{relative}:{number}: {message}")
             found += 1
     if found:
         print(f"{found} app text problems; see docs/writing-style.md#app-text", file=sys.stderr)

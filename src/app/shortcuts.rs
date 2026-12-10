@@ -39,6 +39,13 @@ pub(super) fn label(message: &Message) -> Option<String> {
     binding(message).map(|(mods, key)| keys(mods, key))
 }
 
+const UNDO: (Modifiers, &str) = (Modifiers::COMMAND, "Z");
+
+pub(super) fn undo_key() -> String {
+    let (mods, key) = UNDO;
+    keys(mods, key)
+}
+
 pub(super) use super::file_shortcuts::TabKey;
 
 /// The keys of a document tab command, as `keys` shows them.
@@ -65,7 +72,7 @@ pub(super) fn rotation_keys() -> String {
 /// Enter, Delete). An empty key gives the modifiers alone, as in "⌥ drag".
 /// `Modifiers::COMMAND` is ⌘ on a Mac, also in a browser, and Ctrl elsewhere;
 /// `platform::control_modifier` is ⌃.
-pub(super) fn keys(mods: Modifiers, key: &str) -> String {
+pub(crate) fn keys(mods: Modifiers, key: &str) -> String {
     let mac = crate::platform::mac();
     let key = match key {
         "Enter" if mac => "↩",
@@ -143,7 +150,7 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
         Message::Printing(super::printing::Action::Start(reshiki::printing::Scope::Document)) => {
             (command, "P")
         }
-        Message::Undo => (command, "Z"),
+        Message::Undo => UNDO,
         Message::Redo => (shift, "Z"),
         Message::Copy(cut) => (command, if *cut { "X" } else { "C" }),
         Message::Paste => (command, "V"),
@@ -187,6 +194,7 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
                     Action::Toggle => "F8",
                     // Keys of the keyboard drawing mode, through `keyboard_context_key`.
                     Action::Mark => "[",
+                    Action::ClearMark => "Esc",
                     Action::Connect => "]",
                     Action::Coordinate => "}",
                     _ => return None,

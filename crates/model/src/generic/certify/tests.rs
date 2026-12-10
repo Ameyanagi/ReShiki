@@ -488,3 +488,40 @@ fn prepared_union_publication_inherits_claims_without_identity_and_rejects_tampe
     assert_eq!(doc.molecule_names.len(), 3);
     assert_eq!(source, before);
 }
+#[test]
+fn a_copied_pair_anchor_whose_atom_ids_swap_order_certifies() {
+    use crate::arrow_anchors::{Pick, Target, create};
+    use crate::arrows::{ArrowStyle, Preset};
+    let mut source = Document::default();
+    let a = source.add_atom("C", Point::new(0., 0.));
+    let b = source.add_atom("C", Point::new(100., 0.));
+    let c = source.add_atom("C", Point::new(200., 80.));
+    let e = source.add_atom("C", Point::new(300., 80.));
+    source.add_bond(a, b, 2, "plain");
+    create(
+        &mut source,
+        &Pick::Bond {
+            a,
+            b,
+            fraction: 0.5,
+        },
+        &Pick::Pair { a: c, b: e },
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    )
+    .unwrap();
+    // Stored in reverse, as a reopened file may be: the copy numbers `e` before `c`.
+    source.atoms.reverse();
+    let shift = Point::new(120., 80.);
+    let (part, map, _) =
+        crate::editing::preserved_append_part(&Document::default(), &source, shift).unwrap();
+    assert!(map[&e] < map[&c], "the pair's IDs swap order");
+    assert_eq!(
+        part.arrows[0].end_anchor.as_ref().unwrap().target,
+        Target::Pair {
+            a: map[&e],
+            b: map[&c]
+        }
+    );
+    certify_translation(&source, &part, &map, shift).unwrap();
+}

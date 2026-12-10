@@ -1,7 +1,7 @@
 use super::{
     args::{
-        Calc, CalcTask, Calculate, Compose, Convert, Export, Input, Labels, Name, Output,
-        PredictNmr, Preview, ReadOutput, Render, Schema, Skill, Source, SvgText, Ts, parse,
+        Calc, CalcTask, Calculate, Compose, Convert, CubeRequest, Export, Input, Labels, Name,
+        Output, PredictNmr, Preview, ReadOutput, Render, Schema, Skill, Source, SvgText, Ts, parse,
     },
     *,
 };
@@ -78,6 +78,7 @@ async fn help_describes_one_command() {
     for (topic, usage) in [
         ("convert", "Usage: reshiki --cli convert "),
         ("render", "Usage: reshiki --cli render "),
+        ("render-orbital", "Usage: reshiki --cli render-orbital "),
         ("compose", "Usage: reshiki --cli compose "),
         ("analyze", "Usage: reshiki --cli analyze "),
         ("predict-nmr", "Usage: reshiki --cli predict-nmr "),
@@ -282,7 +283,7 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
     let (_, catalog, _) = call(&["help", "--json"]).await;
     let catalog: Value = serde_json::from_str(&catalog).unwrap();
     let reference = agent_reference();
-    for name in ["calc", "calculate", "ts"] {
+    for name in ["calc", "calculate", "conformers", "ts", "path-orbitals"] {
         assert!(
             !overview
                 .lines()
@@ -302,6 +303,15 @@ async fn featureless_discovery_and_agent_references_hide_xtb_commands() {
             assert!(out.is_empty());
         }
     }
+}
+
+#[cfg(not(feature = "xtb"))]
+#[tokio::test]
+async fn conformers_without_xtb_reports_unavailability() {
+    let (code, out, err) = call(&["conformers", "--smiles", "CCCCC", "-o", "out.xyz"]).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert_eq!(err, "reshiki: xTB is not included in this build\n");
 }
 
 #[cfg(unix)]
@@ -571,6 +581,361 @@ async fn version_prints_the_app_version_and_exits() {
 }
 
 #[test]
+fn render_orbital_parses_defaults_and_frontier_names() {
+    use args::OrbitalInput;
+    use reshiki_io::orbital_scene::{Pick, Theme};
+
+    let Command::RenderOrbital(default) =
+        parsed(&["render-orbital", "sample.RSK", "-o", "orbital.PNG"]).unwrap()
+    else {
+        panic!("render-orbital command");
+    };
+    assert_eq!(
+        default.input,
+        OrbitalInput::Native {
+            file: "sample.RSK".into(),
+            result: None,
+        }
+    );
+    assert_eq!(default.output, PathBuf::from("orbital.PNG"));
+    assert_eq!(default.png_size, Some(1200));
+    assert!(!default.force);
+    assert_eq!(default.shown.orbital, Pick::Name("HOMO".into()));
+    assert_eq!(default.shown.spin, None);
+    assert_eq!(default.shown.iso, 0.05);
+    assert!(matches!(default.view.theme, Theme::Light));
+    assert_eq!(default.view.background, None);
+    assert_eq!(default.view.rotation, None);
+    for (name, pick) in [
+        ("homo", Pick::Name("HOMO".into())),
+        ("Lumo", Pick::Name("LUMO".into())),
+        ("HOMO-1", Pick::Name("HOMO-1".into())),
+        ("homo−2", Pick::Name("HOMO-2".into())),
+        ("lumo+01", Pick::Name("LUMO+1".into())),
+        ("HOMO−0", Pick::Name("HOMO".into())),
+        ("1", Pick::Index(0)),
+        ("11", Pick::Index(10)),
+    ] {
+        let Command::RenderOrbital(command) = parsed(&[
+            "render-orbital",
+            "sample.rsk",
+            "--orbital",
+            name,
+            "-o",
+            "orbital.svg",
+        ])
+        .unwrap() else {
+            panic!("render-orbital command");
+        };
+        assert_eq!(command.shown.orbital, pick);
+    }
+}
+
+#[test]
+fn render_orbital_reuses_calc_options_for_xyz() {
+    let settings = [
+        "--method", "gxtb", "--charge", "-1", "--uhf", "1", "--alpb", "water",
+    ];
+    let Command::RenderOrbital(orbital) = parsed(
+        &[
+            &["render-orbital", "water.xyz", "-o", "homo.svg"][..],
+            &settings,
+        ]
+        .concat(),
+    )
+    .unwrap() else {
+        panic!("render-orbital command");
+    };
+    let Command::Calc(calc) =
+        parsed(&[&["calc", "water.xyz", "--task", "orbitals"][..], &settings].concat()).unwrap()
+    else {
+        panic!("calc command");
+    };
+    assert_eq!(orbital.input, args::OrbitalInput::Xyz(calc));
+}
+
+#[test]
+fn render_orbital_refuses_bad_options_at_parse_time() {
+    for flags in [
+        &["--orbital", "0"][..],
+        &["--orbital", "HOMO+1"],
+        &["--orbital", "LUMO-1"],
+        &["--orbital", "HOMO--1"],
+        &["--orbital", "HOMO-"],
+        &["--orbital", "-3"],
+        &["--spin", "gamma"],
+        &["--iso", "bad"],
+        &["--iso", "0.5"],
+        &["--iso", "NaN"],
+        &["--rotation", "0,0,0,0"],
+        &["--rotation", "inf,0,0,0"],
+        &["--result", "-1"],
+        &["--rotation", "1,0,0"],
+        &["--rotation", "1,0,0,0,0"],
+        &["--theme", "blue"],
+        &["--background", "#123"],
+        &["--background", "#abcdef0"],
+        &["--size", "0"],
+        &["--size", "-1"],
+        &["--size", "4097"],
+        &["--orbital"],
+    ] {
+        let tokens = [
+            &["render-orbital", "sample.rsk", "-o", "orbital.svg"][..],
+            flags,
+        ]
+        .concat();
+        assert!(parsed(&tokens).is_err(), "{tokens:?}");
+    }
+    for (flag, value) in [
+        ("--method", "gfn2"),
+        ("--charge", "0"),
+        ("--uhf", "0"),
+        ("--alpb", "water"),
+    ] {
+        assert_eq!(
+            parsed(&[
+                "render-orbital",
+                "sample.rsk",
+                "-o",
+                "orbital.svg",
+                flag,
+                value
+            ]),
+            Err(format!("{flag} is only for .xyz input"))
+        );
+    }
+    for tokens in [
+        &["render-orbital", "sample.rsk"][..],
+        &["render-orbital", "sample.rsk", "-o", "-"],
+        &["render-orbital", "sample.rsk", "-o", "orbital.pdf"],
+        &["render-orbital", "sample.cube", "-o", "orbital.svg"],
+        &[
+            "render-orbital",
+            "water.xyz",
+            "-o",
+            "orbital.svg",
+            "--result",
+            "0",
+        ],
+        &[
+            "render-orbital",
+            "water.xyz",
+            "-o",
+            "orbital.svg",
+            "--method",
+            "gfnff",
+        ],
+    ] {
+        assert!(parsed(tokens).is_err(), "{tokens:?}");
+    }
+}
+
+const BUTADIENE_RSK: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/io/tests/fixtures/orbital-scene/butadiene.rsk"
+);
+
+#[tokio::test]
+async fn render_orbital_renders_stored_rows_to_svg_and_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let svg = dir.path().join("homo.svg");
+    let svg_path = svg.to_str().unwrap();
+    let tokens = ["render-orbital", BUTADIENE_RSK, "-o", svg_path];
+    let (code, out, err) = call(&tokens).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(out.lines().count(), 1);
+    let info: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(info["file"], svg_path);
+    assert_eq!(info["orbital"], "HOMO");
+    assert!(info["spin"].is_null());
+    assert!(info["energy_ev"].is_number());
+    assert_eq!(info["iso"], 0.05);
+    assert_eq!(info["recomputed"], false);
+    assert_eq!(info["near_degenerate"], false);
+    let svg = std::fs::read_to_string(&svg).unwrap();
+    assert!(svg.starts_with("<svg"));
+    assert!(svg.matches("<path ").count() > 100);
+    assert!(!svg.contains("<rect"));
+
+    let (code, out, err) = call(&tokens).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert!(err.contains("pass --force to replace"), "{err}");
+    let (code, _, err) = call(&[tokens.as_slice(), &["--force", "--iso", "0.004"]].concat()).await;
+    assert_eq!(code, USAGE);
+    assert!(
+        err.contains("--iso must be a number from 0.005 to 0.2"),
+        "{err}"
+    );
+
+    let png = dir.path().join("homo.png");
+    let (code, out, err) = call(&[
+        "render-orbital",
+        BUTADIENE_RSK,
+        "-o",
+        png.to_str().unwrap(),
+        "--orbital",
+        "11",
+        "--size",
+        "192",
+        "--theme",
+        "dark",
+        "--rotation",
+        "1,1,0,0",
+        "--background",
+        "#112233",
+        "--result",
+        "0",
+    ])
+    .await;
+    assert_eq!(code, SUCCESS, "{err}");
+    let numeric: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(numeric["orbital"], "HOMO");
+    assert_eq!(numeric["energy_ev"], info["energy_ev"]);
+    let png = image::open(png).unwrap().to_rgba8();
+    assert_eq!(png.dimensions(), (192, 192));
+    assert_eq!(png.get_pixel(0, 0).0, [0x11, 0x22, 0x33, 0xff]);
+}
+
+/// Both refusals come before the xTB run, so an unread XYZ never reaches it.
+#[tokio::test]
+async fn render_orbital_checks_options_and_the_output_folder_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing").join("orbital.svg");
+    let (code, out, err) = call(&[
+        "render-orbital",
+        "unread.xyz",
+        "-o",
+        missing.to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert!(err.contains("missing is not a directory"), "{err}");
+    let output = dir.path().join("orbital.svg");
+    let (code, _, err) = call(&[
+        "render-orbital",
+        "unread.xyz",
+        "-o",
+        output.to_str().unwrap(),
+        "--iso",
+        "0.5",
+    ])
+    .await;
+    assert_eq!(code, USAGE);
+    assert!(
+        err.contains("--iso must be a number from 0.005 to 0.2"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn render_orbital_prefers_a_result_with_rows_and_names_orbitals_as_the_flag_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut doc =
+        crate::document::Document::from_native_file(&std::fs::read(BUTADIENE_RSK).unwrap())
+            .unwrap();
+    // A light result without rows ahead of the full one.
+    let full = &doc.science.results[0];
+    let light = reshiki_model::science::Stored::new(
+        full.attachment,
+        false,
+        std::sync::Arc::new(full.result.light(&[])),
+    );
+    doc.science.results.insert(0, light);
+    let file = dir.path().join("two.rsk");
+    std::fs::write(&file, doc.file_json().unwrap()).unwrap();
+    let file = file.to_str().unwrap();
+    let output = dir.path().join("orbital.svg");
+    let output = output.to_str().unwrap();
+
+    let (code, out, err) =
+        call(&["render-orbital", file, "-o", output, "--orbital", "lumo+0"]).await;
+    assert_eq!(code, SUCCESS, "{err}");
+    let info: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(info["orbital"], "LUMO");
+    assert_eq!(info["recomputed"], false);
+
+    let (code, _, err) = call(&[
+        "render-orbital",
+        file,
+        "-o",
+        output,
+        "--force",
+        "--spin",
+        "beta",
+    ])
+    .await;
+    assert_eq!(code, FAILURE);
+    assert!(err.contains("no separate beta orbitals"), "{err}");
+}
+
+/// A result with rows that cannot be drawn is reported, never swapped for
+/// another molecule's light result. In memory: files refuse such a geometry.
+#[test]
+fn render_orbital_reports_the_default_result_it_cannot_draw() {
+    use reshiki_model::science::Stored;
+    use std::sync::Arc;
+
+    let mut doc =
+        crate::document::Document::from_native_file(&std::fs::read(BUTADIENE_RSK).unwrap())
+            .unwrap();
+    let full = doc.science.results[0].clone();
+    let mut bad = crate::qcdata::Frame::clone(doc.science.frame(&full.result.frame).unwrap());
+    bad.numbers[0] = 0;
+    let mut rows = crate::qcdata::CalcResult::clone(&full.result);
+    rows.frame = bad.hash();
+    doc.science.frames.push(Arc::new(bad));
+    let light = Arc::new(full.result.light(&[]));
+    doc.science.results = vec![
+        Stored::new(full.attachment, false, light),
+        Stored::new(full.attachment, true, Arc::new(rows)),
+    ];
+    let Err(reshiki_io::orbital_scene::Problem::Failed(error)) =
+        super::render_orbital::open(&doc, None)
+    else {
+        panic!("the undrawable result with rows was replaced");
+    };
+    assert!(error.contains("geometry cannot be drawn"), "{error}");
+    // Without rows anywhere, the first canonical result is taken.
+    doc.science.results.truncate(1);
+    assert_eq!(
+        super::render_orbital::open(&doc, None)
+            .unwrap()
+            .info()
+            .result,
+        0
+    );
+}
+
+#[cfg(not(feature = "xtb"))]
+#[tokio::test]
+async fn render_orbital_reports_when_xtb_is_needed() {
+    let dir = tempfile::tempdir().unwrap();
+    let light = dir.path().join("light.rsk");
+    let mut doc =
+        crate::document::Document::from_native_file(&std::fs::read(BUTADIENE_RSK).unwrap())
+            .unwrap();
+    assert_eq!(doc.science.make_lighter_with_pins(&Default::default()), 1);
+    std::fs::write(&light, doc.file_json().unwrap()).unwrap();
+    let output = dir.path().join("orbital.svg");
+    for (file, expected) in [
+        (light.to_str().unwrap(), "save it with Keep full results"),
+        ("unread.xyz", "requires xTB"),
+    ] {
+        let (code, out, err) =
+            call(&["render-orbital", file, "-o", output.to_str().unwrap()]).await;
+        assert_eq!(code, FAILURE);
+        assert!(out.is_empty());
+        assert!(err.contains(expected), "{err}");
+        assert!(err.contains("xTB is not included"), "{err}");
+        assert!(!output.exists());
+    }
+}
+
+#[test]
 fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
     assert_eq!(
         parsed(&["calc", "--energy", "water.xyz"]),
@@ -587,6 +952,8 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             scf: None,
             thermo_temperature_k: None,
             threads: 1,
+            cube: None,
+            localize: false,
         }))
     );
     assert_eq!(
@@ -615,6 +982,8 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             scf: None,
             thermo_temperature_k: None,
             threads: 1,
+            cube: None,
+            localize: false,
         }))
     );
     assert_eq!(
@@ -639,6 +1008,8 @@ fn calc_parses_its_default_task_compatibility_flags_and_optional_settings() {
             scf: None,
             thermo_temperature_k: None,
             threads: 1,
+            cube: None,
+            localize: false,
         }))
     );
     for tokens in [
@@ -830,6 +1201,244 @@ async fn calc_rejects_retries_below_explicit_etemp_before_io() {
 }
 
 #[test]
+fn calc_localizes_only_the_orbitals_task() {
+    let localize = |tokens: &[&str]| match parsed(tokens) {
+        Ok(Command::Calc(calc)) => Ok(calc.localize),
+        Ok(other) => panic!("{other:?}"),
+        Err(error) => Err(error),
+    };
+    assert_eq!(
+        localize(&["calc", "--task", "orbitals", "w.xyz"]),
+        Ok(false)
+    );
+    assert_eq!(
+        localize(&["calc", "--task", "orbitals", "--localize", "ibo", "w.xyz"]),
+        Ok(true)
+    );
+    for (tokens, error) in [
+        (
+            &["calc", "--localize", "ibo", "w.xyz"][..],
+            "--localize needs --task orbitals",
+        ),
+        (
+            &["calc", "--task", "orbitals", "--localize", "boys", "w.xyz"],
+            "--localize must be ibo",
+        ),
+    ] {
+        assert_eq!(localize(tokens), Err(error.into()), "{tokens:?}");
+    }
+}
+
+#[test]
+fn calc_writes_cubes_only_for_the_orbitals_task() {
+    let cube = |tokens: &[&str]| match parsed(tokens) {
+        Ok(Command::Calc(calc)) => Ok(calc.cube),
+        Ok(other) => panic!("{other:?}"),
+        Err(error) => Err(error),
+    };
+    assert_eq!(
+        cube(&["calc", "--task", "orbitals", "--cube", "out", "w.xyz"]),
+        Ok(Some(CubeRequest {
+            dir: "out".into(),
+            orbitals: vec!["HOMO".into(), "LUMO".into()],
+            spacing: None,
+            esp: false,
+        }))
+    );
+    // --esp alone writes only the density and potential; named orbitals still come.
+    assert_eq!(
+        cube(&[
+            "calc", "--task", "orbitals", "--cube", "out", "--esp", "w.xyz"
+        ]),
+        Ok(Some(CubeRequest {
+            dir: "out".into(),
+            orbitals: vec![],
+            spacing: None,
+            esp: true,
+        }))
+    );
+    assert_eq!(
+        cube(&[
+            "calc",
+            "--method",
+            "gxtb",
+            "--task",
+            "orbitals",
+            "--cube",
+            "out",
+            "--esp",
+            "--orbitals",
+            "HOMO",
+            "w.xyz",
+        ])
+        .map(|cube| cube.map(|cube| (cube.orbitals, cube.esp))),
+        Ok(Some((vec!["HOMO".into()], true)))
+    );
+    assert_eq!(
+        cube(&[
+            "calc",
+            "--task",
+            "orbitals",
+            "--cube",
+            "out",
+            "--orbitals",
+            "HOMO−1, 007,lumo+02",
+            "--spacing",
+            "0.4",
+            "w.xyz",
+        ]),
+        Ok(Some(CubeRequest {
+            dir: "out".into(),
+            // The app's U+2212 minus, as copied from it, becomes an ASCII minus,
+            // and leading zeros go.
+            orbitals: vec!["HOMO-1".into(), "7".into(), "lumo+2".into()],
+            spacing: Some(0.4),
+            esp: false,
+        }))
+    );
+    for (tokens, error) in [
+        (
+            &["calc", "--cube", "out", "w.xyz"][..],
+            "--cube needs --task orbitals",
+        ),
+        (
+            &["calc", "--task", "orbitals", "--orbitals", "HOMO", "w.xyz"],
+            "--orbitals, --spacing and --esp need --cube DIR",
+        ),
+        (
+            &["calc", "--task", "orbitals", "--esp", "w.xyz"],
+            "--orbitals, --spacing and --esp need --cube DIR",
+        ),
+        (
+            &[
+                "calc", "--method", "gfnff", "--task", "orbitals", "--cube", "out", "--esp",
+                "w.xyz",
+            ],
+            "--esp needs --method gfn2 or gxtb; GFN-FF has no electron density",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--spacing",
+                "2",
+                "w.xyz",
+            ],
+            "--spacing must be from 0.05 to 1 bohr",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "HOMO,",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "HOMO+1",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "LUMO-1",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "homo-0",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "4294967296",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "0",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "HOMO 1",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+        (
+            &[
+                "calc",
+                "--task",
+                "orbitals",
+                "--cube",
+                "out",
+                "--orbitals",
+                "SOMO",
+                "w.xyz",
+            ],
+            "--orbitals must be a comma-separated list such as HOMO,LUMO+1,7",
+        ),
+    ] {
+        assert_eq!(cube(tokens), Err(error.into()), "{tokens:?}");
+    }
+}
+
+#[test]
 fn calc_rejects_invalid_task_solvent_and_scf_syntax() {
     for options in [
         vec!["--task", "optimize"],
@@ -920,6 +1529,8 @@ fn ts_parses_mapped_endpoints_and_defaults() {
         charge: 0,
         charge_explicit: false,
         uhf: None,
+        solvent: None,
+        scf: None,
         images: 15,
         workers: 4.min(cpus),
         remap_hydrogens: false,
@@ -944,6 +1555,41 @@ fn ts_parses_mapped_endpoints_and_defaults() {
         panic!("ts command");
     };
     assert_eq!(command.workers, 3.min(cpus));
+}
+
+#[test]
+fn ts_shares_calc_scf_option_parsing() {
+    let flags = [
+        "--etemp",
+        "500",
+        "--max-iter",
+        "200",
+        "--scf-retry",
+        "1000:750",
+        "--scf-retry",
+        "3000",
+    ];
+    let paths = ["ts", "--reactant", "r.xyz", "--product", "p.xyz"];
+    let Command::Ts(ts) = parsed(&[paths.as_slice(), flags.as_slice()].concat()).unwrap() else {
+        panic!("expected ts command");
+    };
+    let Command::Calc(calc) =
+        parsed(&[["calc"].as_slice(), &flags, &["water.xyz"]].concat()).unwrap()
+    else {
+        panic!("expected calc command");
+    };
+    assert_eq!(ts.scf, calc.scf);
+    for invalid in [
+        &["--etemp", "NaN"][..],
+        &["--max-iter", "0"],
+        &["--scf-retry", "3000:"],
+        &["--etemp", "1000", "--scf-retry", "500"],
+    ] {
+        assert_eq!(
+            parsed(&[paths.as_slice(), invalid].concat()).unwrap_err(),
+            parsed(&[["calc"].as_slice(), invalid, &["water.xyz"]].concat()).unwrap_err(),
+        );
+    }
 }
 
 #[test]
@@ -1073,6 +1719,8 @@ fn ts_parses_repeatable_bond_edits_and_output_paths() {
             charge: -1,
             charge_explicit: true,
             uhf: Some(2),
+            solvent: None,
+            scf: None,
             images: 24,
             workers: 8,
             remap_hydrogens: false,
@@ -1174,7 +1822,10 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
         &["--out-dir", ""],
         &["--method", "gfnff"],
         &["--method", "gxtb", "--keep-endpoints"],
-        &["--alpb", "water"],
+        &["--alpb", "seawater"],
+        &["--alpb", ""],
+        &["--alpb", "water", "--alpb", "water"],
+        &["--gbsa", "water"],
         &["--conventions", "xtb-6.8"],
     ] {
         let tokens = [
@@ -1186,6 +1837,97 @@ fn ts_rejects_invalid_options_and_endpoint_combinations() {
     }
 }
 
+#[test]
+fn ts_takes_the_app_level_solvents_and_refuses_gbsa() {
+    let solvent = |name: &str| {
+        parsed(&[
+            "ts",
+            "--reactant",
+            "r.xyz",
+            "--product",
+            "p.xyz",
+            "--alpb",
+            name,
+        ])
+        .map(|command| match command {
+            Command::Ts(ts) => ts.solvent,
+            _ => panic!("ts command"),
+        })
+    };
+    // The Level block's spelling, whatever case the caller used.
+    assert_eq!(solvent("WATER"), Ok(Some("water")));
+    assert_eq!(solvent("dmso"), Ok(Some("DMSO")));
+    for name in crate::science::SOLVENTS {
+        assert_eq!(solvent(name), Ok(Some(name)));
+    }
+    assert_eq!(
+        solvent("octanol"),
+        Err(
+            "--alpb must be one of water, methanol, DMSO, chloroform, toluene, acetone, acetonitrile, THF, hexane"
+                .into()
+        )
+    );
+    let gbsa = parsed(&[
+        "ts",
+        "--reactant",
+        "r.xyz",
+        "--product",
+        "p.xyz",
+        "--gbsa",
+        "water",
+    ])
+    .unwrap_err();
+    assert!(gbsa.contains("use --alpb NAME"), "{gbsa}");
+}
+
+#[cfg(feature = "xtb")]
+#[test]
+fn ts_opens_its_workers_with_the_app_level_solvent() {
+    use crate::qcdata::SolventCorrection;
+    for (method, correction) in [
+        (&["--method", "gfn2"][..], None),
+        (&["--method", "gxtb"], Some(SolventCorrection::Gfn2)),
+    ] {
+        let tokens = [
+            &[
+                "ts",
+                "--reactant",
+                "r.xyz",
+                "--product",
+                "p.xyz",
+                "--alpb",
+                "dmso",
+                "--etemp",
+                "400",
+                "--max-iter",
+                "500",
+                "--scf-retry",
+                "1200:900",
+            ][..],
+            method,
+        ]
+        .concat();
+        let Ok(Command::Ts(command)) = parsed(&tokens) else {
+            panic!("ts command");
+        };
+        let solvent = command.solvent().unwrap();
+        // The worker sees exactly what the app's Level block opens.
+        assert_eq!(
+            solvent,
+            reshiki_xtb_jobs::method::alpb(command.target_method().xtb_method(), "DMSO")
+        );
+        assert_eq!(solvent.name, "dmso");
+        assert_eq!(solvent.model, crate::qcdata::SolventModel::Alpb);
+        assert_eq!(solvent.correction, correction);
+        let scf = command.scf.unwrap();
+        assert_eq!(scf.electronic_temperature_k, Some(400.));
+        assert_eq!(scf.max_iterations, Some(500));
+        assert_eq!(scf.retries.len(), 1);
+        assert_eq!(scf.retries[0].electronic_temperature_k, Some(1200.));
+        assert_eq!(scf.retries[0].max_iterations, Some(900));
+    }
+}
+
 #[cfg(feature = "xtb")]
 #[tokio::test]
 async fn ts_preflight_rejects_json_collisions_with_the_output_directory_and_its_files() {
@@ -1193,10 +1935,17 @@ async fn ts_preflight_rejects_json_collisions_with_the_output_directory_and_its_
     let missing_xyz = temp.path().join("missing.xyz");
     let out_dir = temp.path().join("out");
     let structure = out_dir.join("ts.xyz");
+    let candidate = out_dir.join("candidate.xyz");
+    let candidate_hessian = out_dir.join("candidate.hess");
     let cases = [
         (out_dir.clone(), &out_dir),
         (temp.path().join("absent/../out"), &out_dir),
         (temp.path().join("absent/../out/ts.xyz"), &structure),
+        (temp.path().join("absent/../out/candidate.xyz"), &candidate),
+        (
+            temp.path().join("absent/../out/candidate.hess"),
+            &candidate_hessian,
+        ),
     ];
     let mut results = Vec::new();
     for (json, target) in cases {
@@ -2044,6 +2793,59 @@ async fn name_preserves_unspecified_smiles_double_bonds() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn name_accepts_exact_charge_separated_inorganic_graphs() {
+    for (smiles, expected, retained) in [
+        ("[O-][O+]=O", "ozone", true),
+        ("O=[O+][O-]", "ozone", true),
+        ("[N-]=[N+]=N", "hydrazoic acid", true),
+        ("[N-]=[N+]=[N-]", "azide", false),
+        ("C[N+](=O)[O-]", "nitromethane", false),
+    ] {
+        let (code, out, err) = call(&["name", "--smiles", smiles]).await;
+        assert_eq!(code, SUCCESS, "{smiles}: {err}");
+        assert_eq!(out.trim(), expected);
+        let (code, out, err) = call(&["name", "--smiles", smiles, "--json"]).await;
+        assert_eq!(code, SUCCESS, "{smiles}: {err}");
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(result["value"]["name"], expected);
+        assert_eq!(result["value"]["reason"] == "retained_name", retained);
+        if retained {
+            assert_eq!(result["value"]["aliases"], json!([]));
+            assert_eq!(result["value"]["preferred"], false);
+            assert_eq!(
+                result["value"]["detail"],
+                crate::naming::RETAINED_NAME_DETAIL
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn name_machine_output_reports_execution_errors() {
+    for (smiles, flag, detail) in [
+        ("[O]", "--json", "This structure can't be named locally yet"),
+        (
+            "CC=[C@AL1]=CC",
+            "--locants",
+            "allene or coordination stereo",
+        ),
+    ] {
+        let (code, out, err) = call(&["name", "--smiles", smiles, flag]).await;
+        assert_eq!(code, FAILURE);
+        assert!(err.contains(detail), "{err}");
+        let result: Value = serde_json::from_str(&out).expect("one JSON error on stdout");
+        assert_eq!(result["error"]["code"], "failed");
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(detail)
+        );
+        assert!(result.get("value").is_none());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn name_rejects_specified_cumulene_ez_without_printing_a_name() {
     for smiles in [
         "C/C=C=C=C/C",
@@ -2075,7 +2877,13 @@ async fn name_rejects_specified_cumulene_ez_without_printing_a_name() {
             }
             let (code, out, err) = call(&tokens).await;
             assert_eq!(code, FAILURE, "{smiles}: {err}");
-            assert!(out.is_empty(), "{smiles}: {out}");
+            if json {
+                let result: Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(result["error"]["code"], "failed");
+                assert!(result.get("value").is_none());
+            } else {
+                assert!(out.is_empty(), "{smiles}: {out}");
+            }
             assert!(
                 err.contains("Naming does not support cumulene E/Z configuration yet; no less specific name was substituted"),
                 "{smiles}: {err}"
@@ -2084,7 +2892,9 @@ async fn name_rejects_specified_cumulene_ez_without_printing_a_name() {
     }
     let (code, out, err) = call(&["name", "--smiles", "CC=[C@AL1]=CC", "--json"]).await;
     assert_eq!(code, FAILURE, "{err}");
-    assert!(out.is_empty(), "{out}");
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["error"]["code"], "failed");
+    assert!(result.get("value").is_none());
     assert!(
         err.contains("Naming does not support allene or coordination stereo classes"),
         "{err}"
@@ -2103,7 +2913,9 @@ async fn name_checks_raw_smiles_files_including_auto_format() {
         }
         let (code, out, err) = call(&tokens).await;
         assert_eq!(code, FAILURE, "{format:?}: {err}");
-        assert!(out.is_empty(), "{format:?}: {out}");
+        let result: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(result["error"]["code"], "failed");
+        assert!(result.get("value").is_none());
         assert!(
             err.contains("Naming does not support cumulene E/Z configuration yet"),
             "{format:?}: {err}"
@@ -2219,7 +3031,7 @@ async fn name_json_keeps_biochemical_aliases_stereospecific() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn name_declined_inputs_fail_without_stdout() {
+async fn name_declined_inputs_fail_without_a_name() {
     // Import would drop the allene stereo; the raw SMILES check declines it.
     for smiles in ["CC.O", "[13CH3][NH]", "FC=[C@AL1]=CF"] {
         for json in [false, true] {
@@ -2229,7 +3041,13 @@ async fn name_declined_inputs_fail_without_stdout() {
             }
             let (code, out, err) = call(&tokens).await;
             assert_eq!(code, FAILURE, "{tokens:?}: {err}");
-            assert!(out.is_empty(), "{tokens:?}: {out}");
+            if json {
+                let result: Value = serde_json::from_str(&out).unwrap();
+                assert_eq!(result["error"]["code"], "failed");
+                assert!(result.get("value").is_none());
+            } else {
+                assert!(out.is_empty(), "{tokens:?}: {out}");
+            }
             assert!(err.starts_with("reshiki: error: "), "{tokens:?}: {err}");
         }
     }
@@ -3190,6 +4008,10 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
         include_str!("../../tests/fixtures/cli-help/render.txt"),
     ),
     (
+        "render-orbital",
+        include_str!("../../tests/fixtures/cli-help/render-orbital.txt"),
+    ),
+    (
         "compose",
         include_str!("../../tests/fixtures/cli-help/compose.txt"),
     ),
@@ -3215,7 +4037,17 @@ const HELP_GOLDENS: &[(&str, &str)] = &[
         include_str!("../../tests/fixtures/cli-help/calc.txt"),
     ),
     #[cfg(feature = "xtb")]
+    (
+        "conformers",
+        include_str!("../../tests/fixtures/cli-help/conformers.txt"),
+    ),
+    #[cfg(feature = "xtb")]
     ("ts", include_str!("../../tests/fixtures/cli-help/ts.txt")),
+    #[cfg(feature = "xtb")]
+    (
+        "path-orbitals",
+        include_str!("../../tests/fixtures/cli-help/path-orbitals.txt"),
+    ),
     (
         "pieces",
         include_str!("../../tests/fixtures/cli-help/pieces.txt"),
@@ -3670,7 +4502,7 @@ fn export_input_rejects_invalid_options_before_reading() {
         ),
         (
             &["--job", "invalid"],
-            "--job must be single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc or neb-ts",
+            "Unknown --job. See reshiki --cli help export-input.",
         ),
         (&["--template", "0"], "--template must be from 1 to 3"),
         (&["--template", "4"], "--template must be from 1 to 3"),
@@ -3814,7 +4646,10 @@ async fn export_input_writes_gaussian_qst_sections_in_order() {
         "3\nProperties=pos:R:3:species:S:1\n2 0 0 O\n2 1 0 H\n2 0 1 H\ninvalid second frame\n",
     )
     .unwrap();
-    for (job, keyword, count) in [("qst2", "Opt=QST2 Freq", 2), ("qst3", "Opt=QST3 Freq", 3)] {
+    for (job, keyword, count) in [
+        ("qst2", "Opt=(QST2,Tight) Freq", 2),
+        ("qst3", "Opt=(QST3,Tight) Freq", 3),
+    ] {
         let (code, out, err) = call(&[
             "export-input",
             "--program",
@@ -3900,8 +4735,8 @@ async fn export_input_writes_orca_neb_ts_with_safe_companion_names() {
     assert_eq!((code, out.as_str(), err.as_str()), (SUCCESS, "", ""));
     let text = std::fs::read_to_string(&output).unwrap();
     for expected in [
-        " NEB-TS Freq\n",
-        "NEB_End_XYZFile \"Job.1-____path_product.xyz\"",
+        " NEB-TS Freq TightSCF\n",
+        "NEB_End_XYZFile \"Job.1-____path_product_input.xyz\"",
         "NEB_TS_XYZFile \"Job.1-____path_ts.xyz\"",
     ] {
         assert!(text.contains(expected), "{text}");
@@ -3909,7 +4744,7 @@ async fn export_input_writes_orca_neb_ts_with_safe_companion_names() {
     let (_, inline) = text.split_once("* xyz 0 1\n").unwrap();
     assert!(inline.lines().next().unwrap().contains("1.00000000"));
     let product =
-        std::fs::read_to_string(output.with_file_name("Job.1-____path_product.xyz")).unwrap();
+        std::fs::read_to_string(output.with_file_name("Job.1-____path_product_input.xyz")).unwrap();
     assert!(product.lines().nth(2).unwrap().contains("2.00000000"));
     let guess = std::fs::read_to_string(output.with_file_name("Job.1-____path_ts.xyz")).unwrap();
     assert!(guess.lines().nth(3).unwrap().contains("0.95720000"));
@@ -3957,7 +4792,7 @@ async fn export_input_writes_orca_ts_and_irc_with_imported_hessian() {
         ),
         (
             "irc",
-            "%irc\n  MaxIter 30\n  InitHess read\n  Hess_Filename \"irc__xtb.hess\"\nend",
+            "%irc\n  MaxIter 30\n  InitHess read\n  Hess_Filename \"irc__irc.hess\"\nend",
         ),
     ] {
         let output = directory.path().join(format!("{job}+.inp"));
@@ -3978,7 +4813,9 @@ async fn export_input_writes_orca_ts_and_irc_with_imported_hessian() {
             output.to_str().unwrap(),
         ])
         .await;
-        assert_eq!((code, out.as_str(), err.as_str()), (SUCCESS, "", ""));
+        assert_eq!((code, out.as_str()), (SUCCESS, ""), "{err}");
+        assert!(err.contains("Open shell:"));
+        assert_eq!(err.contains("supplied IRC Hessian"), job == "irc");
         let text = std::fs::read_to_string(&output).unwrap();
         assert!(
             text.contains("# TS guess from the Hessian file source.hess (ReShiki "),
@@ -3986,8 +4823,10 @@ async fn export_input_writes_orca_ts_and_irc_with_imported_hessian() {
         );
         assert!(text.contains("* xyz 1 2\n"), "{text}");
         assert!(text.contains(keywords), "{text}");
+        let suffix = if job == "irc" { "irc" } else { "xtb" };
         let companion =
-            std::fs::read_to_string(output.with_file_name(format!("{job}__xtb.hess"))).unwrap();
+            std::fs::read_to_string(output.with_file_name(format!("{job}__{suffix}.hess")))
+                .unwrap();
         assert_eq!(
             qc_input::read_orca_hess(&companion, &frame).unwrap(),
             values
@@ -4113,7 +4952,9 @@ async fn export_input_writes_only_the_first_xyz_frame_to_stdout() {
     assert_eq!((code, err.as_str()), (SUCCESS, ""));
     assert!(out.contains("%chk=water.chk\n"), "{out}");
     assert!(
-        out.contains("#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt Freq\n\nwater\n\n0 1\n"),
+        out.contains(
+            "#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ Opt=Tight Freq SCF=Tight\n\nwater\n\n0 1\n"
+        ),
         "{out}"
     );
     assert_eq!(
@@ -4192,7 +5033,10 @@ async fn export_input_changes_only_the_generated_checkpoint_name() {
     assert_eq!((code, err.as_str()), (SUCCESS, ""));
     assert!(out.contains("\n%chk=water.chk\n"), "{out}");
     assert!(out.contains("\n\nmolecule.chk reference\n\n"), "{out}");
-    assert!(out.contains("Opt Freq molecule.chk\n"), "{out}");
+    assert!(
+        out.contains("Opt=Tight Freq SCF=Tight molecule.chk\n"),
+        "{out}"
+    );
 }
 
 #[tokio::test]
@@ -4361,7 +5205,7 @@ async fn export_input_applies_custom_settings() {
     assert_eq!(code, SUCCESS);
     assert_eq!(
         err,
-        "warning: ORCA gets only 768 MB per core; raise Memory or lower Cores.\n"
+        "warning: Open shell: check ⟨S²⟩ and consider an SCF stability check.\nwarning: ORCA gets only 768 MB per core; raise Memory or lower Cores.\n"
     );
     for expected in [
         "# ion\n",
@@ -4372,6 +5216,51 @@ async fn export_input_applies_custom_settings() {
     ] {
         assert!(out.contains(expected), "missing {expected:?}: {out}");
     }
+}
+
+#[tokio::test]
+async fn export_input_refinement_flags_change_only_the_second_level() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("water.xyz");
+    std::fs::write(&input, WATER_XYZ).unwrap();
+    for (program, method, basis) in [
+        ("gaussian", "#p B3LYP/Def2SVP", "#p HF/Def2TZVP"),
+        ("orca", "! r2SCAN-3c TightOpt Freq", "! HF def2-TZVP SP"),
+    ] {
+        let (code, out, err) = call(&[
+            "export-input",
+            input.to_str().unwrap(),
+            "--program",
+            program,
+            "--job",
+            "two-level",
+            "--refinement-method",
+            "HF",
+            "--refinement-basis",
+            "def2-TZVP",
+        ])
+        .await;
+        assert_eq!(code, SUCCESS, "{err}");
+        assert!(
+            out.find(method).unwrap() < out.find(basis).unwrap(),
+            "{out}"
+        );
+        assert!(!out.contains("RIJCOSX"));
+        assert!(err.contains("G = E(high) + (G − E)(low)."));
+    }
+    let (code, _, err) = call(&[
+        "export-input",
+        input.to_str().unwrap(),
+        "--program",
+        "orca",
+        "--job",
+        "single-point",
+        "--refinement-basis",
+        "def2-TZVP",
+    ])
+    .await;
+    assert_ne!(code, SUCCESS);
+    assert!(err.contains("require --job two-level"));
 }
 
 #[tokio::test]
@@ -4389,7 +5278,7 @@ async fn export_input_uses_a_gamess_basis_when_omitted() {
 
     let (code, out, err) = call(&args).await;
     assert_eq!(code, SUCCESS, "{err}");
-    assert!(out.contains(" $BASIS GBASIS=N31 NGAUSS=6 NDFUNC=1 $END\n"));
+    assert!(out.contains(" $BASIS GBASIS=CCT $END\n"));
 
     let explicit_path = [args.as_slice(), &["--out", output.to_str().unwrap()]].concat();
     let (code, stdout, err) = call(&explicit_path).await;
@@ -4405,10 +5294,7 @@ async fn export_input_uses_a_gamess_basis_when_omitted() {
         let invalid_basis = [args.as_slice(), &["--method", "HF", "--basis", basis]].concat();
         let (code, out, err) = call(&invalid_basis).await;
         assert_eq!((code, out.as_str()), (FAILURE, ""), "{basis:?}");
-        assert_eq!(
-            err,
-            "reshiki: error: GAMESS exports use built-in bases only: 6-31G(d), 6-31G or STO-3G.\n"
-        );
+        assert_eq!(err, "reshiki: error: GAMESS: choose a built-in basis.\n");
     }
 }
 
@@ -4418,7 +5304,7 @@ async fn export_input_supports_all_programs_and_warns_on_stderr() {
     let input = directory.path().join("water.xyz");
     std::fs::write(&input, WATER_XYZ).unwrap();
     for (program, template, expected, warning) in [
-        ("orca", "2", "! r2SCAN-3c Opt Freq\n", ""),
+        ("orca", "2", "! r2SCAN-3c TightOpt Freq TightSCF\n", ""),
         (
             "gamess",
             "3",
@@ -4483,10 +5369,10 @@ async fn export_input_supports_all_programs_and_warns_on_stderr() {
         "1",
     ])
     .await;
-    assert_eq!(code, SUCCESS, "{err}");
+    assert_eq!(code, FAILURE, "{err}");
     assert_eq!(
         err,
-        "warning: Charge 1 and multiplicity 1 do not fit 9 electrons.\n"
+        "reshiki: error: Charge 1 and multiplicity 1 do not fit 9 electrons.\n"
     );
 }
 
@@ -4584,4 +5470,136 @@ async fn export_input_reports_invalid_xyz_and_missing_files() {
     assert_eq!(code, FAILURE);
     assert!(out.is_empty());
     assert!(err.starts_with("reshiki: error: cannot read "), "{err}");
+}
+
+#[test]
+fn path_orbitals_parses_its_outputs_and_views() {
+    use super::args::PathOrbitals;
+    use crate::path_orbitals::report::View;
+    assert_eq!(
+        parsed(&["path-orbitals", "--from", "da"]),
+        Ok(Command::PathOrbitals(PathOrbitals {
+            from: "da".into(),
+            json: None,
+            svg: None,
+            view: None,
+            light: false,
+            coefficients: false,
+        })),
+    );
+    assert_eq!(
+        parsed(&[
+            "path-orbitals",
+            "--from",
+            "da",
+            "--json",
+            "o.json",
+            "--svg",
+            "o.svg",
+            "--diagram",
+            "symmetry",
+            "--light",
+            "--coefficients",
+        ]),
+        Ok(Command::PathOrbitals(PathOrbitals {
+            from: "da".into(),
+            json: Some("o.json".into()),
+            svg: Some("o.svg".into()),
+            view: Some(View::Symmetry),
+            light: true,
+            coefficients: true,
+        })),
+    );
+    for (tokens, error) in [
+        (
+            &["path-orbitals"][..],
+            "path-orbitals needs --from DIR, a ts --out-dir",
+        ),
+        (
+            &["path-orbitals", "--from", "da", "--diagram", "mo"],
+            "--diagram must be energy, symmetry or wh",
+        ),
+        (
+            &["path-orbitals", "--from", "da", "--alpb", "water"],
+            "unknown option `--alpb`",
+        ),
+        (
+            &["path-orbitals", "da"],
+            "path-orbitals takes no positional input; use --from DIR",
+        ),
+    ] {
+        assert_eq!(parsed(tokens), Err(error.into()), "{tokens:?}");
+    }
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test(flavor = "multi_thread")]
+async fn path_orbitals_refuses_one_file_for_json_and_svg_before_any_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().to_str().unwrap();
+    let json = dir.path().join("café");
+    // The same file through `.`; through case or Unicode normalization only where
+    // the file system folds them, as APFS does and ext4 does not.
+    for svg in ["./café", "CAFÉ", "cafe\u{301}"].map(|name| dir.path().join(name)) {
+        std::fs::write(&json, "").unwrap();
+        let alias = svg.exists();
+        std::fs::remove_file(&json).unwrap();
+        let (code, out, err) = call(&[
+            "path-orbitals",
+            "--from",
+            from,
+            "--json",
+            json.to_str().unwrap(),
+            "--svg",
+            svg.to_str().unwrap(),
+        ])
+        .await;
+        assert_eq!(code, FAILURE);
+        assert!(out.is_empty());
+        // An alias is refused before reading the (missing) source, so before the worker.
+        let error = if alias {
+            format!("--json and --svg both name {}", svg.display())
+        } else {
+            format!(
+                "{from} has no irc-path.json; rerun `reshiki --cli ts --out-dir` with this version"
+            )
+        };
+        assert_eq!(err, format!("reshiki: error: {error}\n"), "{svg:?}");
+        // A failed run removes the outputs it created.
+        assert!(!json.exists() && !svg.exists(), "{svg:?}");
+    }
+    // An output that exists may be one an interrupted run created.
+    std::fs::write(&json, "").unwrap();
+    let (code, _, err) = call(&[
+        "path-orbitals",
+        "--from",
+        from,
+        "--json",
+        json.to_str().unwrap(),
+    ])
+    .await;
+    assert_eq!(code, FAILURE);
+    assert_eq!(
+        err,
+        format!(
+            "reshiki: error: {} already exists; if it is an empty file left by an interrupted run, delete it\n",
+            json.display()
+        )
+    );
+}
+
+#[cfg(feature = "xtb")]
+#[tokio::test(flavor = "multi_thread")]
+async fn path_orbitals_needs_the_ts_irc_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().to_str().unwrap();
+    let (code, out, err) = call(&["path-orbitals", "--from", from]).await;
+    assert_eq!(code, FAILURE);
+    assert!(out.is_empty());
+    assert_eq!(
+        err,
+        format!(
+            "reshiki: error: {from} has no irc-path.json; rerun `reshiki --cli ts --out-dir` with this version\n"
+        )
+    );
 }

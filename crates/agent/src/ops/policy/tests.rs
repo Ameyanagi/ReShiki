@@ -2,28 +2,30 @@ use super::*;
 
 #[test]
 fn the_policy_matrix() {
-    let unknown = Err(OpError::new(ErrorKind::UnknownDocument, UNKNOWN_DOCUMENT));
-    let read_only = Err(OpError::new(
-        ErrorKind::Rejected,
-        "live documents are read-only in this version",
-    ));
-    let cases = [
-        (HandleKind::Session, Access::Read, true, Ok(())),
-        (HandleKind::Session, Access::Edit, true, Ok(())),
-        (HandleKind::Session, Access::Read, false, unknown.clone()),
-        (HandleKind::Session, Access::Edit, false, unknown),
-        (HandleKind::Live, Access::Read, true, Ok(())),
-        (HandleKind::Live, Access::Read, false, Ok(())),
-        (HandleKind::Live, Access::Edit, true, read_only.clone()),
-        (HandleKind::Live, Access::Edit, false, read_only),
-    ];
-    for (kind, access, owner_matches, expected) in cases {
+    for (required, granted, allowed) in [
+        (Access::Read, None, false),
+        (Access::Edit, None, false),
+        (Access::Read, Some(Access::Read), true),
+        (Access::Read, Some(Access::Edit), true),
+        (Access::Edit, Some(Access::Edit), true),
+    ] {
         assert_eq!(
-            check(kind, access, owner_matches),
-            expected,
-            "{kind:?} {access:?} owner_matches={owner_matches}"
+            check(required, granted),
+            if allowed {
+                Ok(())
+            } else {
+                Err(unknown_document())
+            },
+            "{required:?} with {granted:?}"
         );
     }
+    assert_eq!(
+        check(Access::Edit, Some(Access::Read)),
+        Err(OpError::new(
+            ErrorKind::Rejected,
+            "This drawing is shared read-only"
+        )),
+    );
 }
 
 #[test]

@@ -331,7 +331,11 @@ def to_document(mol, base=None, rewedge=False):
     bonds.sort(key=lambda b: old_order.get(frozenset((b["a"], b["b"])), len(old_order)))
     return {
         "version": 15,
-        "drawing_style": drawing_styles.checked((base or {}).get("drawing_style")),
+        "drawing_style": (
+            drawing_styles.checked(base.get("drawing_style"))
+            if base is not None
+            else dict(DRAWING_STYLE)
+        ),
         "atoms": atoms,
         "bonds": bonds,
         **(
@@ -723,6 +727,8 @@ def export_cdxml(
     for field, attribute, default in drawing_styles.STEREO_OPTIONS:
         if style.get(field, default) != default:
             root.set(attribute, "yes" if style[field] else "no")
+    if style["crossing_clearance_pt"] != drawing_styles.LEGACY_CROSSING_CLEARANCE:
+        root.set("ReShikiCrossingClearance", str(style["crossing_clearance_pt"]))
     fonts = ET.SubElement(root, "fonttable")
     colors = ET.SubElement(root, "colortable")
     font_ids, color_ids = {}, {}

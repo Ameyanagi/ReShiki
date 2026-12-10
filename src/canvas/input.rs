@@ -9,6 +9,7 @@ pub(super) mod tube_bend;
 
 use crate::canvas::pick::{HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::{Edit, Gesture, Handle, MoleculeCanvas, Navigation, State, Tool, optimization};
+use iced::keyboard::{Key, key::Named};
 use iced::widget::canvas::Action;
 use iced::{Event, Point, Rectangle, mouse};
 
@@ -20,6 +21,38 @@ impl MoleculeCanvas<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Edit>> {
+        if self.selection_inspector_inset == 0.
+            || state
+                .selection_reveal
+                .as_ref()
+                .is_some_and(|reveal| reveal.scope != self.selection_scope)
+            || matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })
+                    | Event::Touch(
+                        iced::touch::Event::FingerPressed { .. }
+                            | iced::touch::Event::FingerMoved { .. }
+                    )
+                    | Event::Window(iced::window::Event::Unfocused)
+                    | Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key: Key::Named(Named::Escape),
+                        ..
+                    })
+            )
+        {
+            state.selection_reveal = None;
+        }
+        if let Event::Window(iced::window::Event::RedrawRequested(now)) = event
+            && state
+                .selection_reveal
+                .as_ref()
+                .is_some_and(|reveal| *now >= reveal.at)
+            && let Some(reveal) = state.selection_reveal.take()
+            && self.tool.selects()
+            && self.selected == reveal.ids
+        {
+            return Some(Action::publish(Edit::RevealSelection(reveal.point)));
+        }
         if let Event::Touch(event) = event {
             // The owning finger must keep feeding touch_mouse after its press
             // captures a bend. An unrelated touch cannot release a mouse drag.
@@ -62,6 +95,9 @@ impl MoleculeCanvas<'_> {
             | iced::keyboard::Event::KeyReleased { modifiers, .. },
         ) = event
         {
+            if state.modifiers != *modifiers {
+                state.shift_click = None;
+            }
             state.modifiers = *modifiers;
         }
         let bend_release = state.tube_bend_capture.is_some()
@@ -115,6 +151,17 @@ impl MoleculeCanvas<'_> {
             )
         {
             state.last_transform_click = None;
+            // A held Shift key can send repeat presses between pointer clicks;
+            // only modifier keys (pressed or repeating) keep the pair.
+            if !matches!(
+                event,
+                Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Shift | Named::Control | Named::Alt | Named::Super),
+                    ..
+                })
+            ) {
+                state.shift_click = None;
+            }
         }
         match event {
             Event::Keyboard(iced::keyboard::Event::ModifiersChanged(_)) => {
@@ -124,7 +171,7 @@ impl MoleculeCanvas<'_> {
                 key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                 ..
             }) => {
-                if matches!(state.end_gesture(), Some(Gesture::Erase { .. })) {
+                if matches!(state.cancel_gesture(), Some(Gesture::Erase { .. })) {
                     return Some(Action::publish(Edit::EraseEnd));
                 }
                 if self.arrows.source.is_some() {
@@ -134,7 +181,7 @@ impl MoleculeCanvas<'_> {
                 }
             }
             Event::Window(iced::window::Event::Unfocused) => {
-                let erasing = matches!(state.end_gesture(), Some(Gesture::Erase { .. }));
+                let erasing = matches!(state.cancel_gesture(), Some(Gesture::Erase { .. }));
                 state.last_click = None;
                 state.cursor = None;
                 Some(Action::publish(if erasing {
@@ -183,7 +230,10 @@ impl MoleculeCanvas<'_> {
                     && self.tool == Tool::Template
                     && crate::platform::control(state.modifiers) =>
             {
-                if matches!(state.gesture, Some(Gesture::Move { .. })) {
+                if matches!(
+                    state.gesture,
+                    Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
+                ) {
                     state.end_gesture();
                 }
                 state.gesture = Some(Gesture::Ring {
@@ -196,14 +246,26 @@ impl MoleculeCanvas<'_> {
                 self.right_press(state, point, bounds, canvas_bounds)
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) if inside => {
-                if matches!(state.gesture, Some(Gesture::Move { .. })) {
+                if matches!(
+                    state.gesture,
+                    Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
+                ) {
                     state.end_gesture();
                 }
                 state.gesture = Some(Gesture::Pan { last: point? });
                 Some(Action::capture())
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if inside => {
-                self.left_press(state, point, bounds)
+                state.selection_press = None;
+                let action = self.left_press(state, point, bounds);
+                if state.shift_click.as_ref().is_some_and(|click| {
+                    state.selection_press.is_none()
+                        || self.selected_model_view.is_some()
+                        || click.after != self.drawing_selected()
+                }) {
+                    state.shift_click = None;
+                }
+                action
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 self.cursor_moved(state, point, bounds, inside, was_inside, pointer_moved)
@@ -222,6 +284,7 @@ impl MoleculeCanvas<'_> {
                 .map(|generation| generation.next_tick(*now))
                 .into_iter()
                 .chain(state.touch.deadline())
+                .chain(state.selection_reveal.as_ref().map(|reveal| reveal.at))
                 .min()
                 .map(Action::request_redraw_at),
             _ => None,
@@ -267,7 +330,7 @@ impl MoleculeCanvas<'_> {
         }
         if matches!(
             state.gesture,
-            Some(Gesture::ArrowHandle { .. } | Gesture::Turn(_))
+            Some(Gesture::ArrowHandle { .. } | Gesture::Turn(_) | Gesture::TurnPath(_))
         ) {
             return mouse::Interaction::Grabbing;
         }

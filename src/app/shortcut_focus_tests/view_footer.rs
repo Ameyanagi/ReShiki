@@ -21,7 +21,7 @@ fn paper(ui: &mut Ui, app: &App) -> Rectangle {
 #[tokio::test]
 #[ignore = "Opt-in real narrow footer click and native canvas-theme activation"]
 async fn bottom_canvas_toggle_is_visible_and_operates_without_opening_view() {
-    for size in [Size::new(1040., 680.), Size::new(700., 680.)] {
+    for size in [crate::MIN_DESKTOP_SIZE, Size::new(700., 680.)] {
         let mut ui = Ui::new().await;
         ui.viewport = Rectangle::with_size(size);
         let (mut app, _) = App::new();

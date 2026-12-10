@@ -18,6 +18,7 @@ fn target_atoms_lists_each_referenced_atom() {
             vec![3, 9],
         ),
         (Target::LonePair { atom: 7, mark: 11 }, vec![7]),
+        (Target::Pair { a: 2, b: 5 }, vec![2, 5]),
     ] {
         assert_eq!(target.atoms().collect::<Vec<_>>(), expected);
     }
@@ -1960,4 +1961,353 @@ fn mechanism_attachment_506_carbonyl_aim_sweep_has_positive_rendered_clearance()
         reconcile(&mut aimed);
         assert_eq!(aimed, once, "{degrees}° changes on reconciliation");
     }
+}
+
+#[test]
+fn acetone_oxime_offset_rail_can_be_picked_past_its_backbone() {
+    use crate::scene::{self, Primitive};
+
+    crate::atom_labels::test_support::with_fonts(|| {
+        let mut doc = Document::default();
+        doc.drawing_style.font_family = "Liberation Sans".into();
+        let [c, n, methyl_a, methyl_b, o] = [
+            ("C", 0., 0.),
+            ("N", 42., 0.),
+            ("C", -21., 36.37),
+            ("C", -21., -36.37),
+            ("O", 63., 36.37),
+        ]
+        .map(|(element, x, y)| {
+            doc.add_atom(element, Point::new(x, y).turned(Point::default(), 45.))
+        });
+        for (a, b, order) in [(c, n, 2), (c, methyl_a, 1), (c, methyl_b, 1), (n, o, 1)] {
+            doc.add_bond(a, b, order, "plain");
+        }
+
+        let (_, main_end) = scene::bond_segment(&doc, &doc.bonds[0], None).unwrap();
+        let spacing = doc.drawing_style.bond_length_world * doc.drawing_style.bond_spacing_ratio;
+        let across = |p: Point| (p.y - p.x) * std::f32::consts::FRAC_1_SQRT_2;
+        let (start, end) = scene::primitives(&doc)
+            .into_iter()
+            .find_map(|part| match part {
+                Primitive::Line(a, b, _)
+                    if [a, b]
+                        .into_iter()
+                        .all(|p| (across(p) - spacing).abs() < 0.002) =>
+                {
+                    Some((a, b))
+                }
+                _ => None,
+            })
+            .expect("Visible C=N offset stroke");
+        let tip = start.lerp(end, 0.98);
+        let along = |p: Point| (p.x + p.y) * std::f32::consts::FRAC_1_SQRT_2;
+        assert!(along(tip) > along(main_end) + doc.drawing_style.line_width());
+        let expected_fraction =
+            along(tip) / doc.atom(n).unwrap().position.distance(Point::default());
+        assert!(matches!(
+            pick(&doc, tip, 0.1),
+            Some(Pick::Bond { a, b, fraction }) if a == c && b == n
+                && (expected_fraction - fraction).abs() < 0.002
+        ));
+    });
+}
+#[test]
+fn an_arrow_to_a_forming_bond_ends_between_its_two_atoms_and_follows_both() {
+    // Ethene's π bond attacks a separate carbon: the new bond forms between
+    // atoms `b` and `c`, which have no bond yet.
+    let mut d = Document::default();
+    let a = d.add_atom("C", Point::new(0., 0.));
+    let b = d.add_atom("C", Point::new(100., 0.));
+    let c = d.add_atom("C", Point::new(200., 60.));
+    d.add_bond(a, b, 2, "plain");
+    let midpoint = |d: &Document| {
+        let (p, q) = (d.atom(b).unwrap().position, d.atom(c).unwrap().position);
+        Point::new((p.x + q.x) / 2., (p.y + q.y) / 2.)
+    };
+    let id = create(
+        &mut d,
+        &Pick::Bond {
+            a,
+            b,
+            fraction: 0.5,
+        },
+        &Pick::Pair { a: c, b },
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    )
+    .unwrap();
+    let end = d.arrows[0].end_anchor.clone().unwrap();
+    assert_eq!(end.target, Target::Pair { a: b, b: c });
+    near(end.target.center(&d).unwrap(), midpoint(&d));
+    // The head stops just short of the midpoint, met along the pair's normal.
+    assert!(d.arrows[0].end.distance(midpoint(&d)) < DEFAULT.world(3.));
+    d.validate().unwrap();
+    // Moving either atom carries the head with the midpoint.
+    for (atom, dx, dy) in [(c, 30., -20.), (b, -10., 15.)] {
+        let before = d.arrows[0].end.distance(midpoint(&d));
+        d.translate(&[atom], dx, dy);
+        assert_eq!(d.arrows[0].id, id);
+        assert!(
+            (d.arrows[0].end.distance(midpoint(&d)) - before).abs() < 0.5,
+            "{atom}"
+        );
+    }
+    // A native save keeps the link, in the format version that introduced it.
+    assert_eq!(d.file_version(), crate::document::ARROW_ATOM_PAIRS);
+    let saved = Document::from_native_file(&d.file_json().unwrap()).unwrap();
+    assert_eq!(saved.arrows[0].end_anchor, d.arrows[0].end_anchor);
+    // External formats keep the curve and say the link is omitted.
+    assert_eq!(export_notice(&d).as_deref(), Some(EXPORT_NOTICE));
+    // A paste remaps both atoms; an out-of-order pair is invalid.
+    let all = editing::selection(&d, &d.all_ids());
+    let mut pasted = Document::default();
+    editing::append(&mut pasted, &all, Point::new(8., 9.));
+    pasted.validate().unwrap();
+    assert!(matches!(
+        pasted.arrows[0].end_anchor.as_ref().unwrap().target,
+        Target::Pair { a: x, b: y } if x < y
+    ));
+    let mut swapped = end.clone();
+    swapped.target = Target::Pair { a: c, b };
+    assert!(swapped.validate(&d).is_err());
+    // Deleting either atom detaches the end and keeps its geometry; undo restores it.
+    let mut next = d.clone();
+    let before = next.clone();
+    let mut history = History::default();
+    next.delete(&[c]);
+    transaction::apply(&mut next, &mut history, before, false).unwrap();
+    assert!(next.arrows[0].end_anchor.is_none());
+    assert_eq!(next.arrows[0].end, d.arrows[0].end);
+    assert!(history.undo(&mut next));
+    assert_eq!(next, d);
+}
+/// A π bond `a=b` on the left and an unbonded pair `c`, `d` on the right,
+/// with an arrow from the bond to the pair.
+fn pair_fixture() -> (Document, [u64; 4]) {
+    let mut d = Document::default();
+    let a = d.add_atom("C", Point::new(0., 0.));
+    let b = d.add_atom("C", Point::new(100., 0.));
+    let c = d.add_atom("C", Point::new(200., 80.));
+    let e = d.add_atom("C", Point::new(300., 80.));
+    d.add_bond(a, b, 2, "plain");
+    create(
+        &mut d,
+        &Pick::Bond {
+            a,
+            b,
+            fraction: 0.5,
+        },
+        &Pick::Pair { a: c, b: e },
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    )
+    .unwrap();
+    (d, [a, b, c, e])
+}
+#[test]
+fn merging_the_two_atoms_of_a_pair_detaches_the_end_where_it_is() {
+    let (mut d, [a, b, c, e]) = pair_fixture();
+    let before = d.atoms.clone();
+    let end = d.arrows[0].end;
+    let mapping: HashMap<u64, u64> = [(a, a), (b, b), (c, c), (e, c)].into();
+    remap_for_join(&mut d, &before, &mapping);
+    assert!(d.arrows[0].end_anchor.is_none());
+    assert_eq!(d.arrows[0].end, end);
+    assert!(d.arrows[0].start_anchor.is_some());
+    validate(&d).unwrap();
+    // A plain remap, as in a paste, does the same.
+    let (d, _) = pair_fixture();
+    let mut arrow = d.arrows[0].clone();
+    remap(&mut arrow, &[(a, a), (b, b), (c, c), (e, c)].into());
+    assert!(arrow.end_anchor.is_none());
+}
+/// The pair's midpoint, and the arrival control relative to the head.
+fn pair_end(d: &Document, [c, e]: [u64; 2]) -> (Point, Point) {
+    let (p, q) = (d.atom(c).unwrap().position, d.atom(e).unwrap().position);
+    let midpoint = Point::new((p.x + q.x) / 2., (p.y + q.y) / 2.);
+    let arrow = &d.arrows[0];
+    (midpoint, delta(arrow.cubic.unwrap()[1], arrow.end))
+}
+#[test]
+fn a_rotated_pair_keeps_the_head_at_its_midpoint_and_square_to_it() {
+    let (mut d, [_, _, c, e]) = pair_fixture();
+    let original = d.arrows[0].clone();
+    let check = |d: &Document| {
+        let (midpoint, control) = pair_end(d, [c, e]);
+        near(d.arrows[0].end, midpoint);
+        let axis = unit(delta(
+            d.atom(e).unwrap().position,
+            d.atom(c).unwrap().position,
+        ));
+        assert!(
+            dot(unit(control), axis).abs() < 0.05,
+            "{control:?} vs {axis:?}"
+        );
+    };
+    check(&d);
+    // Horizontal to vertical: move `e` below `c`.
+    d.translate(&[e], -100., 100.);
+    check(&d);
+    // And back: no residual offset or turned control remains.
+    d.translate(&[e], 100., -100.);
+    check(&d);
+    near(d.arrows[0].end, original.end);
+    near(d.arrows[0].cubic.unwrap()[1], original.cubic.unwrap()[1]);
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
+}
+#[test]
+fn a_source_crossing_the_pair_line_leaves_the_pair_end_alone() {
+    let (mut d, [a, b, c, e]) = pair_fixture();
+    let (_, before) = pair_end(&d, [c, e]);
+    // The source moves from above the pair to below it in one pass.
+    d.translate(&[a, b], 0., 160.);
+    let (midpoint, after) = pair_end(&d, [c, e]);
+    near(d.arrows[0].end, midpoint);
+    near(after, before);
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
+    // Exactly on the pair line there is nothing to tie-break: passes agree.
+    d.translate(&[a, b], 0., -80.);
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
+    near(pair_end(&d, [c, e]).1, before);
+}
+#[test]
+fn a_dragged_arrival_handle_commits_what_it_previews() {
+    let (d, [_, _, c, e]) = pair_fixture();
+    let id = d.arrows[0].id;
+    // Drag the arrival control across to the far side of the pair.
+    let target = d.arrows[0].end.offset(30., 45.);
+    let mut preview = d.clone();
+    edit_handle(
+        &mut preview,
+        id,
+        crate::arrows::ArrowHandle::Arrival.index(),
+        target,
+    );
+    let (midpoint, _) = pair_end(&preview, [c, e]);
+    near(preview.arrows[0].end, midpoint);
+    near(preview.arrows[0].cubic.unwrap()[1], target);
+    let mut committed = preview.clone();
+    reconcile(&mut committed);
+    near(committed.arrows[0].end, preview.arrows[0].end);
+    near(committed.arrows[0].cubic.unwrap()[1], target);
+    // The edit then turns with the pair like the original control.
+    committed.translate(&[e], -100., 100.);
+    near(pair_end(&committed, [c, e]).1, Point::new(-45., 30.));
+}
+#[test]
+fn a_pair_too_short_for_an_axis_keeps_its_last_one() {
+    let (mut d, [_, _, c, e]) = pair_fixture();
+    let (_, before) = pair_end(&d, [c, e]);
+    // Move `e` onto `c`: no axis can be measured.
+    d.translate(&[e], -100., 0.);
+    let (midpoint, after) = pair_end(&d, [c, e]);
+    near(d.arrows[0].end, midpoint);
+    near(after, before);
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
+}
+#[test]
+fn curve_edits_on_a_pair_arrow_stick_through_reconciliation() {
+    fn insert_node(a: &mut Arrow) {
+        let mid = a.start.lerp(a.end, 0.5);
+        a.insert_node(mid).unwrap();
+    }
+    let edits = [
+        ("flip", Arrow::flip_bend as fn(&mut Arrow)),
+        ("straighten", Arrow::straighten),
+        ("insert node", insert_node),
+    ];
+    for (name, edit) in edits {
+        let (mut d, _) = pair_fixture();
+        edit(&mut d.arrows[0]);
+        let edited = d.arrows[0].clone();
+        reconcile(&mut d);
+        let arrow = &d.arrows[0];
+        assert_eq!(arrow.nodes.len(), edited.nodes.len(), "{name}");
+        let [x, y] = arrow.bezier_controls().unwrap();
+        let [u, v] = edited.bezier_controls().unwrap();
+        near(x, u);
+        near(y, v);
+        near(arrow.end, edited.end);
+    }
+}
+#[test]
+fn a_remap_that_reverses_the_pair_keeps_the_arrival_side() {
+    let (d, [_, _, c, e]) = pair_fixture();
+    let (_, before) = pair_end(&d, [c, e]);
+    // Paste from storage in reversed atom order: the pair's IDs swap order.
+    let mut reversed = d.clone();
+    reversed.atoms.reverse();
+    let all = editing::selection(&reversed, &reversed.all_ids());
+    let mut pasted = Document::default();
+    editing::append(&mut pasted, &all, Point::new(8., 9.));
+    pasted.validate().unwrap();
+    let Target::Pair { a: x, b: y } = pasted.arrows[0].end_anchor.as_ref().unwrap().target else {
+        panic!("pair");
+    };
+    let arrow = &pasted.arrows[0];
+    near(delta(arrow.cubic.unwrap()[1], arrow.end), before);
+    let mut again = pasted.clone();
+    reconcile(&mut again);
+    near(pair_end(&again, [x, y]).1, before);
+    // Merge `c` into a later atom at the same spot: the pair becomes (e, g).
+    let mut d = d;
+    let g = d.add_atom("C", d.atom(c).unwrap().position);
+    let atoms = d.atoms.clone();
+    let mapping: HashMap<u64, u64> = d
+        .atoms
+        .iter()
+        .map(|a| (a.id, if a.id == c { g } else { a.id }))
+        .collect();
+    remap_for_join(&mut d, &atoms, &mapping);
+    d.atoms.retain(|a| a.id != c);
+    reconcile(&mut d);
+    assert_eq!(
+        d.arrows[0].end_anchor.as_ref().unwrap().target,
+        Target::Pair { a: e, b: g }
+    );
+    let (midpoint, after) = pair_end(&d, [e, g]);
+    near(d.arrows[0].end, midpoint);
+    near(after, before);
+}
+#[test]
+fn a_whole_selection_transform_turns_a_tiny_pair_end_exactly_once() {
+    // A pair a few coordinate steps long, far from the origin: rounding of the
+    // transformed atoms changes its measured axis noticeably.
+    let mut d = Document::default();
+    let a = d.add_atom("C", Point::new(800., 400.));
+    let b = d.add_atom("C", Point::new(900., 400.));
+    let c = d.add_atom("C", Point::new(1000., 500.));
+    let e = d.add_atom("C", Point::new(1000.0003, 500.0002));
+    d.add_bond(a, b, 2, "plain");
+    create(
+        &mut d,
+        &Pick::Bond {
+            a,
+            b,
+            fraction: 0.5,
+        },
+        &Pick::Pair { a: c, b: e },
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    )
+    .unwrap();
+    let before = delta(d.arrows[0].cubic.unwrap()[1], d.arrows[0].end);
+    let ids = d.all_ids();
+    editing::transform(&mut d, &ids, editing::Transform::Rotate(37.));
+    let (s, c37) = 37_f32.to_radians().sin_cos();
+    let expected = Point::new(before.x * c37 - before.y * s, before.x * s + before.y * c37);
+    let after = delta(d.arrows[0].cubic.unwrap()[1], d.arrows[0].end);
+    assert!(after.distance(expected) < 0.01, "{after:?} vs {expected:?}");
+    let once = d.clone();
+    reconcile(&mut d);
+    assert_eq!(d, once);
 }

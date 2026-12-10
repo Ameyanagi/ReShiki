@@ -253,6 +253,7 @@ impl Presentation {
             on_other_canvas: _,
             seats,
             science,
+            calc_level: _,
         } = doc;
         fn records<T>(n: usize) -> usize {
             n.saturating_mul(std::mem::size_of::<T>())

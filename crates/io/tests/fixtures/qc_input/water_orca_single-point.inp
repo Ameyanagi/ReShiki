@@ -1,5 +1,5 @@
 # water
-! B3LYP D3BJ def2-SVP SP
+! B3LYP D3BJ def2-SVP SP TightSCF
 %pal nprocs 8 end
 %maxcore 1536
 

@@ -1229,8 +1229,12 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
     static STYLE: std::sync::LazyLock<GraphicStyle> =
         std::sync::LazyLock::new(GraphicStyle::default);
     MoleculeCanvas {
+        pointer: None,
+        selection_scope: (0, 0),
+        selection_inspector_inset: 0.,
         nmr: None,
         locant_highlight: &[],
+        point_highlight: vec![],
         problem_atom: None,
         reaction_preview: None,
         reviewing_pair: false,
@@ -1244,6 +1248,7 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
         result_label: None,
         bond_changes: vec![],
         outdated_models: vec![],
+        outdated_figures: vec![],
         element: "C",
         atom_label: None,
         joining: None,
@@ -1288,6 +1293,8 @@ pub(super) fn chain_canvas(doc: &Document, mode: ChainMode) -> MoleculeCanvas<'_
             superscript: None,
             revision: 0,
             profile_animation: None,
+            path_animation: None,
+            playback_speed: Default::default(),
         },
         bond_drawing: Default::default(),
         chain_drawing: Default::default(),
@@ -4668,4 +4675,203 @@ fn borderless_table_surface_yields_to_a_visible_3d_model() {
     );
     assert_eq!(hit_selection(&doc, probe, 3.), vec![a, b]);
     assert!(doc.graphics[0].commands().is_empty());
+}
+
+#[test]
+fn a_press_the_canvas_takes_holds_the_pointer_even_if_the_batch_cursor_left() {
+    let doc = Document::default();
+    let pointer = super::Pointer::default();
+    let canvas = MoleculeCanvas {
+        pointer: Some(&pointer),
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    let bounds = Rectangle::with_size(iced::Size::new(800., 600.));
+    let mut state = State::default();
+    let inside = Point::new(400., 300.);
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::CursorMoved { position: inside }),
+        bounds,
+        mouse::Cursor::Available(inside),
+    );
+    // Iced batched the press with later motion: its final cursor is already
+    // over the inspector, but the canvas starts the drag at the stored one.
+    let beyond = Point::new(900., 300.);
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        bounds,
+        mouse::Cursor::Available(beyond),
+    );
+    assert!(state.gesture.is_some(), "the canvas started a drag");
+    assert!(pointer.held());
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        bounds,
+        mouse::Cursor::Available(beyond),
+    );
+    assert!(state.gesture.is_none());
+    assert!(pointer.held(), "the release's own edit is still on its way");
+}
+
+#[test]
+fn a_cancelled_drag_or_a_touch_press_reports_the_canvas_pressed_exactly_while_held() {
+    let mut doc = Document::default();
+    doc.add_atom("C", World::new(0., 0.));
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    let bounds = Rectangle::with_size(iced::Size::new(400., 300.));
+    let atom = Point::new(200., 150.);
+    let mut state = State::default();
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::CursorMoved { position: atom }),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    canvas.update(
+        &mut state,
+        &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    assert!(state.selection_press.is_some() && state.pressed());
+    // Losing focus cancels the drag, and with it the whole press.
+    canvas.update(
+        &mut state,
+        &Event::Window(iced::window::Event::Unfocused),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    assert!(!state.pressed(), "a cancelled drag leaves no press behind");
+
+    // A finger is held from the press the canvas captures, before any motion.
+    let mut state = State::default();
+    let finger = iced::touch::Finger(0);
+    canvas.update(
+        &mut state,
+        &Event::Touch(iced::touch::Event::FingerPressed {
+            id: finger,
+            position: atom,
+        }),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    assert!(state.pressed(), "the touched atom is held");
+    canvas.update(
+        &mut state,
+        &Event::Touch(iced::touch::Event::FingerLifted {
+            id: finger,
+            position: atom,
+        }),
+        bounds,
+        mouse::Cursor::Available(atom),
+    );
+    assert!(!state.pressed());
+}
+
+#[test]
+fn two_finger_navigation_cancels_the_inspector_reveal_from_a_tap() {
+    use iced::touch::{Event as Touch, Finger};
+
+    let bounds = Rectangle::with_size(iced::Size::new(1000., 600.));
+    let mut doc = Document::default();
+    let id = doc.add_atom("O", World::new(400., 0.));
+    let canvas = MoleculeCanvas {
+        tool: Tool::Select,
+        selection_inspector_inset: 320.,
+        ..chain_canvas(&doc, ChainMode::Straight)
+    };
+    let mut state = State::default();
+    let touch = |canvas: &MoleculeCanvas<'_>, state: &mut State, event: Touch| {
+        canvas
+            .update(
+                state,
+                &Event::Touch(event),
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .and_then(|action| action.into_inner().0)
+    };
+    let atom = Point::new(900., 300.);
+    let _ = touch(
+        &canvas,
+        &mut state,
+        Touch::FingerPressed {
+            id: Finger(0),
+            position: atom,
+        },
+    );
+    let tap = touch(
+        &canvas,
+        &mut state,
+        Touch::FingerLifted {
+            id: Finger(0),
+            position: atom,
+        },
+    );
+    assert!(
+        matches!(tap, Some(Edit::Touch(edits)) if edits.iter().any(|edit| {
+            matches!(edit, Edit::SelectBeforeInspector { ids, .. } if ids.as_slice() == [id])
+        }))
+    );
+    let reveal = state
+        .selection_reveal
+        .as_ref()
+        .expect("Tap schedules Properties");
+    let (deadline, point, scope) = (reveal.at, reveal.point, reveal.scope);
+    let canvas = MoleculeCanvas {
+        selected: &[id],
+        ..canvas
+    };
+    for (finger, x) in [(Finger(1), 400.), (Finger(2), 500.)] {
+        let _ = touch(
+            &canvas,
+            &mut state,
+            Touch::FingerPressed {
+                id: finger,
+                position: Point::new(x, 300.),
+            },
+        );
+    }
+    assert!(
+        state.selection_reveal.is_none(),
+        "A new touch press cancels the reveal"
+    );
+    // Check that motion cancels a reveal independently of the preceding presses.
+    state.selection_reveal = Some(SelectionReveal {
+        at: deadline,
+        ids: vec![id],
+        point,
+        scope,
+    });
+    let pinch = touch(
+        &canvas,
+        &mut state,
+        Touch::FingerMoved {
+            id: Finger(2),
+            position: Point::new(530., 308.),
+        },
+    );
+    assert!(matches!(
+        pinch,
+        Some(Edit::Navigate(Navigation::Pinch { .. }, _))
+    ));
+
+    let expired = canvas.update(
+        &mut state,
+        &Event::Window(iced::window::Event::RedrawRequested(deadline)),
+        bounds,
+        mouse::Cursor::Unavailable,
+    );
+    assert!(
+        !matches!(
+            expired.and_then(|action| action.into_inner().0),
+            Some(Edit::RevealSelection(_))
+        ),
+        "Properties must stay closed during a pinch"
+    );
 }

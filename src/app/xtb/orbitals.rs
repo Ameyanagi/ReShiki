@@ -10,6 +10,7 @@
 // level indices from a choice made for the same result's columns.
 #![allow(clippy::indexing_slicing)]
 use super::results::View;
+use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
 use iced::Task;
 use levels::Column;
@@ -19,16 +20,17 @@ use reshiki::qcdata::{self, CalcResult, Settings, Spin};
 use reshiki::science::{self, Stored};
 use std::sync::Arc;
 
-mod compute;
+pub(in crate::app::xtb) mod compute;
 mod diagram;
 mod levels;
+mod localized;
 mod view;
 
 pub(crate) use diagram::DiagramEdit;
 use diagram::PendingPicture;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::app::xtb) mod tests;
 
 /// The isovalue a new preview starts at, and the slider's range (a.u.).
 pub(crate) const ISO: f32 = 0.05;
@@ -36,7 +38,7 @@ pub(crate) const ISO_RANGE: std::ops::RangeInclusive<f32> = 0.01..=0.10;
 pub(crate) const PRESETS: [f32; 3] = [0.02, 0.05, 0.10];
 /// Recomputed orbital sets kept per document: one per recent result.
 const COMPUTED: usize = 4;
-/// Orbitals recomputed on each side of the frontier, beyond those asked for.
+/// Empty orbitals recomputed above the frontier, with every occupied one.
 const AROUND: u32 = 8;
 
 fn send(action: Action) -> Message {
@@ -72,11 +74,20 @@ pub(crate) enum Action {
         for_selection: bool,
     },
     ToggleDiagramPicture(u64, u8, usize),
+    DescribeDiagramLevel(u64, u8, usize),
     EditDiagram(u64, DiagramEdit),
     /// Show or fold the isovalue, look, opacity and colors.
     Appearance(bool),
     Computed(String, Result<Arc<qcdata::Orbitals>, String>),
     Built(u64, Result<Meshes, String>),
+    /// The Canonical | Localized switch.
+    Localized(bool),
+    /// A localized orbital, by its rank in the list.
+    ChooseIbo(usize),
+    /// The pointer over a localized orbital in the list.
+    /// Pointing at (true) or leaving (false) localized orbital `rank`.
+    HoverIbo(usize, bool),
+    Localizing(String, localized::Outcome),
 }
 
 /// Built meshes in a message; debug output shows their size only.
@@ -133,6 +144,13 @@ impl LookChoice {
     }
 }
 
+impl Orbitals {
+    /// The preview's isovalue and look, which path orbitals share.
+    pub(in crate::app::xtb) fn appearance(&self) -> (f32, Look) {
+        (self.iso, self.look)
+    }
+}
+
 /// One document's Orbitals tab.
 pub(crate) struct Orbitals {
     choice: Option<Choice>,
@@ -164,6 +182,15 @@ pub(crate) struct Orbitals {
     preview: Option<(Stamp, Box<Document>)>,
     /// What the last sync saw; the same state needs no work.
     synced: Option<Synced>,
+    /// The Canonical | Localized switch, once used.
+    localized: Option<bool>,
+    /// The chosen localized orbital, by result key and rank.
+    ibo: Option<(String, usize)>,
+    /// The localized orbital under the pointer in the list.
+    hover: Option<usize>,
+    /// Localized orbitals by result key, and the result being localized.
+    ibos: Vec<(String, localized::Outcome)>,
+    localizing: Option<String>,
 }
 
 impl Default for Orbitals {
@@ -184,6 +211,11 @@ impl Default for Orbitals {
             errors: vec![],
             preview: None,
             synced: None,
+            localized: None,
+            ibo: None,
+            hover: None,
+            ibos: vec![],
+            localizing: None,
         }
     }
 }
@@ -208,14 +240,16 @@ impl Orbitals {
         // same results as the drawing in this session.
         let pins: Vec<_> = doc
             .orbital_pins_by_result()
-            .filter_map(|(stored_index, orbital)| {
-                let index = orbital.index as usize;
+            .flat_map(|(stored_index, orbital)| {
                 let stored = &doc.science.results[stored_index];
-                if stored_row(stored, orbital.spin, index).is_some() {
-                    return None;
-                }
-                let (basis, row) = self.cached_row(&orbital.result, orbital.spin, index)?;
-                Some((stored_index, orbital.spin, orbital.index, basis, row))
+                let rows = science::figure_rows(&doc.science, orbital);
+                rows.into_iter().filter_map(move |(spin, index)| {
+                    if stored_row(stored, spin, index as usize).is_some() {
+                        return None;
+                    }
+                    let (basis, row) = self.cached_row(&orbital.result, spin, index as usize)?;
+                    Some((stored_index, spin, index, basis, row))
+                })
             })
             .collect();
         for (stored_index, spin, index, basis, row) in pins {
@@ -274,6 +308,10 @@ struct Synced {
     meshes: u64,
     /// Which drawing the canvas shows: another preview may take over.
     display: usize,
+    localized: Option<bool>,
+    ibo: Option<(String, usize)>,
+    ibos: Vec<String>,
+    localizing: bool,
 }
 
 /// A recomputation in flight; dropping it (a closed tab, an answer) stops
@@ -293,7 +331,7 @@ impl Drop for Computing {
 }
 
 /// What the tab shows for the palette's result.
-struct Target {
+pub(in crate::app::xtb) struct Target {
     pub key: String,
     pub columns: Vec<Column>,
     /// The result's current 3D model, by index, when it shows the
@@ -311,9 +349,14 @@ impl App {
     /// The Orbitals tab is on screen: the palette shows it docked at the
     /// bottom and expanded, or in the inspector's xTB page.
     fn xtb_orbitals_visible(&self) -> bool {
+        self.xtb_view_visible(View::Orbitals)
+    }
+
+    /// The palette's `view` tab is on screen.
+    pub(in crate::app::xtb) fn xtb_view_visible(&self, view: View) -> bool {
         self.xtb_palette_visible()
             && self.xtb_failed().is_none()
-            && self.tab.xtb.palette.view == View::Orbitals
+            && self.tab.xtb.palette.view == view
             && if self.xtb.dock.inspector {
                 self.inspector_open
                     && self.inspector_tab == crate::app::InspectorTab::Predict
@@ -324,7 +367,7 @@ impl App {
     }
 
     /// The tab's result, its levels and where its surface would go.
-    fn xtb_orbital_target(&self) -> Option<Target> {
+    pub(in crate::app::xtb) fn xtb_orbital_target(&self) -> Option<Target> {
         let shown = self.xtb_shown()?;
         let result = &shown.stored.result;
         let orbitals = result.orbitals.as_ref()?;
@@ -431,7 +474,7 @@ impl App {
         if let Some(choice) = chosen.filter(|c| c.from_diagram) {
             return choice.clone();
         }
-        if let Some(figure) = &target.placed {
+        if let Some(figure) = target.placed.as_ref().filter(|f| !f.orbital.localized) {
             // Open shells sharing orbitals show one orbital in both columns:
             // keep the column the user picked.
             let column = chosen
@@ -472,6 +515,7 @@ impl App {
                 result: target.key.clone(),
                 spin: Spin::Alpha,
                 index: 0,
+                localized: false,
             },
             iso: state.iso,
             look: state.look,
@@ -479,6 +523,7 @@ impl App {
         });
         figure.orbital.spin = target.columns[choice.column].spin;
         figure.orbital.index = choice.index as u32;
+        figure.orbital.localized = false;
         figure.snapshot = None;
         figure
     }
@@ -524,6 +569,10 @@ impl App {
             counts: [state.failed.len(), state.errors.len()],
             meshes: surface::draw::generation(),
             display: std::ptr::from_ref(self.display_document()) as usize,
+            localized: state.localized,
+            ibo: state.ibo.clone(),
+            ibos: state.ibos.iter().map(|(k, _)| k.clone()).collect(),
+            localizing: state.localizing.is_some(),
         };
         if state.synced.as_ref() == Some(&synced) {
             return Task::none();
@@ -542,8 +591,11 @@ impl App {
             if target.placed.is_some() {
                 return None;
             }
-            let choice = self.xtb_orbital_choice(&target);
-            let figure = self.xtb_orbital_figure(&target, &choice);
+            let figure = if self.xtb_localized_shown(&target) {
+                self.xtb_ibo_figure(&target, self.xtb_ibo_chosen(&target)?)?
+            } else {
+                self.xtb_orbital_figure(&target, &self.xtb_orbital_choice(&target))
+            };
             Some(Stamp {
                 revision: (self.tab.file_epoch, self.tab.revision),
                 shown,
@@ -558,6 +610,9 @@ impl App {
             Some(stamp) => {
                 let mut doc = self.tab.doc.clone();
                 doc.models[stamp.model].surface = Some(stamp.figure.clone());
+                if let Some(volume) = &mut doc.models[stamp.model].volume {
+                    volume.placed = None;
+                }
                 // A model shown as 2D only appears beside the drawing.
                 if doc.models[stamp.model].display == reshiki::models3d::Display::TwoD {
                     reshiki::models3d::set_display(
@@ -601,11 +656,16 @@ impl App {
         let mut recompute = self.xtb_mo_recompute();
         let mut build = None;
         let mut failed = vec![];
+        // Results whose placed localized orbitals wait for localizing.
+        let mut localize = vec![];
         for model in &models {
             let model = model.as_ref();
             let Some(figure) = &model.surface else {
                 continue;
             };
+            if surface::draw::volume_build(doc, model).is_some() {
+                continue;
+            }
             let Some(key) = surface::draw::key(doc, model) else {
                 continue;
             };
@@ -621,12 +681,25 @@ impl App {
             };
             let result = &stored.result;
             let index = figure.orbital.index as usize;
-            match self.xtb_orbital_row(stored, figure.orbital.spin, index) {
+            let row = if figure.orbital.localized {
+                self.xtb_ibo_row(&figure.orbital.result, index)
+            } else {
+                (self.xtb_orbital_row(stored, figure.orbital.spin, index))
+                    .map(|(basis, row)| (basis.clone(), row.to_vec()))
+            };
+            match row {
                 Some((basis, row)) if build.is_none() && state.building.is_none() => {
                     let points = model.frame_positions();
-                    build = Some((key, basis.clone(), row.to_vec(), points, figure.iso));
+                    build = Some((key, basis, row, points, figure.iso));
                 }
                 Some(_) => {}
+                None if figure.orbital.localized => match self.xtb_ibos(&figure.orbital.result) {
+                    Some(Err(error)) => failed.push((key, error.clone())),
+                    Some(Ok(_)) => {
+                        failed.push((key, "This localized orbital is not in the result".into()));
+                    }
+                    None => localize.push(result.clone()),
+                },
                 None if !levels_hold(result, figure.orbital.spin, index) => {
                     failed.push((key, "This orbital is not in the result".to_owned()));
                 }
@@ -682,9 +755,34 @@ impl App {
             let rows = [homo, lumo, choice.index].map(|i| i as u32).to_vec();
             recompute = Some((stored.result.clone(), frame.clone(), rows));
         }
+        // The shown xTB result lists its localized orbitals and each MO's makeup.
+        if self.xtb_orbitals_visible()
+            && let Some((_, stored)) = self.xtb_orbital_stored()
+            && matches!(stored.result.settings, Settings::Xtb(_))
+            && self
+                .xtb_orbital_target()
+                .is_some_and(|t| t.problem.is_none())
+        {
+            localize.push(stored.result.clone());
+        }
+        let mut tasks = vec![];
+        for result in localize {
+            let (task, needs_rows) = self.xtb_ibos_start(&result);
+            tasks.push(task);
+            let state = &self.tab.xtb.orbitals;
+            let key = science::result_key(&result);
+            if needs_rows
+                && recompute.is_none()
+                && state.computing.is_none()
+                && super::available()
+                && !state.errors.iter().any(|(k, _)| *k == key)
+                && let Some(frame) = self.tab.doc.science.frame(&result.frame)
+            {
+                recompute = Some((result, frame.clone(), vec![]));
+            }
+        }
         let tab = self.tab.id;
         self.tab.xtb.orbitals.failed.extend(failed);
-        let mut tasks = vec![];
         if let Some((key, basis, row, points, iso)) = build {
             self.tab.xtb.orbitals.building = Some(key);
             tasks.push(Task::perform(
@@ -742,7 +840,14 @@ impl App {
             .as_ref()
             .and_then(|o| levels::columns(o).first().and_then(|c| c.occupied))
             .unwrap_or(0) as u32;
-        let mut rows: Vec<u32> = (frontier.saturating_sub(AROUND)..(frontier + AROUND).min(levels))
+        // Every occupied row, which localizing needs, and virtual ones around the gap.
+        let occupied: Vec<u32> = result
+            .orbitals
+            .iter()
+            .flat_map(|o| science::occupied_rows(o).map(|(_, row)| row))
+            .collect();
+        let mut rows: Vec<u32> = (0..(frontier + AROUND).min(levels))
+            .chain(occupied)
             .chain(wanted.into_iter().filter(|&row| row < levels))
             .collect();
         rows.sort_unstable();
@@ -752,7 +857,9 @@ impl App {
         let reply = key.clone();
         let tab = self.tab.id;
         let (task, handle) = Task::perform(
-            off_thread(move || compute::orbitals(&result, &frame, rows, &worker).map(Arc::new)),
+            off_thread(move || {
+                reshiki_xtb_jobs::orbitals::recompute(&result, &frame, rows, &worker).map(Arc::new)
+            }),
             move |orbitals| routed(tab, Action::Computed(reply.clone(), orbitals)),
         )
         .abortable();
@@ -825,6 +932,21 @@ impl App {
                 }
             }
             Action::Choose(column, index) => self.xtb_orbital_choose(column, index),
+            Action::Localized(on) => {
+                let state = &mut self.tab.xtb.orbitals;
+                state.localized = Some(on);
+                state.hover = None;
+            }
+            Action::ChooseIbo(rank) => self.xtb_ibo_choose(rank),
+            Action::HoverIbo(rank, true) => self.tab.xtb.orbitals.hover = Some(rank),
+            Action::HoverIbo(rank, false) => {
+                self.tab
+                    .xtb
+                    .orbitals
+                    .hover
+                    .take_if(|hovered| *hovered == rank);
+            }
+            Action::Localizing(key, outcome) => self.xtb_ibos_done(key, outcome),
             Action::Column(column) => {
                 let Some(target) = self.xtb_orbital_target() else {
                     return Task::none();
@@ -898,6 +1020,9 @@ impl App {
             Action::ToggleDiagramPicture(id, column, index) => {
                 self.xtb_mo_toggle_picture(id, column, index)
             }
+            Action::DescribeDiagramLevel(id, column, index) => {
+                self.xtb_mo_describe_level(id, column, index);
+            }
             Action::EditDiagram(id, edit) => self.xtb_mo_edit(id, edit),
             Action::RemoveFrontier => {
                 // Whatever geometry the model shows now.
@@ -917,7 +1042,10 @@ impl App {
                 doc.models[model].panels.clear();
                 let before = std::mem::replace(&mut self.tab.doc, doc);
                 self.changed(before);
-                self.status = "Removed the HOMO and LUMO figure · ⌘Z restores it".into();
+                self.status = format!(
+                    "Removed the HOMO and LUMO figure · {} restores it",
+                    undo_key()
+                );
                 self.error = false;
             }
             Action::Appearance(open) => self.tab.xtb.orbitals.appearance = open,
@@ -932,7 +1060,10 @@ impl App {
                 doc.models[model].surface = None;
                 let before = std::mem::replace(&mut self.tab.doc, doc);
                 self.changed(before);
-                self.status = "Removed the orbital from the canvas · ⌘Z restores it".into();
+                self.status = format!(
+                    "Removed the orbital from the canvas · {} restores it",
+                    undo_key()
+                );
                 self.error = false;
             }
         }
@@ -971,9 +1102,10 @@ impl App {
             .retain(|(k, _)| *k != target.key);
         if target.placed.is_some() {
             let spin = spectrum.spin;
-            if !self.xtb_orbital_pin(&target, spin, index, |figure| {
+            if !self.xtb_orbital_pin(&target, &[(spin, index as u32)], |figure| {
                 figure.orbital.spin = spin;
                 figure.orbital.index = index as u32;
+                figure.orbital.localized = false;
             }) {
                 // Only xTB orbitals can be recomputed; a file's missing row
                 // stays missing.
@@ -992,6 +1124,7 @@ impl App {
             }
         }
         self.tab.xtb.orbitals.pending = None;
+        self.tab.xtb.orbitals.localized = Some(false);
         self.tab.xtb.orbitals.choice = Some(choice);
         self.tab.xtb.orbitals.keys = Some((self.tab.file_epoch, self.tab.revision));
     }
@@ -1026,14 +1159,13 @@ impl App {
         self.tab.xtb.orbitals.sliding = Some((self.tab.file_epoch, self.tab.revision));
     }
 
-    /// Change the placed figure (or place one) for orbital `index` of
-    /// `spin`, keeping that orbital's coefficients with an xTB result, as one
-    /// Undo step. False while the coefficients are not at hand.
+    /// Change the placed figure (or place one), keeping the coefficients of
+    /// orbital `rows` with an xTB result, as one Undo step. False while they
+    /// are not at hand.
     fn xtb_orbital_pin(
         &mut self,
         target: &Target,
-        spin: Spin,
-        index: usize,
+        rows: &[(Spin, u32)],
         change: impl FnOnce(&mut Figure),
     ) -> bool {
         let Some(model) = target.model else {
@@ -1045,16 +1177,15 @@ impl App {
             doc.models[model].surface =
                 Some(self.xtb_orbital_figure(target, &self.xtb_orbital_choice(target)));
         }
-        let Some((stored_index, stored)) = science::figure_result(&doc, &doc.models[model]) else {
-            return false;
-        };
-        let kept = stored
-            .result
-            .orbitals
-            .as_ref()
-            .and_then(|o| compute::row(o, spin, index))
-            .is_some();
-        if !kept {
+        for &(spin, index) in rows {
+            let Some((stored_index, stored)) = science::figure_result(&doc, &doc.models[model])
+            else {
+                return false;
+            };
+            let index = index as usize;
+            if stored_row(stored, spin, index).is_some() {
+                continue;
+            }
             let Some((basis, row)) = self
                 .xtb_orbital_row(stored, spin, index)
                 .map(|(basis, row)| (basis.clone(), row.to_vec()))
@@ -1090,13 +1221,27 @@ impl App {
         if target.placed.is_some() || target.problem.is_some() {
             return;
         }
-        let choice = self.xtb_orbital_choice(&target);
-        let figure = self.xtb_orbital_figure(&target, &choice);
-        let name = target.columns[choice.column].name(choice.index);
-        if self.xtb_orbital_pin(&target, figure.orbital.spin, choice.index, |placed| {
+        let (figure, name) = if self.xtb_localized_shown(&target) {
+            let Some(rank) = self.xtb_ibo_chosen(&target) else {
+                return;
+            };
+            let (Some(figure), Some(name)) = (
+                self.xtb_ibo_figure(&target, rank),
+                self.xtb_ibo_label(&target.key, rank),
+            ) else {
+                return;
+            };
+            (figure, name)
+        } else {
+            let choice = self.xtb_orbital_choice(&target);
+            let name = target.columns[choice.column].name(choice.index);
+            (self.xtb_orbital_figure(&target, &choice), name)
+        };
+        let rows = science::figure_rows(&self.tab.doc.science, &figure.orbital);
+        if self.xtb_orbital_pin(&target, &rows, |placed| {
             *placed = figure;
         }) {
-            self.status = format!("Placed {name} on the canvas · ⌘Z removes it");
+            self.status = format!("Placed {name} on the canvas · {} removes it", undo_key());
             self.error = false;
         }
     }
@@ -1216,12 +1361,19 @@ impl App {
         self.xtb_follow_results(&doc);
         let before = std::mem::replace(&mut self.tab.doc, doc);
         self.changed(before);
-        self.status = "Placed HOMO and LUMO under the molecule · ⌘Z removes them".into();
+        self.status = format!(
+            "Placed HOMO and LUMO under the molecule · {} removes them",
+            undo_key()
+        );
         self.error = false;
     }
 
     /// The row of the chosen orbital is at hand: Place can keep it.
     fn xtb_orbital_ready(&self, target: &Target, choice: &Choice) -> bool {
+        if self.xtb_localized_shown(target) {
+            return (self.xtb_ibo_chosen(target))
+                .is_some_and(|rank| self.xtb_ibo_row(&target.key, rank).is_some());
+        }
         let spin = target.columns[choice.column].spin;
         let Some(model) = target.model else {
             return false;
@@ -1260,7 +1412,7 @@ fn routed(tab: crate::app::document_tab::TabId, action: Action) -> Message {
 }
 
 /// Run `work` on its own thread; the UI thread only waits for the answer.
-fn off_thread<T: Send + 'static>(
+pub(in crate::app::xtb) fn off_thread<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> impl std::future::Future<Output = Result<T, String>> {
     let (tx, rx) = iced::futures::channel::oneshot::channel();

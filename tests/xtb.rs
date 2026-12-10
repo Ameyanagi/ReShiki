@@ -24,6 +24,22 @@ use std::{thread, time::Instant};
 #[path = "xtb/metal_clusters.rs"]
 mod metal_clusters;
 
+#[cfg(feature = "xtb")]
+#[path = "xtb/walsh.rs"]
+mod walsh;
+
+#[cfg(feature = "xtb")]
+#[path = "xtb/render_orbital.rs"]
+mod render_orbital;
+
+#[cfg(feature = "xtb")]
+#[path = "xtb/cube.rs"]
+mod cube;
+
+#[cfg(feature = "xtb")]
+#[path = "xtb/ibo.rs"]
+mod ibo;
+
 fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_reshiki"))
 }
@@ -94,6 +110,95 @@ fn compute(positions: Option<Vec<[f64; 3]>>, gradient: bool) -> Compute {
         gradient,
         ..Compute::default()
     }
+}
+
+#[cfg(feature = "xtb")]
+#[test]
+fn neb_retries_the_image_whose_first_scf_fails() {
+    use reshiki::xtb_pool::{ScfTrace, Worker};
+    use reshiki_optimize::ts::{self, Event, Search, TsError, TsOptions};
+    use std::ops::ControlFlow;
+
+    let mut open = molecule("water");
+    open.units = Units::Bohr;
+    open.positions = [[0., 0., 0.], [1.8, 0., 0.], [-0.45, 1.75, 0.]].to_vec();
+    let reactant = open.positions.as_flattened().to_vec();
+    let mut product = reactant.clone();
+    product[3] += 0.2;
+    let search = Search {
+        numbers: &open.numbers,
+        masses_amu: &[16., 1., 1.],
+        reactant: &reactant,
+        product: &product,
+        options: &TsOptions {
+            images: 5,
+            optimize_endpoints: false,
+            ..TsOptions::default()
+        },
+    };
+    let run = |retry| {
+        let trace = ScfTrace::default();
+        let mut workers = (0..3)
+            .map(|index| {
+                let mut open = open.clone();
+                // Worker 1 owns only image 2. One SCF iteration injects a
+                // deterministic convergence failure only at that image.
+                if index == 1 {
+                    open.scf.max_iterations = Some(1);
+                }
+                if retry {
+                    open.scf = reshiki_xtb_jobs::scf::ts_settings(open.scf);
+                }
+                let mut worker =
+                    Worker::start(executable().into(), open, limits(), Cancel::default())
+                        .unwrap()
+                        .0;
+                worker.trace_scf(&trace);
+                worker
+            })
+            .collect::<Vec<_>>();
+        let mut first_band_evaluated = false;
+        let mut first_band_temperatures = Vec::new();
+        let result = ts::search(&mut workers, &search, |event| {
+            match event {
+                Event::Stage(stage) => trace.enter(stage.key()),
+                Event::Band {
+                    iteration: 0,
+                    electronic_temperatures_k,
+                    ..
+                } => {
+                    first_band_temperatures = electronic_temperatures_k.to_vec();
+                }
+                Event::Neb { iteration: 0, .. } => {
+                    first_band_evaluated = true;
+                    return ControlFlow::Break(());
+                }
+                _ => {}
+            }
+            ControlFlow::Continue(())
+        });
+        (
+            result,
+            first_band_evaluated,
+            first_band_temperatures,
+            trace.summary(),
+        )
+    };
+
+    let (result, advanced, temperatures, trace) = run(false);
+    assert!(matches!(
+        result,
+        Err(TsError::Image { index: 2, source }) if matches!(*source, TsError::Scf(_))
+    ));
+    assert!(!advanced);
+    assert_eq!(temperatures[1], None);
+    assert!(trace.by_stage.is_empty());
+    let (result, advanced, temperatures, trace) = run(true);
+    assert!(matches!(result, Err(TsError::Cancelled)), "{result:?}");
+    assert!(advanced);
+    assert_eq!(&temperatures[1..4], &[Some(1000.), Some(300.), Some(300.)]);
+    assert_eq!(trace.by_stage.get("neb"), Some(&1));
+    assert!(trace.verification_warning().is_none());
 }
 
 #[cfg(feature = "xtb")]
@@ -1640,6 +1745,90 @@ mod protocol_v2 {
             shape,
             chunks: values.div_ceil(protocol::CHUNK_VALUES as u64) as u32,
         }
+    }
+
+    #[test]
+    fn path_orbitals_use_one_worker_and_report_every_completed_frame() {
+        use reshiki_qcdata::{IrcEndpoint, IrcPath, IrcRelaxedEnd, Trajectory};
+        let mut fixture = WaterHessian::new(OrbitalOutput::All);
+        let mut energy = energy_result(&fixture.open, &fixture.opened);
+        energy.orbitals = fixture.result.orbitals.take();
+        energy.arrays = vec![array_header(ArrayName::CoefficientsAlpha, [6, 6])];
+        fixture.result = energy;
+        let coords: Vec<_> = (0..3)
+            .flat_map(|i| {
+                let mut positions = fixture.open.positions.clone();
+                positions[1][0] += 0.02 * f64::from(i);
+                positions.into_flattened()
+            })
+            .collect();
+        let t: Trajectory = serde_json::from_value(serde_json::json!({
+            "numbers":fixture.open.numbers, "masses_amu":[16.,1.,1.], "charge":0,
+            "multiplicity":1, "energies_hartree":[-1.,-0.9,-1.]
+        }))
+        .unwrap();
+        let path = IrcPath::new(
+            Trajectory {
+                positions_angstrom: coords,
+                ..t
+            },
+            1,
+            [IrcEndpoint::Reactant, IrcEndpoint::Product],
+            [true; 2],
+            std::array::from_fn(|_| IrcRelaxedEnd {
+                energy_hartree: -1.,
+                positions_angstrom: vec![],
+            }),
+        )
+        .unwrap();
+        // Exercise the same request a reopened light file makes.
+        let path: IrcPath =
+            serde_json::from_slice(&serde_json::to_vec(&path.light()).unwrap()).unwrap();
+        assert!(!path.has_frames() && path.orbitals.is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        let responses = [
+            hello_frame(),
+            ok_frame(2, &fixture.opened),
+            fixture.response(3, fixture.chunks()),
+            fixture.response(4, fixture.chunks()),
+            fixture.response(5, fixture.chunks()),
+            ok_frame(6, &protocol::Closed {}),
+        ];
+        let (script, _) = write_scripted_worker(
+            dir.path(),
+            &responses.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            "exit 0",
+        );
+        let settings =
+            serde_json::from_value(serde_json::json!({"method":"gfn2_xtb","threads":8})).unwrap();
+        let mut events = vec![];
+        let diagram = reshiki_xtb_jobs::walsh::calculate(
+            &script,
+            &path,
+            &settings,
+            &[],
+            &[],
+            &Cancel::default(),
+            |i, n| events.push((i, n)),
+        )
+        .unwrap();
+        assert_eq!(events, [(1, 3), (2, 3), (3, 3)]);
+        assert_eq!(diagram.frames[2].channels[0].coefficients.len(), 36);
+        let cancel = Cancel::default();
+        let failed = reshiki_xtb_jobs::walsh::calculate(
+            &script,
+            &path,
+            &settings,
+            &[],
+            &[],
+            &cancel,
+            |i, _| {
+                assert_eq!(i, 1);
+                cancel.cancel()
+            },
+        );
+        assert!(failed.is_err());
+        assert!(path.orbitals.is_empty());
     }
 
     struct WaterHessian {

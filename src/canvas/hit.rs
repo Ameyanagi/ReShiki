@@ -3,6 +3,9 @@
 use super::{Document, Tool, World};
 use iced::Vector;
 use reshiki::chains::BondDrawing;
+mod spectrum;
+use spectrum::spectrum_at;
+pub(super) use spectrum::{SpectrumFrame, spectrum_frames};
 mod table;
 use table::CellClips;
 mod target_cache;
@@ -26,9 +29,17 @@ pub(super) fn hit_selection(doc: &Document, p: World, r: f32) -> Vec<u64> {
     selection_hit(doc, p, r).ids
 }
 
-fn selection_hit(doc: &Document, p: World, r: f32) -> SelectionHit {
+pub(super) fn selection_hit(doc: &Document, p: World, r: f32) -> SelectionHit {
     hit_selection_with_object(doc, p, r, |clips| {
-        hit_object_in_cells(doc, p, r, foreground_orbital(doc), clips, None)
+        hit_object_with_cycles(
+            doc,
+            (p, r),
+            foreground_orbital(doc),
+            clips,
+            None,
+            None,
+            |g| reshiki::cycles::hit(doc, g, p, r),
+        )
     })
 }
 
@@ -55,7 +66,9 @@ pub(super) fn hit_selection_with_orbital(
     foreground_orbital: bool,
 ) -> Vec<u64> {
     hit_selection_with_object(doc, p, r, |clips| {
-        hit_object_in_cells(doc, p, r, foreground_orbital, clips, None)
+        hit_object_with_cycles(doc, (p, r), foreground_orbital, clips, None, None, |g| {
+            reshiki::cycles::hit(doc, g, p, r)
+        })
     })
     .ids
 }
@@ -78,22 +91,45 @@ pub(super) fn selection_hit_cached(
 ) -> SelectionHit {
     let foreground_orbital = cache.foreground_orbital(doc);
     let captions = cache.caption_sizes(doc);
+    let spectra = cache.spectrum_frames(doc);
     hit_selection_with_object(doc, p, r, |clips| {
         hit_object_with_cycles(
             doc,
-            p,
-            r,
+            (p, r),
             foreground_orbital,
             clips,
             captions.as_deref(),
+            Some(&spectra),
             |graphic| cache.cycle_hit(doc, graphic, p, r),
         )
     })
 }
 
-enum SelectionTarget {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectionTarget {
+    Item(u64),
     Bond(u64, u64),
+    Ring(u64),
     Model(u64),
+    Spectrum { curve: u64, group: u64 },
+}
+
+impl SelectionTarget {
+    pub(super) fn fragment_atom(self, doc: &Document) -> Option<u64> {
+        match self {
+            Self::Item(id) if doc.atom(id).is_some() => Some(id),
+            Self::Bond(a, _) | Self::Ring(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub(super) fn matches_shift_click(self, other: Self) -> bool {
+        self == other
+            || matches!((self, other),
+                (Self::Item(id), Self::Bond(a, b)) | (Self::Bond(a, b), Self::Item(id))
+                    if id == a || id == b
+            )
+    }
 }
 
 #[derive(Default)]
@@ -103,6 +139,17 @@ pub(super) struct SelectionHit {
 }
 
 impl SelectionHit {
+    /// Model hits use the model's own double-click handling.
+    pub(super) fn drawing_target(&self) -> Option<SelectionTarget> {
+        match self.target {
+            Some(SelectionTarget::Model(_)) => None,
+            Some(SelectionTarget::Bond(a, b)) if a > b => Some(SelectionTarget::Bond(b, a)),
+            Some(target) => Some(target),
+            // Atom and object IDs are unique across the drawing.
+            None => self.ids.first().copied().map(SelectionTarget::Item),
+        }
+    }
+
     pub(super) fn model(&self) -> Option<u64> {
         match self.target {
             Some(SelectionTarget::Model(id)) => Some(id),
@@ -111,11 +158,25 @@ impl SelectionHit {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ObjectHit {
+    Ink(u64),
+    Spectrum { curve: u64, group: u64 },
+}
+
+impl ObjectHit {
+    fn id(self) -> u64 {
+        match self {
+            Self::Ink(id) | Self::Spectrum { curve: id, .. } => id,
+        }
+    }
+}
+
 fn hit_selection_with_object(
     doc: &Document,
     p: World,
     r: f32,
-    object: impl FnOnce(&CellClips<'_>) -> Option<u64>,
+    object: impl FnOnce(&CellClips<'_>) -> Option<ObjectHit>,
 ) -> SelectionHit {
     let clips = CellClips::new(doc);
     if let Some(i) = reshiki::atom_labels::indicators(doc).into_iter().find(|i| {
@@ -144,17 +205,22 @@ fn hit_selection_with_object(
     // A 3D model selects its whole molecule. It is painted above molecules and
     // background graphics, below arrows, text and foreground graphics.
     if let Some(atoms) = model_frame_hit(doc, p, &clips)
-        && !object.is_some_and(|id| above_models(doc, id))
+        && !object.is_some_and(|hit| matches!(hit, ObjectHit::Ink(id) if above_models(doc, id)))
     {
         return SelectionHit {
             target: atoms.first().copied().map(SelectionTarget::Model),
             ids: atoms,
         };
     }
-    if let Some(id) = object {
+    if let Some(hit) = object {
         return SelectionHit {
-            ids: vec![id],
-            target: None,
+            ids: vec![hit.id()],
+            target: match hit {
+                ObjectHit::Ink(_) => None,
+                ObjectHit::Spectrum { curve, group } => {
+                    Some(SelectionTarget::Spectrum { curve, group })
+                }
+            },
         };
     }
     nearest_bond_in_cells(doc, p, r * 0.7, &clips)
@@ -349,20 +415,36 @@ fn hit_object_in_cells(
     clips: &CellClips<'_>,
     captions: Option<&CaptionSizes>,
 ) -> Option<u64> {
-    hit_object_with_cycles(doc, p, r, foreground_orbital, clips, captions, |g| {
-        reshiki::cycles::hit(doc, g, p, r)
-    })
+    hit_object_with_cycles(
+        doc,
+        (p, r),
+        foreground_orbital,
+        clips,
+        captions,
+        Some(&[]),
+        |g| reshiki::cycles::hit(doc, g, p, r),
+    )
+    .map(ObjectHit::id)
 }
 
 fn hit_object_with_cycles(
     doc: &Document,
-    p: World,
-    r: f32,
+    (p, r): (World, f32),
     foreground_orbital: bool,
     clips: &CellClips<'_>,
     captions: Option<&CaptionSizes>,
+    spectra: Option<&[SpectrumFrame]>,
     mut cycle_hit: impl FnMut(&reshiki::graphics::Graphic) -> bool,
-) -> Option<u64> {
+) -> Option<ObjectHit> {
+    let frames;
+    let spectra = match spectra {
+        Some(cached) => cached,
+        None => {
+            frames = spectrum_frames(doc);
+            &frames
+        }
+    };
+    let spectrum = spectrum_at(spectra, p, clips);
     let mark = || {
         doc.atoms
             .iter()
@@ -421,6 +503,7 @@ fn hit_object_with_cycles(
             .enumerate()
             .filter(|(i, g)| {
                 (g.layer >= 0) == front
+                    && spectrum.is_none_or(|plot| (g.layer, *i) >= plot.order)
                     && !(orbital_label.flatten().is_some()
                         && matches!(g.kind, reshiki::graphics::GraphicKind::Orbital(_)))
                     && !label_rank.is_some_and(|rank| (g.layer, *i) <= rank)
@@ -488,9 +571,10 @@ fn hit_object_with_cycles(
                 None
             }
         })
+        .map(ObjectHit::Ink)
         .or_else(|| {
-            // Empty cell surfaces select their table only after actual ink.
-            // Keep bond/model targets ahead of this structural fallback too.
+            // Transparent plot interiors and empty table cells are lower
+            // priority than actual ink, including bonds and model frames.
             let table = doc
                 .graphics
                 .iter()
@@ -498,14 +582,23 @@ fn hit_object_with_cycles(
                 .filter(|(_, g)| {
                     reshiki::graphics::table::cell_frames(g).any(|frame| frame.contains(p))
                 })
-                .max_by_key(|(i, g)| (g.layer, *i))
-                .map(|(_, g)| g.id)?;
+                .max_by_key(|(i, g)| (g.layer, *i));
+            let surface = match (spectrum, table) {
+                (Some(plot), table) if table.is_none_or(|(i, g)| plot.order > (g.layer, i)) => {
+                    ObjectHit::Spectrum {
+                        curve: plot.curve,
+                        group: plot.group,
+                    }
+                }
+                (_, Some((_, table))) => ObjectHit::Ink(table.id),
+                _ => return None,
+            };
             if nearest_bond_in_cells(doc, p, r * 0.7, clips).is_some()
                 || model_frame_hit(doc, p, clips).is_some()
             {
                 return None;
             }
-            Some(table)
+            Some(surface)
         })
 }
 

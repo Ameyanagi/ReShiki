@@ -1,12 +1,12 @@
 //! Mouse presses on the paper: the context menu and the gesture a left press starts.
 
 use crate::canvas::hit::{
-    bond_text_at, cell_filter, hit_selection, indicator_allowed, nearest_atom, nearest_bond,
-    ring_at,
+    SelectionTarget, bond_text_at, cell_filter, hit_selection, indicator_allowed, nearest_atom,
+    nearest_bond, ring_at, selection_hit,
 };
 use crate::canvas::pick::{HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::{
-    Edit, Gesture, HandleClick, MoleculeCanvas, State, Tool, TransformDrag, World, tilt,
+    Edit, Gesture, HandleClick, MoleculeCanvas, State, Tool, TransformDrag, World, cache, tilt,
 };
 use iced::widget::canvas::Action;
 use iced::{Point, Rectangle};
@@ -90,6 +90,7 @@ impl MoleculeCanvas<'_> {
             Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
         ) {
             state.end_gesture();
+            state.shift_click = None;
         }
         let p = self.camera.world(point, bounds);
         if let Some(context) = self.equipment_authoring {
@@ -138,6 +139,10 @@ impl MoleculeCanvas<'_> {
         if let Some(action) = self.press_edit_points(state, p) {
             return Some(action);
         }
+        if let Some(action) = self.press_path_animation(state, p, point, bounds) {
+            state.last_transform_click = None;
+            return Some(action);
+        }
         if let Some(action) =
             self.press_transform_handle(state, p, point, bounds, last_transform_click)
         {
@@ -154,7 +159,7 @@ impl MoleculeCanvas<'_> {
         {
             return Some(action);
         }
-        self.start_gesture(state, p, bounds, model_frame)
+        self.start_gesture(state, p, point, bounds, model_frame)
     }
 
     fn press_tilt(&self, state: &mut State, p: World, point: Point) -> Option<Action<Edit>> {
@@ -431,14 +436,46 @@ impl MoleculeCanvas<'_> {
         &self,
         state: &mut State,
         p: World,
+        point: Point,
         bounds: Rectangle,
         model_frame: Option<Vec<u64>>,
     ) -> Option<Action<Edit>> {
         let selected = self.drawing_selected();
-        let mut hit = model_frame
-            .unwrap_or_else(|| hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX)));
-        if self.tool.selects() && hit.is_empty() {
-            hit = ring_at(self.doc, p).unwrap_or_default();
+        let (mut hit, mut target) = if let Some(atoms) = model_frame {
+            (atoms, None)
+        } else {
+            let hit = selection_hit(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+            let target = hit.drawing_target();
+            (hit.ids, target)
+        };
+        // Empty space in a spectrum is a click target. A region drag
+        // can start there until the entire figure is selected.
+        let spectrum = target.and_then(|target| match target {
+            SelectionTarget::Spectrum { group, .. } => {
+                self.doc.groups.iter().find(|g| g.id == group)
+            }
+            _ => None,
+        });
+        if self.tool.selects()
+            && let Some(group) = spectrum
+            && !group.members.iter().all(|id| selected.contains(id))
+        {
+            state.selection_press =
+                target.map(|target| (target, Point::new(bounds.x + point.x, bounds.y + point.y)));
+            state.gesture = Some(if self.tool == Tool::Lasso {
+                Gesture::Lasso { points: vec![p] }
+            } else {
+                Gesture::Select { start: p }
+            });
+            state.last_click = None;
+            return Some(self.profile_animation_gesture(Action::request_redraw().and_capture()));
+        }
+        if self.tool.selects()
+            && hit.is_empty()
+            && let Some(ring) = ring_at(self.doc, p)
+        {
+            target = ring.first().copied().map(SelectionTarget::Ring);
+            hit = ring;
         }
         // An empty spot inside the drawn box can grab the selection. Keep
         // Shift and Alt available for adding or subtracting selection regions.
@@ -505,9 +542,13 @@ impl MoleculeCanvas<'_> {
                 return Some(Action::publish(Edit::Select(hit)).and_capture());
             }
             Tool::Select | Tool::Lasso => Some(if grab_selection || !hit.is_empty() {
+                state.selection_press = target
+                    .map(|target| (target, Point::new(bounds.x + point.x, bounds.y + point.y)));
                 // A click picks the whole object first, then the piece
                 // under the pointer inside it.
-                let clicked = if state.modifiers.shift() || state.modifiers.alt() {
+                let clicked = if let Some(group) = spectrum {
+                    group.members.clone()
+                } else if state.modifiers.shift() || state.modifiers.alt() {
                     hit.clone()
                 } else {
                     self.doc.click_selection(selected, &picked)
@@ -597,6 +638,15 @@ impl MoleculeCanvas<'_> {
             }
             _ => return Some(Action::publish(Edit::Click(p)).and_capture()),
         };
+        if let Some(Gesture::Move { ids, .. }) = &state.gesture
+            && !self.copies(state.modifiers)
+        {
+            let _frame = cache::Frame::begin(&state.scene, self.doc);
+            let mut cache = state.scene.borrow_mut();
+            if cache.translation(self.doc, ids).is_some() {
+                cache.selection(self.doc, ids, self.camera, bounds);
+            }
+        }
         Some(self.profile_animation_gesture(Action::publish(Edit::Hover(None)).and_capture()))
     }
 }

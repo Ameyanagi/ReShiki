@@ -9,10 +9,12 @@ pub mod orbital;
 mod signing;
 pub mod snapshot;
 pub mod visible;
+pub mod volume;
 
 pub use draw::demo_on_this_thread;
 pub use figure::{Figure, OrbitalRef, Panel, Snapshot};
 pub use look::{Fill, Look};
+pub use orbital::density::density_volume;
 pub(crate) use signing::keep_signed;
 
 /// Export size above which the export dialog warns (owner: 5 MB).

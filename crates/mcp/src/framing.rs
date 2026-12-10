@@ -68,7 +68,7 @@ use std::{
         mpsc::{Receiver as DoneReceiver, SyncSender, sync_channel},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{Notify, mpsc};
 pub use tracker::{Admit, Tracker};
@@ -89,6 +89,8 @@ pub const READ_CHUNK: usize = 64 * 1024;
 pub const INBOUND_QUEUE: usize = 8;
 /// Lines waiting for the writer.
 pub const OUTBOUND_QUEUE: usize = 16;
+/// How often a held end of input checks whether every request was answered.
+const EOF_POLL: Duration = Duration::from_millis(10);
 
 /// A JSON-RPC request id.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -218,6 +220,10 @@ impl Status {
 /// Called once for each newly cancelled outstanding request.
 pub type OnCancel = Arc<dyn Fn(&Key) + Send + Sync>;
 
+/// Asked by the writer just before it writes the answer to a request: a line
+/// to write in its place, when the caller may no longer see that answer.
+pub type Withhold = Arc<dyn Fn(&Key) -> Option<Vec<u8>> + Send + Sync>;
+
 /// One framed connection.
 pub struct Connection {
     pub inbound: mpsc::Receiver<Inbound>,
@@ -249,6 +255,8 @@ pub fn start<R, W, F>(
     limits: Limits,
     log: Log,
     on_cancel: Option<OnCancel>,
+    withhold: Option<Withhold>,
+    eof_hold: Duration,
 ) -> Connection
 where
     R: Read + Send + 'static,
@@ -265,6 +273,7 @@ where
         tracker: Arc::clone(&tracker),
         status: Arc::clone(&status),
         log: log.clone(),
+        withhold,
     };
     let spawned = thread::Builder::new()
         .name("reshiki-mcp-out".into())
@@ -284,6 +293,7 @@ where
         log: log.clone(),
         max_line_bytes: limits.max_line_bytes,
         on_cancel,
+        eof_hold,
     };
     let spawned = thread::Builder::new()
         .name("reshiki-mcp-in".into())
@@ -417,6 +427,9 @@ struct Reader {
     log: Log,
     max_line_bytes: usize,
     on_cancel: Option<OnCancel>,
+    /// How long the end of input waits for the calls of requests already
+    /// read to finish before the server hears of it.
+    eof_hold: Duration,
 }
 
 impl Reader {
@@ -428,6 +441,15 @@ impl Reader {
             if self.status.writer_failed() || !self.handle(line, &mut initialize_seen) {
                 return;
             }
+        }
+        // The server stops draining soon after it hears the input ended, so
+        // requests already read are answered first, within `eof_hold`. Only
+        // their calls are waited for: writing the replies to a client that
+        // stopped reading is the caller's shorter drain.
+        let until = Instant::now() + self.eof_hold;
+        while self.tracker.unreplied() > 0 && !self.status.writer_failed() && Instant::now() < until
+        {
+            thread::sleep(EOF_POLL);
         }
         self.status.set(&self.status.eof);
     }
@@ -535,6 +557,7 @@ struct Writer {
     tracker: Arc<Tracker>,
     status: Arc<Status>,
     log: Log,
+    withhold: Option<Withhold>,
 }
 
 impl Writer {
@@ -551,6 +574,14 @@ impl Writer {
             let cancelled = key
                 .as_ref()
                 .is_some_and(|key| self.tracker.is_cancelled(key));
+            // Asked for every answer, so the hook can forget the request.
+            if let Some(replacement) = key
+                .as_ref()
+                .zip(self.withhold.as_ref())
+                .and_then(|(key, withhold)| withhold(key))
+            {
+                line = replacement;
+            }
             if cancelled {
                 // The client cancelled this request: send nothing for it.
             } else if line.contains(&b'\n') {

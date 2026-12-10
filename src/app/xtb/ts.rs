@@ -1,51 +1,118 @@
 //! Transition-state searches and reaction-path previews from the reaction arrow.
+use super::is;
+use super::level::Level;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-use super::Action as XtbAction;
-use super::{is, state};
+use super::{Action as XtbAction, level, state};
 use crate::app::{App, Message};
 use iced::Task;
 use iced::time::Instant;
 use reshiki::document::Document;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::qcdata;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::qcdata::Task as CalcTask;
 use reshiki::qcdata::{
-    CalcResult, Frame, Task as CalcTask, TransitionStateContext, TransitionStateId,
-    TransitionStateRun, XtbMethod,
+    CalcResult, Frame, TransitionStateContext, TransitionStateId, TransitionStateRun, XtbMethod,
 };
-use reshiki::reactions::ts_plan::{self, TsPlan};
-use reshiki::reactions::{Reaction, Role};
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::reactions::Role;
+use reshiki::reactions::ts_plan::TsPlan;
 use reshiki::science::ScienceError;
-use sha2::{Digest, Sha256};
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::ts_search::{self, ReportMetadata, launch as search_launch};
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::xtb_data::arrow;
+pub(super) use reshiki::xtb_data::arrow::bound_arrow;
+#[cfg(test)]
+use reshiki::xtb_data::arrow::endpoint_chemistry;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::xtb_data::arrow::placement_arrow;
+use reshiki::xtb_data::arrow::saved_search_stale;
+use reshiki::xtb_data::ts::{Extras, SCF_RETRY_WARNING, optimized_reactant_energy};
+pub(crate) use reshiki::xtb_data::ts::{FailedSearch, Retry, Stage};
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::xtb_data::ts::{SCF_ENDPOINT_WARNING, SCF_VERIFICATION_WARNING};
+pub(super) use reshiki::xtb_data::ts::{is_ts, path_energies, saved_search};
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 pub(super) mod card;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::ts_search::encounter;
 pub(super) mod energy;
 pub(in crate::app) mod export;
 pub(in crate::app) mod irc;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 mod job;
+pub(in crate::app) mod orbital_diagram;
+pub(in crate::app) mod path_animation;
 pub(in crate::app) mod profile;
 mod refine;
 pub(in crate::app) mod review;
 pub(in crate::app) mod scheme;
 pub(in crate::app) mod thumbnails;
 pub(super) mod view;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub(in crate::app) mod walsh;
+pub(in crate::app) mod wh;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) use job::Event;
 
+/// After new coordinates from a calculation at `settings` are committed to
+/// `atoms`: each encounter complex they moved holds that level's geometry
+/// now. Every coordinate commit calls this. Coordinates no stored result
+/// made (`None`), such as a complex's placement, have no known level: the
+/// complex forgets its route, so no search reuses it, but its reactants
+/// still get models of their own.
+pub(super) fn retag(
+    doc: &mut Document,
+    atoms: &[Option<u64>],
+    settings: Option<&reshiki::qcdata::Settings>,
+) {
+    let level = match settings {
+        Some(reshiki::qcdata::Settings::Xtb(settings)) => Some(Level::of(settings)),
+        Some(_) => return,
+        None => None,
+    };
+    for model in doc.models.iter_mut().filter(|model| {
+        model.encounter.is_some() && atoms.iter().flatten().any(|&id| model.contains(id))
+    }) {
+        match (level, model.encounter.as_mut()) {
+            (Some(level), Some(complex)) => {
+                complex.method = level.method;
+                complex.solvent = level.solvent.map(str::to_owned);
+            }
+            (None, Some(complex)) => {
+                complex.form.clear();
+                complex.break_.clear();
+                complex.hydrogen_moves.clear();
+            }
+            (_, None) => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    Walsh(walsh::Action),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    Scan(wh::Action),
     Card(card::Action),
+    OrbitalDiagram(orbital_diagram::Action),
     Scheme(scheme::Action),
     PlaceEnergyProfile(Option<u64>),
     EditEnergyProfile(u64, profile::Edit),
     Calculate(u64),
+    MarkRestingState(bool),
     RefineGxtb(u64, Arc<CalcResult>),
     Review(review::Mode, Option<u64>),
     ReviewMap(u64),
+    /// Follow the orbitals on a rigid path, for a search that found no path to follow.
+    FollowOrbitals(u64),
     ReviewSheet(review::Action),
     Retry(u64, Retry),
     ShowWhere(u64),
@@ -58,64 +125,88 @@ pub(crate) enum Action {
     IrcStep(i32),
     IrcMode(crate::app::animation::PlaybackMode),
     IrcSpeed(crate::app::animation::PlaybackSpeed),
+    IrcView(irc::viewer::Action),
     ExportIrc,
     Export,
     Tick,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Retry {
-    FinerPath,
-    RefineHighest,
-    Gxtb(TransitionStateId),
+    Animation(path_animation::Action),
 }
 
 #[derive(Clone)]
 pub(super) struct Request {
     pub method: XtbMethod,
+    /// The ALPB solvent of every potential in the search; `None` is the gas phase.
+    pub solvent: Option<&'static str>,
     pub arrow: u64,
     pub free_energy: bool,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    endpoint_fallback: Option<Vec<energy::Species>>,
     bonds: card::BondChanges,
     pub context: TransitionStateContext,
+    pub display_title: Option<String>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     plan: TsPlan,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    drawings: scheme::run::Drawings,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub images: usize,
+    /// The encounter complex's moved hydrogens, (donor, hydrogen, acceptor)
+    /// frame indices, which the search moves as placed.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    placed_hydrogens: Vec<[usize; 3]>,
     retry: Option<Retry>,
 }
 
 impl Request {
+    pub(super) fn level(&self) -> Level {
+        Level {
+            method: self.method,
+            solvent: self.solvent,
+        }
+    }
+
+    /// A 2→2 search, which starts from the reactants' encounter complex.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn encounter(&self) -> bool {
+        self.plan.shape == (2, 2)
+    }
+
+    /// Whether `model`, launched as `frame`, is an encounter complex for
+    /// this search's route and level.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn encounter_fits(
+        &self,
+        model: &reshiki::models3d::Model3d,
+        frame: &reshiki::qcdata::Frame,
+    ) -> bool {
+        encounter::fits(model, &self.plan, self.level(), self.free_energy, frame)
+    }
+
     pub(super) fn refined_from(&self) -> Option<TransitionStateId> {
         match self.retry {
             Some(Retry::Gxtb(parent)) => Some(parent),
             _ => None,
         }
     }
-}
 
-#[cfg_attr(
-    not(all(not(target_arch = "wasm32"), feature = "xtb")),
-    allow(dead_code)
-)]
-#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(crate) enum Stage {
-    #[default]
-    Endpoints,
-    Idpp,
-    Neb,
-    Saddle,
-    Irc,
-    Thermochemistry,
-}
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    fn report_metadata(&self) -> ReportMetadata<'_> {
+        ReportMetadata {
+            method: self.method,
+            arrow: self.arrow,
+            refined_from: self.refined_from(),
+            free_energy: self.free_energy,
+            mapping: &self.bonds.0,
+            context: &self.context,
+        }
+    }
 
-impl Stage {
-    fn step_index(self) -> usize {
-        match self {
-            Self::Endpoints => 0,
-            Self::Idpp | Self::Neb => 1,
-            Self::Saddle => 2,
-            Self::Irc => 3,
-            Self::Thermochemistry => 4,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    fn endpoint_task(&self) -> super::CalcTask {
+        if self.free_energy {
+            super::CalcTask::OptFreq
+        } else {
+            super::CalcTask::Optimize
         }
     }
 }
@@ -140,7 +231,11 @@ pub(super) struct Live {
     pub request: Request,
     pub energies: Vec<f64>,
     reused_path: bool,
+    pub(super) discovery: Option<String>,
     irc_skipped: bool,
+    scf_retry_temperature_k: Option<f64>,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    failed_search: Option<FailedSearch>,
     stage: Stage,
     stage_started: Instant,
     finished_steps: [Option<Duration>; STEP_LABELS.len()],
@@ -160,7 +255,11 @@ impl Live {
             request,
             energies: Vec::new(),
             reused_path,
+            discovery: None,
             irc_skipped: false,
+            scf_retry_temperature_k: None,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            failed_search: None,
             stage: if reused_path {
                 Stage::Saddle
             } else {
@@ -184,6 +283,7 @@ impl Live {
             self.stage_started = now;
             self.step = None;
         }
+        self.scf_retry_temperature_k = None;
         self.stage = stage;
     }
 
@@ -221,12 +321,20 @@ impl Live {
             .get(self.stage.step_index())
             .copied()
             .unwrap_or_default();
-        if self.stage == Stage::Neb
+        let line = if let Some(discovery) = &self.discovery {
+            format!("{discovery} · {label}")
+        } else if self.stage == Stage::Neb
             && let Some(iteration) = self.iteration
         {
             format!("{label} · iteration {iteration}")
+        } else if let Some(step) = self.step {
+            format!("{label} · step {step}")
         } else {
             label.into()
+        };
+        match self.scf_retry_temperature_k {
+            Some(temperature) => format!("{line} · SCF retried at {temperature} K"),
+            None => line,
         }
     }
 
@@ -259,43 +367,20 @@ impl Live {
     }
 }
 
-/// Worker data for storing the result and previewing the NEB band in this session.
-#[derive(Clone, Debug)]
-struct Extras {
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    endpoint_energies_hartree: [f64; 2],
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    endpoint_thermo: Option<[Option<reshiki::qcdata::Thermo>; 2]>,
-    image_positions: Vec<Vec<[f64; 3]>>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    neb_converged: bool,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    candidate: Option<reshiki_optimize::ts::SaddleCandidate>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    reached_positions_angstrom: Vec<[f64; 3]>,
-    saddle_converged: bool,
-    num_imaginary: usize,
-    diagnostics: Vec<(String, String)>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    irc: Option<reshiki::qcdata::IrcPath>,
-    connects: bool,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    forming: Vec<[usize; 2]>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    breaking: Vec<[usize; 2]>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    worker_frequencies: Vec<f64>,
-    climbing: usize,
-    engine_imaginary: Option<f64>,
-}
-
 pub(super) struct Session {
+    discovered_path: Option<Arc<scheme::run::DiscoveredPath>>,
     extras: Extras,
     pub(super) arrow: u64,
     freshness: Cell<Option<((u64, u64), bool)>>,
 }
 
 impl Session {
+    pub(super) fn discovered_segments(&self) -> &[reshiki::xtb_data::ts::DiscoveredSegment] {
+        self.discovered_path
+            .as_deref()
+            .map_or(&[], |path| &path.segments)
+    }
+
     fn stale(&self, doc: &Document, search: &TransitionStateRun, revision: (u64, u64)) -> bool {
         if let Some((at, stale)) = self.freshness.get()
             && at == revision
@@ -341,7 +426,7 @@ impl Session {
         (self.extras.num_imaginary >= 2
             && atoms > 0
             && saved_search(result).is_none_or(|search| search.arrow == Some(self.arrow))
-            && (5..=24).contains(&energies.len())
+            && (5..=qcdata::MAX_TS_IMAGES).contains(&energies.len())
             && self.extras.image_positions.len() == energies.len()
             && self
                 .extras
@@ -371,77 +456,37 @@ impl Sessions {
     }
 }
 
-pub(super) fn is_ts(result: &CalcResult) -> bool {
-    result.task == CalcTask::TransitionState
-}
-
-pub(super) fn saved_search(result: &CalcResult) -> Option<&TransitionStateRun> {
-    result.run.as_ref()?.transition_state.as_deref()
-}
-
-fn endpoint_chemistry(doc: &Document, reaction: &Reaction, role: Role) -> String {
-    let members: HashSet<_> = reaction
-        .participants(role)
-        .iter()
-        .flat_map(|participant| participant.atoms.iter().copied())
-        .collect();
-    let mut atoms: Vec<_> = doc
-        .atoms
-        .iter()
-        .filter(|atom| members.contains(&atom.id))
-        .collect();
-    // Insertion reassigns drawing IDs, so break map-number ties in drawing order.
-    atoms.sort_by_key(|atom| atom.map_num);
-    let ids: Vec<_> = atoms.iter().map(|atom| atom.id).collect();
-    format!(
-        "{:x}",
-        Sha256::digest(reshiki::science::baseline(doc, &ids))
-    )
-}
-
-pub(super) fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
-    if !review::reaction_arrow(doc, arrow) {
-        return None;
-    }
-    let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
-    let mut linked = atoms.iter().flatten().peekable();
-    linked.peek()?;
-    reaction
-        .reactants
-        .iter()
-        .chain(&reaction.products)
-        .any(|participant| linked.clone().all(|id| participant.atoms.contains(id)))
-        .then_some(arrow)
-}
-
 pub(super) fn not_verified(result: &CalcResult) -> bool {
     is_ts(result) && saved_search(result).is_none_or(|search| search.context.is_none())
 }
 
-fn saved_search_stale(doc: &Document, search: &TransitionStateRun) -> bool {
-    let (Some(arrow), Some(context)) = (search.arrow, &search.context) else {
-        return true;
-    };
-    let Ok(reaction) = reshiki::reaction_mapping::reaction(doc, arrow) else {
-        return true;
-    };
-    let Ok(plan) = ts_plan::plan_for_review(doc, arrow) else {
-        return true;
-    };
-    let mut drawn = card::BondChanges::from_plan(doc, &plan).0;
-    drawn.automatic = search.mapping.automatic;
-    drawn != search.mapping
-        || context.reactant_chemistry != endpoint_chemistry(doc, reaction, Role::Reactant)
-        || context.product_chemistry != endpoint_chemistry(doc, reaction, Role::Product)
-}
-
-pub(super) fn placement_arrow(doc: &Document, result: &CalcResult) -> Option<u64> {
-    let search = saved_search(result)?;
-    let arrow = search.arrow?;
-    (!saved_search_stale(doc, search)).then_some(arrow)
-}
-
 impl App {
+    /// What a saved path checks for freshness: both endpoints' chemistry and the
+    /// drawn bond changes of this arrow, as a search records them at its start.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn xtb_path_identity(
+        &self,
+        arrow: u64,
+    ) -> Option<(
+        TransitionStateContext,
+        reshiki::qcdata::TransitionStateMapping,
+    )> {
+        let doc = &self.tab.doc;
+        let plan = review::current_plan(doc, arrow).ok()?;
+        let reaction = reshiki::reaction_mapping::reaction(doc, arrow).ok()?;
+        let label = self.xtb_reaction_label(arrow);
+        Some((
+            arrow::context(
+                doc,
+                reaction,
+                &plan,
+                label.stored_title(),
+                label.first_reactant(),
+            ),
+            arrow::mapping(doc, &plan),
+        ))
+    }
+
     pub(super) fn xtb_ts_search_stale(&self, result: &Arc<CalcResult>) -> bool {
         self.xtb_ts_search_stale_in(&self.tab.doc, result)
     }
@@ -481,23 +526,9 @@ impl App {
         saved_search(result)
             .and_then(|search| search.context.as_ref())
             .map(|context| context.title.clone())
-            .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).title()))
+            .or_else(|| arrow.map(|arrow| self.xtb_reaction_label(arrow).stored_title()))
             .unwrap_or_else(|| "Reaction".into())
     }
-}
-
-pub(super) fn path_energies(result: &CalcResult) -> &[f64] {
-    result
-        .trajectory
-        .as_ref()
-        .filter(|_| is_ts(result))
-        .map_or(&[], |path| &path.energies_hartree)
-}
-
-fn optimized_reactant_energy(result: &CalcResult) -> Option<f64> {
-    saved_search(result)
-        .and_then(|search| search.endpoint_energies_hartree.map(|[r, _]| r))
-        .or_else(|| path_energies(result).first().copied())
 }
 
 /// A saved TS links to its starting molecule. Find current plans that can
@@ -520,7 +551,7 @@ pub(super) fn matching_plans<'a>(
             })
         })
         .filter_map(move |reaction| {
-            let plan = ts_plan::plan_for_review(doc, reaction.arrow).ok()?;
+            let plan = review::current_plan(doc, reaction.arrow).ok()?;
             (plan.start_atoms.len() == count
                 && plan.start_atoms.iter().all(|id| atoms.contains(&Some(*id))))
             .then_some((reaction.arrow, plan))
@@ -615,6 +646,7 @@ impl App {
         match action {
             Action::Scheme(action) => self.xtb_scheme_action(action),
             Action::Card(action) => self.xtb_ts_card_action(action),
+            Action::OrbitalDiagram(action) => self.xtb_orbital_diagram_action(action),
             Action::PlaceEnergyProfile(arrow) => {
                 self.xtb_place_energy_profile(arrow);
                 Task::none()
@@ -623,13 +655,48 @@ impl App {
                 self.xtb_edit_energy_profile(id, edit);
                 Task::none()
             }
-            Action::Calculate(arrow) => self.xtb_calculate_reaction(arrow),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            Action::Walsh(action) => self.xtb_walsh_action(action),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            Action::Scan(action) => self.xtb_scan_action(action),
+            Action::Calculate(arrow) => self
+                .xtb_calculate_referenced_reaction(arrow)
+                .unwrap_or_else(|| self.xtb_calculate_reaction(arrow)),
+            Action::MarkRestingState(marked) => {
+                if let Some(atoms) =
+                    reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
+                    && reshiki::reactions::resting_state_role(&self.tab.doc, &atoms) != marked
+                {
+                    let before = self.tab.doc.clone();
+                    reshiki::reactions::set_resting_state(&mut self.tab.doc, &atoms, marked);
+                    if self.tab.doc != before {
+                        self.changed(before);
+                    }
+                }
+                Task::none()
+            }
             Action::RefineGxtb(arrow, source) => self.xtb_refine_gxtb(arrow, &source),
             Action::Review(mode, arrow) => self.xtb_review_open(mode, arrow),
             Action::ReviewMap(arrow) => {
                 self.xtb_review_show(review::Mode::TransitionState, Some(arrow))
             }
             Action::ReviewSheet(action) => self.xtb_review_action(action),
+            // The review opens on the arrow's map; when it is ready the scan starts at
+            // once, else the review stays open with its reason.
+            Action::FollowOrbitals(arrow) => {
+                let open = self.xtb_open_scan_review(arrow);
+                let ready = self
+                    .tab
+                    .xtb
+                    .ts_review
+                    .as_ref()
+                    .is_some_and(|dialog| dialog.scan_ready() == Some(Ok(())));
+                if ready {
+                    Task::batch([open, self.xtb_review_action(review::Action::Scan)])
+                } else {
+                    open
+                }
+            }
             Action::Retry(arrow, retry) => {
                 let retry =
                     if retry == Retry::RefineHighest && !self.xtb_ts_refinement_available(arrow) {
@@ -696,9 +763,14 @@ impl App {
                 self.xtb_irc_speed(speed);
                 Task::none()
             }
+            Action::IrcView(action) => {
+                self.xtb_irc_viewer_action(action);
+                Task::none()
+            }
             Action::ExportIrc => self.xtb_export_irc(),
             Action::Export => self.xtb_ts_export(),
             Action::Tick => Task::none(),
+            Action::Animation(action) => self.path_animation_action(action),
         }
     }
 
@@ -706,7 +778,7 @@ impl App {
         super::available() && !self.xtb_running() && shown.arrow.is_some()
     }
 
-    fn xtb_ts_result_stale(&self, result: &Arc<CalcResult>) -> bool {
+    pub(in crate::app::xtb) fn xtb_ts_result_stale(&self, result: &Arc<CalcResult>) -> bool {
         self.xtb_ts_result_stale_in(&self.tab.doc, result)
     }
 
@@ -730,7 +802,10 @@ impl App {
             })
     }
 
-    fn xtb_ts_refinement_session(&self, result: &Arc<CalcResult>) -> Option<&Session> {
+    pub(in crate::app::xtb) fn xtb_ts_refinement_session(
+        &self,
+        result: &Arc<CalcResult>,
+    ) -> Option<&Session> {
         let session = self
             .tab
             .xtb
@@ -753,47 +828,49 @@ impl App {
         .then_some(session.as_ref())
     }
 
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     fn xtb_ts_begin(
         &mut self,
         arrow: u64,
         plan: TsPlan,
         images: usize,
         (charge, unpaired): (i32, u32),
-        free_energy: bool,
-        retry: Option<Retry>,
+        (free_energy, endpoint_fallback): (bool, Option<Vec<energy::Species>>),
+        (retry, accepted): (Option<Retry>, Option<Level>),
     ) -> Task<Message> {
-        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
-        let _ = images;
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
         }
-        let method = match retry {
-            Some(Retry::Gxtb(_)) => XtbMethod::GXtb,
-            Some(_) => match self.xtb_ts_card_result(arrow) {
-                card::ArrowResult::Found(result) => saved_search(result)
-                    .map_or_else(|| self.xtb.settings.barrier_method, |search| search.method),
-                _ => self.xtb.settings.barrier_method,
-            },
-            None => self.xtb.settings.barrier_method,
+        // g-xTB refinement keeps its source search's solvent. A 2→2 search
+        // runs at the level its species were accepted at, even if the
+        // drawing's level changed while they ran. Other runs use the
+        // drawing's level, as the card names it; a saved path is reused only
+        // at its own level (`xtb_ts_retry_path`).
+        let level = match retry {
+            Some(Retry::Gxtb(parent)) => {
+                let solvent = self.xtb_ts_source(arrow, parent).and_then(|stored| {
+                    match &stored.result.settings {
+                        qcdata::Settings::Xtb(settings) => Level::of(settings).solvent,
+                        qcdata::Settings::Imported { .. } => None,
+                    }
+                });
+                Level {
+                    method: XtbMethod::GXtb,
+                    solvent,
+                }
+            }
+            _ => accepted.unwrap_or_else(|| self.xtb_level()),
         };
-        let config = state::Config {
-            // The run's electronic state and initial geometry use the
-            // ordinary xTB launch. The TS pipeline drives the actual task.
-            task: state::Task::Energy,
-            method,
-            charge,
-            unpaired,
-            solvent: None,
-            xtb68: false,
-            accuracy: None,
-            temperature_k: None,
-            max_iterations: None,
-            threads: 1,
-            tight: false,
-            fixed: vec![],
-        };
-        let mut bonds = card::BondChanges::from_plan(&self.tab.doc, &plan);
-        bonds.0.automatic = match retry {
+        if level::Use::Barrier.refusal(level.method).is_some() {
+            // Direct runs skip the sheet that greys the method.
+            self.status = format!(
+                "{}: no transition-state search · choose GFN2-xTB or g-xTB",
+                level.method.label()
+            );
+            self.error = false;
+            return Task::none();
+        }
+        let automatic = match retry {
             Some(Retry::Gxtb(parent)) => self
                 .xtb_ts_source(arrow, parent)
                 .and_then(|stored| saved_search(&stored.result))
@@ -804,19 +881,42 @@ impl App {
                 .ts_card
                 .automatic_map((self.tab.file_epoch, arrow), &plan),
         };
-        let Ok(reaction) = reshiki::reaction_mapping::reaction(&self.tab.doc, arrow) else {
+        let Ok(frozen) = search_launch::prepare(
+            &self.tab.doc,
+            arrow,
+            plan,
+            search_launch::Options {
+                level,
+                images,
+                free_energy,
+                endpoint_fallback,
+                automatic,
+                charge,
+                unpaired,
+            },
+            |atoms| self.xtb_existing_molecule_name(atoms).map(str::to_owned),
+        ) else {
             return Task::none();
         };
-        let label = self.xtb_reaction_label(arrow);
-        let context = TransitionStateContext {
-            reactant_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Reactant),
-            product_chemistry: endpoint_chemistry(&self.tab.doc, reaction, Role::Product),
-            title: label.title(),
-            reactant: label.first_reactant().unwrap_or("Reaction").to_owned(),
-            endpoint_complex: Some(plan.shape != (1, 1)),
+        let search = frozen.search;
+        let config = state::Config {
+            // The run's electronic state and initial geometry use the
+            // ordinary xTB launch. The TS pipeline drives the actual task.
+            task: state::Task::Energy,
+            method: search.level.method,
+            charge: frozen.charge,
+            unpaired: frozen.unpaired,
+            solvent: search.level.solvent,
+            xtb68: false,
+            accuracy: None,
+            temperature_k: None,
+            max_iterations: None,
+            threads: 1,
+            tight: false,
+            fixed: vec![],
         };
         self.xtb_begin(super::Request {
-            atoms: plan.start_atoms.clone(),
+            atoms: search.plan.start_atoms.clone(),
             config,
             spin_typed: true,
             keep_full: false,
@@ -824,18 +924,34 @@ impl App {
             search: None,
             reaction: Some(arrow),
             ts: Some(Request {
-                method,
-                arrow,
-                free_energy,
-                bonds,
-                context,
-                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                plan,
-                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                images,
+                method: search.level.method,
+                solvent: search.level.solvent,
+                arrow: frozen.arrow,
+                free_energy: search.free_energy,
+                endpoint_fallback: frozen.endpoint_fallback,
+                bonds: card::BondChanges(frozen.mapping),
+                context: frozen.context,
+                display_title: Some(frozen.display_title),
+                plan: search.plan,
+                drawings: search.drawings,
+                images: search.images,
+                placed_hydrogens: search.placed_hydrogens,
                 retry,
             }),
         })
+    }
+
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+    fn xtb_ts_begin(
+        &mut self,
+        _arrow: u64,
+        _plan: TsPlan,
+        _images: usize,
+        _electronic_state: (i32, u32),
+        _options: (bool, Option<Vec<energy::Species>>),
+        _run: (Option<Retry>, Option<Level>),
+    ) -> Task<Message> {
+        Task::none()
     }
 }
 
@@ -859,7 +975,8 @@ impl App {
             return Some(job::SearchPath::Finer(request.images));
         };
         let energies = path_energies(result);
-        let fallback = || job::SearchPath::Finer((energies.len() + 5).clamp(request.images, 24));
+        let fallback =
+            || job::SearchPath::Finer(qcdata::finer_ts_images(energies.len()).max(request.images));
         let Some(session) = self.tab.xtb.ts_sessions.get(result) else {
             return Some(fallback());
         };
@@ -868,9 +985,11 @@ impl App {
         };
         let images = &session.extras.image_positions;
         if saved_search(result).is_none_or(|search| search.method != request.method)
+            || !matches!(&result.settings, qcdata::Settings::Xtb(settings)
+                if Level::of(settings).solvent() == request.solvent)
             || result.input_frame != Some(launch.frame.hash())
             || self.xtb_ts_search_stale(result)
-            || !(5..=24).contains(&energies.len())
+            || !(5..=qcdata::MAX_TS_IMAGES).contains(&energies.len())
             || images.len() != energies.len()
             || images
                 .iter()
@@ -889,7 +1008,51 @@ impl App {
                 .collect(),
             converged: session.extras.neb_converged,
             candidate: candidate.clone(),
+            endpoints_used_retry: session.extras.diagnostics.iter().any(|(name, value)| {
+                name == SCF_VERIFICATION_WARNING && value == SCF_ENDPOINT_WARNING
+            }),
         })
+    }
+
+    /// Build a 2→2 search's encounter complex from the reactants' optimized
+    /// geometries at its level and start from it. The complex joins the
+    /// drawing with the result, in the same Undo step.
+    pub(super) fn xtb_ts_encounter(&mut self) -> Task<Message> {
+        let built = self
+            .xtb_live_ts()
+            .ok_or_else(|| "the search stopped".to_owned())
+            .and_then(|live| {
+                let request = &live.request;
+                let reactants = self
+                    .tab
+                    .xtb
+                    .energy_state
+                    .reactant_frames(&self.tab.doc, request.arrow, request.level())
+                    .ok_or("the reactants have no optimized geometry at this level")?;
+                encounter::model(
+                    &self.tab.doc,
+                    &reactants,
+                    &request.plan,
+                    request.level(),
+                    request.free_energy,
+                )
+            });
+        match built {
+            Ok(model) => {
+                let model =
+                    reshiki::calculation_model::CalculationModel::new(&self.tab.doc, model, None);
+                if let Some(run) = &mut self.tab.xtb.run {
+                    run.generated = Some(model);
+                }
+                self.xtb_launch()
+            }
+            Err(error) => {
+                self.xtb_fail(state::Failure::Other(format!(
+                    "Can't build the encounter complex: {error}"
+                )));
+                Task::none()
+            }
+        }
     }
 
     pub(super) fn xtb_ts_start(&mut self, launch: reshiki::science::Launch) -> Task<Message> {
@@ -903,20 +1066,9 @@ impl App {
             return Task::none();
         };
         let request = live.request.clone();
-        let plan = &request.plan;
-        // Hydrogen interactions (order 0) are not covalent bonds.
-        let drawn_bonds: Vec<_> = self
-            .tab
-            .doc
-            .bonds
-            .iter()
-            .filter(|bond| {
-                bond.order > 0
-                    && plan.start_atoms.contains(&bond.a)
-                    && plan.start_atoms.contains(&bond.b)
-            })
-            .map(|bond| (bond.a, bond.b))
-            .collect();
+        self.tab.xtb.walsh.rerun(request.arrow);
+        // Read the current drawing once the starting model is ready.
+        let drawn_bonds = search_launch::drawn_bonds(&self.tab.doc, &request.plan);
         let Some(run) = self.tab.xtb.run.as_mut() else {
             return Task::none();
         };
@@ -931,7 +1083,7 @@ impl App {
             }
         }
         let cancel = run.cancel.clone();
-        run.label = format!("{} · transition state", request.method.label());
+        run.label = format!("{} · transition state", request.level().label());
         run.launch = Some(launch.clone());
         run.revision = (self.tab.file_epoch, self.tab.revision);
         run.started = iced::time::Instant::now();
@@ -949,82 +1101,130 @@ impl App {
         task
     }
 
-    pub(super) fn xtb_ts_event(&mut self, serial: u64, event: Event) {
-        let Some(run) = self.tab.xtb.run.as_mut().filter(|run| run.serial == serial) else {
+    /// After a 2→2 search on `arrow` is stored: the separated-species
+    /// energies at `level` were calculated for it.
+    pub(super) fn xtb_link_encounter_search(&mut self, arrow: u64, level: Level) {
+        let Some(stored) = self
+            .tab
+            .doc
+            .science
+            .results
+            .last()
+            .filter(|_| review::two_to_two(&self.tab.doc, arrow))
+        else {
+            return;
+        };
+        if saved_search(&stored.result).and_then(|search| search.arrow) != Some(arrow) {
+            return;
+        }
+        let result = Arc::clone(&stored.result);
+        self.tab.xtb.energy_state.link_search(arrow, level, &result);
+        // Saved with the search, so a reopened drawing keeps the separated
+        // reference; a placed profile now reads from it. Both join the
+        // search's Undo step.
+        let mut next = self.tab.doc.clone();
+        if let Some(batch) = self.xtb_separated_batch(&next, arrow, &result) {
+            if let Err(reason) = batch.record_separated(&mut next.science, &result) {
+                self.status =
+                    format!("Could not save the reaction energy with the drawing. {reason}");
+                self.error = true;
+            }
+            self.xtb_follow_results(&next);
+        }
+        if self.xtb_refresh_reaction_profile(&mut next, arrow, None) {
+            self.note_profile_zero_reset();
+        }
+        if next != self.tab.doc {
+            let before = std::mem::replace(&mut self.tab.doc, next);
+            self.changed_continuing(before, true);
+        }
+    }
+
+    /// Before a 2→2 search starts on `atom`'s model: the hydrogens its
+    /// encounter complex was placed for, which the search moves.
+    pub(super) fn xtb_ts_take_placed_hydrogens(
+        &mut self,
+        atom: u64,
+        frame: &reshiki::qcdata::Frame,
+    ) {
+        let tab = &mut self.tab;
+        let Some(run) = tab.xtb.run.as_mut() else {
             return;
         };
         let Some(live) = run.ts.as_mut() else {
             return;
         };
+        let models = run
+            .generated
+            .as_ref()
+            .map(reshiki::calculation_model::CalculationModel::model)
+            .into_iter()
+            .chain(tab.doc.models.iter().filter(|model| model.contains(atom)));
+        live.request.placed_hydrogens =
+            encounter::placed_hydrogens(models, frame, |model, frame| {
+                live.request.encounter_fits(model, frame)
+            });
+    }
+
+    pub(super) fn xtb_ts_event(&mut self, serial: u64, event: Event) -> Task<Message> {
+        let Some(run) = self.tab.xtb.run.as_mut().filter(|run| run.serial == serial) else {
+            return Task::none();
+        };
+        let Some(live) = run.ts.as_mut() else {
+            return Task::none();
+        };
         match event {
-            Event::Stage(stage) => live.advance(stage, Instant::now()),
-            Event::IrcSkipped => live.irc_skipped = true,
-            Event::Neb {
-                iteration,
-                energies,
-            } => {
-                live.iteration = Some(iteration);
-                live.energies = energies;
-            }
-            Event::Saddle { step } => live.step = Some(step),
-            Event::Irc { forward, step } => {
-                live.forward = forward;
-                live.step = Some(step);
-            }
+            Event::Progress(progress) => match progress {
+                job::Progress::Stage(stage) => live.advance(stage, Instant::now()),
+                job::Progress::Discovery(label) => live.discovery = Some(label),
+                job::Progress::ScfRetry(temperature) => {
+                    live.scf_retry_temperature_k = Some(temperature)
+                }
+                job::Progress::FailedSearch(search) => live.failed_search = Some(search),
+                job::Progress::IrcSkipped => live.irc_skipped = true,
+                job::Progress::Neb {
+                    iteration,
+                    energies,
+                } => {
+                    live.iteration = Some(iteration);
+                    live.energies = energies;
+                }
+                job::Progress::Saddle { step } => live.step = Some(step),
+                job::Progress::Irc { forward, step } => {
+                    live.forward = forward;
+                    live.step = Some(step);
+                }
+            },
             Event::Done(Ok(report)) => {
+                let current = run.revision == (self.tab.file_epoch, self.tab.revision)
+                    && !run.cancel.is_cancelled();
                 let request = live.request.clone();
+                let level = request.level();
+                let endpoint_task = request.endpoint_task();
                 let attempt = run.attempt();
                 let Some(launch) = run.launch.take() else {
-                    return;
+                    return Task::none();
                 };
-                let job::Report {
-                    mut result,
+                let ts_search::FinishedReport {
+                    result,
                     frames,
-                    mut extras,
+                    extras,
                     info,
-                    ..
-                } = Arc::unwrap_or_clone(report);
-                result.keep_full = run.keep_full;
-                if let Some(summary) = &mut result.run {
-                    let mut diagnostics = extras.diagnostics.clone();
-                    if !extras.worker_frequencies.is_empty() {
-                        diagnostics.push((
-                            "Worker frequencies (cm⁻¹)".into(),
-                            extras
-                                .worker_frequencies
-                                .iter()
-                                .map(|value| format!("{value:.1}"))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        ));
-                    }
-                    summary.transition_state = Some(Box::new(TransitionStateRun {
-                        method: request.method,
-                        refined_from: request.refined_from(),
-                        arrow: Some(request.arrow),
-                        free_energy: request.free_energy,
-                        endpoint_energies_hartree: Some(extras.endpoint_energies_hartree),
-                        endpoint_thermo: extras.endpoint_thermo.clone(),
-                        reached_positions_angstrom: extras.reached_positions_angstrom.clone(),
-                        saddle_converged: extras.saddle_converged,
-                        imaginary: extras.num_imaginary,
-                        imaginary_cm1: extras.engine_imaginary,
-                        climbing_image: extras.climbing,
-                        irc: extras.irc.take(),
-                        forming_bonds: std::mem::take(&mut extras.forming),
-                        breaking_bonds: std::mem::take(&mut extras.breaking),
-                        mapping: request.bonds.0,
-                        diagnostics,
-                        context: Some(request.context),
-                    }));
-                }
+                    discovered,
+                } = ts_search::finish_report(
+                    Arc::unwrap_or_clone(report),
+                    request.report_metadata(),
+                    run.keep_full,
+                );
                 let session = Rc::new(Session {
+                    discovered_path: discovered.map(Arc::new),
                     extras,
                     arrow: request.arrow,
                     freshness: Cell::new(None),
                 });
-                let line = view::presentation(&result, Some(&session))
-                    .status_line(self.appearance.energy_unit);
+                let presentation = view::presentation(&result, Some(&session));
+                let line = presentation.status_line(self.appearance.energy_unit);
+                let fallback = request.endpoint_fallback.zip(presentation.reason);
                 let pending = super::Pending {
                     pushed: false,
                     accepted: None,
@@ -1039,16 +1239,91 @@ impl App {
                     energy_serial: None,
                     source_epoch: Some(run.revision.0),
                 };
+                let mut paths = Vec::new();
+                if irc::saved(&pending.result).is_some() {
+                    paths.push(Arc::new(pending.result.clone()));
+                }
+                if let Some(discovered) = &session.discovered_path {
+                    paths.extend(discovered.segments.iter().map(|s| s.ts.clone()));
+                }
+                let has_discovered_path = session.discovered_path.is_some();
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));
-                return;
+                // A result held for review links when it is applied.
+                if !matches!(self.tab.xtb.outcome, Some(super::Outcome::Review(_))) {
+                    self.xtb_link_encounter_search(request.arrow, level);
+                }
+                let orbitals = self.xtb_queue_orbitals(paths, Some(request.arrow));
+                // The path may start from a reactive conformer. When the search
+                // could not verify a barrier, calculate the requested endpoint
+                // energy separately and keep the candidate for inspection.
+                if current
+                    && !has_discovered_path
+                    && !self.error
+                    && let Some((species, reason)) = fallback
+                {
+                    let search = self
+                        .tab
+                        .doc
+                        .science
+                        .results
+                        .last()
+                        .filter(|stored| {
+                            saved_search(&stored.result)
+                                .is_some_and(|search| search.arrow == Some(request.arrow))
+                        })
+                        .map(|stored| Arc::clone(&stored.result));
+                    return Task::batch([
+                        orbitals,
+                        self.xtb_reaction_energy_begin_at_level(
+                            request.arrow,
+                            species,
+                            endpoint_task,
+                            Some(reason),
+                            level,
+                            (search, None),
+                        ),
+                    ]);
+                }
+                return orbitals;
             }
             Event::Done(Err(failure)) => {
+                let current = run.revision == (self.tab.file_epoch, self.tab.revision);
+                let request = &live.request;
+                let fallback = request
+                    .endpoint_fallback
+                    .as_ref()
+                    .filter(|_| current && !run.cancel.is_cancelled())
+                    .cloned()
+                    .map(|species| {
+                        (
+                            request.arrow,
+                            species,
+                            request.endpoint_task(),
+                            request.level(),
+                        )
+                    });
+                let reason = format!("Barrier search failed: {failure}");
+                let search = live.failed_search.take();
                 self.xtb_fail(failure);
-                return;
+                if let Some(super::Outcome::Failed(failed)) = &mut self.tab.xtb.outcome {
+                    failed.ts_search = search;
+                }
+                if let Some((arrow, species, task, level)) = fallback {
+                    return self.xtb_reaction_energy_begin_at_level(
+                        arrow,
+                        species,
+                        task,
+                        Some(reason),
+                        level,
+                        (None, None),
+                    );
+                }
+                return Task::none();
             }
         }
         self.status = run.status();
         self.error = false;
+        Task::none()
     }
 }

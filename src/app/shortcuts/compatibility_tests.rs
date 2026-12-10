@@ -155,6 +155,37 @@ fn displayed_shortcuts_are_the_keys_that_run_their_commands() {
 }
 
 #[test]
+fn shortcuts_in_app_text_use_the_platform_conventions() {
+    let command = Modifiers::COMMAND;
+    let control = crate::platform::control_modifier();
+    let shift = Modifiers::SHIFT;
+    let alt = Modifiers::ALT;
+    let labels = [
+        undo_key(),
+        keys(command, "Enter"),
+        keys(shift, "Enter"),
+        keys(alt, "←/→"),
+        keys(command, ""),
+        keys(control, "Tab"),
+    ];
+    #[cfg(target_os = "macos")]
+    assert_eq!(labels, ["⌘Z", "⌘↩", "⇧↩", "⌥←/→", "⌘", "⌃Tab"]);
+    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    assert_eq!(
+        labels,
+        [
+            "Ctrl+Z",
+            "Ctrl+Enter",
+            "Shift+Enter",
+            "Alt+←/→",
+            "Ctrl",
+            "Ctrl+Tab"
+        ]
+    );
+    assert_eq!(label(&Message::Undo).as_deref(), Some(labels[0].as_str()));
+}
+
+#[test]
 fn only_key_symbols_change_font() {
     let runs = |keys| {
         spans(keys)

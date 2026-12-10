@@ -212,6 +212,7 @@ fn dispersion_and_open_shell_keywords_match_upstream_samples() {
     ] {
         let mut settings = settings(program, Job::SinglePoint);
         settings.method = method.into();
+        settings.charge = i32::from(multiplicity == 2);
         settings.multiplicity = multiplicity;
         let output = write(&settings, &geometry(&frame), "water", GENERATOR).unwrap();
         assert!(output.main.text.to_ascii_lowercase().contains(keyword));

@@ -8,9 +8,9 @@ use reshiki_io::{
     export,
     formats::{self, EXPORT_PNG_PIXELS, SvgText},
     nmr::{self, Nucleus},
-    preview,
+    orbital_scene, preview,
 };
-use reshiki_model::{document::Document, scene};
+use reshiki_model::{canvas_theme::CanvasTheme, document::Document, scene};
 use wasm_bindgen::prelude::*;
 
 /// The largest preview side, as the MCP `render` tool allows.
@@ -18,12 +18,17 @@ const MAX_SIDE: u32 = 8192;
 
 /// The editor's SVG preview of a drawing, with a transparent surround and
 /// text outlined unless live text is asked for, as the `render` tool draws it.
-fn preview_svg(doc: &Document, svg_text: SvgText) -> Result<String, Error> {
+fn preview_svg(
+    doc: &Document,
+    svg_text: SvgText,
+    id_prefix: Option<&str>,
+) -> Result<String, Error> {
     let svg = scene::svg(doc);
-    match svg_text {
-        SvgText::Live => Ok(svg),
-        SvgText::Outline => text(export::outlined_svg(svg).map_err(failed)?),
-    }
+    let svg = match svg_text {
+        SvgText::Live => svg,
+        SvgText::Outline => text(export::outlined_svg(svg).map_err(failed)?)?,
+    };
+    Ok(scene::inline_ids(&svg, id_prefix))
 }
 
 /// The editor's PNG preview on white, scaled up to three times and down to fit
@@ -42,6 +47,8 @@ fn preview_png(doc: &Document, max_width: u32, max_height: u32) -> Result<Vec<u8
 extern "C" {
     #[wasm_bindgen(js_namespace = console)]
     fn error(message: &str);
+    #[wasm_bindgen(js_namespace = console)]
+    fn warn(message: &str);
 }
 
 /// Report panics on the console; the browser build aborts on them.
@@ -128,22 +135,57 @@ pub async fn convert(
     if !formats::OUTPUT.contains(&to.as_str()) {
         return Err(invalid(format!("Unknown output format {to}")));
     }
-    let doc = document(data, &from).await?;
-    formats::write_with(doc, &to, &LocalEngine::default(), mode)
+    let engine = LocalEngine::default();
+    let (doc, warnings) = formats::read_with_warnings(data, input(&from)?, &engine)
         .await
-        .map_err(failed)
+        .map_err(failed)?;
+    let (bytes, details) = formats::write_with_details(doc, &to, &engine, mode)
+        .await
+        .map_err(failed)?;
+    // convert returns bytes. read exposes input warnings programmatically.
+    let cip_warning = reshiki_model::chemistry::stereo::cip::label::BUDGET_WARNING;
+    if warnings
+        .iter()
+        .chain(&details)
+        .any(|message| message == cip_warning)
+    {
+        warn(cip_warning);
+    }
+    Ok(bytes)
 }
 
 /// The editor's SVG preview of `data` read as `format`; `svg_text` is
-/// `outline` (the default) or `live`.
+/// `outline` (the default) or `live`, `theme` `light` or `dark` (the
+/// editor's dark canvas) in place of the drawing's own, and `id_prefix` the
+/// prefix of its IDs (see [`scene::inline_ids`]).
 #[wasm_bindgen(js_name = renderSvg)]
 pub async fn render_svg(
     data: Vec<u8>,
     format: String,
     svg_text_mode: Option<String>,
+    theme: Option<String>,
+    id_prefix: Option<String>,
 ) -> Result<String, Error> {
     let mode = svg_text(svg_text_mode)?;
-    preview_svg(&document(data, &format).await?, mode)
+    if id_prefix
+        .as_deref()
+        .is_some_and(|prefix| !scene::valid_id_prefix(prefix))
+    {
+        return Err(invalid(
+            "idPrefix must be a letter followed by letters, digits, - or _".to_owned(),
+        ));
+    }
+    let theme = match theme.as_deref() {
+        None => None,
+        Some("light") => Some(CanvasTheme::Light),
+        Some("dark") => Some(CanvasTheme::Dark),
+        Some(_) => return Err(invalid("theme must be \"light\" or \"dark\"".to_owned())),
+    };
+    let mut doc = document(data, &format).await?;
+    if let Some(theme) = theme {
+        doc.canvas_theme = theme;
+    }
+    preview_svg(&doc, mode, id_prefix.as_deref())
 }
 
 /// The editor's PNG preview of `data` read as `format`, within
@@ -157,6 +199,19 @@ pub async fn render_png(
 ) -> Result<Vec<u8>, Error> {
     let doc = document(data, &format).await?;
     preview_png(&doc, max_width.unwrap_or(1600), max_height.unwrap_or(1000))
+}
+
+/// Draw a density cube with an ESP cube on a fixed colour scale.
+#[wasm_bindgen(js_name = renderEsp)]
+pub fn render_esp(density: &[u8], esp: &[u8], options: &str) -> Result<String, Error> {
+    use reshiki_io::esp_scene::{self, Error};
+    let options =
+        serde_json::from_str(options).map_err(|error| invalid(format!("ESP options: {error}")))?;
+    let rendered = esp_scene::render(density, esp, options).map_err(|problem| match problem {
+        Error::Invalid(message) => invalid(message),
+        Error::Failed(message) => failed(message),
+    })?;
+    serde_json::to_string(&rendered).map_err(|error| failed(error.to_string()))
 }
 
 /// The SMILES of `data` read as `format`.
@@ -206,4 +261,68 @@ pub fn version() -> String {
 #[wasm_bindgen(js_name = workerModule)]
 pub fn worker_module() -> JsValue {
     wasm_bindgen::module()
+}
+
+/// One calculation's molecule and orbitals, with their meshes: the headless
+/// package's scenes ([`orbital_scene::Scene`]). The JavaScript wrapper keeps
+/// them in the rendering worker and passes requests as JSON.
+#[wasm_bindgen]
+pub struct Scene(orbital_scene::Scene);
+
+fn problem(problem: orbital_scene::Problem) -> Error {
+    match problem {
+        orbital_scene::Problem::Invalid(message) => invalid(message),
+        orbital_scene::Problem::Failed(message) => failed(message),
+    }
+}
+
+/// Open calculation `result` (by default the first with orbital
+/// coefficients) of a native drawing (`rsk`) or a Molden file (`molden`) as
+/// a scene.
+#[wasm_bindgen(js_name = openScene)]
+pub fn open_scene(data: Vec<u8>, format: &str, result: Option<u32>) -> Result<Scene, Error> {
+    let result = result.map(|r| r as usize);
+    match format {
+        "rsk" => {
+            let doc = Document::from_native_file(&data).map_err(failed)?;
+            orbital_scene::Scene::open(&doc, result)
+        }
+        "molden" => orbital_scene::Scene::open_molden(&data, result),
+        _ => {
+            return Err(invalid(format!(
+                "openScene reads rsk or molden, not {format}"
+            )));
+        }
+    }
+    .map(Scene)
+    .map_err(problem)
+}
+
+#[wasm_bindgen]
+impl Scene {
+    /// [`orbital_scene::Info`] as JSON.
+    pub fn info(&self) -> Result<String, Error> {
+        serde_json::to_string(&self.0.info()).map_err(|e| failed(e.to_string()))
+    }
+
+    /// Show the orbitals of a JSON list of [`orbital_scene::Shown`].
+    pub fn show(&mut self, shown: &str) -> Result<(), Error> {
+        let shown: Vec<orbital_scene::Shown> =
+            serde_json::from_str(shown).map_err(|e| invalid(e.to_string()))?;
+        self.0.show(&shown).map_err(problem)
+    }
+
+    /// The SVG at a JSON [`orbital_scene::View`].
+    pub fn render(&mut self, view: &str) -> Result<String, Error> {
+        let view: orbital_scene::View =
+            serde_json::from_str(view).map_err(|e| invalid(e.to_string()))?;
+        self.0.render(&view).map_err(problem)
+    }
+
+    /// Build a path's next orbital sample, up to `ahead` samples past the
+    /// frame drawn last's, keeping those within `keep`;
+    /// [`orbital_scene::Progress`] as JSON.
+    pub fn build(&mut self, ahead: usize, keep: usize) -> Result<String, Error> {
+        serde_json::to_string(&self.0.build_next(ahead, keep)).map_err(|e| failed(e.to_string()))
+    }
 }

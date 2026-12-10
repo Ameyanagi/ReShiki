@@ -7,6 +7,7 @@ use crate::{
         headless::HeadlessHost,
         host::{Call, ToolHost},
         progress::{Progress, Sink},
+        store::Req,
         wire::{RequestId, versions_json},
     },
     style::DrawingStyle,
@@ -116,7 +117,7 @@ async fn compose_ok(host: &HeadlessHost, request: Call) -> Value {
 fn stored(host: &HeadlessHost, composed: &Value) -> Arc<Document> {
     let handle = DocHandle::new(composed["value"]["document"].as_str().unwrap()).unwrap();
     host.store()
-        .snapshot(&Principal::local(), &handle, Access::Read)
+        .snapshot(&Req::detached(Principal::local(), Access::Read), &handle)
         .unwrap()
         .doc
 }
@@ -300,7 +301,13 @@ async fn the_default_style_composes_as_the_assistant_without_a_canvas() {
         composed["versions"],
         versions_json(&Versions::current("9.8.7"))
     );
-    assert_eq!(host.store().list(&Principal::local()).len(), 1);
+    assert_eq!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -312,7 +319,10 @@ async fn a_style_document_composes_with_its_drawing_style() {
     };
     let handle = host
         .store()
-        .create(&Principal::local(), style.clone())
+        .create(
+            &Req::detached(Principal::local(), Access::Edit),
+            style.clone(),
+        )
         .unwrap()
         .handle;
     let proposal = reaction();
@@ -341,7 +351,10 @@ async fn a_style_document_composes_with_its_drawing_style() {
         bond_lengths(&stored)
     );
     // The style document is only read.
-    let listed = host.store().list(&Principal::local());
+    let listed = host
+        .store()
+        .list(&Req::detached(Principal::local(), Access::Read))
+        .unwrap();
     assert_eq!(listed.len(), 2);
     assert_eq!(
         (&listed[0].handle, listed[0].revision),
@@ -464,7 +477,12 @@ async fn an_invalid_proposal_is_a_tool_error_that_creates_nothing() {
         result.value["error"],
         json!({"code": "invalid_arguments", "message": "Use at most 32 molecules with short labels and valid SMILES", "retryable": false})
     );
-    assert!(host.store().list(&Principal::local()).is_empty());
+    assert!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -477,7 +495,12 @@ async fn an_unknown_style_document_is_a_tool_error() {
         .unwrap();
     assert!(result.is_error);
     assert_eq!(result.value["error"]["code"], "unknown_document");
-    assert!(host.store().list(&Principal::local()).is_empty());
+    assert!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// The progress path needs a sink: without one, [`layout`] passes `None` to
@@ -517,10 +540,16 @@ async fn a_cancel_before_the_layout_creates_no_document() {
     let host = host();
     let style = host
         .store()
-        .create(&Principal::local(), Document::default())
+        .create(
+            &Req::detached(Principal::local(), Access::Edit),
+            Document::default(),
+        )
         .unwrap()
         .handle;
-    let before = host.store().list(&Principal::local());
+    let before = host
+        .store()
+        .list(&Req::detached(Principal::local(), Access::Read))
+        .unwrap();
     let exec = host.exec().clone();
     let request = call("compose", arguments(&reaction(), Some(&style)));
     let id = request.request.clone();
@@ -533,7 +562,12 @@ async fn a_cancel_before_the_layout_creates_no_document() {
     });
     let error = host.call(request).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::Cancelled);
-    assert_eq!(host.store().list(&Principal::local()), before);
+    assert_eq!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap(),
+        before
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -546,7 +580,12 @@ async fn a_cancel_during_the_layout_is_honored_before_the_document_is_created() 
     request.progress = Some(sink);
     let error = host.call(request).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::Cancelled);
-    assert!(host.store().list(&Principal::local()).is_empty());
+    assert!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

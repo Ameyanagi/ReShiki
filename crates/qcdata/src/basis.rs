@@ -155,6 +155,19 @@ pub enum Spin {
 }
 
 impl Orbitals {
+    /// The basis and coefficient row of orbital `index` (0-based) of `spin`, if stored.
+    /// Beta reads alpha's rows unless it has its own orbitals.
+    pub fn row(&self, spin: Spin, index: usize) -> Option<(&BasisSet, &[f64])> {
+        let basis = self.basis.as_ref()?;
+        let set = match (&self.beta, spin) {
+            (Beta::Unrestricted(beta), Spin::Beta) => beta,
+            _ => &self.alpha,
+        };
+        let at = set.rows.binary_search(&u32::try_from(index).ok()?).ok()?;
+        let n = basis.shells.iter().map(Shell::n_functions).sum::<usize>();
+        Some((basis, set.coefficients.get(at * n..(at + 1) * n)?))
+    }
+
     /// Checks the basis, core electron counts, and spin channels against the frame.
     pub fn validate(&self, frame: &Frame) -> Result<(), Error> {
         let n_atoms = frame.numbers.len();

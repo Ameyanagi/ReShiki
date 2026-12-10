@@ -5,7 +5,8 @@ use crate::{
     envelope::OPERATION_API_VERSION,
     ops::{
         exec::{Barrier, Hooks},
-        policy::UNKNOWN_DOCUMENT,
+        policy::{Access, UNKNOWN_DOCUMENT},
+        store::Req,
         wire::versions_json,
     },
     tool_spec::{Hints, valid_name},
@@ -114,12 +115,21 @@ fn the_catalog_lists_each_tool_once_with_explicit_hints() {
         assert_eq!(schema["type"], "object", "{}", spec.name);
         assert_eq!(schema["additionalProperties"], false, "{}", spec.name);
         assert!(
-            catalog::decode(spec.name, json!({}), &Budgets::default(), true).is_some(),
+            catalog::decode(spec.name, json!({}), &Budgets::default(), true, false).is_some(),
             "{}",
             spec.name
         );
     }
-    assert!(catalog::decode("canvas_preview", json!({}), &Budgets::default(), true).is_none());
+    assert!(
+        catalog::decode(
+            "canvas_preview",
+            json!({}),
+            &Budgets::default(),
+            true,
+            false
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -281,7 +291,10 @@ async fn documents_are_created_listed_and_closed_by_their_owner() {
         .await
         .unwrap();
     assert_eq!(error_code(&again), "unknown_document");
-    let live = host.store().list(&Principal::local());
+    let live = host
+        .store()
+        .list(&Req::detached(Principal::local(), Access::Read))
+        .unwrap();
     assert_eq!(live.len(), 1);
     assert_eq!(live[0].handle.as_str(), handles[1]);
 }
@@ -301,7 +314,12 @@ async fn a_cancelled_call_returns_err_and_never_runs() {
     });
     let error = host.call(request).await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::Cancelled);
-    assert!(host.store().list(&Principal::local()).is_empty());
+    assert!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -327,7 +345,12 @@ async fn every_tool_times_out_once_its_deadline_has_passed() {
         let result = host.call(call(tool, json!({}))).await.unwrap();
         assert_eq!(error_code(&result), "timeout", "{tool}");
     }
-    assert!(host.store().list(&Principal::local()).is_empty());
+    assert!(
+        host.store()
+            .list(&Req::detached(Principal::local(), Access::Read))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// A generous bound for every wait, so a bug fails instead of hanging.
@@ -364,7 +387,7 @@ async fn cancelled_queued_calls_end_cancelled_while_the_rest_complete() {
     doc.add_atom("C", Point::new(0., 0.));
     let handle = host
         .store()
-        .create(&Principal::local(), doc)
+        .create(&Req::detached(Principal::local(), Access::Edit), doc)
         .unwrap()
         .handle;
 

@@ -29,7 +29,7 @@ fn name_next(app: &mut App, name: &str) {
 
 #[test]
 fn scheme_setup_names_arrive_from_the_shared_queue_and_failed_names_keep_formulas() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let mut app = open(doc.clone(), plan.arrows);
     let frames = app.tab.history.frames();
     let revision = app.tab.revision;
@@ -53,8 +53,8 @@ fn scheme_setup_names_arrive_from_the_shared_queue_and_failed_names_keep_formula
     )));
     name_next(&mut app, "ethane");
     let plan = &app.tab.xtb.scheme.as_ref().unwrap().plan;
-    assert_eq!(plan.step_label(0), "ethanol → C2H4 + water");
-    assert_eq!(plan.step_label(1), "C2H4 + hydrogen → ethane");
+    assert_eq!(plan::step_label(plan, 0), "ethanol → C2H4 + water");
+    assert_eq!(plan::step_label(plan, 1), "C2H4 + hydrogen → ethane");
     assert_eq!(
         plan.levels()
             .unwrap()
@@ -93,7 +93,7 @@ fn scheme_setup_names_arrive_from_the_shared_queue_and_failed_names_keep_formula
 
 #[test]
 fn a_numbered_representative_does_not_hide_an_unnumbered_copy_from_the_name_queue() {
-    let (mut doc, plan) = Plan::example();
+    let (mut doc, plan) = plan::example();
     let reactant = doc.reactions[0].reactants[0].atoms.clone();
     reshiki::compound_numbers::number(&mut doc, &reactant, Default::default()).unwrap();
     let copy = [
@@ -127,7 +127,7 @@ fn a_numbered_representative_does_not_hide_an_unnumbered_copy_from_the_name_queu
 
 #[test]
 fn a_pinned_caption_completing_in_the_sheet_updates_labels_without_staling_the_scheme() {
-    let (mut doc, plan) = Plan::example();
+    let (mut doc, plan) = plan::example();
     let reactant = doc.reactions[0].reactants[0].atoms.clone();
     reshiki::linked_properties::show(
         &mut doc,
@@ -163,7 +163,7 @@ fn a_pinned_caption_completing_in_the_sheet_updates_labels_without_staling_the_s
 
 #[test]
 fn late_names_wait_for_the_drawing_and_update_only_linked_generated_labels() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let mut app = open(doc, plan.arrows.clone());
     let labels = plan.levels().unwrap();
     let states = labels
@@ -244,7 +244,7 @@ fn late_names_wait_for_the_drawing_and_update_only_linked_generated_labels() {
 
 #[test]
 fn late_names_follow_drawn_arrow_boundaries_in_an_expanded_profile() {
-    let (doc, plan) = Plan::example();
+    let (doc, plan) = plan::example();
     let mut app = open(doc, plan.arrows.clone());
     let levels = plan.levels().unwrap();
     let states = vec![
@@ -285,6 +285,7 @@ fn late_names_follow_drawn_arrow_boundaries_in_an_expanded_profile() {
     );
     for index in 0..3 {
         let mut figure = figure.clone();
+        assert!(figure.set_zero(2));
         if index == 1 {
             figure.states[2].label = "Custom endpoint".into();
         } else if index == 2 {
@@ -313,6 +314,16 @@ fn late_names_follow_drawn_arrow_boundaries_in_an_expanded_profile() {
     let generated = app.tab.doc.graphics[0].energy_profile.as_ref().unwrap();
     assert_eq!(generated.states[0].label, labels[0]);
     assert_eq!(generated.states[2].label, labels[1]);
+    let reopened = Document::from_native_file(&app.tab.doc.file_json().unwrap()).unwrap();
+    let reference = reopened.graphics[0]
+        .energy_profile
+        .as_ref()
+        .unwrap()
+        .reference
+        .as_ref()
+        .unwrap();
+    assert_eq!(reference.state, Some(2));
+    assert_eq!(reference.label, labels[1]);
     assert_eq!(generated.states[4].label, labels[2]);
     assert_eq!(generated.states[1].label, "I1.1");
     assert_eq!(generated.states[3].label, "I2.1");

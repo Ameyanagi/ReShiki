@@ -4,7 +4,7 @@
 use super::hit::{above_models, hit_selection, selected_model_at};
 use super::pick::{DRAG_SLOP_PX, PICK_RADIUS_PX};
 use super::selection::{FRAME_PADDING_PX, SelectionBox};
-use super::{Edit, MoleculeCanvas, State, World, command_held};
+use super::{DOUBLE_CLICK_INTERVAL, Edit, MoleculeCanvas, State, World, command_held};
 use iced::time::Instant;
 use iced::widget::canvas::Action;
 use iced::{Point, Rectangle};
@@ -13,16 +13,17 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 mod tiles;
-pub(crate) use tiles::ModelImage;
 #[cfg(test)]
 pub(super) use tiles::TILE_RENDERS;
-pub(super) use tiles::{PreparedRun, begin, draw, end, is_model};
+#[cfg(all(test, feature = "xtb"))]
+pub(crate) use tiles::model_images_of;
+pub(crate) use tiles::{ModelImage, forget_model_images};
+pub(super) use tiles::{PreparedRun, begin, coarse, draw, end, is_model};
 
 /// Screen pixels on either side of the drawn selection outline that move it.
 pub(super) const EDGE_PX: f32 = 8.;
 /// The prototype's morph length.
 pub(crate) const MORPH: Duration = Duration::from_millis(750);
-const DOUBLE_CLICK_MS: u128 = 450;
 
 /// A drag turning a selected model. Each step turns about the screen axes as
 /// they are then, as the prototype does, so the preview and the commit share
@@ -261,7 +262,7 @@ impl MoleculeCanvas<'_> {
         }
         let now = Instant::now();
         if state.last_click.is_some_and(|(time, id)| {
-            turn.atoms.contains(&id) && now.duration_since(time).as_millis() < DOUBLE_CLICK_MS
+            turn.atoms.contains(&id) && now.duration_since(time) < DOUBLE_CLICK_INTERVAL
         }) && let Some(model) = turn
             .atoms
             .first()

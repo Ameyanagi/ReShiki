@@ -287,7 +287,7 @@ async fn a_browser_svg_only_pick_restores_the_editable_drawing() {
     let restored = paste_representation(LocalEngine::in_process(), item, false)
         .await
         .unwrap();
-    assert!(restored.native);
+    assert!(restored.source == PasteSource::Native);
     assert_eq!(restored.document.all_ids(), source.all_ids());
     assert_eq!(restored.warnings, [RESTORED_DRAWING_NOTICE]);
     let pictures: Vec<_> = priority::PICTURES
