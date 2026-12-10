@@ -1019,7 +1019,12 @@ impl App {
             let mlip = if reviews.retry.is_none() {
                 state.level = level;
                 let mut open = (state.level.method == reshiki::qcdata::XtbMethod::Mlip)
-                    .then(|| self.appearance.mlip.to_worker_open(None, None))
+                    .then(|| {
+                        self.appearance.mlip.to_worker_open(
+                            None,
+                            reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
+                        )
+                    })
                     .flatten();
                 if let Some(open) = &mut open
                     && open.weights_sha256.is_none()

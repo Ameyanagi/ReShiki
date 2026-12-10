@@ -71,7 +71,8 @@ pub(crate) enum Action {
     Task(CalcTask),
     Method(qcdata::XtbMethod),
     MlipModel(Option<String>),
-    MlipElectronic(Option<bool>),
+    /// Toggle hybrid xTB electronic properties (updates the shared MLIP preference).
+    MlipElectronic(bool),
     Charge(String),
     Unpaired(String),
     Solvent(Option<&'static str>),
@@ -284,6 +285,8 @@ pub(crate) struct Run {
     /// The document state the run started from; edits stop the preview.
     revision: (u64, u64),
     preview: Option<Box<Document>>,
+    /// Short engine name for status/progress lines ("xTB" or active ML model name).
+    engine_label: String,
     label: String,
     #[cfg(not(target_arch = "wasm32"))]
     cancel: reshiki_xtb_worker::client::Cancel,
@@ -369,7 +372,7 @@ impl Failed {
     /// The error card's sentence and its second line.
     fn explain(&self, retry: bool) -> (String, String) {
         if let state::Failure::Other(message) = self.failure.reason()
-            && message.starts_with("xTB not started")
+            && message.contains(" not started")
         {
             return (message.clone(), String::new());
         }
@@ -626,6 +629,13 @@ impl App {
                 ..self.xtb_level()
             }),
             Action::Level(level) => self.xtb_set_level(level),
+            Action::MlipElectronic(enabled) => {
+                self.appearance.mlip.electronic_properties = enabled;
+                self.save_preference(
+                    super::settings_page::Section::Calculations,
+                    "ML electronic properties",
+                );
+            }
             setting => {
                 let target = self.xtb_key();
                 let settings = &mut self.xtb.settings;
@@ -649,7 +659,6 @@ impl App {
                         }
                     }
                     Action::MlipModel(model) => settings.mlip_model = model,
-                    Action::MlipElectronic(ep) => settings.mlip_electronic = ep,
                     Action::Accuracy(value) => settings.accuracy = value,
                     Action::Temperature(value) => settings.temperature = value,
                     Action::Iterations(value) => settings.iterations = value,
@@ -789,10 +798,15 @@ impl App {
             .run
             .as_ref()
             .filter(|run| run.launch.is_some())?;
+        let label = if run.config.method == qcdata::XtbMethod::Mlip {
+            "Calculating ML potential"
+        } else {
+            "Calculating xTB"
+        };
         Some(crate::canvas::ModelGeneration {
             atoms: &run.atoms,
             started: run.started,
-            label: "Calculating xTB",
+            label,
         })
     }
 
@@ -866,11 +880,7 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 let mlip_hybrid = method == qcdata::XtbMethod::Mlip
                     && reshiki_xtb_worker::INCLUDED
-                    && self
-                        .xtb
-                        .settings
-                        .mlip_electronic
-                        .unwrap_or(self.appearance.mlip.electronic_properties)
+                    && self.appearance.mlip.electronic_properties
                     && self
                         .appearance
                         .mlip
@@ -993,6 +1003,14 @@ impl App {
         if request.ts.is_none() {
             self.xtb_end_preview();
         }
+        let engine_label = if request.config.method == qcdata::XtbMethod::Mlip {
+            self.appearance
+                .mlip
+                .active_model(request.config.mlip_model.as_deref())
+                .map_or_else(|| "ML potential".into(), |m| m.name.clone())
+        } else {
+            "xTB".into()
+        };
         self.tab.xtb.serial = self.tab.xtb.serial.wrapping_add(1);
         self.tab.xtb.run = Some(Run {
             serial: self.tab.xtb.serial,
@@ -1018,6 +1036,7 @@ impl App {
             progress: Progress::default(),
             revision: (self.tab.file_epoch, self.tab.revision),
             preview: None,
+            engine_label,
             label: String::new(),
             #[cfg(not(target_arch = "wasm32"))]
             cancel: Default::default(),
@@ -1141,8 +1160,15 @@ impl App {
                     .filter(|_| self.tab.model_serial != serial)
                     .map(|job| job.key)
                 else {
+                    let engine = self
+                        .tab
+                        .xtb
+                        .run
+                        .as_ref()
+                        .map_or("xTB", |r| r.engine_label.as_str())
+                        .to_owned();
                     self.xtb_fail(state::Failure::Other(format!(
-                        "xTB not started · {}",
+                        "{engine} not started · {}",
                         self.status
                     )));
                     return Task::none();
@@ -1166,8 +1192,15 @@ impl App {
                 task
             }
             Ok(Decision::Unavailable(_)) => {
+                let engine = self
+                    .tab
+                    .xtb
+                    .run
+                    .as_ref()
+                    .map_or("xTB", |r| r.engine_label.as_str())
+                    .to_owned();
                 self.xtb_fail(state::Failure::Other(format!(
-                    "xTB not started · {}",
+                    "{engine} not started · {}",
                     self.status
                 )));
                 Task::none()
@@ -1175,9 +1208,10 @@ impl App {
             Err(LaunchError::Science(
                 error @ (science::ScienceError::NoModel | science::ScienceError::StaleModel),
             )) => {
+                let engine = run.engine_label.clone();
                 let message = self.model_failure_message(&run.atoms).map_or_else(
-                    || format!("xTB not started: {error}"),
-                    |message| format!("xTB not started · {message}"),
+                    || format!("{engine} not started: {error}"),
+                    |message| format!("{engine} not started · {message}"),
                 );
                 self.xtb_fail(state::Failure::Other(message));
                 Task::none()
@@ -1247,7 +1281,16 @@ impl App {
             return Task::none();
         }
         if let Some(reason) = stopped {
-            self.xtb_fail(state::Failure::Other(format!("xTB not started · {reason}")));
+            let engine = self
+                .tab
+                .xtb
+                .run
+                .as_ref()
+                .map_or("xTB", |r| r.engine_label.as_str())
+                .to_owned();
+            self.xtb_fail(state::Failure::Other(format!(
+                "{engine} not started · {reason}"
+            )));
             Task::none()
         } else {
             self.xtb_launch()
@@ -1326,6 +1369,7 @@ impl App {
             .as_ref()
             .map(|m| m.model_name.as_str())
             .unwrap_or("xTB");
+        run.engine_label = method_tag.to_owned();
         run.label = format!("{method_tag} · {}", state::formula(&launch.frame.numbers));
         run.launch = Some(launch);
         run.revision = (epoch, revision);
@@ -1450,7 +1494,13 @@ impl App {
             // An edit during the run retires Retry.
             failed.revision = attempt.revision;
         }
-        let method = failed.ts().map_or("xTB", |request| request.method.label());
+        let method = if let Some(request) = failed.ts() {
+            request.method.label()
+        } else if failed.method() == qcdata::XtbMethod::Mlip {
+            "ML potential"
+        } else {
+            "xTB"
+        };
         self.status = format!(
             "{method} calculation failed: {}",
             failed.explain(self.xtb_can_retry(&failed)).0
@@ -1817,13 +1867,16 @@ impl Run {
         if self.launch.is_none()
             && let Some(line) = &self.model_stage
         {
-            return format!("xTB · {line}");
+            return format!("{} · {line}", self.engine_label);
         }
         if let Some(live) = &self.ts {
             return format!("{} · {}", live.request.method.label(), live.line());
         }
         if self.launch.is_none() {
-            return "xTB · making the 3D model first (MMFF94s)".into();
+            return format!(
+                "{} · making the 3D model first (MMFF94s)",
+                self.engine_label
+            );
         }
         if let Some(live) = &self.search {
             return format!("{} · {}", self.label, live.line(self.seconds()));
@@ -1831,7 +1884,8 @@ impl Run {
         format!(
             "{} · {}",
             self.label,
-            self.progress.line(self.config.task, self.seconds())
+            self.progress
+                .line_for(self.config.task, &self.engine_label, self.seconds())
         )
     }
 }

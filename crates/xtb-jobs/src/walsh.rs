@@ -99,25 +99,32 @@ pub(crate) struct Samples {
     pub scf_iterations: Vec<u32>,
 }
 
-pub(crate) fn sample(
-    executable: &Path,
-    samples: Vec<(usize, f64, Frame)>,
+fn sample_open(
+    first: &Frame,
     settings: &XtbSettings,
-    reference_index: Option<usize>,
-    cancel: &Cancel,
-    mut progress: impl FnMut(usize, usize),
-) -> Result<Samples, String> {
-    let first = &samples.first().ok_or("Empty orbital path")?.2;
-    let limits = Limits::default();
+    heap_bytes: u64,
+) -> Result<(reshiki_qcdata::XtbMethod, Open), String> {
+    let effective_method = settings
+        .orbital_method()
+        .ok_or("This method has no orbital basis")?;
+    // Inline hybrid MLIP passes always run axtb conventions.
+    let conventions = if settings.method == reshiki_qcdata::XtbMethod::Mlip {
+        reshiki_qcdata::XtbConventions::Axtb
+    } else {
+        settings.conventions
+    };
     let open = Open {
-        method: worker_method(settings.method),
+        method: worker_method(effective_method),
         numbers: first.numbers.clone(),
         positions: first.positions_angstrom.clone(),
         units: Units::Angstrom,
         charge: first.charge,
         uhf: Some(first.multiplicity - 1),
-        conventions: settings.conventions,
-        solvent: settings.solvent.clone(),
+        conventions,
+        solvent: settings
+            .solvent
+            .clone()
+            .filter(|_| crate::method::supports_solvent(effective_method)),
         scf: ScfSettings {
             accuracy: settings.accuracy,
             electronic_temperature_k: settings.electronic_temperature_k,
@@ -129,15 +136,30 @@ pub(crate) fn sample(
         // Background sampling can overlap a scheme worker, including a scheme
         // started after sampling. Reserve its foreground thread budget.
         threads: 1,
-        heap_bytes: limits.heap_bytes,
+        heap_bytes,
     };
+    Ok((effective_method, open))
+}
+
+pub(crate) fn sample(
+    executable: &Path,
+    samples: Vec<(usize, f64, Frame)>,
+    settings: &XtbSettings,
+    reference_index: Option<usize>,
+    cancel: &Cancel,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<Samples, String> {
+    let first = &samples.first().ok_or("Empty orbital path")?.2;
+    let limits = Limits::default();
+    let (effective_method, mut open) = sample_open(first, settings, limits.heap_bytes)?;
     let (mut session, hello) =
         Session::start(executable, limits, cancel).map_err(|e| e.to_string())?;
-    let opened = session.open(&open, cancel).map_err(|e| e.to_string())?;
+    let opened = crate::run::open_valence(executable, limits, &mut session, &mut open, cancel)
+        .map_err(|e| e.to_string())?;
     let nao = opened
         .basis_functions
         .ok_or("This method has no orbital basis")? as usize;
-    let spins = if opened.uhf > 0 && settings.method == reshiki_qcdata::XtbMethod::GXtb {
+    let spins = if opened.uhf > 0 && effective_method == reshiki_qcdata::XtbMethod::GXtb {
         2
     } else {
         1
@@ -343,6 +365,62 @@ mod tests {
         path.reached[1] = IrcEndpoint::Product;
         assert_eq!(reaction_changes(&path, &wrong_plan).unwrap(), wrong_plan);
         assert_eq!(reaction_changes(&path, &[]).unwrap(), [[0, 1], [1, 2]]);
+    }
+
+    #[test]
+    fn sample_open_resolves_hybrid_mlip_and_rejects_pure_mlip_and_gfnff() {
+        use reshiki_qcdata::{MlipSettings, XtbConventions, XtbMethod};
+        use reshiki_xtb_worker::protocol::Method;
+
+        let frame = Frame {
+            numbers: vec![1, 1],
+            positions_angstrom: vec![[0., 0., 0.], [0.74, 0., 0.]],
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity: 1,
+            drawing_atoms: vec![],
+        };
+
+        let pure_mlip: XtbSettings = serde_json::from_value(serde_json::json!({
+            "method": "mlip",
+            "mlip": { "model_id": "orbmol-v2-fp16", "model_name": "OrbMol-v2" }
+        }))
+        .unwrap();
+        assert_eq!(
+            sample_open(&frame, &pure_mlip, 1024).unwrap_err(),
+            "This method has no orbital basis"
+        );
+
+        let gfnff: XtbSettings =
+            serde_json::from_value(serde_json::json!({ "method": "gfn_ff" })).unwrap();
+        assert_eq!(
+            sample_open(&frame, &gfnff, 1024).unwrap_err(),
+            "This method has no orbital basis"
+        );
+
+        let mut hybrid_gfn2 = pure_mlip.clone();
+        hybrid_gfn2.conventions = XtbConventions::Xtb68;
+        hybrid_gfn2.mlip = Some(Box::new(MlipSettings {
+            model_id: "orbmol-v2-fp16".into(),
+            model_name: "OrbMol-v2".into(),
+            weights_sha256: None,
+            backend: None,
+            electronic_properties: Some(XtbMethod::Gfn2Xtb),
+        }));
+        let (eff, open) = sample_open(&frame, &hybrid_gfn2, 1024).unwrap();
+        assert_eq!(eff, XtbMethod::Gfn2Xtb);
+        assert_eq!(open.method, Method::Gfn2);
+        assert_eq!(open.conventions, XtbConventions::Axtb);
+        assert!(open.mlip.is_none());
+
+        let mut hybrid_gxtb = hybrid_gfn2;
+        hybrid_gxtb.mlip.as_mut().unwrap().electronic_properties = Some(XtbMethod::GXtb);
+        let (eff, open) = sample_open(&frame, &hybrid_gxtb, 1024).unwrap();
+        assert_eq!(eff, XtbMethod::GXtb);
+        assert_eq!(open.method, Method::Gxtb);
+        assert_eq!(open.conventions, XtbConventions::Axtb);
+        assert!(open.mlip.is_none());
     }
 
     /// The Claisen IRC of `qcdata/tests/fixtures/claisen-irc.json` (allyl vinyl

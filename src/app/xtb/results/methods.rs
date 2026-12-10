@@ -99,11 +99,27 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         " with {method_name} [{citation}{extension}] as implemented in ReShiki [ReShiki] ({engine_text})",
     ));
     if let Some(ep) = settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
-        text.push_str(&format!(
-            ", with single-point {} [{}] electronic properties (orbitals, bond orders, and Mulliken charges) at the final geometry while retaining MLIP energies",
-            ep.label(),
-            method_citation(ep)
-        ));
+        if result.orbitals.is_some() || !result.bond_orders.is_empty() {
+            text.push_str(&format!(
+                ", with single-point {} [{}] electronic properties (orbitals, bond orders, and Mulliken charges) at the final geometry while retaining MLIP energies",
+                ep.label(),
+                method_citation(ep)
+            ));
+        } else if result.task == Task::TransitionState
+            && result
+                .run
+                .as_ref()
+                .and_then(|r| r.transition_state.as_ref())
+                .and_then(|ts| ts.irc.as_ref())
+                .and_then(|irc| irc.orbitals.get())
+                .is_some()
+        {
+            text.push_str(&format!(
+                ", with {} [{}] orbitals sampled along the reaction path while retaining MLIP energies",
+                ep.label(),
+                method_citation(ep)
+            ));
+        }
     }
     if let Some(solvent) = &settings.solvent {
         let model = solvent_model(solvent.model);

@@ -75,7 +75,19 @@ impl App {
                 } else {
                     "neutral closed-shell only"
                 };
-                format!("{} ★ · {dom} · gas phase", m.name)
+                #[cfg(not(target_arch = "wasm32"))]
+                let ep =
+                    if self.appearance.mlip.electronic_properties && reshiki_xtb_worker::INCLUDED {
+                        format!(
+                            "+ {} orbitals",
+                            self.appearance.mlip.electronic_method.label()
+                        )
+                    } else {
+                        "ML only".into()
+                    };
+                #[cfg(target_arch = "wasm32")]
+                let ep = String::from("ML only");
+                format!("{} ★ · {dom} · gas phase · {ep}", m.name)
             }
             None => "Not set up · Settings → Calculations".into(),
         }

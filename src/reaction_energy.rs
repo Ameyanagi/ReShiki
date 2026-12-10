@@ -335,7 +335,7 @@ pub fn job_config(species: &Species, task: CalcTask, level: Level, threads: u32)
         tight: false,
         fixed: vec![],
         mlip_model: None,
-        mlip_electronic: None,
+        mlip_electronic: crate::calculation_result::MlipElectronicOverride::FollowPreference,
     }
 }
 

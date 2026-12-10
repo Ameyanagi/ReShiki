@@ -11,8 +11,21 @@ use crate::{
 use reshiki_xtb_worker::client::Cancel;
 use std::sync::Arc;
 
+/// Whether this result's settings provide an orbital basis for path orbitals.
+///
+/// Pure MLIP runs (without hybrid xTB electronic properties) and GFN-FF return `false`.
+pub fn supports_orbitals(result: &CalcResult) -> bool {
+    matches!(
+        &result.settings,
+        Settings::Xtb(settings) if settings.orbital_method().is_some()
+    )
+}
+
 /// The saved path to sample, if it still needs orbital work.
 pub fn needs_calculation(result: &CalcResult) -> Option<&IrcPath> {
+    if !supports_orbitals(result) {
+        return None;
+    }
     let path = saved_search(result)?.irc.as_ref()?;
     // Older caches may be missing localized orbitals or forming weights.
     let complete = path.orbitals.get().is_some_and(|diagram| {
