@@ -156,3 +156,50 @@ fn gaussian_value_and_gradient_columns_are_named() {
         assert!(field.data().label.ends_with(&format!("Gradient {axis}")));
     }
 }
+
+#[test]
+fn scalar_cubes_read_back_their_lattice_kind_geometry_and_order() {
+    let lattice = Lattice {
+        origin: [-1.5, 0.25, 2.],
+        axes: [[0.2, 0., 0.], [0., 0.3, 0.], [0., 0., 0.1]],
+        size: [2, 3, 7],
+    };
+    let values: Vec<f32> = (0..42).map(|i| (i as f32 - 20.) * 1.5e-3).collect();
+    let atoms = ([8, 1].as_slice(), [[0., 0., 0.], [0.96, 0., 0.]].as_slice());
+    for (comments, kind) in [
+        (
+            [
+                "ReShiki gfn2 electron density",
+                "bohr^-3 spin-summed valence electrons",
+            ],
+            Kind::Density,
+        ),
+        (
+            [
+                "ReShiki gfn2 electrostatic potential",
+                "hartree/e from the nuclei and spin-summed valence electrons",
+            ],
+            Kind::Potential,
+        ),
+    ] {
+        let text = write_scalar(comments, atoms, &lattice, &values);
+        let cube = read("field.cube", text.as_bytes()).unwrap();
+        assert_eq!(cube.comments, comments);
+        assert_eq!(cube.geometry.numbers, [8, 1]);
+        let close = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5);
+        assert!(close(cube.geometry.positions_angstrom[1], [0.96, 0., 0.]));
+        let field = cube.fields[0].data();
+        assert_eq!(field.kind, kind);
+        assert_eq!(field.lattice.size, lattice.size);
+        assert!(close(field.lattice.origin, lattice.origin));
+        assert!((0..3).all(|i| close(field.lattice.axes[i], lattice.axes[i])));
+        assert_eq!(field.values.len(), values.len());
+        assert!(
+            field
+                .values
+                .iter()
+                .zip(&values)
+                .all(|(a, b)| (a - b).abs() <= 1e-5 * b.abs())
+        );
+    }
+}

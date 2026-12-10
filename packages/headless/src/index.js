@@ -8,6 +8,7 @@ export const {
   convert,
   renderSvg,
   renderPng,
+  renderEsp,
   openScene,
   smiles,
   inchi,

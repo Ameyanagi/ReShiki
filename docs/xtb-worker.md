@@ -395,7 +395,7 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
     [--thermo-temperature K] [--gradient] [--wbo]
-    [--cube DIR [--orbitals LIST] [--spacing BOHR]] [--localize ibo] FILE.xyz
+    [--cube DIR [--orbitals LIST] [--spacing BOHR] [--esp]] [--localize ibo] FILE.xyz
 ```
 
 reads the first structure of an XYZ file (1 to 500 atoms, finite Ångström
@@ -487,6 +487,32 @@ The files use the cube orbital form (a negative atom count and the MO number),
 so the app opens each one as an orbital. The JSON line gains `cubes`, one entry per file: `file`,
 `orbital`, `spin` (`alpha`, `beta` or null), the 1-based `number`, `energy_ev`,
 `spacing_bohr` and `points` per axis.
+
+`--esp` (GFN2-xTB or g-xTB, not GFN-FF) adds `density.cube` and `esp.cube` to
+DIR on one lattice. Without `--orbitals` it writes no orbital cubes.
+`density.cube` is the spin-summed electron density in bohr^-3 of the valence
+electrons the xTB basis holds; core electrons count with the nuclei.
+`esp.cube` is the electrostatic potential in hartree/e of those nuclear
+charges and that density, from nuclear-attraction integrals over the full
+density matrix, the same calculation as the app's ESP surface. It is calculated
+at every grid node, never interpolated. The grid step is `--spacing` (default
+0.25 bohr, never coarsened), and the box covers the density down to 1e-6
+bohr^-3. Cropping there dropped under 1e-4 electrons for benzene and anisole,
+less than the 0.25 bohr grid itself misses. A box over 4,000,000 points
+before cropping is an error that asks for a larger `--spacing`, and so is a
+node exactly on a nucleus, where the potential is infinite. The potential runs
+on up to `--threads` threads (default 1) and reports progress on stderr in
+tenths. Both files use the plain cube form, and their first comment line names
+the field, so the app opens them as a density and a potential and can map one
+onto the other. The JSON line gains `density_cube` and `esp_cube`, each with
+`file`, `unit` (`bohr^-3` or `hartree/e`), `spacing_bohr` and `points`; `cubes`
+is then empty unless `--orbitals` names some.
+
+With `--alpb` or `--gbsa`, the GFN2-xTB density is the solvated one: the
+solvent polarizes it through the SCF. g-xTB has no solvation model of its own,
+so its density is the gas-phase electronic structure, and
+`--solvent-correction gfn2` changes only the energies and gradients. Either
+way, `esp.cube` is the solute's own potential, with no solvent reaction field.
 
 When `near_degenerate` is `true`, stderr carries the warning below.
 

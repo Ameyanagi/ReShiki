@@ -1144,18 +1144,32 @@ impl Input<'_> {
 
 /// Resolve coverage counts on the molecule-clipped pieces and their mesh lines.
 pub fn visible(input: &Input<'_>) -> Visible {
-    visible_with_quality(input, false)
+    visible_with_quality(input, ViewKind::Still)
 }
 
 pub(super) fn visible_while_turning(input: &Input<'_>) -> Visible {
-    visible_with_quality(input, true)
+    visible_with_quality(input, ViewKind::Turning)
 }
 
-fn visible_with_quality(input: &Input<'_>, turning: bool) -> Visible {
+/// A mapped density surface has one visible depth and one colour class.
+pub(super) fn visible_esp(input: &Input<'_>) -> Visible {
+    visible_with_quality(input, ViewKind::Esp)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewKind {
+    Still,
+    Turning,
+    Esp,
+}
+
+fn visible_with_quality(input: &Input<'_>, kind: ViewKind) -> Visible {
     #[cfg(not(target_arch = "wasm32"))]
     let started = std::time::Instant::now();
     let groups = input.tones.len();
     assert!(groups > 0, "at least one depth group is required");
+    let turning = kind == ViewKind::Turning;
+    let projected_outline = kind == ViewKind::Esp;
     let mut lines_by_triangle = HashMap::<usize, Vec<usize>>::new();
     for (id, line) in input.lines.iter().enumerate() {
         let triangle = line.triangle as usize;
@@ -1213,7 +1227,7 @@ fn visible_with_quality(input: &Input<'_>, turning: bool) -> Visible {
                                 }
                             }
                             if front && depth < groups {
-                                if input.tones[depth] > 0 {
+                                if !projected_outline && input.tones[depth] > 0 {
                                     batch.regions[classes * depth + class].push(polygon.clone());
                                 }
                                 let shades = &mut batch.shades[classes * depth + class];
@@ -1269,6 +1283,15 @@ fn visible_with_quality(input: &Input<'_>, turning: bool) -> Visible {
         // The turning preview paints polygons directly. Skip thinning and
         // its pairwise edge checks.
         let thinning = if turning { 0. } else { tolerance };
+        if projected_outline {
+            // A front face can hide another at a pixel without changing the
+            // silhouette. Use the atom-clipped projection for the boundary:
+            // splitting it at overlapping faces leaves hairline slivers that
+            // become barbs when the outline is stroked.
+            for piece in pieces.iter().filter(|p| input.front[p.triangle]) {
+                all.regions[input.class(piece.triangle)].push(piece.polygon.clone());
+            }
+        }
         result.layers = merge_layers(&all.shades, &all.regions, classes, &adapter, thinning);
     }
     result.stats.fragments = all.fragments;

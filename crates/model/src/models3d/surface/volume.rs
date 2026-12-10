@@ -4,7 +4,7 @@
 #![allow(clippy::indexing_slicing)]
 
 mod surface_esp;
-pub use surface_esp::surface_esp;
+pub use surface_esp::{crop_density, surface_esp};
 
 use super::{Look, Snapshot, draw, mesh};
 use reshiki_qcdata::Frame;
@@ -108,7 +108,8 @@ impl Lattice {
         }
     }
 
-    pub(super) fn point(self, p: [f64; 3]) -> [f64; 3] {
+    /// The position in Å of lattice coordinates `p`, in units of the axes.
+    pub fn point(self, p: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| {
             self.origin[i] + (0..3).map(|j| p[j] * self.axes[j][i]).sum::<f64>()
         })
@@ -560,7 +561,8 @@ impl Volume {
         Self::same_geometry(&self.geometry, &frame).then(|| Arc::new(frame))
     }
 
-    fn same_geometry(a: &Frame, b: &Frame) -> bool {
+    /// Whether two cube atom lists describe the same geometry, in either order.
+    pub fn same_geometry(a: &Frame, b: &Frame) -> bool {
         const TOLERANCE: f64 = 1e-4;
         if a.numbers.len() != b.numbers.len() {
             return false;
