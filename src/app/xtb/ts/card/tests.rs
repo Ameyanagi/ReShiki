@@ -1,5 +1,6 @@
 //! Reaction drawings and regression coverage for Predict’s reaction card.
 use super::*;
+use crate::app::xtb::level::Level;
 #[cfg(not(target_arch = "wasm32"))]
 use iced::advanced::{
     Layout, layout,
@@ -8,10 +9,21 @@ use iced::advanced::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use iced::{Rectangle, Size};
-use reshiki::document::{Arrow, Point};
+use reshiki::document::Point;
 use reshiki::reactions::ts_plan;
-use reshiki::reactions::{Participant, Reaction};
-use std::collections::BTreeMap;
+
+#[cfg(not(feature = "test-fixtures"))]
+use reshiki as fixture_crate;
+#[cfg(not(feature = "test-fixtures"))]
+#[path = "../../../../xtb_data/arrow/test_fixtures.rs"]
+// Without xTB, the desktop test harness uses a subset of the shared fixtures.
+#[allow(dead_code)]
+mod test_fixtures;
+#[cfg(feature = "test-fixtures")]
+use reshiki::xtb_data::arrow::test_fixtures;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+pub(in crate::app::xtb::ts) use test_fixtures::diels_alder;
+pub(in crate::app::xtb::ts) use test_fixtures::{assign, claisen, hydrogen_transfer, molecule};
 
 /// Inspect the widgets a production view actually creates, including lazy cards.
 /// Run opt-in renderer tests with `--test-threads=1` on headless GPU hosts.
@@ -44,6 +56,12 @@ impl ViewHarness {
 
     pub fn at_width(mut self, width: f32) -> Self {
         self.viewport.width = width;
+        self
+    }
+
+    #[cfg(feature = "xtb")]
+    pub fn at_size(mut self, size: Size) -> Self {
+        self.viewport = Rectangle::with_size(size);
         self
     }
 
@@ -81,6 +99,16 @@ impl ViewHarness {
         }
     }
 
+    /// Choose a select's option by name, as assistive technology does.
+    pub fn choose(&self, mut view: Element<'_, Message>, id: &str, name: &str) -> Option<Message> {
+        let mut set = reshiki::accessibility::SetValue::<Message>::new(id, name.into());
+        self.operate(&mut view, &mut operation::black_box(&mut set));
+        match Operation::finish(&set) {
+            operation::Outcome::Some(message) => Some(message),
+            _ => None,
+        }
+    }
+
     pub fn activate(&self, mut view: Element<'_, Message>, id: &str) -> Option<Message> {
         let mut activate = reshiki::accessibility::Activate::<Message>::new(id);
         self.operate(&mut view, &mut operation::black_box(&mut activate));
@@ -88,88 +116,72 @@ impl ViewHarness {
     }
 }
 
-fn molecule(
-    doc: &mut Document,
-    atoms: &[(&str, u32)],
-    bonds: &[(u32, u32, u8)],
-) -> BTreeMap<u32, u64> {
-    let map: BTreeMap<_, _> = atoms
-        .iter()
-        .map(|&(element, number)| {
-            let id = doc.add_atom(element, Point::new(doc.atoms.len() as f32 * 28., 0.));
-            doc.atom_mut(id).unwrap().map_num = number;
-            (number, id)
-        })
-        .collect();
-    for &(a, b, order) in bonds {
-        doc.add_bond(map[&a], map[&b], order, "plain");
-    }
-    map
-}
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+async fn previous_reaction_diagram_dims_each_energy_level() {
+    use iced::advanced::{Renderer as _, renderer};
 
-fn assign(
-    doc: &mut Document,
-    reactants: &[&BTreeMap<u32, u64>],
-    products: &[&BTreeMap<u32, u64>],
-) -> u64 {
-    let arrow = doc.next_id();
-    doc.arrows.push(Arrow::new(
-        arrow,
-        Point::default(),
-        Point::new(100., 0.),
-        Default::default(),
-        Default::default(),
-    ));
-    let participants = |molecules: &[&BTreeMap<u32, u64>]| {
-        molecules
-            .iter()
-            .map(|molecule| Participant {
-                atoms: molecule.values().copied().collect(),
-                coefficient: 1,
+    let mut renderer = ViewHarness::new().await.renderer;
+    let physical = Size::new(200_u32, 100_u32);
+    let size = Size::new(physical.width as f32, physical.height as f32);
+    let viewport = Rectangle::with_size(size);
+    for theme in [Theme::Light, Theme::Dark] {
+        for previous in [false, true] {
+            let mut view: Element<'_, Message> = canvas(EnergyDiagram {
+                unit: EnergyUnit::KcalPerMol,
+                barrier: Some(26.),
+                product: Some(-12.),
+                previous,
             })
-            .collect()
-    };
-    let mut reaction = Reaction::new(arrow);
-    reaction.reactants = participants(reactants);
-    reaction.products = participants(products);
-    doc.reactions.push(reaction);
-    doc.validate().unwrap();
-    arrow
-}
-
-pub(in crate::app::xtb::ts) fn claisen() -> (Document, u64) {
-    let mut doc = Document::default();
-    let atoms = [("C", 1), ("C", 2), ("O", 3), ("C", 4), ("C", 5), ("C", 6)];
-    let left = molecule(
-        &mut doc,
-        &atoms,
-        &[(1, 2, 2), (2, 3, 1), (3, 4, 1), (4, 5, 1), (5, 6, 2)],
-    );
-    let right = molecule(
-        &mut doc,
-        &atoms,
-        &[(2, 3, 2), (1, 2, 1), (1, 6, 1), (5, 6, 1), (4, 5, 2)],
-    );
-    let arrow = assign(&mut doc, &[&left], &[&right]);
-    (doc, arrow)
-}
-
-#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-pub(in crate::app::xtb::ts) fn hydrogen_transfer() -> (Document, u64) {
-    let mut doc = Document::default();
-    let atoms = [("C", 1), ("C", 2), ("O", 3), ("C", 4), ("H", 5)];
-    let left = molecule(
-        &mut doc,
-        &atoms,
-        &[(1, 4, 1), (2, 4, 1), (3, 4, 2), (2, 5, 1)],
-    );
-    let right = molecule(
-        &mut doc,
-        &atoms,
-        &[(1, 4, 1), (2, 4, 2), (3, 4, 1), (2, 5, 1)],
-    );
-    let arrow = assign(&mut doc, &[&left], &[&right]);
-    (doc, arrow)
+            .width(size.width)
+            .height(size.height)
+            .into();
+            let mut tree = Tree::new(view.as_widget());
+            let node =
+                view.as_widget_mut()
+                    .layout(&mut tree, &renderer, &layout::Limits::new(size, size));
+            let colors = theme.palette();
+            renderer.reset(viewport);
+            view.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &renderer::Style::default(),
+                Layout::new(&node),
+                mouse::Cursor::Unavailable,
+                &viewport,
+            );
+            let pixels = Headless::screenshot(&mut renderer, physical, 1., colors.background);
+            let image =
+                image::RgbaImage::from_raw(physical.width, physical.height, pixels).unwrap();
+            for (x, y, active) in [
+                (30, 68, colors.text),
+                (100, 19, colors.primary),
+                (170, 91, colors.text),
+            ] {
+                let ink = if previous {
+                    crate::appearance::muted(&theme)
+                } else {
+                    active
+                };
+                let expected = ink.into_rgba8();
+                let found = (y - 2..=y + 2).any(|row| {
+                    (x - 4..=x + 4).any(|column| {
+                        image
+                            .get_pixel(column, row)
+                            .0
+                            .iter()
+                            .zip(expected)
+                            .all(|(actual, expected)| actual.abs_diff(expected) <= 3)
+                    })
+                });
+                assert!(
+                    found,
+                    "{theme:?}, previous={previous}: expected {expected:?} near ({x}, {y})"
+                );
+            }
+        }
+    }
 }
 
 fn app(doc: Document, arrow: u64) -> App {
@@ -180,39 +192,39 @@ fn app(doc: Document, arrow: u64) -> App {
     app
 }
 
-fn pairs(bonds: &[[MappedAtom; 2]]) -> Vec<String> {
-    bonds
-        .iter()
-        .map(|[a, b]| format!("{}{}–{}{}", a.element, a.number, b.element, b.number))
-        .collect()
-}
-
 #[test]
-fn barrier_method_is_remembered_independently_of_the_molecule_method() {
+fn a_level_chosen_on_the_card_is_the_drawings_level_only() {
     let (doc, arrow) = claisen();
     let mut app = app(doc, arrow);
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::Gfn2Xtb);
-    let _ = app.xtb_ts_card_action(Action::Method(XtbMethod::GXtb));
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::GXtb);
+    assert_eq!(app.xtb_level(), Level::gas(XtbMethod::Gfn2Xtb));
+    assert_eq!(app.tab.doc.calc_level, None);
+    let water = Level {
+        method: XtbMethod::GXtb,
+        solvent: Some("water"),
+    };
+    let _ = app.update(Message::Xtb(XtbAction::Level(water)));
+    assert_eq!(app.xtb_level(), water);
+    assert_eq!(app.tab.doc.calc_level, Some(water.to_doc()));
+    // The Settings default for new drawings stays as it was.
     assert_eq!(app.xtb.settings.method, XtbMethod::Gfn2Xtb);
+    assert_eq!(app.xtb.settings.solvent, None);
+    // The drawing's level wins over the default.
     app.xtb.settings.method = XtbMethod::GfnFf;
-    app.xtb.settings.retarget(Some([1, 0, 42]));
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::GXtb);
-    // GFN-FF is never an admitted barrier-method choice.
-    let _ = app.xtb_ts_card_action(Action::Method(XtbMethod::GfnFf));
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::GXtb);
+    assert_eq!(app.xtb_level(), water);
+    // Choosing a level is no Undo step, and Undo keeps it.
+    assert!(!app.tab.history.can_undo());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
-async fn barrier_method_controls_name_gxtb_and_its_size_note_at_narrow_width() {
+async fn the_card_level_names_gxtb_and_its_note_at_narrow_width() {
     let (doc, arrow) = claisen();
     let mut app = app(doc, arrow);
     let ui = ViewHarness::new().await.at_width(330.);
     let initial = ui.inspect(app.xtb_reaction_card(arrow));
     assert!(initial.semantics.duplicate_ids.is_empty());
-    for id in ["xtb-ts-method-gfn2", "xtb-ts-method-gxtb"] {
+    for id in ["xtb-level-gfn2-xtb", "xtb-level-g-xtb", "xtb-level-gfn-ff"] {
         assert_eq!(
             initial.semantics.nodes.iter().any(|node| node.id == id),
             xtb::available()
@@ -224,16 +236,22 @@ async fn barrier_method_controls_name_gxtb_and_its_size_note_at_narrow_width() {
     let _ = app.xtb_ts_card_action(Action::Barrier);
     assert!(!app.tab.xtb.ts_card.barrier);
     let action = ui
-        .activate(app.xtb_reaction_card(arrow), "xtb-ts-method-gxtb")
+        .activate(app.xtb_reaction_card(arrow), "xtb-level-g-xtb")
         .unwrap();
     let _ = app.update(action);
-    assert_eq!(app.xtb.settings.barrier_method, XtbMethod::GXtb);
+    assert_eq!(app.xtb_level().method, XtbMethod::GXtb);
     let selected = ui.inspect(app.xtb_reaction_card(arrow));
     assert!(
         selected
             .texts
             .iter()
-            .any(|text| text == "closer to DFT energies; slower for large molecules")
+            .any(|text| text == "More accurate, slower")
+    );
+    assert!(
+        selected
+            .texts
+            .iter()
+            .any(|text| text == "Calculate · g-xTB")
     );
     assert!(
         !selected
@@ -242,78 +260,6 @@ async fn barrier_method_controls_name_gxtb_and_its_size_note_at_narrow_width() {
             .any(|text| text.contains("about 5–10 s"))
     );
     assert!(selected.semantics.duplicate_ids.is_empty());
-}
-
-#[test]
-fn reaction_label_uses_names_then_formulas() {
-    let (mut doc, arrow) = claisen();
-    let atoms = doc.reactions[0].reactants[0].atoms.clone();
-    let identity = reshiki::naming::selected_identity(&doc, &atoms)
-        .unwrap()
-        .smiles;
-    reshiki::molecule_names::show(
-        &mut doc,
-        &atoms,
-        "allyl vinyl ether".into(),
-        identity,
-        Default::default(),
-        false,
-    )
-    .unwrap();
-    let app = app(doc, arrow);
-    let label = app.xtb_reaction_label(arrow);
-    assert_eq!(label.title(), "allyl vinyl ether → C5H8O");
-    assert_eq!(label.first_reactant(), Some("allyl vinyl ether"));
-    assert_eq!(label.formula(), "C5H8O → C5H8O");
-}
-
-#[test]
-fn reaction_label_prefers_drawn_compound_labels_and_custom_names() {
-    let (doc, arrow) = claisen();
-    let mut app = app(doc, arrow);
-    let atoms = app.tab.doc.reactions[0].reactants[0].atoms.clone();
-    let smiles = reshiki::naming::selected_identity(&app.tab.doc, &atoms)
-        .unwrap()
-        .smiles;
-    app.tab
-        .naming
-        .caption_names
-        .insert(smiles, "allyl vinyl ether".into());
-    assert_eq!(
-        app.xtb_reaction_label(arrow).title(),
-        "allyl vinyl ether → C5H8O"
-    );
-    reshiki::linked_properties::rename(
-        &mut app.tab.doc,
-        &atoms,
-        "Starting ether",
-        Default::default(),
-        false,
-    )
-    .unwrap();
-    assert_eq!(
-        app.xtb_reaction_label(arrow).title(),
-        "Starting ether → C5H8O"
-    );
-    reshiki::compound_numbers::number(&mut app.tab.doc, &atoms, Default::default()).unwrap();
-    let annotation = reshiki::compound_numbers::label(&app.tab.doc, &atoms)
-        .unwrap()
-        .annotation;
-    app.tab
-        .doc
-        .annotations
-        .iter_mut()
-        .find(|label| label.id == annotation)
-        .unwrap()
-        .text = "1a".into();
-    app.tab.doc.reactions[0].reactants[0].coefficient = 2;
-    let label = app.xtb_reaction_label(arrow);
-    assert_eq!(label.title(), "2 1a → C5H8O");
-    assert_eq!(
-        label.formula(),
-        "2 C5H8O → C5H8O",
-        "the name line's tooltip keeps formulas and coefficients"
-    );
 }
 
 fn show_reaction_card(app: &mut App) {
@@ -332,7 +278,7 @@ fn visible_reaction_names_arrive_from_the_caption_queue_without_editing_the_draw
     show_reaction_card(&mut app);
     let before = app.tab.doc.clone();
     let revision = app.tab.revision;
-    assert_eq!(app.xtb_reaction_label(arrow).title(), "C5H8O → C5H8O");
+    assert_eq!(app.xtb_reaction_label(arrow).title(), "C₅H₈O → C₅H₈O");
     assert!(app.start_caption_names().units() > 0);
     let smiles = app.tab.naming.caption_pending.clone().unwrap();
     assert_eq!(
@@ -345,7 +291,7 @@ fn visible_reaction_names_arrive_from_the_caption_queue_without_editing_the_draw
     app.caption_named(&smiles, Ok(Outcome::Structure(named)));
     assert_eq!(
         app.xtb_reaction_label(arrow).title(),
-        "allyl vinyl ether → C5H8O"
+        "allyl vinyl ether → C₅H₈O"
     );
     assert_eq!(app.tab.doc, before);
     assert_eq!(app.tab.revision, revision);
@@ -384,7 +330,6 @@ fn visible_reaction_names_arrive_from_the_caption_queue_without_editing_the_draw
 fn reaction_names_wait_for_the_review_sheet_to_close() {
     let (doc, arrow) = hydrogen_transfer();
     let mut app = app(doc, arrow);
-    app.tab.selected.clear();
     app.inspector_open = false;
     let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::Review(
         review::Mode::Energy,
@@ -422,22 +367,6 @@ fn identical_reaction_species_reuse_one_caption_name() {
     app.caption_named(&smiles, Ok(Outcome::Structure(named)));
     assert_eq!(app.xtb_reaction_label(arrow).title(), "ethene → ethene");
     assert_eq!(app.start_caption_names().units(), 0);
-}
-
-#[test]
-fn the_run_captures_the_drawn_map_numbers() {
-    let (mut doc, arrow) = claisen();
-    let plan = ts_plan::plan(&doc, arrow).unwrap();
-    let bonds = BondChanges::from_plan(&doc, &plan);
-    assert_eq!(pairs(&bonds.0.formed), ["C1–C6"]);
-    assert_eq!(pairs(&bonds.0.broken), ["O3–C4"]);
-
-    doc.atom_mut(plan.form[0].0).unwrap().map_num = 99;
-    assert_eq!(
-        pairs(&bonds.0.formed),
-        ["C1–C6"],
-        "edits must not change the run's map"
-    );
 }
 
 #[test]
@@ -571,40 +500,6 @@ fn bond_change_colors_use_the_reaction_atoms_and_canvas_ink() {
     );
 }
 
-pub(in crate::app::xtb::ts) fn diels_alder() -> (Document, u64) {
-    let mut doc = Document::default();
-    let diene = molecule(
-        &mut doc,
-        &[("C", 1), ("C", 2), ("C", 3), ("C", 4)],
-        &[(1, 2, 2), (2, 3, 1), (3, 4, 2)],
-    );
-    let ethylene = molecule(&mut doc, &[("C", 5), ("C", 6)], &[(5, 6, 2)]);
-    let ring = molecule(
-        &mut doc,
-        &(1..=6).map(|number| ("C", number)).collect::<Vec<_>>(),
-        &[
-            (1, 2, 1),
-            (2, 3, 2),
-            (3, 4, 1),
-            (4, 5, 1),
-            (5, 6, 1),
-            (6, 1, 1),
-        ],
-    );
-    let arrow = assign(&mut doc, &[&diene, &ethylene], &[&ring]);
-    (doc, arrow)
-}
-
-#[test]
-fn diels_alder_lists_bonds_in_arrow_direction_when_search_starts_on_product() {
-    let (doc, arrow) = diels_alder();
-    let plan = ts_plan::plan(&doc, arrow).unwrap();
-    assert_eq!(plan.start, Side::Product);
-    let bonds = BondChanges::from_plan(&doc, &plan);
-    assert_eq!(pairs(&bonds.0.formed), ["C1–C6", "C4–C5"]);
-    assert!(bonds.0.broken.is_empty());
-}
-
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
@@ -687,7 +582,7 @@ async fn predict_view_switches_reaction_controls_with_the_selected_chemistry_arr
             "{id} must follow xTB availability"
         );
     }
-    assert!(reaction.texts.iter().any(|text| text == "C5H8O → C5H8O"));
+    assert!(reaction.texts.iter().any(|text| text == "C₅H₈O → C₅H₈O"));
     for selection in [vec![atom], vec![arrow, atom], vec![]] {
         app.tab.selected = selection;
         let molecule = ui.inspect(app.predict_inspector());
@@ -699,7 +594,7 @@ async fn predict_view_switches_reaction_controls_with_the_selected_chemistry_arr
                 .all(|node| !node.id.starts_with("xtb-ts-")),
             "a molecule or mixed selection must replace the reaction card"
         );
-        assert!(molecule.texts.iter().all(|text| text != "C5H8O → C5H8O"));
+        assert!(molecule.texts.iter().all(|text| text != "C₅H₈O → C₅H₈O"));
     }
     app.tab.selected = vec![arrow];
     assert_eq!(
@@ -719,5 +614,146 @@ async fn predict_view_switches_reaction_controls_with_the_selected_chemistry_arr
             .iter()
             .all(|node| !node.id.starts_with("xtb-ts-")),
         "a resonance arrow must not produce reaction calculation controls"
+    );
+}
+
+/// The reaction card's Level and the single-molecule Level line fit the
+/// inspector's 320 pt, every control fully in view.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_level_fits_the_inspector_width() {
+    let width = crate::app::workspace::INSPECTOR_WIDTH;
+    let ui = ViewHarness::new().await.at_width(width);
+    let fits = |snapshot: &ViewSnapshot, ids: &[&str]| {
+        for id in ids {
+            let node = snapshot
+                .semantics
+                .nodes
+                .iter()
+                .find(|node| node.id == *id)
+                .unwrap_or_else(|| panic!("{id}"));
+            let shown = node.visible_bounds.expect(id);
+            assert!(
+                node.bounds.x >= 0.
+                    && node.bounds.x + node.bounds.width <= width + 0.01
+                    && shown.width + 0.01 >= node.bounds.width,
+                "{id}: {shown:?} of {:?}",
+                node.bounds
+            );
+        }
+    };
+    let (doc, arrow) = claisen();
+    let mut app = app(doc, arrow);
+    app.xtb_set_level(Level {
+        method: XtbMethod::GXtb,
+        solvent: Some("acetonitrile"),
+    });
+    if !xtb::available() {
+        return;
+    }
+    let card = ui.inspect(app.xtb_reaction_card(arrow));
+    fits(
+        &card,
+        &[
+            "xtb-level-gfn2-xtb",
+            "xtb-level-g-xtb",
+            "xtb-level-gfn-ff",
+            "xtb-ts-calculate",
+        ],
+    );
+    assert!(
+        card.texts
+            .iter()
+            .any(|text| text == "Calculate · g-xTB · acetonitrile")
+    );
+    // One molecule: the Level line under Run.
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let oxygen = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![oxygen];
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = xtb::Page::Xtb;
+    app.xtb_set_level(Level {
+        method: XtbMethod::Gfn2Xtb,
+        solvent: Some("acetonitrile"),
+    });
+    let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
+    fits(&footer, &["xtb-run", "xtb-level-more"]);
+    // Pick lists draw their choice without a text operation.
+    for text in ["Level", "Advanced"] {
+        assert!(
+            footer.texts.iter().any(|t| t == text),
+            "{text}: {:?}",
+            footer.texts
+        );
+    }
+}
+
+/// An xTB conformer minimizer sets the method: the Level line under Run shows
+/// it fixed, with the reason, and leaves the solvent free.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_conformer_minimizer_fixes_the_level_lines_method() {
+    use reshiki_xtb_jobs::conformers::Minimizer;
+    let ui = ViewHarness::new()
+        .await
+        .at_width(crate::app::workspace::INSPECTOR_WIDTH);
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let oxygen = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![oxygen];
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = xtb::Page::Xtb;
+    app.xtb.settings.task = xtb::CalcTask::Conformers;
+    app.xtb.conformers.minimizer = Minimizer::Gfn2;
+    app.xtb_set_level(Level::gas(XtbMethod::Gfn2Xtb));
+    if !xtb::available() {
+        return;
+    }
+    let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
+    // A fixed method is plain text, not a menu.
+    for text in ["GFN2-xTB", "Set by the GFN2-xTB minimizer"] {
+        assert!(
+            footer.texts.iter().any(|t| t == text),
+            "{text}: {:?}",
+            footer.texts
+        );
+    }
+}
+
+/// With an xTB minimizer showing GFN2-xTB, the Level line's Solvent still
+/// keeps the drawing's saved method.
+#[cfg(not(target_arch = "wasm32"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn the_level_lines_solvent_keeps_the_saved_method() {
+    use reshiki_xtb_jobs::conformers::Minimizer;
+    let ui = ViewHarness::new()
+        .await
+        .at_width(crate::app::workspace::INSPECTOR_WIDTH);
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let oxygen = app.tab.doc.add_atom("O", Point::default());
+    app.tab.selected = vec![oxygen];
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    app.xtb.page = xtb::Page::Xtb;
+    app.xtb.settings.task = xtb::CalcTask::Conformers;
+    app.xtb.conformers.minimizer = Minimizer::Gfn2;
+    app.xtb_set_level(Level::gas(XtbMethod::GXtb));
+    if !xtb::available() {
+        return;
+    }
+    let message = ui
+        .choose(app.xtb_run_footer().unwrap(), "xtb-level-solvent", "Water")
+        .expect("the Level line's Solvent menu");
+    let _ = app.update(message);
+    assert_eq!(
+        app.xtb_level(),
+        Level {
+            method: XtbMethod::GXtb,
+            solvent: Some("water"),
+        }
     );
 }

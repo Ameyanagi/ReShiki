@@ -9,32 +9,19 @@ use crate::app::{App, Message};
 use iced::widget::{canvas, column, container, row, text, tooltip};
 use iced::{Element, Length, Rectangle, Renderer, Theme, mouse};
 use reshiki::qcdata::{CalcResult, Frame, KCAL_PER_HARTREE, Status, XtbMethod};
+pub(in crate::app::xtb) use reshiki::reaction_energy::{reaction_energy_kcal, reaction_gibbs_kcal};
 
-const IMAGINARY_CM1: f64 = 50.;
-pub(super) const THERMO_IMAGINARY_CM1: f64 = 20.;
+pub(super) use reshiki::xtb_data::ts::DISCOVERED_PATH;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+pub(super) use reshiki::xtb_data::ts::IRC_RETURNS_TO_REACTANT;
+use reshiki::xtb_data::ts::extra_thermo_imaginary;
+pub(in crate::app::xtb) use reshiki::xtb_data::ts::method_name;
+use reshiki::xtb_data::ts::{
+    AssessmentIssue, IMAGINARY_CM1, assess_result, relative_energies, reported_reason,
+};
+
 pub(super) const OPTIMIZED_COMPLEX: &str = "optimized complex";
 const RELOAD_NOTE: &str = "Run the search again to inspect structures along the saved path.";
-pub(super) const IRC_RETURNS_TO_REACTANT: &str = "IRC reaches the reactant on both sides";
-
-/// Use the saved calculation's electronic method throughout its presentation.
-pub(in crate::app::xtb) fn method_name(result: &CalcResult) -> &str {
-    if let reshiki::qcdata::Settings::Xtb(settings) = &result.settings {
-        if let Some(mlip) = &settings.mlip {
-            return &mlip.model_name;
-        }
-        return settings.method.label();
-    }
-    if let Some(search) = super::saved_search(result) {
-        return search.method.label();
-    }
-    result
-        .provenance
-        .method
-        .as_deref()
-        .map(super::super::results::method_without_optimizer)
-        .filter(|method| !method.trim().is_empty())
-        .unwrap_or("xTB")
-}
 
 pub(super) fn is_gfn2(result: &CalcResult) -> bool {
     method_name(result) == XtbMethod::Gfn2Xtb.label()
@@ -48,15 +35,29 @@ pub(super) enum Recovery {
     FinerPath,
 }
 
+pub(super) fn finer_path_limit_note() -> String {
+    let limit = reshiki::qcdata::MAX_TS_IMAGES;
+    format!(
+        "This search used the maximum of {limit} path points. Check the atom map or endpoints, \
+         or use Recalculate to change the setup."
+    )
+}
+
 impl Recovery {
     pub(super) fn button(
         self,
+        app: &App,
         id: &'static str,
         arrow: Option<u64>,
         enabled: bool,
         has_endpoint: bool,
         show_where: Action,
-    ) -> Element<'static, Message> {
+    ) -> Option<Element<'static, Message>> {
+        if self == Self::FinerPath
+            && arrow.is_some_and(|arrow| app.xtb_finer_path_images(arrow).is_none())
+        {
+            return None;
+        }
         let label = match self {
             Self::CheckMap => "Check the atom map",
             Self::RefineHighest => "Refine from the highest point",
@@ -75,7 +76,7 @@ impl Recovery {
                 })
             }))
             .into();
-        if missing_endpoint {
+        Some(if missing_endpoint {
             hover_hint(
                 command,
                 "This result has no saved endpoint",
@@ -84,7 +85,7 @@ impl Recovery {
             .into()
         } else {
             command
-        }
+        })
     }
 }
 
@@ -98,6 +99,7 @@ pub(in crate::app::xtb) struct Presentation {
     pub(super) recovery: Recovery,
     pub highest_path_kcal: Option<f64>,
     pub verification: String,
+    pub path_summary: Option<String>,
 }
 
 impl Presentation {
@@ -106,6 +108,9 @@ impl Presentation {
     }
 
     pub fn status_line(&self, unit: EnergyUnit) -> String {
+        if let Some(summary) = &self.path_summary {
+            return format!("{} · {summary}", self.method);
+        }
         match self.barrier_line(unit) {
             Some(barrier) => format!("Transition state · {} · {barrier}", self.method),
             None => format!("{} · No reliable transition state found.", self.method),
@@ -118,55 +123,8 @@ impl Presentation {
     }
 }
 
-fn reported_reason(result: &CalcResult) -> Option<&str> {
-    match &result.status {
-        Status::NotConverged { reason } | Status::Failed { reason } => Some(reason),
-        Status::Converged => None,
-    }
-}
-
-fn wrong_endpoints(reason: &str) -> bool {
-    reason.starts_with("IRC reaches ") || reason.starts_with("IRC did not connect ")
-}
-
-fn disagreement_counts(reason: &str) -> Option<(usize, usize)> {
-    let counts =
-        reason.strip_prefix("engine/worker imaginary frequency counts disagree: engine ")?;
-    let (engine, worker) = counts.split_once(", worker ")?;
-    Some((engine.parse().ok()?, worker.parse().ok()?))
-}
-
 pub(super) fn has_reached_endpoint(result: &CalcResult) -> bool {
     super::saved_search(result).is_some_and(|search| !search.reached_positions_angstrom.is_empty())
-}
-
-fn readable_reason(reason: &str) -> String {
-    if reason == IRC_RETURNS_TO_REACTANT {
-        "The path returned to the reactant on both sides. The bonds that should change may not match this drawing.".into()
-    } else if reason == "saddle refinement did not converge" {
-        "The transition-state refinement did not converge.".into()
-    } else if reason.contains("on both sides") {
-        reason.replacen("IRC reaches", "The reaction path reaches", 1) + "."
-    } else if wrong_endpoints(reason) {
-        reason.replacen("IRC", "The reaction path", 1) + "."
-    } else if let Some(reason) = reason.strip_prefix("worker check failed: ") {
-        format!("The independent frequency check failed: {reason}.")
-    } else if let Some(reason) = reason.strip_prefix("IRC failed: ") {
-        let short = if reason.starts_with("SCF failure") {
-            "the electronic calculation did not converge"
-        } else if reason.contains("step limit") {
-            "the endpoint optimization reached its step limit"
-        } else {
-            reason
-                .lines()
-                .next()
-                .unwrap_or(reason)
-                .trim_end_matches('.')
-        };
-        format!("The reaction-path check could not finish: {short}.")
-    } else {
-        reason.to_owned()
-    }
 }
 
 pub(in crate::app::xtb) fn presentation(
@@ -174,118 +132,46 @@ pub(in crate::app::xtb) fn presentation(
     session: Option<&Session>,
 ) -> Presentation {
     let saved = super::saved_search(result);
-    let frequencies = result.vibrations.as_ref().map(|v| &v.frequencies_cm1);
-    let saved_count =
-        frequencies.map(|frequencies| frequencies.iter().filter(|&&f| f < -IMAGINARY_CM1).count());
-    let count = saved
-        .map(|search| search.imaginary)
-        .or_else(|| session.map(|s| s.extras.num_imaginary))
-        .or(saved_count);
-    let reported = reported_reason(result);
-    let disagreement = reported.and_then(disagreement_counts).or_else(|| {
-        count
-            .zip(saved_count)
-            .filter(|(engine, worker)| engine != worker)
-    });
-    // Converged results passed both the endpoint and independent frequency checks.
-    let accepted = matches!(result.status, Status::Converged);
-    let saddle_converged = saved
-        .map(|search| search.saddle_converged)
-        .or_else(|| session.map(|s| s.extras.saddle_converged))
-        .unwrap_or(accepted);
-    let gxtb = method_name(result) == XtbMethod::GXtb.label();
-    let connects = if gxtb {
-        use reshiki::qcdata::IrcEndpoint::{Product, Reactant};
-        saved
-            .and_then(|search| search.irc.as_ref())
-            .is_some_and(|path| matches!(path.reached, [Reactant, Product] | [Product, Reactant]))
-            && session.is_none_or(|s| s.extras.connects)
-    } else {
-        session.map_or(accepted, |s| s.extras.connects)
-    };
-    let worker_verified = !gxtb || saved_count == Some(1);
-    let reliable = super::is_ts(result)
-        && saddle_converged
-        && count == Some(1)
-        && worker_verified
-        && disagreement.is_none()
-        && connects
-        && accepted;
-    let energies = super::path_energies(result);
-    let (deltas, candidate) = relative_energies(
-        energies,
-        result.energy_hartree,
-        super::optimized_reactant_energy(result),
-    );
-    let refined_kcal = candidate.filter(|value| reliable && value.is_finite());
-    let recovery = match reported {
-        _ if disagreement.is_some() => Recovery::FinerPath,
-        Some(IRC_RETURNS_TO_REACTANT) => Recovery::CheckMap,
-        Some(reason) if wrong_endpoints(reason) => Recovery::ShowWhere,
-        _ if count.is_some_and(|count| count >= 2)
+    let checks = assess_result(result, session.map(|s| &s.extras));
+    let recovery = match checks.issue {
+        Some(AssessmentIssue::FrequencyDisagreement) => Recovery::FinerPath,
+        Some(AssessmentIssue::ReturnedToReactant) => Recovery::CheckMap,
+        Some(AssessmentIssue::WrongEndpoints) => Recovery::ShowWhere,
+        None if checks.imaginary.is_some_and(|count| count >= 2)
             && session.is_some_and(|session| session.can_refine(result)) =>
         {
             Recovery::RefineHighest
         }
-        _ => Recovery::FinerPath,
+        None => Recovery::FinerPath,
     };
-    let reason = if refined_kcal.is_some() {
-        None
-    } else if let Some((engine, worker)) = disagreement {
-        Some(format!(
-            "The two frequency checks disagree (engine {engine}, worker {worker})."
-        ))
-    } else if matches!(recovery, Recovery::CheckMap | Recovery::ShowWhere) {
-        reported.map(readable_reason)
-    } else if let Some(count) = count.filter(|&count| count >= 2) {
-        Some(if count == 2 {
-            "The search ended at a point with two imaginary frequencies.".into()
-        } else {
-            format!("The search ended at a point with {count} imaginary frequencies.")
-        })
-    } else if count == Some(0) {
-        Some("The search ended at a point with no significant imaginary frequency.".into())
-    } else if let Some(reason) = reported {
-        Some(readable_reason(reason))
-    } else if !saddle_converged {
-        Some("The transition-state refinement did not converge.".into())
-    } else if gxtb && !worker_verified {
-        Some("The saved g-xTB result has no verified worker frequency spectrum.".into())
-    } else if gxtb && !connects {
-        Some("The saved g-xTB IRC does not verify both reactant and product endpoints.".into())
-    } else {
-        Some(
-            "The saved result does not contain enough information to verify a transition state."
-                .into(),
-        )
-    };
-    let frequency = saved
-        .and_then(|search| search.imaginary_cm1)
-        .or_else(|| session.and_then(|s| s.extras.engine_imaginary))
-        .or_else(|| frequencies.and_then(|f| f.iter().copied().find(|&f| f < -IMAGINARY_CM1)));
-    let frequency_check = match (count, frequency) {
-        _ if disagreement.is_some() => "Frequency checks disagree".into(),
-        _ if !worker_verified => "Worker frequency check unavailable".into(),
+    let frequency_check = match (checks.imaginary, checks.imaginary_cm1) {
+        _ if checks.issue == Some(AssessmentIssue::FrequencyDisagreement) => {
+            "Frequency checks disagree".into()
+        }
+        _ if !checks.worker_verified => "Worker frequency check unavailable".into(),
         (Some(1), Some(frequency)) => {
             format!("✓ one imaginary frequency {:.0}i cm⁻¹", frequency.abs())
         }
         (Some(1), None) => "✓ one imaginary frequency".into(),
         _ => "Transition state not verified".into(),
     };
-    let verification = if connects {
+    let verification = if checks.connects {
         format!("{frequency_check} · ✓ path connects reactant and product")
     } else {
         frequency_check
     };
+    let path_summary = saved
+        .map(|r| &r.diagnostics)
+        .or_else(|| session.map(|s| &s.extras.diagnostics))
+        .and_then(|rows| rows.iter().find(|(label, _)| label == DISCOVERED_PATH))
+        .map(|(_, summary)| summary.clone());
     Presentation {
+        path_summary,
         method: method_name(result).to_owned(),
-        refined_kcal,
-        reason,
+        refined_kcal: checks.refined_kcal,
+        reason: checks.fallback_reason,
         recovery,
-        highest_path_kcal: deltas
-            .into_iter()
-            .filter(|value| value.is_finite())
-            .reduce(f64::max),
+        highest_path_kcal: checks.highest_path_kcal,
         verification,
     }
 }
@@ -504,39 +390,12 @@ fn selection_label(delta: f64, unit: EnergyUnit) -> String {
     format!("ΔE {}", unit.format(delta))
 }
 
-fn relative_energies(
-    energies: &[f64],
-    saddle: Option<f64>,
-    reference: Option<f64>,
-) -> (Vec<f64>, Option<f64>) {
-    let Some(reactant) = reference.or_else(|| energies.first().copied()) else {
-        return (vec![], None);
-    };
-    let delta = |energy| (energy - reactant) * KCAL_PER_HARTREE;
-    (
-        energies.iter().copied().map(delta).collect(),
-        saddle.map(delta),
-    )
-}
-
-/// The optimized endpoints remain valid reaction-energy evidence even if the
-/// saddle was not verified. Older saves kept these same endpoints in the band.
-pub(in crate::app::xtb) fn reaction_energy_kcal(result: &CalcResult) -> Option<f64> {
-    let hartree = super::saved_search(result)
-        .and_then(|search| search.reaction_energy_hartree())
-        .or_else(|| {
-            let [reactant, .., product] = super::path_energies(result) else {
-                return None;
-            };
-            Some(product - reactant)
-        })?;
-    let kcal = hartree * KCAL_PER_HARTREE;
-    kcal.is_finite().then_some(kcal)
-}
-
-pub(in crate::app::xtb) fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {
-    let delta = super::saved_search(result)?.reaction_gibbs_hartree()? * KCAL_PER_HARTREE;
-    delta.is_finite().then_some(delta)
+pub(in crate::app::xtb) fn path_endpoint_energy(
+    result: &CalcResult,
+    presentation: &Presentation,
+) -> Option<f64> {
+    reshiki::reaction_profile::search_energies(result, presentation.refined_kcal)
+        .map(|(_, energy)| energy)
 }
 
 pub(super) fn reaction_gibbs_unavailable(result: &CalcResult) -> Option<String> {
@@ -557,15 +416,6 @@ pub(super) fn reaction_gibbs_unavailable(result: &CalcResult) -> Option<String> 
         "Reaction ΔG not reported: {}",
         reason.as_deref().unwrap_or("see the calculation log")
     ))
-}
-
-/// The sorted frequency list starts with the reaction mode for a verified TS.
-pub(super) fn extra_thermo_imaginary(frequencies: &[f64]) -> Option<f64> {
-    frequencies
-        .iter()
-        .copied()
-        .filter(|&f| f <= -THERMO_IMAGINARY_CM1)
-        .nth(1)
 }
 
 pub(super) fn barrier_gibbs_unavailable(result: &CalcResult) -> Option<String> {
@@ -618,7 +468,10 @@ pub(in crate::app::xtb) fn path_rows(
 ) -> Vec<(String, String)> {
     let search = super::saved_search(result);
     let refinement = search.is_some_and(|search| search.refined_from.is_some());
-    let deltas = if refinement {
+    let scan = search
+        .and_then(|s| s.irc.as_ref())
+        .filter(|p| !p.forming_distances_angstrom.is_empty());
+    let deltas = if refinement || scan.is_some() {
         search
             .and_then(|search| search.endpoint_energies_hartree)
             .map(|[reactant, product]| vec![0., (product - reactant) * KCAL_PER_HARTREE])
@@ -640,8 +493,11 @@ pub(in crate::app::xtb) fn path_rows(
                 let label = if index == 0 {
                     "R ΔE".into()
                 } else if index + 1 == deltas.len() {
-                    reference
-                        .map_or_else(|| "P ΔE".into(), |reference| format!("P ΔE ({reference})"))
+                    let product = scan.map_or("P", |p| p.product_label());
+                    reference.map_or_else(
+                        || format!("{product} ΔE"),
+                        |reference| format!("{product} ΔE ({reference})"),
+                    )
                 } else if refinement {
                     "TS candidate ΔE".into()
                 } else {
@@ -664,13 +520,20 @@ pub(in crate::app::xtb) fn path_rows(
 }
 
 impl App {
+    /// The arrow whose search found no path to follow, so whose Path tab offers the
+    /// orbitals along a rigid path instead: a current search without an IRC.
+    pub(in crate::app::xtb) fn xtb_follow_orbitals_offer(&self, shown: &Shown<'_>) -> Option<u64> {
+        let result = &shown.stored.result;
+        (cfg!(all(not(target_arch = "wasm32"), feature = "xtb"))
+            && crate::app::xtb::available()
+            && !shown.stale
+            && super::is_ts(result)
+            && irc::saved(result).is_none())
+        .then_some(shown.arrow)
+        .flatten()
+    }
+
     pub(in crate::app::xtb) fn xtb_ts_live_path(&self, live: &super::Live) -> Element<'_, Message> {
-        if live.energies.is_empty() {
-            return container(line("Finding a path…", Tone::Muted))
-                .center(Length::Fill)
-                .height(190)
-                .into();
-        }
         PathChart::live(&live.energies, self.appearance.energy_unit).widget()
     }
 
@@ -712,7 +575,7 @@ impl App {
             let delta = |energy: f64| (energy - reference) * KCAL_PER_HARTREE;
             chart.irc = true;
             chart.interactive = path.has_frames() && !shown.stale && !self.xtb_running();
-            chart.selected = self.xtb_irc_frame();
+            chart.selected = self.xtb_irc_shown_frame();
             chart.climbing = path.ts_index;
             chart.coordinates = path.arc_lengths_sqrt_amu_bohr.clone();
             if !refinement {
@@ -736,7 +599,7 @@ impl App {
                 .map(|ends| ends.each_ref().map(|end| delta(end.energy_hartree)));
             chart.endpoint_labels = path.reached.map(|reached| match reached {
                 Reactant => "R",
-                Product => "P",
+                Product => path.product_label(),
                 Other => "End",
             });
             if path.has_frames()
@@ -881,6 +744,45 @@ impl App {
         controls.wrap().vertical_spacing(4).into()
     }
 
+    /// The IRC's readout, frame slider and Play row, which the dock and the
+    /// inspector pin below the scrolling Path tab.
+    pub(in crate::app::xtb) fn xtb_irc_transport(
+        &self,
+        shown: &Shown<'_>,
+    ) -> Option<Element<'static, Message>> {
+        let result = &shown.stored.result;
+        let path = irc::saved(result)
+            .filter(|path| path.has_frames() && self.xtb_profile(result) == Profile::Irc)?;
+        let reference = super::optimized_reactant_energy(result)?;
+        let frame = self.xtb_irc_shown_frame()?;
+        let sample = crate::app::animation::PathSample::from_irc(path, reference, frame)?;
+        Some(irc::controls::view(
+            "xtb-animate-irc",
+            irc::controls::State {
+                frame,
+                len: path.steps(),
+                playing: self.xtb_irc_playing(),
+                active: self.xtb_irc_preview().is_some(),
+                enabled: !self.xtb_running() && !shown.stale,
+                initial_label: "Animate IRC",
+                mode: self.appearance.playback_mode,
+                speed: self.appearance.playback_speed,
+            },
+            sample,
+            self.appearance.energy_unit,
+            irc::controls::Actions {
+                toggle: send(Action::PlayIrc),
+                place: Some(send(Action::Animation(
+                    super::path_animation::Action::Place,
+                ))),
+                seek: |frame| send(Action::IrcSeek(frame)),
+                step: |direction| send(Action::IrcStep(direction)),
+                mode: |mode| send(Action::IrcMode(mode)),
+                speed: |speed| send(Action::IrcSpeed(speed)),
+            },
+        ))
+    }
+
     pub(in crate::app::xtb) fn xtb_ts_path<'a>(
         &'a self,
         shown: &Shown<'a>,
@@ -913,7 +815,7 @@ impl App {
         // Below about 780 px window width the dock's 3:2 columns also need it.
         let narrow_models = has_models
             && chart.refined_delta.is_some()
-            && (inspector || self.window_size.width < 780.);
+            && (inspector || self.canvas_column_width() < 780.);
         let height = if inspector && has_models {
             320.
         } else if inspector {
@@ -926,40 +828,56 @@ impl App {
             (crate::app::xtb::palette::dock_height(self.window_size.height) - 148.)
                 .clamp(146., 212.)
         } + if narrow_models { 76. } else { 0. };
-        let frame = self.xtb_irc_frame().unwrap_or(0);
-        let chart = chart.widget_height(height);
+        let frame = self.xtb_irc_shown_frame().unwrap_or(0);
+        let mut chart = chart.widget_height(height);
+        // The orbital diagram shares the x axis and the frame scrubber.
         if is_irc
-            && let Some(path) = irc::saved(result).filter(|path| path.has_frames())
-            && let Some(reference) = super::optimized_reactant_energy(result)
-            && let Some(sample) =
-                crate::app::animation::PathSample::from_irc(path, reference, frame)
+            && let Some(orbitals) = self.xtb_orbital_diagram(
+                result,
+                Some(frame),
+                if inspector { 200. } else { 220. },
+                interactive && !shown.stale,
+                shown.stale,
+            )
         {
-            profile = profile.push(irc::controls::view(
-                "xtb-animate-irc",
-                irc::controls::State {
-                    frame,
-                    len: path.steps(),
-                    playing: self.xtb_irc_playing(),
-                    active: self.xtb_irc_preview().is_some(),
-                    enabled: interactive && !shown.stale,
-                    initial_label: "Animate IRC",
-                    mode: self.appearance.playback_mode,
-                    speed: self.appearance.playback_speed,
-                },
-                sample,
-                unit,
-                irc::controls::Actions {
-                    toggle: send(Action::PlayIrc),
-                    seek: |frame| send(Action::IrcSeek(frame)),
-                    step: |direction| send(Action::IrcStep(direction)),
-                    mode: |mode| send(Action::IrcMode(mode)),
-                    speed: |speed| send(Action::IrcSpeed(speed)),
-                },
-                chart,
-            ));
-        } else {
-            profile = profile.push(chart);
+            chart = column![chart, orbitals].spacing(8).into();
         }
+        // Clicking the plots focuses them: then Left and Right step the paused
+        // path. The box beside them is outside this scope, with its own keys.
+        if is_irc {
+            chart = irc::focus::scope(
+                "xtb-animate-irc-plots",
+                !self.xtb_irc_playing() && interactive && !shown.stale,
+                |direction| send(Action::IrcStep(direction)),
+                chart,
+            );
+        }
+        // The path plays in its own 3D box: beside the plots in a wide dock,
+        // under them in the inspector or a narrow window. The drawing stays.
+        if is_irc && let Some(viewer) = self.xtb_irc_viewer() {
+            let wide = !inspector && self.canvas_column_width() >= 780.;
+            let size = if wide {
+                (240., height.min(260.))
+            } else {
+                (0., 200.)
+            };
+            let model = irc::viewer::element(
+                viewer,
+                if wide {
+                    Length::Fixed(size.0)
+                } else {
+                    Length::Fill
+                },
+                size.1,
+                self.xtb_box_owner(0),
+            );
+            chart = if wide {
+                row![chart, model].spacing(8).into()
+            } else {
+                column![chart, model].spacing(8).into()
+            };
+        }
+        profile = profile.push(chart);
         if !is_irc && let Some(delta) = selected.and_then(|index| deltas.get(index).copied()) {
             profile = profile.push(text(selection_label(delta, unit)).size(12));
         }
@@ -989,6 +907,10 @@ impl App {
             profile = profile.push(images);
         } else if deltas.is_empty() {
             profile = profile.push(line("No path energy profile was saved.", Tone::Muted));
+        }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(controls) = self.xtb_walsh_controls(result, "xtb-irc-orbitals".into()) {
+            profile = profile.push(controls);
         }
         let reached = self.xtb_reached_endpoint_selected();
         if has_reached_endpoint(result) {
@@ -1028,11 +950,17 @@ impl App {
         }
 
         let mut details = column![
-            text(if presentation.reliable() {
-                "Transition state"
-            } else {
-                "No reliable transition state found."
-            })
+            text(
+                presentation
+                    .path_summary
+                    .as_deref()
+                    .unwrap_or(if presentation.reliable() {
+                        "Transition state"
+                    } else {
+                        "No reliable transition state found."
+                    })
+                    .to_owned()
+            )
             .size(14),
             line(method_name(result).to_owned(), Tone::Muted),
         ]
@@ -1121,15 +1049,38 @@ impl App {
             }
             details = details.push(table);
         }
+        // Without a path there is no orbital diagram: Woodward–Hoffmann orbitals come
+        // from a rigid path instead, the usual case for a forbidden reaction.
+        if let Some(arrow) = self.xtb_follow_orbitals_offer(shown) {
+            details = details
+                .push(line(
+                    "No path to follow, so no orbital diagram. A forbidden reaction often has no clean saddle: follow the orbitals on a rigid path instead.",
+                    Tone::Muted,
+                ))
+                .push(
+                    accessible_command(
+                        "xtb-path-follow-orbitals",
+                        "Follow the orbitals from reactants to product (orbital symmetry)",
+                        "Orbitals along the path",
+                    )
+                    .style(crate::appearance::secondary)
+                    .on_press_maybe(interactive.then(|| send(Action::FollowOrbitals(arrow)))),
+                );
+        }
         if !presentation.reliable() && crate::app::xtb::available() {
-            details = details.push(presentation.recovery.button(
-                "xtb-ts-rerun-20",
-                shown.arrow,
-                self.xtb_ts_can_rerun(shown)
-                    && (presentation.recovery != Recovery::ShowWhere || !shown.stale),
-                has_reached_endpoint(result),
-                Action::ReachedEndpoint,
-            ));
+            let command = presentation
+                .recovery
+                .button(
+                    self,
+                    "xtb-ts-rerun-20",
+                    shown.arrow,
+                    self.xtb_ts_can_rerun(shown)
+                        && (presentation.recovery != Recovery::ShowWhere || !shown.stale),
+                    has_reached_endpoint(result),
+                    Action::ReachedEndpoint,
+                )
+                .unwrap_or_else(|| line(finer_path_limit_note(), Tone::Muted));
+            details = details.push(command);
         }
         details = details.push(line(
             "Semi-empirical barriers are rough estimates. Refine with DFT before quoting them.",
@@ -1258,6 +1209,14 @@ struct PathChart {
     /// IRC reaches may differ from the optimized, intended R and P structures.
     endpoint_labels: [&'static str; 2],
     relaxed_deltas: Option<[f64; 2]>,
+}
+
+pub(super) fn failed_band(
+    band: &[reshiki_optimize::ts::Minimum],
+    unit: EnergyUnit,
+) -> Element<'static, Message> {
+    let energies: Vec<_> = band.iter().map(|image| image.energy).collect();
+    PathChart::live(&energies, unit).widget_height(125.)
 }
 
 impl PathChart {

@@ -1,8 +1,8 @@
-//! The composer's popup menus: attachments, edit mode, models and reasoning/service tier.
+//! The composer's popup menus: attachments, models and reasoning/service tier.
 
 use super::{Action, Menu, action};
 use crate::app::{App, Message};
-use iced::widget::{Space, button, checkbox, column, rich_text, row, scrollable, text, tooltip};
+use iced::widget::{Space, button, column, rich_text, row, scrollable, text, tooltip};
 use iced::{Element, Length};
 
 impl App {
@@ -29,6 +29,20 @@ impl App {
                                 )),
                         );
                 }
+                if state.connection == super::setup::Connection::Ready
+                    && !state.guided_example
+                    && !state.busy
+                    && !state.reading_image
+                    && state.draft.is_none()
+                    && state.source_image.is_none()
+                    && state.input.text().trim().is_empty()
+                    && !self.tab.doc.all_ids().is_empty()
+                {
+                    options = options.push(
+                        action("Try example image · ethanol", Action::ImageExample)
+                            .width(Length::Fill),
+                    );
+                }
                 if let Some(source) = &state.source_image {
                     options = options
                         .push(
@@ -51,58 +65,6 @@ impl App {
                     )))
                     .size(11),
                 );
-            }
-            Menu::Edits => {
-                if state.guided_example || state.requires_apply {
-                    options = options.push(
-                        text("The image exercise waits for your Apply. This preference applies to other requests.")
-                            .size(11)
-                            .style(super::super::workspace::muted_text),
-                    );
-                }
-                options = options
-                    .push(
-                        checkbox(state.replace)
-                            .label("Replace selection")
-                            .text_size(12)
-                            .on_toggle(|v| Message::Assistant(Action::Replace(v))),
-                    )
-                    .push(iced::widget::rule::horizontal(1));
-                options = options.push(
-                    text("Assistant edits")
-                        .size(12)
-                        .style(super::super::workspace::muted_text),
-                );
-                for (label, description, auto) in [
-                    (
-                        "Review edits",
-                        "Preview each proposal, then apply or discard.",
-                        false,
-                    ),
-                    (
-                        "Accept all edits",
-                        "Apply valid changes to the canvas automatically. Every change can be undone.",
-                        true,
-                    ),
-                ] {
-                    options = options.push(
-                        button(
-                            column![
-                                text(label).size(13),
-                                text(description)
-                                    .size(11)
-                                    .style(super::super::workspace::muted_text)
-                            ]
-                            .spacing(4),
-                        )
-                        .width(Length::Fill)
-                        .padding([9, 10])
-                        .style(super::super::workspace::control(
-                            state.preferences.auto_apply == auto,
-                        ))
-                        .on_press(Message::Assistant(Action::AutoApply(auto))),
-                    );
-                }
             }
             Menu::Models => {
                 options = options.push(
@@ -215,8 +177,6 @@ impl App {
                 }
             }
         }
-        scrollable(options)
-            .height(if menu == Menu::Edits { 170 } else { 310 })
-            .into()
+        scrollable(options).height(310).into()
     }
 }

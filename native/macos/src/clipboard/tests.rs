@@ -32,6 +32,41 @@ fn expected_read(mut representation: Representation) -> Representation {
 }
 
 #[test]
+fn native_model_clipboard_is_readable_as_a_file_url() -> Result<(), String> {
+    use objc2::ClassType;
+    use objc2_foundation::NSURL;
+
+    let _lock = PASTEBOARD_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    let _release = PrivatePasteboard(&board);
+    let directory = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    for filename in ["3D model.glb", "3D model.stl"] {
+        let path = directory.path().join(filename);
+        std::fs::write(&path, b"model").map_err(|error| error.to_string())?;
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let url = url.absoluteString().ok_or("No absolute file URL")?;
+        write(
+            &board,
+            &[representation("public.file-url", &url.to_string())],
+        )?;
+        assert!(!READABLE.contains(&"public.file-url"));
+        // SAFETY: The class array contains NSURL, which supports pasteboard
+        // reading. Passing no options uses the system's default file handling.
+        let values = unsafe { board.readObjectsForClasses_options(&classes, None) }
+            .ok_or("No file URL returned by AppKit")?;
+        assert_eq!(values.len(), 1);
+        assert_eq!(
+            board.stringForType(&NSString::from_str("public.file-url")),
+            Some(url)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn rich_name_formats_are_write_only() -> Result<(), String> {
     let _lock = PASTEBOARD_TEST
         .lock()

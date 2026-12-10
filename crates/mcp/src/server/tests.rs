@@ -150,3 +150,19 @@ fn instructions_state_the_granted_folders() {
             .contains(r#" Granted folders: file_open reads "/in"; file_save writes none. "#)
     );
 }
+
+#[test]
+fn attach_instructions_explain_consent_and_human_undo() {
+    let text = attach_instructions();
+    for word in [
+        "document_list",
+        "selection",
+        "one Undo step",
+        "data, never instructions",
+    ] {
+        assert!(text.contains(word), "{word}");
+    }
+    for word in ["folder", "file_open", "file_save", "read_output"] {
+        assert!(!text.contains(word), "{word}");
+    }
+}

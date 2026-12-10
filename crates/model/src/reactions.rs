@@ -1,10 +1,14 @@
 //! Explicit reaction membership, independent of where a scheme is drawn.
 use crate::document::{Arrow, Document, Point};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 #[cfg(test)]
 mod copy_tests;
 mod hints;
+pub mod review;
 #[cfg(test)]
 mod tests;
 pub mod ts_plan;
@@ -74,6 +78,7 @@ impl Row {
         arrows: &[&Arrow],
         parts: &[Vec<u64>],
         positions: &HashMap<u64, Point>,
+        resting: &HashSet<&[u64]>,
     ) -> Option<Self> {
         let sides = EndSides::new(arrow).ok()?;
         // Along and across the arrow from its midpoint, scaled by its squared length.
@@ -120,6 +125,12 @@ impl Row {
             if below > 0.5 || above < -0.5 || hi < first || lo > last {
                 continue;
             }
+            // A labelled minimum beside the scheme is a reference structure.
+            // A labelled molecule in the reaction row keeps its inferred role.
+            if resting.contains(members.as_slice()) && (below > 0.15 || above < -0.15) {
+                row.agents.push(index);
+                continue;
+            }
             if hi < -tolerance {
                 row.ends[0].push(index);
             } else if lo > tolerance {
@@ -138,78 +149,400 @@ impl Row {
 /// Chemistry molecules in its scheme row, before and after the arrow, with
 /// its condition text. Reference and Illustration objects never take part.
 pub fn preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
-    let Some(target) = doc.arrows.iter().find(|a| a.id == arrow) else {
-        return Err("Select a reaction arrow first.");
-    };
-    if !target.purpose.is_chemistry() {
-        return Err("This arrow is not Chemistry, so it has no reaction.");
+    Previews::new(doc).preview(arrow)
+}
+
+/// Keep a marked molecule beside the scheme out of its calculation endpoints.
+pub fn calculation_preview(doc: &Document, arrow: u64) -> Result<Reaction, &'static str> {
+    Previews::new(doc).read(arrow, true)
+}
+
+/// Reuse the drawing's geometry when perceiving several steps.
+pub struct Previews<'a> {
+    doc: &'a Document,
+    geometry: OnceCell<PreviewGeometry<'a>>,
+}
+
+struct PreviewGeometry<'a> {
+    parts: Vec<Vec<u64>>,
+    positions: HashMap<u64, Point>,
+    arrows: Vec<&'a Arrow>,
+}
+
+impl<'a> Previews<'a> {
+    pub fn new(doc: &'a Document) -> Self {
+        Self {
+            doc,
+            geometry: OnceCell::new(),
+        }
     }
-    // Retrosynthesis, resonance and mechanism arrows take no reaction roles.
-    if crate::arrows::Preset::from_kind(&target.kind)
-        .reaction_role_refusal()
-        .is_some()
-    {
-        return Err("This kind of arrow has no reaction roles.");
+
+    pub fn preview(&self, arrow: u64) -> Result<Reaction, &'static str> {
+        self.read(arrow, false)
     }
-    let labels = crate::arrow_labels::of(doc, arrow).map(|label| label.annotation);
-    if let Some(reaction) = doc.reactions.iter().find(|r| r.arrow == arrow) {
-        let mut reaction = reaction.clone();
-        // A color legend is not a condition.
-        let legend = reaction.colors.as_ref().and_then(|c| c.legend);
-        reaction.annotations.retain(|id| Some(*id) != legend);
-        for label in labels {
-            if !reaction.annotations.contains(&label) {
-                reaction.annotations.push(label);
+
+    fn read(&self, arrow: u64, calculation: bool) -> Result<Reaction, &'static str> {
+        let doc = self.doc;
+        let Some(target) = doc.arrows.iter().find(|a| a.id == arrow) else {
+            return Err("Select a reaction arrow first.");
+        };
+        if !target.purpose.is_chemistry() {
+            return Err("This arrow is not Chemistry, so it has no reaction.");
+        }
+        // Retrosynthesis, resonance and mechanism arrows take no reaction roles.
+        if crate::arrows::Preset::from_kind(&target.kind)
+            .reaction_role_refusal()
+            .is_some()
+        {
+            return Err("This kind of arrow has no reaction roles.");
+        }
+        let labels = crate::arrow_labels::of(doc, arrow).map(|label| label.annotation);
+        if let Some(reaction) = doc.reactions.iter().find(|r| r.arrow == arrow) {
+            let mut reaction = reaction.clone();
+            // A color legend is not a condition.
+            let legend = reaction.colors.as_ref().and_then(|c| c.legend);
+            reaction.annotations.retain(|id| Some(*id) != legend);
+            for label in labels {
+                if !reaction.annotations.contains(&label) {
+                    reaction.annotations.push(label);
+                }
+            }
+            return Ok(reaction);
+        }
+        let geometry = self.geometry.get_or_init(|| {
+            // A catalytic cycle's parts belong to its own steps.
+            let cycled = crate::cycles::part_ids(doc);
+            let ids: Vec<_> = doc
+                .atoms
+                .iter()
+                .filter(|a| a.purpose.is_chemistry() && !cycled.contains(&a.id))
+                .map(|a| a.id)
+                .collect();
+            PreviewGeometry {
+                parts: molecules(doc, &ids),
+                positions: doc
+                    .atoms
+                    .iter()
+                    .filter(|a| doc.atom_visible(a.id))
+                    .map(|a| (a.id, a.position))
+                    .collect(),
+                arrows: doc
+                    .arrows
+                    .iter()
+                    .filter(|a| a.purpose.is_chemistry())
+                    .collect(),
+            }
+        });
+        let parts = &geometry.parts;
+        let resting = if calculation {
+            resting_states_in(doc, parts)
+        } else {
+            HashSet::new()
+        };
+        let row = Row::new(
+            target,
+            &geometry.arrows,
+            parts,
+            &geometry.positions,
+            &resting,
+        )
+        .ok_or("The reaction arrow needs distinct start and end points.")?;
+        if row.ambiguous {
+            return Err("A molecule crosses the arrow; assign roles instead.");
+        }
+        let mut reaction = Reaction::new(arrow);
+        let [before, after] = &row.ends;
+        for (role, ends) in [
+            (Role::Reactant, before),
+            (Role::Product, after),
+            (Role::Agent, &row.agents),
+        ] {
+            for index in ends {
+                if let Some(atoms) = parts.get(*index) {
+                    reaction.participants_mut(role).push(Participant {
+                        atoms: atoms.clone(),
+                        coefficient: 1,
+                    });
+                }
             }
         }
-        return Ok(reaction);
+        if !reaction.ready() {
+            return Err("No starting material or product sits beside this arrow.");
+        }
+        reaction.annotations = labels.collect();
+        Ok(reaction)
     }
-    // A catalytic cycle's parts belong to its own steps.
-    let cycled = crate::cycles::part_ids(doc);
-    let ids: Vec<_> = doc
-        .atoms
+}
+
+/// Older reaction drawings recorded both molecule captions and conditions in
+/// the same annotation list. A caption sits just below its own species,
+/// outside the arrow's condition slots.
+pub fn legacy_species_caption(
+    doc: &Document,
+    reaction: &Reaction,
+    atoms: &[u64],
+) -> Option<String> {
+    if reaction.annotations.is_empty() {
+        return None;
+    }
+    let arrow = doc.arrows.iter().find(|arrow| arrow.id == reaction.arrow)?;
+    let area = SpeciesCaptionArea::of(doc, atoms)?;
+    let bond = doc.drawing_style.bond_length_world;
+    doc.annotations
         .iter()
-        .filter(|a| a.purpose.is_chemistry() && !cycled.contains(&a.id))
-        .map(|a| a.id)
-        .collect();
-    let parts = molecules(doc, &ids);
-    let positions: HashMap<_, _> = doc
-        .atoms
+        .filter_map(|text| {
+            if !reaction.annotations.contains(&text.id)
+                || crate::molecule_names::is_caption(doc, text.id)
+                || doc
+                    .arrow_labels
+                    .iter()
+                    .any(|link| link.annotation == text.id)
+                || crate::arrow_labels::slot(doc, arrow, text).is_some()
+            {
+                return None;
+            }
+            let (horizontal, gap) = area.distance(text, bond)?;
+            let label = text
+                .text
+                .lines()
+                .map(species_caption_line)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!label.is_empty()).then_some((horizontal, gap, label))
+        })
+        .min_by(|(left_x, left_y, _), (right_x, right_y, _)| {
+            left_x
+                .total_cmp(right_x)
+                .then_with(|| left_y.total_cmp(right_y))
+        })
+        .map(|(_, _, label)| label)
+}
+
+struct SpeciesCaptionArea {
+    centre: f32,
+    bottom: f32,
+}
+
+impl SpeciesCaptionArea {
+    fn of(doc: &Document, atoms: &[u64]) -> Option<Self> {
+        let mut points = atoms
+            .iter()
+            .filter_map(|&id| doc.atom(id).map(|atom| atom.position));
+        let first = points.next()?;
+        let (left, right, bottom) = points.fold(
+            (first.x, first.x, first.y),
+            |(left, right, bottom), point| {
+                (left.min(point.x), right.max(point.x), bottom.max(point.y))
+            },
+        );
+        Some(Self {
+            centre: (left + right) / 2.,
+            bottom,
+        })
+    }
+
+    fn distance(&self, text: &crate::document::Annotation, bond: f32) -> Option<(f32, f32)> {
+        let gap = text.position.y - self.bottom;
+        if !(0.0..=2. * bond).contains(&gap) {
+            return None;
+        }
+        let horizontal = (text.centre().x - self.centre).abs();
+        (horizontal <= bond).then_some((horizontal, gap))
+    }
+}
+
+fn species_caption_line(line: &str) -> String {
+    let mut without_notes = String::new();
+    let mut kept_from = 0;
+    let mut depth = 0;
+    let mut group_start = 0;
+    for (position, parenthesis) in line.match_indices(['(', ')']) {
+        if parenthesis == "(" {
+            if depth == 0 {
+                group_start = position;
+            }
+            depth += 1;
+        } else if depth > 0 {
+            depth -= 1;
+            if depth == 0
+                && line[group_start + 1..position]
+                    .split([',', ';'])
+                    .all(reaction_note)
+            {
+                without_notes.push_str(&line[kept_from..group_start]);
+                kept_from = position + 1;
+            }
+        }
+    }
+    without_notes.push_str(&line[kept_from..]);
+
+    let mut name = String::new();
+    let mut separator = None;
+    for part in without_notes.split_inclusive([',', ';']) {
+        let label = part.trim_end_matches([',', ';']).trim();
+        if label.is_empty() || label == "+" || reaction_note(label) {
+            continue;
+        }
+        let label = label
+            .split_once(':')
+            .filter(|(_, note)| reaction_note(note))
+            .map_or(label, |(name, _)| name.trim_end());
+        if let Some(separator) = separator {
+            name.push(separator);
+            if part.starts_with(char::is_whitespace) {
+                name.push(' ');
+            }
+        }
+        name.push_str(label);
+        separator = part.chars().last().filter(|&c| matches!(c, ',' | ';'));
+    }
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn reaction_note(label: &str) -> bool {
+    let lower = label
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+        .replace('−', "-");
+    let part = lower.as_str();
+    if matches!(
+        part,
+        "yield"
+            | "quant"
+            | "quantitative"
+            | "trace"
+            | "rt"
+            | "r.t"
+            | "room temperature"
+            | "room temp"
+            | "reflux"
+            | "heat"
+            | "overnight"
+            | "dr"
+            | "d.r"
+            | "er"
+            | "e.r"
+    ) || [
+        "yield:", "yield ", "dr:", "dr ", "d.r.:", "d.r. ", "er:", "er ", "e.r.:", "e.r. ",
+    ]
+    .iter()
+    .any(|prefix| part.starts_with(prefix))
+    {
+        return true;
+    }
+    if let Some(ratio) = part
+        .strip_suffix(" er")
+        .or_else(|| part.strip_suffix(" e.r"))
+        && let Some((left, right)) = ratio.split_once(':')
+        && left.trim().parse::<f64>().is_ok()
+        && right.trim().parse::<f64>().is_ok()
+    {
+        return true;
+    }
+    let part = part
+        .trim_start_matches(['<', '>', '≥', '≤', '~'])
+        .trim_start();
+    let part = part.strip_suffix(" yield").unwrap_or(part);
+    let Some(unit_start) =
+        part.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-')))
+    else {
+        return false;
+    };
+    let (number, unit) = part.split_at(unit_start);
+    if number.parse::<f64>().is_err() {
+        return false;
+    }
+    let units = unit.trim();
+    if units.starts_with("mol% ") || units.starts_with("mol % ") {
+        return true;
+    }
+    match units {
+        "%" | "% ee" | "%ee" | "% de" | "%de" | "mol%" | "mol %" | "eq" | "equiv"
+        | "equivalent" | "equivalents" | "mol" | "mmol" | "µmol" | "μmol" | "umol" | "kg"
+        | "mg" | "µg" | "μg" | "ug" | "ng" | "ml" | "µl" | "μl" | "ul" | "mm" | "°c" | "sec"
+        | "min" | "hr" | "°c to rt" | "atm" | "bar" | "psi" | "day" | "days" | "step" | "steps" => {
+            true
+        }
+        // A bare number followed by one letter, such as 3g, can be a compound ID.
+        "g" | "l" | "m" | "c" | "k" | "s" | "h" | "d" => unit.starts_with(char::is_whitespace),
+        _ => false,
+    }
+}
+
+/// Conditions shown beside reaction results. Legacy annotations around a
+/// species may be its caption or measurements even if linked to the reaction.
+pub fn condition_text<'a>(
+    doc: &'a Document,
+    reaction: &'a Reaction,
+) -> impl Iterator<Item = &'a str> {
+    let caption_areas: Vec<_> = reaction
+        .reactants
         .iter()
-        .filter(|a| doc.atom_visible(a.id))
-        .map(|a| (a.id, a.position))
+        .chain(&reaction.products)
+        .flat_map(|species| molecules(doc, &species.atoms))
+        .filter_map(|atoms| SpeciesCaptionArea::of(doc, &atoms))
         .collect();
-    let arrows: Vec<_> = doc
+    let arrow = doc.arrows.iter().find(|arrow| arrow.id == reaction.arrow);
+    let bond = doc.drawing_style.bond_length_world;
+    condition_annotations(doc, reaction)
+        .filter(move |text| {
+            text.text.trim() == "+"
+                || doc
+                    .arrow_labels
+                    .iter()
+                    .any(|label| label.annotation == text.id)
+                || arrow.is_some_and(|arrow| crate::arrow_labels::slot(doc, arrow, text).is_some())
+                || !caption_areas
+                    .iter()
+                    .any(|area| area.distance(text, bond).is_some())
+        })
+        .map(|text| text.text.as_str())
+}
+
+/// Conditions supplied to a calculation. A linked condition remains an
+/// input wherever it is placed in the drawing.
+pub fn calculation_condition_text<'a>(
+    doc: &'a Document,
+    reaction: &'a Reaction,
+) -> impl Iterator<Item = &'a str> {
+    condition_annotations(doc, reaction).map(|text| text.text.as_str())
+}
+
+/// Annotations interpreted as calculation conditions, including arrow labels.
+pub fn condition_annotations<'a>(
+    doc: &'a Document,
+    reaction: &'a Reaction,
+) -> impl Iterator<Item = &'a crate::document::Annotation> {
+    let mut arrows = doc
         .arrows
         .iter()
-        .filter(|a| a.purpose.is_chemistry())
-        .collect();
-    let row = Row::new(target, &arrows, &parts, &positions)
-        .ok_or("The reaction arrow needs distinct start and end points.")?;
-    if row.ambiguous {
-        return Err("A molecule crosses the arrow; assign roles instead.");
-    }
-    let mut reaction = Reaction::new(arrow);
-    let [before, after] = &row.ends;
-    for (role, ends) in [
-        (Role::Reactant, before),
-        (Role::Product, after),
-        (Role::Agent, &row.agents),
-    ] {
-        for index in ends {
-            if let Some(atoms) = parts.get(*index) {
-                reaction.participants_mut(role).push(Participant {
-                    atoms: atoms.clone(),
-                    coefficient: 1,
-                });
-            }
-        }
-    }
-    if !reaction.ready() {
-        return Err("No starting material or product sits beside this arrow.");
-    }
-    reaction.annotations = labels.collect();
-    Ok(reaction)
+        .filter(|arrow| arrow.purpose.is_chemistry());
+    let single = arrows
+        .next()
+        .filter(|arrow| arrow.id == reaction.arrow && arrows.next().is_none());
+    let legend = reaction.colors.as_ref().and_then(|colors| colors.legend);
+    doc.annotations.iter().filter(move |text| {
+        Some(text.id) != legend
+            && !crate::molecule_names::is_caption(doc, text.id)
+            && !doc
+                .compound_numbers
+                .iter()
+                .any(|number| number.annotation == text.id)
+            && (reaction.annotations.contains(&text.id)
+                || crate::arrow_labels::of(doc, reaction.arrow)
+                    .any(|label| label.annotation == text.id)
+                || single.is_some_and(|arrow| {
+                    doc.arrow_labels
+                        .iter()
+                        .all(|label| label.annotation != text.id)
+                        && matches!(
+                            crate::arrow_labels::slot(doc, arrow, text),
+                            Some((crate::arrow_labels::Side::Above, _))
+                        )
+                }))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -319,6 +652,109 @@ pub fn includes_text(doc: &Document, id: u64) -> bool {
     doc.reactions
         .iter()
         .any(|reaction| reaction.annotations.contains(&id))
+}
+
+/// Whether the molecule has an explicitly assigned resting-state role.
+pub fn resting_state_role(doc: &Document, atoms: &[u64]) -> bool {
+    atoms
+        .iter()
+        .any(|id| doc.atom(*id).is_some_and(|a| a.resting_state))
+}
+
+/// Set the role on a complete chemistry molecule.
+pub fn set_resting_state(doc: &mut Document, atoms: &[u64], marked: bool) {
+    if let [molecule] = molecules(doc, atoms).as_slice()
+        && molecule.iter().all(|id| {
+            doc.atom(*id)
+                .is_some_and(|atom| atom.purpose.is_chemistry())
+        })
+    {
+        for id in molecule {
+            if let Some(atom) = doc.atom_mut(*id) {
+                atom.resting_state = marked && Some(id) == molecule.first();
+            }
+        }
+    }
+}
+
+fn resting_caption(text: &str) -> bool {
+    let mut words = text
+        .trim()
+        .trim_end_matches('.')
+        .split(|c: char| c.is_whitespace() || matches!(c, '-' | '‑'))
+        .filter(|word| !word.is_empty());
+    words
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("resting"))
+        && words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("state"))
+        && words.next().is_none()
+}
+
+fn resting_states_in<'a>(doc: &Document, molecules: &'a [Vec<u64>]) -> HashSet<&'a [u64]> {
+    let captions: HashSet<_> = doc
+        .annotations
+        .iter()
+        .filter(|text| resting_caption(&text.text))
+        .map(|text| text.id)
+        .collect();
+    let linked: Vec<_> = doc
+        .molecule_names
+        .iter()
+        .filter(|name| captions.contains(&name.annotation))
+        .map(|name| &name.atoms)
+        .chain(
+            doc.property_captions
+                .iter()
+                .filter(|caption| caption.annotation.is_some_and(|id| captions.contains(&id)))
+                .map(|caption| &caption.atoms),
+        )
+        .collect();
+    let marked: HashSet<_> = doc
+        .atoms
+        .iter()
+        .filter(|atom| atom.resting_state)
+        .map(|atom| atom.id)
+        .collect();
+    molecules
+        .iter()
+        .filter(|atoms| {
+            atoms.iter().any(|id| marked.contains(id))
+                || linked.iter().any(|link| {
+                    link.len() == atoms.len()
+                        && link.iter().all(|id| atoms.binary_search(id).is_ok())
+                })
+        })
+        .map(Vec::as_slice)
+        .collect()
+}
+
+/// Marked free chemistry molecules in drawing order. A cycle's molecules
+/// become free when the cycle is materialized for calculation.
+pub fn resting_states(doc: &Document) -> Vec<Vec<u64>> {
+    if !doc.atoms.iter().any(|atom| atom.resting_state)
+        && !doc
+            .annotations
+            .iter()
+            .any(|text| resting_caption(&text.text))
+    {
+        return Vec::new();
+    }
+    let cycled = crate::cycles::part_ids(doc);
+    let ids: Vec<_> = doc
+        .atoms
+        .iter()
+        .filter(|atom| atom.purpose.is_chemistry() && !cycled.contains(&atom.id))
+        .map(|atom| atom.id)
+        .collect();
+    let molecules = molecules(doc, &ids);
+    let marked = resting_states_in(doc, &molecules);
+    molecules
+        .iter()
+        .filter(|atoms| marked.contains(atoms.as_slice()))
+        .cloned()
+        .collect()
 }
 
 /// What holds a molecule together: bonds of nonzero order and the targets of

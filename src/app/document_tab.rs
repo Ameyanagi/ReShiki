@@ -54,6 +54,11 @@ pub(super) struct DocumentTab {
     pub(super) untitled_name: Option<String>,
     // Selection and view.
     pub(super) selected: Vec<u64>,
+    /// A pointer-picked bond and file epoch; endpoints still move and style.
+    pub(super) selected_bond: Option<((u64, u64), u64)>,
+    /// A separately selected Both-mode frame, identified by a linked atom and
+    /// this file epoch. `selected` keeps its source scope for model/results UI.
+    pub(super) selected_model_view: Option<(u64, u64)>,
     pub(super) hover: Option<(Point, u64)>,
     pub(super) keyboard_drawing: reshiki::keyboard_drawing::State,
     /// Keyboard Connect for equipment, in progress in this drawing.
@@ -100,8 +105,12 @@ pub(super) struct DocumentTab {
     pub(super) clipboard_busy: bool,
     pub(super) labels_dirty: bool,
     pub(super) label_refresh: label_refresh::State,
-    /// Counts computed-label writes that need not bump revision; keys the mapping thumbnail.
+    /// Counts computed-label writes that need not bump revision; keys the
+    /// mapping thumbnail and an agent edit's snapshot.
     pub(super) label_generation: u64,
+    /// Receipts of agent edits to this drawing, for retries.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) agent_receipts: super::agent::Receipts,
     pub(super) chemistry_notice: Option<String>,
     pub(super) stereo_notes: Vec<reshiki::chemistry::stereo_lint::Note>,
     /// A finding's atoms pulsing on the canvas, and when the pulse began.
@@ -133,6 +142,7 @@ pub(super) struct DocumentTab {
     pub(super) path_head_inputs: [String; 3],
     pub(super) graphic_stroke_input: String,
     pub(super) graphic_fill_input: String,
+    pub(super) graphic_color_errors: super::graphics::ColorErrors,
     pub(super) bracket_sides: BracketSides,
     pub(super) bracket_superscript: graphics::Superscript,
     pub(super) bracket_superscript_input: String,
@@ -177,6 +187,17 @@ impl DocumentTab {
         }
     }
 
+    /// The pointer-picked bond while it is still the whole selection and
+    /// still in this drawing.
+    pub(super) fn picked_bond(&self) -> Option<(u64, u64)> {
+        self.selected_bond.and_then(|((a, b), epoch)| {
+            (epoch == self.file_epoch
+                && matches!(self.selected.as_slice(), [x, y] if (*x == a && *y == b) || (*x == b && *y == a))
+                && self.doc.bond_between(a, b).is_some())
+            .then_some((a, b))
+        })
+    }
+
     pub(super) fn drawing_edit_active(&self) -> bool {
         self.equipment_authoring.is_some()
             || self.joining.is_some()
@@ -213,6 +234,8 @@ impl DocumentTab {
             office: None,
             untitled_name: None,
             selected: vec![],
+            selected_bond: None,
+            selected_model_view: None,
             hover: None,
             keyboard_drawing: Default::default(),
             connect: None,
@@ -248,6 +271,8 @@ impl DocumentTab {
             labels_dirty: false,
             label_refresh: Default::default(),
             label_generation: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_receipts: Default::default(),
             chemistry_notice: None,
             stereo_notes: vec![],
             pulse: None,
@@ -278,6 +303,7 @@ impl DocumentTab {
                 .map(|field| field.get(&Default::default()).to_string()),
             graphic_stroke_input: "#000000".into(),
             graphic_fill_input: String::new(),
+            graphic_color_errors: super::graphics::ColorErrors::default(),
             bracket_sides: BracketSides::Both,
             bracket_superscript: Default::default(),
             bracket_superscript_input: String::new(),
@@ -371,7 +397,16 @@ impl DocumentTab {
     }
 
     /// Records `saved` as the drawing's saved state.
-    pub(super) fn mark_saved(&mut self, saved: Document) {
+    pub(super) fn mark_saved(&mut self, mut saved: Document) {
+        for volume in self
+            .doc
+            .models
+            .iter()
+            .filter_map(|model| model.volume.as_ref())
+            .filter(|volume| volume.computed_only() && !volume.fields.is_empty())
+        {
+            saved.restore_esp_fields(volume);
+        }
         self.saved = saved;
         self.forget_unsaved();
     }

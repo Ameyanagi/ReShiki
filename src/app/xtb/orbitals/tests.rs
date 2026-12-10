@@ -29,7 +29,7 @@ fn levels() -> qcdata::Orbitals {
 
 /// A minimal basis on water (O: s, p; H: s) and all six orbitals, as the
 /// worker would send them.
-fn worker_orbitals() -> qcdata::Orbitals {
+pub(in crate::app::xtb) fn worker_orbitals() -> qcdata::Orbitals {
     let s = |atom, exponent| Shell {
         atom,
         l: 0,
@@ -117,7 +117,7 @@ fn tab() -> App {
     tab_with_orbitals(levels())
 }
 
-fn tab_with_orbitals(orbitals: qcdata::Orbitals) -> App {
+pub(in crate::app::xtb) fn tab_with_orbitals(orbitals: qcdata::Orbitals) -> App {
     let (mut app, _) = water(CalcTask::Energy);
     finish_energy(&mut app, Method::Gfn2, -5.070176, orbitals);
     let _ = app.update(Message::Xtb(XtbAction::Palette(
@@ -597,6 +597,90 @@ fn mo_diagram_placement_clears_the_model_panels_and_other_ink() {
     );
 }
 
+#[tokio::test]
+async fn placing_an_mo_diagram_reveals_it_beside_compact_properties() {
+    use crate::appearance::Mode;
+    use reshiki::{canvas_theme::CanvasTheme, document::Point, scene};
+
+    let evidence = std::env::var_os("RESHIKI_MO_PLACEMENT_QA").map(std::path::PathBuf::from);
+    let compact = iced::Size::new(1024., 700.);
+    for size in [iced::Size::new(1280., 820.), compact] {
+        if size != compact && evidence.is_none() {
+            continue;
+        }
+        let mut app = tab();
+        computed(&mut app);
+        let _ = app.update(Message::WindowSize(size));
+        app.inspector_open = false;
+        app.inspector_tab = crate::app::InspectorTab::Predict;
+        app.xtb.dock.inspector = false;
+        app.tab.xtb.palette.collapsed = true;
+        app.guides.rulers = false;
+        app.tab.fit_to_view = false;
+        let height = size.height - 160.;
+        let viewport = iced::Size::new(app.canvas_column_width(), height);
+        let _ = app.update(Message::Viewport(viewport));
+        let (lo, hi) = scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+        app.tab.camera.center = Point::new(hi.x + 320., lo.y + 150.);
+        app.tab.camera.zoom = 0.55;
+        let before = app.tab.camera;
+
+        act(
+            &mut app,
+            Action::PlaceDiagram {
+                for_selection: false,
+            },
+        );
+        assert!(!app.error, "{}", app.status);
+        assert!(app.inspector_open);
+        assert_eq!(app.inspector_tab, crate::app::InspectorTab::Properties);
+        let [graphic] = app.tab.doc.graphics.as_slice() else {
+            panic!("one placed MO diagram");
+        };
+        assert!(graphic.mo.is_some());
+        assert_eq!(app.tab.selected, [graphic.id]);
+
+        if let Some(dir) = &evidence {
+            std::fs::create_dir_all(dir).unwrap();
+            let actual = iced::Size::new(app.canvas_column_width(), height);
+            let _ = app.update(Message::Viewport(actual));
+            let mut ui = crate::app::drawing_polish_qa::Ui::new(size, false).await;
+            for (mode, canvas, theme) in [
+                (Mode::Light, CanvasTheme::Light, "light"),
+                (Mode::Dark, CanvasTheme::Dark, "dark"),
+            ] {
+                app.appearance.mode = mode;
+                app.tab.doc.canvas_theme = canvas;
+                ui.capture(
+                    &app,
+                    Some(&dir.join(format!("placed-mo-diagram-{theme}-{}.png", size.width))),
+                );
+            }
+        }
+
+        if size == compact {
+            assert_eq!(app.viewport, viewport);
+            let paper = app.guides.paper(iced::Rectangle::with_size(viewport));
+            let width = app.uncovered_paper_width(paper.width);
+            let (lo, hi) = scene::selection_bounds(&app.tab.doc, &app.tab.selected).unwrap();
+            let original_right = before.screen(hi, paper).x;
+            assert!(
+                original_right > width && original_right <= paper.width,
+                "The diagram's right edge must start on the paper behind Properties: {original_right}"
+            );
+            assert_eq!(app.tab.camera.zoom, before.zoom);
+            let visible = iced::Rectangle::with_size(iced::Size::new(width, paper.height));
+            for point in [lo, hi] {
+                let screen = app.tab.camera.screen(point, paper);
+                assert!(
+                    visible.contains(screen),
+                    "The placed MO diagram must stay outside Properties: {screen:?} vs {visible:?}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn mo_diagram_picture_toggles_from_the_tab_and_canvas_without_editing_the_main_surface() {
     let mut app = tab();
@@ -1066,6 +1150,7 @@ fn a_stale_rerun_keeps_the_linked_mo_diagram_and_its_snapshots() {
     app.tab.doc.graphics[0].mo.as_mut().unwrap().pictures[0]
         .figure
         .snapshot = Some(surface::Snapshot {
+        esp_limit: None,
         view,
         shapes,
         reach: 1.,
@@ -1193,7 +1278,8 @@ fn an_mo_picture_beyond_either_range_limit_does_not_change_the_drawing() {
 #[test]
 fn an_mo_picture_requires_its_spin_level_in_the_resolved_result() {
     for column in 0..=1 {
-        let mut orbitals = worker_rows(&[3, 4]);
+        // Every occupied row, as the tab asks for them to localize.
+        let mut orbitals = worker_rows(&[0, 1, 2, 3, 4]);
         orbitals.alpha.occupations = vec![1., 1., 1., 1., 0., 0.];
         orbitals.beta = Beta::Unrestricted(orbitals.alpha.clone());
         let mut app = tab_with_orbitals(orbitals.clone());
@@ -1410,6 +1496,48 @@ fn a_pending_mo_picture_retires_when_its_source_geometry_changes() {
 }
 
 #[test]
+fn restyling_an_old_diagram_is_one_edit_and_preserves_its_affine_scale() {
+    use reshiki::{document::Point, graphics::MoLayout};
+
+    let mut app = tab();
+    app.tab.doc = Document::from_json(include_bytes!(
+        "../../../../tests/fixtures/mo-layout/ethylcyclopentene-v50.rsk"
+    ))
+    .unwrap();
+    let g = &mut app.tab.doc.graphics[0];
+    g.axis_x = Point::new(g.axis_x.x, 25.);
+    g.axis_y = Point::new(-38., g.axis_y.y);
+    let id = g.id;
+    let before = app.tab.doc.clone();
+    let style = &before.drawing_style;
+    let old = &before.graphics[0];
+    let (w, h) = old.mo.as_ref().unwrap().natural_size(style);
+    let frames = app.tab.history.frames();
+    act(
+        &mut app,
+        Action::EditDiagram(id, DiagramEdit::Restyle(MoLayout::Aligned)),
+    );
+    let restyled = &app.tab.doc.graphics[0];
+    let mo = restyled.mo.as_ref().unwrap();
+    assert_eq!(mo.layout, MoLayout::Aligned);
+    let (new_w, new_h) = mo.natural_size(style);
+    assert_eq!(restyled.origin, old.origin);
+    assert_eq!(
+        restyled.axis_x,
+        Point::new(old.axis_x.x * (new_w / w), old.axis_x.y * (new_w / w))
+    );
+    assert_eq!(
+        restyled.axis_y,
+        Point::new(old.axis_y.x * (new_h / h), old.axis_y.y * (new_h / h))
+    );
+    assert_eq!(app.tab.history.frames(), frames + 1);
+    let reopened = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(reopened.graphics[0], *restyled);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before);
+}
+
+#[test]
 fn mo_diagram_range_and_unlink_are_undoable_and_keep_the_frame_scale() {
     let mut app = tab();
     computed(&mut app);
@@ -1473,6 +1601,7 @@ fn native_mo_paste_and_delete(cross_theme: bool) {
     app.tab.doc.graphics[0].mo.as_mut().unwrap().pictures[0]
         .figure
         .snapshot = Some(surface::Snapshot {
+        esp_limit: None,
         view,
         shapes,
         reach: 1.,
@@ -1513,4 +1642,170 @@ fn native_mo_paste_and_delete(cross_theme: bool) {
     let _ = app.update(Message::Delete);
     assert_eq!(app.tab.doc.graphics.len(), 1);
     assert_eq!(app.tab.doc.models.len(), 2);
+}
+
+#[test]
+fn localized_orbitals_list_place_and_keep_every_occupied_row() {
+    let mut app = tab();
+    computed(&mut app);
+    let key = key(&app);
+    let _ = app.xtb_orbitals_sync();
+    assert_eq!(
+        app.tab.xtb.orbitals.localizing.as_deref(),
+        Some(key.as_str())
+    );
+    let basis = worker_orbitals().basis.unwrap();
+    act(
+        &mut app,
+        Action::Localizing(key.clone(), super::localized::water_for_test(basis)),
+    );
+    assert_eq!(app.tab.xtb.orbitals.localizing, None);
+    let target = app.xtb_orbital_target().unwrap();
+    assert_eq!(app.xtb_ibo_label(&key, 2).as_deref(), Some("σ O1–H2"));
+    // The two oxygen lone pairs are numbered apart.
+    assert_eq!(app.xtb_ibo_label(&key, 1).as_deref(), Some("n O1 (2)"));
+    // Each occupied canonical level reads as its localized parts.
+    let column = &target.columns[0];
+    assert!(app.xtb_makeup(&target, column, 3).is_some());
+    assert!(
+        app.xtb_makeup(&target, column, 4).is_none(),
+        "virtual levels have no makeup"
+    );
+
+    // Two clicks from the tab: Localized, then an orbital.
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::ChooseIbo(0));
+    let shown = app.display_document().models[0]
+        .surface
+        .clone()
+        .expect("a preview");
+    assert!(shown.orbital.localized);
+    assert_eq!(
+        (shown.orbital.index, shown.orbital.result.as_str()),
+        (0, key.as_str())
+    );
+    assert!(
+        app.tab.doc.models[0].surface.is_none(),
+        "previews leave the drawing alone"
+    );
+    act(&mut app, Action::HoverIbo(0, true));
+    assert!(!app.xtb_ibo_highlight().is_empty());
+    // Entering the next row before leaving this one keeps the next row's rings.
+    act(&mut app, Action::HoverIbo(1, true));
+    act(&mut app, Action::HoverIbo(0, false));
+    assert_eq!(app.tab.xtb.orbitals.hover, Some(1));
+
+    // Place keeps every occupied row, which a reopened file localizes again.
+    let frames = app.tab.history.frames();
+    act(&mut app, Action::Place);
+    assert_eq!(app.tab.history.frames(), frames + 1);
+    let placed = app.tab.doc.models[0].surface.clone().unwrap();
+    assert!(placed.orbital.localized);
+    assert_eq!(
+        app.tab.doc.file_version(),
+        reshiki::document::LOCALIZED_ORBITALS
+    );
+    let stored = app.tab.doc.science.results[0].result.clone();
+    let kept = stored.orbitals.as_ref().unwrap();
+    assert_eq!(kept.alpha.rows, [0, 1, 2, 3]);
+    let (_, row) = app.xtb_ibo_row(&key, 0).unwrap();
+    assert_eq!(row, [0., 0., 0., 1., 0., 0.]);
+
+    // Choosing a canonical level turns the placed figure back into one.
+    act(&mut app, Action::Homo);
+    let placed = app.tab.doc.models[0].surface.clone().unwrap();
+    assert!(!placed.orbital.localized);
+    assert_eq!(placed.orbital.index, 3);
+}
+
+#[test]
+fn localized_mode_hides_the_canonical_mo_diagram_toggle() {
+    let mut app = tab();
+    computed(&mut app);
+    act(
+        &mut app,
+        Action::PlaceDiagram {
+            for_selection: false,
+        },
+    );
+    let basis = worker_orbitals().basis.unwrap();
+    let ibos = super::localized::water_for_test(basis);
+    let key = key(&app);
+    act(&mut app, Action::Localizing(key, ibos));
+    let target = app.xtb_orbital_target().unwrap();
+    let choice = app.xtb_orbital_choice(&target);
+    assert!(app.xtb_diagram_toggle(&target, &choice).is_some());
+
+    // The diagram holds canonical levels, not the localized orbital on screen.
+    act(&mut app, Action::Localized(true));
+    let target = app.xtb_orbital_target().unwrap();
+    assert_eq!(app.xtb_diagram_toggle(&target, &choice), None);
+}
+
+#[test]
+fn a_result_kept_without_its_occupied_rows_says_why_it_cannot_localize() {
+    // A light save kept only the placed canonical orbital's row.
+    let mut app = tab_with_orbitals(worker_rows(&[3]));
+    let key = key(&app);
+    let _ = app.xtb_orbitals_sync();
+    let state = &app.tab.xtb.orbitals;
+    if super::super::available() {
+        assert!(state.computing.is_some(), "the engine recomputes the rows");
+        assert!(app.xtb_ibos(&key).is_none());
+    } else {
+        assert!(state.computing.is_none());
+        assert_eq!(state.localizing, None);
+        assert!(
+            matches!(app.xtb_ibos(&key), Some(Err(e)) if e == super::localized::ROWS_MISSING),
+            "without the engine the list says why and what to do"
+        );
+    }
+}
+
+/// Drag frame times of a placed canonical HOMO and a placed localized orbital,
+/// each with its mesh built. Run in release with `--ignored --nocapture`.
+#[tokio::test]
+#[ignore = "Placed orbital drag timing on a headless renderer"]
+async fn manual_placed_ibo_drag() {
+    for localized in [false, true] {
+        let mut app = tab();
+        computed(&mut app);
+        let key = key(&app);
+        if localized {
+            let basis = worker_orbitals().basis.unwrap();
+            let ibos = super::localized::water_for_test(basis);
+            act(&mut app, Action::Localizing(key.clone(), ibos));
+            act(&mut app, Action::Localized(true));
+            act(&mut app, Action::ChooseIbo(0));
+        }
+        act(&mut app, Action::Place);
+        let doc = app.tab.doc.clone();
+        let model = &doc.models[0];
+        let figure = model.surface.as_ref().unwrap();
+        assert_eq!(figure.orbital.localized, localized);
+        let orbitals = worker_orbitals();
+        let ibo = app.xtb_ibo_row(&key, 0);
+        let (basis, row) = match &ibo {
+            Some((basis, row)) if localized => (basis, row.as_slice()),
+            _ => compute::row(&orbitals, figure.orbital.spin, 3).unwrap(),
+        };
+        let points: Vec<[f32; 3]> = model
+            .points(&doc)
+            .unwrap()
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
+        let meshes = compute::meshes(basis, row, &points, figure.iso);
+        act(
+            &mut app,
+            Action::Built(surface::draw::key(&doc, model).unwrap(), meshes),
+        );
+        assert!(has_surface(&app.tab.doc));
+        let name = if localized {
+            "placed_ibo"
+        } else {
+            "placed_homo"
+        };
+        crate::canvas::performance::time_model_drag(&app.tab.doc, name).await;
+    }
 }

@@ -23,7 +23,8 @@ fn star(doc: &Document, center: u64) -> Vec<(u64, u8)> {
     neighbors
 }
 
-pub(super) fn invalidate(
+/// Invalidate edited atoms' chemistry and keep valid neighboring windings.
+pub fn invalidate_ligand_edits(
     before: &Document,
     after: &mut Document,
     affected: &[u64],
@@ -36,7 +37,7 @@ pub(super) fn invalidate(
         .filter_map(|atom| {
             let stereo = atom.stereo.as_ref()?;
             (stereo.neighbors.iter().any(|id| affected_ids.contains(id))
-                && after.atom(atom.id) == Some(atom)
+                && after.atom(atom.id).and_then(|a| a.stereo.as_ref()) == Some(stereo)
                 && star(before, atom.id) == star(after, atom.id))
             .then_some((atom.id, stereo.clone()))
         })

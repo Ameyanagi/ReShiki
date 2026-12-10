@@ -76,6 +76,7 @@ pub enum Weight {
     /// The outline stroke (0.6 pt by default; twice that in the outline pass).
     Outline,
     Detail,
+    Fine,
     Hatch,
 }
 
@@ -138,6 +139,8 @@ pub struct Settings {
     pub points_per_world: f64,
     /// Ground-glass hatch spacing in points.
     pub hatch_pt: f64,
+    /// Browser card mode: flat unhatched joints and card-level interior detail.
+    pub card: bool,
 }
 
 impl Default for Settings {
@@ -145,12 +148,15 @@ impl Default for Settings {
         Self {
             points_per_world: 14.4 / 42.,
             hatch_pt: 1.5,
+            card: false,
         }
     }
 }
 
 pub(super) const GLASS_OUTLINE_PT: f32 = 0.6;
+pub(super) const FINE_DETAIL_PT: f32 = 0.25;
 pub(super) const JOINT_HATCH_PT: f32 = 0.25;
+const CARD_FROSTED_RGB: Rgb = [232, 238, 243];
 const SOCKET_GROUND_START_MM: f64 = 1.2;
 
 /// The paint plan of one compositing group, in paint order.
@@ -424,8 +430,17 @@ fn piece(
             })
         })
         .collect();
+    let points_per_mm = mm * settings.points_per_world;
+    let hatch_mm = settings.hatch_pt / points_per_mm;
+    let hatch_radius_mm = f64::from(JOINT_HATCH_PT) / (2. * points_per_mm);
     for d in &e.shapes {
         let s = d.shape;
+        if matches!(
+            (s.detail, settings.card),
+            (Some(ShapeDetail::Full), true) | (Some(ShapeDetail::Card), false)
+        ) {
+            continue;
+        }
         if s.role == Role::Glass && s.layer == Layer::Body {
             let outline = open_socket_mouths(&d.path, &socket_mouths);
             let cut = outline != d.path;
@@ -435,24 +450,48 @@ fn piece(
         let ink = match (s.role, s.material) {
             (Role::Detail, _) => Ink::Stroke(Weight::Detail),
             (Role::Outline, _) => Ink::Stroke(Weight::Outline),
+            (Role::Fine, _) => Ink::Stroke(Weight::Fine),
             (Role::Fill, _) | (_, Material::Ink) => Ink::Fill,
             _ => Ink::FillStroke(Weight::Outline),
+        };
+        let auto_frosted = s.material == Material::Frosted
+            && s.role.filled()
+            && s.color.is_none()
+            && s.style != Some(StyleKind::Shaded);
+        let color = if auto_frosted && settings.card {
+            Some(CARD_FROSTED_RGB)
+        } else {
+            s.color
         };
         push(
             items,
             layer_pass(s.layer),
             s.depth,
             s.material,
-            s.color,
+            color,
             ink,
             s.style,
             &d.path,
             false,
         );
+        if auto_frosted && !settings.card {
+            let contours = super::geometry::flatten(&d.path);
+            let lines = hatch_polygons(&contours, hatch_mm, hatch_radius_mm);
+            if !lines.is_empty() {
+                push(
+                    items,
+                    layer_pass(s.layer),
+                    s.depth,
+                    Material::Frosted,
+                    None,
+                    Ink::Stroke(Weight::Hatch),
+                    Some(StyleKind::Line),
+                    &lines,
+                    true,
+                );
+            }
+        }
     }
-    let points_per_mm = mm * settings.points_per_world;
-    let hatch_mm = settings.hatch_pt / points_per_mm;
-    let hatch_radius_mm = f64::from(JOINT_HATCH_PT) / (2. * points_per_mm);
     let mut details: Vec<Detail> = Vec::new();
     for j in &e.joints {
         let Some(size) = j.joint.standard() else {
@@ -465,6 +504,8 @@ fn piece(
             j.at,
             j.dir,
             seated,
+            j.joint.drip_tip(),
+            settings.card,
             hatch_mm,
             hatch_radius_mm,
             &mut glass,
@@ -675,6 +716,8 @@ fn standard_joint(
     at: Xy,
     dir: Xy,
     seated: bool,
+    drip_tip: bool,
+    card: bool,
     hatch_mm: f64,
     hatch_radius_mm: f64,
     glass: &mut Vec<GlassPath>,
@@ -682,21 +725,32 @@ fn standard_joint(
 ) {
     let (big, small) = (t.d / 2., t.d / 2. - t.l / 20.);
     // Draw the hatch within the frosted fill before drawing its boundary.
+    // Browser cards use a flat frosted band so small joints stay crisp.
     let ground = |points: Vec<Xy>, cut: bool, details: &mut Vec<Detail>| {
         let filled = polygon(&points, true);
-        details.push((Material::Frosted, None, Ink::Fill, None, filled, false));
+        let fill_color = card.then_some(CARD_FROSTED_RGB);
+        details.push((
+            Material::Frosted,
+            fill_color,
+            Ink::Fill,
+            None,
+            filled,
+            false,
+        ));
         // The second edge is the exposed end of the taper at the socket mouth.
         let open_edge = cut.then_some(1);
-        let lines = hatch(&points, hatch_mm, hatch_radius_mm, open_edge);
-        if !lines.is_empty() {
-            details.push((
-                Material::Frosted,
-                None,
-                Ink::Stroke(Weight::Hatch),
-                Some(StyleKind::Line),
-                lines,
-                true,
-            ));
+        if !card {
+            let lines = hatch(&points, hatch_mm, hatch_radius_mm, open_edge);
+            if !lines.is_empty() {
+                details.push((
+                    Material::Frosted,
+                    None,
+                    Ink::Stroke(Weight::Hatch),
+                    Some(StyleKind::Line),
+                    lines,
+                    true,
+                ));
+            }
         }
         let mut boundary = points;
         if let Some(edge) = open_edge {
@@ -785,17 +839,37 @@ fn standard_joint(
                 ));
                 ground(axial(at, u, &[(0., big), (e, r(e))]), true, details);
             } else {
-                let body = axial(
-                    at,
-                    u,
-                    &[
-                        (-3.6, collar),
-                        (-0.5, collar),
-                        (0., big),
-                        (t.l, small),
-                        (t.l + 1.4, small - 0.7),
-                    ],
-                );
+                let body = if drip_tip {
+                    let v = perp(u);
+                    let pt = |s: f64, r: f64| add(add(at, mul(u, s)), mul(v, r));
+                    let tip_r = (small * 0.44).clamp(1.9, 3.4);
+                    vec![
+                        pt(-3.6, collar),
+                        pt(-0.5, collar),
+                        pt(0., big),
+                        pt(t.l, small),
+                        pt(t.l + 1.5, tip_r),
+                        pt(t.l + 7.2, tip_r),
+                        pt(t.l + 4.4, -tip_r),
+                        pt(t.l + 1.5, -tip_r),
+                        pt(t.l, -small),
+                        pt(0., -big),
+                        pt(-0.5, -collar),
+                        pt(-3.6, -collar),
+                    ]
+                } else {
+                    axial(
+                        at,
+                        u,
+                        &[
+                            (-3.6, collar),
+                            (-0.5, collar),
+                            (0., big),
+                            (t.l, small),
+                            (t.l + 1.4, small - 0.7),
+                        ],
+                    )
+                };
                 glass.push((
                     polygon(&body, true),
                     polygon(&body, true),
@@ -863,6 +937,66 @@ fn hatch(points: &[Xy], h: f64, radius: f64, open_edge: Option<usize>) -> Vec<Se
         if start < end && start.is_finite() && end.is_finite() {
             out.push(Seg::Move(add(base, mul(along, start))));
             out.push(Seg::Line(add(base, mul(along, end))));
+        }
+    }
+    out
+}
+
+/// 45° flat-ended hatch strokes inside any closed polygon set, `h` apart.
+fn hatch_polygons(contours: &[(Vec<Xy>, bool)], h: f64, radius: f64) -> Vec<Seg> {
+    let closed: Vec<&[Xy]> = contours
+        .iter()
+        .filter(|(pts, closed)| *closed && pts.len() >= 3)
+        .map(|(pts, _)| pts.as_slice())
+        .collect();
+    if closed.is_empty() || h.is_nan() || h <= 0. || !radius.is_finite() {
+        return Vec::new();
+    }
+    let n = [
+        std::f64::consts::FRAC_1_SQRT_2,
+        -std::f64::consts::FRAC_1_SQRT_2,
+    ];
+    let along = [
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ];
+    let (t0, t1) = closed
+        .iter()
+        .flat_map(|pts| pts.iter())
+        .map(|p| dot(*p, n))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), t| {
+            (a.min(t), b.max(t))
+        });
+    if !t0.is_finite() || !t1.is_finite() || (t1 - t0) / h > 10_000. {
+        return Vec::new();
+    }
+    let center = t0.midpoint(t1);
+    let first = ((t0 - center) / h).ceil();
+    let count = ((t1 - center) / h - first).ceil().max(0.) as usize;
+    let inset = radius * 1.5;
+    let mut out = Vec::new();
+    let mut crossings = Vec::new();
+    for k in 0..count {
+        let t = center + (first + k as f64) * h;
+        crossings.clear();
+        for pts in &closed {
+            for (a, b) in super::geometry::edges(pts, true) {
+                let (ta, tb) = (dot(a, n), dot(b, n));
+                if (ta <= t && t < tb) || (tb <= t && t < ta) {
+                    let frac = (t - ta) / (tb - ta);
+                    let (sa, sb) = (dot(a, along), dot(b, along));
+                    crossings.push(sa + frac * (sb - sa));
+                }
+            }
+        }
+        crossings.sort_by(f64::total_cmp);
+        let base = mul(n, t);
+        for &[a, b] in crossings.as_chunks::<2>().0 {
+            let (s0, s1) = (a + inset, b - inset);
+            if s0 < s1 && s0.is_finite() && s1.is_finite() {
+                out.push(Seg::Move(add(base, mul(along, s0))));
+                out.push(Seg::Line(add(base, mul(along, s1))));
+            }
         }
     }
     out

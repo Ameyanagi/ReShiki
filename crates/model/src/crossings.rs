@@ -1,6 +1,7 @@
 //! Drawing depth at crossings; never changes chemical connectivity.
 use crate::{
     document::{Document, Point},
+    graphics::{GraphicStyle, PathCommand},
     scene::Primitive,
 };
 mod depth;
@@ -38,6 +39,18 @@ struct Rail {
     crossed: bool,
 }
 impl Rail {
+    fn from_points(a: Point, b: Point, (first, last): (Point, Point), width: f32) -> Option<Self> {
+        let length = a.distance(b).max(0.001);
+        let axis = Point::new((b.x - a.x) / length, (b.y - a.y) / length);
+        let (first, last) = (delta(a, first), delta(a, last));
+        let along = |p: Point| p.x * axis.x + p.y * axis.y;
+        Some(Self {
+            span: (along(first), along(last)),
+            offset: (cross(axis, first), cross(axis, last)),
+            width,
+            crossed: false,
+        })
+    }
     /// The centerline offset at distance `s` from the bond's start.
     fn at(&self, s: f32) -> f32 {
         let length = self.span.1 - self.span.0;
@@ -61,8 +74,41 @@ pub(crate) struct Rails {
     /// Strokes a gap can cut one at a time. Hashes and hollow wedges draw
     /// their ink across the bond, so every gap cuts all of it.
     separate: bool,
+    /// Disconnected pieces do not occlude the empty space between them.
+    fragmented: bool,
+    /// The supplied rails are the scene strokes, rather than chemical axes.
+    drawn: bool,
 }
 impl Rails {
+    /// Exact straight strokes from the scene, including trimmed inner rails
+    /// and the surviving pieces of hidden cage edges.
+    pub(crate) fn from_segments(
+        doc: &Document,
+        bond: &crate::document::Bond,
+        segments: impl Iterator<Item = (Point, Point, f32)>,
+    ) -> Self {
+        let endpoints = doc.atom(bond.a).zip(doc.atom(bond.b));
+        let strokes: Vec<_> = segments
+            .filter_map(|(a, b, width)| {
+                let (from, to) = endpoints?;
+                Rail::from_points(from.position, to.position, (a, b), width)
+            })
+            .collect();
+        let start = strokes
+            .iter()
+            .map(|r| r.span.0)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let end = strokes
+            .iter()
+            .map(|r| r.span.1)
+            .fold(f32::INFINITY, f32::min);
+        Self {
+            strokes,
+            separate: true,
+            fragmented: start > end,
+            drawn: true,
+        }
+    }
     /// The band of offsets the strokes' ink covers, each by its own width.
     fn band(&self) -> (f32, f32) {
         self.strokes.iter().fold((0., 0.), |(lo, hi), r| {
@@ -79,10 +125,17 @@ impl Rails {
         for (i, a) in self.strokes.iter().enumerate() {
             for b in self.strokes.iter().skip(i + 1) {
                 let apart = (a.offset.0 - b.offset.0).abs() + (a.offset.1 - b.offset.1).abs();
-                nearest = nearest.min(apart * 0.5);
+                if !self.drawn || apart > 0.0001 {
+                    nearest = nearest.min(apart * 0.5);
+                }
             }
         }
-        let filter = self.separate && self.strokes.len() > 1;
+        let filter = self.separate
+            && if self.drawn {
+                nearest.is_finite()
+            } else {
+                self.strokes.len() > 1
+            };
         self.strokes
             .iter()
             .map(|r| (*r, filter.then_some((*r, nearest * 0.5))))
@@ -113,7 +166,7 @@ impl<'d> Sides<'d> {
     /// (foreshortened within a projected face), a crossed double runs its
     /// strokes diagonally, and an aromatic bond without a ring circle draws
     /// its inner line toward the ring.
-    fn rails(&self, bond: &crate::document::Bond) -> Rails {
+    fn rails(&self, bond: &crate::document::Bond, opacity: &crate::rear_opacity::Paint) -> Rails {
         use crate::bonds::DoublePosition::Auto;
         let style = &self.doc.drawing_style;
         let display = bond.base_display();
@@ -165,6 +218,14 @@ impl<'d> Sides<'d> {
                     .enumerate()
                     .filter_map(|(index, r)| {
                         let width = if index == 0 { width } else { second };
+                        if sided
+                            && index == 1
+                            && let Some(rail) =
+                                crate::scene::measured_side_rail(self.faces(), bond, Some(opacity))
+                        {
+                            let width = crate::scene::secondary_rail_width(bond, style);
+                            return self.rail_from_points(bond, rail?.points, width);
+                        }
                         if bond.double_position == Auto
                             && sided
                             && index == 1
@@ -200,6 +261,8 @@ impl<'d> Sides<'d> {
         Rails {
             strokes,
             separate: !matches!(display, "hash" | "hashed" | "hollow_wedge"),
+            fragmented: false,
+            drawn: false,
         }
     }
     /// An automatic double bond's inner rail within its projected face:
@@ -213,21 +276,21 @@ impl<'d> Sides<'d> {
     ) -> Option<Option<Rail>> {
         let a = self.faces().atom(bond.a)?.position;
         let b = self.faces().atom(bond.b)?.position;
-        let length = a.distance(b).max(0.001);
-        let axis = Point::new((b.x - a.x) / length, (b.y - a.y) / length);
         let rail = self
             .faces()
             .rail_depth(bond, a, b, offset, trim, width / 2.)?;
-        Some(rail.map(|rail| {
-            let (first, last) = (delta(a, rail.points.0), delta(a, rail.points.1));
-            let along = |p: Point| p.x * axis.x + p.y * axis.y;
-            Rail {
-                span: (along(first), along(last)),
-                offset: (cross(axis, first), cross(axis, last)),
-                width,
-                crossed: false,
-            }
-        }))
+        Some(rail.and_then(|rail| self.rail_from_points(bond, rail.points, width)))
+    }
+
+    fn rail_from_points(
+        &self,
+        bond: &crate::document::Bond,
+        (first, last): (Point, Point),
+        width: f32,
+    ) -> Option<Rail> {
+        let a = self.faces().atom(bond.a)?.position;
+        let b = self.faces().atom(bond.b)?.position;
+        Rail::from_points(a, b, (first, last), width)
     }
 }
 /// Ink of a straight stroke: the segment `from`→`to`, padded by `ends` along
@@ -360,13 +423,13 @@ impl Envelope {
 }
 /// The style's crossing clearance around a stroke whose painted ink reaches
 /// `ink` past the rail model (round caps, hash bar ends, wave crests). A
-/// smaller clearance still clears that ink, up to the 1.1 pt default, so rear
-/// ink never paints over front ink and the default keeps its exact cuts.
+/// smaller clearance still accounts for ink overshoot. Keep the historical
+/// 1.1 pt cap so previously saved clearances retain their exact cuts.
 pub(super) fn crossing_gap(style: &crate::style::DrawingStyle, ink: f32) -> f32 {
-    let default = style.world(crate::style::CROSSING_CLEARANCE_PT);
+    let overshoot_cap = style.world(crate::style::LEGACY_CROSSING_CLEARANCE_PT);
     style
         .world(style.crossing_clearance_pt)
-        .max(ink.min(default))
+        .max(ink.min(overshoot_cap))
 }
 
 /// How far a front bond's ink reaches past its rails: hash bars end in round
@@ -398,6 +461,17 @@ pub fn gaps(doc: &Document) -> Vec<Vec<Gap>> {
 pub(crate) fn gaps_with_opacity(
     doc: &Document,
     opacity: &crate::rear_opacity::Paint,
+) -> Vec<Vec<Gap>> {
+    gaps_with_rails(doc, opacity, |_, _| false, &[])
+}
+
+/// Overrides use the scene's actual strokes. Only pairs handled by their
+/// own renderer are excluded; their crossings with unrelated bonds remain.
+pub(crate) fn gaps_with_rails(
+    doc: &Document,
+    opacity: &crate::rear_opacity::Paint,
+    excluded: impl Fn(&crate::document::Bond, &crate::document::Bond) -> bool,
+    custom: &[Option<Rails>],
 ) -> Vec<Vec<Gap>> {
     let mut gaps = vec![vec![]; doc.bonds.len()];
     let sides = Sides::new(doc);
@@ -439,7 +513,10 @@ pub(crate) fn gaps_with_opacity(
         (0..doc.bonds.len()).map(|_| Default::default()).collect();
     let rail = |index: usize| {
         let bond = doc.bonds.get(index)?;
-        Some(rails.get(index)?.get_or_init(|| sides.rails(bond)))
+        custom
+            .get(index)
+            .and_then(Option::as_ref)
+            .or_else(|| Some(rails.get(index)?.get_or_init(|| sides.rails(bond, opacity))))
     };
     // The depth of each bond that lies at one depth. Two such bonds at the
     // same depth knock ink out only where their centerlines cross.
@@ -484,16 +561,28 @@ pub(crate) fn gaps_with_opacity(
             let (Some(first), Some(second)) = (doc.bonds.get(i), doc.bonds.get(j)) else {
                 continue;
             };
-            if [first.a, first.b]
-                .iter()
-                .any(|id| *id == second.a || *id == second.b)
+            if excluded(first, second)
+                || [first.a, first.b]
+                    .iter()
+                    .any(|id| *id == second.a || *id == second.b)
             {
                 continue;
             }
             if level(i).is_some_and(|depth| level(j) == Some(depth))
                 && !centerlines_cross(a, b, c, d)
             {
-                continue;
+                if [i, j]
+                    .iter()
+                    .all(|index| custom.get(*index).is_none_or(Option::is_none))
+                {
+                    continue;
+                }
+                let (Some(first), Some(second)) = (rail(i), rail(j)) else {
+                    continue;
+                };
+                if !rail_centerlines_cross(first, (a, b), second, (c, d)) {
+                    continue;
+                }
             }
             for (rear, front) in [((i, a, b), (j, c, d)), ((j, c, d), (i, a, b))] {
                 let (Some(under), Some(over)) = (rail(rear.0), rail(front.0)) else {
@@ -533,7 +622,12 @@ fn occlusion(
     // interval. A conventional knockout would erase its faint base or make
     // the transparent case wider than the physical occlusion.
     let (length, front_length) = (from.distance(to), over_from.distance(over_to));
-    if length < 0.001 || front_length < 0.001 || opacity.manages_bond(rear_bond) {
+    if length < 0.001
+        || front_length < 0.001
+        || under.strokes.is_empty()
+        || over.strokes.is_empty()
+        || opacity.manages_bond(rear_bond)
+    {
         return vec![];
     }
     let axis = Point::new((to.x - from.x) / length, (to.y - from.y) / length);
@@ -565,14 +659,18 @@ fn occlusion(
         .iter()
         .map(|r| r.width)
         .fold(f32::INFINITY, f32::min);
-    let mut envelopes = vec![(
-        Envelope::new(over.strokes.iter().flat_map(ends).collect()),
-        thinnest,
-    )];
+    let mut envelopes = if over.fragmented {
+        Vec::new()
+    } else {
+        vec![(
+            Envelope::new(over.strokes.iter().flat_map(ends).collect()),
+            thinnest,
+        )]
+    };
     envelopes.extend(
         over.strokes
             .iter()
-            .filter(|r| over.strokes.len() > 1 && r.width > thinnest)
+            .filter(|r| over.fragmented || (over.strokes.len() > 1 && r.width > thinnest))
             .map(|r| (Envelope::new(ends(r).to_vec()), r.width)),
     );
     let mut spans = vec![];
@@ -621,7 +719,7 @@ fn occlusion(
                 z.zip(front_z)
                     .is_none_or(|(z, front_z)| (z - front_z).abs() <= 0.001)
             });
-            if flat && !centerlines_cross(from, to, over_from, over_to) {
+            if flat && !rail_centerlines_cross(under, (from, to), over, (over_from, over_to)) {
                 continue;
             }
             let boundary = |hidden: f32, shown: f32| {
@@ -679,6 +777,30 @@ fn occlusion(
         })
         .collect()
 }
+fn rail_centerlines_cross(
+    first: &Rails,
+    (a, b): (Point, Point),
+    second: &Rails,
+    (c, d): (Point, Point),
+) -> bool {
+    if !first.drawn && !second.drawn {
+        return centerlines_cross(a, b, c, d);
+    }
+    let ends = |rail: &Rail, from: Point, to: Point| {
+        let length = from.distance(to).max(0.001);
+        let axis = Point::new((to.x - from.x) / length, (to.y - from.y) / length);
+        let (origin, direction) = rail.line(from, axis);
+        [rail.span.0, rail.span.1].map(|s| origin.offset(direction.x * s, direction.y * s))
+    };
+    first.strokes.iter().any(|first| {
+        let [a, b] = ends(first, a, b);
+        second.strokes.iter().any(|second| {
+            let [c, d] = ends(second, c, d);
+            centerlines_cross(a, b, c, d)
+        })
+    })
+}
+
 fn centerlines_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
     let (ab, cd, ac) = (delta(a, b), delta(c, d), delta(a, c));
     let determinant = cross(ab, cd);
@@ -688,6 +810,55 @@ fn centerlines_cross(a: Point, b: Point, c: Point, d: Point) -> bool {
     let (t, u) = (cross(ac, cd) / determinant, cross(ac, ab) / determinant);
     (-0.0001..=1.0001).contains(&t) && (-0.0001..=1.0001).contains(&u)
 }
+/// Interval of the rear centerline covered by a segment and its round caps.
+pub(crate) fn capsule_clearance(
+    (a, b): (Point, Point),
+    (from, to): (Point, Point),
+    radius: f32,
+) -> Option<(f32, f32)> {
+    let separated = |a: f32, b: f32, c: f32, d: f32| {
+        a.max(b) + radius < c.min(d) || c.max(d) + radius < a.min(b)
+    };
+    if separated(a.x, b.x, from.x, to.x) || separated(a.y, b.y, from.y, to.y) {
+        return None;
+    }
+    let direction = delta(a, b);
+    let length_squared = direction.x * direction.x + direction.y * direction.y;
+    if length_squared <= 0. {
+        return None;
+    }
+    let cap = |center| {
+        let d = delta(a, center);
+        let discriminant = radius * radius * length_squared - cross(direction, d).powi(2);
+        if discriminant < 0. {
+            return None;
+        }
+        let center = direction.x * d.x + direction.y * d.y;
+        let reach = discriminant.sqrt();
+        Some((
+            (center - reach) / length_squared,
+            (center + reach) / length_squared,
+        ))
+    };
+    let body = clearance(
+        Stroke {
+            from,
+            to,
+            ends: 0.,
+            band: (-radius, radius),
+        },
+        (a, direction),
+    );
+    [body, cap(from), cap(to)]
+        .into_iter()
+        .flatten()
+        .filter_map(|(start, end)| {
+            let (start, end) = (start.max(0.), end.min(1.));
+            (start < end).then_some((start, end))
+        })
+        .reduce(|(lo, hi), (start, end)| (lo.min(start), hi.max(end)))
+}
+
 fn projection(p: Point, g: Gap) -> f32 {
     (p.x - g.origin.x) * g.axis.x + (p.y - g.origin.y) * g.axis.y
 }
@@ -940,5 +1111,160 @@ pub fn cut(mut primitives: Vec<Primitive>, gaps: &[Gap]) -> Vec<Primitive> {
     }
     primitives
 }
+
+/// Plain bond bodies can be filled outlines or mitred vector strokes.
+/// Round their new clearance edges after all gaps have been applied.
+pub(crate) fn cut_bond(primitive: Primitive, gaps: &[Gap], round: bool) -> Vec<Primitive> {
+    if !round {
+        return cut(vec![primitive], gaps);
+    }
+    let mut out = Vec::new();
+    let ends = match &primitive {
+        Primitive::Polygon(points) | Primitive::Polyline { points, .. } => {
+            cut_ends(&primitive, points, gaps)
+        }
+        _ => Vec::new(),
+    };
+    for part in cut(vec![primitive], gaps) {
+        match part {
+            Primitive::Polygon(points) if !ends.is_empty() => {
+                out.push(round_outline(points, &ends));
+            }
+            Primitive::Polyline {
+                ref points, width, ..
+            } if !ends.is_empty() => {
+                let mut commands = Vec::new();
+                for &point in points {
+                    if let Some(end) = ends.iter().find(|end| end.contains(point)) {
+                        let outward = end.outward();
+                        let radius = width * 0.5;
+                        let a = point.offset(-outward.y * radius, outward.x * radius);
+                        let b = point.offset(outward.y * radius, -outward.x * radius);
+                        // Extend into the stroke to avoid an antialiased seam
+                        // without changing its editable mitred joins.
+                        let overlap = radius * 0.5;
+                        commands.extend([
+                            PathCommand::Move(a.offset(-outward.x * overlap, -outward.y * overlap)),
+                            PathCommand::Line(a),
+                        ]);
+                        commands.extend(cap(a, b, outward, radius));
+                        commands.extend([
+                            PathCommand::Line(b.offset(-outward.x * overlap, -outward.y * overlap)),
+                            PathCommand::Close,
+                        ]);
+                    }
+                }
+                out.push(part);
+                if !commands.is_empty() {
+                    out.push(filled_cap(commands));
+                }
+            }
+            _ => out.push(part),
+        }
+    }
+    out
+}
+
+struct CutEnd {
+    gap: Gap,
+    bound: f32,
+    direction: f32,
+}
+
+impl CutEnd {
+    fn contains(&self, point: Point) -> bool {
+        (projection(point, self.gap) - self.bound).abs() < 0.001
+    }
+
+    fn outward(&self) -> Point {
+        Point::new(
+            self.gap.axis.x * self.direction,
+            self.gap.axis.y * self.direction,
+        )
+    }
+}
+
+fn cut_ends(primitive: &Primitive, points: &[Point], gaps: &[Gap]) -> Vec<CutEnd> {
+    gaps.iter()
+        .filter(|gap| on_rail(primitive, gap))
+        .flat_map(|&gap| {
+            let (lo, hi) = points
+                .iter()
+                .map(|p| projection(*p, gap))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), s| {
+                    (lo.min(s), hi.max(s))
+                });
+            [(gap.low, 1.), (gap.high, -1.)]
+                .into_iter()
+                .filter(move |(bound, _)| lo < *bound && *bound < hi)
+                .map(move |(bound, direction)| CutEnd {
+                    gap,
+                    bound,
+                    direction,
+                })
+        })
+        .collect()
+}
+
+fn round_outline(points: Vec<Point>, ends: &[CutEnd]) -> Primitive {
+    let mut commands = Vec::new();
+    commands.extend(points.first().copied().map(PathCommand::Move));
+    let mut rounded = false;
+    for (a, b) in crate::polygon::closed_edges(&points) {
+        if let Some(end) = ends.iter().find(|end| end.contains(a) && end.contains(b)) {
+            let reach = a.distance(b).min(end.gap.min) * 0.5;
+            commands.extend(cap(a, b, end.outward(), reach));
+            rounded = true;
+        } else {
+            commands.push(PathCommand::Line(b));
+        }
+    }
+    if rounded {
+        commands.push(PathCommand::Close);
+        filled_cap(commands)
+    } else {
+        Primitive::Polygon(points)
+    }
+}
+
+/// Two quarter arcs. Clearance already budgets the rear stroke's radius.
+fn cap(a: Point, b: Point, outward: Point, reach: f32) -> [PathCommand; 2] {
+    const CUBIC_QUARTER: f32 = 0.552_284_8;
+    let middle = a.lerp(b, 0.5);
+    let (x, y) = (outward.x * reach, outward.y * reach);
+    let tip = middle.offset(x, y);
+    let tangent = |p: Point| {
+        tip.offset(
+            (p.x - middle.x) * CUBIC_QUARTER,
+            (p.y - middle.y) * CUBIC_QUARTER,
+        )
+    };
+    [
+        PathCommand::Cubic(
+            a.offset(x * CUBIC_QUARTER, y * CUBIC_QUARTER),
+            tangent(a),
+            tip,
+        ),
+        PathCommand::Cubic(
+            tangent(b),
+            b.offset(x * CUBIC_QUARTER, y * CUBIC_QUARTER),
+            b,
+        ),
+    ]
+}
+
+fn filled_cap(commands: Vec<PathCommand>) -> Primitive {
+    Primitive::Path {
+        commands,
+        style: GraphicStyle {
+            width_pt: 0.,
+            fill: Some(crate::palette::Color::Ink),
+            ..Default::default()
+        },
+        filled: true,
+    }
+}
+#[cfg(test)]
+mod cage_tests;
 #[cfg(test)]
 mod tests;

@@ -34,7 +34,7 @@ fn generated_names_refresh_added_copy_notes_without_changing_calculation_or_snap
             .into(),
         )
     });
-    assert_eq!(plan.step_label(0), "2 methanal → 2-hydroxyethanal");
+    assert_eq!(step_label(&plan, 0), "2 methanal → 2-hydroxyethanal");
     assert_eq!(
         plan.notes[0],
         "Balanced by adding another copy of methanal to step 1."
@@ -50,7 +50,7 @@ fn generated_names_refresh_added_copy_notes_without_changing_calculation_or_snap
     );
     assert!(plan.current(&doc));
     assert_eq!(
-        plan.review_document(0, &doc).unwrap().reactions[0]
+        review_document(&plan, 0, &doc).unwrap().reactions[0]
             .reactants
             .len(),
         2

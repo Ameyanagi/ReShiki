@@ -28,10 +28,10 @@ async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
         (InspectorTab::Assistant, InspectorTab::Templates),
         (InspectorTab::Assistant, InspectorTab::Import),
     ] {
-        let controls: &[&str] = if page == InspectorTab::Names {
-            &["inspector-page-back"]
+        let controls: &[Option<&str>] = if page == InspectorTab::Names {
+            &[None]
         } else {
-            &["inspector-page-back", "inspector-page-close"]
+            &[Some("inspector-page-back"), Some("inspector-page-close")]
         };
         for &control in controls {
             let mut app = drawing();
@@ -45,11 +45,6 @@ async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
                     .iter()
                     .any(|node| node.id == "inspector-tab-Import")
             );
-            let selected = match parent {
-                InspectorTab::Import => InspectorTab::Templates,
-                InspectorTab::Assistant => InspectorTab::Properties,
-                _ => parent,
-            };
             for (tab, label) in [
                 ("Properties", "Properties"),
                 ("Predict", "Predict"),
@@ -61,30 +56,14 @@ async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
                     .iter()
                     .find(|node| node.id == format!("inspector-tab-{tab}"))
                     .expect("every parent tab remains available");
-                assert_eq!(
-                    node.checked,
-                    Some(node.id == format!("inspector-tab-{selected:?}"))
-                );
+                assert_eq!(node.checked, Some(false), "{tab} while {page:?} is open");
                 assert_eq!(node.name, format!("{label} tab"));
                 assert!(node.visible_bounds.is_some());
             }
-            for &id in controls {
-                let node = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
-                assert_eq!(node.role, reshiki::accessibility::Role::Button);
-                assert!(node.enabled && node.visible_bounds.is_some());
-                assert!(node.name.starts_with(if id.ends_with("back") {
-                    "Back to "
-                } else {
-                    "Close "
-                }));
-            }
             if page == InspectorTab::Names {
-                assert!(
-                    !snapshot
-                        .nodes
-                        .iter()
-                        .any(|node| node.id == "inspector-page-close")
-                );
+                for id in ["inspector-page-back", "inspector-page-close"] {
+                    assert!(!snapshot.nodes.iter().any(|node| node.id == id));
+                }
                 let import = snapshot
                     .nodes
                     .iter()
@@ -93,6 +72,15 @@ async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
                 assert_eq!(import.name, "Open SMILES import");
                 assert!(import.enabled && import.visible_bounds.is_some());
             } else {
+                for (id, prefix) in [
+                    ("inspector-page-back", "Back to "),
+                    ("inspector-page-close", "Close "),
+                ] {
+                    let node = snapshot.nodes.iter().find(|node| node.id == id).unwrap();
+                    assert_eq!(node.role, reshiki::accessibility::Role::Button);
+                    assert!(node.enabled && node.visible_bounds.is_some());
+                    assert!(node.name.starts_with(prefix));
+                }
                 let title = ui.text(&app, "Assistant");
                 let bounds = |id| {
                     snapshot
@@ -110,29 +98,36 @@ async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
                     assert!((bounds.center_y() - title.center_y()).abs() < 0.01);
                 }
             }
-            if parent == InspectorTab::Assistant {
-                assert!(snapshot.nodes.iter().any(
-                    |node| node.id == "inspector-page-back" && node.name == "Back to Assistant"
-                ));
+            if let Some(control) = control {
+                if parent == InspectorTab::Templates {
+                    assert!(
+                        snapshot
+                            .nodes
+                            .iter()
+                            .any(|node| node.id == "inspector-page-back"
+                                && node.name == "Back to Add")
+                    );
+                }
+                ui.focus_control(&mut app, control).await;
+                assert_eq!(ui.focused(&app), [control]);
+                ui.key(
+                    &mut app,
+                    Key::Named(Named::Enter),
+                    Code::Enter,
+                    Modifiers::empty(),
+                    None,
+                )
+                .await;
+            } else {
+                ui.key(
+                    &mut app,
+                    Key::Named(Named::Escape),
+                    Code::Escape,
+                    Modifiers::empty(),
+                    None,
+                )
+                .await;
             }
-            if parent == InspectorTab::Templates {
-                assert!(
-                    snapshot
-                        .nodes
-                        .iter()
-                        .any(|node| node.id == "inspector-page-back" && node.name == "Back to Add")
-                );
-            }
-            ui.focus_control(&mut app, control).await;
-            assert_eq!(ui.focused(&app), [control]);
-            ui.key(
-                &mut app,
-                Key::Named(Named::Enter),
-                Code::Enter,
-                Modifiers::empty(),
-                None,
-            )
-            .await;
             assert_eq!(app.inspector_tab, parent);
             assert!(app.inspector_open);
             ui.assert_unfocused(&app);
@@ -156,11 +151,13 @@ async fn inspector_pages_keep_tabs_and_named_back_close_controls() {
 }
 
 #[tokio::test]
-#[ignore = "Opt-in original Chemical names header and scrolling body"]
+#[ignore = "Opt-in Chemical names header and scrolling body"]
 async fn chemical_names_keeps_its_fixed_header_import_and_body_scroll() {
     let mut ui = Ui::new().await;
-    ui.viewport = Rectangle::with_size(Size::new(940., 620.));
+    let size = Size::new(940., 440.);
+    ui.viewport = Rectangle::with_size(size);
     let mut app = drawing();
+    let _ = app.update(Message::WindowSize(size));
     app.tab.selected.clear();
     open(&mut app, InspectorTab::Names);
     let title = ui.text(&app, "Chemical names");
@@ -168,16 +165,14 @@ async fn chemical_names_keeps_its_fixed_header_import_and_body_scroll() {
     let name = ui.text(&app, "NAME → STRUCTURE");
     let header = |ui: &mut Ui, app: &App| {
         let snapshot = ui.semantics(app);
-        ["inspector-page-back", "naming.import"].map(|id| {
-            snapshot
-                .nodes
-                .iter()
-                .find(|node| node.id == id)
-                .unwrap()
-                .bounds
-        })
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == "naming.import")
+            .unwrap()
+            .bounds
     };
-    let controls = header(&mut ui, &app);
+    let import = header(&mut ui, &app);
     let parse = |ui: &mut Ui, app: &App| {
         ui.semantics(app)
             .nodes
@@ -187,8 +182,8 @@ async fn chemical_names_keeps_its_fixed_header_import_and_body_scroll() {
             .bounds
     };
     let parse_before = parse(&mut ui, &app);
-    assert_eq!(controls[0].y, controls[1].y);
-    assert!(controls[0].y < title.y && title.y < intro.y && intro.y < name.y);
+    assert!((import.center_y() - title.center_y()).abs() < 0.01);
+    assert!(title.y < intro.y && intro.y < name.y);
     ui.run_task(
         &mut app,
         iced::widget::operation::scroll_to(
@@ -205,7 +200,7 @@ async fn chemical_names_keeps_its_fixed_header_import_and_body_scroll() {
         ui.text(&app, "Parse names locally, or confirm an online lookup."),
         intro
     );
-    assert_eq!(header(&mut ui, &app), controls);
+    assert_eq!(header(&mut ui, &app), import);
     assert!(parse(&mut ui, &app).y < parse_before.y);
     ui.focus_control(&mut app, "naming.import").await;
     ui.key(
@@ -274,8 +269,8 @@ async fn inspector_page_escape_unfocuses_the_field_before_returning() {
 }
 
 #[tokio::test]
-#[ignore = "Opt-in original Chemical names layout and selected structure target"]
-async fn chemical_names_structure_entry_keeps_original_order_and_selected_target() {
+#[ignore = "Opt-in Chemical names layout and selected structure target"]
+async fn chemical_names_structure_entry_starts_with_the_selected_target() {
     let mut ui = Ui::new().await;
     let mut app = drawing();
     let atoms = app.tab.selected.clone();
@@ -287,7 +282,7 @@ async fn chemical_names_structure_entry_keeps_original_order_and_selected_target
     let _ = app.update(Message::Naming(naming::Action::OpenPanel(atoms.clone())));
     let name = ui.text(&app, "NAME → STRUCTURE");
     let structure = ui.text(&app, "STRUCTURE → NAME");
-    assert!(name.y < structure.y);
+    assert!(structure.y < name.y);
     assert_eq!(app.tab.selected, atoms);
     let snapshot = ui.semantics(&app);
     let generate = snapshot
@@ -300,6 +295,6 @@ async fn chemical_names_structure_entry_keeps_original_order_and_selected_target
     let task = app.update(Message::InspectorAction(inspector::Action::BackPage));
     ui.run_task(&mut app, task).await;
     assert_eq!(app.inspector_tab, InspectorTab::Names);
-    assert!(ui.text(&app, "NAME → STRUCTURE").y < ui.text(&app, "STRUCTURE → NAME").y);
+    assert!(ui.text(&app, "STRUCTURE → NAME").y < ui.text(&app, "NAME → STRUCTURE").y);
     assert_eq!(app.tab.selected, atoms);
 }

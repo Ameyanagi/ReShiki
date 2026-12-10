@@ -5,7 +5,6 @@ use iced::Task;
 use reshiki::{
     document::Document,
     qcdata::{CalcResult, TransitionStateId, XtbMethod},
-    reactions::ts_plan,
     science::Stored,
 };
 use std::sync::Arc;
@@ -30,9 +29,11 @@ pub(super) fn linked_pair<'a>(
 }
 
 fn source(doc: &Document, arrow: u64, id: TransitionStateId) -> Option<&Stored> {
+    // A forming-bond scan also records a path but is never a refinement source.
     doc.science.results.iter().rev().find(|stored| {
-        saved_search(&stored.result)
-            .is_some_and(|s| s.arrow == Some(arrow) && s.method == XtbMethod::Gfn2Xtb)
+        super::is_ts(&stored.result)
+            && saved_search(&stored.result)
+                .is_some_and(|s| s.arrow == Some(arrow) && s.method == XtbMethod::Gfn2Xtb)
             && stored.result.transition_state_id() == Some(id)
     })
 }
@@ -78,7 +79,7 @@ impl App {
         let Some(frame) = self.tab.doc.science.frame(&stored.result.frame) else {
             return Task::none();
         };
-        let Ok(plan) = ts_plan::plan_for_review(&self.tab.doc, arrow) else {
+        let Ok(plan) = super::review::current_plan(&self.tab.doc, arrow) else {
             return Task::none();
         };
         self.xtb_ts_begin(
@@ -86,7 +87,7 @@ impl App {
             plan,
             reshiki_optimize::ts::TsOptions::default().images,
             (frame.charge, frame.multiplicity - 1),
-            self.tab.xtb.ts_card.free_energy,
+            (self.tab.xtb.ts_card.free_energy, None),
             Some(Retry::Gxtb(parent)),
         )
     }

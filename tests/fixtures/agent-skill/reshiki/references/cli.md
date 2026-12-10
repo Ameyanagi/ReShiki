@@ -7,20 +7,21 @@ Experimental: ReShiki's agent tools, schemas and results may change between rele
 Usage: reshiki --cli <command> [options]
 
 Commands:
-  convert       Convert a structure or drawing to another file format
-  render        Render a preview image of a structure or drawing
-  compose       Lay out an assistant Proposal (JSON) and write it as a file
-  analyze       Print molecular properties as one JSON line
-  predict-nmr   Print predicted NMR shifts as one JSON line
-  read-output   Print quantum chemistry job summaries and calculated values as one JSON line
-  export-input  Write a quantum-chemistry input from an XYZ structure
-  name          Print the systematic name of a structure
-  pieces        Check or render equipment piece files
-  info          Print versions, limits and formats as one JSON line
-  tools         Print the agent tool catalog as one JSON line
-  schema        Print a JSON Schema: reshiki --cli schema proposal
-  skill         Write an Agent Skill folder that teaches AI agents to use ReShiki
-  help          Show this help, or a command's help: reshiki --cli help <command>
+  convert         Convert a structure or drawing to another file format
+  render          Render a preview image of a structure or drawing
+  render-orbital  Render a molecular orbital surface to SVG or PNG
+  compose         Lay out an assistant Proposal (JSON) and write it as a file
+  analyze         Print molecular properties as one JSON line
+  predict-nmr     Print predicted NMR shifts as one JSON line
+  read-output     Print quantum chemistry job summaries and calculated values as one JSON line
+  export-input    Write a quantum-chemistry input from an XYZ structure
+  name            Print the systematic name of a structure
+  pieces          Check or render equipment piece files
+  info            Print versions, limits and formats as one JSON line
+  tools           Print the agent tool catalog as one JSON line
+  schema          Print a JSON Schema: reshiki --cli schema proposal
+  skill           Write an Agent Skill folder that teaches AI agents to use ReShiki
+  help            Show this help, or a command's help: reshiki --cli help <command>
 
 -- ends the options.
 
@@ -35,7 +36,8 @@ Examples:
 
 Output:
   stdout carries only the result: a file, a text report, one JSON line, or one receipt
-  line with --receipt. With -o FILE and no --receipt it stays empty.
+  line with --receipt. With -o FILE and no --receipt it stays empty, except
+  render-orbital, which prints one JSON line after writing the image.
   Warnings and errors go to stderr.
 
 Exit status:
@@ -139,6 +141,40 @@ Options:
   --force      Replace OUTPUT if it exists; otherwise that is an error.
 ```
 
+## reshiki --cli render-orbital
+
+```text
+Experimental: ReShiki's agent tools, schemas and results may change between releases.
+Usage: reshiki --cli render-orbital FILE -o OUT.svg|OUT.png [--force]
+    [--orbital NAME] [--spin alpha|beta] [--iso X] [--result N]
+    [--rotation W,X,Y,Z] [--theme light|dark] [--background #rrggbb] [--size PX]
+    [--method gfn2|gxtb] [--charge N] [--uhf N] [--alpb NAME]
+
+Draw one orbital from a single-geometry .rsk result or calculate the first
+frame of an XYZ file with xTB. The calculation options --method, --charge,
+--uhf and --alpb apply only to XYZ input. When a saved xTB result has no
+coefficient rows, xTB recomputes them. Stored rows render in any build.
+
+After writing the image, print one JSON line with file, orbital, spin,
+energy_ev, iso and recomputed.
+
+Options:
+  -o OUT               Write to a .svg or .png file (required).
+  --force              Replace the output file if it exists.
+  --orbital NAME       HOMO (default), LUMO, HOMO-n, LUMO+n or a 1-based MO number.
+  --spin SPIN          For an open shell, select alpha (default) or beta.
+  --iso X              Surface isovalue from 0.005 to 0.2 (default 0.05).
+  --result N           Zero-based result index in a .rsk (default first result with orbital coefficients).
+  --rotation W,X,Y,Z   Nonzero view quaternion, normalized before drawing (default identity).
+  --theme THEME        Use light (default) or dark drawing colors.
+  --background #rrggbb Paint a background color (default transparent).
+  --size PX            PNG edge length, 1 to 4096 pixels (default 1200).
+  --method METHOD      For XYZ input, use gfn2 (default) or gxtb.
+  --charge N           Set the molecular charge (default 0).
+  --uhf N              Set unpaired electrons (default from valence count).
+  --alpb NAME          Use the ALPB solvent model.
+```
+
 ## reshiki --cli compose
 
 ```text
@@ -233,6 +269,7 @@ Reads at most max_text_bytes (16777216 bytes).
 Experimental: ReShiki's agent tools, schemas and results may change between releases.
 Usage: reshiki --cli export-input INPUT.xyz --program gaussian|orca|gamess|xyz
                                   [--job JOB] [--template N|--method M --basis B]
+                                  [--refinement-method M] [--refinement-basis B]
                                   [--charge C] [--multiplicity M] [--cores N]
                                   [--memory-gb G] [--title T] [--extra TEXT]
                                   [--reactant R.xyz] [--product P.xyz] [--hessian H.hess]
@@ -249,10 +286,12 @@ must have the same index in every structure.
 
 Options:
   --program PROGRAM   gaussian, orca, gamess or xyz. Required.
-  --job JOB           single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc or neb-ts.
-  --template N        Built-in template, 1 to 3.
+  --job JOB           single-point, optimize, opt-freq, transition-state (ts), qst2, qst3, irc, neb-ts, excited-states, frequencies, stability, nmr, hirshfeld, nbo, nbo7 or two-level.
+  --template N        Built-in template, 1 to 3. The default depends on the program.
   --method M          Method, given with --basis.
   --basis B           Basis; empty for an ORCA composite method.
+  --refinement-method M Method for the single-point step in --job two-level.
+  --refinement-basis B Basis for the single-point step in --job two-level.
   --charge C          Total charge.
   --multiplicity M    2S + 1.
   --cores N           Cores (8).

@@ -13,9 +13,9 @@ def request(operation, **kwargs):
 
 class DrawingStyleTests(unittest.TestCase):
     def test_stereochemistry_options_keep_legacy_defaults_and_roundtrip_cdxml(self):
-        self.assertEqual(drawing_styles.checked(), drawing_styles.DEFAULT)
+        self.assertEqual(drawing_styles.checked(), drawing_styles.LEGACY_DEFAULT)
         explicit = {field: default for field, _, default in drawing_styles.STEREO_OPTIONS}
-        self.assertEqual(drawing_styles.checked(explicit), drawing_styles.DEFAULT)
+        self.assertEqual(drawing_styles.checked(explicit), drawing_styles.LEGACY_DEFAULT)
         doc, _ = self.styled()
         for field, _, default in drawing_styles.STEREO_OPTIONS:
             doc["drawing_style"][field] = not default

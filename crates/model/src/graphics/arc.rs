@@ -122,7 +122,10 @@ impl Graphic {
     pub fn edit_points(&self) -> Vec<Point> {
         if matches!(
             self.kind,
-            GraphicKind::TlcPlate | GraphicKind::MoDiagram | GraphicKind::EnergyProfile
+            GraphicKind::TlcPlate
+                | GraphicKind::MoDiagram
+                | GraphicKind::EnergyProfile
+                | GraphicKind::PathAnimation
         ) {
             return vec![];
         }

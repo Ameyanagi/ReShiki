@@ -5,7 +5,7 @@
 use crate::canvas::{Camera, World, layered};
 use iced::advanced::image::Handle;
 use iced::widget::canvas;
-use iced::{Point, Rectangle, Size};
+use iced::{Point, Rectangle, Size, Vector};
 use reshiki::scene::{self, Primitive};
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -30,7 +30,9 @@ const MARGIN: f32 = 1.;
 /// Rendered tiles by content key: the image, its bytes and when last drawn.
 #[derive(Default)]
 struct Cache {
-    tiles: HashMap<u64, (Handle, usize, u64)>,
+    /// Each image's handle, bytes, when it last showed and its owner: the
+    /// box that drew it, else 0.
+    tiles: HashMap<u64, (Handle, usize, u64, u64)>,
     bytes: usize,
     clock: u64,
 }
@@ -39,24 +41,28 @@ impl Cache {
     fn get(
         &mut self,
         key: u64,
+        owner: u64,
         size: [u32; 2],
         render: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Option<Handle> {
         self.clock += 1;
         if let Some(tile) = self.tiles.get_mut(&key) {
+            // It now belongs to whoever drew it last.
             tile.2 = self.clock;
+            tile.3 = owner;
             return Some(tile.0.clone());
         }
         let pixels = render()?;
         let bytes = pixels.len();
         let handle = Handle::from_rgba(size[0], size[1], pixels);
-        self.tiles.insert(key, (handle.clone(), bytes, self.clock));
+        self.tiles
+            .insert(key, (handle.clone(), bytes, self.clock, owner));
         self.bytes += bytes;
         while self.bytes > BUDGET {
             let Some(oldest) = self.tiles.iter().min_by_key(|(_, t)| t.2).map(|(k, _)| *k) else {
                 break;
             };
-            if let Some((_, bytes, _)) = self.tiles.remove(&oldest) {
+            if let Some((_, bytes, ..)) = self.tiles.remove(&oldest) {
                 self.bytes -= bytes;
             }
         }
@@ -66,7 +72,7 @@ impl Cache {
 
 thread_local! {
     static TILES: RefCell<Cache> = RefCell::default();
-    // Paper frames release TILES when no model is present on the drawing.
+    static HAS_RASTER_RUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     // Result-panel thumbnails keep their small cache independently.
     static MODEL_IMAGES: RefCell<Cache> = RefCell::default();
     static SAMPLES: std::cell::Cell<f32> = const { std::cell::Cell::new(OVERSAMPLE) };
@@ -82,10 +88,36 @@ thread_local! {
 /// the same SVG path as its canvas tiles and figure exports.
 #[derive(Clone, Debug)]
 pub(crate) struct ModelImage {
-    run: std::rc::Rc<[Primitive]>,
+    run: std::sync::Arc<[Primitive]>,
     lo: World,
     hi: World,
     key: u64,
+    /// Device pixels per logical pixel.
+    oversample: f32,
+    /// The box that drew it, whose cached pixels go with it; 0 for none.
+    owner: u64,
+}
+
+/// Drop the cached pixels of every image `owner` drew: a box whose tab is
+/// left keeps nothing in the shared cache.
+pub(crate) fn forget_model_images(owner: u64) {
+    MODEL_IMAGES.with_borrow_mut(|cache| {
+        let mut freed = 0;
+        cache.tiles.retain(|_, (_, bytes, _, of)| {
+            let keep = *of != owner;
+            if !keep {
+                freed += *bytes;
+            }
+            keep
+        });
+        cache.bytes -= freed;
+    });
+}
+
+/// How many cached images `owner` drew.
+#[cfg(all(test, feature = "xtb"))]
+pub(crate) fn model_images_of(owner: u64) -> usize {
+    MODEL_IMAGES.with_borrow(|cache| cache.tiles.values().filter(|t| t.3 == owner).count())
 }
 
 impl ModelImage {
@@ -104,7 +136,58 @@ impl ModelImage {
             lo,
             hi,
             key: hasher.finish(),
+            oversample: OVERSAMPLE,
+            owner: 0,
         }
+    }
+
+    /// Drawn by the box `owner`, which drops its cached pixels on leaving.
+    pub(crate) fn owned(mut self, owner: u64) -> Self {
+        self.owner = owner;
+        self
+    }
+
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn owner(&self) -> u64 {
+        self.owner
+    }
+
+    /// Rasterize into the shared cache at one point per drawing unit, as a
+    /// draw does; whether it made pixels.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn rasterize(&self, theme: reshiki::canvas_theme::CanvasTheme) -> bool {
+        self.cached(1., theme).is_some()
+    }
+
+    /// Whether `other` is this very image, not one drawn again.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.run, &other.run)
+    }
+
+    /// About the bytes its primitives hold, their heap included: what a
+    /// cache of images counts against its budget.
+    pub(crate) fn bytes(&self) -> usize {
+        self.run.iter().map(held).sum()
+    }
+
+    /// What the image shows.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn primitives(&self) -> &[Primitive] {
+        &self.run
+    }
+
+    /// Raster pixels per point it draws at: 2, or 1 while dragged round.
+    #[cfg(all(test, feature = "xtb"))]
+    pub(crate) fn oversample(&self) -> f32 {
+        self.oversample
+    }
+
+    /// Rasterized at the turning resolution while the image is dragged
+    /// round: a quarter of the pixels, sharp again once it stops.
+    pub(crate) fn turning(mut self) -> Self {
+        self.oversample = TURNING;
+        self
     }
 
     /// Draw at `origin`, with `scale` logical pixels per drawing unit.
@@ -115,7 +198,26 @@ impl ModelImage {
         scale: f32,
         theme: reshiki::canvas_theme::CanvasTheme,
     ) {
-        let raster_scale = scale * OVERSAMPLE;
+        let Some((handle, width, height)) = self.cached(scale, theme) else {
+            return;
+        };
+        frame.draw_image(
+            Rectangle::new(
+                origin,
+                Size::new(width / self.oversample, height / self.oversample),
+            ),
+            canvas::Image::new(handle),
+        );
+    }
+
+    /// The image's pixels at `scale`, from the shared cache or rasterized
+    /// into it, with their width and height.
+    fn cached(
+        &self,
+        scale: f32,
+        theme: reshiki::canvas_theme::CanvasTheme,
+    ) -> Option<(Handle, f32, f32)> {
+        let raster_scale = scale * self.oversample;
         let width = ((self.hi.x - self.lo.x) * raster_scale).ceil();
         let height = ((self.hi.y - self.lo.y) * raster_scale).ceil();
         if !raster_scale.is_finite()
@@ -123,7 +225,7 @@ impl ModelImage {
             || !(1. ..=4096.).contains(&width)
             || !(1. ..=4096.).contains(&height)
         {
-            return;
+            return None;
         }
         let size = [width as u32, height as u32];
         let mut hasher = DefaultHasher::new();
@@ -132,36 +234,108 @@ impl ModelImage {
         size.hash(&mut hasher);
         theme.is_dark().hash(&mut hasher);
         let render = || pixels_on(&self.run, self.lo, raster_scale, size[0], size[1], theme);
-        let Some(handle) =
-            MODEL_IMAGES.with_borrow_mut(|cache| cache.get(hasher.finish(), size, render))
-        else {
-            return;
-        };
-        frame.draw_image(
-            Rectangle::new(origin, Size::new(width / OVERSAMPLE, height / OVERSAMPLE)),
-            canvas::Image::new(handle),
-        );
+        MODEL_IMAGES
+            .with_borrow_mut(|cache| cache.get(hasher.finish(), self.owner, size, render))
+            .map(|handle| (handle, width, height))
     }
 }
 
-/// Set up the paper's next frame of `doc`: models render coarser while one
-/// turns or morphs, and with no tiled paint the tiles are let go.
+/// The bytes `primitive` holds, its heap included, every vector at its
+/// capacity: what a cache of images counts against its budget.
+fn held(primitive: &Primitive) -> usize {
+    use reshiki::scene::{Contact, EllipsoidSection, SurfaceFill, SurfaceGroup, SurfaceStroke};
+    use std::mem::size_of;
+    fn vec<T>(v: &Vec<T>) -> usize {
+        v.capacity() * size_of::<T>()
+    }
+    fn runs(v: &Vec<Vec<World>>) -> usize {
+        vec(v) + v.iter().map(vec).sum::<usize>()
+    }
+    let all = |v: &Vec<Primitive>| {
+        (v.capacity() - v.len()) * size_of::<Primitive>() + v.iter().map(held).sum::<usize>()
+    };
+    size_of::<Primitive>()
+        + match primitive {
+            Primitive::Clip { primitives, .. }
+            | Primitive::Rotated { primitives, .. }
+            | Primitive::Halo { primitives, .. } => all(primitives),
+            Primitive::MoLevel { level, primitives } => {
+                size_of_val(level.as_ref()) + level.label.capacity() + all(primitives)
+            }
+            Primitive::Opacity { primitive, .. } => held(primitive),
+            // Only its handle: the boxes that count their images (IRC and
+            // vibration) draw a model alone, which holds no pictures.
+            Primitive::Picture(_) => size_of::<reshiki::graphics::Graphic>(),
+            Primitive::Path { commands, .. } | Primitive::Glow { commands, .. } => vec(commands),
+            Primitive::Gradient {
+                commands, stops, ..
+            } => vec(commands) + vec(stops),
+            Primitive::Polyline { points, .. } | Primitive::Polygon(points) => vec(points),
+            Primitive::ShadedPolygon { points, stops, .. } => vec(points) + vec(stops),
+            Primitive::Text { text, .. } => text.capacity(),
+            Primitive::Sphere { stops, contact, .. } => {
+                vec(stops)
+                    + contact.as_deref().map_or(0, |c: &Contact| {
+                        size_of::<Contact>() + runs(&c.region) + runs(&c.rim) + runs(&c.seams)
+                    })
+            }
+            Primitive::Ellipsoid { stops, section, .. } => {
+                vec(stops)
+                    + section
+                        .as_ref()
+                        .map_or(0, |s: &EllipsoidSection| vec(&s.octant) + runs(&s.arcs))
+            }
+            Primitive::ShadedQuad { cap, stops, .. } => vec(cap) + vec(stops),
+            Primitive::Contour { polygons, .. } => runs(polygons),
+            Primitive::Surface { groups } => {
+                vec(groups)
+                    + groups
+                        .iter()
+                        .map(|g: &SurfaceGroup| {
+                            vec(&g.fills)
+                                + vec(&g.strokes)
+                                + g.fills
+                                    .iter()
+                                    .map(|f: &SurfaceFill| {
+                                        vec(&f.region)
+                                            + vec(&f.tones)
+                                            + f.tones.iter().map(|(t, _)| vec(t)).sum::<usize>()
+                                    })
+                                    .sum::<usize>()
+                                + g.strokes
+                                    .iter()
+                                    .map(|s: &SurfaceStroke| vec(&s.paths))
+                                    .sum::<usize>()
+                        })
+                        .sum::<usize>()
+            }
+            Primitive::Line(..) | Primitive::Wire { .. } | Primitive::Card { .. } => 0,
+        }
+}
+
+/// Models render coarser while one turns or morphs.
 pub(in crate::canvas) fn begin(doc: &reshiki::document::Document) {
-    use reshiki::models3d::Display;
+    HAS_RASTER_RUN.set(false);
     let turning = doc.models.iter().any(|m| m.turning);
     let moving = turning || doc.models.iter().any(|m| m.morph.is_some_and(|t| t < 1.));
     ROTATING.set(turning);
     SAMPLES.set(if moving { TURNING } else { OVERSAMPLE });
-    if doc.models.iter().all(|m| m.display == Display::TwoD)
-        && !reshiki::graphics::tiled(doc)
-        && !doc.graphics.iter().any(|g| g.table.is_some())
-    {
-        TILES.take();
-    }
 }
 
-/// End the paper's frame: other drawings render sharp.
+/// Draw a moving path animation's ink at the turning resolution, so a
+/// played loop stays in the tile cache; the rest of the paper stays sharp.
+pub(in crate::canvas) fn coarse(draw: impl FnOnce()) {
+    let samples = SAMPLES.replace(TURNING);
+    draw();
+    SAMPLES.set(samples);
+}
+
+/// Release the paper cache after a vector-only frame. Figure thumbnails and
+/// clipped content also draw raster runs, even with no visible model frame.
 pub(in crate::canvas) fn end() {
+    if !HAS_RASTER_RUN.get() {
+        TILES.take();
+    }
     SAMPLES.set(OVERSAMPLE);
     ROTATING.set(false);
 }
@@ -539,9 +713,11 @@ impl PreparedRun {
         camera: Camera,
         bounds: Rectangle,
         opacity: f32,
+        drag_origin: Option<Camera>,
     ) {
+        HAS_RASTER_RUN.set(true);
         let tiles = self.plan(camera, bounds, frame.canvas_theme());
-        draw_tiles(frame, run, &tiles, camera, bounds, opacity);
+        draw_tiles(frame, run, &tiles, camera, bounds, opacity, drag_origin);
     }
 }
 
@@ -569,7 +745,19 @@ pub(in crate::canvas) fn draw(
     bounds: Rectangle,
     opacity: f32,
 ) {
-    PreparedRun::new(run).draw(frame, run, camera, bounds, opacity);
+    PreparedRun::new(run).draw(frame, run, camera, bounds, opacity, None);
+}
+
+/// All tiles in a run use one sample grid. Software image positions are
+/// integral in sample space, so round the drag delta once for the whole run.
+fn tile_anchor(origin: Point, delta: Vector, samples: f32, software: bool) -> Point {
+    let snap = |v: f32| (v * samples).round() / samples;
+    let delta = if software {
+        Vector::new(snap(delta.x), snap(delta.y))
+    } else {
+        delta
+    };
+    Point::new(snap(origin.x), snap(origin.y)) + delta
 }
 
 fn draw_tiles(
@@ -579,6 +767,7 @@ fn draw_tiles(
     camera: Camera,
     bounds: Rectangle,
     opacity: f32,
+    drag_origin: Option<Camera>,
 ) {
     let oversample = SAMPLES.get();
     let scale = camera.zoom * oversample;
@@ -592,13 +781,17 @@ fn draw_tiles(
     let Some([ox, oy, ..]) = tiles.first().map(|tile| tile.rect) else {
         return;
     };
-    // Snapped to whole device pixels once, so the tiles are not resampled
-    // and meet exactly.
     let world = |x: i64, y: i64| World::new(x as f32 / scale, y as f32 / scale);
-    let anchor = camera.screen(world(ox, oy), bounds);
-    let anchor = Point::new(
-        (anchor.x * oversample).round() / oversample,
-        (anchor.y * oversample).round() / oversample,
+    let start = drag_origin.unwrap_or(camera);
+    let delta = Vector::new(
+        (start.center.x - camera.center.x) * camera.zoom,
+        (start.center.y - camera.center.y) * camera.zoom,
+    );
+    let anchor = tile_anchor(
+        start.screen(world(ox, oy), bounds),
+        delta,
+        oversample,
+        frame.uses_tiny_skia(),
     );
     let logical = |v: i64| v as f32 / oversample;
     frame.split();
@@ -617,15 +810,17 @@ fn draw_tiles(
                 theme,
             )
         };
-        let Some(handle) = TILES.with_borrow_mut(|cache| cache.get(tile.key, size, render)) else {
+        let Some(handle) = TILES.with_borrow_mut(|cache| cache.get(tile.key, 0, size, render))
+        else {
             continue;
         };
-        frame.draw_image(
+        frame.draw_tile(
             Rectangle::new(
                 anchor + iced::Vector::new(logical(x0 - ox), logical(y0 - oy)),
                 Size::new(logical(x1 - x0), logical(y1 - y0)),
             ),
             canvas::Image::new(handle).opacity(opacity),
+            oversample,
         );
     }
     frame.split();

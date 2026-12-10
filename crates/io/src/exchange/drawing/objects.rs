@@ -782,7 +782,7 @@ impl Writer<'_> {
                 }
             }
             let mut parsed = Vec::new();
-            for part in parts {
+            for mut part in parts {
                 // Scene-created fill pieces have no stroke. Their original
                 // orbital boundary is exported separately, so clipping edges
                 // must not acquire an artificial outline.
@@ -792,7 +792,11 @@ impl Writer<'_> {
                 }
                 checked_style.validate().map_err(invalid)?;
                 if part.style.pattern == LinePattern::Dotted {
-                    return Err(invalid("Dotted graphics require native or image export"));
+                    if g.kind != GraphicKind::EnergyProfile {
+                        return Err(invalid("Dotted graphics require native or image export"));
+                    }
+                    // ChemDraw curves have a dashed mode but no dotted mode.
+                    part.style.pattern = LinePattern::Dashed;
                 }
                 self.spend(part.commands.len())?;
                 let commands = super::compound_fill::explicit_subpaths(&part.commands);

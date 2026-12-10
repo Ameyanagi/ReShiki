@@ -66,6 +66,7 @@ fn nodes_use_native_version_35_and_external_metadata_is_validated() {
         arrows: vec![arrow.clone()],
         ..Document::default()
     };
+    doc.drawing_style = crate::style::DrawingStyle::legacy_default();
     assert_eq!(doc.file_version(), 35);
     let bytes = doc.file_json().unwrap();
     let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

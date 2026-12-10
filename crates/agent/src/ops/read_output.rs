@@ -134,6 +134,7 @@ fn kind(kind: JobKind) -> &'static str {
         JobKind::Optimization => "optimization",
         JobKind::Frequencies => "frequencies",
         JobKind::Scan => "scan",
+        JobKind::ExcitedStates => "excited_states",
         JobKind::Other => "other",
     }
 }

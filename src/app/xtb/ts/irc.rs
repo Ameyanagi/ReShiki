@@ -13,6 +13,7 @@ use std::sync::{Arc, Weak};
 
 pub(crate) mod controls;
 pub(crate) mod focus;
+pub(crate) mod viewer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
@@ -37,6 +38,7 @@ pub(in crate::app::xtb) struct Playback {
 impl App {
     pub(in crate::app) fn xtb_irc_leave(&mut self) {
         self.tab.xtb.palette.irc_playback = None;
+        self.tab.xtb.palette.irc_viewer.leave();
     }
 
     pub(super) fn xtb_profile(&self, result: &CalcResult) -> Profile {
@@ -104,6 +106,14 @@ impl App {
         Some(self.tab.xtb.palette.irc_playback.as_ref()?.position.frame)
     }
 
+    /// The one frame the scrubber, readout and box show: Animate IRC's, else the saddle.
+    pub(in crate::app::xtb) fn xtb_irc_shown_frame(&self) -> Option<usize> {
+        self.xtb_irc_frame().or_else(|| {
+            let path = saved(&self.xtb_shown()?.stored.result)?;
+            Some(path.ts_index.min(path.steps().checked_sub(1)?))
+        })
+    }
+
     fn xtb_new_irc_playback(&self) -> Option<Playback> {
         if self.xtb_running() {
             return None;
@@ -111,7 +121,9 @@ impl App {
         let shown = self.xtb_shown().filter(|s| !s.stale)?;
         let path = saved(&shown.stored.result)
             .filter(|_| self.xtb_profile(&shown.stored.result) == Profile::Irc)?;
-        let frame = path.frame(0)?;
+        // Animate IRC starts where the box and scrubber already are: the saddle.
+        let start = path.ts_index.min(path.steps().checked_sub(1)?);
+        let frame = path.frame(start)?;
         let doc = shown.atoms.iter().flatten().next().and_then(|&atom| {
             let mut doc = super::super::preview(&self.tab.doc, atom, &frame.positions_angstrom)?;
             super::preview_endpoint_image(&mut doc, shown.atoms, shown.input, &frame).ok()?;
@@ -125,6 +137,7 @@ impl App {
             Some(doc)
         });
         let mut position = Position::default();
+        position.frame = start;
         position.playing = path.steps() > 1;
         Some(Playback {
             result: Arc::downgrade(&shown.stored.result),
@@ -196,7 +209,7 @@ impl App {
         if self.xtb_irc_playing() {
             return;
         }
-        let current = self.xtb_irc_frame().unwrap_or(0);
+        let current = self.xtb_irc_shown_frame().unwrap_or(0);
         self.xtb_seek_irc(current.saturating_add_signed(direction as isize));
     }
 
@@ -240,10 +253,20 @@ impl App {
         let path = saved(result).filter(|path| path.has_frames())?;
         let reference = optimized_reactant_energy(result)?;
         let source = self.xtb_ts_export_source(result, shown.arrow)?;
-        let doc = self
+        let mut doc = self
             .xtb_irc_preview()
             .cloned()
             .or_else(|| self.xtb_new_irc_playback().map(|p| p.doc))?;
+        // A path orbital belongs to one sample; the GIF moves through every frame.
+        for model in &mut doc.models {
+            if model.surface.as_ref().is_some_and(|f| {
+                f.orbital
+                    .result
+                    .starts_with(reshiki::models3d::surface::draw::PATH_ORBITAL)
+            }) {
+                model.surface = None;
+            }
+        }
         let atom = shown.atoms.iter().flatten().next()?;
         let model = doc
             .models
@@ -305,6 +328,32 @@ impl App {
             ))),
             None => Task::none(),
         }
+    }
+}
+
+impl App {
+    /// The playback model, with the path orbital the box draws on it.
+    pub(in crate::app) fn xtb_irc_model(&self) -> Option<&reshiki::models3d::Model3d> {
+        self.xtb_irc_preview()?;
+        let playback = self.tab.xtb.palette.irc_playback.as_ref()?;
+        let atom = playback.atoms.iter().flatten().next()?;
+        playback
+            .doc
+            .models
+            .iter()
+            .find(|model| model.linked_atoms.contains(atom))
+    }
+
+    /// The playback model while the IRC preview is shown, for a path orbital on it.
+    pub(in crate::app) fn xtb_irc_model_mut(&mut self) -> Option<&mut reshiki::models3d::Model3d> {
+        self.xtb_irc_preview()?;
+        let playback = self.tab.xtb.palette.irc_playback.as_mut()?;
+        let atom = playback.atoms.iter().flatten().next()?;
+        playback
+            .doc
+            .models
+            .iter_mut()
+            .find(|model| model.linked_atoms.contains(atom))
     }
 }
 

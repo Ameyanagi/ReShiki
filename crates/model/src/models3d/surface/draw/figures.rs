@@ -1,6 +1,6 @@
 use super::*;
 use crate::canvas_theme::CanvasTheme;
-use crate::document::CALCULATIONS;
+use crate::document::{CALCULATIONS, MO_LAYOUT_STYLES};
 use crate::graphics::{Graphic, GraphicStyle, MoDiagram, MoPicture};
 use crate::models3d::{
     Labels, balls_and_sticks, frame, primitives,
@@ -42,6 +42,7 @@ pub(super) fn place(model: &mut Model3d, result: &CalcResult) {
             result: science::result_key(result),
             spin: Spin::Alpha,
             index: 0,
+            localized: false,
         },
         iso: 0.05,
         look: Look::new(Fill::Solid, false, 100).unwrap(),
@@ -132,11 +133,66 @@ fn mo_diagram_document() -> Document {
     doc
 }
 
+/// Whether the diagram's HOMO label is drawn, inside its level's group.
+fn draws_homo_label(doc: &Document) -> bool {
+    crate::scene::primitives(doc).iter().any(|primitive| {
+        matches!(primitive, Primitive::MoLevel { primitives, .. } if primitives.iter().any(
+            |p| matches!(p, Primitive::Text { text, .. } if text.starts_with("HOMO"))
+        ))
+    })
+}
+
 fn mo_surfaces(doc: &Document) -> usize {
     crate::scene::primitives(doc)
         .iter()
         .filter(|primitive| matches!(primitive, Primitive::Surface { .. }))
         .count()
+}
+
+#[test]
+fn legacy_conversion_resigns_only_matching_orbital_views() {
+    let _guard = lock_registry();
+    let original = Document::from_json(include_bytes!(
+        "../../../../../../tests/fixtures/canvas-performance/placed-figures.rsk"
+    ))
+    .unwrap();
+    assert!(original.models[0].generated.is_none());
+    assert_eq!(mo_surfaces(&original), 4);
+    for rotated in [false, true] {
+        let mut edited = original.clone();
+        edited.canvas_theme = CanvasTheme::Dark;
+        if rotated {
+            let model = &mut edited.models[0];
+            model.rotation = crate::models3d::turn(model.rotation, 50., 30., false);
+        }
+        let diagram = edited.graphics.iter().find(|g| g.mo.is_some()).unwrap().id;
+        edited.translate(&[diagram], 24., 8.);
+        let _ = crate::transaction::reconcile(&mut edited, original.clone()).unwrap();
+        assert!(edited.models[0].generated.is_some());
+        assert_eq!(mo_surfaces(&edited), if rotated { 0 } else { 4 });
+        for (before, after) in original.graphics.iter().zip(&edited.graphics) {
+            let Some(before) = before.mo.as_ref() else {
+                continue;
+            };
+            for (before, after) in before.pictures.iter().zip(after.mo_picture_models(&edited)) {
+                let saved = before.figure.snapshot.as_ref().unwrap();
+                let converted = after.surface.as_ref().unwrap().snapshot.as_ref().unwrap();
+                assert_eq!(converted.shapes, saved.shapes);
+                if rotated {
+                    assert_eq!(
+                        converted.view, saved.view,
+                        "stale snapshots keep their original key"
+                    );
+                } else {
+                    assert_ne!(converted.view, saved.view);
+                    assert_eq!(
+                        converted.view,
+                        view_signature_on(&edited, &after, CanvasTheme::Light)
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn register_mo_picture(doc: &Document, index: usize) {
@@ -163,7 +219,7 @@ fn mo_diagram_pictures_draw_with_an_unsupported_source_style() {
 fn mo_diagram_pictures_draw_live_and_saved_after_reopening() {
     let _guard = lock_registry();
     let doc = mo_diagram_document();
-    assert_eq!(doc.file_version(), CALCULATIONS);
+    assert_eq!(doc.file_version(), MO_LAYOUT_STYLES);
     assert_eq!(mo_surfaces(&doc), 0);
     register_mo_picture(&doc, 0);
     assert_eq!(mo_surfaces(&doc), 1);
@@ -211,9 +267,7 @@ fn mo_diagram_pictures_draw_live_and_saved_after_reopening() {
     let mut stale = reopened.clone();
     stale.atoms[0].isotope = 13;
     assert_eq!(mo_surfaces(&stale), 0);
-    assert!(crate::scene::primitives(&stale).iter().any(|primitive| {
-        matches!(primitive, Primitive::Text { text, .. } if text.starts_with("HOMO"))
-    }));
+    assert!(draws_homo_label(&stale));
     let mut missing = reopened;
     missing.science.results.clear();
     assert_eq!(mo_surfaces(&missing), 0);
@@ -341,6 +395,7 @@ fn mo_diagram_current_refreshes_each_picture_in_its_own_slot() {
     let stale = &mut doc.graphics[0].mo.as_mut().unwrap().pictures[0].figure;
     stale.orbital.result = "stale".into();
     stale.snapshot = Some(Snapshot {
+        esp_limit: None,
         view: "stale".into(),
         reach: 3.,
         shapes: "the first slot is retained".into(),
@@ -412,7 +467,7 @@ fn mo_diagram_pictures_pin_rows_and_carry_referenced_science() {
     assert!(orbitals.basis.is_none());
     let mut without_science = levels_only;
     without_science.science = Default::default();
-    assert_eq!(without_science.file_version(), CALCULATIONS);
+    assert_eq!(without_science.file_version(), MO_LAYOUT_STYLES);
 }
 
 #[test]
@@ -473,9 +528,7 @@ fn mo_diagram_copied_alone_becomes_static_without_pictures() {
     );
     assert_eq!(copy.pictures.len(), 2);
     assert_eq!(mo_surfaces(&pasted), 0);
-    assert!(crate::scene::primitives(&pasted).iter().any(|primitive| {
-        matches!(primitive, Primitive::Text { text, .. } if text.starts_with("HOMO"))
-    }));
+    assert!(draws_homo_label(&pasted));
     pasted.validate().unwrap();
 }
 
@@ -662,6 +715,9 @@ fn placed_orbital_uses_live_meshes_or_a_matching_current_snapshot() {
     assert_eq!(snapshot.view, view_signature(&doc, &doc.models[0]));
     assert!(doc.models[0].surface.as_ref().unwrap().snapshot.is_none());
     let bytes = doc.file_json().unwrap();
+    let mut dark_doc = doc.clone();
+    dark_doc.canvas_theme = CanvasTheme::Dark;
+    let mut dark_saved = dark_doc.current();
 
     let mut stale = saved.clone();
     stale.atom_mut(atom).unwrap().isotope = 13;
@@ -718,8 +774,12 @@ fn placed_orbital_uses_live_meshes_or_a_matching_current_snapshot() {
     let after = anchor(&groups(&reopened).unwrap());
     assert!(after.distance(before.offset(12., -8.)) < 0.001);
     reopened.canvas_theme = CanvasTheme::Dark;
-    assert!(groups(&reopened).is_none());
-    reopened.canvas_theme = CanvasTheme::Light;
+    let dark = groups(&reopened).unwrap();
+    assert_eq!(anchor(&dark), after);
+    assert_ne!(dark[0].fills[0].color, fallback[0].fills[0].color);
+    let dark_color = groups(&dark_saved).unwrap()[0].fills[0].color;
+    dark_saved.canvas_theme = CanvasTheme::Light;
+    assert_ne!(groups(&dark_saved).unwrap()[0].fills[0].color, dark_color);
     let half_turn = std::f32::consts::FRAC_1_SQRT_2;
     reopened.models[0].rotation = [half_turn, half_turn, 0., 0.];
     assert!(groups(&reopened).is_none());
@@ -821,6 +881,7 @@ fn snapshot_reach_does_not_depend_on_decoding() {
     let before = balls_and_sticks(&doc, &doc.models[0]).unwrap();
     let signature = view_signature(&doc, &doc.models[0]);
     let saved = Snapshot {
+        esp_limit: None,
         view: signature.clone(),
         reach: 10.,
         shapes: "invalid base64!".into(),
@@ -842,6 +903,7 @@ fn view_signature_preserves_existing_snapshot_signatures() {
     model.labels = Labels::All;
     model.notes.push("view signature".into());
     model.surface.as_mut().unwrap().snapshot = Some(Snapshot {
+        esp_limit: None,
         view: String::new(),
         reach: 3.,
         shapes: "A".repeat(snapshot::MAX_BYTES),

@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-tube-60-1-16",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-tube",
   "variant": {
     "geometry": "Straight",
@@ -59,7 +59,7 @@
       "id": "tube-wall",
       "layer": "body",
       "material": "ink",
-      "role": "outline",
+      "role": "fine",
       "path": "M0 -0.79375H60M0 0.79375H60",
       "depth": 2,
       "part": "length"
@@ -68,7 +68,7 @@
       "id": "section-wall",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M0 -0.54375H60M0 0.54375H60",
       "when": {
         "view": [
@@ -82,7 +82,7 @@
       "id": "rim-edges",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M0 -0.79375V-0.54375M0 0.54375V0.79375M60 -0.79375V-0.54375M60 0.54375V0.79375",
       "depth": 2,
       "part": "length"

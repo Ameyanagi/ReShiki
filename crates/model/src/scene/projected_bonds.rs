@@ -459,7 +459,12 @@ impl FaceIndex<'_> {
     }
 }
 
-fn clip(first: Point, last: Point, points: &[Point], margin: f32) -> Option<(Point, Point)> {
+pub(super) fn clip(
+    first: Point,
+    last: Point,
+    points: &[Point],
+    margin: f32,
+) -> Option<(Point, Point)> {
     let origin = points.first().copied()?;
     // Keep f32 arithmetic here; polygon::signed_area evaluates and accumulates in f64.
     let area = closed_edges(points)

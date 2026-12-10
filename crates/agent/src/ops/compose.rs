@@ -248,9 +248,9 @@ pub(crate) async fn compose(
         None => DrawingSettings::default(),
         Some(handle) => {
             let store = Arc::clone(&store);
-            let who = who.clone();
+            let req = ctx.request(who.clone(), Access::Read);
             ctx.blocking(move || {
-                let snapshot = store.snapshot(&who, &handle, Access::Read)?;
+                let snapshot = store.scratch_snapshot(&req, &handle)?;
                 Ok(DrawingSettings::for_document(&snapshot.doc))
             })
             .await?
@@ -291,7 +291,8 @@ pub(crate) async fn compose(
             Ok((doc, report, warnings))
         })
         .await?;
-    let created = ctx.effect(move || store.create(&who, doc)).await?;
+    let req = ctx.request(who, Access::Edit);
+    let created = ctx.effect(move || store.create(&req, doc)).await?;
     Ok(ToolResult::valid(
         Composed {
             document: created.handle,

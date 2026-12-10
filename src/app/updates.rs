@@ -1,5 +1,5 @@
 use super::{App, Message};
-use iced::widget::{Space, button, column, container, mouse_area, opaque, row, stack, text};
+use iced::widget::{Space, column, container, mouse_area, opaque, row, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Subscription, Task};
 use reshiki::updates::{self, Channel, Preferences, Release};
 
@@ -35,7 +35,7 @@ fn xtb_credit() -> Element<'static, Message> {
                 AXTB_SOURCE_URL.as_str()
             )))
             .padding(0)
-            .style(button::text),
+            .style(crate::appearance::secondary),
         ]
         .spacing(8)
         .align_y(Alignment::Center)
@@ -584,22 +584,22 @@ impl App {
                     .size(12),
                 )
                 .on_press(msg(Action::CopyVersion))
-                .padding(0)
-                .style(button::text)
+                .padding([4, 8])
+                .style(crate::appearance::secondary)
             ]
             .spacing(5),
             Space::new().width(Length::Fill),
             reshiki::accessibility::button("updates-close", "Close About", "×")
                 .on_press(msg(Action::Show(false)))
                 .padding([6, 10])
-                .style(button::text),
+                .style(crate::appearance::secondary),
         ]
         .align_y(Alignment::Start);
         let link = |id, label, action| {
             reshiki::accessibility::button(id, label, text(label).size(13))
                 .on_press(msg(action))
                 .padding([5, 4])
-                .style(button::text)
+                .style(crate::appearance::secondary)
         };
         let website = link(
             "updates-website",
@@ -636,7 +636,7 @@ impl App {
                         .style(if installs {
                             crate::appearance::primary
                         } else {
-                            crate::appearance::outline
+                            crate::appearance::secondary
                         }),
                 );
             }
@@ -647,7 +647,7 @@ impl App {
                         toast: false,
                     }))
                     .padding([5, 4])
-                    .style(button::text);
+                    .style(crate::appearance::secondary);
             let star: Element<'_, Message> = match hint {
                 Some(hint) => {
                     super::workspace::hover_hint(star, hint, iced::widget::tooltip::Position::Top)
@@ -688,7 +688,7 @@ impl App {
                     )
                     .on_press(msg(Action::OpenDataFolder))
                     .padding([4, 8])
-                    .style(button::text),
+                    .style(crate::appearance::secondary),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center)

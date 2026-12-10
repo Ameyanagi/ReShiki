@@ -653,6 +653,53 @@ fn stalled_incremental_reader_does_not_block_other_readers_or_exit() {
 
 #[test]
 #[ignore = "requires a dedicated X11 server (run under Xvfb)"]
+fn dedicated_model_file_offer_advertises_and_serves_both_file_formats() {
+    let uri_list = b"file:///tmp/reshiki-models/model%20copy.glb\r\n";
+    let gnome_files = b"copy\nfile:///tmp/reshiki-models/model%20copy.glb";
+    let offer = protocol::prepare_offer(&[
+        protocol::representation("text/uri-list", uri_list).unwrap(),
+        protocol::representation("x-special/gnome-copied-files", gnome_files).unwrap(),
+    ])
+    .unwrap();
+    let mut owner = Clipboard::connect().unwrap();
+    owner.publish(offer).unwrap();
+    let worker = std::thread::spawn(move || owner.serve().unwrap());
+    let mut receiver = Clipboard::connect().unwrap();
+    let targets = receiver
+        .read_targets(Instant::now() + TRANSFER_TIMEOUT)
+        .unwrap();
+    for (mime, expected) in [
+        ("text/uri-list", uri_list.as_slice()),
+        ("x-special/gnome-copied-files", gnome_files.as_slice()),
+    ] {
+        let target = receiver
+            .connection
+            .intern_atom(true, mime.as_bytes())
+            .unwrap()
+            .reply()
+            .unwrap()
+            .atom;
+        assert!(targets.contains(&target), "{mime}");
+        assert_eq!(
+            receiver
+                .read_target(target, TransferTiming::new(Instant::now()))
+                .unwrap(),
+            expected
+        );
+    }
+    assert!(
+        receiver
+            .read(&protocol::read_formats(&[], false).unwrap(), &[], None)
+            .unwrap()
+            .0
+            .is_none()
+    );
+    let _replacement = image_owner(1);
+    worker.join().unwrap();
+}
+
+#[test]
+#[ignore = "requires a dedicated X11 server (run under Xvfb)"]
 fn native_and_incremental_image_roundtrip_and_replacement() {
     let png = vec![37_u8; 2 * 1024 * 1024];
     let offer = protocol::prepare_offer(&[

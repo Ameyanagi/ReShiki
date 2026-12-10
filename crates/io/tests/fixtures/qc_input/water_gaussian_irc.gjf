@@ -2,7 +2,7 @@
 %nprocshared=8
 %mem=16GB
 %chk=water.chk
-#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ IRC=(CalcFC,MaxPoints=30)
+#p B3LYP/Def2SVP EmpiricalDispersion=GD3BJ IRC=(CalcFC,MaxPoints=30) SCF=Tight
 
 water
 

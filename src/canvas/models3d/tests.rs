@@ -118,7 +118,11 @@ fn turning_requires_a_shown_model_and_reads_display_changes_without_cached_hits(
     let point = models3d::frame_origin(&doc, &doc.models[0]).unwrap();
     for display in [Display::ThreeD, Display::TwoD, Display::Both, Display::TwoD] {
         doc.models[0].display = display;
-        let canvas = canvas(&doc, &atoms);
+        let mut canvas = canvas(&doc, &atoms);
+        if display == Display::Both {
+            assert!(canvas.turn_target(&state, point).is_none());
+            canvas.selected_model_view = Some(atoms[0]);
+        }
         assert_eq!(
             canvas.turn_target(&state, point).is_some(),
             display != Display::TwoD,
@@ -136,6 +140,184 @@ fn turning_requires_a_shown_model_and_reads_display_changes_without_cached_hits(
         mouse::Interaction::default(),
         "a 2D molecule still uses ordinary selection interaction"
     );
+}
+
+#[test]
+fn shift_clicking_a_drawing_atom_does_not_select_a_both_views_sources() {
+    let (mut doc, atoms) = drawing();
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    let other = doc.add_atom("C", World::new(120., 300.));
+    for tool in [Tool::Select, Tool::Lasso] {
+        for modifiers in [Modifiers::SHIFT, Modifiers::SHIFT | Modifiers::ALT] {
+            for clicked in [other, atoms[0]] {
+                let mut canvas = canvas(&doc, &atoms);
+                canvas.selected_model_view = Some(atoms[0]);
+                canvas.tool = tool;
+                let point = canvas
+                    .camera
+                    .screen(doc.atom(clicked).unwrap().position, BOUNDS);
+                let mut state = State {
+                    modifiers,
+                    ..Default::default()
+                };
+                send(&canvas, &mut state, moved(point));
+                send(&canvas, &mut state, PRESS);
+                assert!(matches!(
+                    &state.gesture,
+                    Some(Gesture::Move { ids, .. }) if ids == &[clicked]
+                ));
+                let edit = send(&canvas, &mut state, RELEASE);
+                assert!(matches!(edit, Some(Edit::Select(ids)) if ids == [clicked]));
+            }
+        }
+    }
+}
+
+#[test]
+fn shift_double_clicking_a_drawing_fragment_excludes_the_selected_both_views_sources() {
+    let (mut doc, atoms) = drawing();
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    let a = doc.add_atom("C", World::new(120., 300.));
+    let b = doc.add_atom("C", World::new(162., 300.));
+    doc.add_bond(a, b, 1, "plain");
+    for tool in [Tool::Select, Tool::Lasso] {
+        let mut canvas = canvas(&doc, &atoms);
+        canvas.selected_model_view = Some(atoms[0]);
+        canvas.tool = tool;
+        let point = canvas.camera.screen(doc.atom(a).unwrap().position, BOUNDS);
+        let mut state = State {
+            modifiers: Modifiers::SHIFT,
+            ..Default::default()
+        };
+        let (_, first) = drag(&canvas, &mut state, point, &[]);
+        let Some(Edit::Select(selected)) = first else {
+            panic!("{first:?}");
+        };
+        assert_eq!(selected, [a]);
+        canvas.selected = &selected;
+        canvas.selected_model_view = None;
+        let (_, second) = drag(&canvas, &mut state, point, &[]);
+        assert!(matches!(second, Some(Edit::Select(ids)) if ids == [a, b]));
+    }
+}
+
+#[test]
+fn shift_double_click_uses_the_winning_hit_over_a_both_model_frame() {
+    use reshiki::arrows::ArrowStyle;
+    use reshiki::document::Arrow;
+
+    let (mut doc, atoms) = drawing();
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    let other = doc.atoms[3].id;
+    let center = models3d::frame_origin(&doc, &doc.models[0]).unwrap();
+    let underneath = doc.add_atom("C", center);
+    let shaft = center.offset(0., 24.);
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        shaft.offset(-100., 0.),
+        shaft.offset(100., 0.),
+        Default::default(),
+        ArrowStyle::DEFAULT,
+    ));
+    let reach = PICK_RADIUS_PX;
+    assert_eq!(
+        super::super::hit::hit_object(&doc, center, reach),
+        Some(underneath)
+    );
+    assert_eq!(selected_model_at(&doc, center, reach), Some(atoms[0]));
+    assert_eq!(hit_selection(&doc, shaft, reach), [arrow]);
+    let (lo, hi) = models3d::frame(&doc, &doc.models[0]).unwrap();
+    assert!((lo.y..hi.y).contains(&shaft.y));
+
+    let selection = [other];
+    let mut canvas = canvas(&doc, &selection);
+    let mut state = State {
+        modifiers: Modifiers::SHIFT,
+        ..Default::default()
+    };
+    let frame = canvas.camera.screen(center, BOUNDS);
+    let (_, first) = drag(&canvas, &mut state, frame, &[]);
+    assert!(matches!(first, Some(Edit::SelectModelView(id)) if id == atoms[0]));
+    assert!(state.shift_click.is_none());
+    canvas.selected = &atoms;
+    canvas.selected_model_view = Some(atoms[0]);
+    let (_, second) = drag(&canvas, &mut state, frame, &[]);
+    assert!(matches!(second, Some(Edit::SelectModelView(id)) if id == atoms[0]));
+    assert!(state.shift_click.is_none());
+
+    canvas.selected = &selection;
+    canvas.selected_model_view = None;
+    let point = canvas.camera.screen(shaft, BOUNDS);
+    let (_, first) = drag(&canvas, &mut state, point, &[]);
+    let Some(Edit::Select(selected)) = first else {
+        panic!("{first:?}");
+    };
+    assert_eq!(selected, [other, arrow]);
+    canvas.selected = &selected;
+    let (_, second) = drag(&canvas, &mut state, point, &[]);
+    assert!(matches!(second, Some(Edit::Select(ids)) if ids == [other, arrow]));
+}
+
+#[test]
+fn shift_clicking_drawing_atoms_still_adds_and_removes_them_with_a_both_view_present() {
+    let (mut doc, atoms) = drawing();
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    let other = doc.add_atom("C", World::new(120., 300.));
+    for (selected, clicked, expected) in [
+        (vec![other], atoms[0], vec![other, atoms[0]]),
+        (vec![other, atoms[0]], atoms[0], vec![other]),
+    ] {
+        let canvas = canvas(&doc, &selected);
+        let point = canvas
+            .camera
+            .screen(doc.atom(clicked).unwrap().position, BOUNDS);
+        let mut state = State {
+            modifiers: Modifiers::SHIFT,
+            ..Default::default()
+        };
+        send(&canvas, &mut state, moved(point));
+        send(&canvas, &mut state, PRESS);
+        let edit = send(&canvas, &mut state, RELEASE);
+        assert!(matches!(edit, Some(Edit::Select(ids)) if ids == expected));
+    }
+}
+
+#[test]
+fn a_both_model_has_its_own_pick_move_preview_and_context_outline() {
+    let (mut doc, atoms) = drawing();
+    assert!(models3d::set_display(&mut doc, 0, Display::Both));
+    let frame = models3d::frame_corners(&doc, &doc.models[0]).unwrap();
+    assert!(reshiki::selection_region::objects(&doc, &frame).is_empty());
+    let mut canvas = canvas(&doc, &atoms);
+    let mut state = State::default();
+    let center = frame_center(&canvas);
+    send(&canvas, &mut state, moved(center));
+    send(&canvas, &mut state, PRESS);
+    assert!(
+        matches!(send(&canvas, &mut state, RELEASE), Some(Edit::SelectModelView(id)) if id == atoms[0])
+    );
+
+    send(&canvas, &mut state, PRESS);
+    send(&canvas, &mut state, moved(center + Vector::new(-45., 36.)));
+    let preview = canvas.model_preview_document(&state, BOUNDS);
+    let Some(Edit::MoveModelView(id, delta)) = send(&canvas, &mut state, RELEASE) else {
+        panic!("an unselected 3D frame must move independently");
+    };
+    let mut committed = doc.clone();
+    models3d::translate(&mut committed, &[id], delta);
+    assert_eq!(preview, committed);
+    assert_eq!(committed.atoms, doc.atoms);
+    assert_eq!(committed.models[0].atoms, doc.models[0].atoms);
+
+    canvas.selected_model_view = Some(atoms[0]);
+    let outline = outline_edges(&canvas)[0];
+    send(&canvas, &mut state, moved(outline));
+    let right_press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+    assert!(matches!(
+        send(&canvas, &mut state, right_press),
+        Some(Edit::ContextMenu { selected, hit, .. }) if selected == atoms && hit.is_empty()
+    ));
 }
 
 #[test]
@@ -302,10 +484,10 @@ fn an_unselected_model_or_its_edge_moves_and_alt_or_copy_drags_move() {
 fn outline_edges(canvas: &MoleculeCanvas<'_>) -> [Point; 4] {
     // Probe the frame that is actually drawn. A model's own caption can be
     // selected for movement while remaining outside its resize frame.
-    let [top, right, bottom, left] =
-        SelectionBox::new(canvas.doc, canvas.selected, canvas.camera, BOUNDS)
-            .unwrap()
-            .drawn_edge_centers();
+    let [top, right, bottom, left] = canvas
+        .selection_box(&State::default(), BOUNDS)
+        .unwrap()
+        .drawn_edge_centers();
     [left, right, top, bottom]
 }
 
@@ -323,6 +505,7 @@ fn the_drawn_model_outline_moves_on_both_sides_at_every_zoom() {
                 doc.models[0].background = background;
                 models3d::set_display(&mut doc, 0, display);
                 let mut canvas = canvas(&doc, &atoms);
+                canvas.selected_model_view = (display == Display::Both).then_some(atoms[0]);
                 canvas.camera.zoom = zoom;
                 let inward = [
                     Vector::new(1., 0.),
@@ -345,20 +528,31 @@ fn the_drawn_model_outline_moves_on_both_sides_at_every_zoom() {
                         );
                         send(&canvas, &mut state, moved(from));
                         send(&canvas, &mut state, PRESS);
-                        assert!(
-                            matches!(&state.gesture, Some(Gesture::Move { ids, .. }) if *ids == atoms),
-                            "{:?}",
-                            state.gesture
-                        );
+                        match display {
+                            Display::Both => assert!(
+                                matches!(state.gesture, Some(Gesture::MoveModelView { id, .. }) if id == atoms[0])
+                            ),
+                            _ => assert!(
+                                matches!(&state.gesture, Some(Gesture::Move { ids, .. }) if *ids == atoms)
+                            ),
+                        }
                         let end = from + Vector::new(60., 25.);
                         send(&canvas, &mut state, moved(end));
                         assert_eq!(
                             canvas.mouse_interaction(&state, BOUNDS, mouse::Cursor::Available(end)),
                             mouse::Interaction::Move
                         );
-                        assert!(
-                            matches!(send(&canvas, &mut state, RELEASE), Some(Edit::Move(ids, ..)) if ids == atoms)
-                        );
+                        let edit = send(&canvas, &mut state, RELEASE);
+                        match display {
+                            Display::Both => {
+                                let Some(Edit::MoveModelView(id, delta)) = edit else {
+                                    panic!("{edit:?}")
+                                };
+                                assert_eq!(id, atoms[0]);
+                                assert!(delta.distance(World::new(60. / zoom, 25. / zoom)) < 0.001);
+                            }
+                            _ => assert!(matches!(edit, Some(Edit::Move(ids, ..)) if ids == atoms)),
+                        }
                     }
                 }
             }
@@ -539,22 +733,66 @@ fn a_short_press_in_the_padded_model_interior_still_selects_the_model() {
 
 #[test]
 fn a_double_click_restores_the_opening_view() {
+    for (display, modifiers) in [
+        (Display::ThreeD, Modifiers::empty()),
+        (Display::Both, Modifiers::empty()),
+        (Display::Both, Modifiers::SHIFT),
+    ] {
+        let (mut doc, atoms) = drawing();
+        models3d::set_display(&mut doc, 0, display);
+        let opening = doc.models[0].rotation;
+        doc.models[0].rotation = models3d::turn(opening, 50., 20., false);
+        let mut canvas = canvas(&doc, &atoms);
+        canvas.selected_model_view = (display == Display::Both).then_some(atoms[0]);
+        let c = frame_center(&canvas);
+        let mut state = State {
+            modifiers,
+            ..Default::default()
+        };
+        let (_, first) = drag(&canvas, &mut state, c, &[]);
+        match display {
+            Display::Both => {
+                assert!(matches!(first, Some(Edit::SelectModelView(id)) if id == atoms[0]))
+            }
+            _ => assert!(
+                matches!(first, Some(Edit::Select(_) | Edit::SelectAt(..))),
+                "{first:?}"
+            ),
+        }
+        let (_, second) = drag(&canvas, &mut state, c, &[]);
+        let Some(Edit::ModelView { rotation, .. }) = second else {
+            panic!("{second:?}");
+        };
+        assert_eq!(rotation, opening);
+        assert!(state.shift_click.is_none());
+    }
+}
+
+#[test]
+fn double_click_on_an_unselected_in_place_model_restores_its_view_with_or_without_shift() {
     let (mut doc, atoms) = drawing();
     let opening = doc.models[0].rotation;
     doc.models[0].rotation = models3d::turn(opening, 50., 20., false);
-    let canvas = canvas(&doc, &atoms);
-    let c = frame_center(&canvas);
-    let mut state = State::default();
-    let (_, first) = drag(&canvas, &mut state, c, &[]);
-    assert!(
-        matches!(first, Some(Edit::Select(_) | Edit::SelectAt(..))),
-        "{first:?}"
-    );
-    let (_, second) = drag(&canvas, &mut state, c, &[]);
-    let Some(Edit::ModelView { rotation, .. }) = second else {
-        panic!("{second:?}");
-    };
-    assert_eq!(rotation, opening);
+    for modifiers in [Modifiers::empty(), Modifiers::SHIFT] {
+        let mut canvas = canvas(&doc, &[]);
+        let at = frame_center(&canvas);
+        let mut state = State {
+            modifiers,
+            ..Default::default()
+        };
+        let (_, first) = drag(&canvas, &mut state, at, &[]);
+        let Some(Edit::Select(selected)) = first else {
+            panic!("{first:?}");
+        };
+        assert_eq!(selected, atoms);
+        assert!(state.shift_click.is_none());
+        canvas.selected = &selected;
+        let (_, second) = drag(&canvas, &mut state, at, &[]);
+        assert!(
+            matches!(second, Some(Edit::ModelView { rotation, atoms: ids })
+            if rotation == opening && ids == atoms)
+        );
+    }
 }
 
 /// The turned model draws quickly while dragged, and not before it turns.
@@ -688,11 +926,17 @@ fn clicking_a_captioned_model_selects_its_name_and_keeps_all_four_frame_handles(
     assert!(selected.contains(&caption));
     for display in [Display::ThreeD, Display::Both] {
         models3d::set_display(&mut doc, 0, display);
+        let ids = if display == Display::Both {
+            &atoms
+        } else {
+            &selected
+        };
         for zoom in [0.5, 1., 2.] {
-            let mut canvas = canvas(&doc, &selected);
+            let mut canvas = canvas(&doc, ids);
+            canvas.selected_model_view = (display == Display::Both).then_some(atoms[0]);
             canvas.camera.zoom = zoom;
-            let selection = SelectionBox::new(&doc, &selected, canvas.camera, BOUNDS).unwrap();
-            let (lo, hi) = reshiki::scene::selection_bounds(&doc, &atoms).unwrap();
+            let selection = canvas.selection_box(&State::default(), BOUNDS).unwrap();
+            let (lo, hi) = models3d::frame_with_panels(&doc, &doc.models[0]).unwrap();
             for (i, (point, offset)) in [
                 (lo, Vector::new(-12., -12.)),
                 (World::new(hi.x, lo.y), Vector::new(12., -12.)),
@@ -711,11 +955,15 @@ fn clicking_a_captioned_model_selects_its_name_and_keeps_all_four_frame_handles(
             send(&canvas, &mut state, PRESS);
             let end = corner + Vector::new(40., 40.);
             send(&canvas, &mut state, moved(end));
-            let Some(Edit::ResizeModels { ids, scale, .. }) = send(&canvas, &mut state, RELEASE)
+            let Some(Edit::ResizeModels {
+                ids: resized,
+                scale,
+                ..
+            }) = send(&canvas, &mut state, RELEASE)
             else {
                 panic!("The captioned model's corner must resize its frame");
             };
-            assert_eq!(ids, selected);
+            assert_eq!(&resized, ids);
             assert!(scale > 1.);
             let mixed = [selected.clone(), vec![doc.atoms[3].id]].concat();
             let mixed_box = SelectionBox::new(&doc, &mixed, canvas.camera, BOUNDS).unwrap();

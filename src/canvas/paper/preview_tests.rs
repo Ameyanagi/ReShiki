@@ -227,8 +227,15 @@ async fn preview_fragments_match_whole_previews() {
         render::DRAWN_PRIMITIVES.with(|n| n.set(0));
         renderer.reset(bounds);
         let cursor = mouse::Cursor::Available(state.cursor.unwrap());
-        for layer in canvas.draw(state, &renderer, &Theme::Light, bounds, cursor) {
-            renderer.draw_geometry(layer);
+        let layers = canvas.draw(state, &renderer, &Theme::Light, bounds, cursor);
+        let shifts = state.shifts();
+        for (i, layer) in layers.into_iter().enumerate() {
+            let shift = shifts.iter().find(|(range, _)| range.contains(&i));
+            if let Some((_, shift)) = shift {
+                renderer.with_translation(*shift, |r| r.draw_geometry(layer));
+            } else {
+                renderer.draw_geometry(layer);
+            }
         }
         let drawn = render::DRAWN_PRIMITIVES.with(std::cell::Cell::get);
         super::fragment::SPLIT.with(|s| s.set(true));

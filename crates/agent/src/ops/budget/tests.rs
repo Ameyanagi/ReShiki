@@ -235,3 +235,11 @@ fn picture_memory_includes_original_metafile_once_across_history() {
         (original.png().len() + emf.len()) as u64
     );
 }
+
+#[test]
+fn attach_limits_requests_and_document_sizes() {
+    let budgets = Budgets::attach();
+    assert_eq!(budgets.max_request_bytes, 4 * 1024 * 1024);
+    assert_eq!(budgets.max_objects, 20_000);
+    assert_eq!(budgets.validate(), Ok(()));
+}

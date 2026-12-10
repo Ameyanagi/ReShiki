@@ -55,11 +55,11 @@ MCP messages on stdin.
 | `--allow-write <folder>` | Let `file_save` write files in `<folder>`; repeatable                   |
 | `-h`, `--help`           | Print the usage to stderr and exit 0                                    |
 
-`--attach`, for connecting to a running app, is reserved and exits 2. See
-[Folder grants](#folder-grants) for `--allow-read`, `--allow-write` and
+See [Folder grants](#folder-grants) for `--allow-read`, `--allow-write` and
 `agent-access.json`.
 
-Stdout carries MCP messages only. Stderr carries a bounded, content-free log
+The rest of this section describes the headless server. Its stdout carries MCP
+messages only. Stderr carries a bounded, content-free log
 in lines such as `reshiki-mcp: info: ReShiki agent API (experimental) 0.17.1;
 granted folders: 0 read, 1 write`. That startup banner is logged at every
 level; only `--log-level debug` lists the granted folders themselves.
@@ -76,6 +76,44 @@ level; only `--log-level debug` lists the granted folders themselves.
 delivered. Calls still running are cancelled, and shutdown waits a few seconds
 at most for them. A client that stops reading stdout keeps the server alive
 until the client reads, closes the pipe or terminates the process.
+
+### Attaching to the open window
+
+```text
+reshiki --mcp --attach [--instance <id>]
+```
+
+`--attach` connects the MCP client to an open ReShiki window instead of
+starting a headless server. It works on macOS and Linux; on Windows it exits 2
+for now. The window listens only when it was started with `RESHIKI_ATTACH=1`,
+and it asks before it shares a drawing. One agent can attach to a window at a
+time. An attached agent never reads or writes files, so `--attach` takes only
+`--instance`: pass the ID the bridge lists to pick one of several windows.
+
+The bridge checks that the window runs as the same user and holds the window's
+key, then copies stdin to the window and the window's replies to stdout until
+either side ends. It never parses MCP. The headless server's log,
+`--log-level`, grants and `RESHIKI_AGENT_HEAP_MB` do not apply: the window's
+own limits do.
+
+`reshiki --mcp --attach --help` prints the usage to stderr and exits 0. A
+usage error, such as `--attach` with another option, prints one line and the
+usage and exits 2. A clean exit (0) prints nothing to stderr. Any other error
+prints one `reshiki --mcp --attach: …` message without the usage. When several windows are listening, that message
+spans several lines: one line asking for `--instance`, then one line per
+window with its ID, title and process ID.
+
+Because the bridge does not read MCP, it cannot tell that a request is still
+open. If the window closes cleanly before it has sent any bytes of a pending
+reply, the bridge exits 0 and the client sees stdout end without that reply.
+Treat an end of stdout with requests outstanding as a failure. A reply cut
+short, with bytes but no final newline, exits 1.
+
+| Exit | Meaning                                                                                                                                                                                                                          |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | `--help`, or the agent's input or the window's output ended between replies, even with a request still unanswered                                                                                                                |
+| 1    | No window is listening, `--instance` names none, the window belongs to another user, the protocol versions differ, the relay could not start, reading from the window failed, writing to stdout failed, or a reply was cut short |
+| 2    | A usage error (with the usage), `--attach` on Windows, or several windows are listening (their IDs are listed, without the usage)                                                                                                |
 
 ## Server identity and capabilities
 
@@ -111,6 +149,22 @@ four annotation hints explicitly, with `openWorldHint: false`. `file_save`,
 `apply`, `label_atoms` and `document_close` are marked destructive, so a client
 can ask you before it runs them.
 
+`apply` with `edit: "set"` edits an atom, bond or text annotation. Use the
+`revision` and decimal-string IDs from `inspect`. For a wedge, put the narrow
+endpoint first in the payload
+`{"kind":"bond","a":"7","b":"8","style":"wedge","order":null,"stereo":null}`.
+A bond's `stereo_atoms` in `inspect` gives the control IDs in endpoint order,
+and an atom's `map_num` gives its map number.
+
+Pass one target or an array of up to 200 distinct targets as `set`. Pass
+`source: null` and `ids: null`, and use `set: null` for other edit kinds.
+All edits succeed together as one Undo step.
+Surviving objects keep their IDs and the GUI's rules update anchors and
+linked captions. Changing bond order without a style uses a plain bond.
+Blank text removes its annotation. An unchanged edit
+returns `recorded: false`. See the [apply reference](agent-reference.md#apply)
+for the tool contract and use `tools/list` for the full JSON Schema.
+
 `predict_nmr` predicts ¹H or ¹³C shifts offline for one molecule, as the
 app's **Predict NMR…** does. `ids: null` predicts the whole drawing, which must
 be one molecule; atom IDs predict the molecule they belong to. Each row's
@@ -144,6 +198,8 @@ under `$defs`. A Proposal that has both members is read as well.
 as a plain object, to keep the tool list small. Call `schema` with
 `{"name": "sketch"}` once, before the first sketch, for its fields and drawing
 rules; `compose` checks a sketch against that schema as before.
+
+For a partial bond, use `order: 7`. The `plain` display draws one solid rail and one dashed rail. The `dashed` display draws two dashed rails.
 
 `convert` is for one picture or file of a structure; use `import` when you
 will inspect, edit or reuse the drawing.
@@ -198,8 +254,8 @@ model requires a different parity.
 - Revisions are decimal strings too. A new document starts at revision `"0"`.
   The revision changes only when an `apply` or `label_atoms` is recorded; a
   call that changes nothing returns `recorded: false` and keeps it.
-- `apply` needs `base_revision`, the revision you last saw, for delete, for
-  insert with `ids`, and for undo and redo. If the document has moved on, the
+- `apply` needs `base_revision`, the revision you last saw, for set, delete,
+  insert with `ids`, undo and redo. If the document has moved on, the
   call fails with `stale` and changes nothing. The error's `current_revision`
   says which revision the document has now. Inspect the document again and
   reconsider the edit before you retry: an object that was replaced can leave
@@ -485,10 +541,14 @@ changes independently.
 | `app`             | 0.17.1 | The ReShiki build                                |
 | `operation_api`   | 2      | The operation tools and their results            |
 | `engine_protocol` | 1      | The internal chemistry engine's request protocol |
-| `document`        | 45     | The `.rsk` drawing format                        |
+| `document`        | 57     | The `.rsk` drawing format                        |
 
 Run the `info` tool or `reshiki --cli info` for the live values. CLI JSON lines
 carry `api.operation_api` and `api.stability`.
+
+New drawings start with a 0.8 pt crossing clearance. Native exports store it
+explicitly and use file version 35 or later. Native imports use 1.1 pt if the
+clearance field or the drawing style is absent.
 
 ### Changes in operation API 2
 

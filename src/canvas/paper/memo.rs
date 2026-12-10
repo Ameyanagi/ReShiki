@@ -21,6 +21,7 @@ enum GestureKey<'a> {
     Hose(World),
     Bond(World, World, Option<u64>, Option<u64>),
     Move(World, Cow<'a, [u64]>),
+    ModelView(World, u64),
 }
 
 #[derive(PartialEq)]
@@ -81,6 +82,9 @@ impl<'a> Inputs<'a> {
             (tool, Some(Gesture::Move { start, ids, .. })) if tool.selects() => {
                 GestureKey::Move(*start, Cow::Borrowed(ids))
             }
+            (tool, Some(Gesture::MoveModelView { start, id })) if tool.selects() => {
+                GestureKey::ModelView(*start, *id)
+            }
             _ => return None,
         };
         Some(Self {
@@ -114,6 +118,7 @@ impl<'a> Inputs<'a> {
             GestureKey::Bond(start, pressed, id, text) => {
                 GestureKey::Bond(start, pressed, id, text)
             }
+            GestureKey::ModelView(start, id) => GestureKey::ModelView(start, id),
             GestureKey::Move(start, ids) => GestureKey::Move(start, Cow::Owned(ids.into_owned())),
         };
         Inputs {
@@ -131,9 +136,11 @@ pub(in crate::canvas) struct Preview {
     pub(super) draft: Draft<'static>,
     pub(super) fragment: OnceCell<Option<Fragment>>,
     markers: OnceCell<Rc<Markers>>,
+    artwork: OnceCell<Rc<Markers>>,
     pub(super) whole: OnceCell<Rc<[Primitive]>>,
     pub(super) geometry: RefCell<SceneGeometryCache>,
     pub(super) matches_document: OnceCell<bool>,
+    pub(super) resting_state_ink: OnceCell<Vec<crate::canvas::smart_guides::Bounds>>,
 }
 
 impl Preview {
@@ -148,15 +155,31 @@ impl Preview {
             draft,
             fragment: OnceCell::new(),
             markers: OnceCell::new(),
+            artwork: OnceCell::new(),
             whole: OnceCell::new(),
             geometry: RefCell::default(),
             matches_document: OnceCell::new(),
+            resting_state_ink: OnceCell::new(),
         })
+    }
+
+    pub(super) fn into_translation(self, ids: &[u64]) -> Option<reshiki::document::Document> {
+        let GestureKey::Move(_, previous) = self.inputs.gesture else {
+            return None;
+        };
+        (self.draft.direct_translation && previous.as_ref() == ids)
+            .then(|| self.draft.preview.into_owned())
     }
 
     pub(super) fn markers(&self, selected: &[u64]) -> &Rc<Markers> {
         self.markers
             .get_or_init(|| Rc::new(Markers::new(&self.draft.preview, selected)))
+    }
+
+    pub(super) fn object_outlines(&self, selected: &[u64]) -> Rc<Markers> {
+        self.artwork
+            .get_or_init(|| Rc::new(Markers::object_outlines(&self.draft.preview, selected)))
+            .clone()
     }
 
     pub(super) fn matches(&self, inputs: &Inputs<'_>, piece: Option<&Arc<Definition>>) -> bool {

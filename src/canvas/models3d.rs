@@ -1,10 +1,10 @@
 //! 3D models on the paper (#386): turning a selected model and the 2D → 3D
 //! morph.
 //! [`tiles`] draws the models themselves as resvg image tiles.
-use super::hit::{above_models, hit_selection};
+use super::hit::{above_models, hit_selection, selected_model_at};
 use super::pick::{DRAG_SLOP_PX, PICK_RADIUS_PX};
-use super::selection::FRAME_PADDING_PX;
-use super::{Edit, MoleculeCanvas, State, World, command_held};
+use super::selection::{FRAME_PADDING_PX, SelectionBox};
+use super::{DOUBLE_CLICK_INTERVAL, Edit, MoleculeCanvas, State, World, command_held};
 use iced::time::Instant;
 use iced::widget::canvas::Action;
 use iced::{Point, Rectangle};
@@ -13,16 +13,17 @@ use std::ops::ControlFlow;
 use std::time::Duration;
 
 mod tiles;
-pub(crate) use tiles::ModelImage;
 #[cfg(test)]
 pub(super) use tiles::TILE_RENDERS;
-pub(super) use tiles::{PreparedRun, begin, draw, end, is_model};
+#[cfg(all(test, feature = "xtb"))]
+pub(crate) use tiles::model_images_of;
+pub(crate) use tiles::{ModelImage, forget_model_images};
+pub(super) use tiles::{PreparedRun, begin, coarse, draw, end, is_model};
 
 /// Screen pixels on either side of the drawn selection outline that move it.
-const EDGE_PX: f32 = 8.;
+pub(super) const EDGE_PX: f32 = 8.;
 /// The prototype's morph length.
 pub(crate) const MORPH: Duration = Duration::from_millis(750);
-const DOUBLE_CLICK_MS: u128 = 450;
 
 /// A drag turning a selected model. Each step turns about the screen axes as
 /// they are then, as the prototype does, so the preview and the commit share
@@ -63,6 +64,77 @@ impl Turn {
 }
 
 impl MoleculeCanvas<'_> {
+    pub(super) fn drawing_selected(&self) -> &[u64] {
+        if self.selected_model_view.is_some() {
+            &[]
+        } else {
+            self.selected
+        }
+    }
+
+    pub(super) fn active_model_view(&self, state: &State) -> Option<u64> {
+        match state.gesture {
+            Some(super::Gesture::MoveModelView { id, .. }) => Some(id),
+            Some(
+                super::Gesture::Select { .. }
+                | super::Gesture::Lasso { .. }
+                | super::Gesture::Move { .. },
+            ) => None,
+            _ => self.selected_model_view,
+        }
+    }
+
+    pub(super) fn selection_box(&self, state: &State, bounds: Rectangle) -> Option<SelectionBox> {
+        if let Some(id) = self.selected_model_view {
+            SelectionBox::model_view(self.doc, id, self.camera, bounds)
+        } else {
+            state
+                .scene
+                .borrow_mut()
+                .selection(self.doc, self.selected, self.camera, bounds)
+        }
+    }
+
+    /// A view shown alongside the drawing gets its own move gesture. Its
+    /// selected outline moves, while the interior of the main model turns.
+    pub(super) fn model_view_move_target(
+        &self,
+        state: &State,
+        p: World,
+        bounds: Rectangle,
+    ) -> Option<u64> {
+        if !self.tool.selects()
+            || self.reviewing_pair
+            || !self
+                .doc
+                .models
+                .iter()
+                .any(|m| m.display == models3d::Display::Both)
+        {
+            return None;
+        }
+        let reach = self.camera.world_len(PICK_RADIUS_PX);
+        let picked = selected_model_at(self.doc, p, reach);
+        if let Some(id) = self.selected_model_view
+            && let Some(selection) = SelectionBox::model_view(self.doc, id, self.camera, bounds)
+            && picked.is_none_or(|picked| picked == id)
+        {
+            let point = self.camera.screen(p, bounds);
+            if selection.edge_hit(point, EDGE_PX)
+                && !hit_selection(self.doc, p, reach)
+                    .iter()
+                    .any(|id| above_models(self.doc, *id))
+            {
+                return Some(id);
+            }
+        }
+        let id = picked?;
+        let model = models3d::model_of(self.doc, id)?;
+        (model.display == models3d::Display::Both
+            && (self.selected_model_view != Some(id) || self.turn_target(state, p).is_none()))
+        .then_some(id)
+    }
+
     /// Moving a selected model's outline uses its drawn screen geometry,
     /// including the padding outside its actual model frame. Ordinary hits
     /// and objects painted above the model retain their existing precedence.
@@ -72,7 +144,12 @@ impl MoleculeCanvas<'_> {
         p: World,
         bounds: Rectangle,
     ) -> Option<Vec<u64>> {
-        if !self.tool.selects() || !models3d::shows_3d(self.doc, self.selected) {
+        if !self.tool.selects()
+            || !self
+                .selected
+                .iter()
+                .any(|id| models3d::hides(self.doc, *id))
+        {
             return None;
         }
         let selection =
@@ -102,7 +179,8 @@ impl MoleculeCanvas<'_> {
     pub(super) fn turn_target(&self, state: &State, p: World) -> Option<(Vec<u64>, Vec<u64>)> {
         // Cursor interaction is queried repeatedly for one frame. A drawing
         // without a shown model cannot turn, regardless of its selection.
-        if !self.tool.selects()
+        if !(self.tool.selects()
+            || self.tool == super::Tool::Tilt && self.selected_model_view.is_some())
             || state.modifiers.alt()
             || command_held(state.modifiers)
             || !self
@@ -116,6 +194,13 @@ impl MoleculeCanvas<'_> {
         let selected = models3d::whole_molecule(self.doc, self.selected)?;
         let model = models3d::model_of(self.doc, *selected.first()?)?;
         if model.display == models3d::Display::TwoD {
+            return None;
+        }
+        if model.display == models3d::Display::Both
+            && !self
+                .selected_model_view
+                .is_some_and(|id| model.contains(id))
+        {
             return None;
         }
         // The padded interior is part of the visible selection frame too;
@@ -177,7 +262,7 @@ impl MoleculeCanvas<'_> {
         }
         let now = Instant::now();
         if state.last_click.is_some_and(|(time, id)| {
-            turn.atoms.contains(&id) && now.duration_since(time).as_millis() < DOUBLE_CLICK_MS
+            turn.atoms.contains(&id) && now.duration_since(time) < DOUBLE_CLICK_INTERVAL
         }) && let Some(model) = turn
             .atoms
             .first()
@@ -191,6 +276,10 @@ impl MoleculeCanvas<'_> {
         }
         // Below the turn threshold the release is a click: it selects at the
         // press and never moves the molecule.
+        if let Some(id) = self.selected_model_view {
+            state.last_click = Some((now, id));
+            return ControlFlow::Continue(Edit::SelectModelView(id));
+        }
         self.release_move(
             state,
             turn.start,
@@ -206,6 +295,15 @@ impl MoleculeCanvas<'_> {
         let (id, start) = self.morph?;
         let t = now.checked_duration_since(start)?.as_secs_f32() / MORPH.as_secs_f32();
         (t < 1.).then_some((id, t))
+    }
+}
+
+pub(super) fn model_move_delta(start: World, end: World, shift: bool) -> World {
+    let delta = World::new(end.x - start.x, end.y - start.y);
+    if shift {
+        super::movement::axis_locked(delta)
+    } else {
+        delta
     }
 }
 

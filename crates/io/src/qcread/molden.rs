@@ -29,6 +29,7 @@ use reshiki_qcdata::{
     Shell, Status, Task, Vibrations, mo_from_molden, primitive_norm,
 };
 
+use super::excited::{OrbitalOrder, source_order};
 use super::{
     Error, Format, Job, JobKind, Origin, QcFile, QcProgram, Step, element, frame,
     lowest_multiplicity,
@@ -140,7 +141,11 @@ struct InferredState {
 }
 
 /// Read the Molden specification's Gaussian, geometry, and vibration records.
-pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
+pub(super) fn read(
+    text: &str,
+    origin: &Origin<'_>,
+    order: &mut OrbitalOrder,
+) -> Result<QcFile, Error> {
     let sections = sections(text)?;
     if !sections.iter().any(|s| s.name == "MOLDEN FORMAT") {
         return Err(Error::Invalid("Missing [Molden Format] header".into()));
@@ -322,7 +327,7 @@ pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
         charge,
         multiplicity,
     )?;
-    let orbitals = make_orbitals(molecular, basis, core, multiplicity, &mut warnings);
+    let orbitals = make_orbitals(molecular, basis, core, multiplicity, &mut warnings, order);
     let vibrations = read_vibrations(
         &sections,
         binding,
@@ -416,6 +421,8 @@ pub(super) fn read(text: &str, origin: &Origin<'_>) -> Result<QcFile, Error> {
     })
 }
 
+const MAX_SECTIONS: usize = 1_000;
+
 fn sections(text: &str) -> Result<Vec<Section<'_>>, Error> {
     let mut sections: Vec<Section<'_>> = Vec::new();
     let mut offset = 0;
@@ -427,6 +434,13 @@ fn sections(text: &str) -> Result<Vec<Section<'_>>, Error> {
             text: content,
         };
         if let Some(header) = content.trim().strip_prefix('[') {
+            // Real files have a dozen sections; a header per line would be one record each.
+            if sections.len() == MAX_SECTIONS {
+                return Err(Error::at(
+                    line.number,
+                    format!("A Molden file has at most {MAX_SECTIONS} sections"),
+                ));
+            }
             if let Some(section) = sections.last_mut() {
                 // Both offsets are sums of complete source lines and UTF-8 boundaries.
                 section.body = text.split_at(offset).0.split_at(body_start).1;
@@ -950,6 +964,13 @@ fn finish_mo(
     } else {
         &mut molecular.alpha
     };
+    // A spin has at most one orbital per basis function.
+    let most = basis.map_or(MAX_BASIS_FUNCTIONS, |b| b.n_ao);
+    if channel.occupations.len() == most {
+        return Err(Error::Invalid(format!(
+            "[MO] has more than {most} orbitals of one spin"
+        )));
+    }
     channel.occupations.push(mo.occupation);
     let Some(energy) = mo.energy else {
         molecular.missing_energies += 1;
@@ -1084,38 +1105,40 @@ fn infer_state(
     }))
 }
 
-fn spectrum(mut channel: Channel) -> OrbitalSet {
+fn spectrum(channel: Channel, order: &mut Vec<u32>) -> OrbitalSet {
+    let mut levels: Vec<_> = channel.levels.into_iter().enumerate().collect();
     // Preserve source order for equal energies, including the two representations of zero.
-    channel.levels.sort_by(|a, b| {
+    levels.sort_by(|(_, a), (_, b)| {
         if a.energy == b.energy {
             std::cmp::Ordering::Equal
         } else {
             a.energy.total_cmp(&b.energy)
         }
     });
-    let occupations = channel
-        .levels
+    if levels.len() == channel.occupations.len() {
+        *order = source_order(levels.iter().map(|&(i, _)| i));
+    }
+    let occupations = levels
         .iter()
-        .map(|l| l.occupation)
+        .map(|(_, level)| level.occupation)
         .collect::<Option<Vec<_>>>()
         .unwrap_or_default();
-    let symmetries = if channel.levels.iter().any(|l| l.symmetry.is_some()) {
-        channel
-            .levels
+    let symmetries = if levels.iter().any(|(_, level)| level.symmetry.is_some()) {
+        levels
             .iter()
-            .map(|l| l.symmetry.clone().unwrap_or_default())
+            .map(|(_, level)| level.symmetry.clone().unwrap_or_default())
             .collect()
     } else {
         Vec::new()
     };
     let mut set = OrbitalSet {
-        energies_hartree: Vec::with_capacity(channel.levels.len()),
+        energies_hartree: Vec::with_capacity(levels.len()),
         occupations,
         symmetries,
         rows: Vec::new(),
         coefficients: Vec::new(),
     };
-    for (index, level) in channel.levels.into_iter().enumerate() {
+    for (index, (_, level)) in levels.into_iter().enumerate() {
         set.energies_hartree.push(level.energy);
         if let Some(coefficients) = level.coefficients {
             set.rows.push(index as u32);
@@ -1131,6 +1154,7 @@ fn make_orbitals(
     core_electrons: Vec<u32>,
     multiplicity: u32,
     warnings: &mut Vec<String>,
+    order: &mut OrbitalOrder,
 ) -> Option<Orbitals> {
     if molecular.alpha.levels.is_empty() && molecular.beta.levels.is_empty() {
         return None;
@@ -1155,9 +1179,9 @@ fn make_orbitals(
                 .count() as u64
                 == u64::from(multiplicity - 1)
     });
-    let mut alpha = spectrum(molecular.alpha);
+    let mut alpha = spectrum(molecular.alpha, &mut order.alpha);
     let beta = if unrestricted {
-        Beta::Unrestricted(spectrum(molecular.beta))
+        Beta::Unrestricted(spectrum(molecular.beta, &mut order.beta))
     } else if multiplicity != 1 {
         // Shared open-shell orbitals require per-spin populations. Preserve
         // them only when the source determines the split; never invent which
@@ -1467,14 +1491,21 @@ fn writer(sections: &[Section<'_>]) -> Writer {
     }
 }
 
+/// Comment and title lines searched for a producer; writers name it at the top.
+const PRODUCER_LINES: usize = 64;
+
 fn producer(text: &str, sections: &[Section<'_>]) -> Option<String> {
     let metadata = sections
         .iter()
         .filter(|s| matches!(s.name.as_str(), "TITLE" | "MOLDEN FORMAT"))
-        .flat_map(|s| s.lines().map(|l| l.text));
-    let comments = text.lines().filter(|line| {
-        line.trim_start().starts_with(['#', '!', ';']) || line.trim_start().starts_with("//")
-    });
+        .flat_map(|s| s.lines().map(|l| l.text))
+        .take(PRODUCER_LINES);
+    let comments = text
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with(['#', '!', ';']) || line.trim_start().starts_with("//")
+        })
+        .take(PRODUCER_LINES);
     let lines: Vec<_> = comments.chain(metadata).collect();
     let mut generic_molden = false;
     // Explicit generators win over titles such as "Molden output".

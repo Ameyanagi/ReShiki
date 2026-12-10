@@ -1,4 +1,4 @@
-//! Placement of automatic charges around label ink and incident bonds.
+//! Placement of automatic charges around label ink, marks and incident bonds.
 
 use super::{
     Atom, Document, HydrogenIsotopeLabels, LabelFrame, Point, Primitive, label_end,
@@ -87,7 +87,7 @@ pub(super) fn place_automatic_charge(
         return;
     };
     let mut occupied = Vec::new();
-    let mut reserve_marks = |atom: &Atom| {
+    let reserve_marks = |atom: &Atom, occupied: &mut Vec<_>| {
         for part in crate::scientific::document_mark_parts(atom, doc) {
             let points: Vec<_> = part
                 .commands
@@ -101,11 +101,12 @@ pub(super) fn place_automatic_charge(
             }
         }
     };
-    reserve_marks(a);
+    reserve_marks(a, &mut occupied);
+    let own_mark_count = occupied.len();
     // Even a core-covered bond's visible neighbor still paints its label and
     // user-positioned marks; only its shaft constraint was discarded above.
     for other in &neighbors {
-        reserve_marks(other);
+        reserve_marks(other, &mut occupied);
     }
     for other in &neighbors {
         // Unplaced neighbor runs avoid recursive charge/indicator placement.
@@ -118,12 +119,18 @@ pub(super) fn place_automatic_charge(
         )));
     }
     let gap = frame.size * 0.12;
-    let crowds_ink = |boxes: &[(Point, Point)], occupied: &[(Point, Point)]| {
-        boxes.iter().any(|(lo, hi)| {
-            occupied.iter().any(|(a, b)| {
-                hi.x > a.x - gap && lo.x < b.x + gap && hi.y > a.y - gap && lo.y < b.y + gap
+    // Prefer more space between a charge and its own marks.
+    let padded_mark_gap = gap + frame.size * 0.08;
+    let crowds_ink = |boxes: &[(Point, Point)], occupied: &[(Point, Point)], mark_gap: f32| {
+        let (own_marks, other_ink) = occupied.split_at(own_mark_count);
+        let overlaps = |ink: &[(Point, Point)], gap: f32| {
+            boxes.iter().any(|(lo, hi)| {
+                ink.iter().any(|(a, b)| {
+                    hi.x > a.x - gap && lo.x < b.x + gap && hi.y > a.y - gap && lo.y < b.y + gap
+                })
             })
-        })
+        };
+        overlaps(own_marks, mark_gap) || overlaps(other_ink, gap)
     };
     let moved = |offset: Point| -> Vec<_> {
         charge_boxes
@@ -193,7 +200,7 @@ pub(super) fn place_automatic_charge(
             })
             .filter(|&offset| {
                 let boxes = moved(offset);
-                !blocks_shaft(&boxes) && !crowds_ink(&boxes, &near)
+                !blocks_shaft(&boxes) && !crowds_ink(&boxes, &near, padded_mark_gap)
             });
         for offset in clear {
             if !ambiguous(&moved(offset)) {
@@ -203,34 +210,51 @@ pub(super) fn place_automatic_charge(
             ambiguous_gap.get_or_insert(offset);
         }
     }
-    if !blocks_shaft(&charge_boxes) && !crowds_ink(&charge_boxes, &occupied) {
+    let unshifted_is_clear = |occupied: &[(Point, Point)], mark_gap| {
+        !blocks_shaft(&charge_boxes) && !crowds_ink(&charge_boxes, occupied, mark_gap)
+    };
+    if unshifted_is_clear(&occupied, padded_mark_gap) {
         return;
     }
+    let other_ink_count = occupied.len();
     // The usual superscript has established spacing from its own core.
     // Replacement slots must leave the same gap as neighboring labels.
     occupied.extend_from_slice(&core_boxes);
     let left = core_lo.x - gap - charge_hi.x;
     let center = (core_lo.x + core_hi.x - charge_lo.x - charge_hi.x) * 0.5;
-    let mut best: Option<((bool, f32), Point)> = None;
-    // At most 18 nearby slots. Raise rather than lowering a formal charge
-    // into a subscript position; ties prefer the familiar right-hand side.
-    for rise in 0..=5 {
-        for dx in [0., left, center] {
-            let offset = Point::new(dx, -(rise as f32) * frame.size * 0.25);
-            let boxes = moved(offset);
-            if blocks_shaft(&boxes) || crowds_ink(&boxes, &occupied) {
-                continue;
-            }
-            // Prefer an unambiguous attachment to this core; crowded complexes
-            // can still use the nearest clear slot if every slot is ambiguous.
-            let score = (ambiguous(&boxes), offset.x * offset.x + offset.y * offset.y);
-            if best.is_none_or(|(previous, _)| score < previous) {
-                best = Some((score, offset));
+    let find_slot = |mark_gap| {
+        let mut best: Option<((bool, f32), Point)> = None;
+        // At most 18 nearby slots. Raise rather than lowering a formal charge
+        // into a subscript position; ties prefer the familiar right-hand side.
+        for rise in 0..=5 {
+            for dx in [0., left, center] {
+                let offset = Point::new(dx, -(rise as f32) * frame.size * 0.25);
+                let boxes = moved(offset);
+                if blocks_shaft(&boxes) || crowds_ink(&boxes, &occupied, mark_gap) {
+                    continue;
+                }
+                // Prefer an unambiguous attachment to this core; crowded complexes
+                // can still use the nearest clear slot if every slot is ambiguous.
+                let score = (ambiguous(&boxes), offset.x * offset.x + offset.y * offset.y);
+                if best.is_none_or(|(previous, _)| score < previous) {
+                    best = Some((score, offset));
+                }
             }
         }
-    }
+        best.map(|(_, offset)| offset)
+    };
+    let slot = find_slot(padded_mark_gap).or_else(|| {
+        if own_mark_count == 0 {
+            return None;
+        }
+        // The standard gap can still keep a crowded charge clear of its marks.
+        if unshifted_is_clear(occupied.split_at(other_ink_count).0, gap) {
+            return Some(Point::default());
+        }
+        find_slot(gap)
+    });
     // A crowded metal still prefers any clear gap to a charge on a shaft.
-    if let Some(offset) = best.map(|(_, offset)| offset).or(ambiguous_gap) {
+    if let Some(offset) = slot.or(ambiguous_gap) {
         shift(charge, offset);
     }
 }

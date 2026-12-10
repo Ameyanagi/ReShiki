@@ -188,7 +188,10 @@ fn auto_map_on_a_step_copy_lands_on_the_same_atoms() {
     let (copy, arrows) = reactions(&doc, t.id).unwrap();
     let proposal = propose(&copy, arrows[0], Budget::default()).unwrap();
     let mapped = proposal.apply(&copy, true).unwrap();
-    copy_maps(&mut doc, &mapped);
+    let pinned = crate::reaction_mapping::pair(&mapped, arrows[0], &[t.pd[0], t.oa[1]]).unwrap();
+    copy_maps(&mut doc, &pinned);
+    assert!(doc.atom(t.pd[0]).unwrap().map_origin.pinned());
+    assert!(doc.atom(t.oa[1]).unwrap().map_origin.pinned());
     let map = |id: u64| doc.atom(id).unwrap().map_num;
     // Pd, carbon and bromine keep one number each across the step.
     assert_eq!(map(t.pd[0]), map(t.oa[1]));
@@ -202,6 +205,7 @@ fn auto_map_on_a_step_copy_lands_on_the_same_atoms() {
     let mut unmapped = doc.clone();
     for atom in &mut unmapped.atoms {
         atom.map_num = before.atom(atom.id).unwrap().map_num;
+        atom.map_origin = before.atom(atom.id).unwrap().map_origin;
     }
     assert_eq!(unmapped, before);
 }
@@ -454,4 +458,56 @@ fn every_step_maps_in_turn_and_the_maps_agree_around_the_cycle() {
     // Each methyl ends up in ethane.
     let ethane = [map(t.ethane[0]), map(t.ethane[1])];
     assert!(ethane.contains(&map(t.mebr[0])) && ethane.contains(&map(t.meli[0])));
+}
+
+#[test]
+fn cycle_calculation_preserves_the_resting_role_and_checks_every_intermediate() {
+    let Toy {
+        mut doc,
+        id,
+        pd,
+        oa,
+        ..
+    } = toy(false);
+    crate::reactions::set_resting_state(&mut doc, &pd, true);
+    let (detached, arrows) = super::calculation_reactions(&doc, id).unwrap();
+    assert_eq!(arrows.len(), 3);
+    assert_eq!(
+        crate::reactions::resting_states(&detached),
+        std::slice::from_ref(&pd)
+    );
+    assert_eq!(detached.reactions[0].reactants[0].atoms, pd);
+    assert_eq!(detached.reactions[0].products[0].atoms, oa);
+    assert!(doc.arrows.is_empty());
+
+    let note = doc.next_id();
+    doc.annotations.push(Annotation {
+        id: note,
+        text: "Resting state".into(),
+        position: Point::new(55., -240.),
+        angle: 0.,
+        format: TextFormat::default(),
+    });
+    doc.graphics
+        .iter_mut()
+        .find(|graphic| graphic.id == id)
+        .unwrap()
+        .cycle
+        .as_mut()
+        .unwrap()
+        .intermediates[0] = vec![note];
+    assert_eq!(
+        super::calculation_reactions(&doc, id).unwrap_err(),
+        "Draw a structure for “Resting state” to calculate this cycle"
+    );
+}
+
+#[test]
+fn non_chemistry_nodes_are_distinguished_from_text_placeholders() {
+    let Toy {
+        mut doc, id, pd, ..
+    } = toy(false);
+    doc.atom_mut(pd[0]).unwrap().purpose = crate::purpose::Purpose::Reference;
+    let error = super::calculation_reactions(&doc, id).unwrap_err();
+    assert_eq!(error, "“intermediate 1” is not a Chemistry molecule");
 }

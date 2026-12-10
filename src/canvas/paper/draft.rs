@@ -113,14 +113,33 @@ impl MoleculeCanvas<'_> {
         }
     }
 
-    /// A 3D model turned by the drag, or morphing in from its drawing.
+    /// A 3D model being moved, turned, or morphed in from its drawing.
     pub(super) fn preview_model(&self, draft: &mut Draft<'_>, state: &State, bounds: Rectangle) {
         let Draft {
             preview,
             template_notice,
             ..
         } = draft;
-        if let (Some(Gesture::Turn(turn)), Some(p)) = (&state.gesture, state.cursor) {
+        if let (Some(Gesture::MoveModelView { id, start }), Some(p)) =
+            (&state.gesture, state.cursor)
+        {
+            let end = self
+                .camera
+                .world(Point::new(p.x - bounds.x, p.y - bounds.y), bounds);
+            if start.distance(end) >= self.camera.world_len(pick::CLICK_SLOP_PX) {
+                let delta = models3d::model_move_delta(*start, end, state.modifiers.shift());
+                draft.move_delta = Some(delta);
+                let doc = preview.to_mut();
+                reshiki::models3d::translate(doc, &[*id], delta);
+                if let Some(model) = reshiki::models3d::model_of(doc, *id) {
+                    let ids = model.linked_ids(doc);
+                    reshiki::molecule_names::preview_layout(doc, &ids);
+                }
+                if !doc.compound_numbers.is_empty() {
+                    reshiki::compound_numbers::preview_layout(doc, self.doc);
+                }
+            }
+        } else if let (Some(Gesture::Turn(turn)), Some(p)) = (&state.gesture, state.cursor) {
             let point = Point::new(p.x - bounds.x, p.y - bounds.y);
             models3d::preview_turn(preview.to_mut(), turn, point, state.modifiers.shift());
             *template_notice = Some((
@@ -130,14 +149,25 @@ impl MoleculeCanvas<'_> {
         } else if state.gesture.is_none()
             && self.tool.selects()
             && state.cursor.is_some_and(|p| bounds.contains(p))
-            && reshiki::models3d::shows_3d(self.doc, self.selected)
-            && reshiki::models3d::whole_molecule(self.doc, self.selected)
-                .is_some_and(|atoms| reshiki::models3d::only_shown(self.doc, &atoms))
+            && (self.selected_model_view.is_some()
+                || (self
+                    .selected
+                    .iter()
+                    .any(|id| reshiki::models3d::hides(self.doc, *id))
+                    && reshiki::models3d::whole_molecule(self.doc, self.selected).is_some_and(
+                        |atoms| {
+                            atoms
+                                .iter()
+                                .all(|id| reshiki::models3d::hides(self.doc, *id))
+                        },
+                    )))
         {
-            *template_notice = Some((
-                "Drag to rotate · Shift-drag to roll · Double-click to reset".into(),
-                true,
-            ));
+            let hint = if self.selected_model_view.is_some() {
+                "Drag edge to move · Drag corner to resize · Drag model to turn"
+            } else {
+                "Drag to rotate · Shift-drag to roll · Double-click to reset"
+            };
+            *template_notice = Some((hint.into(), true));
         }
         // A model turned by the drag or the tilt draws quickly until it is
         // let go.
@@ -402,8 +432,7 @@ impl MoleculeCanvas<'_> {
                 .world(Point::new(p.x - bounds.x, p.y - bounds.y), bounds);
             drag.apply(preview.to_mut(), end, state.modifiers.shift());
             if drag.resizes_models() {
-                // Even an atom-only subset in Both resizes its entire model.
-                // Follow the captions of those actual frames, as release does.
+                // Follow the captions of the resized frames, as release does.
                 let resized: Vec<_> = preview
                     .models
                     .iter()
@@ -579,7 +608,6 @@ impl MoleculeCanvas<'_> {
                 *ring_selection = Some(snapped);
             } else {
                 preview.to_mut().translate(ids, delta.x, delta.y);
-                *move_delta = Some(delta);
                 *ring_selection = Some(ids.clone());
                 let reach = self.camera.world_len(reshiki::equipment::solve::REACH_PX);
                 // The snapped pose shows what releasing makes; guides would mislead.
@@ -589,6 +617,8 @@ impl MoleculeCanvas<'_> {
                         *smart = guides;
                         if preview.seats.len() < self.doc.seats.len() {
                             *chain_badge = Some((p, "Release to take it off".into(), true));
+                        } else {
+                            *move_delta = Some(delta);
                         }
                     }
                 }
@@ -596,11 +626,13 @@ impl MoleculeCanvas<'_> {
                 // The drawing shows what releasing here takes the piece out of.
                 let left = preview.to_mut().take_out(ids, delta);
                 if let Some(names) = reshiki::grouping::Container::names(&left) {
+                    *move_delta = None;
                     *chain_badge = Some((p, format!("Release to take it out of {names}"), true));
                 }
                 // Show the complete candidate, including its refitted cycle.
                 if let Some(proposal) = reshiki::cycles::propose_drop_from(self.doc, preview, ids) {
                     *preview = Cow::Owned(proposal.doc);
+                    *move_delta = None;
                     *chain_badge = Some((p, proposal.target.tag.clone(), true));
                     *cycle_drop = Some(proposal.target);
                 }
@@ -643,7 +675,7 @@ impl MoleculeCanvas<'_> {
             if let Some(polygon) = polygon {
                 *ring_selection = Some(region_selection(
                     self.doc,
-                    self.selected,
+                    self.drawing_selected(),
                     &polygon,
                     state.modifiers,
                 ));

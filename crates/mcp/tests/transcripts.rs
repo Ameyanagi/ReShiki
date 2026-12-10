@@ -15,8 +15,19 @@ use fake_host::{FakeHost, SPECS};
 use reshiki_agent::{
     access::GrantSummary,
     ops::{
+        budget::Budgets,
+        error::{ErrorKind, OpError},
+        headless::HeadlessHost,
+        host::ToolHost,
+        live::{CompositeStore, Consent, LiveTabs, SnapshotScope, TabListing},
+        policy::{Access, LiveGrant, TabKey},
         progress::Progress,
-        wire::{Principal, RequestId},
+        result::ToolResult,
+        store::{
+            Change, Created, Document, Documents, IdempotencyKey, Listed, Req, Selected, Snapshot,
+            StepTarget,
+        },
+        wire::{DocHandle, Principal, RequestId},
     },
     tool_spec::ToolSpec,
 };
@@ -90,7 +101,7 @@ impl Session {
         Self::serve(host, None, limits)
     }
 
-    fn serve(host: Arc<FakeHost>, gate: Option<mpsc::Receiver<()>>, limits: Limits) -> Self {
+    fn serve(host: Arc<impl ToolHost>, gate: Option<mpsc::Receiver<()>>, limits: Limits) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -519,6 +530,66 @@ impl Era {
     }
 }
 
+struct UnavailableList;
+
+impl Documents for UnavailableList {
+    fn list(&self, _: &Req) -> Result<Vec<Listed>, OpError> {
+        Err(OpError::new(ErrorKind::Busy, "Document list unavailable"))
+    }
+
+    fn create(&self, _: &Req, _: Document) -> Result<Created, OpError> {
+        unreachable!()
+    }
+
+    fn snapshot(&self, _: &Req, _: &DocHandle) -> Result<Snapshot, OpError> {
+        unreachable!()
+    }
+
+    fn step_target(&self, _: &Req, _: &DocHandle, _: bool) -> Result<StepTarget, OpError> {
+        unreachable!()
+    }
+
+    fn receipt(
+        &self,
+        _: &Req,
+        _: &DocHandle,
+        _: &IdempotencyKey,
+    ) -> Result<Option<Arc<ToolResult>>, OpError> {
+        unreachable!()
+    }
+
+    fn fits(&self, _: &Req, _: &DocHandle, _: &Document, _: &Document) -> Result<(), OpError> {
+        unreachable!()
+    }
+
+    fn commit(&self, _: &Req, _: &DocHandle, _: Change) -> Result<Arc<ToolResult>, OpError> {
+        unreachable!()
+    }
+
+    fn close(&self, _: &Req, _: &DocHandle) -> Result<(), OpError> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_document_list_failure_is_an_mcp_tool_error() {
+    let host = Arc::new(HeadlessHost::with_store(
+        fake_host::APP_VERSION,
+        Budgets::default(),
+        Arc::new(UnavailableList),
+    ));
+    let mut session = Session::serve(host, None, Limits::default());
+    session.send(&Era::Modern.call(1, "document_list", json!({})));
+    let reply = session.receive("document_list");
+    assert_eq!(reply["id"], 1, "{reply}");
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"],
+        json!({"code": "busy", "message": "Document list unavailable", "retryable": true}),
+    );
+    session.close();
+}
+
 fn cancel(id: i64) -> String {
     json!({
         "jsonrpc": "2.0",
@@ -793,4 +864,162 @@ fn an_invalid_catalog_is_refused_before_serving() {
     let mut output = String::new();
     io::Read::read_to_string(&mut BufReader::new(output_reader), &mut output).unwrap();
     assert_eq!(output, "");
+}
+
+struct EmptyTabs;
+
+impl LiveTabs for EmptyTabs {
+    /// The user never answers the prompt.
+    fn consent(&self, _: &Req) -> Result<(), OpError> {
+        Err(OpError::new(ErrorKind::Timeout, "no answer"))
+    }
+
+    fn list(&self, _: &Req, _: &[LiveGrant]) -> Result<Vec<TabListing>, OpError> {
+        Ok(Vec::new())
+    }
+
+    fn snapshot(
+        &self,
+        _: &Req,
+        _: &LiveGrant,
+        _: SnapshotScope<'_>,
+        _: usize,
+    ) -> Result<Selected, OpError> {
+        unreachable!()
+    }
+
+    fn receipt(
+        &self,
+        _: &Req,
+        _: &LiveGrant,
+        _: &IdempotencyKey,
+    ) -> Result<Option<Arc<ToolResult>>, OpError> {
+        unreachable!()
+    }
+
+    fn commit(&self, _: &Req, _: &LiveGrant, _: Change) -> Result<Arc<ToolResult>, OpError> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn attach_serves_its_own_catalog_and_gates_calls_before_consent() {
+    let store = Arc::new(CompositeStore::new(Arc::new(EmptyTabs)));
+    let host = Arc::new(HeadlessHost::attached(
+        fake_host::APP_VERSION,
+        store.clone(),
+    ));
+    let mut session = Session::serve(host, None, Limits::default());
+    let era = Era::Legacy("2025-11-25");
+    let mut id = 0;
+    let mut request = |session: &mut Session, method: &str, params: Value| {
+        id += 1;
+        session.send(
+            &json!({
+                "jsonrpc": "2.0", "id": id, "method": method, "params": params,
+            })
+            .to_string(),
+        );
+        let reply = session.receive(method);
+        assert_eq!(reply["id"], id);
+        reply
+    };
+    let ping = request(&mut session, "ping", json!({}));
+    assert_eq!(ping["result"], json!({}), "{ping}");
+    let discover = request(
+        &mut session,
+        "server/discover",
+        json!({"_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }}),
+    );
+    let init = request(
+        &mut session,
+        "initialize",
+        json!({
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1.0.0"},
+        }),
+    );
+    assert_eq!(
+        init["result"]["instructions"],
+        server::attach_instructions()
+    );
+    assert_eq!(
+        discover["result"]["instructions"],
+        init["result"]["instructions"]
+    );
+    assert_eq!(
+        discover["result"]["capabilities"],
+        init["result"]["capabilities"]
+    );
+    assert_eq!(
+        discover["result"]["_meta"]["io.modelcontextprotocol/serverInfo"],
+        init["result"]["serverInfo"],
+    );
+    session.send(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+
+    let listed = request(&mut session, "tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|tool| tool["name"] == "selection"));
+    for name in ["file_open", "file_save", "read_output"] {
+        assert!(!tools.iter().any(|tool| tool["name"] == name));
+        let reply = request(&mut session, "tools/call", json!({"name": name}));
+        assert_eq!(reply["error"]["code"], -32602);
+    }
+    let info = request(&mut session, "tools/call", json!({"name": "info"}));
+    assert_eq!(
+        info["result"]["structuredContent"]["value"]["budgets"]["max_request_bytes"],
+        4 * 1024 * 1024
+    );
+    let list = request(&mut session, "tools/call", json!({"name": "document_list"}));
+    assert_eq!(
+        list["result"]["structuredContent"]["error"]["code"],
+        "rejected"
+    );
+    assert_eq!(store.consent(), Consent::Pending);
+    let ping = request(&mut session, "ping", json!({}));
+    assert_eq!(ping["result"], json!({}), "{ping}");
+
+    session.send(&era.call(100, "convert", json!({"text": "x".repeat(4 * 1024 * 1024)})));
+    let large = session.receive("oversize line");
+    assert_eq!(large["error"]["message"], "Request exceeds 4194304 bytes");
+    store.allow(&[TabKey { id: 1, epoch: 0 }], Access::Read);
+    let new = request(&mut session, "tools/call", json!({"name": "document_new"}));
+    let scratch = &new["result"]["structuredContent"]["value"]["document"];
+    assert!(scratch.is_string(), "{new}");
+    let reply = request(&mut session, "tools/call", json!({"name": "document_list"}));
+    let docs = reply["result"]["structuredContent"]["value"]["documents"]
+        .as_array()
+        .unwrap();
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0]["document"], *scratch);
+    assert_eq!(docs[0]["kind"], "scratch");
+    assert!(session.close().0.writer.wait(LINE_TIMEOUT));
+    assert!(session.rest().is_empty());
+}
+
+#[test]
+fn attach_denial_keeps_legacy_ping_available() {
+    let store = Arc::new(CompositeStore::new(Arc::new(EmptyTabs)));
+    let host = Arc::new(HeadlessHost::attached(
+        fake_host::APP_VERSION,
+        store.clone(),
+    ));
+    let mut session = Session::serve(host, None, Limits::default());
+    let era = Era::Legacy("2025-11-25");
+    era.open(&mut session);
+    session.send(&era.call(1, "document_list", json!({})));
+    let pending = session.receive("pending");
+    assert_eq!(
+        pending["result"]["structuredContent"]["error"]["code"],
+        "rejected"
+    );
+    store.deny();
+    assert_eq!(store.consent(), Consent::Denied);
+    session.send(r#"{"jsonrpc":"2.0","method":"ping","id":2}"#);
+    assert_eq!(session.receive("denied ping")["result"], json!({}));
+    assert!(session.close().0.writer.wait(LINE_TIMEOUT));
+    assert!(session.rest().is_empty());
 }

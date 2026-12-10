@@ -1,5 +1,6 @@
 //! Real widget dispatch, followed by the same ignored-key routing as the app.
 use super::{App, InspectorTab, Message, assistant, shortcuts, updates};
+use crate::canvas::Tool;
 use iced::advanced::{
     Layout, Shell, layout, mouse,
     renderer::Headless,
@@ -15,12 +16,15 @@ use iced::keyboard::{
 use iced::{Event, Rectangle, Size};
 
 mod blank_canvas;
+mod hover_delete;
 mod inspector_pages;
 mod keys_palette;
 mod review_close;
 mod selection_properties;
 mod style_status;
 mod view_footer;
+#[cfg(feature = "xtb")]
+mod xtb_dock;
 
 struct Ui {
     renderer: iced::Renderer,
@@ -30,11 +34,15 @@ struct Ui {
 
 impl Ui {
     async fn new() -> Self {
+        Self::with_backend(None).await
+    }
+
+    async fn with_backend(backend: Option<&str>) -> Self {
         Self {
             renderer: <iced::Renderer as Headless>::new(
                 iced::Font::with_name(reshiki::style::ui_font_family()),
                 iced::Pixels(16.),
-                None,
+                backend,
             )
             .await
             .expect("headless renderer"),
@@ -132,6 +140,7 @@ impl Ui {
         }
     }
 
+    #[track_caller]
     fn input(&mut self, app: &App, target: &'static str) -> (Rectangle, bool) {
         struct Find(Id, Option<(Rectangle, bool)>);
         impl Operation for Find {
@@ -146,7 +155,13 @@ impl Ui {
         }
         let mut find = Find(Id::new(target), None);
         self.inspect(app, &mut find);
-        find.1.expect("input in the real app view")
+        let Some(result) = find.1 else {
+            panic!(
+                "input {target} missing from {:?} at {:?}",
+                app.inspector_tab, self.viewport
+            )
+        };
+        result
     }
 
     fn input_value(&mut self, app: &App, target: &'static str) -> String {
@@ -346,6 +361,13 @@ async fn tabs_style_buttons_and_canvas_theme_are_named_controls() {
     app.add_tab();
     app.tab.path = Some("aldol.rsk".into());
     let second = app.tab.id.0;
+    assert!(
+        !ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "text-style-bold")
+    );
+    let _ = app.update(Message::Tool(Tool::Text));
     let snapshot = ui.semantics(&app);
     assert!(snapshot.duplicate_ids.is_empty());
     let node = |id: String| {
@@ -362,7 +384,7 @@ async fn tabs_style_buttons_and_canvas_theme_are_named_controls() {
         node(format!("document-tab-close-{second}")).name,
         "Close aldol.rsk"
     );
-    assert_eq!(node("document-tab-new".into()).name, "New tab");
+    assert!(node("header-new".into()).name.starts_with("New"));
     let properties = node("inspector-tab-Properties".into());
     assert_eq!(
         (properties.name.as_str(), properties.checked),
@@ -403,13 +425,13 @@ async fn style_lists_choose_options_by_keyboard_and_by_name() {
     let mut ui = Ui::new().await;
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    let _ = app.update(Message::Tool(Tool::Text));
     let value = |ui: &mut Ui, app: &App, id: &str| {
         (ui.semantics(app).nodes.into_iter())
             .find(|node| node.id == id)
             .and_then(|node| node.value)
             .unwrap()
     };
-    let first = Preset::ALL[0].to_string();
     let second = Preset::ALL[1].to_string();
     let message = |ui: &mut Ui, app: &App, id: &str, name: &str| {
         let mut set = reshiki::accessibility::SetValue::<Message>::new(id, name.into());
@@ -430,9 +452,9 @@ async fn style_lists_choose_options_by_keyboard_and_by_name() {
     let task = app.update(Message::StatusStyle(super::status_style::Action::Toggle));
     ui.run_task(&mut app, task).await;
     // By name: an option name chooses it; any other name does nothing.
-    let chosen = message(&mut ui, &app, "journal-preset", &first).expect("a preset");
+    let chosen = message(&mut ui, &app, "journal-preset", "JACS").expect("a preset");
     apply(&mut app, vec![chosen]);
-    assert_eq!(value(&mut ui, &app, "journal-preset"), first);
+    assert_eq!(value(&mut ui, &app, "journal-preset"), "JACS");
     assert!(message(&mut ui, &app, "journal-preset", "Manage styles…").is_none());
     assert!(message(&mut ui, &app, "color-theme", "Manage themes…").is_none());
 
@@ -463,7 +485,7 @@ async fn style_lists_choose_options_by_keyboard_and_by_name() {
         mouse::Cursor::Unavailable,
     );
     apply(&mut app, messages);
-    assert_eq!(value(&mut ui, &app, "journal-preset"), first);
+    assert_eq!(value(&mut ui, &app, "journal-preset"), "JACS");
 
     // A click on the color theme moves focus to it.
     let theme = ui.bounds(&app, "color-theme").center();
@@ -479,6 +501,7 @@ async fn tab_reaches_the_font_search_field_and_arrows_move_its_list() {
     let mut ui = Ui::new().await;
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    let _ = app.update(Message::Tool(Tool::Text));
     ui.focus_control(&mut app, "text-style-size").await;
     ui.key(
         &mut app,
@@ -2632,7 +2655,7 @@ async fn view_menu_stays_above_its_anchor_without_resizing_the_canvas() {
         "view-arrange-controls",
         "view-page-setup",
     ];
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new().await;
         ui.viewport = Rectangle::with_size(size);
         let (mut app, _) = App::new();
@@ -3293,13 +3316,14 @@ async fn add_name_and_smiles_return_focus_only_after_a_successful_insert() {
     let pending = app.update(Message::Templates(template_library::Action::InsertQuery));
     let _ = app.update(Message::ToggleInspector);
     assert!(!app.inspector_open);
-    ui.focus_control(&mut app, "text-style-size").await;
-    assert!(ui.input(&app, "text-style-size").1);
+    let _ = app.update(Message::Settings(super::settings_page::Action::Open(None)));
+    ui.focus_control(&mut app, "settings-search").await;
+    assert!(ui.input(&app, "settings-search").1);
     ui.run_task(&mut app, pending).await;
     assert_eq!(app.tab.doc.atoms.len(), 3, "{}", app.status);
     assert!(
-        ui.input(&app, "text-style-size").1,
-        "A completion behind hidden Add leaves the STYLE draft focused"
+        ui.input(&app, "settings-search").1,
+        "A completion behind hidden Add leaves the Settings search focused"
     );
 
     let (mut app, _) = App::new();
@@ -3563,6 +3587,17 @@ async fn symbol_picker_returns_typing_to_the_caption() {
     )));
     ui.run_task(&mut app, task).await;
     assert!(ui.input(&app, "inline-caption").1);
+    let symbols = ui
+        .semantics(&app)
+        .nodes
+        .into_iter()
+        .find(|node| node.id == "text-style-symbols")
+        .expect("caption formatting includes the symbol picker");
+    let visible = symbols
+        .visible_bounds
+        .expect("the symbol picker is visible");
+    assert!(visible.width + 0.01 >= symbols.bounds.width);
+    assert!(visible.height + 0.01 >= symbols.bounds.height);
     click_running_tasks(&mut ui, &mut app, "text-style-symbols").await;
     assert!(matches!(app.style_menu, Some(Menu::Symbols { .. })));
     assert!(
@@ -3613,6 +3648,7 @@ async fn symbol_starting_a_caption_leaves_the_drawing_alone() {
     let mut ui = Ui::new().await;
     let (mut app, _) = App::new();
     app.tab.busy = false;
+    let _ = app.update(Message::Tool(Tool::Text));
     click_running_tasks(&mut ui, &mut app, "text-style-symbols").await;
     click_running_tasks(&mut ui, &mut app, "symbol-conditions-light").await;
     assert!(app.style_menu.is_none());

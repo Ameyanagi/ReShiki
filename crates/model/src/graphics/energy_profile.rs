@@ -7,7 +7,7 @@ use crate::{
     document::{Annotation, Document, Point, text_angle},
     models3d::{self, Display, ForceField, Model3d, Placed},
     palette::{Color, Hue, Row},
-    scene::Primitive,
+    scene::{Primitive, table::Layout as CellLayout},
     scientific::Part,
     style::{self, DrawingStyle},
     typography::{TextFormat, TextStyle},
@@ -192,17 +192,36 @@ fn valid_source_key(key: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct EnergyProfileReference {
+    /// Energy of the reference relative to the first reactant, in kcal/mol.
+    pub offset_kcal: f64,
+    pub label: String,
+    /// A plotted state explicitly chosen by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnergyProfile {
-    /// Source reaction arrow, when this figure follows the scheme.
+    /// Source reaction arrow or catalytic cycle, while linked to the drawing.
     pub source: Option<u64>,
+    /// The cycle step behind each plotted step. Discovered legs share an index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycle_steps: Vec<usize>,
     /// Renumber-stable reaction identity supplied by the calculation workflow.
     pub source_key: String,
+    /// Identity of the resting system selected for this path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resting_source_key: Option<String>,
     pub linked: bool,
     pub method: String,
     pub energy_kind: EnergyProfileKind,
     pub unit: EnergyUnit,
     pub states: Vec<EnergyProfileState>,
     pub steps: Vec<EnergyProfileStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<EnergyProfileReference>,
     pub models: EnergyProfileModels,
     /// A shared molecular view, independent of the figure's affine frame.
     pub rotation: [f32; 4],
@@ -219,20 +238,91 @@ impl EnergyProfile {
     ) -> Self {
         Self {
             source: Some(source),
+            cycle_steps: Vec::new(),
             source_key,
+            resting_source_key: None,
             linked: true,
             method,
             energy_kind: EnergyProfileKind::Electronic,
             unit: EnergyUnit::default(),
             states,
             steps,
+            reference: None,
             models: EnergyProfileModels::default(),
             rotation: [1., 0., 0., 0.],
         }
     }
+    /// Give every state and IRC sample the same change of origin.
+    pub fn set_reference(&mut self, shift_kcal: f64, label: String, state: Option<usize>) -> bool {
+        let Some(first) = self.states.first() else {
+            return false;
+        };
+        let offset_kcal = shift_kcal - first.energy_kcal;
+        if !valid_energy(offset_kcal)
+            || !valid_reference_label(&label)
+            || self
+                .states
+                .iter()
+                .any(|s| !valid_energy(s.energy_kcal - shift_kcal))
+            || self
+                .steps
+                .iter()
+                .flat_map(|s| &s.irc)
+                .any(|p| !valid_energy(p.energy_kcal - shift_kcal))
+            || state.is_some_and(|i| {
+                self.states
+                    .get(i)
+                    .is_none_or(|s| s.energy_kcal != shift_kcal)
+            })
+        {
+            return false;
+        }
+        for s in &mut self.states {
+            s.energy_kcal -= shift_kcal;
+        }
+        for p in self.steps.iter_mut().flat_map(|s| &mut s.irc) {
+            p.energy_kcal -= shift_kcal;
+        }
+        self.reference = Some(EnergyProfileReference {
+            offset_kcal,
+            label,
+            state,
+        });
+        true
+    }
+
+    pub fn set_zero(&mut self, index: usize) -> bool {
+        let Some(state) = self.states.get(index) else {
+            return false;
+        };
+        self.set_reference(state.energy_kcal, state.label.clone(), Some(index))
+    }
+
+    pub fn sync_reference_label(&mut self) {
+        if let Some(reference) = &mut self.reference
+            && let Some(state) = reference.state.and_then(|index| self.states.get(index))
+        {
+            reference.label.clone_from(&state.label);
+        }
+    }
+
+    pub(crate) fn source_available(&self, doc: &Document) -> bool {
+        self.source.is_some_and(|id| {
+            if self.cycle_steps.is_empty() {
+                self.source_ids()
+                    .all(|source| doc.arrows.iter().any(|arrow| arrow.id == source))
+            } else {
+                doc.graphics
+                    .iter()
+                    .any(|graphic| graphic.id == id && graphic.cycle.is_some())
+            }
+        })
+    }
     pub fn unlink(&mut self) {
         self.source = None;
         self.linked = false;
+        self.cycle_steps.clear();
+        self.resting_source_key = None;
         for step in &mut self.steps {
             step.source = None;
         }
@@ -249,10 +339,32 @@ impl EnergyProfile {
     }
     /// Replace calculation data while retaining the user's molecular view and placement.
     /// The caller retains the Graphic frame and its line/text style.
-    pub fn relink(&mut self, mut fresh: Self) {
+    /// Returns whether the old manual zero fell back to the calculation's default.
+    pub fn relink(&mut self, mut fresh: Self) -> bool {
         fresh.models = self.models;
         fresh.rotation = self.rotation;
+        let reset = if let Some(index) = self
+            .reference
+            .as_ref()
+            .and_then(|reference| reference.state)
+        {
+            let kept = self.states.len() == fresh.states.len()
+                && self
+                    .states
+                    .get(index)
+                    .zip(fresh.states.get(index))
+                    .is_some_and(|(old, new)| old.kind == new.kind)
+                && fresh.set_zero(index);
+            !kept
+                && fresh
+                    .reference
+                    .as_ref()
+                    .is_none_or(|reference| reference.state.is_none())
+        } else {
+            false
+        };
         *self = fresh;
+        reset
     }
     pub fn natural_size(&self, style: &DrawingStyle) -> (f32, f32) {
         let layout = Layout::new(self, style);
@@ -292,8 +404,120 @@ impl EnergyProfile {
                 Some((state, role, name))
             })
     }
+    /// The actual reactant and product IRC ends whose energies differ by more
+    /// than 0.5 kcal/mol from their separately optimized bars.
+    pub fn separated_irc_ends(&self, step: &EnergyProfileStep) -> [Option<EnergyProfileSample>; 2] {
+        const VISIBLE_GAP_KCAL: f64 = 0.5;
+        if step.transition.is_none() {
+            return [None, None];
+        }
+        let separated = |sample: Option<&EnergyProfileSample>, state| {
+            let end = sample.copied()?;
+            let minimum: &EnergyProfileState = self.states.get(state)?;
+            ((end.energy_kcal - minimum.energy_kcal).abs() > VISIBLE_GAP_KCAL).then_some(end)
+        };
+        [
+            separated(step.irc.iter().find(|p| 0. < p.x && p.x < 0.5), step.from),
+            separated(
+                step.irc.iter().rev().find(|p| 0.5 < p.x && p.x < 1.),
+                step.to,
+            ),
+        ]
+    }
+
+    fn optimized_minimum(&self, index: usize) -> bool {
+        self.steps.iter().any(|step| {
+            step.transition.is_some()
+                && !step.irc.is_empty()
+                && (step.from == index || step.to == index)
+        })
+    }
+
+    fn marker_name(&self, role: &str, energy: f64) -> String {
+        format!("{role} · {}", self.unit.format(energy))
+    }
+
+    fn minimum_name(&self, role: &str, energy: f64) -> String {
+        format!("{} (separately optimized)", self.marker_name(role, energy))
+    }
+
+    /// A screen-reader description for the placed profile's endpoint markers.
+    pub fn irc_description(&self) -> Option<String> {
+        self.irc_description_where(|_| true, |_, _| true)
+    }
+
+    pub(crate) fn irc_description_in_cell(
+        &self,
+        graphic: &Graphic,
+        source: &Document,
+        cells: &CellLayout,
+    ) -> Option<String> {
+        let layout = Layout::with_frame(self, &source.drawing_style, Some(graphic), Some(source));
+        self.irc_description_where(
+            |index| {
+                layout.states.get(index).is_some_and(|&centre| {
+                    let [a, b] = layout.irc_bar(graphic, centre);
+                    cells.segment(graphic.id, a, b).is_some()
+                })
+            },
+            |step, side| {
+                // The reactant half connects from the minimum, the product
+                // half from the transition state. Curves are indexed by start.
+                let start = if side == 0 {
+                    Some(step.from)
+                } else {
+                    step.transition
+                };
+                start
+                    .and_then(|index| layout.curves.get(index))
+                    .and_then(|curve| curve.joins.get(side).copied().flatten())
+                    .is_some_and(|join| {
+                        cells.contains(graphic.id, layout.world(graphic, join.trace))
+                    })
+            },
+        )
+    }
+
+    fn irc_description_where(
+        &self,
+        bar_visible: impl Fn(usize) -> bool,
+        end_visible: impl Fn(&EnergyProfileStep, usize) -> bool,
+    ) -> Option<String> {
+        let bars = self
+            .states_with_labels()
+            .enumerate()
+            .filter(|(index, _)| self.optimized_minimum(*index) && bar_visible(*index))
+            .map(|(_, (state, role, _))| self.minimum_name(&role, state.energy_kcal));
+        let end_visible = &end_visible;
+        let ends = self.steps.iter().enumerate().flat_map(|(index, step)| {
+            self.separated_irc_ends(step)
+                .into_iter()
+                .zip(["reactant", "product"])
+                .enumerate()
+                .filter_map(move |(side_index, (end, side))| {
+                    let end = end.filter(|_| end_visible(step, side_index))?;
+                    Some(if self.steps.len() > 1 {
+                        let name = format!("Step {} {side} side IRC end", index + 1);
+                        self.marker_name(&name, end.energy_kcal)
+                    } else {
+                        self.marker_name("IRC end", end.energy_kcal)
+                    })
+                })
+        });
+        let mut markers = bars.chain(ends).peekable();
+        markers.peek()?;
+        Some(format!(
+            "Energy profile · {}",
+            markers.collect::<Vec<_>>().join(" · ")
+        ))
+    }
     pub(crate) fn heap_bytes(&self) -> usize {
         self.source_key.len()
+            + self.resting_source_key.as_ref().map_or(0, String::len)
+            + self
+                .reference
+                .as_ref()
+                .map_or(0, |reference| reference.label.len())
             + self.method.len()
             + std::mem::size_of_val(self.states.as_slice())
             + std::mem::size_of_val(self.steps.as_slice())
@@ -318,14 +542,24 @@ impl EnergyProfile {
     }
     pub(super) fn validate(&self, g: &Graphic) -> Result<(), String> {
         if (!self.source_key.is_empty() || self.linked) && !valid_source_key(&self.source_key)
+            || self
+                .resting_source_key
+                .as_deref()
+                .is_some_and(|key| !valid_source_key(key))
             || self.source.is_some_and(|id| id == 0 || id == u64::MAX)
             || self.method.len() > 128
             || self.method.chars().any(char::is_control)
             || !(2..=Self::MAX_STATES).contains(&self.states.len())
-            || self
-                .states
-                .first()
-                .is_none_or(|s| s.kind != EnergyProfileStateKind::Reactant || s.energy_kcal != 0.)
+            || self.states.first().is_none_or(|s| {
+                s.kind != EnergyProfileStateKind::Reactant
+                    || s.energy_kcal != -self.reference.as_ref().map_or(0., |r| r.offset_kcal)
+            })
+            || self.reference.as_ref().is_some_and(|r| {
+                !valid_energy(r.offset_kcal)
+                    || !valid_reference_label(&r.label)
+                    || r.state
+                        .is_some_and(|i| self.states.get(i).is_none_or(|s| s.energy_kcal != 0.))
+            })
             || self
                 .states
                 .last()
@@ -352,6 +586,17 @@ impl EnergyProfile {
                     EnergyProfileStateKind::TransitionState | EnergyProfileStateKind::Intermediate
                 )
         }) || self.steps.len() != minima.len().saturating_sub(1)
+            || (!self.cycle_steps.is_empty()
+                && (self.cycle_steps.len() != self.steps.len()
+                    || self.cycle_steps.first() != Some(&0)
+                    || self.cycle_steps.last().is_none_or(|last| *last == 0)
+                    || self
+                        .cycle_steps
+                        .array_windows::<2>()
+                        .any(|[from, to]| !matches!(to.checked_sub(*from), Some(0 | 1)))
+                    || self.steps.iter().enumerate().any(|(index, step)| {
+                        step.source.is_some() || (index > 0 && step.source_key.is_none())
+                    })))
             || self.steps.iter().zip(minima.windows(2)).any(|(s, pair)| {
                 let &[from, to] = pair else {
                     return true;
@@ -428,6 +673,17 @@ impl EnergyProfile {
         skip: Option<usize>,
     ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
         let mut layout = Layout::with_frame(self, style, Some(g), Some(source));
+        let pictures = std::mem::take(&mut layout.pictures);
+        Self::place_layout(g, source, &layout, pictures.into_iter(), skip)
+    }
+
+    fn place_layout(
+        g: &Graphic,
+        source: &Document,
+        layout: &Layout,
+        slots: impl Iterator<Item = PictureSlot>,
+        skip: Option<usize>,
+    ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
         let (parts, labels) = layout.ink(g);
         let side = layout.picture_world_side(g);
         let scale = side / layout.picture_side;
@@ -436,8 +692,7 @@ impl EnergyProfile {
         }
         let change_bond_width = source.drawing_style.line_width_pt * 0.85;
         let outline_width = (side / 400.).clamp(0.6, 1.1);
-        let pictures = std::mem::take(&mut layout.pictures)
-            .into_iter()
+        let pictures = slots
             .filter(|slot| Some(slot.state) != skip)
             .flat_map(|slot| {
                 let centre = layout.world(g, slot.centre);
@@ -457,8 +712,90 @@ impl EnergyProfile {
         (parts, labels, pictures)
     }
 }
+/// The prepared state pictures are local to the saved profile and its frame
+/// axes. Moving the frame only places these primitives at their new slots.
+pub(crate) struct CachedLayout {
+    profile: EnergyProfile,
+    style: DrawingStyle,
+    axes: [Point; 2],
+    width: f32,
+    source_style: DrawingStyle,
+    canvas: crate::canvas_theme::CanvasTheme,
+    colors: crate::canvas_theme::ColorTheme,
+    theme: Option<Box<crate::theme_files::ThemeFile>>,
+    fonts: usize,
+    layout: Layout,
+}
+
+impl CachedLayout {
+    pub(crate) fn draw(
+        entries: &mut std::collections::HashMap<u64, Self>,
+        profile: &EnergyProfile,
+        g: &Graphic,
+        style: &DrawingStyle,
+        source: &Document,
+        skip: Option<usize>,
+    ) -> (Vec<Part>, Vec<Annotation>, Vec<Primitive>) {
+        let layout = Self::prepared(entries, profile, g, style, source);
+        EnergyProfile::place_layout(g, source, layout, layout.pictures.iter().cloned(), skip)
+    }
+
+    pub(crate) fn hover_text(
+        entries: &mut std::collections::HashMap<u64, Self>,
+        profile: &EnergyProfile,
+        g: &Graphic,
+        source: &Document,
+        point: Point,
+        tolerance: f32,
+        cells: &CellLayout,
+    ) -> Option<String> {
+        let layout = Self::prepared(entries, profile, g, &source.drawing_style, source);
+        layout.irc_hover(profile, g, point, tolerance, cells)
+    }
+
+    fn prepared<'a>(
+        entries: &'a mut std::collections::HashMap<u64, Self>,
+        profile: &EnergyProfile,
+        g: &Graphic,
+        style: &DrawingStyle,
+        source: &Document,
+    ) -> &'a Layout {
+        let axes = [g.axis_x, g.axis_y];
+        let fonts = style::font_generation();
+        let build = || Self {
+            profile: profile.clone(),
+            style: style.clone(),
+            axes,
+            width: g.style.width_pt,
+            source_style: source.drawing_style.clone(),
+            canvas: source.canvas_theme,
+            colors: source.color_theme,
+            theme: source.custom_theme.clone(),
+            fonts,
+            layout: Layout::with_frame(profile, style, Some(g), Some(source)),
+        };
+        let cached = entries.entry(g.id).or_insert_with(build);
+        if cached.profile != *profile
+            || cached.style != *style
+            || cached.axes != axes
+            || cached.width != g.style.width_pt
+            || cached.source_style != source.drawing_style
+            || cached.canvas != source.canvas_theme
+            || cached.colors != source.color_theme
+            || cached.theme != source.custom_theme
+            || cached.fonts != fonts
+        {
+            *cached = build();
+        }
+        &cached.layout
+    }
+}
 fn valid_energy(v: f64) -> bool {
     v.is_finite() && v.abs() <= 1e12
+}
+
+fn valid_reference_label(label: &str) -> bool {
+    label.len() <= 256 && !label.chars().any(char::is_control)
 }
 
 impl Graphic {
@@ -522,6 +859,7 @@ struct Label {
     centre: Point,
     size: f32,
     angle: f32,
+    muted: bool,
 }
 impl Label {
     fn new(text: String, centre: Point, size: f32) -> Self {
@@ -530,6 +868,7 @@ impl Label {
             centre,
             size,
             angle: 0.,
+            muted: false,
         }
     }
     fn half_size(&self, font: &TextStyle) -> (f32, f32) {
@@ -542,6 +881,7 @@ impl Label {
         (self.centre.offset(-w, -h), self.centre.offset(w, h))
     }
 }
+#[derive(Clone)]
 struct PictureSlot {
     state: usize,
     centre: Point,
@@ -555,6 +895,41 @@ impl PictureSlot {
         (self.centre.offset(-x, -y), self.centre.offset(x, y))
     }
 }
+#[derive(Clone, Default)]
+struct Connector {
+    path: Vec<PathCommand>,
+    endpoint_only: bool,
+    joins: [Option<IrcJoin>; 2],
+}
+
+#[derive(Clone, Copy)]
+struct IrcJoin {
+    bar: Point,
+    trace: Point,
+    energy_kcal: f64,
+}
+
+impl IrcJoin {
+    fn segment(self) -> [Point; 2] {
+        if self.bar.x < self.trace.x {
+            [self.bar, self.trace]
+        } else {
+            [self.trace, self.bar]
+        }
+    }
+}
+
+impl Connector {
+    fn subpaths(&self) -> impl Iterator<Item = Vec<Point>> {
+        super::flattened(&self.path).into_iter().chain(
+            self.joins
+                .into_iter()
+                .flatten()
+                .map(|join| join.segment().to_vec()),
+        )
+    }
+}
+
 struct Layout {
     width: f32,
     height: f32,
@@ -564,7 +939,7 @@ struct Layout {
     labels: Vec<Label>,
     pictures: Vec<PictureSlot>,
     lines: Vec<Vec<Point>>,
-    curves: Vec<Vec<PathCommand>>,
+    curves: Vec<Connector>,
     bar: f32,
     line_width_pt: f32,
     bar_width_pt: f32,
@@ -574,6 +949,12 @@ struct Layout {
     top: f32,
     bottom: f32,
 }
+#[cfg(any(test, feature = "canvas-metrics"))]
+thread_local! {
+    #[doc(hidden)]
+    pub static LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Layout {
     fn new(profile: &EnergyProfile, style: &DrawingStyle) -> Self {
         Self::with_frame(profile, style, None, None)
@@ -584,6 +965,8 @@ impl Layout {
         g: Option<&Graphic>,
         source: Option<&Document>,
     ) -> Self {
+        #[cfg(any(test, feature = "canvas-metrics"))]
+        LAYOUTS.update(|n| n + 1);
         let font = style.text_style();
         let em = font.size();
         let tick_size = em * 0.82;
@@ -646,7 +1029,7 @@ impl Layout {
             labels: vec![],
             pictures: vec![],
             lines: vec![],
-            curves: vec![vec![]; profile.states.len().saturating_sub(1)],
+            curves: vec![Connector::default(); profile.states.len().saturating_sub(1)],
             bar,
             line_width_pt,
             bar_width_pt: (2. * line_width_pt).min(12.),
@@ -692,10 +1075,11 @@ impl Layout {
             .collect();
         for step in profile.steps.iter().filter(|s| !s.unresolved) {
             if let Some(ts) = step.transition {
-                layout.connect(step.from, ts, &step.irc, 0., 0.5);
-                layout.connect(ts, step.to, &step.irc, 0.5, 1.);
+                let [start, end] = profile.separated_irc_ends(step);
+                layout.connect([step.from, ts], &step.irc, [0., 0.5], [start, None]);
+                layout.connect([ts, step.to], &step.irc, [0.5, 1.], [None, end]);
             } else {
-                layout.connect(step.from, step.to, &step.irc, 0., 1.);
+                layout.connect([step.from, step.to], &step.irc, [0., 1.], [None, None]);
             }
         }
         let default_source;
@@ -785,6 +1169,7 @@ impl Layout {
             layout.labels.push(value);
             layout.labels.extend(name);
         }
+        layout.add_irc_end_labels();
         let caption = (!profile.method.is_empty())
             .then(|| Label::new(profile.method.clone(), Point::default(), em * 0.72));
         let leftmost_tick = axis - em * 0.25;
@@ -797,6 +1182,65 @@ impl Layout {
             .iter()
             .map(|l| l.bounds(&self.font))
             .chain(self.pictures.iter().map(PictureSlot::bounds))
+    }
+    fn add_irc_end_labels(&mut self) {
+        let joins: Vec<_> = self
+            .curves
+            .iter()
+            .flat_map(|curve| curve.joins)
+            .flatten()
+            .collect();
+        if joins.is_empty() {
+            return;
+        }
+        let paths: Vec<_> = self
+            .lines
+            .iter()
+            .cloned()
+            .chain(self.curves.iter().flat_map(Connector::subpaths))
+            .chain(
+                self.states
+                    .iter()
+                    .map(|p| vec![p.offset(-self.bar / 2., 0.), p.offset(self.bar / 2., 0.)]),
+            )
+            .collect();
+        let em = self.font.size();
+        let gap = em * 0.24;
+        let stroke = style::DEFAULT.world(self.bar_width_pt) / 2.;
+        for join in joins {
+            let mut label = Label::new("IRC end".into(), join.trace, em * 0.72);
+            label.muted = true;
+            let (w, h) = label.half_size(&self.font);
+            let dx = (join.bar.x - join.trace.x).signum() * (w + gap);
+            let dy = (join.trace.y - join.bar.y).signum() * (h + gap);
+            let positions = (1..=8).flat_map(|row| {
+                let y = dy * row as f32;
+                [(dx, y), (-dx, y), (dx, -y), (-dx, -y)]
+            });
+            let clear = |centre: Point| {
+                let lo = centre.offset(-w - gap, -h - gap);
+                let hi = centre.offset(w + gap, h + gap);
+                lo.x >= 0.
+                    && hi.x <= self.width
+                    && self
+                        .label_and_model_bounds()
+                        .all(|(a, b)| hi.x <= a.x || lo.x >= b.x || hi.y <= a.y || lo.y >= b.y)
+                    && paths.iter().all(|path| {
+                        path.windows(2).all(|p| {
+                            !matches!(p, [a, b] if crate::atom_labels::segment_hits_rect(
+                                *a, *b, lo.offset(-stroke, -stroke), hi.offset(stroke, stroke)
+                            ))
+                        })
+                    })
+            };
+            if let Some(centre) = positions
+                .map(|(x, y)| join.trace.offset(x, y))
+                .find(|&p| clear(p))
+            {
+                label.centre = centre;
+                self.labels.push(label);
+            }
+        }
     }
     fn fit_frame(
         &mut self,
@@ -912,7 +1356,7 @@ impl Layout {
                 && !self
                     .curves
                     .iter()
-                    .flat_map(|p| super::flattened(p))
+                    .flat_map(Connector::subpaths)
                     .any(|p| hits_path(&p))
                 && !self.states.iter().any(|p| {
                     hits(
@@ -934,14 +1378,82 @@ impl Layout {
     fn energy_y(&self, energy: f64) -> f32 {
         self.top + (self.bottom - self.top) * ((self.high - energy) / (self.high - self.low)) as f32
     }
-    fn connect(&mut self, from: usize, to: usize, irc: &[EnergyProfileSample], lo: f64, hi: f64) {
+
+    fn irc_bar(&self, graphic: &Graphic, centre: Point) -> [Point; 2] {
+        [-self.bar / 2., self.bar / 2.].map(|dx| self.world(graphic, centre.offset(dx, 0.)))
+    }
+
+    fn irc_hover(
+        &self,
+        profile: &EnergyProfile,
+        graphic: &Graphic,
+        point: Point,
+        tolerance: f32,
+        cells: &CellLayout,
+    ) -> Option<String> {
+        let bars = self
+            .states
+            .iter()
+            .zip(profile.states_with_labels())
+            .enumerate()
+            .filter(|(index, _)| profile.optimized_minimum(*index))
+            .filter_map(|(_, (&centre, (state, role, _)))| {
+                let [a, b] = self.irc_bar(graphic, centre);
+                let (a, b) = cells.segment(graphic.id, a, b)?;
+                Some((
+                    super::segment_distance(point, a, b),
+                    state.energy_kcal,
+                    Some(role),
+                ))
+            });
+        let ends = self
+            .curves
+            .iter()
+            .flat_map(|curve| curve.joins.into_iter().flatten())
+            .filter_map(|join| {
+                let trace = self.world(graphic, join.trace);
+                cells
+                    .contains(graphic.id, trace)
+                    .then(|| (point.distance(trace), join.energy_kcal, None))
+            });
+        let (_, energy, role) = bars
+            .chain(ends)
+            .filter(|(distance, _, _)| *distance <= tolerance)
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        Some(match role {
+            Some(role) => profile.minimum_name(&role, energy),
+            None => profile.marker_name("IRC end", energy),
+        })
+    }
+    fn connect(
+        &mut self,
+        [from, to]: [usize; 2],
+        irc: &[EnergyProfileSample],
+        [lo, hi]: [f64; 2],
+        [start, end]: [Option<EnergyProfileSample>; 2],
+    ) {
         let (Some(&a), Some(&b)) = (self.states.get(from), self.states.get(to)) else {
             return;
         };
         let a = a.offset(self.bar / 2., 0.);
         let b = b.offset(-self.bar / 2., 0.);
+        let join = |sample: EnergyProfileSample, bar| IrcJoin {
+            bar,
+            trace: Point::new(
+                a.lerp(b, ((sample.x - lo) / (hi - lo)) as f32).x,
+                self.energy_y(sample.energy_kcal),
+            ),
+            energy_kcal: sample.energy_kcal,
+        };
+        let joins = [start.map(|s| join(s, a)), end.map(|s| join(s, b))];
+        let [start_join, end_join] = joins;
+        let a = start_join.map_or(a, |join| join.trace);
+        let b = end_join.map_or(b, |join| join.trace);
+        let endpoint_only = irc.is_empty() && lo == 0. && hi == 1.;
         let mut path = vec![PathCommand::Move(a)];
-        if irc.is_empty() {
+        if endpoint_only {
+            path.push(PathCommand::Line(b));
+        } else if irc.is_empty() {
             let mx = (a.x + b.x) / 2.;
             path.push(PathCommand::Cubic(
                 Point::new(mx, a.y),
@@ -949,14 +1461,20 @@ impl Layout {
                 b,
             ));
         } else {
+            let lo = start.map_or(lo, |sample| sample.x);
+            let hi = end.map_or(hi, |sample| sample.x);
             let trace = irc
                 .iter()
                 .filter(|s| lo < s.x && s.x < hi)
                 .map(|s| ((s.x - lo) / (hi - lo), self.energy_y(s.energy_kcal)));
-            blend_irc_ends(&mut path, a, b, trace);
+            blend_irc_ends(&mut path, a, b, trace, [start.is_none(), end.is_none()]);
         }
         if let Some(curve) = self.curves.get_mut(from) {
-            *curve = path;
+            *curve = Connector {
+                path,
+                endpoint_only,
+                joins,
+            };
         }
     }
     /// The vertical edge of the curve within a label or model's column.
@@ -972,7 +1490,7 @@ impl Layout {
             .get(start..end)
             .unwrap_or_default()
             .iter()
-            .flat_map(|curve| super::flattened(curve))
+            .flat_map(Connector::subpaths)
             .fold(y, |edge, path| {
                 path.windows(2).fold(edge, |edge, pair| {
                     let [a, b] = pair else { return edge };
@@ -1026,7 +1544,11 @@ impl Layout {
                     size_pt: label.size
                         * style::DEFAULT.points_per_world()
                         * self.text_scale(g, label, angle),
-                    color: g.style.stroke,
+                    color: if label.muted {
+                        Color::Custom([117; 3])
+                    } else {
+                        g.style.stroke
+                    },
                     ..self.font.clone()
                 },
                 ..TextFormat::default()
@@ -1059,12 +1581,41 @@ impl Layout {
                 )
             })
             .collect();
-        parts.extend(self.curves.iter().filter(|p| !p.is_empty()).map(|p| {
-            line_part(
-                g,
-                p.iter().map(|p| p.map(|p| self.world(g, p))).collect(),
-                self.line_width_pt,
-            )
+        parts.extend(
+            self.curves
+                .iter()
+                .filter(|curve| !curve.path.is_empty())
+                .map(|curve| {
+                    let mut part = line_part(
+                        g,
+                        curve
+                            .path
+                            .iter()
+                            .map(|p| p.map(|p| self.world(g, p)))
+                            .collect(),
+                        self.line_width_pt,
+                    );
+                    if curve.endpoint_only && part.style.pattern == LinePattern::Solid {
+                        part.style.pattern = LinePattern::Dashed;
+                    }
+                    part
+                }),
+        );
+        parts.extend(self.curves.iter().flat_map(|curve| {
+            curve.joins.into_iter().flatten().map(|join| {
+                let [a, b] = join.segment();
+                let mut part = line_part(
+                    g,
+                    vec![
+                        PathCommand::Move(self.world(g, a)),
+                        PathCommand::Line(self.world(g, b)),
+                    ],
+                    self.line_width_pt,
+                );
+                part.style.pattern = LinePattern::Dotted;
+                part.style.flat_caps = false;
+                part
+            })
         }));
         parts.extend(self.states.iter().map(|s| {
             let mut part = line_part(
@@ -1090,9 +1641,11 @@ fn blend_irc_ends(
     a: Point,
     b: Point,
     trace: impl Iterator<Item = (f64, f32)>,
+    [blend_start, blend_end]: [bool; 2],
 ) {
     const BLEND: f64 = 0.15;
-    let right = 1. - BLEND;
+    let left = if blend_start { BLEND } else { 0. };
+    let right = if blend_end { 1. - BLEND } else { 1. };
     let x_at = |t: f64| a.x + (b.x - a.x) * t as f32;
     let handle = (b.x - a.x) * (BLEND / 3.) as f32;
     let mut previous = (0., a.y);
@@ -1109,17 +1662,17 @@ fn blend_irc_ends(
         };
         // The inner handles follow the trace tangent and stay within its segment
         // so the joins cannot overshoot the sampled energies.
-        if t0 < BLEND && BLEND <= t1 {
+        if blend_start && t0 < left && left <= t1 {
             path.push(PathCommand::Cubic(
                 a.offset(handle, 0.),
                 on_trace(t0.max(BLEND - BLEND / 3.)),
                 on_trace(BLEND),
             ));
         }
-        if BLEND < t1 && t0 < right {
+        if left < t1 && t0 < right {
             path.push(PathCommand::Line(on_trace(t1.min(right))));
         }
-        if t0 <= right && right < t1 {
+        if blend_end && t0 <= right && right < t1 {
             path.push(PathCommand::Cubic(
                 on_trace(t1.min(right + BLEND / 3.)),
                 b.offset(-handle, 0.),

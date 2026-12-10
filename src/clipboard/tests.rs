@@ -185,7 +185,7 @@ async fn png_paste_restores_the_drawing_unless_paste_picture_was_requested() {
         )
         .await
         .unwrap();
-        assert_eq!(restored.native, !image_only);
+        assert_eq!(restored.source == PasteSource::Native, !image_only);
         if image_only {
             assert!(restored.document.atoms.is_empty());
             assert!(restored.document.graphics[0].picture.is_some());
@@ -234,7 +234,7 @@ async fn a_corrupt_png_payload_pastes_as_a_picture_with_a_warning() {
             )
             .await
             .unwrap();
-            assert!(!restored.native);
+            assert!(restored.source != PasteSource::Native);
             assert!(restored.document.atoms.is_empty());
             assert!(restored.document.graphics[0].picture.is_some());
             assert_eq!(restored.warnings.len(), usize::from(!image_only));
@@ -436,7 +436,7 @@ async fn vector_only_paste_restores_the_drawing_and_paste_picture_refuses_it() {
         )
         .await
         .unwrap();
-        assert!(restored.native, "{format}");
+        assert!(restored.source == PasteSource::Native, "{format}");
         assert_eq!(restored.document.all_ids(), source.all_ids());
         assert_eq!(restored.warnings, [RESTORED_DRAWING_NOTICE]);
         let error = paste_representation(LocalEngine::in_process(), item.clone(), true)
@@ -487,7 +487,11 @@ async fn an_office_copy_back_restores_the_drawing_from_its_vector_picture() {
             )
             .await
             .unwrap();
-            assert_eq!(pasted.native, drawing.is_some(), "{format}");
+            assert_eq!(
+                pasted.source == PasteSource::Native,
+                drawing.is_some(),
+                "{format}"
+            );
             assert_eq!(pasted.document.atoms.len(), usize::from(drawing.is_some()));
         }
     }
@@ -1292,7 +1296,7 @@ async fn previous_native_and_text_clipboards_remain_editable() -> anyhow::Result
         )
         .await
         .map_err(anyhow::Error::msg)?;
-        assert!(restored.native, "{kind}");
+        assert!(restored.source == PasteSource::Native, "{kind}");
         assert_eq!(restored.document, expected);
     }
     Ok(())
@@ -1391,7 +1395,7 @@ async fn dark_depth_copy_materializes_external_paint_before_switching_paper() ->
         )
         .await
         .map_err(anyhow::Error::msg)?;
-        ensure!(pasted.native);
+        ensure!(pasted.source == PasteSource::Native);
         assert_eq!(pasted.document.depth_appearance, source.depth_appearance);
 
         let cdx = representations
@@ -1454,7 +1458,7 @@ async fn only_reshiki_clipboards_keep_palette_references() -> anyhow::Result<()>
         )
         .await
         .map_err(anyhow::Error::msg)?;
-        assert_eq!(pasted.native, native, "{kind}");
+        assert_eq!(pasted.source == PasteSource::Native, native, "{kind}");
         let colors: Vec<_> = pasted.document.bonds.iter().map(|b| b.color).collect();
         if native {
             assert_eq!(colors, [Color::Palette(Hue::Red, Row::Strong), Color::Ink]);
@@ -1710,14 +1714,24 @@ async fn platform_packets_prefer_chemical_text_over_pictures_and_skip_other_text
         ("Linux", "chemical/x-cdx"),
     ] {
         let cdx = Representation::new(cdx_kind, cdx_bytes);
-        for (representations, atoms, picture, is_native) in [
-            (vec![png.clone(), smiles.clone()], 3, false, false),
-            (vec![caption.clone(), png.clone()], 0, true, false),
+        for (representations, atoms, picture, expected_source) in [
+            (
+                vec![png.clone(), smiles.clone()],
+                3,
+                false,
+                PasteSource::Unstyled,
+            ),
+            (
+                vec![caption.clone(), png.clone()],
+                0,
+                true,
+                PasteSource::Unstyled,
+            ),
             (
                 vec![png.clone(), smiles.clone(), cdx.clone()],
                 11,
                 false,
-                false,
+                PasteSource::ChemDraw,
             ),
             (
                 vec![
@@ -1729,9 +1743,14 @@ async fn platform_packets_prefer_chemical_text_over_pictures_and_skip_other_text
                 ],
                 source.atoms.len(),
                 false,
-                true,
+                PasteSource::Native,
             ),
-            (vec![tiff.clone(), mol_text.clone()], 3, false, false),
+            (
+                vec![tiff.clone(), mol_text.clone()],
+                3,
+                false,
+                PasteSource::Unstyled,
+            ),
         ] {
             let pasted = paste_packet_with_warnings(
                 Default::default(),
@@ -1744,7 +1763,7 @@ async fn platform_packets_prefer_chemical_text_over_pictures_and_skip_other_text
             .await
             .unwrap();
             assert_eq!(pasted.document.atoms.len(), atoms, "{platform}");
-            assert_eq!(pasted.native, is_native, "{platform}");
+            assert_eq!(pasted.source, expected_source, "{platform}");
             assert_eq!(
                 pasted.document.graphics.iter().any(|g| g.picture.is_some()),
                 picture,
@@ -1798,7 +1817,7 @@ async fn failed_native_cdx_and_cdxml_fall_through_and_newer_drawing_error_is_ret
     .await
     .unwrap();
     assert_eq!(fallback.document.atoms.len(), 11);
-    assert!(!fallback.native);
+    assert!(fallback.source != PasteSource::Native);
     assert!(fallback.warnings.is_empty());
 
     let mut source = Document::from_json(include_bytes!(
@@ -2160,7 +2179,7 @@ async fn failed_office_drawing_retries_standalone_native_without_repeating_offic
     .unwrap();
     assert_eq!(skips, [false, true]);
     assert_eq!(result.document, source);
-    assert!(result.native);
+    assert!(result.source == PasteSource::Native);
 }
 
 #[tokio::test]
@@ -2394,4 +2413,38 @@ fn an_unreadable_embedded_drawing_outranks_its_text_alias_failure() {
             .1
             .starts_with("This SVG carries a ReShiki drawing")
     );
+}
+
+#[tokio::test]
+async fn a_figure_copy_with_text_carries_its_pictures_and_the_table() {
+    use crate::graphics::{BracketSides, Graphic, GraphicKind, GraphicStyle};
+    let mut figure = Document::default();
+    figure.graphics.push(Graphic::dragged(
+        1,
+        GraphicKind::Line,
+        crate::document::Point::default(),
+        crate::document::Point::new(100., 40.),
+        GraphicStyle::default(),
+        BracketSides::Both,
+        false,
+    ));
+    let table = "wavelength_nm,energy_ev\n300,4.13\n".to_owned();
+    let (outcome, representations) = prepare_image_with_text(
+        LocalEngine::in_process(),
+        figure,
+        Pictures::default(),
+        table.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(outcome.image_only);
+    let kinds: Vec<_> = representations.iter().map(|r| r.kind.as_str()).collect();
+    for kind in ["public.png", "public.svg-image", "public.utf8-plain-text"] {
+        assert!(kinds.contains(&kind), "{kind} in {kinds:?}");
+    }
+    let text = representations
+        .iter()
+        .find(|r| r.kind == "public.utf8-plain-text")
+        .unwrap();
+    assert_eq!(text.bytes().unwrap(), table.as_bytes());
 }

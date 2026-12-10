@@ -1341,6 +1341,8 @@ pub(crate) fn download(path: &Path, bytes: &[u8]) -> Result<(), String> {
         Some("mol") => "chemical/x-mdl-molfile",
         Some("rxn") => "chemical/x-mdl-rxnfile",
         Some("cdxml") => "chemical/x-cdxml",
+        Some("glb") => "model/gltf-binary",
+        Some("stl") => "model/stl",
         Some("smiles" | "rsmi" | "inchi") => "text/plain",
         _ => "application/octet-stream",
     };

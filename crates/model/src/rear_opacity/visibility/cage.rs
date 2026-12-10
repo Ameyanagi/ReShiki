@@ -1,8 +1,12 @@
 use super::budget::{MAX_FACE, MAX_LINE_QUERIES, MAX_TRIANGLE_PAIRS, MAX_TRIANGLES, MAX_VERTICES};
+use super::rims::{convex_hull, on_segment};
 use super::triangle::Triangle;
 use super::vector::{V, cross, cross_xy, dot, mix_v, sub, unit, xyz};
 use super::{Document, face_key};
-use crate::polygon::closed_edges;
+use crate::{
+    document::{Atom, Point},
+    polygon::closed_edges,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn improper_intersection(a: [V; 3], b: [V; 3], epsilon: f64) -> bool {
@@ -115,6 +119,202 @@ pub(super) fn improper_intersection(a: [V; 3], b: [V; 3], epsilon: f64) -> bool 
 /// Infer a shell only from a complete closed trivalent covalent component. Ordinary rings,
 /// open branches, ambiguous radial order and invalid meshes remain real ink.
 pub(super) fn cages(doc: &Document, queries: usize) -> Vec<Triangle> {
+    let mut out = vec![];
+    for_each_component(doc, |ids, adjacent| {
+        if let Some(shell) = shell(doc, ids, adjacent, queries) {
+            out.extend(shell);
+        }
+    });
+    out
+}
+
+type Adjacency = BTreeMap<u64, BTreeSet<u64>>;
+
+pub(crate) struct CageFace {
+    pub(crate) atoms: Vec<u64>,
+    pub(crate) points: Vec<crate::document::Point>,
+    pub(crate) center: crate::document::Point,
+    /// Positive toward the viewer, relative to the atom centroid of the cage.
+    pub(crate) depth: f64,
+    /// The outward Newell normal points toward the viewer.
+    pub(crate) seen: bool,
+    /// Exact projected hull bonds missed by both incident averaged normals.
+    /// Each is assigned only to its nearer incident face.
+    pub(crate) rim_bonds: Vec<(u64, u64)>,
+}
+
+impl CageFace {
+    pub(crate) fn sees_bond(&self, a: u64, b: u64) -> bool {
+        self.seen || self.rim_bonds.contains(&(a.min(b), a.max(b)))
+    }
+}
+
+pub(crate) struct ProjectedCage {
+    pub(crate) faces: Vec<CageFace>,
+    pub(crate) outline: Vec<Point>,
+    pub(crate) center: Point,
+}
+
+/// The same closed cage faces used by rear opacity, before triangulation.
+pub(crate) fn projected_cages(doc: &Document) -> Vec<ProjectedCage> {
+    let mut cages = Vec::new();
+    if doc.atoms.first().is_none_or(|first| {
+        doc.atoms
+            .iter()
+            .all(|a| (a.depth - first.depth).abs() <= 0.001)
+    }) {
+        return cages;
+    }
+    for_each_component(doc, |ids, adjacent| {
+        let Some((points, origin, epsilon)) = centered_points(doc, ids, adjacent) else {
+            return;
+        };
+        if !points.values().any(|p| p[2].abs() > epsilon) {
+            return;
+        }
+        let Some(faces) = closed_faces(ids, adjacent, &points) else {
+            return;
+        };
+        let Some(mut faces) = faces
+            .into_iter()
+            .map(|atoms| {
+                let mut center = [0.; 3];
+                let mut projected = Vec::with_capacity(atoms.len());
+                let mut vertices = Vec::with_capacity(atoms.len());
+                for atom in &atoms {
+                    let point = *points.get(atom)?;
+                    for (value, coordinate) in center.iter_mut().zip(point) {
+                        *value += coordinate / atoms.len() as f64;
+                    }
+                    projected.push(crate::document::Point::new(
+                        (point[0] + origin[0]) as f32,
+                        (point[1] + origin[1]) as f32,
+                    ));
+                    vertices.push(point);
+                }
+                let normal = outward_face_normal(&vertices, center)?;
+                Some(CageFace {
+                    center: crate::document::Point::new(
+                        (center[0] + origin[0]) as f32,
+                        (center[1] + origin[1]) as f32,
+                    ),
+                    depth: center[2],
+                    seen: normal[2] > 1e-9,
+                    rim_bonds: Vec::new(),
+                    points: projected,
+                    atoms,
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        let mut projected: Vec<_> = ids
+            .iter()
+            .filter_map(|id| doc.atom(*id).map(|atom| (atom.position, *id)))
+            .collect();
+        let hull = convex_hull(&mut projected);
+        retain_projected_rim(doc, &hull, &mut faces);
+        cages.push(ProjectedCage {
+            faces,
+            outline: hull.into_iter().map(|(point, _)| point).collect(),
+            center: Point::new(origin[0] as f32, origin[1] as f32),
+        });
+    });
+    cages
+}
+
+fn outward_face_normal(points: &[V], center: V) -> Option<V> {
+    let mut normal = [0.; 3];
+    for (a, b) in closed_edges(points) {
+        normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    let mut normal = unit(normal)?;
+    if dot(normal, center) < 0. {
+        normal = normal.map(|value| -value);
+    }
+    Some(normal)
+}
+
+fn retain_projected_rim(doc: &Document, hull: &[(Point, u64)], faces: &mut [CageFace]) {
+    let seen: BTreeSet<_> = faces
+        .iter()
+        .filter(|face| face.seen)
+        .flat_map(|face| closed_edges(&face.atoms))
+        .map(|(a, b)| (a.min(b), a.max(b)))
+        .collect();
+    let mut nearer: BTreeMap<(u64, u64), (usize, f64)> = BTreeMap::new();
+    for (index, face) in faces.iter().enumerate() {
+        for (a, b) in closed_edges(&face.atoms) {
+            let edge = (a.min(b), a.max(b));
+            if seen.contains(&edge) {
+                continue;
+            }
+            let (Some(a_atom), Some(b_atom)) = (doc.atom(a), doc.atom(b)) else {
+                continue;
+            };
+            let (a, b) = (a_atom.position, b_atom.position);
+            // A mildly warped ring's averaged normal can miss a true
+            // silhouette bond. Require both endpoints on the same exact hull
+            // segment so no projected interior bond receives this fallback.
+            if a != b
+                && closed_edges(hull).any(|(x, y)| {
+                    on_projected_segment(a, x.0, y.0) && on_projected_segment(b, x.0, y.0)
+                })
+                && !covered_by_seen_bond(doc, &seen, a_atom, b_atom)
+            {
+                let previous = nearer.entry(edge).or_insert((index, face.depth));
+                if face.depth > previous.1 {
+                    *previous = (index, face.depth);
+                }
+            }
+        }
+    }
+    for (edge, (index, _)) in nearer {
+        if let Some(face) = faces.get_mut(index) {
+            face.rim_bonds.push(edge);
+        }
+    }
+}
+
+fn on_projected_segment(p: Point, a: Point, b: Point) -> bool {
+    p == a || p == b || on_segment(p, a, b, 0.)
+}
+
+fn covered_by_seen_bond(doc: &Document, seen: &BTreeSet<(u64, u64)>, a: &Atom, b: &Atom) -> bool {
+    seen.iter().any(|(c, d)| {
+        let (Some(c), Some(d)) = (doc.atom(*c), doc.atom(*d)) else {
+            return false;
+        };
+        if c.position == d.position
+            || !on_projected_segment(a.position, c.position, d.position)
+            || !on_projected_segment(b.position, c.position, d.position)
+        {
+            return false;
+        }
+        let dx = f64::from(d.position.x) - f64::from(c.position.x);
+        let dy = f64::from(d.position.y) - f64::from(c.position.y);
+        let depth_at = |point: Point| {
+            let t = if dx.abs() >= dy.abs() {
+                (f64::from(point.x) - f64::from(c.position.x)) / dx
+            } else {
+                (f64::from(point.y) - f64::from(c.position.y)) / dy
+            };
+            f64::from(c.depth) + t * (f64::from(d.depth) - f64::from(c.depth))
+        };
+        let za = depth_at(a.position);
+        let zb = depth_at(b.position);
+        // In an exact edge-on view, a rear hull bond can coincide with a seen
+        // front bond. Preserve its depth ordering instead of restoring it.
+        za >= f64::from(a.depth)
+            && zb >= f64::from(b.depth)
+            && (za > f64::from(a.depth) || zb > f64::from(b.depth))
+    })
+}
+
+fn for_each_component(doc: &Document, mut visit: impl FnMut(&[u64], &Adjacency)) {
     let real: BTreeSet<_> = doc
         .atoms
         .iter()
@@ -137,7 +337,6 @@ pub(super) fn cages(doc: &Document, queries: usize) -> Vec<Triangle> {
         }
     }
     let mut remaining: BTreeSet<_> = adjacent.keys().copied().collect();
-    let mut out = vec![];
     while let Some(start) = remaining.first().copied() {
         let mut pending = vec![start];
         let mut ids = vec![];
@@ -151,11 +350,8 @@ pub(super) fn cages(doc: &Document, queries: usize) -> Vec<Triangle> {
         if ids.iter().any(|id| duplicate.contains(id)) {
             continue;
         }
-        if let Some(shell) = shell(doc, &ids, &adjacent, queries) {
-            out.extend(shell);
-        }
+        visit(&ids, &adjacent);
     }
-    out
 }
 /// Each stage returns None for an input that must stay real ink, so any
 /// rejection falls back to no shell for this component.
@@ -167,17 +363,9 @@ fn shell(
 ) -> Option<Vec<Triangle>> {
     let (points, origin, epsilon) = centered_points(doc, ids, adjacent)?;
     let center = [0.; 3];
-    let order = radial_order(ids, adjacent, &points, center)?;
-    let (faces, seen_len) = trace_faces(ids, adjacent, &order)?;
+    let faces = closed_faces(ids, adjacent, &points)?;
     let edges = ids.len() * 3 / 2;
-    if seen_len != edges * 2 || ids.len() + faces.len() != edges + 2 {
-        return None;
-    }
-    let keys: BTreeSet<_> = faces.iter().map(|f| face_key(f)).collect();
-    if keys.len() != faces.len()
-        || edges * 2 > MAX_TRIANGLES
-        || (edges * 2).saturating_mul(queries) > MAX_LINE_QUERIES
-    {
+    if edges * 2 > MAX_TRIANGLES || (edges * 2).saturating_mul(queries) > MAX_LINE_QUERIES {
         return None;
     }
     let (mut triangles, counts, volume, mean) =
@@ -191,6 +379,19 @@ fn shell(
         }
     }
     Some(triangles)
+}
+
+fn closed_faces(
+    ids: &[u64],
+    adjacent: &Adjacency,
+    points: &BTreeMap<u64, V>,
+) -> Option<Vec<Vec<u64>>> {
+    let order = radial_order(ids, adjacent, points, [0.; 3])?;
+    let (faces, visited) = trace_faces(ids, adjacent, &order)?;
+    let edges = ids.len() * 3 / 2;
+    let keys: BTreeSet<_> = faces.iter().map(|f| face_key(f)).collect();
+    (visited == edges * 2 && ids.len() + faces.len() == edges + 2 && keys.len() == faces.len())
+        .then_some(faces)
 }
 
 /// Cage atoms moved so their centroid is the origin, plus that centroid and the
@@ -478,4 +679,31 @@ fn validate_mesh(
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::outward_face_normal;
+
+    #[test]
+    fn newell_face_normal_points_outward_for_both_windings() {
+        for z in [-2., 2.] {
+            // The first three vertices are collinear; the whole polygon must
+            // contribute to the normal rather than an arbitrary triangle.
+            let mut points = [
+                [-1., -1., z],
+                [0., -1., z],
+                [1., -1., z],
+                [1., 1., z],
+                [-1., 1., z],
+            ];
+            for _ in 0..2 {
+                assert_eq!(
+                    outward_face_normal(&points, [0., -0.2, z]),
+                    Some([0., 0., z.signum()])
+                );
+                points.reverse();
+            }
+        }
+    }
 }

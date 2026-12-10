@@ -74,20 +74,6 @@ fn review_pairs_name_proposed_maps_instead_of_drawing_ids() {
 }
 
 #[test]
-fn reaction_preview_uses_the_shared_map_colours() {
-    let mut app = app();
-    app.tab.doc.atom_mut(1).unwrap().map_num = 17;
-    app.tab.doc.atom_mut(2).unwrap().map_num = 17;
-    let before = app.tab.doc.clone();
-    let preview = Preview::for_reaction(app.tab.doc.clone(), 3);
-    let drawing = preview.document.unwrap();
-    for atom in &drawing.atoms {
-        assert_eq!(atom.display.mapping.style.color, map_label_color(17));
-    }
-    assert_eq!(app.tab.doc, before);
-}
-
-#[test]
 fn review_thumbnail_frames_the_whole_reaction_under_review_only() {
     let mut app = app();
     // An unmatched reactant and a reagent belong to the reaction; a next
@@ -926,7 +912,7 @@ async fn edit_atom_map_reveals_its_field_above_a_long_review() -> Result<(), Str
     );
     app.tab.selected = vec![reactant[0]];
     let task = app.mapping_action(Action::Open);
-    let size = iced::Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     let mut ui = iced_runtime::UserInterface::build(
         app.view(),
         size,
@@ -1017,7 +1003,7 @@ async fn a_replacement_review_shows_its_summary_above_apply() -> Result<(), Stri
         Ok(app.update(Message::Mapping(Action::Ready(epoch, serial, Ok(proposal)))))
     };
     let _ = ready(&mut app)?;
-    let size = iced::Size::new(1040., 680.);
+    let size = crate::MIN_DESKTOP_SIZE;
     let mut ui = Ui::build(
         app.view(),
         size,

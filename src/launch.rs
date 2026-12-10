@@ -4,6 +4,8 @@
 //! `reshiki --mcp ...` and `reshiki --cli ...` run without a window. Every
 //! other argv keeps the existing worker, Office, engine-check and GUI routing.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod attach;
 mod mcp;
 
 pub(crate) use mcp::mcp;

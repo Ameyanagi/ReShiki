@@ -6,7 +6,7 @@ impl Graphic {
     /// Current level, marker on the drawn trace, and an optional replacement
     /// molecular picture. `sample` identifies the step as well as its position.
     /// Its energy belongs to the readout; the marker follows the actual curve,
-    /// including the smooth joins between the IRC and the level bars.
+    /// including joins between the IRC and the level bars.
     pub fn energy_profile_overlay(
         &self,
         style: &DrawingStyle,
@@ -161,7 +161,13 @@ impl Layout {
         let start = a.x + self.bar / 2.;
         let end = b.x - self.bar / 2.;
         let x = start + (end - start) * t as f32;
-        point_at_x(self.curves.get(from)?, x)
+        let curve = self.curves.get(from)?;
+        point_at_x(&curve.path, x).or_else(|| {
+            curve.joins.into_iter().flatten().find_map(|join| {
+                let [a, b] = join.segment();
+                point_at_x(&[PathCommand::Move(a), PathCommand::Line(b)], x)
+            })
+        })
     }
 }
 

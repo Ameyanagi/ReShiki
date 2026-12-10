@@ -1,0 +1,224 @@
+{
+  "atom_labels": {
+    "carbons": "skeletal",
+    "hydrogens": true,
+    "stereo": false
+  },
+  "version": 33,
+  "atoms": [
+    {
+      "id": 1,
+      "element": "C",
+      "position": {
+        "x": -84.0,
+        "y": 0.0
+      },
+      "charge": 0,
+      "radical_electrons": 0,
+      "isotope": 0,
+      "explicit_h": 0,
+      "no_implicit": false,
+      "aromatic": false,
+      "stereo": null,
+      "map_num": 0,
+      "label_h": 3
+    },
+    {
+      "id": 2,
+      "element": "C",
+      "position": {
+        "x": -42.0,
+        "y": -24.25
+      },
+      "charge": 0,
+      "radical_electrons": 0,
+      "isotope": 0,
+      "explicit_h": 0,
+      "no_implicit": false,
+      "aromatic": false,
+      "stereo": null,
+      "map_num": 0,
+      "label_h": 2
+    },
+    {
+      "id": 3,
+      "element": "O",
+      "position": {
+        "x": 0.0,
+        "y": 0.0
+      },
+      "charge": 0,
+      "radical_electrons": 0,
+      "isotope": 0,
+      "explicit_h": 0,
+      "no_implicit": false,
+      "aromatic": false,
+      "stereo": null,
+      "map_num": 0,
+      "label_h": 1
+    }
+  ],
+  "bonds": [
+    {
+      "z_order": 0,
+      "a": 1,
+      "b": 2,
+      "order": 1,
+      "display": "plain",
+      "stereo": null,
+      "stereo_atoms": [],
+      "double_position": "auto",
+      "color": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "z_order": 0,
+      "a": 2,
+      "b": 3,
+      "order": 1,
+      "display": "plain",
+      "stereo": null,
+      "stereo_atoms": [],
+      "double_position": "auto",
+      "color": [
+        0,
+        0,
+        0
+      ]
+    }
+  ],
+  "annotations": [],
+  "arrows": [],
+  "graphics": [],
+  "groups": [],
+  "models": [
+    {
+      "display": "both",
+      "atoms": [
+        {
+          "id": 0,
+          "xyz": [
+            -1.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "id": 1,
+          "xyz": [
+            0.45,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "id": 2,
+          "xyz": [
+            1.05,
+            1.25,
+            0.15
+          ]
+        }
+      ],
+      "hydrogens": [
+        {
+          "parent": 0,
+          "xyz": [
+            -1.4,
+            0.9,
+            0.0
+          ]
+        },
+        {
+          "parent": 0,
+          "xyz": [
+            -1.4,
+            -0.5,
+            0.85
+          ]
+        },
+        {
+          "parent": 0,
+          "xyz": [
+            -1.4,
+            -0.5,
+            -0.85
+          ]
+        },
+        {
+          "parent": 1,
+          "xyz": [
+            0.85,
+            -0.5,
+            0.85
+          ]
+        },
+        {
+          "parent": 1,
+          "xyz": [
+            0.85,
+            -0.5,
+            -0.85
+          ]
+        },
+        {
+          "parent": 2,
+          "xyz": [
+            0.7,
+            1.7,
+            0.95
+          ]
+        }
+      ],
+      "fingerprint": "fd9e03496d8f0795",
+      "generated": {
+        "sources": [
+          1,
+          2,
+          3
+        ],
+        "elements": [
+          "C",
+          "C",
+          "O"
+        ],
+        "bonds": [
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            2
+          ]
+        ]
+      },
+      "linked_atoms": [
+        1,
+        2,
+        3
+      ],
+      "rotation": [
+        0.18243763,
+        0.935625,
+        0.24739146,
+        -0.17355067
+      ],
+      "offset": {
+        "x": 161.8161,
+        "y": 0.0
+      },
+      "size": 150.0,
+      "style": "ball_stick",
+      "look": "flat",
+      "depth_fade": 0.35,
+      "perspective": 0.2,
+      "show_hydrogens": "all",
+      "background": "none",
+      "force_field": "mmff94s"
+    }
+  ]
+}

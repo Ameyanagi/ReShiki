@@ -99,7 +99,7 @@ pub(crate) struct BondPass<'a> {
     pub(crate) doc: &'a Document,
     pub(crate) labels: &'a AtomLabels,
     pub(crate) joins: Joins<'a>,
-    faces: FaceIndex<'a>,
+    pub(super) faces: FaceIndex<'a>,
 }
 
 impl<'a> BondPass<'a> {

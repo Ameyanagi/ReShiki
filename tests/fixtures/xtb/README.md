@@ -7,6 +7,9 @@ These geometries and reference data are ReShiki test fixtures, licensed under
 - `caffeine.xyz`: caffeine generated with RDKit ETKDG, random seed `2519`,
   followed by MMFF94 minimization.
 - `ferrocene.xyz`: idealized eclipsed D5h ferrocene geometry written by hand.
+- `sn2_saddle_gxtb.xyz`: the Cl⁻ + CH₃Br SN2 saddle found by `reshiki --cli ts`
+  with g-xTB (one imaginary mode, −410.6 cm⁻¹). Cl is not bonded, so the
+  opened model holds two molecules.
 
 XYZ coordinates are in Ångström. All three calculations use neutral molecules,
 the default unpaired-electron count, GFN2-xTB, no solvent, and one thread.

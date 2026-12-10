@@ -23,6 +23,9 @@ impl App {
         self.update(Message::AromaticRing(!self.aromatic_ring))
     }
     pub(super) fn toggle_selected_ring(&mut self) {
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         let before = self.tab.doc.clone();
         match reshiki::rings::toggle_selected_aromatic(&mut self.tab.doc, &self.tab.selected) {
             Ok(aromatic) => {

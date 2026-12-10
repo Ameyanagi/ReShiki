@@ -107,6 +107,11 @@ impl CdxmlScene {
                         .get(i)
                         .ok_or(SceneError::Limit)?
                         .implicit_hydrogens,
+                map_origin: if map != 0 {
+                    document::MapOrigin::Imported
+                } else {
+                    Default::default()
+                },
                 map_num: u32::try_from(map).map_err(|_| SceneError::Invalid("Invalid atom map"))?,
                 display: Default::default(),
                 cip_label: None,
@@ -117,6 +122,7 @@ impl CdxmlScene {
                 stereo_group: *stereo_groups.get(i).ok_or(SceneError::Limit)?,
                 marks: Vec::new(),
                 mark_serial: 0,
+                resting_state: false,
                 stereo: None,
                 text_style: None,
             });
@@ -148,6 +154,7 @@ impl CdxmlScene {
         let mut molecule = self.molecule.clone();
         let linked = self.base.property_captions.len();
         let mut notices = std::mem::take(&mut self.notices);
+        notices.extend(labels.warning.map(str::to_owned));
         let mut document = drawing.finish_with(labels, |document| self.restore(document))?;
         let restored = planar && crate::haworth::interchange::restore(&mut document);
         notices.extend(chemistry::drop_added_axis_wedges(&mut document, &molecule));
@@ -389,6 +396,11 @@ impl CdxmlScene {
                 .ok_or(SceneError::Invalid("Missing generic label atom"))?;
             atom.display.set_variable(Some(label));
             atom.cip_label = None;
+        }
+        for (id, origin) in self.map_origins {
+            if let Some(atom) = document.atom_mut(id).filter(|a| a.map_num != 0) {
+                atom.map_origin = origin;
+            }
         }
         for purpose in [Purpose::Reference, Purpose::Illustration] {
             let ids: Vec<_> = self

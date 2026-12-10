@@ -695,3 +695,26 @@ fn unknown_configuration_captions_follow_layout_and_reject_new_defined_stereo() 
     assert!(doc.molecule_names.is_empty());
     assert!(doc.annotations.is_empty());
 }
+
+/// 500 waters, seeded by every atom: each water once, in seed order, its
+/// atoms in drawing order, from one walk of the drawing.
+#[test]
+fn components_of_many_molecules_come_from_one_walk() {
+    let mut doc = Document::default();
+    let mut waters = Vec::new();
+    for i in 0..500 {
+        let x = i as f32 * 100.;
+        let h1 = doc.add_atom("H", Point::new(x, 0.));
+        let o = doc.add_atom("O", Point::new(x + 20., 0.));
+        let h2 = doc.add_atom("H", Point::new(x + 40., 0.));
+        doc.add_bond(o, h1, 1, "solid");
+        doc.add_bond(o, h2, 1, "solid");
+        waters.push(vec![h1, o, h2]);
+    }
+    let mut seeds: Vec<u64> = waters.iter().rev().map(|water| water[1]).collect();
+    seeds.extend(atoms(&doc));
+    seeds.push(u64::MAX);
+    let found = components(&doc, seeds);
+    waters.reverse();
+    assert_eq!(found, waters);
+}

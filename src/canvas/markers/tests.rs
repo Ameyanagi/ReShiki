@@ -27,10 +27,16 @@ fn indexed_markers_preserve_document_and_selection_order_and_abbreviation_visibi
             .filter_map(|id| doc.atom(*id).filter(|atom| doc.atom_visible(atom.id)))
             .map(|atom| atom.position)
             .collect::<Vec<_>>();
+        let grouped = doc.outer_selected_groups(&ids);
         let captions = doc
             .annotations
             .iter()
-            .filter(|caption| ids.contains(&caption.id))
+            .filter(|caption| {
+                ids.contains(&caption.id)
+                    && !doc.groups.iter().any(|group| {
+                        grouped.contains(&group.id) && group.members.contains(&caption.id)
+                    })
+            })
             .map(|caption| CaptionOutline::Box(caption.corners()))
             .collect::<Vec<_>>();
         assert_eq!(markers.bonds, bonds);
@@ -273,4 +279,158 @@ fn turned_cell_caption_outlines_clip_the_same_glyph_layout_without_changing_ordi
     );
     assert_eq!(scene::selection_bounds(&doc, &[1]), Some(source.bounds()));
     assert_eq!(doc.annotations[0], source);
+}
+
+#[test]
+fn selection_halo_uses_atom_centers_when_only_the_offset_rail_is_visible() {
+    use reshiki::scene::{self, Primitive};
+
+    reshiki::style::add_font(
+        include_bytes!("../../../crates/model/fonts/LiberationSans-Regular.ttf").to_vec(),
+    )
+    .unwrap();
+    let mut doc = Document::default();
+    doc.drawing_style.font_family = "Liberation Sans".into();
+    // Match the 45-degree crowded N=N in the scene regression.
+    let component = doc.drawing_style.bond_length_world * 0.75 * std::f32::consts::FRAC_1_SQRT_2;
+    let first = World::default();
+    let last = World::new(component, component);
+    let a = doc.add_atom("N", first);
+    let b = doc.add_atom("N", last);
+    doc.add_bond(a, b, 2, "plain");
+    doc.bonds[0].double_position = reshiki::bonds::DoublePosition::Right;
+
+    let rails: Vec<_> = scene::primitives(&doc)
+        .into_iter()
+        .filter_map(|part| match part {
+            Primitive::Line(start, end, _) => Some((start, end)),
+            _ => None,
+        })
+        .collect();
+    let [(start, end)] = rails.as_slice() else {
+        panic!("Expected only the offset stroke, got {rails:?}");
+    };
+    assert!(start.y > start.x && end.y > end.x);
+    assert_eq!(Markers::new(&doc, &[a, b]).bonds, [(first, last)]);
+}
+
+#[test]
+fn artwork_outlines_measure_only_selected_arrows_and_graphics() {
+    use reshiki::{
+        arrows::{ArrowStyle, Preset},
+        document::Arrow,
+        graphics::{Graphic, GraphicKind},
+    };
+    let mut doc = Document::default();
+    doc.arrows.push(Arrow::new(
+        1,
+        World::new(0., 0.),
+        World::new(90., 30.),
+        Preset::Curved,
+        ArrowStyle::preset(Preset::Curved),
+    ));
+    doc.arrows.push(Arrow::new(
+        2,
+        World::new(20., 15.),
+        World::new(70., 15.),
+        Preset::Forward,
+        ArrowStyle::default(),
+    ));
+    doc.graphics.push(Graphic::dragged(
+        3,
+        GraphicKind::Ellipse,
+        World::new(30., 0.),
+        World::new(70., 40.),
+        Default::default(),
+        Default::default(),
+        false,
+    ));
+    let selected = Markers::object_outlines(&doc, &[1, 3]);
+    assert_eq!(
+        selected.artwork,
+        [doc.arrows[0].bounds(), doc.graphics[0].bounds()]
+    );
+    assert!(!Markers::object_outlines(&doc, &[99]).has_object_outlines());
+    assert!(!Markers::object_outlines(&doc, &[1]).has_object_outlines());
+    assert!(!Markers::object_outlines(&doc, &[3]).has_object_outlines());
+
+    let mut separate = doc.graphics[0].clone();
+    separate.id = 4;
+    separate.origin.x += 170.;
+    let separate_bounds = separate.bounds();
+    doc.graphics.push(separate);
+    for (id, members) in [(5, vec![1, 2]), (6, vec![1, 2, 3])] {
+        doc.groups.push(reshiki::grouping::Group {
+            id,
+            members,
+            integral: false,
+            layout: None,
+        });
+    }
+    let outer = reshiki::scene::selection_bounds(&doc, &[1, 2, 3]).unwrap();
+    assert!(!Markers::object_outlines(&doc, &[1, 2, 3]).has_object_outlines());
+    assert_eq!(
+        Markers::object_outlines(&doc, &[1, 2, 3, 4]).artwork,
+        [separate_bounds, outer],
+    );
+    let inner = reshiki::scene::selection_bounds(&doc, &[1, 2]).unwrap();
+    assert_eq!(
+        Markers::object_outlines(&doc, &[1, 2, 4]).artwork,
+        [separate_bounds, inner],
+    );
+}
+
+#[test]
+fn review_grouped_figures_have_one_outline_each() {
+    let mut doc = crate::canvas::placed_figures();
+    let other = doc.add_atom("C", World::new(100., 100.));
+    for graphic in doc
+        .graphics
+        .iter()
+        .filter(|g| g.ir.is_some() || g.uv.is_some() || g.energy_profile.is_some())
+    {
+        let mut ids = doc.expand_groups(&[graphic.id]);
+        assert!(Markers::new(&doc, &ids).captions.is_empty());
+        assert!(!Markers::object_outlines(&doc, &ids).has_object_outlines());
+        let expected = reshiki::scene::selection_bounds(&doc, &ids).unwrap();
+        ids.push(other);
+        assert_eq!(
+            Markers::object_outlines(&doc, &ids).artwork,
+            [expected],
+            "figure {}",
+            graphic.id
+        );
+    }
+}
+
+#[test]
+fn a_group_outline_includes_its_3d_only_model_and_caption() {
+    use reshiki::{document::Annotation, grouping::Group, models3d};
+    let (mut doc, molecule, _) = crate::canvas::tilt::shown(models3d::Display::ThreeD);
+    let caption = Annotation {
+        id: doc.next_id(),
+        position: World::new(100., 65.),
+        text: "3D structure".into(),
+        format: Default::default(),
+        angle: 0.,
+    };
+    let ids = [molecule[0], molecule[1], caption.id];
+    let mut corners = models3d::frame_corners(&doc, &doc.models[0])
+        .unwrap()
+        .to_vec();
+    corners.extend(caption.corners());
+    doc.annotations.push(caption);
+    doc.groups.push(Group {
+        id: doc.next_id(),
+        members: ids.to_vec(),
+        integral: false,
+        layout: None,
+    });
+
+    let other = doc.add_atom("C", World::new(180., 0.));
+    let [a, b, caption] = ids;
+    assert_eq!(
+        Markers::object_outlines(&doc, &[a, b, caption, other]).artwork,
+        [polygon_bounds(&corners)]
+    );
 }

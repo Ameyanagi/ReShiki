@@ -312,7 +312,7 @@ impl App {
             };
             let mut state = State::new(target, self.next_bend_token(), self.tab.doc.clone(), model);
             state.refresh();
-            let old_width = self.inspector_width();
+            let old_width = self.inspector_docked_width();
             let old_viewport = self.viewport;
             let was_open = self.inspector_open;
             self.tab.tube_bend = Some(state);

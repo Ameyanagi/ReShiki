@@ -272,6 +272,7 @@ fn result(frame: &Frame, task: Task, full: bool) -> CalcResult {
             },
             beta: Beta::Restricted,
         }),
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: (0..modes).map(|i| 40. + i as f64 * 6.).collect(),
             ir_intensities_km_mol: random_values(modes, 0x1a_aa)
@@ -367,6 +368,81 @@ fn result_key_uses_identity_and_ignores_result_values() {
 }
 
 #[test]
+fn moving_and_resizing_a_both_view_keeps_results_and_orbital_panels_attached() {
+    use crate::models3d::{
+        self, Display,
+        surface::{Figure, OrbitalRef, Panel, draw::figure_ready},
+    };
+
+    let (mut doc, oxygen) = water();
+    let start = launch(&doc, oxygen, 0, 1).unwrap();
+    let full = result(&start.frame, Task::Energy, true);
+    let figure = Figure {
+        orbital: OrbitalRef {
+            result: result_key(&full),
+            spin: Spin::Alpha,
+            index: 3,
+            localized: false,
+        },
+        iso: 0.05,
+        look: Default::default(),
+        snapshot: None,
+    };
+    add_result(&mut doc, &start, full);
+    doc.models[0].surface = Some(figure.clone());
+    doc.models[0].panels = vec![Panel {
+        figure,
+        caption: "HOMO".into(),
+    }];
+    models3d::set_display(&mut doc, 0, Display::Both);
+    let before = doc.clone();
+    let old_origin = models3d::frame_origin(&doc, &doc.models[0]).unwrap();
+    let old_panels = models3d::panels(&doc, &doc.models[0]);
+    let signature = models3d::surface::draw::view_signature(&doc, &doc.models[0]);
+    assert_eq!(old_panels.len(), 1);
+    let old_panel_origin = models3d::frame_origin(&doc, &old_panels[0].0).unwrap();
+    let by = Point::new(-180., 125.);
+    models3d::translate(&mut doc, &[oxygen], by);
+    assert_eq!(
+        models3d::surface::draw::view_signature(&doc, &doc.models[0]),
+        signature
+    );
+    let new_panels = models3d::panels(&doc, &doc.models[0]);
+    let new_panel_origin = models3d::frame_origin(&doc, &new_panels[0].0).unwrap();
+    assert!(new_panel_origin.distance(old_panel_origin.offset(by.x, by.y)) < 1e-3);
+    let caption_before = crate::scene::bounds(std::slice::from_ref(&old_panels[0].1));
+    let caption_after = crate::scene::bounds(std::slice::from_ref(&new_panels[0].1));
+    assert!(
+        caption_after
+            .0
+            .distance(caption_before.0.offset(by.x, by.y))
+            < 1e-3
+    );
+    let moved_origin = old_origin.offset(by.x, by.y);
+    models3d::resize(&mut doc, &[oxygen], moved_origin, 1.6);
+    let resized_panels = models3d::panels(&doc, &doc.models[0]);
+    assert!((resized_panels[0].0.size - old_panels[0].0.size * 1.6).abs() < 1e-3);
+    assert!(figure_ready(&doc, &doc.models[0]));
+    assert!(figure_ready(&doc, &resized_panels[0].0));
+    assert_eq!(doc.science, before.science);
+    assert_eq!(
+        doc.models[0].frame_positions(),
+        before.models[0].frame_positions()
+    );
+    assert_eq!(doc.models[0].surface, before.models[0].surface);
+    assert_eq!(doc.models[0].panels, before.models[0].panels);
+    assert_eq!(doc.atoms, before.atoms);
+    assert_eq!(doc.bonds, before.bonds);
+    let frame = models3d::frame(&doc, &doc.models[0]).unwrap();
+    let with_panels = models3d::frame_with_panels(&doc, &doc.models[0]).unwrap();
+    assert!(with_panels.1.y > frame.1.y);
+    let read = Document::from_json(&doc.file_json().unwrap()).unwrap();
+    assert!(read.models[0].manual_frame);
+    assert!(figure_ready(&read, &read.models[0]));
+    assert_eq!(models3d::panels(&read, &read.models[0]).len(), 1);
+}
+
+#[test]
 fn figure_result_and_pinning_follow_the_model_across_paste() {
     use crate::models3d::surface::{Figure, OrbitalRef, draw::figure_ready};
 
@@ -380,6 +456,7 @@ fn figure_result_and_pinning_follow_the_model_across_paste() {
             result: result_key(&full),
             spin: Spin::Alpha,
             index: 3,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -423,6 +500,7 @@ fn a_repeated_calculation_leaves_a_placed_figure_on_its_pinned_result() {
             result: result_key(&full),
             spin: Spin::Alpha,
             index: 3,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -551,6 +629,55 @@ fn pin_orbital_uses_separate_beta_rows_only_for_unrestricted_orbitals() {
 }
 
 #[test]
+fn a_placed_localized_orbital_keeps_every_occupied_row() {
+    use crate::models3d::surface::{Figure, OrbitalRef};
+
+    let (mut doc, oxygen) = water();
+    let start = launch(&doc, oxygen, 0, 1).unwrap();
+    let full = result(&start.frame, Task::Hessian, true);
+    let key = result_key(&full);
+    let occupied: Vec<u32> = (full.orbitals.as_ref().unwrap().alpha.occupations.iter())
+        .zip(0..)
+        .filter(|&(&q, _)| q > 0.)
+        .map(|(_, i)| i)
+        .collect();
+    assert!(occupied.len() > 1);
+    add_result(&mut doc, &start, full);
+    let figure = |localized| Figure {
+        orbital: OrbitalRef {
+            result: key.clone(),
+            spin: Spin::Alpha,
+            index: 1,
+            localized,
+        },
+        iso: 0.05,
+        look: Default::default(),
+        snapshot: None,
+    };
+    doc.models[0].surface = Some(figure(false));
+    assert!(doc.file_version() < crate::document::LOCALIZED_ORBITALS);
+    assert!(
+        serde_json::to_value(figure(false)).unwrap()["orbital"]
+            .get("localized")
+            .is_none()
+    );
+
+    doc.models[0].surface = Some(figure(true));
+    assert_eq!(doc.file_version(), crate::document::LOCALIZED_ORBITALS);
+    let rows: Vec<_> = occupied.iter().map(|&i| (Spin::Alpha, i)).collect();
+    assert_eq!(doc.orbital_pins()[&key], rows);
+    let saved = doc.current().science;
+    let orbitals = saved.results[0].result.orbitals.as_ref().unwrap();
+    assert_eq!(orbitals.alpha.rows, occupied);
+    let value = serde_json::to_value(figure(true)).unwrap();
+    assert_eq!(value["orbital"]["localized"], true);
+    assert_eq!(
+        serde_json::from_value::<Figure>(value).unwrap(),
+        figure(true)
+    );
+}
+
+#[test]
 fn saved_with_pins_keeps_an_xtb_row_and_its_basis() {
     use crate::models3d::surface::{Figure, OrbitalRef};
 
@@ -566,6 +693,7 @@ fn saved_with_pins_keeps_an_xtb_row_and_its_basis() {
             result: key.clone(),
             spin: Spin::Alpha,
             index: 4,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -868,6 +996,18 @@ fn save_and_reopen_keeps_results() {
     let stored = &reopened.science.results[0];
     assert!(stored.keep_full);
     assert_eq!(stored.result.as_ref(), &large_import);
+
+    // The earlier kept import uses the molecule's whole budget. This
+    // smaller result keeps its gradient only with Keep full enabled.
+    let mut smaller = imported(result(&start.frame, Task::Energy, false));
+    smaller.gradient_hartree_per_bohr = vec![0.125; start.frame.numbers.len() * 3];
+    assert!(smaller.heavy_bytes() < MAX_IMPORTED_HEAVY_BYTES);
+    add_result(&mut large, &start, smaller);
+    let pins = large.orbital_pins();
+    let (bytes, extra) = large.science.saved_result_size(1, &pins).unwrap();
+    assert_eq!(bytes, large.science.saved_sizes_with_pins(&pins)[1]);
+    assert_eq!(extra, large.science.results[1].pretty_json_bytes() - bytes);
+    assert!(extra > 0);
 }
 
 #[test]
@@ -1334,6 +1474,7 @@ fn transition_state_drawing() -> (Document, u64) {
         finished: None,
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
+            independent_endpoints: None,
             method: Default::default(),
             refined_from: None,
             irc: None,
@@ -1377,6 +1518,100 @@ fn saved_ts(doc: &Document) -> &reshiki_qcdata::TransitionStateRun {
         .transition_state
         .as_ref()
         .unwrap()
+}
+
+#[test]
+fn independent_endpoints_raise_the_version_in_light_full_and_selection_saves() {
+    use crate::document::INDEPENDENT_ENDPOINTS;
+    use crate::graphics::{BracketSides, Graphic, GraphicKind, OrbitalPathLink};
+
+    let (mut doc, _) = transition_state_drawing();
+    Arc::make_mut(&mut doc.science.results[1].result)
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap()
+        .free_energy = true;
+    let source = Arc::clone(&doc.science.results[1].result);
+    let mut product = (*doc.science.frames[0]).clone();
+    product.positions_angstrom[0][0] += 0.5;
+    doc.science
+        .record_independent_endpoints(
+            &source,
+            -5.,
+            Some(-4.),
+            [
+                vec![Arc::clone(&doc.science.frames[0])],
+                vec![Arc::new(product)],
+            ],
+        )
+        .unwrap();
+    let endpoints = saved_ts(&doc)
+        .independent_endpoints
+        .as_ref()
+        .unwrap()
+        .clone();
+    let mut figure = Graphic::dragged(
+        doc.next_id(),
+        GraphicKind::Path,
+        Point::default(),
+        Point::new(100., 50.),
+        Default::default(),
+        BracketSides::Both,
+        false,
+    );
+    let stored = &doc.science.results[1];
+    figure.orbital_path = Some(Box::new(OrbitalPathLink {
+        result: result_key(&stored.result),
+        attachment: stored.attachment,
+    }));
+    doc.graphics.push(figure);
+    let selection = editing::selection(&doc, &doc.all_ids());
+    assert_eq!(selection.science.results.len(), 1);
+    let mut full = doc.clone();
+    full.science.results[1].keep_full = true;
+    let versions =
+        [("light", doc), ("full", full), ("selection", selection)].map(|(mode, drawing)| {
+            let saved = Document::from_native_file(&drawing.file_json().unwrap()).unwrap();
+            let search = saved
+                .science
+                .results
+                .iter()
+                .find_map(|stored| stored.result.run.as_ref()?.transition_state.as_deref())
+                .unwrap();
+            assert_eq!(
+                search.independent_endpoints.as_ref(),
+                Some(&endpoints),
+                "{mode}"
+            );
+            eprintln!("{mode}: stamped version {}", saved.version);
+            saved.version
+        });
+    assert_eq!(versions, [INDEPENDENT_ENDPOINTS; 3]);
+}
+
+#[test]
+fn independent_endpoints_over_budget_leave_the_saved_search_unchanged() {
+    let (mut doc, _) = transition_state_drawing();
+    let science = &mut doc.science;
+    let source = Arc::clone(&science.results[1].result);
+    let available = MAX_SCIENCE_RECORDS - science.frames.len() - science.attachments.len();
+    science
+        .results
+        .resize(available, science.results[0].clone());
+    science.check_budget().unwrap();
+    let mut endpoint = (*science.frames[0]).clone();
+    endpoint.positions_angstrom[0][0] += 0.5;
+    let before = science.clone();
+
+    let error = science
+        .record_independent_endpoints(&source, -5., None, [vec![Arc::new(endpoint)], vec![]])
+        .unwrap_err();
+
+    assert_eq!(error, ScienceError::TooLarge.to_string());
+    assert_eq!(*science, before);
 }
 
 #[test]
@@ -1467,6 +1702,7 @@ fn clipboard_figures_keep_only_their_linked_results_and_pinned_rows() {
             result: key.clone(),
             spin: Spin::Alpha,
             index: 4,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -1513,6 +1749,7 @@ fn remapping_ids_refreshes_only_matching_surface_snapshot_signatures() {
             result: key,
             spin: Spin::Alpha,
             index: 0,
+            localized: false,
         },
         iso: 0.05,
         look: Default::default(),
@@ -1520,6 +1757,7 @@ fn remapping_ids_refreshes_only_matching_surface_snapshot_signatures() {
     });
     let view = view_signature(&original, &original.models[0]);
     original.models[0].surface.as_mut().unwrap().snapshot = Some(Snapshot {
+        esp_limit: None,
         view: view.clone(),
         reach: 3.,
         shapes: "saved vector surface".into(),
@@ -2241,8 +2479,11 @@ fn tetrahedral_stereo_keeps_defined_and_undefined_centres_separate() {
     assert_eq!(drawn.undefined[0].cip, None);
 }
 
+/// An opened XYZ of a complex (an ion pair, a saddle with a non-bonded
+/// leaving group) is one 3D model of several whole molecules: a
+/// calculation runs on all its atoms, and its result belongs to them all.
 #[test]
-fn launch_refuses_a_model_of_several_molecules() {
+fn launch_runs_a_model_of_several_whole_molecules() {
     let mut doc = Document::default();
     let first = doc.add_atom("O", Point::new(0., 0.));
     let second = doc.add_atom("O", Point::new(80., 0.));
@@ -2260,10 +2501,36 @@ fn launch_refuses_a_model_of_several_molecules() {
         Model3d::new(&doc, atoms, vec![], ForceField::Mmff94s).with_cell(&doc, None, vec![]);
     doc.models.push(model);
     crate::models3d::require_version(&mut doc);
+    // A run for one molecule, a reaction's species, never takes the other.
     assert!(matches!(
         launch(&doc, first, 0, 1),
         Err(ScienceError::Fragments)
     ));
+    let start = launch_model(&doc, first, 0, 1).unwrap();
+    assert_eq!(start.frame.numbers, [8, 8]);
+    assert_eq!(start.atoms, [Some(first), Some(second)]);
+    // An ion pair's drawn charges and radicals: each molecule's own, and
+    // the whole model's for its run.
+    doc.atom_mut(second).unwrap().charge = -1;
+    doc.atom_mut(second).unwrap().radical_electrons = 1;
+    assert_eq!(drawn_state(&doc, first), (0, 1));
+    assert_eq!(drawn_state(&doc, second), (-1, 2));
+    assert_eq!(model_state(&doc, first), (-1, 2));
+    doc.atom_mut(second).unwrap().charge = 0;
+    doc.atom_mut(second).unwrap().radical_electrons = 0;
+    assert_eq!(
+        launch_model(&doc, second, 0, 1).unwrap().atoms,
+        start.atoms,
+        "either molecule launches the whole model"
+    );
+    let attached = add_result(&mut doc, &start, result(&start.frame, Task::Hessian, false));
+    let attachment = doc
+        .science
+        .attachments
+        .iter()
+        .find(|a| a.id == attached.attachment)
+        .unwrap();
+    assert_eq!(attachment.freshness(&doc), Freshness::Current);
 }
 
 #[test]

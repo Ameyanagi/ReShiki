@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-ball-valve-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "gas-ball-valve",
   "variant": {
     "connection": "1/8 in compression"
@@ -149,7 +149,7 @@
       "id": "inlet-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-12.4 4.88 L-13.36 4.16 L-14.32 4.88 L-15.28 4.16 M-12.4 -4.88 L-13.36 -4.16 L-14.32 -4.88 L-15.28 -4.16",
       "when": {
         "view": [
@@ -157,25 +157,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "inlet-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-13.2 5.76 L-17.6 5.76 L-18.64 4.72 L-14 4.72 Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "outlet-neck",
@@ -300,7 +281,7 @@
       "id": "outlet-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M12.4 -4.88 L13.36 -4.16 L14.32 -4.88 L15.28 -4.16 M12.4 4.88 L13.36 4.16 L14.32 4.88 L15.28 4.16",
       "when": {
         "view": [
@@ -308,25 +289,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "outlet-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M13.2 -5.76 L17.6 -5.76 L18.64 -4.72 L14 -4.72 Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "inlet-exterior-back-seam",
@@ -428,25 +390,6 @@
           "exterior"
         ]
       }
-    },
-    {
-      "id": "body-shaded-face",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-7.84 -7.36L7.84 -7.36L8.96 -6.24L-8.96 -6.24Z",
-      "depth": 2,
-      "color": [
-        237,
-        242,
-        245
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "style": "shaded"
     },
     {
       "id": "bonnet-exterior",
@@ -638,7 +581,7 @@
       "id": "section-material-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-8 -5.84L-6.8 -4.64M6.8 -5.84L8 -4.64M-8 4.64L-6.8 5.84M6.8 4.64L8 5.84",
       "depth": 5,
       "when": {
@@ -660,21 +603,6 @@
         164
       ],
       "part": "handle"
-    },
-    {
-      "id": "lever-highlight",
-      "layer": "front",
-      "material": "plastic",
-      "role": "fill",
-      "path": "M4 -13.84L17.2 -13.84Q18.08 -13.84 18.24 -13.2L4 -13.2Z",
-      "depth": 7,
-      "color": [
-        91,
-        146,
-        196
-      ],
-      "part": "handle",
-      "style": "shaded"
     },
     {
       "id": "lever-end-mark",

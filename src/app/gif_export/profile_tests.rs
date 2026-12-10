@@ -91,16 +91,16 @@ fn profile_gif_frames_honor_the_playback_scheme_highlight_setting() {
 fn profile_export_sequence_and_format_follow_the_current_settings() {
     let mut source = source();
     assert_eq!(
-        source.sequence(),
+        source.sequence(Options::default()),
         [vec![0; 16], vec![1; 16], vec![2; 16]].concat()
     );
     source.mode = PlaybackMode::BackAndForth;
     assert_eq!(
-        source.sequence(),
+        source.sequence(Options::default()),
         [vec![0; 16], vec![1; 16], vec![2; 16], vec![1; 16]].concat()
     );
     source.speed = 2.;
-    assert_eq!(source.sequence().len(), 32);
+    assert_eq!(source.sequence(Options::default()).len(), 32);
     assert_eq!(
         Format::available(true).len(),
         if cfg!(target_os = "macos") { 2 } else { 1 }
@@ -115,7 +115,7 @@ fn profile_gif_encodes_every_state_at_twenty_frames_per_second() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("claisen.gif");
     let options = Options {
-        transparent: true,
+        background: Background::Transparent,
         ..Options::default()
     };
     assert!(
@@ -123,7 +123,7 @@ fn profile_gif_encodes_every_state_at_twenty_frames_per_second() {
             &source,
             options,
             Format::Gif,
-            &source.sequence(),
+            &source.sequence(Options::default()),
             &Work::default(),
             &path
         )

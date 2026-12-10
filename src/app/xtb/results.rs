@@ -13,16 +13,14 @@ use reshiki::qcdata::{
     Beta, CalcResult, Convergence, Frame, KCAL_PER_HARTREE, OrbitalSet, Orbitals, Settings, Source,
     Status, Task, XtbConventions,
 };
+pub(super) use reshiki::xtb_data::species::display_formula;
+pub(crate) use reshiki::xtb_data::xtb68;
 use reshiki_xtb_jobs::OPTIMIZER_SEPARATOR;
 
 mod methods;
 pub(crate) use methods::methods_text;
 
-pub(super) fn method_without_optimizer(method: &str) -> &str {
-    method
-        .split_once(OPTIMIZER_SEPARATOR)
-        .map_or(method, |(base, _)| base)
-}
+pub(super) use reshiki::xtb_data::method_without_optimizer;
 
 /// Shown under the xTB headline.
 pub(crate) const LIMITATIONS: &str = "Semi-empirical: geometries good, frequencies approximate, orbitals qualitative (minimal basis).";
@@ -53,12 +51,14 @@ pub(crate) const BOND_ORDER_MIN: f64 = reshiki::qcdata::LIGHT_BOND_ORDER_MIN;
 /// The palette's tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum View {
+    Reaction,
     #[default]
     Summary,
     /// A conformer search's ranked conformers.
     Conformers,
     Path,
     Vibrations,
+    UvVis,
     Steps,
     Orbitals,
     Log,
@@ -68,7 +68,7 @@ impl View {
     /// The tabs `result` has, in display order.
     pub(crate) fn available(result: &CalcResult) -> Vec<Self> {
         let mut views = Vec::new();
-        if super::ts::is_ts(result) {
+        if super::ts::is_ts(result) || super::ts::wh::is_scan(result) {
             views.push(Self::Path);
         }
         views.push(Self::Summary);
@@ -77,6 +77,9 @@ impl View {
         }
         if result.vibrations.is_some() {
             views.push(Self::Vibrations);
+        }
+        if !result.excited_states.is_empty() {
+            views.push(Self::UvVis);
         }
         if result.task == Task::Optimize && energies(result).len() > 1 {
             views.push(Self::Steps);
@@ -94,10 +97,12 @@ impl View {
 
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Reaction => "Reaction",
             Self::Summary => "Summary",
             Self::Conformers => "Conformers",
             Self::Path => "Path",
             Self::Vibrations => "Vibrations",
+            Self::UvVis => "UV-Vis",
             Self::Steps => "Steps",
             Self::Orbitals => "Orbitals",
             Self::Log => "Log",
@@ -105,16 +110,9 @@ impl View {
     }
 }
 
+pub(crate) use reshiki::xtb_data::RunInfo;
+#[cfg(test)]
 pub(crate) use reshiki_xtb_jobs::Evaluation;
-
-/// What this session knows about a run beyond the stored result.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct RunInfo {
-    pub gap_ev: Option<f64>,
-    pub near_degenerate: bool,
-    pub evaluations: Vec<Evaluation>,
-    pub numerics: String,
-}
 
 /// "GFN2-xTB · axtb 0.2.0 · water (ALPB) · charge 0 · multiplicity 1 · 25 Nov 2026 14:03".
 pub(crate) fn method_line(result: &CalcResult, frame: &Frame) -> String {
@@ -200,24 +198,87 @@ fn imported_source(result: &CalcResult) -> Option<String> {
     )
 }
 
-pub(in crate::app) fn title(result: Option<&CalcResult>, reaction: Option<&str>) -> String {
-    match result.map(|result| &result.provenance.source) {
-        Some(Source::Imported { file_name, .. }) => format!("Results · {file_name}"),
-        _ => {
-            let is_mlip = result.is_some_and(|r| {
-                matches!(
-                    &r.settings,
-                    Settings::Xtb(s) if s.method == qcdata::XtbMethod::Mlip
-                )
-            });
-            let prefix = if is_mlip {
-                "ML Potential results"
-            } else {
-                "xTB results"
-            };
-            reaction.map_or_else(|| prefix.into(), |name| format!("{prefix} · {name}"))
+pub(in crate::app) fn title(name: Option<&str>) -> String {
+    name.map_or_else(|| "Results".into(), |name| format!("Results · {name}"))
+}
+
+pub(super) fn single_reaction_title(title: &str) -> &str {
+    title
+        .split_once(" → ")
+        .filter(|(left, right)| left == right)
+        .map_or(title, |(side, _)| side)
+}
+
+pub(super) fn display_saved_reaction_title(title: &str, ends: [Option<&Frame>; 2]) -> String {
+    let [reactant, product] = ends;
+    let display_side = |side: &str, frame: Option<&Frame>| {
+        let formulas = frame.map_or_else(Vec::new, |frame| {
+            let mut formulas = endpoint_species_formulas(frame);
+            formulas.push(super::state::formula(&frame.numbers));
+            formulas
+        });
+        side.split(" + ")
+            .map(|name| {
+                let (coefficient, formula) = name
+                    .split_once(' ')
+                    .filter(|(count, _)| {
+                        !count.is_empty() && count.bytes().all(|digit| digit.is_ascii_digit())
+                    })
+                    .map_or(("", name), |(count, formula)| {
+                        (&name[..count.len() + 1], formula)
+                    });
+                if formulas.iter().any(|expected| expected == formula) {
+                    format!("{coefficient}{}", display_formula(formula))
+                } else {
+                    name.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" + ")
+    };
+    if let Some((left, right)) = title.split_once(" → ") {
+        let left = display_side(left, reactant);
+        let right = display_side(right, product);
+        if left == right {
+            left
+        } else {
+            format!("{left} → {right}")
+        }
+    } else {
+        display_side(title, reactant.or(product))
+    }
+}
+
+fn endpoint_species_formulas(frame: &Frame) -> Vec<String> {
+    // Search endpoints have at most MAX_TS_ATOMS. Legacy imports can store larger frames.
+    if frame.numbers.len() > reshiki::qcdata::MAX_TS_ATOMS {
+        return vec![];
+    }
+    let Some(bonds) = super::ts::thumbnails::bonds(frame) else {
+        return vec![];
+    };
+    let mut parent: Vec<_> = (0..frame.numbers.len()).collect();
+    let root = |parent: &[usize], mut i: usize| {
+        while let Some(&next) = parent.get(i).filter(|&&next| next != i) {
+            i = next;
+        }
+        i
+    };
+    for [a, b] in bonds {
+        let a = root(&parent, a);
+        let b = root(&parent, b);
+        if let Some(parent) = parent.get_mut(b) {
+            *parent = a;
         }
     }
+    let mut species = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (atom, &number) in frame.numbers.iter().enumerate() {
+        species.entry(root(&parent, atom)).or_default().push(number);
+    }
+    species
+        .into_values()
+        .map(|numbers| super::state::formula(&numbers))
+        .collect()
 }
 
 /// The outcome, method, medium and electronic state at a glance.
@@ -240,10 +301,16 @@ pub(crate) fn headline(result: &CalcResult, frame: &Frame) -> String {
             let unit = if kept == 1 { "conformer" } else { "conformers" };
             format!("{kept} {unit} kept")
         }
-        Task::TransitionState if super::ts::view::presentation(result, None).reliable() => {
-            "Transition state found".into()
+        Task::FormingBondScan => "Orbitals along the path".into(),
+        Task::TransitionState => {
+            let view = super::ts::view::presentation(result, None);
+            if view.reliable() {
+                "Transition state found".into()
+            } else {
+                view.path_summary
+                    .unwrap_or_else(|| "Transition-state search · no reliable saddle".into())
+            }
         }
-        Task::TransitionState => "Transition-state search · no reliable saddle".into(),
     };
     let (method, medium) = match &result.settings {
         Settings::Xtb(settings) => {
@@ -315,7 +382,7 @@ pub(super) fn previous_result(result: &CalcResult) -> String {
     }
 }
 
-fn solvent(result: &CalcResult) -> String {
+pub(super) fn solvent(result: &CalcResult) -> String {
     match &result.settings {
         Settings::Xtb(settings) => settings.solvent.as_ref().map_or_else(
             || "gas phase".into(),
@@ -637,11 +704,6 @@ fn filled(set: &OrbitalSet, occupations: &[f64]) -> Option<usize> {
         .then(|| occupations.iter().sum::<f64>().round() as usize)
 }
 
-/// g-xTB in its own (xtb68) conventions reports the α frontier gap.
-pub(crate) fn xtb68(result: &CalcResult) -> bool {
-    matches!(&result.settings, Settings::Xtb(s) if s.conventions == XtbConventions::Xtb68)
-}
-
 /// LUMO − HOMO (Eh) as the engine reports it: the alpha frontier, except
 /// that unrestricted g-xTB in its own conventions takes the highest
 /// occupied and lowest empty level of either spin.
@@ -892,6 +954,7 @@ pub(super) fn log_with_ts(
         Task::Hessian => "frequencies",
         Task::Energy => "energy",
         Task::Conformers => "conformer search",
+        Task::FormingBondScan => "orbitals along the path",
         Task::TransitionState => "transition-state search",
         _ => "other",
     };

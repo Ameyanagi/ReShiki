@@ -8,20 +8,28 @@
 // The browser editor shows only a note: runs, previews and results are desktop-only.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_variables))]
 use super::{App, Message};
+use crate::app::shortcuts::undo_key;
 use crate::appearance::EnergyUnit;
 use iced::Task;
+use reshiki::calculation_model::{
+    CalculationModel, model_matches, model_shows,
+    stages::{self, Decision, LaunchError},
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use reshiki::calculation_result::job_for_frame as job;
+use reshiki::calculation_result::{self, StoreDecision, StoreInput};
 use reshiki::document::Document;
 use reshiki::qcdata::{self, CalcResult, Frame};
-#[cfg(any(test, not(target_arch = "wasm32")))]
-use reshiki::science::isotope_masses;
-use reshiki::science::{self, Freshness, Launch};
+use reshiki::science::{self, Launch};
 use results::RunInfo;
 use state::{FailureDetails, Progress, Settings};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 mod conformers;
+pub(super) mod esp;
 mod history;
+pub(super) mod level;
 pub(super) mod orbitals;
 pub(super) use conformers::superposed;
 pub(super) mod palette;
@@ -34,11 +42,15 @@ pub(super) use source::Source;
 pub(super) mod state;
 mod tone;
 pub(super) mod ts;
+pub(crate) mod uv_vis;
 pub(crate) mod vibrations;
 mod view;
 
+pub(super) const PLACE_BUTTON_PADDING: [u16; 2] = [4, 8];
+
 #[cfg(test)]
-pub(super) use results::{Evaluation, View, headline, method_line, title as results_title};
+pub(super) use results::{Evaluation, headline, method_line};
+pub(super) use results::{View, size as result_size};
 #[cfg(test)]
 pub(super) use state::Failure;
 pub(crate) use state::Task as CalcTask;
@@ -63,6 +75,8 @@ pub(crate) enum Action {
     Charge(String),
     Unpaired(String),
     Solvent(Option<&'static str>),
+    /// The drawing's method and solvent, from any Calculate button's Level.
+    Level(level::Level),
     HoldFixed(bool),
     Tight(bool),
     Threads(u32),
@@ -80,17 +94,20 @@ pub(crate) enum Action {
     RunAgain,
     /// A failed SCF run again with the default iteration limit.
     ResetRetry,
+    RetryScf(ScfRetry),
     /// Copy a failed run's details.
     CopyDetails,
     Cancel,
     ApplyAnyway,
     Discard,
     Palette(palette::Action),
+    Esp(esp::Action),
     Orbitals(orbitals::Action),
     /// The card's Conformers fields and the Conformers tab.
     Conformers(conformers::Action),
     Ts(ts::Action),
     Vibrations(vibrations::Action),
+    UvVis(uv_vis::Action),
     #[cfg(not(target_arch = "wasm32"))]
     Event(u64, run::Event),
     #[cfg(not(target_arch = "wasm32"))]
@@ -112,6 +129,14 @@ pub(crate) enum Entry {
     /// ⌘R: the last calculation again, on the selected molecule.
     Rerun,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ScfRetry {
+    Iterations,
+    ForceField,
+}
+
+const SCF_RETRY_ITERATIONS: u32 = 500;
 
 /// ⌘R, as menus and tooltips show it.
 pub(super) fn rerun_keys() -> String {
@@ -142,6 +167,8 @@ pub(crate) struct Window {
     conformer_inversion_target: Option<(u64, u64, Vec<u64>)>,
     /// Where the results palette sits, for every document of the window.
     pub(super) dock: palette::Dock,
+    /// The tab whose path orbital surface is being built: one at a time.
+    path_build: Option<crate::app::document_tab::TabId>,
 }
 
 /// One document's run and the last outcome the card shows.
@@ -152,19 +179,40 @@ pub(crate) struct State {
     selection_hint: Option<String>,
     serial: u64,
     pub(super) palette: palette::Palette,
+    pub(super) esp: Option<esp::Active>,
+    pub(super) esp_notes: Vec<(esp::Rebuild, String)>,
     conformer_stereo: std::cell::RefCell<conformers::CardStereo>,
     ts_card: ts::card::State,
     scheme: Option<ts::scheme::State>,
+    cycle_setup_error: Option<ts::scheme::CycleSetupError>,
+    single_path: Option<ts::scheme::State>,
+    profile_sources: std::cell::RefCell<ts::profile::SourceCache>,
     ts_sessions: ts::Sessions,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    walsh: ts::walsh::Jobs,
+    /// The running forming-bond scan, canceled when dropped.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    scan: Option<ts::wh::Active>,
+    orbital_diagram: ts::orbital_diagram::View,
+    /// Mirror labels of the last few paths shown in their Symmetry view.
+    path_labels: ts::orbital_diagram::symmetry::LabelCache,
+    path_surfaces: ts::orbital_diagram::surfaces::Surfaces,
     pub(in crate::app::xtb) ts_review: Option<ts::review::Dialog>,
+    ts_endpoint_warning: Option<ts::review::EndpointWarning>,
     energy_state: ts::energy::State,
     pub(super) orbitals: orbitals::Orbitals,
     pub(super) vibrations: vibrations::State,
+    pub(super) uv_vis: uv_vis::State,
     /// What this session knows about stored results' runs, by result.
     infos: Vec<(Weak<CalcResult>, Arc<RunInfo>)>,
 }
 
 impl State {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn stop_path_orbitals(&mut self) {
+        self.walsh = Default::default();
+    }
+
     /// The run information of a result the document holds.
     fn info(&self, result: &Arc<CalcResult>) -> Option<&RunInfo> {
         self.infos
@@ -229,7 +277,7 @@ pub(crate) struct Run {
     model_stage: Option<String>,
     /// Starting-model cautions and refinement details retained by the card.
     model_notes: Vec<String>,
-    generated: Option<super::models3d::CalculationModel>,
+    generated: Option<CalculationModel>,
     reaction: Option<u64>,
     started: iced::time::Instant,
     progress: Progress,
@@ -272,6 +320,7 @@ pub(crate) struct Failed {
     /// The frame's atomic numbers, once the 3D model existed.
     pub numbers: Vec<u8>,
     pub seconds: f64,
+    ts_search: Option<ts::FailedSearch>,
     /// The document state when the run failed; Retry and Run again need
     /// it unchanged, so they calculate what failed.
     pub revision: (u64, u64),
@@ -297,6 +346,24 @@ impl Failed {
             matches!(self.failure.reason(), state::Failure::Scf(_))
                 && n < state::DEFAULT_SCF_ITERATIONS
         })
+    }
+
+    fn supports_scf_retry(&self, retry: ScfRetry) -> bool {
+        matches!(self.failure.reason(), state::Failure::Scf(_))
+            && self.request.as_ref().is_some_and(|request| {
+                let config = &request.config;
+                request.ts.is_none()
+                    && state::electronic(config.method)
+                    && match retry {
+                        ScfRetry::Iterations => {
+                            config
+                                .max_iterations
+                                .unwrap_or(state::DEFAULT_SCF_ITERATIONS)
+                                < SCF_RETRY_ITERATIONS
+                        }
+                        ScfRetry::ForceField => config.unpaired == 0,
+                    }
+            })
     }
 
     /// The error card's sentence and its second line.
@@ -385,7 +452,7 @@ struct Pending {
     notes: Vec<String>,
     info: RunInfo,
     attempt: Option<Attempt>,
-    generated: Option<super::models3d::CalculationModel>,
+    generated: Option<CalculationModel>,
     energy_serial: Option<u64>,
     /// The source file for a staged model or reaction calculation.
     source_epoch: Option<u64>,
@@ -403,7 +470,14 @@ pub(super) fn is_progress(message: &Message) -> bool {
     if matches!(
         message,
         Message::Xtb(
-            Action::TsEvent(..) | Action::Ts(ts::Action::Scheme(ts::scheme::Action::Event(_)))
+            Action::TsEvent(..)
+                | Action::Ts(ts::Action::Walsh(
+                    ts::walsh::Action::Progress(..) | ts::walsh::Action::Done(..)
+                ))
+                | Action::Ts(ts::Action::Scan(
+                    ts::wh::Action::Progress(..) | ts::wh::Action::Done(..)
+                ))
+                | Action::Ts(ts::Action::Scheme(ts::scheme::Action::Event(_)))
         ) | Message::Models3d(super::models3d::Action::Refined(..))
     ) {
         return true;
@@ -416,6 +490,12 @@ pub(super) fn is_progress(message: &Message) -> bool {
                 | Action::Search(..)
                 | Action::Vibrations(vibrations::Action::Tick)
                 | Action::Ts(ts::Action::Tick)
+                | Action::Ts(ts::Action::OrbitalDiagram(
+                    ts::orbital_diagram::Action::Settle
+                        | ts::orbital_diagram::Action::Surface(..)
+                        | ts::orbital_diagram::Action::Pictures(..)
+                ))
+                | Action::UvVis(uv_vis::Action::Surface(..) | uv_vis::Action::Drawn(..))
         )
     );
     #[cfg(target_arch = "wasm32")]
@@ -436,7 +516,7 @@ impl App {
         match action {
             Action::Run => return self.xtb_run(),
             Action::Entry(entry) => return self.xtb_entry(entry),
-            Action::Retry | Action::RunAgain | Action::ResetRetry => {
+            Action::Retry | Action::RunAgain | Action::ResetRetry | Action::RetryScf(_) => {
                 let Some(Outcome::Failed(failed)) = &self.tab.xtb.outcome else {
                     return Task::none();
                 };
@@ -462,12 +542,30 @@ impl App {
                 if reset && failed.scf_iteration_limit().is_none() {
                     return Task::none();
                 }
+                if let Action::RetryScf(retry) = action
+                    && !failed.supports_scf_retry(retry)
+                {
+                    return Task::none();
+                }
                 if !self.xtb_can_start() {
                     return Task::none();
                 }
                 if reset {
                     self.xtb.settings.iterations.clear();
                     request.config.max_iterations = None;
+                }
+                match action {
+                    Action::RetryScf(ScfRetry::Iterations) => {
+                        request.config.max_iterations = Some(SCF_RETRY_ITERATIONS);
+                    }
+                    Action::RetryScf(ScfRetry::ForceField) => {
+                        request.config.method = qcdata::XtbMethod::GfnFf;
+                        request.config.solvent = None;
+                        request.config.accuracy = None;
+                        request.config.temperature_k = None;
+                        request.config.max_iterations = None;
+                    }
+                    _ => {}
                 }
                 return self.xtb_begin(request);
             }
@@ -509,14 +607,25 @@ impl App {
                 }
                 return task;
             }
+            Action::Esp(action) => return self.xtb_esp_action(action),
             Action::Vibrations(action) => return self.xtb_vibrations_action(action),
+            Action::UvVis(action) => return self.xtb_uv_action(action),
             Action::Conformers(action) => return self.xtb_conformers(action),
             Action::Ts(action) => return self.xtb_ts_action(action),
             #[cfg(not(target_arch = "wasm32"))]
             Action::Search(serial, event) => self.xtb_search_event(serial, event),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-            Action::TsEvent(serial, event) => self.xtb_ts_event(serial, event),
+            Action::TsEvent(serial, event) => return self.xtb_ts_event(serial, event),
             Action::Orbitals(action) => return self.xtb_orbitals(action),
+            Action::Method(method) => self.xtb_set_level(level::Level {
+                method,
+                ..self.xtb_level()
+            }),
+            Action::Solvent(solvent) => self.xtb_set_level(level::Level {
+                solvent,
+                ..self.xtb_level()
+            }),
+            Action::Level(level) => self.xtb_set_level(level),
             setting => {
                 let target = self.xtb_key();
                 let settings = &mut self.xtb.settings;
@@ -530,11 +639,15 @@ impl App {
                         settings.retarget(target);
                         settings.unpaired = value;
                     }
-                    Action::Solvent(solvent) => settings.solvent = solvent,
                     Action::HoldFixed(hold) => settings.hold_fixed = hold,
                     Action::Tight(tight) => settings.tight = tight,
                     Action::Threads(threads) => settings.threads = threads,
-                    Action::Advanced => settings.advanced = !settings.advanced,
+                    Action::Advanced => {
+                        settings.advanced = !settings.advanced;
+                        if settings.advanced {
+                            return iced::widget::operation::snap_to_end("inspector-content");
+                        }
+                    }
                     Action::Method(method) => settings.method = method,
                     Action::MlipModel(model) => settings.mlip_model = model,
                     Action::MlipElectronic(ep) => settings.mlip_electronic = ep,
@@ -654,14 +767,14 @@ impl App {
     }
 
     /// The model preview while a run is current, else a previewed step,
-    /// else an animated IRC, vibration or orbital preview, or row feedback.
+    /// else a vibration or orbital preview, or row feedback. Animate IRC
+    /// plays in the Path tab's own box and never changes the drawing.
     pub(super) fn xtb_preview(&self) -> Option<&Document> {
         let Some(run) = self.tab.xtb.run.as_ref() else {
             return self
                 .xtb_step_preview()
-                .or_else(|| self.xtb_irc_preview())
-                .or_else(|| self.xtb_vibration_preview())
                 .or_else(|| self.xtb_orbital_preview())
+                .or_else(|| self.xtb_uv_preview())
                 .or_else(|| self.xtb_bond_hover_preview());
         };
         (run.revision == (self.tab.file_epoch, self.tab.revision))
@@ -685,6 +798,10 @@ impl App {
     }
 
     pub(super) fn xtb_running(&self) -> bool {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if self.xtb_scan_running() {
+            return true;
+        }
         self.tab.xtb.run.is_some() || self.xtb_scheme_running()
     }
 
@@ -700,16 +817,19 @@ impl App {
             self.error = false;
             return false;
         }
-        if self.tab.busy
-            || self.tab.optimization.is_some()
-            || self.tab.model_job.is_some()
-            || self.tab.drawing_edit_active()
-        {
+        if !self.xtb_drawing_idle() {
             self.status = "Finish the current operation, then run xTB".into();
             self.error = false;
             return false;
         }
         true
+    }
+
+    pub(super) fn xtb_drawing_idle(&self) -> bool {
+        !self.tab.busy
+            && self.tab.optimization.is_none()
+            && self.tab.model_job.is_none()
+            && !self.tab.drawing_edit_active()
     }
 
     /// Whether Retry and Run again can repeat `failed` as it ran.
@@ -736,12 +856,18 @@ impl App {
             Entry::Task(task) => self.xtb.settings.task = task,
             Entry::OptimizeGfn2 => {
                 self.xtb.settings.task = CalcTask::Optimize;
-                self.xtb.settings.method = qcdata::XtbMethod::Gfn2Xtb;
+                self.xtb_set_level(level::Level {
+                    method: qcdata::XtbMethod::Gfn2Xtb,
+                    ..self.xtb_level()
+                });
             }
             Entry::Orbitals => {
                 self.xtb.settings.task = CalcTask::Energy;
-                if !self.xtb.settings.method.capabilities().orbitals {
-                    self.xtb.settings.method = qcdata::XtbMethod::Gfn2Xtb;
+                if !self.xtb_level().method.capabilities().orbitals {
+                    self.xtb_set_level(level::Level {
+                        method: qcdata::XtbMethod::Gfn2Xtb,
+                        ..self.xtb_level()
+                    });
                 }
             }
             Entry::Rerun => {}
@@ -763,8 +889,8 @@ impl App {
             self.xtb_show_selection_hint();
             return Task::none();
         };
-        let settings = &conformers::effective(&self.xtb.settings, &self.xtb.conformers);
-        let (charge, multiplicity) = science::drawn_state(&self.tab.doc, first);
+        let settings = &conformers::effective(&self.xtb_card_settings(), &self.xtb.conformers);
+        let (charge, multiplicity) = science::model_state(&self.tab.doc, first);
         let drawn = (charge, multiplicity.saturating_sub(1));
         let typed = settings.molecule.is_some() && settings.molecule == self.xtb_key();
         let selected: std::collections::HashSet<u64> = self.tab.selected.iter().copied().collect();
@@ -784,6 +910,17 @@ impl App {
                 return Task::none();
             }
         };
+        // A model's target holds all its molecules; a search moves one. A
+        // stale model of one molecule is regenerated below instead.
+        if config.task == CalcTask::Conformers && {
+            let molecule = reshiki::molecule_names::component(&self.tab.doc, first);
+            atoms.iter().any(|id| !molecule.contains(id))
+        } {
+            self.xtb_fail(state::Failure::Other(
+                "Conformers needs a model of one molecule".into(),
+            ));
+            return Task::none();
+        }
         let search = match config.task {
             CalcTask::Conformers => match self.xtb.conformers.config(None) {
                 Ok(search) => Some(search),
@@ -809,6 +946,20 @@ impl App {
 
     /// Start `request`; its run replaces the card's last outcome.
     fn xtb_begin(&mut self, request: Request) -> Task<Message> {
+        self.xtb_begin_from(request, None)
+    }
+
+    fn xtb_begin_from(&mut self, request: Request, launch: Option<Launch>) -> Task<Message> {
+        let outcome = self.tab.xtb.outcome.take();
+        match (request.reaction.filter(|_| request.ts.is_none()), outcome) {
+            (Some(arrow), Some(Outcome::Failed(failed)))
+                if failed.ts().is_some_and(|ts| ts.arrow == arrow) =>
+            {
+                self.tab.xtb.ts_card.fallback_failure = Some(failed);
+            }
+            (None, _) => self.tab.xtb.ts_card.fallback_failure = None,
+            _ => {}
+        }
         let limit = request.config.task.limit();
         if request.atoms.len() > limit {
             self.xtb_fail(state::Failure::TooMany {
@@ -825,7 +976,6 @@ impl App {
             self.xtb_end_preview();
         }
         self.tab.xtb.serial = self.tab.xtb.serial.wrapping_add(1);
-        self.tab.xtb.outcome = None;
         self.tab.xtb.run = Some(Run {
             serial: self.tab.xtb.serial,
             atoms: request.atoms,
@@ -857,7 +1007,10 @@ impl App {
         });
         self.xtb_ts_palette_started();
         self.xtb_vibrations_sync();
-        self.xtb_launch()
+        match launch {
+            Some(launch) => self.xtb_start(launch),
+            None => self.xtb_launch(),
+        }
     }
 
     /// Start the worker, or make the 3D model first.
@@ -865,9 +1018,9 @@ impl App {
         let Some(run) = &self.tab.xtb.run else {
             return Task::none();
         };
-        let Some(&atom) = run.atoms.first() else {
+        if run.atoms.is_empty() {
             return Task::none();
-        };
+        }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if let Some(live) = &run.ts
             && let Some(parent) = live.request.refined_from()
@@ -883,54 +1036,30 @@ impl App {
                 }
             };
         }
-        let launch = |doc: &Document| {
-            science::launch(
-                doc,
-                atom,
-                run.config.charge,
-                run.config.unpaired.saturating_add(1),
-            )
-        };
-        let launch = if let Some(model) = &run.generated {
-            let mut doc = self.tab.doc.clone();
-            if model.apply(&mut doc) {
-                launch(&doc)
-            } else {
-                Err(science::ScienceError::StaleModel)
-            }
-        } else {
-            launch(&self.tab.doc)
-        };
-        match launch {
-            Ok(launch) => self.xtb_start(launch),
-            Err(science::ScienceError::NoModel | science::ScienceError::StaleModel)
-                if run.model.is_none() && run.generated.is_none() =>
-            {
-                match reshiki::geometry::coordination_start(&self.tab.doc, &run.atoms) {
-                    Ok(Some(mut model)) => {
-                        model.display = reshiki::models3d::Display::Both;
-                        let target = reshiki::geometry::ModelGeneration::for_calculation(
-                            &self.tab.doc,
-                            &run.atoms,
-                        )
-                        .and_then(|generation| generation.target);
-                        let model =
-                            super::models3d::CalculationModel::new(&self.tab.doc, model, target);
-                        if let Some(run) = &mut self.tab.xtb.run {
-                            run.generated = Some(model);
-                        }
-                        return self.xtb_launch();
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        self.xtb_fail(state::Failure::Other(format!(
-                            "Can't build a starting 3D structure: {error}"
-                        )));
-                        return Task::none();
-                    }
+        match stages::decide(
+            &self.tab.doc,
+            &run.atoms,
+            run.config.charge,
+            run.config.unpaired,
+            run.reaction.is_none() && run.search.is_none(),
+            run.generated.as_ref(),
+            run.model.is_some(),
+        ) {
+            Ok(Decision::Ready(launch)) => self.xtb_start(launch),
+            Ok(Decision::Cluster(model)) => {
+                if let Some(run) = &mut self.tab.xtb.run {
+                    run.generated = Some(*model);
                 }
+                self.xtb_launch()
+            }
+            Ok(Decision::Generate(generation)) => {
                 let serial = self.tab.model_serial;
-                let task = self.model_for_calculation(run.atoms.clone(), run.reaction);
+                let task = self.generate_model(
+                    run.atoms.clone(),
+                    reshiki::models3d::Display::Both,
+                    generation,
+                    run.reaction,
+                );
                 // Only a generation this call started: a refused start, such
                 // as a shape the force field gets wrong, leaves another
                 // molecule's job in place.
@@ -965,7 +1094,16 @@ impl App {
                 self.error = false;
                 task
             }
-            Err(error @ (science::ScienceError::NoModel | science::ScienceError::StaleModel)) => {
+            Ok(Decision::Unavailable(_)) => {
+                self.xtb_fail(state::Failure::Other(format!(
+                    "xTB not started · {}",
+                    self.status
+                )));
+                Task::none()
+            }
+            Err(LaunchError::Science(
+                error @ (science::ScienceError::NoModel | science::ScienceError::StaleModel),
+            )) => {
                 let message = self.model_failure_message(&run.atoms).map_or_else(
                     || format!("xTB not started: {error}"),
                     |message| format!("xTB not started · {message}"),
@@ -980,11 +1118,7 @@ impl App {
         }
     }
 
-    pub(super) fn xtb_stage_model(
-        &mut self,
-        key: super::models3d::Key,
-        model: super::models3d::CalculationModel,
-    ) {
+    pub(super) fn xtb_stage_model(&mut self, key: super::models3d::Key, model: CalculationModel) {
         if let Some(run) = &mut self.tab.xtb.run
             && run.model == Some(key)
         {
@@ -1003,7 +1137,7 @@ impl App {
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    pub(super) fn xtb_model_spin(&mut self, key: super::models3d::Key, frame: &Frame) {
+    pub(super) fn xtb_model_spin(&mut self, key: super::models3d::Key, numbers: &[u8]) {
         if let Some(run) = &mut self.tab.xtb.run
             && run.launch.is_none()
             && run.model == Some(key)
@@ -1011,8 +1145,8 @@ impl App {
             && let Some(&first) = run.atoms.first()
         {
             let (_, multiplicity) = science::drawn_state(&self.tab.doc, first);
-            let unpaired = super::models3d::refine::unpaired_electrons(
-                &frame.numbers,
+            let unpaired = reshiki::calculation_model::refine::unpaired_electrons(
+                numbers,
                 run.config.charge,
                 multiplicity - 1,
             );
@@ -1020,10 +1154,8 @@ impl App {
                 return;
             }
             run.config.unpaired = unpaired;
-            let plural = if unpaired == 1 { "" } else { "s" };
-            run.model_notes.push(format!(
-                "Odd electron count: calculated with {unpaired} unpaired electron{plural}"
-            ));
+            run.model_notes
+                .push(reshiki::calculation_model::refine::spin_note(unpaired));
         }
     }
 
@@ -1065,19 +1197,10 @@ impl App {
         let Some(run) = &mut self.tab.xtb.run else {
             return Task::none();
         };
-        // The notes of the model it starts from: how that model was built.
-        let built = run
-            .generated
-            .as_ref()
-            .map(|model| model.notes().to_vec())
-            .or_else(|| {
-                let first = launch.atoms.iter().flatten().next()?;
-                let model = self.tab.doc.models.iter().find(|m| m.contains(*first))?;
-                Some(model.notes.clone())
-            });
         // A transition-state run may start from a saved path, not this model.
         if run.ts.is_none() {
-            let mut built = built.unwrap_or_default();
+            let mut built =
+                stages::build_notes(&self.tab.doc, &launch, run.generated.as_ref()).to_vec();
             built.retain(|note| !run.model_notes.contains(note));
             built.dedup();
             run.model_notes.splice(0..0, built);
@@ -1111,18 +1234,6 @@ impl App {
                 ..(*launch.frame).clone()
             });
         }
-        // The vibrational analysis needs the masses of isotope-labelled atoms;
-        // the stored frame keeps them, so a recompute uses the same ones.
-        if config.task.frequencies()
-            && launch.frame.masses_amu.is_empty()
-            && let Some(masses) = isotope_masses(&launch.frame)
-        {
-            launch.frame = Arc::new(Frame {
-                masses_amu: masses,
-                ..(*launch.frame).clone()
-            });
-        }
-        let fixed = fixed_indices(&launch.atoms, &config.fixed).collect();
         let mlip = (config.method == qcdata::XtbMethod::Mlip)
             .then(|| {
                 self.appearance
@@ -1137,7 +1248,7 @@ impl App {
             ));
             return Task::none();
         }
-        let mut job = job(config, &launch.frame, fixed);
+        let mut job = calculation_result::job(config, &mut launch);
         job.mlip = mlip;
         let method_tag = job
             .mlip
@@ -1205,6 +1316,9 @@ impl App {
             run::Event::Done(result) => match result.and_then(|report| pending(run, &report)) {
                 Ok(pending) => {
                     self.tab.xtb.run = None;
+                    if reaction_energy && pending.launch.atoms.iter().all(Option::is_none) {
+                        return self.xtb_complete_added_hydrogen(pending);
+                    }
                     self.xtb_store(pending, false);
                     if reaction_energy {
                         return self.xtb_reaction_energy_continue();
@@ -1236,7 +1350,10 @@ impl App {
             .and_then(|run| run.launch.as_ref())
             .map(|launch| launch.frame.numbers.clone())
             .unwrap_or_default();
-        let attempt = run.as_ref().map(Run::attempt);
+        let attempt = run
+            .as_ref()
+            .filter(|run| !run.atoms.is_empty())
+            .map(Run::attempt);
         self.xtb_record_failure(failure, attempt, atoms, numbers);
     }
 
@@ -1253,6 +1370,7 @@ impl App {
             request: None,
             numbers,
             seconds: 0.,
+            ts_search: None,
             revision: (self.tab.file_epoch, self.tab.revision),
         };
         if let Some(attempt) = attempt {
@@ -1273,6 +1391,13 @@ impl App {
         {
             self.tab.xtb.palette.open = true;
             self.tab.xtb.palette.previous = false;
+            if self.tab.xtb.palette.view == View::Reaction {
+                self.tab.xtb.palette.view = if failed.ts().is_some() {
+                    View::Path
+                } else {
+                    View::Summary
+                };
+            }
             // The card's actions must show, so a collapsed dock opens.
             self.tab.xtb.palette.collapsed = false;
             self.xtb_reveal_results_dock();
@@ -1282,6 +1407,10 @@ impl App {
 
     /// Cancel stops the worker (or the model generation) and applies nothing.
     pub(super) fn xtb_cancel(&mut self) -> Task<Message> {
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if self.xtb_scan_running() {
+            return self.xtb_scan_action(ts::wh::Action::Cancel);
+        }
         if self.xtb_scheme_running() {
             return self.xtb_scheme_action(ts::scheme::Action::Cancel);
         }
@@ -1289,6 +1418,18 @@ impl App {
             return Task::none();
         }
         let reaction_energy = self.tab.xtb.energy_state.stop("Reaction energy canceled");
+        #[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
+        if let Some(run) = self
+            .tab
+            .xtb
+            .run
+            .as_ref()
+            .filter(|r| r.ts.as_ref().is_some_and(|ts| ts.discovery.is_some()))
+        {
+            run.cancel.cancel();
+            self.status = "Stopping path search · keeping verified steps".into();
+            return Task::none();
+        }
         let Some(run) = self.tab.xtb.run.take() else {
             if reaction_energy {
                 self.status = "Reaction energy canceled".into();
@@ -1341,57 +1482,66 @@ impl App {
         // used to inspect another result during the run.
         let show_result =
             reaction_arrow.is_none_or(|arrow| self.xtb_palette_follows_live_ts(arrow));
-        let mut doc = self.tab.doc.clone();
-        let attached = match science::attach(
-            &mut doc,
-            &pending.launch,
-            pending.frames.clone(),
-            pending.result.clone(),
+        let same_file = pending.source_epoch == Some(self.tab.file_epoch);
+        let energy_arrow = pending
+            .energy_serial
+            .filter(|_| same_file)
+            .and_then(|serial| {
+                self.tab
+                    .xtb
+                    .energy_state
+                    .placement_arrow(&self.tab.doc, serial)
+            });
+        let mut prepared = match calculation_result::prepare_store(
+            &self.tab.doc,
+            StoreInput {
+                launch: &pending.launch,
+                frames: &pending.frames,
+                result: &pending.result,
+                generated: pending.generated.as_ref(),
+                accepted: pending.accepted.as_deref(),
+                pushed: pending.pushed,
+                same_source: same_file,
+                segments: ts
+                    .as_deref()
+                    .map_or(&[][..], ts::Session::discovered_segments),
+                energy_arrow,
+            },
         ) {
-            Ok(attached) => attached,
+            Ok(prepared) => prepared,
             Err(error) => {
                 self.xtb_store_failed(pending, error.to_string());
                 return;
             }
         };
-        let optimized = matches!(
-            pending.result.task,
-            qcdata::Task::Optimize | qcdata::Task::Conformers
-        );
+        let details = prepared.details();
         let mut notes = pending.notes.clone();
-        let same_file = pending.source_epoch == Some(self.tab.file_epoch);
-        let moved = pending.generated.as_ref().is_some_and(|model| {
-            !same_file || attached.freshness != Freshness::Current || !model.apply(&mut doc)
-        }) || pending.accepted.as_ref().map_or_else(
-            || !shows(&doc, &pending.launch),
-            |accepted| !model_shows(&doc, &pending.launch.atoms, accepted),
+        notes.extend(
+            details
+                .segment_errors
+                .iter()
+                .map(|reason| format!("Could not save a path step: {reason}")),
         );
-        if attached.freshness == Freshness::Stale {
-            notes.push(
-                "The molecule changed during the calculation: the result is kept, the 3D model is unchanged."
-                    .into(),
-            );
-        } else if moved {
-            notes.push(
-                "The 3D model changed during the calculation: the result is kept, the model is not moved."
-                    .into(),
-            );
-        } else if !forced {
-            let mut reasons = Vec::new();
-            if optimized && let Some(frame) = pending.frames.first() {
-                reasons = match science::stereo_changes(&self.tab.doc, &pending.launch.atoms, frame)
-                {
-                    Ok(changes) => changes
-                        .iter()
-                        .map(|change| {
-                            state::describe(change, |id| {
-                                self.xtb_atom_name(&pending.launch.atoms, id)
-                            })
-                        })
-                        .collect(),
-                    Err(error) => vec![format!("The stereo check could not run: {error}.")],
-                };
+        let reasons = match prepared.decision(&pending.launch, &pending.frames, forced) {
+            StoreDecision::Proceed => Some(Vec::new()),
+            StoreDecision::ProceedForced => None,
+            StoreDecision::ProceedWithNote(note) => {
+                notes.push(note.into());
+                None
             }
+            StoreDecision::PauseForStereoReview(Ok(changes)) => Some(
+                changes
+                    .iter()
+                    .map(|change| {
+                        state::describe(change, |id| self.xtb_atom_name(&pending.launch.atoms, id))
+                    })
+                    .collect(),
+            ),
+            StoreDecision::PauseForStereoReview(Err(error)) => {
+                Some(vec![format!("The stereo check could not run: {error}.")])
+            }
+        };
+        if let Some(mut reasons) = reasons {
             if self.tab.drawing_edit_active() {
                 reasons.push("An edit was open when the calculation finished.".into());
             }
@@ -1408,78 +1558,68 @@ impl App {
                 return;
             }
         }
-        // A push that did not converge never replaces the accepted structure.
-        let unconverged_push =
-            pending.pushed && !matches!(pending.result.status, qcdata::Status::Converged);
-        if unconverged_push {
+        if details.unconverged_push {
             notes.push(
                 "The re-optimization did not converge: the accepted structure is unchanged.".into(),
             );
         }
-        let applied = optimized
-            && !unconverged_push
-            && !moved
-            && attached.freshness == Freshness::Current
-            && match science::apply_geometry(&mut doc, attached.attachment, &pending.result.frame) {
-                Ok(()) => true,
-                Err(error) => {
-                    notes.push(format!("The geometry was not applied: {error}."));
-                    false
-                }
-            };
-        if attached.freshness == Freshness::Current
-            && !moved
-            && (!optimized || applied)
-            && let Some(orbitals) = &pending.result.orbitals
+        if let Some(error) = &details.geometry_error {
+            notes.push(format!("The geometry was not applied: {error}."));
+        }
+        let (doc, details) = prepared.for_figure_refresh();
+        if let Some(orbitals) = &details.orbitals {
+            orbitals.relink(doc, &pending.launch.atoms, &details.result_key);
+        }
+        let reaction = details.reaction_arrow;
+        let mut reset_profile_zero = same_file
+            && reaction_arrow.or(reaction).is_some_and(|arrow| {
+                self.xtb_refresh_reaction_profile(doc, arrow, pending.energy_serial)
+            });
+        let single_path = ts.as_deref().and_then(|session| {
+            let stored = details.stored(doc)?;
+            self.xtb_single_path_state(doc, &stored.result, session)
+        });
+        let before = &self.tab.doc;
+        if let Some(path) = &single_path
+            && reaction.is_some_and(|arrow| {
+                ts::bound_arrow(before, arrow, &pending.launch.atoms).is_some()
+            })
         {
-            let columns = reshiki::orbital_levels::columns(orbitals);
-            let xtb68 = results::xtb68(&pending.result);
-            if !columns.is_empty() {
-                let key = science::result_key(&pending.result);
-                for mo in doc.graphics.iter_mut().filter_map(|g| g.mo.as_deref_mut()) {
-                    if mo.linked
-                        && mo.molecule.is_some()
-                        && pending.launch.atoms.contains(&mo.molecule)
-                    {
-                        mo.relink(key.clone(), columns.clone());
-                        mo.alpha_gap = xtb68;
-                    }
-                }
+            reset_profile_zero |=
+                path.refresh_linked_profiles(before, doc, self.appearance.energy_unit);
+        }
+        let changed = *doc != *before;
+        let committed = calculation_result::commit_store(prepared);
+        if changed {
+            self.tab.erase_stroke = false;
+        }
+        self.prepare_document_change(changed);
+        let committed = match committed {
+            Ok(committed) => committed,
+            Err(rejection) => {
+                self.reject_edit(rejection);
+                self.xtb_store_failed(pending, self.status.clone());
+                return;
             }
-        }
-        let reaction = if same_file && attached.freshness == Freshness::Current {
-            pending
-                .energy_serial
-                .and_then(|serial| {
-                    self.tab
-                        .xtb
-                        .energy_state
-                        .placement_arrow(&self.tab.doc, serial)
-                })
-                .or_else(|| ts::placement_arrow(&self.tab.doc, &pending.result))
-        } else {
-            None
         };
-        if same_file && let Some(arrow) = reaction_arrow.or(reaction) {
-            self.xtb_refresh_reaction_profile(&mut doc, arrow, pending.energy_serial);
-        }
-        let before = std::mem::replace(&mut self.tab.doc, doc);
-        self.changed_with_reaction_row(before, reaction.filter(|_| !moved));
+        self.tab.doc = committed.document;
+        self.commit_changed(committed.edit, false);
         if self.error {
             self.xtb_store_failed(pending, self.status.clone());
             return;
         }
-        if let Some(result) = self
-            .tab
-            .doc
-            .science
-            .results
-            .last()
+        let applied = committed.details.geometry_applied;
+        if let Some(result) = committed
+            .details
+            .stored(&self.tab.doc)
             .map(|s| s.result.clone())
         {
             self.tab.xtb.remember(&result, Arc::new(pending.info));
             if let Some(ts) = ts {
                 self.tab.xtb.ts_sessions.remember(&result, ts);
+                if let Some(path) = single_path {
+                    self.tab.xtb.single_path = Some(path);
+                }
                 if show_result && self.tabs.temporary_depth == 0 {
                     self.tab.xtb.palette.collapsed = false;
                 }
@@ -1503,7 +1643,10 @@ impl App {
         if applied {
             let energy = pending.line.split(" · ").next().unwrap_or_default();
             self.xtb_set_molecule_status(
-                format!("Applied {status_prefix} geometry · {energy} · ⌘Z undoes"),
+                format!(
+                    "Applied {status_prefix} geometry · {energy} · {} undoes",
+                    undo_key()
+                ),
                 &pending.launch.atoms,
             );
         } else if let Some(arrow) = reaction_arrow {
@@ -1516,6 +1659,9 @@ impl App {
                 format!("{status_prefix} · {}", pending.line),
                 &pending.launch.atoms,
             );
+        }
+        if reset_profile_zero {
+            self.note_profile_zero_reset();
         }
         self.tab.xtb.outcome = Some(Outcome::Done {
             atoms: pending.launch.atoms.into_iter().flatten().collect(),
@@ -1590,89 +1736,6 @@ impl Run {
     }
 }
 
-/// The worker job for `config` on `frame`, holding frame atoms `fixed`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn job(config: &state::Config, frame: &Frame, fixed: Vec<usize>) -> run::Job {
-    use reshiki_xtb_jobs::{method, run::worker_method};
-    use reshiki_xtb_worker::protocol::{Conventions, ScfSettings, SolventModel};
-
-    let isotope_labels = if frame.masses_amu.is_empty() {
-        Vec::new()
-    } else {
-        frame
-            .numbers
-            .iter()
-            .enumerate()
-            .map(|(index, &number)| {
-                u32::from(number) * 1000
-                    + u32::from(frame.isotopes.get(index).copied().unwrap_or(0))
-            })
-            .collect()
-    };
-    run::Job {
-        optimize: config.task.optimizes(),
-        frequencies: config.task.frequencies(),
-        masses: (!frame.masses_amu.is_empty()).then(|| frame.masses_amu.clone()),
-        isotope_labels,
-        numbers: frame.numbers.clone(),
-        positions: frame.positions_angstrom.clone(),
-        charge: config.charge,
-        uhf: config.unpaired,
-        method: worker_method(config.method),
-        conventions: if config.xtb68 {
-            Conventions::Xtb68
-        } else {
-            Conventions::Axtb
-        },
-        scf: ScfSettings {
-            accuracy: config.accuracy,
-            electronic_temperature_k: config.temperature_k,
-            max_iterations: config.max_iterations,
-            retries: vec![],
-        },
-        solvent: config
-            .solvent
-            .map(|name| method::solvent(SolventModel::Alpb, name)),
-        threads: config.threads,
-        fixed,
-        tight: config.tight,
-        topology: None,
-        mlip: None,
-        max_steps: None,
-        properties: None,
-        thermo: Default::default(),
-    }
-}
-
-/// Whether the molecule's model still has the geometry `launch` started from.
-fn shows(doc: &Document, launch: &Launch) -> bool {
-    model_shows(doc, &launch.atoms, &launch.frame.positions_angstrom)
-}
-
-/// Whether the 3D model of the frame atoms `atoms` is at `positions` (Å).
-fn model_shows(doc: &Document, atoms: &[Option<u64>], positions: &[[f64; 3]]) -> bool {
-    let Some(atom) = atoms.iter().flatten().next() else {
-        return false;
-    };
-    doc.models
-        .iter()
-        .find(|m| m.linked_atoms.contains(atom))
-        .is_some_and(|model| model_matches(model, atoms, positions))
-}
-
-fn model_matches(
-    model: &reshiki::models3d::Model3d,
-    atoms: &[Option<u64>],
-    positions: &[[f64; 3]],
-) -> bool {
-    atoms.len() == positions.len()
-        && model.frame_sources() == atoms
-        && model
-            .frame_positions()
-            .into_iter()
-            .eq(positions.iter().map(|p| p.map(|x| x as f32)))
-}
-
 /// The document with the model of `atom`'s molecule at `positions` (Å,
 /// frame order), shown beside the drawing if it was 2D only.
 pub(super) fn preview(doc: &Document, atom: u64, positions: &[[f64; 3]]) -> Option<Document> {
@@ -1697,14 +1760,6 @@ fn preview_geometry(doc: &mut Document, atom: u64, positions: &[[f64; 3]]) -> Op
     Some(())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn fixed_indices(atoms: &[Option<u64>], fixed: &[u64]) -> impl Iterator<Item = usize> {
-    atoms
-        .iter()
-        .enumerate()
-        .filter_map(move |(index, id)| id.is_some_and(|id| fixed.contains(&id)).then_some(index))
-}
-
 /// The result to store from a finished run.
 #[cfg(not(target_arch = "wasm32"))]
 fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failure> {
@@ -1712,81 +1767,17 @@ fn pending(run: &mut Run, report: &run::Report) -> Result<Pending, state::Failur
         .launch
         .clone()
         .ok_or_else(|| state::Failure::Other("the run finished before it started".into()))?;
-    let input = launch.frame.hash();
-    let optimized = run.config.task.optimizes();
-    let frames = if optimized {
-        vec![Frame {
-            positions_angstrom: report.positions.clone(),
-            ..(*launch.frame).clone()
-        }]
-    } else {
-        vec![]
-    };
-    let frame = frames.first().unwrap_or(&launch.frame);
-    let task = match run.config.task {
-        CalcTask::Energy => qcdata::Task::Energy,
-        CalcTask::Optimize | CalcTask::OptFreq => qcdata::Task::Optimize,
-        CalcTask::Frequencies => qcdata::Task::Hessian,
-        CalcTask::Conformers => qcdata::Task::Conformers,
-    };
-    let gfnff_reference = (run.config.method == qcdata::XtbMethod::GfnFf).then_some(input);
-    let computed = &report.computed;
-    let mut result = computed
-        .to_calc_result(frame, task, &report.engine, gfnff_reference)
-        .map_err(|error| state::Failure::Other(error.to_string()))?;
-    if optimized {
-        result.provenance.method = Some(run::optimizer_provenance(
-            result.provenance.method.as_deref().unwrap_or("xTB"),
-            &report.optimizers,
-        ));
-    }
-    if let qcdata::Settings::Xtb(settings) = &mut result.settings {
-        settings.threads = Some(run.config.threads);
-        settings.convergence =
-            optimized.then_some(if run.config.tight || run.config.task.frequencies() {
-                qcdata::Convergence::Tight
-            } else {
-                qcdata::Convergence::Normal
-            });
-        settings.fixed_atoms = fixed_indices(&launch.atoms, &run.config.fixed)
-            .map(|index| index as u32)
-            .collect();
-    }
-    result.run = Some(qcdata::RunSummary {
-        seconds: run.seconds(),
-        scf_iterations: report
-            .evaluations
-            .iter()
-            .map(|evaluation| evaluation.scf_iterations as u32)
-            .collect(),
-        finished: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
-        search: None,
-        transition_state: None,
-    });
-    let status = if report.converged {
-        qcdata::Status::Converged
-    } else {
-        qcdata::Status::NotConverged {
-            reason: format!("Stopped after {} steps", report.steps),
+    let converted = calculation_result::from_report(&run.config, &launch, report, || {
+        calculation_result::ReportMetadata {
+            seconds: run.seconds(),
+            finished: Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            keep_full: run.keep_full,
         }
-    };
-    let trajectory = optimized.then(|| qcdata::Trajectory {
-        numbers: launch.frame.numbers.clone(),
-        isotopes: launch.frame.isotopes.clone(),
-        masses_amu: launch.frame.masses_amu.clone(),
-        charge: launch.frame.charge,
-        multiplicity: launch.frame.multiplicity,
-        positions_angstrom: report.path.clone(),
-        energies_hartree: report.energies.clone(),
-        labels: vec![],
-        minimizer_energies_hartree: vec![],
-        cluster_sizes: vec![],
-        rmsd_to_best_angstrom: vec![],
-    });
-    result.input_frame = optimized.then_some(input);
-    result.status = status;
-    result.trajectory = trajectory;
-    result.keep_full = run.keep_full;
+    })
+    .map_err(|error| state::Failure::Other(error.to_string()))?;
+    let calculation_result::ConvertedReport { result, frames } = converted;
+    let optimized = run.config.task.optimizes();
+    let computed = &report.computed;
     let mut notes = run.model_notes.clone();
     if computed.near_degenerate {
         notes.push(state::NEAR_DEGENERATE.into());
@@ -1828,6 +1819,12 @@ pub(super) use run::{Report as RunReport, example_computed, example_engine};
 
 #[cfg(test)]
 impl App {
+    /// The job the run in flight sends its worker, once its input is ready.
+    pub(super) fn xtb_job(&self) -> Option<run::Job> {
+        let run = self.tab.xtb.run.as_ref()?;
+        Some(job(&run.config, &run.launch.as_ref()?.frame, vec![]))
+    }
+
     /// Answer the run in flight as its worker would.
     pub(super) fn xtb_answer(&mut self, event: run::Event) {
         let serial = self.tab.xtb.run.as_ref().expect("a run in flight").serial;

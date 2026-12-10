@@ -59,7 +59,7 @@ async fn long_status_keeps_its_full_message_cue_outside_the_clipped_text() {
     let refusal = format!(
         "Could not copy CDXML: CDXML/CDX cannot keep text label “MeO” yet · Try {shortcut} for an editable copy · Save as .rsk keeps everything · Clipboard unchanged"
     );
-    for width in [1040., 1279., 1280., 1600.] {
+    for width in [crate::MIN_DESKTOP_SIZE.width, 1279., 1280., 1600.] {
         let mut footer_height = None;
         let mut fit_bounds = None;
         for recovery in [false, true] {
@@ -169,6 +169,152 @@ async fn long_status_keeps_its_full_message_cue_outside_the_clipped_text() {
                         "Notifications moved Fit at {width}"
                     );
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn feedback_invalid_element_preserves_the_status_and_accepts_a_correction() {
+    let (mut app, _) = App::new();
+    app.status = "Ready to draw".into();
+    let _ = app.update(Message::Tool(Tool::Atom));
+    let _ = app.update(Message::CustomElement("?".into()));
+    let _ = app.update(Message::ApplyElement);
+    assert_eq!(app.status, "Ready to draw");
+    assert!(!app.error);
+    assert!(app.custom_element_invalid);
+    let _ = app.update(Message::Tool(Tool::Select));
+    let _ = app.update(Message::Tool(Tool::Atom));
+    assert!(!app.custom_element_invalid);
+    let _ = app.update(Message::CustomElement("Si".into()));
+    assert!(!app.custom_element_invalid);
+    let _ = app.update(Message::ApplyElement);
+    assert_eq!(app.element, "Si");
+}
+
+#[tokio::test]
+async fn atom_tool_feedback_does_not_resize_the_drawing() {
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let (mut app, _) = App::new();
+    app.tab.fit_to_view = false;
+    app.inspector_open = false;
+    app.recovered.clear();
+    let size = Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let directory = tempfile::tempdir().unwrap();
+    let image = directory.path().join("atom-tool.png");
+    let settle = |app: &mut App, renderer: &mut _| {
+        super::layout_snapshots::snapshot(app, renderer, size, &image);
+        app.viewport
+    };
+    let _ = app.update(Message::Tool(Tool::Select));
+    let original = settle(&mut app, &mut renderer);
+    let _ = app.update(Message::Tool(Tool::Atom));
+    assert_eq!(settle(&mut app, &mut renderer), original);
+    let _ = app.update(Message::CustomElement("?".into()));
+    let _ = app.update(Message::ApplyElement);
+    assert!(app.custom_element_invalid);
+    assert_eq!(settle(&mut app, &mut renderer), original);
+}
+
+#[tokio::test]
+#[ignore = "Opt-in native renderer for file feedback inside the drawing"]
+async fn feedback_export_reveals_the_written_file() {
+    let (mut app, _) = App::new();
+    app.recovered.clear();
+    let _ = app.update(Message::Exported(Ok(Some(
+        crate::app::figure_export::Saved {
+            path: "Esterification.svg".into(),
+            details: vec![],
+            recent: None,
+        },
+    ))));
+    let mut ui = crate::app::drawing_polish_qa::Ui::new(Size::new(1024., 700.), false).await;
+    let nodes = ui.semantics(&app).nodes;
+    assert!(nodes.iter().any(|node| node.id == "file-feedback-action"));
+    assert!(nodes.iter().any(|node| node.id == "file-feedback-dismiss"));
+    ui.activate(&mut app, "file-feedback-dismiss");
+    assert!(
+        !ui.semantics(&app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "file-feedback-action")
+    );
+}
+
+#[tokio::test]
+async fn file_result_stays_inside_the_drawing_workspace() {
+    use crate::app::drawing_polish_qa::Ui;
+    use crate::appearance::Mode;
+    use reshiki::canvas_theme::CanvasTheme;
+
+    #[derive(Default)]
+    struct FeedbackBounds {
+        toast: Option<Rectangle>,
+        status_bar: Option<Rectangle>,
+    }
+    impl Operation for FeedbackBounds {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+            if id == Some(&Id::new("file-feedback-toast")) {
+                self.toast = Some(bounds);
+            } else if id == Some(&Id::new("status-bar")) {
+                self.status_bar = Some(bounds);
+            }
+        }
+    }
+
+    let mut renderer =
+        <iced::Renderer as Headless>::new(iced::Font::default(), iced::Pixels(16.), None)
+            .await
+            .unwrap();
+    let (mut app, _) = App::new();
+    app.tab.doc = Document::from_native_file(include_bytes!(
+        "../../../tests/fixtures/esterification-scheme.rsk"
+    ))
+    .unwrap();
+    reshiki::atom_labels::refresh::refresh_hydrogens(&Document::default(), &mut app.tab.doc);
+    app.recovered.clear();
+    app.inspector_open = true;
+    app.xtb.dock.inspector = false;
+    app.file_open_failed("Esterification.rsk is unreadable");
+    for size in [Size::new(1280., 820.), Size::new(1024., 700.)] {
+        let _ = app.update(Message::WindowSize(size));
+        let mut ui =
+            iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+        let mut bounds = FeedbackBounds::default();
+        ui.operate(&renderer, &mut bounds);
+        let toast = bounds.toast.unwrap();
+        assert!(toast.x >= PALETTE_WIDTH);
+        assert!(toast.x + toast.width <= size.width - app.inspector_width());
+        assert!(toast.y + toast.height <= bounds.status_bar.unwrap().y);
+        drop(ui);
+
+        if let Some(dir) = std::env::var_os("RESHIKI_FILE_FEEDBACK_REVIEW_QA") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            app.set_viewport(Size::new(
+                size.width - PALETTE_WIDTH - app.inspector_width(),
+                size.height - 180.,
+            ));
+            let _ = app.update(Message::Fit);
+            for (theme, mode, canvas) in [
+                ("light", Mode::Light, CanvasTheme::Light),
+                ("dark", Mode::Dark, CanvasTheme::Dark),
+            ] {
+                app.appearance.mode = mode;
+                app.tab.doc.canvas_theme = canvas;
+                let mut ui = Ui::new(size, false).await;
+                ui.capture(
+                    &app,
+                    Some(&dir.join(format!("file-toast-{theme}-{}.png", size.width))),
+                );
             }
         }
     }

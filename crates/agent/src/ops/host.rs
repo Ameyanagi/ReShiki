@@ -27,6 +27,12 @@ pub trait ToolHost: Send + Sync + 'static {
     /// The tools, in a fixed order.
     fn catalog(&self) -> &'static [ToolSpec];
 
+    /// The identity minted by an attached host for its one connection.
+    /// Headless hosts use the principal supplied by the transport.
+    fn attached_principal(&self) -> Option<&Principal> {
+        None
+    }
+
     /// Runs one call.
     ///
     /// `Err` is returned ONLY for [`UnknownTool`](super::error::ErrorKind::UnknownTool),
@@ -35,6 +41,17 @@ pub trait ToolHost: Send + Sync + 'static {
     /// transport sends nothing. Every other outcome is `Ok`, with
     /// [`ToolResult::is_error`] set for a tool execution error.
     fn call(&self, call: Call) -> impl Future<Output = Result<ToolResult, OpError>> + Send;
+
+    /// The principal's client named itself `name` when it initialized; a
+    /// hint to show the user, never a credential.
+    fn client_named(&self, _who: &Principal, _name: &str) {}
+
+    /// Asked by the transport just before it writes the result of the
+    /// principal's request `id`: the result to send in its place, when the
+    /// caller may no longer see all of it. Asked once per answer.
+    fn withheld(&self, _who: &Principal, _id: &RequestId) -> Option<ToolResult> {
+        None
+    }
 
     /// Cancels the principal's in-flight request `id`. Unknown and completed
     /// requests are ignored.

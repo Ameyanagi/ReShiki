@@ -674,6 +674,7 @@ fn labels_fade_with_depth_and_wireframe_labels_contrast_with_each_canvas() {
 #[test]
 fn optional_labels_and_seed_round_trip_and_legacy_defaults_stay_omitted() {
     let (mut doc, _) = drawing();
+    doc.drawing_style = crate::style::DrawingStyle::legacy_default();
     let value = serde_json::to_value(&doc).unwrap();
     assert!(value["models"][0].get("labels").is_none());
     assert!(value["models"][0].get("seed").is_none());

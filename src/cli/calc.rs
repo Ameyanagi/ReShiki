@@ -94,11 +94,183 @@ pub(super) fn run(
     err: &mut dyn std::io::Write,
 ) -> Result<(), super::host::CliError> {
     use super::host::CliError;
+    use serde_json::json;
+
+    let (computed, hello, geometry) = compute(&command, err)?;
+    let serde_json::Value::Object(mut result) = serde_json::to_value(&computed).map_err(failed)?
+    else {
+        return Err(CliError::Failed(
+            "the xTB worker returned no result object".into(),
+        ));
+    };
+    result.insert("engine".into(), json!(hello.engine));
+    for array in &computed.arrays {
+        let name = serde_json::to_value(array.name).map_err(failed)?;
+        let name = name
+            .as_str()
+            .ok_or_else(|| CliError::Failed("invalid xTB array name".into()))?;
+        result.insert(
+            name.into(),
+            json!({
+                "shape": array.shape,
+                "values": computed.array_values(array.name),
+            }),
+        );
+    }
+    let frame = crate::qcdata::Frame {
+        numbers: geometry.numbers,
+        positions_angstrom: geometry.positions,
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge: computed.settings.charge,
+        multiplicity: computed.settings.uhf + 1,
+        drawing_atoms: vec![],
+    };
+    if command.localize {
+        let orbitals = computed
+            .orbitals
+            .clone()
+            .ok_or_else(|| failed("the xTB worker returned no orbitals"))?;
+        let cutoff = (command.scf.clone().unwrap_or_default())
+            .primitive_cutoff(command.method, command.conventions);
+        result.insert("ibos".into(), ibos(&frame, orbitals, cutoff));
+    }
+    if let Some(request) = &command.cube {
+        let orbitals = computed
+            .orbitals
+            .as_ref()
+            .ok_or_else(|| failed("the xTB worker returned no orbitals"))?;
+        let method = match command.method {
+            reshiki_xtb_worker::protocol::Method::Gfn2 => "GFN2-xTB",
+            reshiki_xtb_worker::protocol::Method::Gxtb => "g-xTB",
+            reshiki_xtb_worker::protocol::Method::Gfnff => "GFN-FF",
+            reshiki_xtb_worker::protocol::Method::Mlip => "ML Potential",
+        };
+        let (cubes, grid) = super::cube::write(
+            request,
+            &frame,
+            orbitals,
+            command.threads as usize,
+            method,
+            err,
+        )
+        .map_err(CliError::Failed)?;
+        let listed: Vec<_> = cubes
+            .iter()
+            .map(|cube| {
+                json!({
+                    "file": request.dir.join(&cube.file).to_string_lossy(),
+                    "orbital": cube.orbital,
+                    "spin": cube.spin,
+                    "number": cube.number,
+                    "energy_ev": cube.energy_ev,
+                    "spacing_bohr": cube.spacing_bohr,
+                    "points": cube.points,
+                })
+            })
+            .collect();
+        result.insert("cubes".into(), json!(listed));
+        if let Some(grid) = grid {
+            for (key, file, unit) in [
+                ("density_cube", super::cube::DENSITY_FILE, "bohr^-3"),
+                ("esp_cube", super::cube::ESP_FILE, "hartree/e"),
+            ] {
+                result.insert(
+                    key.into(),
+                    json!({
+                        "file": request.dir.join(file).to_string_lossy(),
+                        "unit": unit,
+                        "spacing_bohr": grid.spacing_bohr,
+                        "points": grid.points,
+                    }),
+                );
+            }
+        }
+    }
+    writeln!(out, "{}", serde_json::Value::Object(result)).map_err(CliError::Stdout)?;
+    if computed.near_degenerate {
+        let _ = writeln!(err, "{NEAR_DEGENERATE}");
+    }
+    Ok(())
+}
+
+/// `calc --localize ibo`: the localized orbitals of `frame` and each occupied
+/// MO's squared overlaps with those of its spin. A failed localization is a
+/// warning with empty lists, so the canonical result still prints.
+#[cfg(feature = "xtb")]
+fn ibos(
+    frame: &crate::qcdata::Frame,
+    orbitals: crate::qcdata::Orbitals,
+    primitive_cutoff: f64,
+) -> serde_json::Value {
+    use crate::path_orbitals::{localized::named, report::names};
+    use crate::qcdata::{Spin, walsh};
+    use serde_json::json;
+
+    let columns = crate::orbital_levels::columns(&orbitals);
+    let names = names(&frame.numbers);
+    let symbols: Vec<_> = names.iter().map(|n| n.symbol).collect();
+    let xyz = &frame.positions_angstrom;
+    let localized = walsh::OrbitalFrame::from_worker(0, 0., frame, orbitals)
+        .and_then(|f| walsh::localize_geometry(f, xyz, &symbols, primitive_cutoff));
+    let method =
+        "IBO-style: Pipek–Mezey (fourth power) on Löwdin populations of the xTB valence basis";
+    let l = match localized {
+        Ok(l) => l,
+        Err(error) => {
+            return json!({"method": method, "warning": error.to_string(), "orbitals": [], "mo_weights": []});
+        }
+    };
+    let orbitals: Vec<_> = (l.orbitals.iter().enumerate())
+        .map(|(index, o)| {
+            json!({
+                "index": index,
+                "spin": o.spin,
+                "occupation": o.occupation,
+                "kind": o.character.kind,
+                "atoms": o.character.atoms.iter().map(|a| a + 1).collect::<Vec<_>>(),
+                "label": named(&o.character, &names),
+                "populations": o.populations,
+                "coefficients": o.coefficients,
+            })
+        })
+        .collect();
+    let mo_weights: Vec<_> = (l.makeup.iter())
+        .filter_map(|m| {
+            // One column for a closed shell, else α then β.
+            let column = columns.get(usize::from(m.spin == Some(Spin::Beta)))?;
+            Some(json!({
+                "mo": m.mo,
+                "spin": m.spin,
+                "label": column.name(m.mo),
+                "ibo_weights": m.weights.iter().map(|w| (w * 1e6).round() / 1e6).collect::<Vec<_>>(),
+                "degenerate_with": column.group(m.mo).filter(|&i| i != m.mo).collect::<Vec<_>>(),
+            }))
+        })
+        .collect();
+    json!({"method": method, "warning": null, "orbitals": orbitals, "mo_weights": mo_weights})
+}
+
+#[cfg(feature = "xtb")]
+pub(super) const NEAR_DEGENERATE: &str = "reshiki: Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons.";
+
+#[cfg(feature = "xtb")]
+pub(super) fn compute(
+    command: &super::args::Calc,
+    err: &mut dyn std::io::Write,
+) -> Result<
+    (
+        reshiki_xtb_worker::protocol::Computed,
+        reshiki_xtb_worker::protocol::Hello,
+        Geometry,
+    ),
+    super::host::CliError,
+> {
+    use super::host::CliError;
     use reshiki_xtb_worker::{
         client::{Cancel, Limits, Session},
         protocol::{Compute, HessianRequest, Open, OrbitalOutput, ThermoRequest, Units},
     };
-    use serde_json::json;
 
     let geometry = read_xyz(&command.file).map_err(CliError::Failed)?;
     let executable = std::env::current_exe().map_err(|error| {
@@ -113,16 +285,13 @@ pub(super) fn run(
         uhf: command.uhf,
         method: command.method,
         conventions: command.conventions,
-        solvent: command.solvent,
-        scf: command.scf.unwrap_or_default(),
+        solvent: command.solvent.clone(),
+        scf: command.scf.clone().unwrap_or_default(),
         gfnff: None,
         mlip: None,
         threads: command.threads,
         heap_bytes: limits.heap_bytes,
     };
-    fn failed(error: impl std::fmt::Display) -> CliError {
-        CliError::Failed(error.to_string())
-    }
     fn calculation_error(error: reshiki_xtb_worker::client::Error) -> CliError {
         match error {
             reshiki_xtb_worker::client::Error::Unsupported(message) => CliError::Failed(message),
@@ -132,7 +301,26 @@ pub(super) fn run(
     let cancel = Cancel::default();
     let (mut session, hello) =
         Session::start(&executable, limits, &cancel).map_err(calculation_error)?;
-    session.open(&open, &cancel).map_err(calculation_error)?;
+    let opened = session.open(&open, &cancel).map_err(calculation_error)?;
+    if let Some(request) = &command.cube {
+        // The worker's resolved spin, which decides the cube names; its
+        // valence electron count need not share the total count's parity.
+        let bytes = super::cube::preflight(
+            &request.dir,
+            &request.orbitals,
+            request.spacing,
+            request.esp,
+            &open.positions,
+            opened.uhf > 0,
+        )
+        .map_err(CliError::Failed)?;
+        let _ = writeln!(
+            err,
+            "reshiki: writing cube files in {}, about {:.1} MB",
+            request.dir.display(),
+            bytes as f64 / 1e6
+        );
+    }
     let computed = session
         .compute(
             &Compute {
@@ -157,34 +345,16 @@ pub(super) fn run(
         )
         .map_err(calculation_error)?;
     session.close(&cancel).map_err(calculation_error)?;
-    let serde_json::Value::Object(mut result) = serde_json::to_value(&computed).map_err(failed)?
-    else {
-        return Err(CliError::Failed(
-            "the xTB worker returned no result object".into(),
-        ));
+    let geometry = Geometry {
+        numbers: open.numbers,
+        positions: open.positions,
     };
-    result.insert("engine".into(), json!(hello.engine));
-    for array in &computed.arrays {
-        let name = serde_json::to_value(array.name).map_err(failed)?;
-        let name = name
-            .as_str()
-            .ok_or_else(|| CliError::Failed("invalid xTB array name".into()))?;
-        result.insert(
-            name.into(),
-            json!({
-                "shape": array.shape,
-                "values": computed.array_values(array.name),
-            }),
-        );
-    }
-    writeln!(out, "{}", serde_json::Value::Object(result)).map_err(CliError::Stdout)?;
-    if computed.near_degenerate {
-        let _ = writeln!(
-            err,
-            "reshiki: Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons."
-        );
-    }
-    Ok(())
+    Ok((computed, hello, geometry))
+}
+
+#[cfg(feature = "xtb")]
+fn failed(error: impl std::fmt::Display) -> super::host::CliError {
+    super::host::CliError::Failed(error.to_string())
 }
 
 #[cfg(test)]

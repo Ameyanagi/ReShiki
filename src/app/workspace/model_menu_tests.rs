@@ -86,6 +86,7 @@ fn fitting_folds_the_3d_model_menu_as_one_trailing_command() {
         options: 0.,
         summary: 0.,
         commands: &widths,
+        keep_first: false,
         arrange: None,
     };
     let width = 40. + widths.iter().map(|w| w + CONTEXT_GAP).sum::<f32>();

@@ -409,9 +409,10 @@ pub(crate) async fn file_save(
         pages,
         svg_text,
     } = save;
+    let req = ctx.request(who, Access::Read);
     let doc = ctx
         .blocking(move || {
-            let snapshot = store.snapshot(&who, &document, Access::Read)?;
+            let snapshot = store.snapshot(&req, &document)?;
             Ok(Arc::unwrap_or_clone(snapshot.doc))
         })
         .await?;

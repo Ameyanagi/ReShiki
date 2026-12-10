@@ -155,7 +155,7 @@ impl State {
     }
 }
 
-fn replace_members(list: &mut Vec<u64>, old: &[u64], new: &[u64]) {
+pub(crate) fn replace_members(list: &mut Vec<u64>, old: &[u64], new: &[u64]) {
     if let Some(first) = list.iter().position(|id| old.contains(id)) {
         list.retain(|id| !old.contains(id));
         list.splice(first..first, new.iter().copied());
@@ -163,7 +163,7 @@ fn replace_members(list: &mut Vec<u64>, old: &[u64], new: &[u64]) {
 }
 
 impl App {
-    fn selected_ir_figure(&self) -> Option<(&IrFigure, &Group, u64)> {
+    pub(super) fn selected_ir_figure(&self) -> Option<(&IrFigure, &Group, u64)> {
         let doc = &self.tab.doc;
         doc.graphics.iter().find_map(|graphic| {
             let figure = graphic.ir.as_deref()?;

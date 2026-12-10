@@ -250,8 +250,12 @@ Choose an element in **Atoms**, then drag from an existing atom to add it with a
 | Enter or =                | Edit atom label                                             |
 | g / ?                     | Select target / open its properties                         |
 
-Over a heteroatom, **Delete** or **Backspace** changes it to carbon on the first
-press and deletes it on the second.
+With nothing selected, **Delete** or **Backspace** removes the atom or bond under
+the pointer, or at the keyboard drawing hotspot. Over a heteroatom, the first
+press changes it to carbon and the second deletes it. Clicking a bond selects
+that bond: Delete, the Properties **Delete bond** button and the context
+menu's **Delete** remove only the bond, keeping both endpoint atoms. Selecting
+atoms with Shift-click or a selection region still deletes those atoms.
 
 Group keys replace endpoints and isolated atoms. At other atoms with an implicit
 H to spare, they add a single bond and the group in one Undo step, using the same
@@ -384,32 +388,32 @@ With nothing selected, these keys format the whole label. Chemical abbreviations
 
 ## Selection and drawing constraints
 
-| Keys or gesture                            | Action                                                                                    |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------- |
-| Cmd/Ctrl+A / Shift+A                       | Select all / invert selection                                                             |
-| Cmd/Ctrl+G / Shift+G                       | Group / ungroup                                                                           |
-| Cmd/Ctrl+Shift+D                           | Start 3D optimization (MMFF94, MMFF94s, or UFF); preview before Apply                     |
-| Cmd/Ctrl+Shift+Right                       | Add a reaction arrow and a copy of the selected molecule to its right                     |
-| Space with Select active                   | Select the whole most recently edited molecule                                            |
-| Cmd/Ctrl+J                                 | Join two fragments, merge three or more atoms, or connect selected donors to a metal      |
-| Cmd/Ctrl+Shift+K                           | Clean up the selected structures, or every structure                                      |
-| Cmd/Ctrl+Shift+X                           | Clean up the selected reaction, or every reaction                                         |
-| Cmd/Ctrl+L / E                             | Toggle fixed bond length / fixed angles                                                   |
-| Option/Alt-drag                            | Temporarily draw or move freely, without bond constraints or smart guides                 |
-| Drag an object                             | Snap its edges, center and gaps to other objects on screen (smart guides)                 |
-| Cmd/Ctrl-drag                              | Drag a copy, leaving the original in place; the copy snaps to guides too                  |
-| Shift-drag                                 | Move horizontally or vertically only; guides snap along that axis                         |
-| Cmd/Ctrl+Shift-drag                        | Drag a copy along one axis, snapping along it                                             |
-| Cmd/Ctrl+Alt+K                             | Toggle a selected aromatic ring's circle / alternating bonds; Windows also supports Alt+K |
-| Cmd/Ctrl+[ / ]                             | Send crossing bonds behind / bring forward                                                |
-| Cmd/Ctrl+/                                 | Fit drawing                                                                               |
-| Cmd/Ctrl+;                                 | Toggle rulers                                                                             |
-| Cmd/Ctrl+Alt+X                             | Toggle crosshair                                                                          |
-| Delete or Backspace                        | Delete selection or [change a heteroatom to carbon](#at-an-atom)                          |
-| Arrow / Shift+arrow (keyboard drawing off) | Nudge 1 / 10 drawing units; nudges never snap                                             |
-| Double-click an atom                       | Select its molecule                                                                       |
-| Shift-click                                | Add to or toggle the selection                                                            |
-| Side handle / corner handle                | Resize one axis / resize proportionally                                                   |
+| Keys or gesture                            | Action                                                                                         |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| Cmd/Ctrl+A / Shift+A                       | Select all / invert selection                                                                  |
+| Cmd/Ctrl+G / Shift+G                       | Group / ungroup                                                                                |
+| Cmd/Ctrl+Shift+D                           | Start 3D optimization (MMFF94, MMFF94s, or UFF); preview before Apply                          |
+| Cmd/Ctrl+Shift+Right                       | Add a reaction arrow and a copy of the selected molecule to its right                          |
+| Space with Select active                   | Select the whole most recently edited molecule                                                 |
+| Cmd/Ctrl+J                                 | Join two fragments, merge three or more atoms, or connect selected donors to a metal           |
+| Cmd/Ctrl+Shift+K                           | Clean up the selected structures, or every structure                                           |
+| Cmd/Ctrl+Shift+X                           | Clean up the selected reaction, or every reaction                                              |
+| Cmd/Ctrl+L / E                             | Toggle fixed bond length / fixed angles                                                        |
+| Option/Alt-drag                            | Temporarily draw or move freely, without bond constraints or smart guides                      |
+| Drag an object                             | Snap its edges, center and gaps to other objects on screen (smart guides)                      |
+| Cmd/Ctrl-drag                              | Drag a copy, leaving the original in place; the copy snaps to guides too                       |
+| Shift-drag                                 | Move horizontally or vertically only; guides snap along that axis                              |
+| Cmd/Ctrl+Shift-drag                        | Drag a copy along one axis, snapping along it                                                  |
+| Cmd/Ctrl+Alt+K                             | Toggle a selected aromatic ring's circle / alternating bonds; Windows also supports Alt+K      |
+| Cmd/Ctrl+[ / ]                             | Send crossing bonds behind / bring forward                                                     |
+| Cmd/Ctrl+/                                 | Fit drawing                                                                                    |
+| Cmd/Ctrl+;                                 | Toggle rulers                                                                                  |
+| Cmd/Ctrl+Alt+X                             | Toggle crosshair                                                                               |
+| Delete or Backspace                        | Delete the selection, or the hovered atom/bond; [heteroatoms first become carbon](#at-an-atom) |
+| Arrow / Shift+arrow (keyboard drawing off) | Nudge 1 / 10 drawing units; nudges never snap                                                  |
+| Double-click an atom                       | Select its molecule                                                                            |
+| Shift-click                                | Add to or toggle the selection                                                                 |
+| Side handle / corner handle                | Resize one axis / resize proportionally                                                        |
 
 **Cmd/Ctrl+Shift+Right** completes partial atom/bond selections to whole molecules, preserves selected groups and their captions, and selects the product copy. Each press creates a new forward arrow with explicit reactant/product assignments in one Undo step. Repeating the shortcut extends the scheme from the new product. Select molecular objects without existing arrows; make room on the right if another molecule, caption, arrow or foreground graphic occupies the destination. Background graphics remain in place and do not block the shortcut.
 

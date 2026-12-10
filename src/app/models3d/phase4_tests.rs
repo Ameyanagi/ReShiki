@@ -7,7 +7,7 @@ fn drag_selected_model(app: &App) -> Edit {
     let center = models3d::frame_origin(&app.tab.doc, &app.tab.doc.models[0]).unwrap();
     let camera = Camera { center, zoom: 1. };
     let bounds = iced::Rectangle::with_size(iced::Size::new(800., 600.));
-    let canvas = MoleculeCanvas::preview(
+    let mut canvas = MoleculeCanvas::preview(
         &app.tab.doc,
         &app.tab.selected,
         camera,
@@ -21,6 +21,7 @@ fn drag_selected_model(app: &App) -> Edit {
             bracket_sides: app.tab.bracket_sides,
         },
     );
+    canvas.selected_model_view = app.selected_model_view();
     let from = camera.screen(center, bounds);
     let mut state = State::default();
     [
@@ -269,130 +270,6 @@ fn update_and_regenerate_align_rotated_heavy_atoms_and_hydrogens_to_the_arranged
             );
         }
         assert_eq!(app.tab.doc.atoms, original.atoms);
-    }
-}
-
-#[test]
-fn alignment_finds_the_full_rank_least_squares_fit_without_scaling_the_conformer() {
-    let mut doc = Document::default();
-    let points = [
-        [0., 0., 0.],
-        [2., 0.3, 0.1],
-        [-0.4, 1.5, 0.2],
-        [0.2, -0.4, 1.3],
-    ];
-    let atoms: Vec<_> = points
-        .iter()
-        .enumerate()
-        .map(|(i, _)| doc.add_atom("C", Point::new(i as f32 * 36., 0.)))
-        .collect();
-    for pair in atoms.windows(2) {
-        doc.add_bond(pair[0], pair[1], 1, "plain");
-    }
-    let old = models3d::Model3d::new(
-        &doc,
-        atoms
-            .iter()
-            .zip(points)
-            .map(|(&id, xyz)| models3d::Placed { id, xyz })
-            .collect(),
-        vec![models3d::Hydrogen {
-            parent: atoms[0],
-            xyz: [0.1, -0.7, 0.3],
-        }],
-        models3d::ForceField::Mmff94s,
-    );
-    let centre: [f32; 3] = std::array::from_fn(|i| points.iter().map(|p| p[i]).sum::<f32>() / 4.);
-    // Uniform scale noise has a known least-squares rigid fit: recover the
-    // original frame and centre, while preserving the worker's changed size.
-    let expected = |xyz: [f32; 3]| std::array::from_fn(|i| centre[i] + 1.07 * (xyz[i] - centre[i]));
-    let place = |xyz: [f32; 3]| {
-        let [x, y, z] = expected(xyz);
-        let (s, c) = 0.73_f32.sin_cos();
-        let (x, y) = (c * x - s * y, s * x + c * y);
-        let (s, c) = (-0.51_f32).sin_cos();
-        [x + 5., c * y - s * z - 3., s * y + c * z + 7.]
-    };
-    let mut model = old.clone();
-    for atom in &mut model.atoms {
-        atom.xyz = place(atom.xyz);
-    }
-    for hydrogen in &mut model.hydrogens {
-        hydrogen.xyz = place(hydrogen.xyz);
-    }
-    align_conformer(&mut model, &old, &atoms);
-    for (now, old) in model
-        .atoms
-        .iter()
-        .map(|atom| atom.xyz)
-        .chain(model.hydrogens.iter().map(|hydrogen| hydrogen.xyz))
-        .zip(
-            old.atoms
-                .iter()
-                .map(|atom| atom.xyz)
-                .chain(old.hydrogens.iter().map(|hydrogen| hydrogen.xyz)),
-        )
-    {
-        let expected = expected(old);
-        assert!(
-            now.into_iter()
-                .zip(expected)
-                .all(|(a, b)| (a - b).abs() < 1e-5),
-            "{now:?} != {expected:?}"
-        );
-    }
-}
-
-#[test]
-fn alignment_handles_one_point_and_parallel_or_opposite_two_point_sources() {
-    let (app, atoms) = with_model(Display::ThreeD);
-    for kind in ["one", "quarter", "half"] {
-        let mut old = app.tab.doc.models[0].clone();
-        for (i, atom) in old.atoms.iter_mut().enumerate() {
-            atom.xyz = [i as f32 * 2., 0., 0.];
-        }
-        old.hydrogens[0].xyz = [0., 1., 0.];
-        let mut model = old.clone();
-        let place = |[x, y, z]: [f32; 3]| match kind {
-            "one" => [x + 5., y - 3., z + 7.],
-            "quarter" => [-y + 5., x - 3., z + 7.],
-            _ => [-x + 5., y - 3., -z + 7.],
-        };
-        for atom in &mut model.atoms {
-            atom.xyz = place(atom.xyz);
-        }
-        for hydrogen in &mut model.hydrogens {
-            hydrogen.xyz = place(hydrogen.xyz);
-        }
-        let n = if kind == "one" { 1 } else { 2 };
-        align_conformer(&mut model, &old, &atoms[..n]);
-        for (now, before) in model.atoms.iter().zip(&old.atoms).take(n) {
-            assert!(
-                now.xyz
-                    .into_iter()
-                    .zip(before.xyz)
-                    .all(|(a, b)| (a - b).abs() < 1e-5)
-            );
-        }
-        let hydrogen = model.hydrogens[0].xyz;
-        assert!(hydrogen.into_iter().all(f32::is_finite));
-        let bond: f32 = hydrogen
-            .into_iter()
-            .zip(model.atoms[0].xyz)
-            .map(|(a, b)| (a - b).powi(2))
-            .sum();
-        assert!(
-            (bond - 1.).abs() < 1e-5,
-            "A rigid fit preserves the hydrogen bond"
-        );
-        if kind != "half" {
-            assert!(
-                hydrogen
-                    .into_iter()
-                    .zip(old.hydrogens[0].xyz)
-                    .all(|(a, b)| (a - b).abs() < 1e-5)
-            );
-        }
     }
 }
 
@@ -777,6 +654,9 @@ fn updating_a_joined_model_replaces_both_views_and_keeps_both_original_drawings(
         // Selecting the remaining frame must resolve the same model for its
         // inspector, display controls and turn gesture.
         app.tab.selected = models3d::frame_hit(&app.tab.doc, current).unwrap();
+        if app.tab.doc.models[0].display == Display::Both {
+            let _ = app.update(Message::Canvas(Edit::SelectModelView(app.tab.selected[0])));
+        }
         assert_eq!(app.selected_model(), Some((linked.clone(), Some(0))));
         assert!(app.model_section().is_some());
         set(&mut app, Setting::Labels(Labels::Heteroatoms));

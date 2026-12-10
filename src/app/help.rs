@@ -220,7 +220,7 @@ impl App {
         let search = reshiki::accessibility::text_input(
             SEARCH,
             name,
-            "Search keys, actions or descriptions",
+            "Search shortcuts and see what each does.",
             &self.help.query,
         )
         .style(crate::appearance::input_style)
@@ -239,7 +239,6 @@ impl App {
                     index,
                     entry,
                     Some(index) == current,
-                    self.help_contextual(),
                     self.help.command(index).is_some(),
                 ));
             }
@@ -305,21 +304,13 @@ pub(super) fn modal<'a>(
         })
         .max_height(height)
         .style(|theme| {
-            crate::appearance::container(
+            crate::appearance::panel_surface(
                 theme,
-                container::Style {
-                    background: Some(Color::WHITE.into()),
-                    border: Border {
-                        radius: 14.into(),
-                        width: 1.,
-                        color: Color::from_rgb8(207, 216, 216),
-                    },
-                    shadow: crate::appearance::surface_shadow(iced::Shadow {
-                        color: Color::from_rgba8(20, 40, 35, 0.18),
-                        offset: iced::Vector::new(0., 8.),
-                        blur_radius: 30.,
-                    }),
-                    ..Default::default()
+                14.,
+                iced::Shadow {
+                    color: Color::BLACK.scale_alpha(0.18),
+                    offset: iced::Vector::new(0., 8.),
+                    blur_radius: 30.,
                 },
             )
         });
@@ -357,18 +348,17 @@ pub(super) fn chord(keys: &str, size: u32) -> Element<'static, Message> {
     container(rich_text(super::shortcuts::spans(keys)).size(size))
         .padding([3, 6])
         .style(|theme| {
-            crate::appearance::container(
-                theme,
-                container::Style {
-                    background: Some(Color::from_rgb8(245, 247, 249).into()),
-                    border: Border {
-                        radius: 4.into(),
-                        width: 1.,
-                        color: Color::from_rgb8(224, 228, 233),
-                    },
-                    ..Default::default()
+            let colors = crate::appearance::panel_colors(theme);
+            container::Style {
+                background: Some(colors.raised.into()),
+                text_color: Some(theme.palette().text),
+                border: Border {
+                    radius: 4.into(),
+                    width: 1.,
+                    color: colors.border,
                 },
-            )
+                ..Default::default()
+            }
         })
         .into()
 }
@@ -387,14 +377,9 @@ fn result_row(
     index: usize,
     entry: &'static Entry,
     selected: bool,
-    contextual: bool,
     runs: bool,
 ) -> Element<'static, Message> {
-    let name = if contextual && !entry.classic_keys.is_empty() {
-        format!("{} · {}: F8 off", entry.name, entry.classic_keys.join("/"))
-    } else {
-        entry.name.into()
-    };
+    let name = entry.name;
     let label = format!(
         "{name}, {}, {}{}",
         entry.keys,

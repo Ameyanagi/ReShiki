@@ -30,7 +30,7 @@ impl Clipboard for Paste {
     }
 }
 
-struct Ui {
+pub(super) struct Ui {
     renderer: iced::Renderer,
     tree: Tree,
     size: Size,
@@ -38,12 +38,16 @@ struct Ui {
     panel: bool,
 }
 impl Ui {
-    async fn new(size: Size, panel: bool) -> Self {
+    pub(super) async fn new(size: Size, panel: bool) -> Self {
+        Self::with_backend(size, panel, None).await
+    }
+
+    pub(super) async fn with_backend(size: Size, panel: bool, backend: Option<&str>) -> Self {
         Self {
             renderer: <iced::Renderer as Headless>::new(
                 iced::Font::with_name(reshiki::style::ui_font_family()),
                 iced::Pixels(16.),
-                None,
+                backend,
             )
             .await
             .unwrap(),
@@ -91,7 +95,7 @@ impl Ui {
             let _ = app.update(m);
         }
     }
-    fn operate(&mut self, app: &App, op: &mut dyn Operation) {
+    pub(super) fn operate(&mut self, app: &App, op: &mut dyn Operation) {
         let mut view = self.view(app);
         self.tree.diff(view.as_widget());
         let node = view.as_widget_mut().layout(
@@ -102,7 +106,7 @@ impl Ui {
         view.as_widget_mut()
             .operate(&mut self.tree, Layout::new(&node), &self.renderer, op);
     }
-    fn semantics(&mut self, app: &App) -> reshiki::accessibility::Snapshot {
+    pub(super) fn semantics(&mut self, app: &App) -> reshiki::accessibility::Snapshot {
         let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(self.size));
         self.operate(app, &mut operation::black_box(&mut collect));
         collect.snapshot().clone()
@@ -125,7 +129,7 @@ impl Ui {
             }
         }
     }
-    fn activate(&mut self, app: &mut App, id: &str) {
+    pub(super) fn activate(&mut self, app: &mut App, id: &str) {
         let mut activate = reshiki::accessibility::Activate::<Message>::new(id);
         self.operate(app, &mut operation::black_box(&mut activate));
         if let operation::Outcome::Some(m) = activate.finish() {
@@ -134,7 +138,15 @@ impl Ui {
             panic!("No action for {id}");
         }
     }
-    fn capture(&mut self, app: &App, path: Option<&Path>) -> bool {
+    pub(super) fn move_pointer(&mut self, app: &mut App, position: iced::Point) {
+        self.cursor = mouse::Cursor::Available(position);
+        self.event(
+            app,
+            Event::Mouse(mouse::Event::CursorMoved { position }),
+            &mut iced::advanced::clipboard::Null,
+        );
+    }
+    pub(super) fn capture(&mut self, app: &App, path: Option<&Path>) -> bool {
         use iced::advanced::Renderer as _;
         let viewport = Rectangle::with_size(self.size);
         let theme = app.theme();
@@ -144,6 +156,20 @@ impl Ui {
             &mut self.tree,
             &self.renderer,
             &layout::Limits::new(self.size, self.size),
+        );
+        // Iced resolves button and checkbox appearance during the redraw event
+        // on this view, immediately before drawing it.
+        view.as_widget_mut().update(
+            &mut self.tree,
+            &Event::Window(iced::window::Event::RedrawRequested(
+                iced::time::Instant::now(),
+            )),
+            Layout::new(&node),
+            self.cursor,
+            &self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut Shell::new(&mut Vec::new()),
+            &viewport,
         );
         self.renderer.reset(viewport);
         view.as_widget().draw(
@@ -168,6 +194,17 @@ impl Ui {
             shown = true;
             let mut nested = overlay::Nested::new(o);
             let layout = nested.layout(&self.renderer, self.size);
+            // An overlay's buttons resolve their appearance the same way.
+            nested.update(
+                &Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+                Layout::new(&layout),
+                self.cursor,
+                &self.renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut Shell::new(&mut Vec::new()),
+            );
             nested.draw(
                 &mut self.renderer,
                 &theme,
@@ -324,13 +361,7 @@ async fn drawing_polish_renderer_rotation_field() {
             "arrange-rotation"
         };
         let field = ui.node(&app, id);
-        let point = field.bounds.center();
-        ui.cursor = mouse::Cursor::Available(point);
-        ui.event(
-            &mut app,
-            Event::Mouse(mouse::Event::CursorMoved { position: point }),
-            &mut iced::advanced::clipboard::Null,
-        );
+        ui.move_pointer(&mut app, field.bounds.center());
         tokio::time::sleep(std::time::Duration::from_millis(550)).await;
         ui.event(
             &mut app,
@@ -533,4 +564,124 @@ async fn manual_prepare_rotation_polish_fixture() -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[tokio::test]
+async fn wave_zero_arrow_palette_fits_at_1024_by_700() {
+    let (mut app, _) = App::new();
+    let size = Size::new(1024., 700.);
+    let _ = app.update(Message::WindowSize(size));
+    let _ = app.update(Message::Palette(palettes::Action::Open(Tool::Arrow)));
+    let mut ui = Ui::new(size, false).await;
+    let tiles: Vec<_> = ui
+        .semantics(&app)
+        .nodes
+        .into_iter()
+        .filter(|node| node.id.starts_with("arrow-preset-"))
+        .collect();
+    assert_eq!(tiles.len(), 12);
+    for tile in tiles {
+        let visible = tile.visible_bounds.expect("Arrow tile should be visible");
+        assert!(
+            (visible.width - tile.bounds.width).abs() < 0.01,
+            "{}",
+            tile.id
+        );
+        assert!(
+            (visible.height - tile.bounds.height).abs() < 0.01,
+            "{}",
+            tile.id
+        );
+    }
+}
+
+#[tokio::test]
+async fn xtb_tab_retires_nmr_status_and_keeps_a_narrow_canvas_visible() {
+    use crate::appearance::Mode;
+    use reshiki::canvas_theme::CanvasTheme;
+
+    let output = std::env::var_os("RESHIKI_INSPECTOR_FEEDBACK_QA").map(PathBuf::from);
+    if let Some(output) = &output {
+        std::fs::create_dir_all(output).unwrap();
+    }
+    let mut failures = Vec::new();
+    for size in [
+        Size::new(1280., 820.),
+        Size::new(1024., 700.),
+        Size::new(620., 700.),
+    ] {
+        let mut ui = Ui::new(size, false).await;
+        for (scheme, mode, paper) in [
+            ("light", Mode::Light, CanvasTheme::Light),
+            ("dark", Mode::Dark, CanvasTheme::Dark),
+        ] {
+            let (mut app, _) = App::new();
+            app.appearance.mode = mode;
+            app.tab.doc.canvas_theme = paper;
+            app.tab.busy = false;
+            app.recovered.clear();
+            let _ = app.update(Message::WindowSize(size));
+            let _ = app.update(Message::Nmr(nmr::Action::Dock));
+            assert!(!app.status.is_empty());
+            ui.activate(&mut app, "predict-page-xtb");
+            assert_eq!(ui.node(&app, "predict-page-xtb").checked, Some(true));
+            let _ = app.update(Message::ResizeInspector(10_000.));
+            ui.tree = Tree::empty();
+            ui.event(
+                &mut app,
+                Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+                &mut iced::advanced::clipboard::Null,
+            );
+            if let Some(output) = &output {
+                ui.capture(
+                    &app,
+                    Some(&output.join(format!(
+                        "xtb-status-{scheme}-{}x{}.png",
+                        size.width, size.height
+                    ))),
+                );
+            }
+            if !app.status.is_empty() || app.viewport.width < 160. {
+                failures.push((size, scheme, app.status, app.viewport.width));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
+async fn wave_zero_vibrations_omit_thermochemistry_without_data() {
+    let (mut app, _) = App::new();
+    let filename = "CH2O_CO2.log";
+    let file = reshiki::qcread::read(
+        filename,
+        include_bytes!("../../tests/fixtures/qc/pymatgen/CH2O_CO2.log"),
+    )
+    .unwrap();
+    let drawing = files::prepare_qc_drawing(file, 0, None, true).unwrap();
+    let _ = app.update(Message::FilePrepared(Some((filename.into(), Ok(drawing)))));
+    let result = app.tab.doc.science.results.last().unwrap().result.clone();
+    assert!(result.thermo.is_none());
+    app.xtb_show_result(&result);
+    let _ = app.update(Message::Inspector(InspectorTab::Predict));
+    let _ = app.update(Message::Xtb(xtb::Action::Page(xtb::Page::Xtb)));
+    let _ = app.update(Message::Xtb(xtb::Action::Palette(
+        xtb::palette::Action::View(xtb::View::Vibrations),
+    )));
+    let mut ui = Ui::new(Size::new(1280., 820.), false).await;
+    let snapshot = ui.semantics(&app);
+    assert!(
+        snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "xtb-ir-transmittance")
+    );
+    assert!(
+        !snapshot
+            .nodes
+            .iter()
+            .any(|node| node.id == "xtb-thermochemistry")
+    );
 }

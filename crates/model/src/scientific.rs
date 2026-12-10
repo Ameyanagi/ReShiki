@@ -573,7 +573,7 @@ impl Graphic {
         }
         if matches!(
             self.kind,
-            GraphicKind::MoDiagram | GraphicKind::EnergyProfile
+            GraphicKind::MoDiagram | GraphicKind::EnergyProfile | GraphicKind::PathAnimation
         ) {
             return vec![Part {
                 commands: self.commands(),

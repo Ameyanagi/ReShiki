@@ -35,6 +35,7 @@ fn outdated_frame_tracks_the_move_preview() {
         selected: &atoms,
         smart_guides: false,
         outdated_models: vec![doc.models[0].linked_atoms.as_slice()],
+        outdated_figures: vec![],
         ..chain_canvas(&doc, reshiki::chains::ChainMode::Straight)
     };
     let bounds = Rectangle::with_size(iced::Size::new(800., 600.));
@@ -79,6 +80,7 @@ fn selected_shown_model_explains_gestures_before_pressing_anywhere_on_canvas() {
                 let canvas = MoleculeCanvas {
                     tool,
                     selected: ids,
+                    selected_model_view: (display == Display::Both).then_some(atoms[0]),
                     ..chain_canvas(&doc, reshiki::chains::ChainMode::Straight)
                 };
                 for cursor in [Point::new(400., 300.), Point::new(20., 550.)] {
@@ -90,7 +92,12 @@ fn selected_shown_model_explains_gestures_before_pressing_anywhere_on_canvas() {
                     canvas.preview_model(&mut draft, &state, bounds);
                     let (text, valid) = draft.template_notice.unwrap();
                     assert!(valid);
-                    for instruction in ["rotate", "Shift-drag to roll", "Double-click to reset"] {
+                    let instructions = if display == Display::Both {
+                        ["edge to move", "corner to resize", "model to turn"]
+                    } else {
+                        ["rotate", "Shift-drag to roll", "Double-click to reset"]
+                    };
+                    for instruction in instructions {
                         assert!(text.contains(instruction), "{text}");
                     }
                     assert!(
@@ -202,7 +209,7 @@ fn resting_model_hint_excludes_other_objects_and_keeps_the_live_turn_hint() {
 
 #[test]
 fn caption_follows_held_model_resize_at_the_same_position_as_the_commit() {
-    use crate::canvas::selection::{Handle, SelectionBox, TransformDrag};
+    use crate::canvas::selection::{Handle, TransformDrag};
     let (mut doc, atoms) = drawing();
     let caption = reshiki::molecule_names::show(
         &mut doc,
@@ -222,13 +229,14 @@ fn caption_follows_held_model_resize_at_the_same_position_as_the_commit() {
             for ids in [&ids[..], &atoms[..1]] {
                 let canvas = MoleculeCanvas {
                     selected: ids,
+                    selected_model_view: (display == Display::Both).then_some(atoms[0]),
                     camera: Camera {
                         zoom,
                         ..Default::default()
                     },
                     ..chain_canvas(&doc, reshiki::chains::ChainMode::Straight)
                 };
-                let selection = SelectionBox::new(&doc, ids, canvas.camera, bounds).unwrap();
+                let selection = canvas.selection_box(&State::default(), bounds).unwrap();
                 let (_, hi) = reshiki::models3d::frame(&doc, &doc.models[0]).unwrap();
                 let start = hi.offset(12. / zoom, 12. / zoom);
                 let end = start.offset(45. / zoom, 45. / zoom);

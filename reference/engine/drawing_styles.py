@@ -7,6 +7,8 @@ from pathlib import Path
 DEFAULT = json.loads(
     (Path(__file__).resolve().parents[2] / "assets/drawing_style.json").read_text(encoding="utf-8")
 )
+LEGACY_CROSSING_CLEARANCE = 1.1
+LEGACY_DEFAULT = {**DEFAULT, "crossing_clearance_pt": LEGACY_CROSSING_CLEARANCE}
 POINTS_PER_WORLD = 14.4 / 42
 STEREO_OPTIONS = (
     ("two_wedge_stereocentres", "ReShikiTwoWedgeStereocentres", False),
@@ -16,7 +18,7 @@ STEREO_OPTIONS = (
 
 
 def checked(value=None):
-    style = {**DEFAULT, **(value or {})}
+    style = {**LEGACY_DEFAULT, **(value or {})}
     for field, _, default in STEREO_OPTIONS:
         if field in style:
             if not isinstance(style[field], bool):
@@ -30,6 +32,7 @@ def checked(value=None):
         ("bold_width_pt", 0.1, 12),
         ("margin_width_pt", 0, 12),
         ("hash_spacing_pt", 0.3, 12),
+        ("crossing_clearance_pt", 0, 12),
         ("bond_spacing_ratio", 0.05, 0.4),
     ]:
         number = style[name]
@@ -41,7 +44,8 @@ def checked(value=None):
         ):
             raise ValueError(f"Invalid drawing style {name}: expected {minimum}–{maximum}")
     for name, limit in [("name", 120), ("font_family", 256)]:
-        if not isinstance(style[name], str) or not style[name].strip() or len(style[name]) > limit:
+        text = style[name]
+        if not isinstance(text, str) or not text.strip() or len(text) > limit:
             raise ValueError(f"Invalid drawing style {name}")
     length = style["bond_length_world"]
     if not isinstance(length, (float, int)) or not math.isfinite(length):
@@ -55,7 +59,7 @@ def checked(value=None):
 
 def from_cdxml(root):
     fonts = {el.get("id"): el.get("name", "Arial") for el in root.findall("./fonttable/font")}
-    style = dict(DEFAULT)
+    style = dict(LEGACY_DEFAULT)
     for field, attribute in [
         ("bond_length_pt", "BondLength"),
         ("font_size_pt", "LabelSize"),
@@ -63,6 +67,7 @@ def from_cdxml(root):
         ("bold_width_pt", "BoldWidth"),
         ("margin_width_pt", "MarginWidth"),
         ("hash_spacing_pt", "HashSpacing"),
+        ("crossing_clearance_pt", "ReShikiCrossingClearance"),
     ]:
         style[field] = float(
             root.get(attribute, "30" if attribute == "BondLength" else str(style[field]))
@@ -78,6 +83,9 @@ def from_cdxml(root):
             value = value in ("yes", "true")
             if value != default:
                 style[field] = value
-    if style != DEFAULT:
+    if style != LEGACY_DEFAULT:
         style["name"] = "Imported style"
-    return checked(style)
+    style = checked(style)
+    if root.get("ReShikiCrossingClearance") is None:
+        del style["crossing_clearance_pt"]
+    return style

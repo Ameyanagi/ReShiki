@@ -1,12 +1,12 @@
 //! Mouse presses on the paper: the context menu and the gesture a left press starts.
 
 use crate::canvas::hit::{
-    bond_text_at, cell_filter, hit_selection, indicator_allowed, nearest_atom, nearest_bond,
-    ring_at,
+    SelectionTarget, bond_text_at, cell_filter, hit_selection, indicator_allowed, nearest_atom,
+    nearest_bond, ring_at, selection_hit,
 };
 use crate::canvas::pick::{HANDLE_PICK_PX, PICK_RADIUS_PX};
 use crate::canvas::{
-    Edit, Gesture, HandleClick, MoleculeCanvas, State, Tool, TransformDrag, World, tilt,
+    Edit, Gesture, HandleClick, MoleculeCanvas, State, Tool, TransformDrag, World, cache, tilt,
 };
 use iced::widget::canvas::Action;
 use iced::{Point, Rectangle};
@@ -32,7 +32,8 @@ impl MoleculeCanvas<'_> {
             state.end_gesture();
             return Some(Action::request_redraw().and_capture());
         }
-        let p = self.camera.world(point?, bounds);
+        let point = point?;
+        let p = self.camera.world(point, bounds);
         let mut hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
         if hit.is_empty() {
             hit = ring_at(self.doc, p).unwrap_or_default();
@@ -40,12 +41,20 @@ impl MoleculeCanvas<'_> {
         let target = hit.clone();
         hit = self.doc.expand_groups(&hit);
         let inside_selection = hit.is_empty()
-            && reshiki::scene::selection_bounds(self.doc, self.selected)
-                .is_some_and(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y);
+            && if self.selected_model_view.is_some() {
+                self.selection_box(state, bounds).is_some_and(|selection| {
+                    selection.contains(point)
+                        || selection.edge_hit(point, super::super::models3d::EDGE_PX)
+                })
+            } else {
+                reshiki::scene::drawing_selection_bounds(self.doc, self.selected, None).is_some_and(
+                    |(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y,
+                )
+            };
         // A part picked out of its group keeps that selection too.
         let selected = if inside_selection
-            || (!hit.is_empty() && hit.iter().all(|id| self.selected.contains(id)))
-            || (!target.is_empty() && target.iter().all(|id| self.selected.contains(id)))
+            || (!hit.is_empty() && hit.iter().all(|id| self.drawing_selected().contains(id)))
+            || (!target.is_empty() && target.iter().all(|id| self.drawing_selected().contains(id)))
         {
             self.selected.to_vec()
         } else {
@@ -54,7 +63,7 @@ impl MoleculeCanvas<'_> {
         state.end_gesture();
         state.last_click = None;
         let position =
-            point? + iced::Vector::new(bounds.x - canvas_bounds.x, bounds.y - canvas_bounds.y);
+            point + iced::Vector::new(bounds.x - canvas_bounds.x, bounds.y - canvas_bounds.y);
         Some(
             Action::publish(Edit::ContextMenu {
                 position,
@@ -76,8 +85,12 @@ impl MoleculeCanvas<'_> {
         let last_transform_click = state.last_transform_click.take();
         state.pull_out = false;
         let point = point?;
-        if matches!(state.gesture, Some(Gesture::Move { .. })) {
+        if matches!(
+            state.gesture,
+            Some(Gesture::Move { .. } | Gesture::MoveModelView { .. })
+        ) {
             state.end_gesture();
+            state.shift_click = None;
         }
         let p = self.camera.world(point, bounds);
         if let Some(context) = self.equipment_authoring {
@@ -110,7 +123,9 @@ impl MoleculeCanvas<'_> {
             return Some(Action::publish(Edit::Icon(p)).and_capture());
         }
         if self.tool == Tool::Tilt {
-            return self.press_tilt(state, p, point);
+            return self
+                .press_turn(state, p, point)
+                .or_else(|| self.press_tilt(state, p, point));
         }
         if let Tool::StretchBond { fixed, moving } = self.tool {
             return self.press_stretch(state, p, fixed, moving);
@@ -124,10 +139,19 @@ impl MoleculeCanvas<'_> {
         if let Some(action) = self.press_edit_points(state, p) {
             return Some(action);
         }
+        if let Some(action) = self.press_path_animation(state, p, point, bounds) {
+            state.last_transform_click = None;
+            return Some(action);
+        }
         if let Some(action) =
             self.press_transform_handle(state, p, point, bounds, last_transform_click)
         {
             return Some(action);
+        }
+        if let Some(id) = self.model_view_move_target(state, p, bounds) {
+            state.last_click = None;
+            state.gesture = Some(Gesture::MoveModelView { id, start: p });
+            return Some(Action::publish(Edit::Hover(None)).and_capture());
         }
         let model_frame = self.model_frame_hit(state, p, bounds);
         if model_frame.is_none()
@@ -135,21 +159,22 @@ impl MoleculeCanvas<'_> {
         {
             return Some(action);
         }
-        self.start_gesture(state, p, model_frame)
+        self.start_gesture(state, p, point, bounds, model_frame)
     }
 
     fn press_tilt(&self, state: &mut State, p: World, point: Point) -> Option<Action<Edit>> {
+        let selected = self.drawing_selected();
         let mut hit = hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
         if hit.is_empty() {
             hit = ring_at(self.doc, p).unwrap_or_default();
         }
-        let in_selection = reshiki::scene::selection_bounds(self.doc, self.selected)
+        let in_selection = reshiki::scene::drawing_selection_bounds(self.doc, selected, None)
             .is_some_and(|(lo, hi)| p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y);
-        let ids = if tilt::available(self.doc, self.selected)
+        let ids = if tilt::available(self.doc, selected)
             && ((hit.is_empty() && in_selection)
-                || (!hit.is_empty() && hit.iter().all(|id| self.selected.contains(id))))
+                || (!hit.is_empty() && hit.iter().all(|id| selected.contains(id))))
         {
-            self.selected.to_vec()
+            selected.to_vec()
         } else {
             let mut ids = self.doc.expand_groups(&hit);
             if !tilt::available(self.doc, &ids) {
@@ -391,11 +416,7 @@ impl MoleculeCanvas<'_> {
     ) -> Option<Action<Edit>> {
         if self.tool.selects()
             && !self.reviewing_pair
-            && let Some(selection) =
-                state
-                    .scene
-                    .borrow_mut()
-                    .selection(self.doc, self.selected, self.camera, bounds)
+            && let Some(selection) = self.selection_box(state, bounds)
             && let Some(handle) = selection.hit(point)
         {
             state.last_click = None;
@@ -415,13 +436,63 @@ impl MoleculeCanvas<'_> {
         &self,
         state: &mut State,
         p: World,
+        point: Point,
+        bounds: Rectangle,
         model_frame: Option<Vec<u64>>,
     ) -> Option<Action<Edit>> {
-        let mut hit = model_frame
-            .unwrap_or_else(|| hit_selection(self.doc, p, self.camera.world_len(PICK_RADIUS_PX)));
-        if self.tool.selects() && hit.is_empty() {
-            hit = ring_at(self.doc, p).unwrap_or_default();
+        let selected = self.drawing_selected();
+        let (mut hit, mut target) = if let Some(atoms) = model_frame {
+            (atoms, None)
+        } else {
+            let hit = selection_hit(self.doc, p, self.camera.world_len(PICK_RADIUS_PX));
+            let target = hit.drawing_target();
+            (hit.ids, target)
+        };
+        // Empty space in a spectrum is a click target. A region drag
+        // can start there until the entire figure is selected.
+        let spectrum = target.and_then(|target| match target {
+            SelectionTarget::Spectrum { group, .. } => {
+                self.doc.groups.iter().find(|g| g.id == group)
+            }
+            _ => None,
+        });
+        if self.tool.selects()
+            && let Some(group) = spectrum
+            && !group.members.iter().all(|id| selected.contains(id))
+        {
+            state.selection_press =
+                target.map(|target| (target, Point::new(bounds.x + point.x, bounds.y + point.y)));
+            state.gesture = Some(if self.tool == Tool::Lasso {
+                Gesture::Lasso { points: vec![p] }
+            } else {
+                Gesture::Select { start: p }
+            });
+            state.last_click = None;
+            return Some(self.profile_animation_gesture(Action::request_redraw().and_capture()));
         }
+        if self.tool.selects()
+            && hit.is_empty()
+            && let Some(ring) = ring_at(self.doc, p)
+        {
+            target = ring.first().copied().map(SelectionTarget::Ring);
+            hit = ring;
+        }
+        // An empty spot inside the drawn box can grab the selection. Keep
+        // Shift and Alt available for adding or subtracting selection regions.
+        let grab_selection = hit.is_empty()
+            && self.tool.selects()
+            && !self.reviewing_pair
+            && !selected.is_empty()
+            && !state.modifiers.alt()
+            && (!state.modifiers.shift() || self.copies(state.modifiers))
+            && !selected
+                .iter()
+                .any(|id| reshiki::models3d::hides(self.doc, *id))
+            && state
+                .scene
+                .get_mut()
+                .selection(self.doc, selected, self.camera, bounds)
+                .is_some_and(|selection| selection.contains(self.camera.screen(p, bounds)));
         // Text in a shape drags its shape, and the shape's group.
         hit = reshiki::shape_text::with_holders(self.doc, &hit);
         // What was clicked before groups widen it: a part picked out of its
@@ -470,23 +541,29 @@ impl MoleculeCanvas<'_> {
             Tool::EditPoints => {
                 return Some(Action::publish(Edit::Select(hit)).and_capture());
             }
-            Tool::Select | Tool::Lasso => Some(if !hit.is_empty() {
+            Tool::Select | Tool::Lasso => Some(if grab_selection || !hit.is_empty() {
+                state.selection_press = target
+                    .map(|target| (target, Point::new(bounds.x + point.x, bounds.y + point.y)));
                 // A click picks the whole object first, then the piece
                 // under the pointer inside it.
-                let clicked = if state.modifiers.shift() || state.modifiers.alt() {
+                let clicked = if let Some(group) = spectrum {
+                    group.members.clone()
+                } else if state.modifiers.shift() || state.modifiers.alt() {
                     hit.clone()
                 } else {
-                    self.doc.click_selection(self.selected, &picked)
+                    self.doc.click_selection(selected, &picked)
                 };
                 let ids = reshiki::attachments::movement_selection(
                     self.doc,
-                    &if state.modifiers.shift() {
-                        reshiki::selection_region::combine(self.selected, &hit, true, false)
+                    &if grab_selection {
+                        selected.to_vec()
+                    } else if state.modifiers.shift() {
+                        reshiki::selection_region::combine(selected, &hit, true, false)
                     } else if !state.modifiers.alt()
                         && !picked.is_empty()
-                        && picked.iter().all(|id| self.selected.contains(id))
+                        && picked.iter().all(|id| selected.contains(id))
                     {
-                        self.selected.to_vec()
+                        selected.to_vec()
                     } else {
                         clicked.clone()
                     },
@@ -498,12 +575,7 @@ impl MoleculeCanvas<'_> {
                     && !state.modifiers.shift()
                     && !self.copies(state.modifiers))
                 .then(|| {
-                    reshiki::equipment::solve::carried_through(
-                        self.doc,
-                        &ids,
-                        &picked,
-                        self.selected,
-                    )
+                    reshiki::equipment::solve::carried_through(self.doc, &ids, &picked, selected)
                 })
                 .flatten();
                 // Other drags carry the assembly or slide along a stand.
@@ -566,6 +638,15 @@ impl MoleculeCanvas<'_> {
             }
             _ => return Some(Action::publish(Edit::Click(p)).and_capture()),
         };
+        if let Some(Gesture::Move { ids, .. }) = &state.gesture
+            && !self.copies(state.modifiers)
+        {
+            let _frame = cache::Frame::begin(&state.scene, self.doc);
+            let mut cache = state.scene.borrow_mut();
+            if cache.translation(self.doc, ids).is_some() {
+                cache.selection(self.doc, ids, self.camera, bounds);
+            }
+        }
         Some(self.profile_animation_gesture(Action::publish(Edit::Hover(None)).and_capture()))
     }
 }

@@ -31,10 +31,48 @@ pub const MAX_SCIENCE_RECORDS: usize = 10_000;
 /// Saved results above this size make Save offer "Make lighter".
 pub const LIGHTER_BYTES: usize = 5_000_000;
 
+/// Implicit (ALPB) solvents a drawing's level may name, as xtb spells them.
+pub const SOLVENTS: [&str; 9] = [
+    "water",
+    "methanol",
+    "DMSO",
+    "chloroform",
+    "toluene",
+    "acetone",
+    "acetonitrile",
+    "THF",
+    "hexane",
+];
+
+/// The method and implicit solvent a drawing's next calculation uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Level {
+    pub method: reshiki_qcdata::XtbMethod,
+    /// One of [`SOLVENTS`]; absent for the gas phase. GFN-FF runs ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solvent: Option<String>,
+}
+
+impl Level {
+    /// Only listed solvents are offered. GFN-FF keeps but ignores one.
+    pub fn check(&self) -> Result<(), String> {
+        match &self.solvent {
+            Some(name) if !SOLVENTS.contains(&name.as_str()) => {
+                Err(format!("Unknown calculation-level solvent {name:?}"))
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Frames, results and their links to the drawing. Empty in drawings
 /// without calculations, and then absent from the file.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Science {
+    /// In-memory publication stamp captured by document and asynchronous save snapshots.
+    #[serde(skip)]
+    pub orbital_revision: u64,
     /// Every stored geometry, at most once per hash.
     pub frames: Vec<Arc<Frame>>,
     /// Links from frames to drawing atoms.
@@ -69,6 +107,30 @@ pub struct Stored {
     pub keep_full: bool,
     /// Always has `keep_full` false; the flag above decides.
     pub result: Arc<CalcResult>,
+    /// This session's name for the row. Edits that copy the row or its
+    /// result keep it; a new calculation, a paste or a file read gets a new
+    /// one. Never saved.
+    #[serde(skip)]
+    pub row: u64,
+}
+
+impl Stored {
+    /// A new row, named for this session.
+    pub fn new(attachment: u64, keep_full: bool, result: Arc<CalcResult>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            attachment,
+            keep_full,
+            result,
+            row: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+}
+
+impl Stored {
+    fn pretty_json_bytes(&self) -> usize {
+        serde_json::to_vec_pretty(self).map_or(0, |json| json.len())
+    }
 }
 
 #[derive(Deserialize)]
@@ -85,11 +147,7 @@ impl From<StoredWire> for Stored {
         let mut result = wire.result;
         let keep_full = wire.keep_full || result.keep_full;
         result.keep_full = false;
-        Self {
-            attachment: wire.attachment,
-            keep_full,
-            result: Arc::new(result),
-        }
+        Self::new(wire.attachment, keep_full, Arc::new(result))
     }
 }
 
@@ -271,6 +329,12 @@ where
 }
 
 impl Science {
+    pub fn mark_orbitals_changed(&mut self) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.orbital_revision = NEXT.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty() && self.results.is_empty() && self.attachments.is_empty()
     }
@@ -338,42 +402,114 @@ impl Science {
     /// The saved form, retaining the orbital rows needed by placed figures.
     /// Pins are grouped by [`result_key`].
     pub fn saved_with_pins(&self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> Self {
+        Self {
+            orbital_revision: self.orbital_revision,
+            frames: self.frames.clone(),
+            attachments: self.attachments.clone(),
+            results: self.saved_results(pins).map(|(stored, _)| stored).collect(),
+        }
+    }
+
+    /// Each saved result and the imported-data budget available before it.
+    fn saved_results<'a>(
+        &'a self,
+        pins: &'a HashMap<String, Vec<(Spin, u32)>>,
+    ) -> impl Iterator<Item = (Stored, usize)> + 'a {
         let mut budgets = HashMap::<Vec<u64>, usize>::new();
-        let results = self
-            .results
-            .iter()
-            .map(|stored| {
-                let budget = budgets
-                    .entry(self.molecule_key(stored.attachment))
-                    .or_insert(MAX_IMPORTED_HEAVY_BYTES);
-                if stored.keep_full {
+        self.results.iter().map(move |stored| {
+            let budget = budgets
+                .entry(self.molecule_key(stored.attachment))
+                .or_insert(MAX_IMPORTED_HEAVY_BYTES);
+            let available = *budget;
+            let result = if stored.keep_full {
+                Cow::Borrowed(stored.result.as_ref())
+            } else {
+                stored
+                    .result
+                    .for_file(available, Self::pinned_rows(pins, stored))
+            };
+            let saved = match result {
+                Cow::Borrowed(_) => {
                     if matches!(stored.result.settings, Settings::Imported { .. }) {
                         *budget = budget.saturating_sub(stored.result.heavy_bytes());
                     }
-                    return stored.clone();
+                    stored.clone()
                 }
-                let pinned = pins
-                    .get(&result_key(&stored.result))
-                    .map_or(&[][..], Vec::as_slice);
-                let result = match stored.result.for_file(*budget, pinned) {
-                    Cow::Borrowed(_) => {
-                        if matches!(stored.result.settings, Settings::Imported { .. }) {
-                            *budget = budget.saturating_sub(stored.result.heavy_bytes());
-                        }
-                        stored.result.clone()
-                    }
-                    Cow::Owned(light) => Arc::new(light),
-                };
-                Stored {
-                    result,
+                Cow::Owned(light) => Stored {
+                    result: Arc::new(light),
                     ..stored.clone()
-                }
+                },
+            };
+            (saved, available)
+        })
+    }
+
+    fn pinned_rows<'a>(
+        pins: &'a HashMap<String, Vec<(Spin, u32)>>,
+        stored: &Stored,
+    ) -> &'a [(Spin, u32)] {
+        pins.get(&result_key(&stored.result))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Find the saved calculation that can regenerate this volume's grids.
+    pub fn esp_result(
+        &self,
+        volume: &crate::models3d::surface::volume::Volume,
+    ) -> Result<&Stored, &'static str> {
+        let recipe = volume
+            .computed
+            .as_ref()
+            .ok_or("The saved ESP recipe is missing")?;
+        let mut missing = "The ESP can't be rebuilt because its calculation is gone.";
+        let frame = volume.geometry.hash();
+        for stored in self.results.iter().rev() {
+            if stored.result.frame != frame || result_key(&stored.result) != recipe.result {
+                continue;
+            }
+            if stored
+                .result
+                .orbitals
+                .as_ref()
+                .is_some_and(reshiki_qcdata::esp::has_complete_rows)
+            {
+                return Ok(stored);
+            }
+            missing = "The ESP can't be rebuilt because occupied orbitals are missing.";
+        }
+        Err(missing)
+    }
+
+    pub(crate) fn pin_esp_rows(
+        &self,
+        doc: &Document,
+        pins: &mut HashMap<String, Vec<(Spin, u32)>>,
+    ) {
+        let keys: HashSet<_> = doc
+            .models
+            .iter()
+            .filter_map(|model| {
+                model
+                    .volume
+                    .as_ref()
+                    .filter(|volume| volume.computed_only())?
+                    .computed
+                    .as_ref()
             })
+            .map(|esp| esp.result.as_str())
             .collect();
-        Self {
-            frames: self.frames.clone(),
-            attachments: self.attachments.clone(),
-            results,
+        if keys.is_empty() {
+            return;
+        }
+        for stored in &self.results {
+            let key = result_key(&stored.result);
+            if keys.contains(key.as_str())
+                && let Some(orbitals) = &stored.result.orbitals
+            {
+                pins.entry(key)
+                    .or_default()
+                    .extend(reshiki_qcdata::esp::occupied_rows(orbitals));
+            }
         }
     }
 
@@ -397,15 +533,50 @@ impl Science {
 
     /// Saved result sizes including the orbital rows needed by placed figures.
     pub fn saved_sizes_with_pins(&self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> Vec<usize> {
-        self.saved_with_pins(pins)
-            .results
-            .iter()
-            .map(|stored| {
-                serde_json::to_vec_pretty(stored)
-                    .map(|json| json.len())
-                    .unwrap_or(0)
-            })
+        self.saved_results(pins)
+            .map(|(stored, _)| stored.pretty_json_bytes())
             .collect()
+    }
+
+    /// Current saved bytes and the extra data Keep full retains for one result.
+    /// Both forms use the same orbital pins and the budget left by earlier
+    /// results. The extra excludes the file flag that records the choice.
+    pub fn saved_result_size(
+        &self,
+        index: usize,
+        pins: &HashMap<String, Vec<(Spin, u32)>>,
+    ) -> Option<(usize, usize)> {
+        let stored = self.results.get(index)?;
+        let (_, (saved, available)) = self
+            .saved_results(pins)
+            .enumerate()
+            .find(|(row, _)| *row == index)?;
+        let bytes = saved.pretty_json_bytes();
+        let alternative = if saved.keep_full {
+            let Cow::Owned(light) = stored
+                .result
+                .for_file(available, Self::pinned_rows(pins, stored))
+            else {
+                return Some((bytes, 0));
+            };
+            Arc::new(light)
+        } else {
+            if Arc::ptr_eq(&saved.result, &stored.result) {
+                return Some((bytes, 0));
+            }
+            stored.result.clone()
+        };
+        let alternative_bytes = Stored {
+            result: alternative,
+            ..saved
+        }
+        .pretty_json_bytes();
+        let (full, compact) = if stored.keep_full {
+            (bytes, alternative_bytes)
+        } else {
+            (alternative_bytes, bytes)
+        };
+        Some((bytes, full.saturating_sub(compact)))
     }
 
     /// Pretty-printed JSON bytes the file spends on calculation data; Save
@@ -422,6 +593,22 @@ impl Science {
         serde_json::to_vec_pretty(&self.saved_with_pins(pins))
             .map(|json| json.len())
             .unwrap_or(0)
+    }
+
+    /// Drop recomputable data while keeping placed figures' orbital rows.
+    pub fn make_lighter_with_pins(&mut self, pins: &HashMap<String, Vec<(Spin, u32)>>) -> usize {
+        let mut changed = 0;
+        for stored in &mut self.results {
+            if stored.keep_full && matches!(stored.result.settings, Settings::Xtb(_)) {
+                let pinned = pins
+                    .get(&result_key(&stored.result))
+                    .map_or(&[][..], Vec::as_slice);
+                stored.result = Arc::new(stored.result.light(pinned));
+                stored.keep_full = false;
+                changed += 1;
+            }
+        }
+        changed
     }
 
     /// Check what a file, a draft or an inserted drawing supplied: every
@@ -486,6 +673,53 @@ impl Science {
         self.frames.retain(|f| kept.contains(&f.hash()));
     }
 
+    /// Save independently optimized endpoints alongside the search they answer.
+    pub fn record_independent_endpoints(
+        &mut self,
+        source: &Arc<CalcResult>,
+        energy_kcal: f64,
+        gibbs_kcal: Option<f64>,
+        frames: [Vec<Arc<Frame>>; 2],
+    ) -> Result<(), String> {
+        let Some(index) = self
+            .results
+            .iter()
+            .position(|stored| Arc::ptr_eq(&stored.result, source))
+        else {
+            return Ok(());
+        };
+        let mut result = (**source).clone();
+        let Some(search) = result
+            .run
+            .as_mut()
+            .and_then(|run| run.transition_state.as_mut())
+        else {
+            return Ok(());
+        };
+        let old_frame_count = self.frames.len();
+        search.independent_endpoints = Some(reshiki_qcdata::IndependentEndpoints {
+            energy_kcal,
+            gibbs_kcal,
+            frames: frames.map(|side| {
+                side.into_iter()
+                    .map(|frame| self.insert_frame(frame))
+                    .collect()
+            }),
+        });
+        let Some(stored) = self.results.get_mut(index) else {
+            return Ok(());
+        };
+        let old = std::mem::replace(&mut stored.result, Arc::new(result));
+        if let Err(reason) = self.check_budget() {
+            if let Some(stored) = self.results.get_mut(index) {
+                stored.result = old;
+            }
+            self.frames.truncate(old_frame_count);
+            return Err(reason);
+        }
+        Ok(())
+    }
+
     fn insert_frame(&mut self, frame: Arc<Frame>) -> FrameHash {
         let hash = frame.hash();
         if self.frame(&hash).is_none() {
@@ -516,8 +750,8 @@ impl Science {
     }
 
     /// Take in an inserted drawing's data, its atom IDs already remapped;
-    /// its attachments get new IDs.
-    pub(crate) fn extend(&mut self, other: Self) {
+    /// its attachments get new IDs, returned as old → new.
+    pub(crate) fn extend(&mut self, other: Self) -> HashMap<u64, u64> {
         let mut hashes: HashSet<FrameHash> = self.frames.iter().map(|f| f.hash()).collect();
         for frame in other.frames {
             if hashes.insert(frame.hash()) {
@@ -531,12 +765,11 @@ impl Science {
         }
         for stored in other.results {
             if let Some(&attachment) = ids.get(&stored.attachment) {
-                self.results.push(Stored {
-                    attachment,
-                    ..stored
-                });
+                self.results
+                    .push(Stored::new(attachment, stored.keep_full, stored.result));
             }
         }
+        ids
     }
 }
 
@@ -591,6 +824,14 @@ fn referenced(result: &CalcResult) -> impl Iterator<Item = FrameHash> + '_ {
                 .iter()
                 .flat_map(|e| [e.reactant, e.product]),
         )
+        .chain(
+            result
+                .run
+                .iter()
+                .filter_map(|run| run.transition_state.as_deref())
+                .filter_map(|search| search.independent_endpoints.as_ref())
+                .flat_map(|endpoints| endpoints.frames.iter().flatten().copied()),
+        )
 }
 
 /// Every route that reads a document (files, recovery, inserted drawings)
@@ -611,6 +852,7 @@ impl<'de> Deserialize<'de> for Science {
         ROOM.set((MAX_SCIENCE_BYTES, MAX_SCIENCE_RECORDS));
         let wire = Wire::deserialize(deserializer)?;
         let science = Self {
+            orbital_revision: 0,
             frames: wire.frames,
             attachments: wire.attachments,
             results: wire.results,
@@ -625,6 +867,7 @@ impl<'de> Deserialize<'de> for Science {
 /// reused IDs never link again; data no attachment needs goes with them.
 pub fn prune(doc: &mut Document) {
     if doc.science.is_empty() {
+        unlink_spectra(doc);
         return;
     }
     let present: HashSet<u64> = doc.atoms.iter().map(|a| a.id).collect();
@@ -656,6 +899,18 @@ pub fn prune(doc: &mut Document) {
     }
     science.collect_garbage();
     doc.science = science;
+    unlink_spectra(doc);
+}
+
+/// A spectrum whose attachment is gone is not linked: a later calculation
+/// may reuse the freed ID for another molecule.
+fn unlink_spectra(doc: &mut Document) {
+    let kept: HashSet<u64> = doc.science.attachments.iter().map(|a| a.id).collect();
+    for uv in doc.graphics.iter_mut().filter_map(|g| g.uv.as_deref_mut()) {
+        if uv.attachment.is_some_and(|id| !kept.contains(&id)) {
+            uv.attachment = None;
+        }
+    }
 }
 
 /// The chemistry digest 3D models use, plus each linked atom's singlet
@@ -750,42 +1005,55 @@ fn atomic_number(symbol: &str) -> Option<u8> {
 }
 
 /// Whether `ids` are whole molecules: every atom bonded to one of them is
-/// one of them. A calculation is for one molecule, a file's result can be
+/// one of them. A model, and so a calculation or a file's result, can be
 /// for a complex of several.
 fn closed(doc: &Document, ids: &[u64]) -> bool {
     let set: HashSet<u64> = ids.iter().copied().collect();
-    ids.iter().all(|&id| {
-        doc.atom(id).is_some()
-            && crate::molecule_names::component(doc, id)
-                .into_iter()
-                .all(|atom| {
-                    set.contains(&atom)
-                        || doc.atom(atom).is_some_and(|a| {
-                            a.attachment == Some(crate::attachments::Kind::MultiCenter)
-                        })
-                })
-    })
+    let molecules: HashSet<u64> = crate::molecule_names::components(doc, ids.iter().copied())
+        .into_iter()
+        .flatten()
+        .collect();
+    set.is_subset(&molecules)
+        && doc.atoms.iter().all(|a| {
+            !molecules.contains(&a.id)
+                || set.contains(&a.id)
+                || a.attachment == Some(crate::attachments::Kind::MultiCenter)
+        })
 }
 
+/// The chemistry of a model's atoms. With `molecule`, the run is for the
+/// molecule of that atom alone, which must be all the model holds; without,
+/// the model's atoms must be whole molecules: one, or a complex of several
+/// (a dimer, an ion pair, a saddle whose leaving group is not bonded).
 fn model_baseline(
     doc: &Document,
-    atom: u64,
+    molecule: Option<u64>,
     atoms: &[Option<u64>],
 ) -> Result<String, ScienceError> {
     let ids: Vec<u64> = atoms.iter().flatten().copied().collect();
-    let molecule: HashSet<u64> = crate::molecule_names::component(doc, atom)
-        .into_iter()
-        .filter(|id| {
-            doc.atom(*id)
-                .is_some_and(|a| a.attachment != Some(crate::attachments::Kind::MultiCenter))
-        })
-        .collect();
-    if ids.iter().copied().collect::<HashSet<_>>() != molecule {
-        return Err(if ids.iter().all(|id| doc.atom(*id).is_some()) {
-            ScienceError::Fragments
-        } else {
-            ScienceError::StaleModel
-        });
+    if let Some(atom) = molecule {
+        let component: HashSet<u64> = crate::molecule_names::component(doc, atom)
+            .into_iter()
+            .collect();
+        let molecule: HashSet<u64> = doc
+            .atoms
+            .iter()
+            .filter(|a| {
+                component.contains(&a.id)
+                    && a.attachment != Some(crate::attachments::Kind::MultiCenter)
+            })
+            .map(|a| a.id)
+            .collect();
+        if ids.iter().copied().collect::<HashSet<_>>() != molecule {
+            let present: HashSet<u64> = doc.atoms.iter().map(|a| a.id).collect();
+            return Err(if ids.iter().all(|id| present.contains(id)) {
+                ScienceError::Fragments
+            } else {
+                ScienceError::StaleModel
+            });
+        }
+    } else if !closed(doc, &ids) {
+        return Err(ScienceError::StaleModel);
     }
     Ok(baseline(doc, &ids))
 }
@@ -794,9 +1062,21 @@ fn model_baseline(
 /// `atom`: its formal charges, and one unpaired electron per radical
 /// electron except on singlet atoms.
 pub fn drawn_state(doc: &Document, atom: u64) -> (i32, u32) {
-    let ids: HashSet<u64> = crate::molecule_names::component(doc, atom)
-        .into_iter()
-        .collect();
+    state_of(doc, crate::molecule_names::component(doc, atom))
+}
+
+/// [`drawn_state`] for the whole 3D model showing `atom`, which may hold
+/// several molecules (an ion pair): what a run of that model starts from.
+pub fn model_state(doc: &Document, atom: u64) -> (i32, u32) {
+    let model = model_of(doc, atom)
+        .and_then(|index| doc.models.get(index))
+        .map_or(&[][..], |model| &model.linked_atoms);
+    let seeds = std::iter::once(atom).chain(model.iter().copied());
+    state_of(doc, crate::molecule_names::components(doc, seeds).concat())
+}
+
+fn state_of(doc: &Document, ids: Vec<u64>) -> (i32, u32) {
+    let ids: HashSet<u64> = ids.into_iter().collect();
     let atoms = doc.atoms.iter().filter(|a| ids.contains(&a.id));
     atoms.fold((0i32, 1u32), |(charge, multiplicity), a| {
         let unpaired = if a.singlet {
@@ -920,10 +1200,32 @@ fn linked_bonds(doc: &Document, linked: &HashMap<u64, usize>) -> Vec<(usize, usi
 /// geometry in model order, then the model's added hydrogens. A model that
 /// still shows a frame stored for this molecule exactly (an applied
 /// optimization) starts from that frame, so chained calculations keep full
-/// precision.
+/// precision. A model holding other molecules too fails with
+/// [`ScienceError::Fragments`]; [`launch_model`] runs all of them.
 pub fn launch(
     doc: &Document,
     atom: u64,
+    charge: i32,
+    multiplicity: u32,
+) -> Result<Launch, ScienceError> {
+    launch_for(doc, atom, Some(atom), charge, multiplicity)
+}
+
+/// [`launch`] for the whole 3D model showing `atom`, which may hold a
+/// complex of several molecules: a run the user starts on that model.
+pub fn launch_model(
+    doc: &Document,
+    atom: u64,
+    charge: i32,
+    multiplicity: u32,
+) -> Result<Launch, ScienceError> {
+    launch_for(doc, atom, None, charge, multiplicity)
+}
+
+fn launch_for(
+    doc: &Document,
+    atom: u64,
+    molecule: Option<u64>,
     charge: i32,
     multiplicity: u32,
 ) -> Result<Launch, ScienceError> {
@@ -965,7 +1267,7 @@ pub fn launch(
         drawing_atoms: vec![],
     };
     frame.validate()?;
-    let baseline = model_baseline(doc, atom, &atoms)?;
+    let baseline = model_baseline(doc, molecule, &atoms)?;
     let shown = |stored: &Frame| {
         stored.numbers == frame.numbers
             && stored.isotopes == frame.isotopes
@@ -1051,11 +1353,18 @@ pub fn attach(
         .ok_or(ScienceError::Unknown)?;
     check_result(link, &launch.frame, &result, &frame)?;
     let keep_full = std::mem::take(&mut result.keep_full);
-    science.results.push(Stored {
-        attachment,
-        keep_full,
-        result: Arc::new(result),
-    });
+    if result
+        .run
+        .as_ref()
+        .and_then(|r| r.transition_state.as_ref())
+        .and_then(|s| s.irc.as_ref())
+        .is_some_and(|p| !p.orbitals.is_empty())
+    {
+        science.mark_orbitals_changed();
+    }
+    science
+        .results
+        .push(Stored::new(attachment, keep_full, Arc::new(result)));
     // Atoms deleted since launch leave the link, as on any edit.
     let present: HashSet<u64> = doc.atoms.iter().map(|a| a.id).collect();
     for link in &mut science.attachments {
@@ -1207,6 +1516,40 @@ pub fn figure_result<'a>(
     figure_result_for(doc, model, &model.surface.as_ref()?.orbital)
 }
 
+/// The orbital rows a placed figure needs kept with its result: its own, or
+/// every occupied row for a localized orbital, which is rebuilt from them.
+pub fn figure_rows(
+    science: &Science,
+    orbital: &crate::models3d::surface::OrbitalRef,
+) -> Vec<(Spin, u32)> {
+    if !orbital.localized {
+        return vec![(orbital.spin, orbital.index)];
+    }
+    (science.results.iter())
+        .find(|stored| result_key(&stored.result) == orbital.result)
+        .and_then(|stored| stored.result.orbitals.as_ref())
+        .map_or_else(Vec::new, |orbitals| occupied_rows(orbitals).collect())
+}
+
+/// Every row with electrons: α (or shared) rows, then unrestricted β rows.
+pub fn occupied_rows(
+    orbitals: &reshiki_qcdata::Orbitals,
+) -> impl Iterator<Item = (Spin, u32)> + '_ {
+    fn rows(
+        spin: Spin,
+        set: &reshiki_qcdata::OrbitalSet,
+    ) -> impl Iterator<Item = (Spin, u32)> + '_ {
+        (set.occupations.iter().zip(0..))
+            .filter(|&(&q, _)| q > 1e-4)
+            .map(move |(_, i)| (spin, i))
+    }
+    let beta = match &orbitals.beta {
+        Beta::Unrestricted(beta) => Some(beta),
+        _ => None,
+    };
+    rows(Spin::Alpha, &orbitals.alpha).chain(beta.into_iter().flat_map(|b| rows(Spin::Beta, b)))
+}
+
 pub(crate) fn figure_result_for<'a>(
     doc: &'a Document,
     model: &crate::models3d::Model3d,
@@ -1237,11 +1580,18 @@ pub(crate) fn figure_result_for<'a>(
     let newest = matches.next()?;
     let keeps = |stored: &Stored| {
         stored.result.orbitals.as_ref().is_some_and(|orbitals| {
-            let set = match (&orbitals.beta, orbital.spin) {
-                (Beta::Unrestricted(beta), Spin::Beta) => beta,
-                _ => &orbitals.alpha,
+            let kept = |(spin, index): (Spin, u32)| {
+                let set = match (&orbitals.beta, spin) {
+                    (Beta::Unrestricted(beta), Spin::Beta) => beta,
+                    _ => &orbitals.alpha,
+                };
+                set.rows.binary_search(&index).is_ok()
             };
-            set.rows.binary_search(&orbital.index).is_ok()
+            if orbital.localized {
+                occupied_rows(orbitals).all(kept)
+            } else {
+                kept((orbital.spin, orbital.index))
+            }
         })
     };
     if keeps(newest.1) {
@@ -1253,6 +1603,18 @@ pub(crate) fn figure_result_for<'a>(
 /// Clipboard calculation data needed by the document's placed orbital figures.
 /// Only their linked molecules' referenced results survive, in light form with
 /// the figures' coefficient rows and basis. Other calculation data stays behind.
+/// A short key for the exact chemical identity of whole molecules `atoms`
+/// (canonical isomeric graph with charges and isotopes), independent of
+/// atom IDs and order; `None` when the chemistry has no canonical identity.
+pub fn molecule_key(doc: &Document, atoms: &[u64]) -> Option<String> {
+    let identity = crate::molecule_names::identity(doc, atoms).ok()?;
+    let digest = Sha256::digest(identity.as_bytes());
+    Some(format!(
+        "{:016x}",
+        u64::from_be_bytes(digest.first_chunk::<8>().copied().unwrap_or_default())
+    ))
+}
+
 pub fn for_figures(doc: &Document) -> Science {
     for_figures_from(doc, &doc.science, &[])
 }
@@ -1263,19 +1625,30 @@ pub(crate) fn for_figures_from(
     stationary: &[&crate::graphics::MoDiagram],
 ) -> Science {
     let mut molecules = HashMap::<&str, Vec<HashSet<u64>>>::new();
-    let mut pins = HashMap::<&str, Vec<_>>::new();
+    let mut pins = HashMap::<String, Vec<_>>::new();
     for model in &doc.models {
+        if let Some(esp) = model
+            .volume
+            .as_ref()
+            .and_then(|volume| volume.computed.as_ref())
+        {
+            molecules
+                .entry(&esp.result)
+                .or_default()
+                .push(model.linked_atoms.iter().copied().collect());
+        }
         for figure in model.figures() {
             let orbital = &figure.orbital;
             molecules
                 .entry(&orbital.result)
                 .or_default()
                 .push(model.linked_atoms.iter().copied().collect());
-            pins.entry(&orbital.result)
+            pins.entry(orbital.result.clone())
                 .or_default()
-                .push((orbital.spin, orbital.index));
+                .extend(figure_rows(source, orbital));
         }
     }
+    source.pin_esp_rows(doc, &mut pins);
     for mo in doc
         .graphics
         .iter()
@@ -1294,13 +1667,20 @@ pub(crate) fn for_figures_from(
                         .or_default()
                         .push(model.linked_atoms.iter().copied().collect());
                 }
-                pins.entry(&orbital.result)
+                pins.entry(orbital.result.clone())
                     .or_default()
                     .push((orbital.spin, orbital.index));
             }
         }
     }
-    if molecules.is_empty() {
+    // A placed orbital diagram or path animation names its path result and attachment exactly.
+    let paths: Vec<_> = doc
+        .graphics
+        .iter()
+        .filter_map(|g| g.path_link())
+        .map(|link| (link.result.as_str(), link.attachment))
+        .collect();
+    if molecules.is_empty() && paths.is_empty() {
         return Science::default();
     }
     let results: Vec<_> = source
@@ -1309,28 +1689,34 @@ pub(crate) fn for_figures_from(
         .filter_map(|stored| {
             let attachment = source.attachment(stored.attachment)?;
             let key = result_key(&stored.result);
-            let linked = molecules.get(key.as_str())?;
-            let belongs = linked.iter().any(|atoms| {
-                attachment.atoms.iter().any(Option::is_some)
-                    && attachment
-                        .atoms
-                        .iter()
-                        .flatten()
-                        .all(|id| atoms.contains(id))
-            });
-            belongs.then(|| Stored {
-                attachment: stored.attachment,
-                keep_full: false,
-                result: Arc::new(
-                    stored
-                        .result
-                        .light(pins.get(key.as_str()).map_or(&[][..], Vec::as_slice)),
-                ),
+            let path = paths.contains(&(key.as_str(), stored.attachment));
+            let belongs = path
+                || molecules.get(key.as_str()).is_some_and(|linked| {
+                    linked.iter().any(|atoms| {
+                        attachment.atoms.iter().any(Option::is_some)
+                            && attachment
+                                .atoms
+                                .iter()
+                                .flatten()
+                                .all(|id| atoms.contains(id))
+                    })
+                });
+            belongs.then(|| {
+                Stored::new(
+                    stored.attachment,
+                    false,
+                    Arc::new(
+                        stored
+                            .result
+                            .light(pins.get(key.as_str()).map_or(&[][..], Vec::as_slice)),
+                    ),
+                )
             })
         })
         .collect();
     let attachments: HashSet<u64> = results.iter().map(|stored| stored.attachment).collect();
     let mut science = Science {
+        orbital_revision: 0,
         frames: source.frames.clone(),
         attachments: source
             .attachments
@@ -1529,6 +1915,25 @@ pub fn stereo_changes(
     atoms: &[Option<u64>],
     frame: &Frame,
 ) -> Result<Vec<StereoChange>, ScienceError> {
+    changes(doc, atoms, frame, false)
+}
+
+/// [`stereo_changes`], refusing a double bond whose drawn E/Z the frame
+/// cannot orient: a substituent on the bond axis.
+pub fn stereo_changes_strict(
+    doc: &Document,
+    atoms: &[Option<u64>],
+    frame: &Frame,
+) -> Result<Vec<StereoChange>, ScienceError> {
+    changes(doc, atoms, frame, true)
+}
+
+fn changes(
+    doc: &Document,
+    atoms: &[Option<u64>],
+    frame: &Frame,
+    strict: bool,
+) -> Result<Vec<StereoChange>, ScienceError> {
     use crate::chemistry::{
         kekulize::Direction,
         stereo::{self, Point3, SpatialAnnotations, SpatialOptions, wedging::Conformer},
@@ -1648,6 +2053,7 @@ pub fn stereo_changes(
             .ok_or(ScienceError::ModelMismatch)
     };
     let mut changes = Vec::new();
+    let mut unreadable = false;
     let centres = state.metadata.atoms.iter().zip(&geometry.metadata.atoms);
     for (i, (drawn, spatial)) in centres.enumerate() {
         // Non-tetrahedral tags are outside this comparison.
@@ -1678,12 +2084,24 @@ pub fn stereo_changes(
             position(bond.b)?,
             position(s1)?,
         );
+        unreadable |= angle.is_none();
         if angle.is_some_and(|angle| (angle < std::f64::consts::FRAC_PI_2) != expected_cis) {
             let change = StereoChange::DoubleBond {
                 atoms: [id(bond.a)?, id(bond.b)?],
             };
             changes.push((bond.a.min(bond.b), change));
         }
+    }
+    // A definite E/Z mismatch on any bond outweighs one that can't be read.
+    if strict
+        && unreadable
+        && !changes
+            .iter()
+            .any(|(_, change)| matches!(change, StereoChange::DoubleBond { .. }))
+    {
+        return Err(ScienceError::Chemistry(
+            "a substituent lies on a double bond's axis".into(),
+        ));
     }
     changes.sort_by_key(|(index, _)| *index);
     Ok(changes.into_iter().map(|(_, change)| change).collect())
@@ -1868,11 +2286,15 @@ fn dihedral(
     s1: crate::chemistry::stereo::Point3,
 ) -> Option<f64> {
     let axis = [b.x - a.x, b.y - a.y, b.z - a.z];
+    let norm = |[x, y, z]: [f64; 3]| x.hypot(y).hypot(z);
+    // A substituent within about 0.06° of the axis, as after rounding to f32,
+    // gives no plane.
     let normal = |[x, y, z]: [f64; 3]| {
         let [u, v, w] = axis;
         let cross = [v * z - w * y, w * x - u * z, u * y - v * x];
-        let length = cross[0].hypot(cross[1]).hypot(cross[2]);
-        (length != 0.0).then(|| cross.map(|component| component / length))
+        let length = norm(cross);
+        (length > 1e-3 * norm(axis) * norm([x, y, z]))
+            .then(|| cross.map(|component| component / length))
     };
     let left = normal([s0.x - a.x, s0.y - a.y, s0.z - a.z])?;
     let right = normal([s1.x - b.x, s1.y - b.y, s1.z - b.z])?;
@@ -1896,18 +2318,7 @@ pub fn set_keep_full(doc: &mut Document, index: usize, keep: bool) -> bool {
 /// be recomputed, are left alone. Returns how many results changed.
 pub fn make_lighter(doc: &mut Document) -> usize {
     let pins = doc.orbital_pins();
-    let mut changed = 0;
-    for stored in &mut doc.science.results {
-        if stored.keep_full && matches!(stored.result.settings, Settings::Xtb(_)) {
-            let pinned = pins
-                .get(&result_key(&stored.result))
-                .map_or(&[][..], Vec::as_slice);
-            stored.result = Arc::new(stored.result.light(pinned));
-            stored.keep_full = false;
-            changed += 1;
-        }
-    }
-    changed
+    doc.science.make_lighter_with_pins(&pins)
 }
 
 #[cfg(test)]

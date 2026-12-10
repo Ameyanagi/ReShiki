@@ -297,6 +297,84 @@ fn steroid_alpha_beta_figure_exports_share_the_canvas_labels() {
 }
 
 #[test]
+fn repeat_label_svg_matches_legacy_baseline_with_fallback_fonts() {
+    use resvg::usvg::{Group, Node, Text};
+
+    fn repeat_label(group: &Group) -> Option<&Text> {
+        group.children().iter().find_map(|node| match node {
+            Node::Text(text) if text.chunks().iter().any(|chunk| chunk.text() == "n") => {
+                Some(text.as_ref())
+            }
+            Node::Group(group) => repeat_label(group),
+            _ => None,
+        })
+    }
+
+    let mut doc = Document::from_native_file(include_bytes!(
+        "../../../../tests/fixtures/chemdraw-generic-export-boundaries/dashed-semantic-bracket.rsk"
+    ))
+    .unwrap();
+    let top_y = doc.generic.repeats[0].label_position(&doc).unwrap().y;
+    // The two-family lists resolve to bundled faces with different ascents, so
+    // they discriminate even on hosts without the Microsoft core fonts.
+    for family in [
+        "monospace",
+        "ReShiki test unavailable family",
+        "ReShiki test unavailable family, Arial",
+        "ReShiki test unavailable family, ReShiki Symbols",
+    ] {
+        doc.drawing_style.font_family = family.into();
+        let svg = drawing(&doc, "svg").unwrap();
+        let svg = String::from_utf8(svg).unwrap();
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let label = xml
+            .descendants()
+            .find(|node| node.has_tag_name("text") && node.text() == Some("n"))
+            .unwrap();
+        assert_eq!(label.attribute("font-family"), Some(family));
+        assert!(label.attribute("dominant-baseline").is_none());
+        let svg_y: f32 = label.attribute("y").unwrap().parse().unwrap();
+
+        let mut legacy_svg = svg.clone();
+        legacy_svg.replace_range(
+            label.attribute_node("y").unwrap().range(),
+            &format!("y=\"{top_y}\" dominant-baseline=\"text-before-edge\""),
+        );
+        let legacy = parse_svg(legacy_svg).unwrap();
+        let tree = parse_svg(svg).unwrap();
+        // usvg picks the face before applying the baseline, so a missing face
+        // drops the label from both trees alike. Only bare `monospace` may lack
+        // a face (a CI image without the Microsoft core fonts).
+        let label = repeat_label(tree.root());
+        let Some(legacy_label) = repeat_label(legacy.root()) else {
+            assert!(
+                label.is_none(),
+                "{family}: only the legacy label was dropped"
+            );
+            assert_eq!(family, "monospace", "{family}: no face resolved");
+            continue;
+        };
+        let label = label.unwrap_or_else(|| panic!("{family}: only the new label was dropped"));
+        let glyph = &legacy_label.layouted()[0].positioned_glyphs[0];
+        assert_eq!(glyph.text, "n");
+        // At text-before-edge, usvg adds the selected face's ascent to top_y.
+        // The untransformed glyph baseline is in the SVG's user units.
+        let expected_y = glyph.transform().ty;
+        assert!(
+            (svg_y - expected_y).abs() < 0.001,
+            "{family}: SVG y={svg_y}, expected {expected_y}"
+        );
+
+        let ink_top = label.abs_stroke_bounding_box().top();
+        let legacy_ink_top = legacy_label.abs_stroke_bounding_box().top();
+        assert!(
+            (ink_top - legacy_ink_top).abs() < 0.001,
+            "{family}: rendered top={ink_top}, expected {legacy_ink_top}"
+        );
+    }
+}
+
+#[test]
 fn missing_named_family_keeps_text_in_svg_tree_and_raster_export() {
     let mut db = resvg::usvg::fontdb::Database::new();
     for bytes in [
@@ -503,6 +581,7 @@ fn outlined_svg_is_never_smaller_than_its_floor() {
             RasterBudget::file(1200, FILE_PIXELS),
             max_bytes,
             None,
+            None,
         )
         .map(|figure| figure.bytes.len())
     };
@@ -518,6 +597,7 @@ fn outlined_svg_is_never_smaller_than_its_floor() {
             Background::Canvas,
             RasterBudget::file(1200, FILE_PIXELS),
             1,
+            None,
             None,
         )
         .is_ok()
@@ -1907,4 +1987,119 @@ fn colour_emoji_reach_the_pdf_as_pictures() {
         assert!(!has(b"AppleColorEmoji"));
         assert!(has(b"/FontFile2"));
     }
+}
+
+fn benzene_mo_document() -> Document {
+    use reshiki_model::{
+        document::Point,
+        graphics::{Graphic, GraphicStyle, mo_diagram::MoDiagram},
+        orbital_levels::Column,
+    };
+    let column = Column {
+        spin: reshiki_qcdata::Spin::Alpha,
+        label: String::new(),
+        energies_ev: vec![-13.8, -10.95, -10.95, -6.02, -6.02, -2.1],
+        occupations: vec![],
+        occupied: Some(3),
+    };
+    let mo = MoDiagram::new(0, "benzene".into(), vec![column]);
+    let mut doc = Document::default();
+    let (width, height) = mo.natural_size(&doc.drawing_style);
+    let id = doc.next_id();
+    doc.graphics.push(Graphic::mo_diagram(
+        id,
+        Point::new(0., 0.),
+        Point::new(width, height),
+        mo,
+        GraphicStyle::default(),
+    ));
+    doc
+}
+
+#[test]
+fn outlined_svg_keeps_each_mo_level_group_and_its_click_box() {
+    use crate::{document::Point, graphics::MoLayout};
+
+    for mode in [
+        MoLayout::Legacy,
+        MoLayout::Aligned,
+        MoLayout::Grouped,
+        MoLayout::Frontier,
+    ] {
+        let mut doc = benzene_mo_document();
+        let graphic = &mut doc.graphics[0];
+        let mo = graphic.mo.as_mut().unwrap();
+        mo.layout = mode;
+        let (w, h) = mo.natural_size(&doc.drawing_style);
+        graphic.axis_x = Point::new(w, 0.);
+        graphic.axis_y = Point::new(0., h);
+        let live = scene::svg(&doc);
+        let outlined = String::from_utf8(outlined_svg(live.clone()).unwrap()).unwrap();
+        // The group's tag and box, exactly as live text writes them.
+        let carried: Vec<_> = live
+            .match_indices("<g class=\"mo-level\"")
+            .map(|(at, _)| {
+                let rest = &live[at..];
+                &rest[..rest.find("/>").unwrap() + 2]
+            })
+            .collect();
+        assert_eq!(carried.len(), 6);
+        for group in &carried {
+            assert!(outlined.contains(group), "{group}");
+        }
+        assert!(!outlined.contains(MO_LEVEL_ID));
+        // The box stays over its bar: usvg keeps an untransformed group's
+        // coordinates, so one of the group's paths starts at the box's left.
+        let x = |d: &str| -> f32 {
+            let d = d.trim_start_matches(['M', ' ']);
+            d.split([' ', ',', 'L']).next().unwrap().parse().unwrap()
+        };
+        for group in outlined.split("<g class=\"mo-level\"").skip(1) {
+            let group = &group[..group.find("</g>").unwrap()];
+            let mut starts = group.split("d=\"").skip(1).map(x);
+            let hit = starts.next().unwrap();
+            assert!(starts.any(|bar| (bar - hit).abs() < 0.01), "{group}");
+        }
+    }
+}
+
+#[test]
+fn an_opaque_mo_diagram_exports_opaque_vectors_and_pdf() {
+    // EMF refuses partly transparent paint; the click box must not reach it,
+    // or PDF and PNG.
+    let doc = benzene_mo_document();
+    let tree = parse_svg(scene::svg(&doc)).unwrap();
+    fn see_through(group: &resvg::usvg::Group) -> bool {
+        group.opacity().get() < 1.
+            || group.children().iter().any(|node| match node {
+                resvg::usvg::Node::Group(group) => see_through(group),
+                resvg::usvg::Node::Path(path) => {
+                    path.fill().is_some_and(|f| f.opacity().get() < 1.)
+                        || path.stroke().is_some_and(|s| s.opacity().get() < 1.)
+                }
+                _ => false,
+            })
+    }
+    assert!(!see_through(tree.root()));
+    assert!(figure(&doc, "pdf").is_ok());
+    assert!(figure(&doc, "png").is_ok());
+}
+
+#[test]
+fn a_drawing_without_mo_diagrams_exports_the_svg_main_wrote() {
+    // `scene::svg` on main, before MO levels were grouped, of this reaction
+    // drawn in skeletal carbons: bonds, joins and arrows, and no text, whose
+    // baselines would depend on the machine's fonts.
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/chemdraw-arrows/reaction-source.rsk"
+    );
+    let mut doc = Document::from_native_file(&std::fs::read(path).unwrap()).unwrap();
+    for atom in &mut doc.atoms {
+        atom.element = "C".into();
+    }
+    let golden = include_str!("../../tests/fixtures/svg-golden/reaction-skeleton.svg");
+    let svg = scene::svg(&doc);
+    assert!(!svg.contains("<text"));
+    assert!(svg == golden, "the molecule-only SVG changed");
 }

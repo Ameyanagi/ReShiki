@@ -153,7 +153,9 @@ fn toolbar_arrangement_and_transforms_use_standard_undo() {
 #[tokio::test]
 #[ignore = "Opt-in renderer layout and pointer checks"]
 async fn arrange_buttons_match_their_menu_anchors_in_a_fixed_height_row() {
-    use iced::advanced::{Layout, Shell, clipboard, layout, mouse, renderer::Headless};
+    use iced::advanced::{
+        Layout, Shell, clipboard, layout, mouse, renderer::Headless, widget::operation,
+    };
     use iced::{Event, Rectangle, Size};
     let renderer = <iced::Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
@@ -162,30 +164,49 @@ async fn arrange_buttons_match_their_menu_anchors_in_a_fixed_height_row() {
     )
     .await
     .unwrap();
-    // Canvas widths at 1040 and 1280 with the default inspector.
-    for (width, selected) in [(636., true), (636., false), (876., true)] {
+    // Bulk text formatting shares the short row with the compact Arrange menu.
+    for (width, selected, compact_arrange) in [
+        (636., true, true),
+        (636., false, false),
+        (1120., true, false),
+    ] {
         let mut app = fixture();
         if !selected {
             app.tab.selected.clear();
         }
         let size = Size::new(width, 80.);
-        let left = 14. + (width - 28.) - GROUP_WIDTH;
-        let click = |x: f32| {
-            let mut bar = app.context_bar();
-            let mut tree = iced::advanced::widget::Tree::new(bar.as_widget());
-            let node = bar.as_widget_mut().layout(
-                &mut tree,
-                &renderer,
-                &layout::Limits::new(Size::ZERO, size),
-            );
-            assert_eq!(node.size().height, 46., "Row height is fixed");
+        let mut bar = app.context_bar();
+        let mut tree = iced::advanced::widget::Tree::new(bar.as_widget());
+        let node = bar.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, size),
+        );
+        assert_eq!(node.size().height, 46., "Row height is fixed");
+        let mut controls = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+        bar.as_widget_mut().operate(
+            &mut tree,
+            Layout::new(&node),
+            &renderer,
+            &mut operation::black_box(&mut controls),
+        );
+        let bounds = |id| {
+            controls
+                .snapshot()
+                .nodes
+                .iter()
+                .find(|control| control.id == id)
+                .unwrap_or_else(|| panic!("Missing arrange control {id} at {width} px"))
+                .bounds
+        };
+        let mut click = |position| {
             let mut messages = Vec::new();
             for event in [mouse::Event::ButtonPressed, mouse::Event::ButtonReleased] {
                 bar.as_widget_mut().update(
                     &mut tree,
                     &Event::Mouse(event(mouse::Button::Left)),
                     Layout::new(&node),
-                    mouse::Cursor::Available(iced::Point::new(x, 23.)),
+                    mouse::Cursor::Available(position),
                     &renderer,
                     &mut clipboard::Null,
                     &mut Shell::new(&mut messages),
@@ -194,8 +215,20 @@ async fn arrange_buttons_match_their_menu_anchors_in_a_fixed_height_row() {
             }
             messages
         };
-        let align = click(left + MENU_BUTTON / 2.);
-        let flip = click(left + 3. * (MENU_BUTTON + GAP) + 11. + GAP + ICON_BUTTON / 2.);
+        if compact_arrange {
+            let arrange = bounds("arrange-compact");
+            assert!(matches!(
+                click(arrange.center()).as_slice(),
+                [Message::ContextMenu(context_menu::Action::Open(Page::Arrange, x))]
+                    if (x - arrange.x).abs() < 0.5
+            ));
+            continue;
+        }
+        let align = bounds("arrange-menu-AlignObjects");
+        let flip = bounds("arrange-flip-horizontal");
+        let left = align.x;
+        let align = click(align.center());
+        let flip = click(flip.center());
         if !selected {
             assert!(
                 align.is_empty() && flip.is_empty(),

@@ -15,6 +15,7 @@ mod ink;
 mod visibility;
 pub(crate) use clip::capsule;
 use clip::{flatten, mask_clip, split_curve, split_fill, split_intervals};
+pub(crate) use visibility::{CageFace, projected_cages};
 
 pub const EXPORT_NOTICE: &str = "This chemical format does not retain rear opacity. Chemical structure and XYZ are unchanged; use native ReShiki for editable appearance or SVG/PDF/PNG for the figure.";
 
@@ -178,6 +179,7 @@ impl Paint {
         doc: &Document,
         bond: &Bond,
         parts: Vec<Primitive>,
+        rounded_cut: bool,
     ) -> Vec<Primitive> {
         let alpha = self.bond_alpha(bond);
         let (Some(v), Some(a), Some(b)) = (&self.visibility, doc.atom(bond.a), doc.atom(bond.b))
@@ -202,7 +204,7 @@ impl Paint {
             };
             let hidden = v.hidden(first, last, field, &[bond.a, bond.b], bond.z_order);
             if !hidden.is_empty() {
-                out.extend(self.exposed_caps(doc, bond, &part));
+                out.extend(self.exposed_caps(doc, bond, &part, rounded_cut));
             }
             out.extend(split_intervals(part, first, last, &hidden, alpha));
         }
@@ -217,6 +219,7 @@ impl Paint {
         bond: &Bond,
         rail: &crate::scene::projected_bonds::RailDepth,
         parts: Vec<Primitive>,
+        rounded_cut: bool,
     ) -> Vec<Primitive> {
         let alpha = self.bond_alpha(bond);
         let Some(v) = &self.visibility else {
@@ -232,21 +235,33 @@ impl Paint {
         let mut out = vec![];
         for part in parts {
             if support.is_none() && !hidden.is_empty() {
-                out.extend(self.exposed_caps(doc, bond, &part));
+                out.extend(self.exposed_caps(doc, bond, &part, rounded_cut));
             }
             out.extend(split_intervals(part, a, b, &hidden, alpha));
         }
         out
     }
-    fn exposed_caps(&self, doc: &Document, bond: &Bond, part: &Primitive) -> Vec<Primitive> {
+    fn exposed_caps(
+        &self,
+        doc: &Document,
+        bond: &Bond,
+        part: &Primitive,
+        rounded_cut: bool,
+    ) -> Vec<Primitive> {
         let Some(v) = &self.visibility else {
             return vec![];
         };
         let original = match part {
-            Primitive::Polygon(p) => p.clone(),
-            Primitive::Line(a, b, w) => capsule(*a, *b, *w),
+            Primitive::Line(a, b, w) => vec![capsule(*a, *b, *w)],
+            Primitive::Polygon(points) => vec![points.clone()],
+            // A rounded clearance cut converts the bond outline to a path.
+            // Other filled paths include the separate highlight paint.
+            Primitive::Path { filled: true, .. } if rounded_cut => clip::contours(part),
             _ => return vec![],
         };
+        if original.is_empty() {
+            return vec![];
+        }
         let width = doc.drawing_style.world(
             if matches!(bond.display.as_str(), "bold" | "wedge" | "hollow_wedge") {
                 doc.drawing_style.bold_width_pt
@@ -265,12 +280,15 @@ impl Paint {
                 let corner = self
                     .corners
                     .get(&(bond.a.min(bond.b), bond.a.max(bond.b), id));
-                let mask = if matches!(part, Primitive::Polygon(_)) {
-                    corner.unwrap_or(&round)
-                } else {
+                let mask = if matches!(part, Primitive::Line(..)) {
                     &round
+                } else {
+                    corner.unwrap_or(&round)
                 };
-                let pieces = mask_clip(&original, mask, false);
+                let pieces: Vec<_> = original
+                    .iter()
+                    .flat_map(|contour| mask_clip(contour, mask, false))
+                    .collect();
                 let other = self
                     .node(if id == bond.a { bond.b } else { bond.a })
                     .position;

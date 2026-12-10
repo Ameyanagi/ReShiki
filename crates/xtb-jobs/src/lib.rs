@@ -5,6 +5,10 @@ pub mod conformers;
 mod failure;
 pub mod method;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod orbitals;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod report;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod run;
 pub mod scf;
 
@@ -32,3 +36,9 @@ pub fn threads(count: u32) -> u32 {
 
 /// Warning shown by the xTB calculation interfaces for a small electronic gap.
 pub const XTB_NEAR_DEGENERATE: &str = "Near-degenerate electronic structure: results can differ between computers. Try a higher electronic temperature or more unpaired electrons.";
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod walsh;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wh;

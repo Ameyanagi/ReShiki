@@ -34,6 +34,8 @@ mod objects;
 mod panel_tests;
 mod partial_charges;
 #[cfg(test)]
+mod path_animation_tests;
+#[cfg(test)]
 mod piece_tests;
 #[cfg(test)]
 mod purpose_tests;
@@ -79,6 +81,8 @@ const MO_DIAGRAM_TEXT_SIZE_NOTICE: &str =
 pub const ENERGY_PROFILE_EXPORT_NOTICE: &str = "CDXML/CDX exports energy profiles as grouped lines and text, without 3D models or calculation links. Save a .rsk file to retain the complete profile.";
 const ENERGY_PROFILE_TEXT_SIZE_NOTICE: &str =
     "Energy profile label sizes are adjusted to the supported 4–144 pt range.";
+const ENERGY_PROFILE_DOTS_NOTICE: &str =
+    "Dotted energy profile lines are exported as dashes in ChemDraw.";
 
 pub(crate) fn mo_diagram_export_notice(document: &Document) -> Option<String> {
     let mut diagrams = document.graphics.iter().filter(|g| g.mo.is_some());
@@ -102,17 +106,21 @@ pub(crate) fn energy_profile_export_notice(document: &Document) -> Option<String
         .iter()
         .filter(|g| g.energy_profile.is_some());
     let first = profiles.next()?;
-    let adjusted = std::iter::once(first).chain(profiles).any(|g| {
-        g.energy_profile_parts(&document.drawing_style)
-            .1
+    let mut adjusted = false;
+    let mut dotted = false;
+    for graphic in std::iter::once(first).chain(profiles) {
+        let (parts, labels) = graphic.energy_profile_parts(&document.drawing_style);
+        adjusted |= labels
             .iter()
-            .any(|a| !(4. ..=144.).contains(&a.format.style.size_pt))
-    });
-    Some(if adjusted {
-        format!("{ENERGY_PROFILE_EXPORT_NOTICE} {ENERGY_PROFILE_TEXT_SIZE_NOTICE}")
-    } else {
-        ENERGY_PROFILE_EXPORT_NOTICE.into()
-    })
+            .any(|a| !(4. ..=144.).contains(&a.format.style.size_pt));
+        dotted |= parts
+            .iter()
+            .any(|part| part.style.pattern == crate::graphics::LinePattern::Dotted);
+    }
+    let mut notices = vec![ENERGY_PROFILE_EXPORT_NOTICE];
+    notices.extend(adjusted.then_some(ENERGY_PROFILE_TEXT_SIZE_NOTICE));
+    notices.extend(dotted.then_some(ENERGY_PROFILE_DOTS_NOTICE));
+    Some(notices.join(" "))
 }
 
 fn label_excerpt(label: &str) -> String {
@@ -284,12 +292,7 @@ pub(crate) fn write_preserving(document: &Document, options: Options<'_>) -> Res
     write_impl(document, options, true, false)
 }
 
-fn write_impl(
-    document: &Document,
-    options: Options<'_>,
-    preserve_drawing: bool,
-    variable_labels: bool,
-) -> Result<String> {
+pub(crate) fn check_editable_appearance(document: &Document) -> Result<()> {
     if !crate::fischer::marked_centers(document).is_empty() {
         return Err(invalid(FISCHER_EXPORT_ADVICE));
     }
@@ -298,6 +301,16 @@ fn write_impl(
             "CDXML/CDX cannot preserve rear opacity. Use native ReShiki for editable appearance or SVG, PDF or PNG for the figure. Set rear opacity to 100% for editable CDXML/CDX.",
         ));
     }
+    Ok(())
+}
+
+fn write_impl(
+    document: &Document,
+    options: Options<'_>,
+    preserve_drawing: bool,
+    variable_labels: bool,
+) -> Result<String> {
+    check_editable_appearance(document)?;
     let original = document;
     let depth_painted = crate::depth_appearance::materialize(document);
     let document = depth_painted.as_ref();
@@ -309,6 +322,9 @@ fn write_impl(
     // Lab equipment travels as a group of plain curves per piece.
     let pieces = crate::equipment::placed::materialized(document);
     let document = pieces.as_ref();
+    // A path animation travels as a picture of its still frame.
+    let stills = path_animation_pictures(document)?;
+    let document = stills.as_ref();
     // Arrow looks without a ChemDraw form travel as grouped shapes.
     let lowered = crate::arrows::lowered(document);
     let document = lowered.as_ref();
@@ -533,6 +549,21 @@ fn write_impl(
     w.ring_fills()?;
     w.property_captions()?;
     w.purposes()?;
+    for (&node, atom) in w.atom_nodes.iter().zip(&document.atoms) {
+        use crate::document::MapOrigin;
+        if atom.map_num == 0 {
+            continue;
+        }
+        let origin = match atom.map_origin {
+            MapOrigin::User => "user",
+            MapOrigin::Imported => "imported",
+            // Unmarked CDXML maps import as pins, so preserve automatic maps
+            // explicitly to keep them eligible for remapping after export.
+            MapOrigin::Automatic => "automatic",
+            MapOrigin::Unspecified => continue,
+        };
+        w.tree.set(node, crate::exchange::MAP_ORIGIN, origin)?;
+    }
     if !document.ring_fills.is_empty() {
         // Editable readers need a distinct stacking ordinal for every object.
         // Equal Z values on atoms/bonds can make an opaque fill cover them.
@@ -598,9 +629,9 @@ impl<'a> Writer<'a> {
         palette: crate::palette::Palette,
     ) -> Result<Self> {
         let style = &doc.drawing_style;
-        // Default drawing settings are omitted from the native document. The
-        // reference then loads their decimal values from the shared style file.
-        let style_real = if style.is_default() {
+        // Both JACS / ACS defaults use the decimal dimensions in the shared
+        // style file. Preserve stored precision for custom styles.
+        let style_real = if style.is_default() || style.is_legacy_default() {
             default_real
         } else {
             real
@@ -724,7 +755,7 @@ impl<'a> Writer<'a> {
                 tree.set(0, attribute, if value { "yes" } else { "no" })?;
             }
         }
-        if style.crossing_clearance_pt != crate::style::CROSSING_CLEARANCE_PT {
+        if style.crossing_clearance_pt != crate::style::LEGACY_CROSSING_CLEARANCE_PT {
             tree.set(
                 0,
                 "ReShikiCrossingClearance",
@@ -935,4 +966,51 @@ impl<'a> Writer<'a> {
             .copied()
             .ok_or_else(|| invalid("Missing atom object"))
     }
+}
+
+/// Each placed path animation as a picture of its still frame: exactly the
+/// box the canvas draws it in, so the picture keeps its aspect and turn, and
+/// transparent without a card.
+fn path_animation_pictures(doc: &Document) -> Result<std::borrow::Cow<'_, Document>> {
+    /// Pixels on the picture's longer side.
+    const SIDE: f32 = 1600.;
+    if !doc.graphics.iter().any(|g| g.path_animation.is_some()) {
+        return Ok(std::borrow::Cow::Borrowed(doc));
+    }
+    let mut out = doc.clone();
+    for g in out.graphics.iter_mut() {
+        let Some(animation) = g.path_animation.take() else {
+            continue;
+        };
+        let (lo, hi) = g.frame_box();
+        let ink = crate::graphics::path_animation::frame_primitives(
+            g,
+            &animation,
+            &animation.still_geometry,
+            animation.rotation,
+            animation.surface.as_ref(),
+            false,
+            doc,
+        );
+        let svg = crate::scene::svg_part_on(&ink, lo, hi, doc.canvas_theme, None);
+        let tree = crate::export::parse_svg(svg).map_err(invalid)?;
+        let scale = SIDE / (hi.x - lo.x).max(hi.y - lo.y).max(1e-3);
+        let size = |v: f32| ((v * scale).round() as u32).max(1);
+        let mut pixels = resvg::tiny_skia::Pixmap::new(size(hi.x - lo.x), size(hi.y - lo.y))
+            .ok_or_else(|| invalid("Could not draw the path animation picture"))?;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixels.as_mut(),
+        );
+        let png = pixels.encode_png().map_err(|e| invalid(e.to_string()))?;
+        g.picture = Some(crate::pictures::Picture::import(&png).map_err(invalid)?);
+        g.kind = crate::graphics::GraphicKind::Picture;
+        // The canvas draws the model upright in the frame's box, even for a
+        // turned frame: the picture takes that box, so no rotation applies twice.
+        g.origin = lo;
+        g.axis_x = Point::new(hi.x - lo.x, 0.);
+        g.axis_y = Point::new(0., hi.y - lo.y);
+    }
+    Ok(std::borrow::Cow::Owned(out))
 }

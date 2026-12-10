@@ -4,6 +4,57 @@ use iced::Task;
 use reshiki::engine::Request;
 use std::path::PathBuf;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) mod orca;
+
+pub(super) mod feedback;
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Shows a file in the system's file manager.
+pub(super) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else if cfg!(windows) {
+    "Show in Explorer"
+} else {
+    "Open containing folder"
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) async fn reveal_file(path: PathBuf) -> Result<(), String> {
+    let show = move || -> std::io::Result<()> {
+        #[cfg(target_os = "macos")]
+        {
+            let status = std::process::Command::new("/usr/bin/open")
+                .arg("-R")
+                .arg(&path)
+                .status()?;
+            if !status.success() {
+                return Err(std::io::Error::other(format!(
+                    "open -R exited with {status}"
+                )));
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // Explorer exits 1 even when it shows the file, so it is not awaited.
+            std::process::Command::new("explorer")
+                .raw_arg(format!("/select,\"{}\"", path.display()))
+                .spawn()
+                .map(drop)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            open::that(path.parent().unwrap_or(&path))
+        }
+    };
+    reshiki::task::spawn_blocking(show)
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| format!("Could not show the file: {error}"))
+}
+
 /// The name of Save As in Export, the toolbar and the palette. The browser
 /// saves .rsk only.
 pub(super) const SAVE_AS: &str = if cfg!(target_arch = "wasm32") {
@@ -12,13 +63,22 @@ pub(super) const SAVE_AS: &str = if cfg!(target_arch = "wasm32") {
     "Save as…"
 };
 
-/// The formats Save as offers, by extension, with their names in its list.
+/// The formats Save as offers, by extension and native picker label.
 pub(super) const SAVE_FORMATS: [(&str, &str); 4] = [
     (reshiki::compatibility::NATIVE_EXTENSION, "ReShiki (.rsk)"),
     ("cdxml", "ChemDraw (.cdxml)"),
     ("cdx", "ChemDraw (.cdx)"),
-    ("mol", "MOL"),
+    ("mol", "MOL (.mol)"),
 ];
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_formats(chemdraw: crate::appearance::ChemDrawFormat) -> [(&'static str, &'static str); 4] {
+    let mut formats = SAVE_FORMATS;
+    if chemdraw == crate::appearance::ChemDrawFormat::Cdx {
+        formats.swap(1, 2);
+    }
+    formats
+}
 
 /// The format of a ChemDraw or MOL file, which Save can write back in place.
 pub(super) fn kept_format(path: &std::path::Path) -> Option<&'static str> {
@@ -29,13 +89,37 @@ pub(super) fn kept_format(path: &std::path::Path) -> Option<&'static str> {
         .find(|format| extension.eq_ignore_ascii_case(format))
 }
 
-/// What a format other than .rsk keeps of a drawing.
-pub(super) fn format_keeps(format: &str) -> &'static str {
-    if format == "mol" {
-        "MOL keeps the structure only."
-    } else {
-        "ChemDraw keeps most of the drawing."
+/// What each save format keeps of a drawing.
+fn format_keeps(format: &str) -> &'static str {
+    match format {
+        reshiki::compatibility::NATIVE_EXTENSION => {
+            "ReShiki keeps the drawing and calculation results."
+        }
+        "mol" => "MOL keeps the structure only.",
+        _ => "ChemDraw keeps most of the drawing.",
     }
+}
+
+/// Placed spectrum settings a ChemDraw file does not keep: the figures stay
+/// as lines and text.
+pub(super) fn figure_settings_lost<'a>(
+    format: &str,
+    doc: &'a reshiki::document::Document,
+) -> impl Iterator<Item = &'static str> + 'a {
+    let chemdraw = matches!(format, "cdxml" | "cdx");
+    [
+        (
+            doc.graphics.iter().any(|g| g.ir.is_some()),
+            "IR figure settings",
+        ),
+        (
+            doc.graphics.iter().any(|g| g.uv.is_some()),
+            "UV-Vis figure settings",
+        ),
+    ]
+    .into_iter()
+    .filter(move |(present, _)| chemdraw && *present)
+    .map(|(_, what)| what)
 }
 
 /// What the first Save of a ChemDraw file says: what keeping the format loses
@@ -64,40 +148,37 @@ pub(super) fn keep_format_text(
                 _ => lost.push(format!("{count} {many}")),
             }
         }
-        if reshiki::exchange::drawing::has_unwritten_reactions(doc) {
-            lost.push("reaction roles".into());
-        }
-        if reshiki::arrow_anchors::export_notice(doc).is_some()
-            || reshiki::arrow_labels::export_notice(doc).is_some()
-        {
-            lost.push("arrow links".into());
-        }
-        if reshiki::arrows::shapes_notice(doc).is_some() {
-            lost.push("editable arrow looks and callouts".into());
-        }
-        if matches!(format, "cdxml" | "cdx") && doc.graphics.iter().any(|g| g.ir.is_some()) {
-            lost.push("IR figure settings".into());
-        }
+        lost.extend(figure_settings_lost(format, doc).map(String::from));
     }
-    // ReShiki reads panels and purpose back from its own CDXML only.
-    if format == "cdx" && doc.graphics.iter().any(|g| g.panel.is_some()) {
-        lost.push("panels".into());
-    }
-    if format != "cdxml" && reshiki::purpose::used(doc) {
+    if format == "mol" && reshiki::purpose::used(doc) {
         lost.push("object purpose".into());
     }
-    let Some(last) = lost.pop() else {
-        return format_keeps(format).into();
-    };
-    let lost = if lost.is_empty() {
-        last
+    let notices = if format == "mol" {
+        Vec::new()
     } else {
-        format!("{} and {last}", lost.join(", "))
+        reshiki::formats::chemdraw_save_notices(doc, format).unwrap_or_else(|error| vec![error])
     };
-    format!(
-        "Keep as {} loses {lost}. Save as ReShiki leaves the ChemDraw file unchanged.",
-        format.to_uppercase()
-    )
+    if lost.is_empty() && notices.is_empty() {
+        return if format == "mol" {
+            format_keeps(format).into()
+        } else {
+            format!("This drawing fits in {}.", format.to_uppercase())
+        };
+    }
+    let import_losses = lost.pop().map(|last| {
+        let lost = if lost.is_empty() {
+            last
+        } else {
+            format!("{} and {last}", lost.join(", "))
+        };
+        format!("Keep as {} loses {lost}.", format.to_uppercase())
+    });
+    import_losses
+        .into_iter()
+        .chain(notices)
+        .chain(["Save as ReShiki leaves the ChemDraw file unchanged.".into()])
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 #[cfg(not(target_arch = "wasm32"))]
 const SAVE: &str = "Save";
@@ -191,23 +272,42 @@ async fn save_path_in(
     extension: &str,
     directory: Option<&std::path::Path>,
 ) -> Option<PathBuf> {
-    let dialog = rfd::AsyncFileDialog::new()
-        .set_title(title)
-        .set_file_name(name);
-    let dialog = match directory {
-        Some(directory) => dialog.set_directory(directory),
-        None => dialog,
+    #[cfg(target_os = "macos")]
+    let original = {
+        let extensions = if extension == reshiki::compatibility::NATIVE_EXTENSION {
+            reshiki::compatibility::NATIVE_EXTENSIONS
+        } else {
+            &[extension]
+        };
+        reshiki_macos::save_panel::save_fixed(title, name, directory, extensions).await?
     };
-    let dialog = if extension == reshiki::compatibility::NATIVE_EXTENSION {
-        dialog.add_filter("ReShiki drawing", reshiki::compatibility::NATIVE_EXTENSIONS)
-    } else {
-        dialog.add_filter(extension, &[extension])
+    #[cfg(not(target_os = "macos"))]
+    let original = {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .set_file_name(name);
+        let dialog = match directory {
+            Some(directory) => dialog.set_directory(directory),
+            None => dialog,
+        };
+        let dialog = if extension == reshiki::compatibility::NATIVE_EXTENSION {
+            dialog.add_filter("ReShiki drawing", reshiki::compatibility::NATIVE_EXTENSIONS)
+        } else {
+            dialog.add_filter(extension, &[extension])
+        };
+        dialog.save_file().await?.path().to_owned()
     };
-    let file = dialog.save_file().await?;
-    let path = reshiki::storage::with_default_extension(file.path(), extension);
+    let path = reshiki::storage::with_default_extension(&original, extension);
+    #[cfg(target_os = "macos")]
+    let path = reshiki_macos::save_panel::correct_visible_extension(path);
+    confirm_completed_path(&original, path).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn confirm_completed_path(original: &std::path::Path, path: PathBuf) -> Option<PathBuf> {
     // Some platforms do not append the filter suffix. If completion changes the
     // destination, the native dialog has not confirmed overwriting that file.
-    if path != file.path() && path.exists() {
+    if path != original && path.exists() {
         let replace = rfd::AsyncMessageDialog::new()
             .set_title("Replace existing file?")
             .set_description(format!("{} already exists. Replace it?", path.display()))
@@ -219,6 +319,190 @@ async fn save_path_in(
         }
     }
     Some(path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_as_target(path: &std::path::Path, selected: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(format) =
+        selected.filter(|format| *format != reshiki::compatibility::NATIVE_EXTENSION)
+    {
+        return Ok(path.with_extension(format));
+    }
+    match path.extension() {
+        None => Ok(reshiki::storage::with_default_extension(
+            path,
+            reshiki::compatibility::NATIVE_EXTENSION,
+        )),
+        Some(extension)
+            if extension
+                .to_str()
+                .is_some_and(reshiki::compatibility::is_native_extension)
+                || kept_format(path).is_some() =>
+        {
+            Ok(path.to_owned())
+        }
+        Some(_) => Err("Choose a ReShiki, CDXML, CDX or MOL file name".into()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_save_as(
+    name: String,
+    directory: Option<PathBuf>,
+    chemdraw: crate::appearance::ChemDrawFormat,
+) -> Task<Result<Option<PathBuf>, String>> {
+    let formats = save_formats(chemdraw);
+    #[cfg(target_os = "macos")]
+    let picked = iced::window::latest().then(move |id| {
+        let Some(id) = id else {
+            return Task::done(Ok(None));
+        };
+        let formats = formats.map(|(extension, name)| reshiki_macos::save_panel::Format {
+            extension,
+            name,
+            description: format_keeps(extension),
+        });
+        let (name, directory) = (name.clone(), directory.clone());
+        iced::window::run(id, move |window| {
+            reshiki_macos::save_panel::choose(window, &name, directory.as_deref(), formats)
+        })
+        .then(|result| {
+            Task::future(async move {
+                result?
+                    .await
+                    .map_err(|_| "The Save panel closed".to_owned())
+            })
+        })
+        .map(|result| result.map(|path| path.map(|path| (path.confirmed, None, path.corrected))))
+    });
+
+    #[cfg(not(target_os = "macos"))]
+    let picked = {
+        // Windows adds the suffix for its selected type to a bare name.
+        #[cfg(windows)]
+        let name = std::path::Path::new(&name)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Save drawing")
+            .set_file_name(name.to_string());
+        if let Some(directory) = &directory {
+            dialog = dialog.set_directory(directory);
+        }
+        for (extension, label) in formats {
+            dialog = dialog.add_filter(label, &[extension]);
+        }
+        iced::window::latest().then(move |id| {
+            let dialog = dialog.clone();
+            let Some(id) = id else {
+                return Task::done(Ok(None));
+            };
+            #[cfg(target_os = "linux")]
+            {
+                let (name, directory) = (name.clone(), directory.clone());
+                iced::window::run(id, move |window| {
+                    let parent = window.window_handle().ok().and_then(|handle| {
+                        let display = window.display_handle().ok().map(|display| display.as_raw());
+                        iced::futures::executor::block_on(ashpd::WindowIdentifier::from_raw_handle(
+                            &handle.as_raw(),
+                            display.as_ref(),
+                        ))
+                    });
+                    (parent, dialog.set_parent(&window))
+                })
+                .then(move |(parent, dialog)| {
+                    Task::future(pick_linux_save_as(
+                        parent,
+                        name.clone(),
+                        directory.clone(),
+                        formats,
+                        dialog,
+                    ))
+                })
+            }
+            #[cfg(not(target_os = "linux"))]
+            iced::window::run(id, move |window| dialog.set_parent(&window).save_file())
+                .then(Task::future)
+                .map(|file| Ok::<_, String>(file.map(|file| (file.path().to_owned(), None))))
+        })
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let picked = picked.map(|result| {
+        result.map(|choice| choice.map(|(path, format)| (path, format, None::<PathBuf>)))
+    });
+
+    picked.then(|result| {
+        Task::future(async move {
+            let Some((path, format, corrected)) = result? else {
+                return Ok(None);
+            };
+            let completed = save_as_target(corrected.as_deref().unwrap_or(&path), format)?;
+            #[cfg(target_os = "macos")]
+            let completed = reshiki_macos::save_panel::correct_visible_extension(completed);
+            Ok(confirm_completed_path(&path, completed).await)
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn pick_linux_save_as(
+    parent: Option<ashpd::WindowIdentifier>,
+    name: String,
+    directory: Option<PathBuf>,
+    formats: [(&'static str, &'static str); 4],
+    fallback: rfd::AsyncFileDialog,
+) -> Result<Option<(PathBuf, Option<&'static str>)>, String> {
+    use ashpd::desktop::{
+        ResponseError,
+        file_chooser::{Choice, SaveFileRequest},
+    };
+    // File filters alone only affect what the portal lists. A picker choice
+    // returns the selected format even when the filename is still unchanged.
+    let choice = formats.into_iter().fold(
+        Choice::new("format", "Format", reshiki::compatibility::NATIVE_EXTENSION),
+        |choice, (extension, name)| choice.insert(extension, name),
+    );
+    let request = SaveFileRequest::default()
+        .identifier(parent)
+        .title("Save drawing")
+        .current_name(name.as_str())
+        .choice(choice)
+        .current_folder::<PathBuf>(directory)
+        .map_err(|error| error.to_string())?
+        .send()
+        .await;
+    let response = match request {
+        Ok(request) => request.response(),
+        Err(_) => {
+            return Ok(fallback
+                .save_file()
+                .await
+                .map(|file| (file.path().to_owned(), None)));
+        }
+    };
+    let response = match response {
+        Ok(response) => response,
+        Err(ashpd::Error::Response(ResponseError::Cancelled)) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let path = response
+        .uris()
+        .first()
+        .and_then(|uri| uri.to_file_path().ok())
+        .ok_or("The Save panel did not return a local file")?;
+    let format = response.choices().iter().find_map(|(id, selected)| {
+        (id == "format")
+            .then(|| {
+                formats
+                    .iter()
+                    .find(|(extension, _)| *extension == selected)
+                    .map(|(extension, _)| *extension)
+            })
+            .flatten()
+    });
+    Ok(Some((path, format)))
 }
 
 /// The browser downloads saved files under the suggested name; see [`write`].
@@ -416,6 +700,11 @@ pub enum Prepared {
     },
     /// An SD file's records, read.
     Records(Box<super::import::Batch>),
+    /// A checkpoint awaiting ORCA's desktop converter.
+    #[cfg(not(target_arch = "wasm32"))]
+    Gbw(std::sync::Arc<Vec<u8>>),
+    /// A sampled field file and its 3D geometry.
+    Cube(Box<super::cube::Import>),
     /// A geometry and any results read from a calculation.
     Calculation(Box<super::import::Batch>),
     /// The import sheet asks which job or frame to open.
@@ -433,6 +722,8 @@ pub struct Saved {
     pub path: PathBuf,
     #[cfg(not(target_arch = "wasm32"))]
     history: Option<Result<Vec<u8>, String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    warnings: Vec<String>,
     /// None means a download handoff, which does not establish a saved file.
     #[cfg(target_arch = "wasm32")]
     pub handle: Option<wasm_bindgen::JsValue>,
@@ -444,6 +735,7 @@ impl<T: Into<PathBuf>> From<T> for Saved {
         Self {
             path: path.into(),
             history: None,
+            warnings: Vec::new(),
         }
     }
 }
@@ -466,6 +758,9 @@ pub(super) fn native_drawing_name(name: &str) -> String {
         format!("{name}.{}", reshiki::compatibility::NATIVE_EXTENSION)
     }
 }
+
+pub(super) const MAX_GBW_BYTES: usize = 512 * 1024 * 1024;
+const GBW_HELP: &str = "Set RESHIKI_ORCA_PATH to your ORCA installation, or run orca_2mkl name -molden and open name.molden.input";
 
 fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String> {
     let extension = path
@@ -497,6 +792,16 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
             Box::new(doc),
             reshiki::document::View::read(&contents),
         ))
+    } else if extension == "gbw" {
+        if contents.len() > MAX_GBW_BYTES {
+            return Err("The GBW file exceeds 512 MB".into());
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        return Ok(Prepared::Gbw(std::sync::Arc::new(contents)));
+        #[cfg(target_arch = "wasm32")]
+        return Err(GBW_HELP.into());
+    } else if matches!(extension.as_str(), "cub" | "cube") {
+        super::cube::prepare(path, &contents).map(|cube| Prepared::Cube(Box::new(cube)))
     } else if is_qc_file(path, &extension) {
         prepare_qc(path, &contents)
     } else if let Some(file) = super::frames_import::detect(path, &contents) {
@@ -526,8 +831,8 @@ fn prepare(path: &std::path::Path, contents: Vec<u8>) -> Result<Prepared, String
     }
 }
 
-const QC_EXTENSIONS: [&str; 10] = [
-    "log", "out", "fchk", "fch", "molden", "mold", "gjf", "com", "gau", "inp",
+const QC_EXTENSIONS: &[&str] = &[
+    "log", "out", "fchk", "fch", "molden", "mold", "gjf", "com", "gau", "inp", "gbw", "cub", "cube",
 ];
 
 /// Whether Open reads this name as a quantum chemistry program output or input.
@@ -542,7 +847,14 @@ pub(super) fn is_qc_file(path: &std::path::Path, extension: &str) -> bool {
 /// Read a calculation once, then choose a job or step when there is a choice.
 fn prepare_qc(path: &std::path::Path, contents: &[u8]) -> Result<Prepared, String> {
     let name = super::import::name(path);
+    #[cfg(not(target_arch = "wasm32"))]
+    let file = reshiki::qcread::read_with_companions(path, contents).map_err(|e| e.to_string())?;
+    #[cfg(target_arch = "wasm32")]
     let file = reshiki::qcread::read(&name, contents).map_err(|e| e.to_string())?;
+    prepare_qc_file(name, file)
+}
+
+fn prepare_qc_file(name: String, file: reshiki::qcread::QcFile) -> Result<Prepared, String> {
     let index = file.default_job().ok_or("The file has no geometry")?;
     let output = file.format.has_results();
     if output
@@ -560,6 +872,7 @@ pub(super) fn has_calculated_results(result: &reshiki::qcdata::CalcResult) -> bo
         || result.vibrations.is_some()
         || result.orbitals.is_some()
         || !result.charges.is_empty()
+        || !result.excited_states.is_empty()
 }
 
 /// Open a job at its result's geometry, or open an explicitly picked step.
@@ -636,7 +949,7 @@ pub(super) fn prepare_qc_drawing(
                 .into_iter()
                 .collect();
             match reshiki::science::import(&mut drawing, 0, frame, frames, result) {
-                Ok(_) => notice.push_str(" · results in the palette"),
+                Ok(_) => notice.push_str(" · results available"),
                 Err(error) => notice.push_str(&format!(
                     " · Results could not be attached ({error}). Check the source geometry and open the file again."
                 )),
@@ -752,8 +1065,8 @@ pub(super) async fn read(path: PathBuf) -> Opened {
     Some((path, result))
 }
 
-/// The Open dialog's title, which names what it opens: it has no filter.
-const OPEN_TITLE: &str = "Open a ReShiki, editable PNG/SVG/PDF, MOL, SDF, RXN, CDXML, CDX, CDS, SMILES, CIF, PDB, POSCAR, XYZ, Molden, fchk, or Gaussian/ORCA/GAMESS file";
+/// The Open dialog's title. The dialog has no extension filter.
+const OPEN_TITLE: &str = "Open drawing or structure";
 
 /// Opens the files the user chooses, each in a tab.
 pub(super) fn open_dialog(
@@ -764,7 +1077,7 @@ pub(super) fn open_dialog(
 ) -> Task<Message> {
     // Accept supported extensions without relying on macOS type
     // registration; the worker validates the content.
-    Task::future(pick(OPEN_TITLE, None, false, super::import::open_limit)).then(move |files| {
+    Task::future(pick(OPEN_TITLE, None, true, super::import::open_limit)).then(move |files| {
         open_picked(
             files,
             #[cfg(target_arch = "wasm32")]
@@ -801,6 +1114,7 @@ pub(super) fn open_picked(
                                     | Prepared::Records(..)
                                     | Prepared::Calculation(..)
                                     | Prepared::Frames(..)
+                                    | Prepared::Cube(..)
                             ) =>
                         {
                             let mut duplicate = None;
@@ -965,6 +1279,10 @@ impl super::App {
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 let path = saved.path;
+                // Save As in ChemDraw format writes figures as plain lines and text.
+                let lost: Vec<_> = kept_format(&path)
+                    .map(|format| figure_settings_lost(format, &snapshot).collect())
+                    .unwrap_or_default();
                 // Continue the save dialog's action only when nothing is left unsaved.
                 self.tab.mark_saved(snapshot);
                 if self
@@ -995,6 +1313,15 @@ impl super::App {
                 } else {
                     "Document saved".into()
                 };
+                if !lost.is_empty() {
+                    self.status
+                        .push_str(&format!(" · ChemDraw keeps no {}", lost.join(" or ")));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if !saved.warnings.is_empty() {
+                    self.status.push_str(" · Check format details\n");
+                    self.status.push_str(&saved.warnings.join("\n"));
+                }
                 self.error = false;
                 if rebound_export.is_err() {
                     self.status
@@ -1058,25 +1385,48 @@ impl super::App {
                 return task;
             }
             Err(error) => {
+                self.file_open_failed(&error);
                 self.status = error;
                 self.error = true;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Ok(Prepared::Gbw(bytes)) => {
+                self.clear_file_open_error();
+                return self.start_gbw(path, bytes);
+            }
+            Ok(Prepared::Cube(cube)) => return self.open_cube(&path, *cube),
             // Side by side, as an unsaved drawing with the file's name: Save
             // cannot write an SD file back.
             Ok(Prepared::Records(batch) | Prepared::Calculation(batch)) => {
                 let name = super::import::name(&path);
                 let Some((doc, placed, total)) = super::import::side_by_side(batch.drawings) else {
-                    self.status = format!("Could not open {name}: it has no structure");
+                    let error = format!("Could not open {name}: it has no structure");
+                    self.file_open_failed(&error);
+                    self.status = error;
                     self.error = true;
                     return Task::none();
                 };
                 self.open_target(None);
                 self.show_opened(doc, None);
+                self.file_opened(&path);
                 if let Some(stored) = self.tab.doc.science.results.last()
                     && (!calculation || has_calculated_results(&stored.result))
                 {
                     let result = stored.result.clone();
+                    self.tab
+                        .xtb
+                        .uv_vis
+                        .remember_companions(&result, &batch.warnings);
                     self.xtb_show_result(&result);
+                    if path
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("gbw"))
+                        && result.orbitals.is_some()
+                    {
+                        let _ = self.xtb_action(super::xtb::Action::Palette(
+                            super::xtb::palette::Action::View(super::xtb::View::Orbitals),
+                        ));
+                    }
                 }
                 self.tab.untitled_name = Some(name);
                 self.tab.mark_saved(reshiki::document::Document::default());
@@ -1093,7 +1443,16 @@ impl super::App {
                     if !self.status.is_empty() {
                         self.status.push_str(" · ");
                     }
-                    self.status.push_str(&warning);
+                    if let Some(status) = warning.strip_suffix(" · results available") {
+                        self.status.push_str(status);
+                        self.status.push_str(if self.xtb.dock.inspector {
+                            " · results at the right"
+                        } else {
+                            " · results below"
+                        });
+                    } else {
+                        self.status.push_str(&warning);
+                    }
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if placed < total {
@@ -1101,6 +1460,7 @@ impl super::App {
                 }
             }
             Ok(Prepared::Frames(file)) => {
+                self.clear_file_open_error();
                 // One sheet at a time: files opened together wait their turn.
                 if self.frames_import.is_some() || !self.frames_queue.is_empty() {
                     self.frames_queue.push_back((path, *file));
@@ -1139,6 +1499,7 @@ impl super::App {
                 let kept = iced::Task::none();
                 if self.open_target(Some(&path)) {
                     let result_status = opened_results_status(&path, &doc);
+                    self.file_opened(&path);
                     self.show_opened(*doc, Some(path));
                     if let Some(view) = view {
                         self.restore_view(view);
@@ -1152,6 +1513,7 @@ impl super::App {
             Ok(Prepared::Picture(doc, warning)) => {
                 self.open_target(None);
                 self.show_opened(*doc, None);
+                self.file_opened(&path);
                 self.tab.untitled_name = path
                     .file_stem()
                     .map(|name| name.to_string_lossy().into_owned());
@@ -1297,18 +1659,87 @@ impl super::App {
             save_as.is_some(),
             None,
             save_as.unwrap_or(reshiki::compatibility::NATIVE_EXTENSION),
+            #[cfg(not(target_arch = "wasm32"))]
+            None,
             #[cfg(target_arch = "wasm32")]
             None,
         )
     }
 
-    /// Save as asks for the format first; the browser saves .rsk only.
+    /// Save as opens one system panel. The browser saves .rsk only.
     pub(super) fn save_as(&mut self) -> Task<Message> {
-        if cfg!(target_arch = "wasm32") {
-            return self.save_drawing(Some(reshiki::compatibility::NATIVE_EXTENSION));
+        #[cfg(target_arch = "wasm32")]
+        return self.save_drawing(Some(reshiki::compatibility::NATIVE_EXTENSION));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if self.file_io.saving {
+                self.status = "A document save is already in progress".into();
+                return Task::none();
+            }
+            let tab = self.tab.id;
+            let epoch = self.tab.file_epoch;
+            let name = self.drawing_save_target(true).1;
+            let name = std::path::Path::new(&name)
+                .with_extension(reshiki::compatibility::NATIVE_EXTENSION)
+                .to_string_lossy()
+                .into_owned();
+            let directory = self
+                .tab
+                .path
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(std::path::Path::to_owned);
+            self.file_io.saving = true;
+            self.file_io.saving_tab = Some(tab);
+            pick_save_as(name, directory, self.appearance.chemdraw_format)
+                .map(move |result| Message::SaveAsPicked(tab, epoch, result))
         }
-        self.prompt = Some(super::prompt::Prompt::SaveAs);
-        Task::none()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn save_as_picked(
+        &mut self,
+        tab: super::document_tab::TabId,
+        epoch: u64,
+        result: Result<Option<PathBuf>, String>,
+    ) -> Task<Message> {
+        if self.file_io.saving_tab != Some(tab) {
+            return Task::none();
+        }
+        self.file_io.saving = false;
+        self.file_io.saving_tab = None;
+        let Some(index) = self
+            .strip()
+            .position(|drawing| drawing.id == tab && drawing.file_epoch == epoch)
+        else {
+            return Task::none();
+        };
+        let path = match result {
+            Ok(Some(path)) => path,
+            Ok(None) => return Task::none(),
+            Err(error) => {
+                self.status = format!("Could not save the drawing: {error}");
+                self.error = true;
+                return Task::none();
+            }
+        };
+        self.select_tab(index);
+        if kept_format(&path).is_none() && self.xtb_size_question(Message::SaveAsPath(path.clone()))
+        {
+            return Task::none();
+        }
+        self.save_as_path(path)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn save_as_path(&mut self, path: PathBuf) -> Task<Message> {
+        self.save_drawing_to(
+            true,
+            None,
+            reshiki::compatibility::NATIVE_EXTENSION,
+            Some(path),
+        )
     }
 
     /// Save writes this ChemDraw or MOL file in its own format from now on.
@@ -1329,6 +1760,8 @@ impl super::App {
             true,
             Some(name),
             reshiki::compatibility::NATIVE_EXTENSION,
+            #[cfg(not(target_arch = "wasm32"))]
+            None,
             #[cfg(target_arch = "wasm32")]
             None,
         )
@@ -1349,6 +1782,7 @@ impl super::App {
         save_as: bool,
         name: Option<String>,
         #[cfg_attr(target_arch = "wasm32", expect(unused_variables))] format: &'static str,
+        #[cfg(not(target_arch = "wasm32"))] destination: Option<PathBuf>,
         #[cfg(target_arch = "wasm32")] download_name: Option<String>,
     ) -> Task<Message> {
         #[cfg(not(target_arch = "wasm32"))]
@@ -1362,6 +1796,8 @@ impl super::App {
             Some(name) => (None, name),
             None => self.drawing_save_target(save_as),
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let path = destination.or(path);
         // Save as from "caffeine.cdxml", or in another format, renames the suggestion.
         #[cfg(not(target_arch = "wasm32"))]
         let suggested_name = if path.is_none()
@@ -1479,19 +1915,20 @@ impl super::App {
                     });
                     let view = view.filter(|_| !github);
                     // A ChemDraw or MOL file is written by the chemistry engine.
-                    let (exported, export_history) = match kept_format(&path) {
+                    let (exported, export_history, warnings) = match kept_format(&path) {
                         Some(format) => {
                             // History opens native drawings, including for working copies saved in other formats.
                             let history = github.then(|| std::sync::Arc::clone(&export_snapshot));
-                            let bytes = reshiki::formats::write_with_engine(
+                            let (bytes, warnings) = reshiki::formats::write_with_details(
                                 std::sync::Arc::unwrap_or_clone(export_snapshot),
                                 format,
                                 &engine,
+                                reshiki::formats::SvgText::Live,
                             )
                             .await?;
-                            (Some(bytes), history)
+                            (Some(bytes), history, warnings)
                         }
-                        None => (None, None),
+                        None => (None, None, Vec::new()),
                     };
                     let saved = reshiki::task::spawn_blocking(move || {
                         let bytes = match exported {
@@ -1528,7 +1965,11 @@ impl super::App {
                             Some(doc) => doc.file_json(),
                             None => Ok(bytes),
                         });
-                        Ok(Saved { path, history })
+                        Ok(Saved {
+                            path,
+                            history,
+                            warnings,
+                        })
                     })
                     .await
                     .map_err(|error| error.to_string())??;
@@ -1576,6 +2017,7 @@ impl super::App {
     ) {
         match result {
             Ok(Some(saved)) => {
+                self.file_export_succeeded(&saved.path);
                 // The other ChemDraw format served this one file.
                 let chemical = self.tab.inspector_ui.chemical;
                 if chemical.chemdraw()
@@ -1595,6 +2037,7 @@ impl super::App {
                 self.error = false;
             }
             Err(e) => {
+                self.file_export_failed(&e, None);
                 self.status = e;
                 self.error = true;
             }
@@ -1630,18 +2073,19 @@ fn download_status(filename: &str) -> String {
 }
 
 /// A native open names the file, its saved results, and anything outdated.
-fn opened_results_status(
+pub(in crate::app) fn opened_results_status(
     path: &std::path::Path,
     doc: &reshiki::document::Document,
 ) -> Option<String> {
     let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let damaged = reshiki::graphics::path_animation::repaired_warning(doc);
     let results = doc.science.results.len();
     let outdated_models = doc
         .models
         .iter()
         .filter(|model| model.is_stale(doc))
         .count();
-    if results == 0 && outdated_models == 0 {
+    if results == 0 && outdated_models == 0 && damaged.is_none() {
         return None;
     }
     let outdated_results = doc
@@ -1675,6 +2119,7 @@ fn opened_results_status(
     if outdated_results + outdated_models > 0 {
         parts.push("the drawing changed since".into());
     }
+    parts.extend(damaged);
     Some(parts.join(" · "))
 }
 
@@ -1690,4 +2135,10 @@ pub(super) fn export_status(path: &std::path::Path, details: &[String], browser:
         status.push_str(detail);
     }
     status
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn wave_one_open_picker_has_a_short_title() {
+    assert_eq!(OPEN_TITLE, "Open drawing or structure");
 }

@@ -21,6 +21,7 @@ use std::{collections::HashMap, sync::LazyLock};
 
 /// A molecule's or arrow's purpose other than Chemistry, on its fragment or
 /// arrow. ReShiki's own data: ChemDraw ignores it and CDX has no place for it.
+pub(crate) const MAP_ORIGIN: &str = "ReShikiMapOrigin";
 pub(crate) const PURPOSE: &str = "ReShikiPurpose";
 /// A panel as JSON, on the group of shapes and text ChemDraw gets for it.
 pub(crate) const PANEL: &str = "ReShikiPanel";

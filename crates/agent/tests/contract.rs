@@ -14,7 +14,9 @@ use reshiki_agent::{
             CalcFuture, CalcRequest, CalcTask, CalcValue, Calculated, Calculations, Engine,
             EngineIdentity,
         },
-        catalog::{BASE_SPECS, RESULTS, SPECS, catalog_json, decode_check},
+        catalog::{
+            ATTACH_RESULTS, ATTACH_SPECS, BASE_SPECS, RESULTS, SPECS, catalog_json, decode_check,
+        },
         compose::SKETCH_PLACEHOLDER,
         error::ErrorKind,
         headless::HeadlessHost,
@@ -400,7 +402,7 @@ fn compose_derives_its_proposal_schema_from_the_pinned_one() {
 fn the_operation_catalog_stays_small() {
     let size = catalog_json().to_string().chars().count();
     eprintln!("the operation catalog is {size} characters");
-    assert!(size <= 24_610, "the catalog is {size} characters");
+    assert!(size <= 26_480, "the catalog is {size} characters");
     let sketch = reshiki_agent::ops::schema::sketch()
         .to_string()
         .chars()
@@ -421,8 +423,8 @@ fn the_operation_catalog_bytes_are_pinned() {
 
 /// The leading `{...}` lists only the keys of the envelope's `value`; the
 /// prose after it documents nested fields and their meanings.
-fn result_keys(tool: &str) -> BTreeSet<&'static str> {
-    let description = RESULTS
+fn result_keys(tool: &str, descriptions: &[(&str, &'static str)]) -> BTreeSet<&'static str> {
+    let description = descriptions
         .iter()
         .find(|(name, _)| *name == tool)
         .unwrap_or_else(|| panic!("no result documentation for {tool}"))
@@ -447,9 +449,27 @@ fn every_operation_has_exactly_one_result_description() {
     let mut names = BTreeSet::new();
     for (name, _) in RESULTS {
         assert!(names.insert(*name), "duplicate result documentation {name}");
-        let _ = result_keys(name);
+        let _ = result_keys(name, RESULTS);
     }
     assert_eq!(names, SPECS.iter().map(|spec| spec.name).collect());
+
+    let attached: BTreeSet<_> = ATTACH_SPECS.iter().map(|spec| spec.name).collect();
+    assert_eq!(attached.len(), ATTACH_SPECS.len(), "duplicate attach tool");
+    let mut overrides = BTreeSet::new();
+    for (name, _) in ATTACH_RESULTS {
+        assert!(
+            attached.contains(name),
+            "{name} is absent from the attach catalog"
+        );
+        assert!(
+            overrides.insert(*name),
+            "duplicate attach result documentation {name}"
+        );
+        let _ = result_keys(name, ATTACH_RESULTS);
+    }
+    for name in attached.difference(&overrides) {
+        let _ = result_keys(name, RESULTS);
+    }
 }
 
 /// Match real request IDs to successful structured results in every tools
@@ -540,7 +560,10 @@ fn assert_result_keys(tool: &str, result: &Value, source: &str) {
             .into(),
         "{source}: {tool}"
     );
-    let documented: BTreeSet<String> = result_keys(tool).into_iter().map(str::to_owned).collect();
+    let documented: BTreeSet<String> = result_keys(tool, RESULTS)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     assert_eq!(documented, keys(&result["value"]), "{source}: {tool}");
 }
 
@@ -848,15 +871,15 @@ async fn export_input_checks_xyz_and_output_byte_limits() {
 }
 
 #[tokio::test]
-async fn export_input_uses_program_file_names_and_the_gamess_basis_default() {
+async fn export_input_uses_program_file_names_and_chemistry_defaults() {
     let host = HeadlessHost::new("contract-test", Budgets::default());
     for (program, basis, file_name, keyword) in [
-        ("orca", None, "molecule-orca.inp", "def2-SVP"),
+        ("orca", None, "molecule-orca.inp", "r2SCAN-3c TightOpt Freq"),
         (
             "gamess",
             None,
             "molecule-gamess.inp",
-            " $BASIS GBASIS=N31 NGAUSS=6 NDFUNC=1 $END\n",
+            " $BASIS GBASIS=CCT $END\n",
         ),
         (
             "gamess",
@@ -892,7 +915,7 @@ async fn export_input_uses_program_file_names_and_the_gamess_basis_default() {
         assert_eq!(rejected.value["error"]["code"], "failed");
         assert_eq!(
             rejected.value["error"]["message"],
-            "GAMESS exports use built-in bases only: 6-31G(d), 6-31G or STO-3G."
+            "GAMESS: choose a built-in basis."
         );
     }
 }
@@ -1228,7 +1251,7 @@ fn the_operation_catalog_follows_the_mcp_tool_rules() {
         // schema the schema tool returns.
         let (mut loose, mut skipped) = (Vec::new(), Vec::new());
         loose_objects(&schema, "", &sketch_placeholder(), &mut loose, &mut skipped);
-        assert_eq!(loose, Vec::<String>::new(), "{name}: not strict");
+        assert!(loose.is_empty(), "{name}: not strict at {loose:?}");
         let open: &[&str] = if name == "compose" {
             &["/properties/proposal/properties/sketch/anyOf/1"]
         } else {
@@ -1237,6 +1260,24 @@ fn the_operation_catalog_follows_the_mcp_tool_rules() {
         assert_eq!(skipped, open, "{name}");
     }
     assert_eq!(catalog_json().as_array().map(Vec::len), Some(SPECS.len()));
+}
+
+#[test]
+fn apply_schema_documents_the_history_and_abbreviation_rules() {
+    let schema = (spec("apply").input_schema)();
+    let properties = &schema["properties"];
+    assert!(
+        properties["edit"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("history_depth")
+    );
+    assert!(
+        properties["ids"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("an abbreviation member pulls in the whole abbreviation")
+    );
 }
 
 /// What a tool does to state, read against the MCP ToolAnnotations

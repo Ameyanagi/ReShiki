@@ -132,7 +132,7 @@ pub(super) fn mask_clip(points: &[Point], mask: &[Point], outside: bool) -> Vec<
     }
     out
 }
-fn contours(part: &Primitive) -> Vec<Vec<Point>> {
+pub(super) fn contours(part: &Primitive) -> Vec<Vec<Point>> {
     match part {
         Primitive::Polygon(p) => vec![p.clone()],
         Primitive::Path {

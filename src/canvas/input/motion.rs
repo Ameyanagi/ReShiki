@@ -1,6 +1,7 @@
 //! Cursor motion: advance the active gesture, otherwise report hover.
 
-use crate::canvas::hit::bond_text_at;
+use crate::canvas::hit::{SelectionTarget, bond_text_at};
+use crate::canvas::pick::CLICK_SLOP_PX;
 use crate::canvas::{Edit, Gesture, MoleculeCanvas, State, Tool};
 use iced::widget::canvas::Action;
 use iced::{Point, Rectangle, Vector};
@@ -16,6 +17,16 @@ impl MoleculeCanvas<'_> {
         was_inside: bool,
         pointer_moved: bool,
     ) -> Option<Action<Edit>> {
+        if matches!(
+            state.gesture,
+            Some(Gesture::Select { .. } | Gesture::Lasso { .. })
+        ) && let Some((SelectionTarget::Spectrum { .. }, start)) = state.selection_press
+            && point.is_none_or(|p| {
+                start.distance(Point::new(bounds.x + p.x, bounds.y + p.y)) >= CLICK_SLOP_PX
+            })
+        {
+            state.selection_press = None;
+        }
         if let Some(Gesture::Erase { last }) = &mut state.gesture {
             if self.tool != Tool::Erase {
                 state.gesture = None;
@@ -62,6 +73,15 @@ impl MoleculeCanvas<'_> {
         }
         if let Some(Gesture::Turn(turn)) = &mut state.gesture {
             turn.track(point?, state.modifiers.shift());
+        }
+        if let Some(Gesture::TurnPath(turn)) = &mut state.gesture {
+            turn.track(point?, state.modifiers.shift());
+        }
+        if let Some(Gesture::ScrubPath { id }) = state.gesture {
+            return Some(
+                self.scrub_path_animation(id, point?, bounds)
+                    .unwrap_or_else(|| Action::request_redraw().and_capture()),
+            );
         }
         if let Some(Gesture::Transform(drag)) = &mut state.gesture {
             drag.track_pointer(self.camera.world(point?, bounds), self.camera.zoom);

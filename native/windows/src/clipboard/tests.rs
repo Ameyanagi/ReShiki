@@ -44,6 +44,80 @@ fn html_clipboard_header_uses_utf8_byte_offsets_and_fragment_markers() {
 }
 
 #[test]
+fn file_copy_offers_native_hdrop_with_utf16_paths() {
+    use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+    for path in [
+        r"C:\Users\User\AppData\Local\Temp\ReShiki\molecule.glb",
+        r"\\server\models\日本語 🧪.stl",
+        r"\\?\C:\ReShiki\molecule.glb",
+    ] {
+        let formats = prepare_formats(
+            vec![Representation {
+                kind: "dev.reshiki.file-path".into(),
+                data: STANDARD.encode(path),
+                read_error: None,
+                embedded: None,
+                source: None,
+            }],
+            false,
+        )
+        .unwrap();
+        assert_eq!(formats.len(), 1);
+        let bytes = &formats[&15];
+        assert_eq!(
+            &bytes[..20],
+            &[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0]
+        );
+        let expected: Vec<_> = path
+            .encode_utf16()
+            .chain([0, 0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(&bytes[20..], expected);
+
+        let memory = Memory::new(bytes).unwrap();
+        let drop = HDROP(memory.0.0);
+        // SAFETY: Memory owns a live HGLOBAL containing the tested DROPFILES.
+        // DragQueryFileW only reads it and never takes ownership.
+        unsafe {
+            assert_eq!(DragQueryFileW(drop, u32::MAX, None), 1);
+            let length = DragQueryFileW(drop, 0, None) as usize;
+            let mut wide = vec![0; length + 1];
+            assert_eq!(DragQueryFileW(drop, 0, Some(&mut wide)) as usize, length);
+            assert_eq!(String::from_utf16(&wide[..length]).unwrap(), path);
+            assert_eq!(wide[length], 0);
+        }
+    }
+}
+
+#[test]
+fn file_copy_rejects_non_utf8_relative_and_nul_paths_before_writing() {
+    for path in [
+        b"molecule.glb".as_slice(),
+        br"C:molecule.stl".as_slice(),
+        br"\ReShiki\molecule.glb".as_slice(),
+        b"C:\\ReShiki\\molecule.glb\0C:\\other.stl".as_slice(),
+        b"C:\\ReShiki\\\xff.stl".as_slice(),
+    ] {
+        assert!(
+            prepare_formats(
+                vec![Representation {
+                    kind: "dev.reshiki.file-path".into(),
+                    data: STANDARD.encode(path),
+                    read_error: None,
+                    embedded: None,
+                    source: None,
+                }],
+                false,
+            )
+            .is_err(),
+            "Accepted invalid path: {path:?}"
+        );
+    }
+}
+
+#[test]
 fn rich_name_formats_map_to_registered_office_formats_without_entering_paste() {
     let html = "<span><i>N</i>-日本語</span>";
     let rtf = br"{\rtf1\ansi {\i N}-ethyl}";
@@ -189,6 +263,20 @@ fn real_clipboard_unicode_native_priority_and_invalid_write() {
                 source: None,
             }],
             false
+        )
+        .is_err()
+    );
+    assert!(
+        write(
+            vec![rep("dev.reshiki.file-path", br"C:molecule.glb")],
+            false
+        )
+        .is_err()
+    );
+    assert!(
+        write(
+            vec![rep("dev.reshiki.file-path", b"C:\\molecule.glb\0other.stl")],
+            false,
         )
         .is_err()
     );

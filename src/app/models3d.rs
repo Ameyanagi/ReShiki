@@ -10,10 +10,12 @@ use super::{App, Message, document_tab::TabId, inspector::Section};
 use crate::canvas::Edit;
 use iced::widget::{Space, canvas, column, row, slider, text};
 use iced::{Alignment, Element, Length, Task};
-use reshiki::document::Document;
-use reshiki::geometry::{
-    self, AtomProblem, Client, ForceField, ModelGeneration, Optimized, Prepared, Radical,
+use reshiki::calculation_model::{
+    models_overlap, prepare_replacement,
+    stages::{self, Build, Failure, Generated, UNNAMED_PARENT, radical_subject},
 };
+use reshiki::document::Document;
+use reshiki::geometry::{self, Client, ForceField, ModelGeneration, Optimized, Prepared};
 use reshiki::models3d::{
     self, Background, Display, Hydrogens, Labels, Layout, Look, Probability, Style,
 };
@@ -21,6 +23,7 @@ use std::sync::Arc;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) mod refine;
+mod selection;
 pub(in crate::app) mod thumbnail;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,19 +104,19 @@ pub(crate) struct Job {
     current: Key,
     display: Display,
     reaction: Option<u64>,
-    /// An existing model to replace, keeping its view at completion.
-    target: Option<usize>,
-    seed: i32,
-    pub(super) force_field: ForceField,
-    pub(super) prepared: Arc<Prepared>,
-    /// Why strict chemistry checks refused a model built in relaxed mode.
-    strict_error: Option<geometry::Error>,
-    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-    rough: Option<refine::Rough>,
+    build: Arc<Build>,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     refining: Option<refine::Refining>,
     started: iced::time::Instant,
     _handle: iced::task::Handle,
+}
+
+// The UI job owns the immutable build while geometry and refinement tasks run.
+impl std::ops::Deref for Job {
+    type Target = Build;
+    fn deref(&self) -> &Build {
+        &self.build
+    }
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
@@ -123,83 +126,12 @@ impl Job {
     }
 }
 
-/// A generated model and the models it can replace when its result is stored.
-pub(super) struct CalculationModel {
-    model: models3d::Model3d,
-    previous: Vec<models3d::Model3d>,
-    target: Option<usize>,
-}
-
-impl CalculationModel {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn notes(&self) -> &[String] {
-        &self.model.notes
-    }
-
-    pub(super) fn new(doc: &Document, mut model: models3d::Model3d, target: Option<usize>) -> Self {
-        let mut previous = Vec::new();
-        let mut position = None;
-        for (index, old) in doc.models.iter().enumerate() {
-            if models_overlap(&model, old) {
-                if target == Some(index) {
-                    position = Some(previous.len());
-                }
-                previous.push(old.clone());
-            }
-        }
-        if let Some(index) = target {
-            prepare_replacement(doc, index, &mut model);
-        }
-        Self {
-            model,
-            previous,
-            target: position,
-        }
-    }
-
-    pub(super) fn apply(&self, doc: &mut Document) -> bool {
-        let mut affected = doc
-            .models
-            .iter()
-            .enumerate()
-            .filter(|(_, old)| models_overlap(&self.model, old));
-        if !affected.clone().map(|(_, old)| old).eq(&self.previous) {
-            return false;
-        }
-        let index = self
-            .target
-            .and_then(|target| affected.nth(target).map(|(i, _)| i - target));
-        doc.models.retain(|old| !models_overlap(&self.model, old));
-        let index = index.unwrap_or(doc.models.len());
-        doc.models.insert(index, self.model.clone());
-        if self.previous.is_empty() && self.model.display == Display::Both {
-            models3d::set_display(doc, index, Display::Both);
-        }
-        models3d::require_version(doc);
-        true
-    }
-}
-
 pub(super) struct ModelFailure {
     epoch: u64,
     revision: u64,
     molecule: Vec<u64>,
     message: String,
     atom: Option<u64>,
-}
-
-struct Failure {
-    message: String,
-    atom: Option<u64>,
-}
-
-impl Failure {
-    fn other(error: impl std::fmt::Display) -> Self {
-        Self {
-            message: format!("Can't build a starting 3D structure: {error}"),
-            atom: None,
-        }
-    }
 }
 
 impl App {
@@ -298,20 +230,20 @@ impl App {
         if let Err(reason) = self.model_job_applies(&job) {
             return self.xtb_model_finished(key, Some(reason));
         }
-        let model = result.map_err(Failure::other).and_then(|optimized| {
-            job.prepared
-                .model(&optimized)
-                .map(|model| (model, optimized))
-                .map_err(|error| build_failure(&error))
+        let generated = result.map_err(Failure::other).and_then(|optimized| {
+            job.generated(&self.tab.doc, &optimized)
+                .map(|model| (model, optimized.force_field))
         });
-        let named = match model {
-            Ok((model, optimized)) => {
-                let field = optimized.force_field;
-                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-                if refine::needed(&job, field) {
-                    return self.start_model_refinement(job, model, &optimized);
-                }
-                self.model_succeeded(&job, model, force_field_caution(&job, field))
+        let named = match generated {
+            Ok((Generated::Model(model), field)) => self.model_succeeded(&job, model, field, None),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            Ok((Generated::Refine(Some(refinement)), _)) => {
+                return self.start_model_refinement(job, refinement);
+            }
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            Ok((Generated::Refine(None), _)) => {
+                self.record_model_failure(vec![], Failure::no_atoms_to_refine());
+                return self.xtb_model_finished(key, None);
             }
             Err(failure) => {
                 self.record_model_failure(job.prepared.ids().to_vec(), failure);
@@ -341,27 +273,18 @@ impl App {
         &mut self,
         job: &Job,
         mut model: models3d::Model3d,
-        notes: impl IntoIterator<Item = String>,
+        field: ForceField,
+        refinement: Option<String>,
     ) -> Task<Message> {
         let ids = job.prepared.ids();
         self.tab
             .model_failure
             .take_if(|failure| failure.molecule.iter().any(|id| ids.contains(id)));
-        model.seed = job.seed;
-        let radical = radical_subject(job.prepared.radicals())
-            .map(|who| format!("{who}: start built from {UNNAMED_PARENT}, added H removed"));
-        let name_parent = radical.is_some();
-        // The model keeps how it was built, through Undo, files and any
-        // calculation that starts from it.
-        model.notes = notes
-            .into_iter()
-            .chain(radical)
-            .map(|note| model_note(&note))
-            .take(16)
-            .collect();
+        job.finish(&mut model, field, refinement);
+        let name_parent = !job.prepared.radicals().is_empty();
         let notes = model.notes.clone();
         if job.reaction.is_some() {
-            let model = CalculationModel::new(&self.tab.doc, model, job.target);
+            let model = job.stage(&self.tab.doc, model);
             self.xtb_stage_model(job.key, model);
         } else if let Some(index) = job.target {
             self.replace_model(index, model);
@@ -540,6 +463,16 @@ impl App {
 
     /// The selected molecule and the index of its model, if it has one.
     pub(super) fn selected_model(&self) -> Option<(Vec<u64>, Option<usize>)> {
+        if let Some(atom) = self.selected_model_view() {
+            let (index, model) = self
+                .tab
+                .doc
+                .models
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.contains(atom))?;
+            return Some((model.linked_ids(&self.tab.doc), Some(index)));
+        }
         let atoms = models3d::selected_molecule(&self.tab.doc, &self.tab.selected)?;
         let members: std::collections::HashSet<_> = atoms.iter().copied().collect();
         let index = self
@@ -599,14 +532,26 @@ impl App {
     pub(super) fn model_edit(&mut self, edit: Edit) {
         let before = self.tab.doc.clone();
         match edit {
+            Edit::MoveModelView(atom, delta) => {
+                if self.model_view_atoms(atom).is_none() {
+                    return;
+                }
+                models3d::translate(&mut self.tab.doc, &[atom], delta);
+                if self.tab.doc != before {
+                    self.select_model_view(atom);
+                }
+            }
             Edit::ModelView { atoms, rotation } => {
                 if let Some(id) = atoms.first() {
                     models3d::set_rotation(&mut self.tab.doc, *id, rotation);
                 }
             }
             Edit::ResizeModels { ids, pivot, scale } => {
+                let selected_view = self.selected_model_view();
                 models3d::resize(&mut self.tab.doc, &ids, pivot, scale);
-                self.tab.selected = ids;
+                if selected_view.is_none() {
+                    self.tab.selected = ids;
+                }
             }
             _ => return,
         }
@@ -695,81 +640,31 @@ impl App {
         if !self.idle() {
             return Task::none();
         }
-        let Some((_, Some(index))) = self.selected_model() else {
+        let Some((atoms, Some(index))) = self.selected_model() else {
             return Task::none();
         };
         let Some(generation) = ModelGeneration::for_model(&self.tab.doc, index, fresh) else {
             return Task::none();
         };
-        self.regenerate_saved_model(generation, None)
+        self.generate_model(atoms, Display::Both, generation, None)
     }
 
-    /// A model for a calculation on `atoms`: a new one shown with the
-    /// drawing, or an Update of an out-of-date one. Starts nothing on error;
-    /// the status says why.
-    pub(super) fn model_for_calculation(
-        &mut self,
-        atoms: Vec<u64>,
-        reaction: Option<u64>,
-    ) -> Task<Message> {
-        let Some(generation) = ModelGeneration::for_calculation(&self.tab.doc, &atoms) else {
-            return Task::none();
-        };
-        match generation.target {
-            Some(_) => self.regenerate_saved_model(generation, reaction),
-            None => self.generate_model(atoms, Display::Both, generation, reaction),
-        }
-    }
-
-    fn regenerate_saved_model(
-        &mut self,
-        generation: ModelGeneration,
-        reaction: Option<u64>,
-    ) -> Task<Message> {
-        let Some(index) = generation.target else {
-            return Task::none();
-        };
-        let Some(model) = self.tab.doc.models.get(index) else {
-            return Task::none();
-        };
-        let atoms = model.chemistry_ids(&self.tab.doc);
-        if atoms.first().is_some_and(|id| {
-            reshiki::molecule_names::component(&self.tab.doc, *id).len() != atoms.len()
-        }) || self.tab.doc.models.iter().any(|other| {
-            other.linked_atoms.iter().any(|id| atoms.contains(id))
-                && other.linked_atoms.iter().any(|id| !atoms.contains(id))
-        }) {
-            self.status = "No 3D model: the source must be one connected structure".into();
-            self.error = true;
-            return Task::none();
-        }
-        self.generate_model(atoms, model.display, generation, reaction)
-    }
-
-    fn generate_model(
+    pub(super) fn generate_model(
         &mut self,
         atoms: Vec<u64>,
         display: Display,
         generation: ModelGeneration,
         reaction: Option<u64>,
     ) -> Task<Message> {
-        let ModelGeneration {
-            target,
-            force_field,
-            seed,
-        } = generation;
-        if target.is_some()
-            && self
-                .tab
-                .doc
-                .models
-                .iter()
-                .any(|model| model.is_file_derived() && atoms.iter().any(|id| model.contains(*id)))
-        {
-            self.status = "No 3D model: the structure has geometry from a file".into();
-            self.error = true;
-            return Task::none();
-        }
+        let (atoms, display) = match stages::source(&self.tab.doc, atoms, display, generation) {
+            Ok(Some(source)) => source,
+            Ok(None) => return Task::none(),
+            Err(reason) => {
+                self.status = reason.into();
+                self.error = true;
+                return Task::none();
+            }
+        };
         self.tab
             .model_failure
             .take_if(|failure| failure.molecule.iter().any(|id| atoms.contains(id)));
@@ -784,8 +679,8 @@ impl App {
                         atoms, model, display, generation, reaction,
                     );
                 }
-                model.seed = seed;
-                if let Some(index) = target {
+                model.seed = generation.seed;
+                if let Some(index) = generation.target {
                     self.replace_model(index, model);
                 } else {
                     self.add_model(model, display);
@@ -794,8 +689,8 @@ impl App {
             }
             Ok(None) => {}
             Err(error) => {
-                self.record_model_failure(atoms, build_failure(&error));
-                return if target.is_none() {
+                self.record_model_failure(atoms, Failure::other(error.to_string()));
+                return if generation.target.is_none() {
                     iced::widget::operation::snap_to(
                         "inspector-content",
                         iced::widget::operation::RelativeOffset::END,
@@ -805,24 +700,13 @@ impl App {
                 };
             }
         }
-        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        let mut rough = None;
-        let prepared = prepare(&self.tab.doc, &atoms).and_then(|(prepared, strict_error)| {
-            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-            let prepared = refine::prepare(prepared, &mut rough)?;
-            #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
-            prepared.check_generation()?;
-            Ok((prepared, strict_error))
-        });
-        let (prepared, strict_error) = match prepared {
-            Ok((prepared, strict_error)) => {
-                (Arc::new(prepared.without_retained_depth()), strict_error)
-            }
-            Err(error) => {
-                self.record_model_failure(atoms, build_failure(&error));
+        let build = match Build::prepare(&self.tab.doc, &atoms, generation) {
+            Ok(build) => Arc::new(build),
+            Err(failure) => {
+                self.record_model_failure(atoms, failure);
                 // A new model's Structure is the last section of Properties,
                 // in the tab in front: show the next step.
-                return if target.is_none() {
+                return if generation.target.is_none() {
                     iced::widget::operation::snap_to(
                         "inspector-content",
                         iced::widget::operation::RelativeOffset::END,
@@ -832,14 +716,14 @@ impl App {
                 };
             }
         };
-        let who = radical_subject(prepared.radicals());
+        let who = radical_subject(build.prepared.radicals());
         self.tab.model_serial = self.tab.model_serial.wrapping_add(1);
         let key = self.model_key();
-        let request = prepared.clone();
+        let request = build.clone();
         let (task, handle) = Task::perform(
             async move {
-                Client::default()
-                    .generate_seeded(&request, force_field, seed)
+                request
+                    .generate(&Client::default())
                     .await
                     .map(Arc::new)
                     .map_err(|error| error.to_string())
@@ -853,13 +737,13 @@ impl App {
         }
         self.status = if let Some(who) = who {
             format!("{who} · Building the 3D start from its closed-shell parent…")
-        } else if strict_error.is_some() {
+        } else if build.relaxed() {
             "Generating an approximate 3D model · relaxed checks".into()
         } else {
-            format!("Generating 3D model · {}", force_field.name())
+            format!("Generating 3D model · {}", build.force_field.name())
         };
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        if let Some(rough) = &rough {
+        if let Some(rough) = &build.rough {
             self.status = rough.status();
         }
         self.tab.model_job = Some(Job {
@@ -867,13 +751,7 @@ impl App {
             current: key,
             display,
             reaction,
-            target,
-            seed,
-            force_field,
-            prepared,
-            strict_error,
-            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-            rough,
+            build,
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             refining: None,
             started: iced::time::Instant::now(),
@@ -1592,7 +1470,11 @@ impl App {
 impl App {
     /// Style, look and view of the selected molecule's model while it is shown.
     pub(super) fn model_section(&self) -> Option<Element<'_, Message>> {
-        let model = self.selected_existing_model()?;
+        if self.tab.doc.models.is_empty() {
+            return None;
+        }
+        let index = self.selected_model()?.1?;
+        let model = self.tab.doc.models.get(index)?;
         if model.display == Display::TwoD {
             return None;
         }
@@ -1693,7 +1575,11 @@ impl App {
             .spacing(4)
             .into()
         };
-        let mut body = column![field("Style", styles.into())].spacing(10);
+        let mut body = column![].spacing(10);
+        if let Some(controls) = self.cube_controls(index, enabled && !stale, false) {
+            body = body.push(controls);
+        }
+        body = body.push(field("Style", styles.into()));
         if model.style == Style::Ellipsoids {
             body = body.push(field(
                 "Probability",
@@ -1802,7 +1688,7 @@ impl App {
             field(
                 "Background",
                 segments(vec![
-                    background(Background::None, "none", "No background", "None"),
+                    background(Background::None, "none", "Transparent", "Transparent"),
                     background(
                         Background::Card,
                         "card",
@@ -1926,217 +1812,6 @@ fn crystal_controls(
     .into()
 }
 
-fn models_overlap(model: &models3d::Model3d, old: &models3d::Model3d) -> bool {
-    model.linked_atoms.iter().any(|id| old.contains(*id))
-}
-
-fn prepare_replacement(doc: &Document, index: usize, model: &mut models3d::Model3d) -> bool {
-    let Some(old) = doc.models.get(index) else {
-        return false;
-    };
-    align_conformer(model, old, &old.linked_ids(doc));
-    model.display = old.display;
-    model.rotation = old.rotation;
-    model.offset = old.offset;
-    model.size = old.size;
-    model.style = old.style;
-    model.look = old.look;
-    model.show_hydrogens = old.show_hydrogens;
-    model.labels = old.labels;
-    model.depth_fade = old.depth_fade;
-    model.perspective = old.perspective;
-    model.copy_opacity = old.copy_opacity;
-    model.background = old.background;
-    model.layout = old.layout;
-    model.drawn = models3d::Drawn::combined(
-        doc,
-        model,
-        std::iter::once(old).chain(
-            doc.models
-                .iter()
-                .enumerate()
-                .filter(|(i, other)| *i != index && models_overlap(model, other))
-                .map(|(_, other)| other),
-        ),
-    );
-    if old.linked_ids(doc) != model.linked_ids(doc)
-        && let Some(origin) = models3d::frame_origin(doc, old)
-        && let Some(now) = models3d::frame_origin(doc, model)
-    {
-        model.offset = model.offset.offset(origin.x - now.x, origin.y - now.y);
-    }
-    true
-}
-
-/// Least-squares proper rotation from the new conformer onto the old one.
-/// The 3×3 covariance SVD uses a Jacobi eigensolve of HᵀH; two independent
-/// axes determine a proper rotation, while a line gets its shortest turn.
-fn align_conformer(model: &mut models3d::Model3d, old: &models3d::Model3d, live: &[u64]) {
-    type V = [f64; 3];
-    let at = |v: V, i| v.get(i).copied().unwrap_or_default();
-    let entry = |matrix: [V; 3], i, j| matrix.get(i).map_or(0., |row| at(*row, j));
-    let dot = |a: V, b: V| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
-    let sub = |a: V, b: V| std::array::from_fn(|i| at(a, i) - at(b, i));
-    let cross = |a: V, b: V| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
-    let unit = |a: V| {
-        let n = dot(a, a).sqrt();
-        a.map(|x| x / n)
-    };
-    let old_sources = old.geometry_sources();
-    let pairs: Vec<_> = model
-        .geometry_sources()
-        .into_iter()
-        .zip(&model.atoms)
-        .filter_map(|(id, atom)| {
-            let id = id.filter(|id| live.contains(id))?;
-            let previous = old_sources.iter().position(|source| *source == Some(id))?;
-            Some((
-                atom.xyz.map(f64::from),
-                old.atoms.get(previous)?.xyz.map(f64::from),
-            ))
-        })
-        .collect();
-    if pairs.is_empty() {
-        return;
-    }
-    let mean = |side: bool| -> V {
-        std::array::from_fn(|i| {
-            pairs
-                .iter()
-                .map(|(a, b)| at(if side { *b } else { *a }, i))
-                .sum::<f64>()
-                / pairs.len() as f64
-        })
-    };
-    let (from, to) = (mean(false), mean(true));
-    let mut h = [[0.; 3]; 3];
-    for (a, b) in &pairs {
-        let (a, b) = (sub(*a, from), sub(*b, to));
-        for (row, a) in h.iter_mut().zip(a) {
-            for (value, b) in row.iter_mut().zip(b) {
-                *value += a * b;
-            }
-        }
-    }
-    let mut eigen: [V; 3] = std::array::from_fn(|i| {
-        std::array::from_fn(|j| h.iter().map(|row| at(*row, i) * at(*row, j)).sum())
-    });
-    let mut axes = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
-    for _ in 0..32 {
-        let Some((p, q)) = [(0, 1), (0, 2), (1, 2)]
-            .into_iter()
-            .max_by(|(p, q), (r, s)| {
-                entry(eigen, *p, *q)
-                    .abs()
-                    .total_cmp(&entry(eigen, *r, *s).abs())
-            })
-        else {
-            break;
-        };
-        if entry(eigen, p, q).abs() <= 1e-14 * (eigen[0][0] + eigen[1][1] + eigen[2][2]).max(1e-30)
-        {
-            break;
-        }
-        let angle = 0.5 * (2. * entry(eigen, p, q)).atan2(entry(eigen, q, q) - entry(eigen, p, p));
-        let (s, c) = angle.sin_cos();
-        let turn = |row: &mut V| {
-            let (a, b) = (at(*row, p), at(*row, q));
-            if let Some(value) = row.get_mut(p) {
-                *value = c * a - s * b;
-            }
-            if let Some(value) = row.get_mut(q) {
-                *value = s * a + c * b;
-            }
-        };
-        for row in &mut eigen {
-            turn(row);
-        }
-        let Some((a, b)) = eigen.get(p).copied().zip(eigen.get(q).copied()) else {
-            break;
-        };
-        if let Some(row) = eigen.get_mut(p) {
-            *row = std::array::from_fn(|j| c * at(a, j) - s * at(b, j));
-        }
-        if let Some(row) = eigen.get_mut(q) {
-            *row = std::array::from_fn(|j| s * at(a, j) + c * at(b, j));
-        }
-        for row in &mut axes {
-            turn(row);
-        }
-    }
-    let mut order = [0, 1, 2];
-    order.sort_by(|i, j| entry(eigen, *j, *j).total_cmp(&entry(eigen, *i, *i)));
-    let mut rotation = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
-    if entry(eigen, order[0], order[0]) > 1e-20 {
-        let v0 = axes.map(|row| at(row, order[0]));
-        let u0 = unit(h.map(|row| dot(row, v0)));
-        if entry(eigen, order[1], order[1]) > 1e-12 * entry(eigen, order[0], order[0]) {
-            let v1 = axes.map(|row| at(row, order[1]));
-            let u1 = h.map(|row| dot(row, v1));
-            let u1 = unit(sub(u1, u0.map(|x| x * dot(u0, u1))));
-            let (u2, v2) = (cross(u0, u1), cross(v0, v1));
-            rotation = std::array::from_fn(|i| {
-                std::array::from_fn(|j| {
-                    at(v0, i) * at(u0, j) + at(v1, i) * at(u1, j) + at(v2, i) * at(u2, j)
-                })
-            });
-        } else {
-            // One point supplies translation only. A line has no unique roll;
-            // choose the shortest turn, with a stable axis for a half-turn.
-            let cosine = dot(u0, v0).clamp(-1., 1.);
-            let axis = cross(u0, v0);
-            if cosine < -1. + 1e-10 {
-                let i = (0..3)
-                    .min_by(|i, j| at(u0, *i).abs().total_cmp(&at(u0, *j).abs()))
-                    .unwrap_or_default();
-                let axis = unit(cross(
-                    u0,
-                    std::array::from_fn(|j| if i == j { 1. } else { 0. }),
-                ));
-                rotation = std::array::from_fn(|i| {
-                    std::array::from_fn(|j| {
-                        2. * at(axis, i) * at(axis, j) - if i == j { 1. } else { 0. }
-                    })
-                });
-            } else {
-                let skew = [
-                    [0., -axis[2], axis[1]],
-                    [axis[2], 0., -axis[0]],
-                    [-axis[1], axis[0], 0.],
-                ];
-                rotation = std::array::from_fn(|i| {
-                    std::array::from_fn(|j| {
-                        (if i == j { 1. } else { 0. })
-                            + entry(skew, i, j)
-                            + (0..3)
-                                .map(|k| entry(skew, i, k) * entry(skew, k, j))
-                                .sum::<f64>()
-                                / (1. + cosine)
-                    })
-                });
-            }
-        }
-    }
-    let place = |xyz: [f32; 3]| {
-        let xyz = sub(xyz.map(f64::from), from);
-        std::array::from_fn(|i| {
-            (rotation.get(i).map_or(0., |row| dot(*row, xyz)) + at(to, i)) as f32
-        })
-    };
-    for atom in &mut model.atoms {
-        atom.xyz = place(atom.xyz);
-    }
-    for hydrogen in &mut model.hydrogens {
-        hydrogen.xyz = place(hydrogen.xyz);
-    }
-}
-
 fn fold_imported_model_hydrogens(doc: &mut Document, index: usize, model: &models3d::Model3d) {
     if model.is_file_derived()
         && model.cell.is_none()
@@ -2165,7 +1840,7 @@ fn subtitle(job: Option<&Job>, model: Option<&models3d::Model3d>) -> String {
         let field = job.force_field;
         return if !job.prepared.radicals().is_empty() {
             format!("Generating the conformer · closed-shell parent, then {field}")
-        } else if job.strict_error.is_some() {
+        } else if job.relaxed() {
             "Generating an approximate conformer · relaxed checks".into()
         } else {
             format!("Generating the conformer · ETKDG, then {field}")
@@ -2178,7 +1853,7 @@ fn subtitle(job: Option<&Job>, model: Option<&models3d::Model3d>) -> String {
     format!("{} · Chemistry and atom IDs stay the same", name(style))
 }
 
-fn name(style: Style) -> &'static str {
+pub(in crate::app) fn name(style: Style) -> &'static str {
     match style {
         Style::BallStick => "Ball & stick",
         Style::Stick => "Stick",
@@ -2240,110 +1915,6 @@ impl App {
             .as_ref()
             .map(|job| job.prepared.ids().to_vec())
             .unwrap_or_default()
-    }
-}
-
-/// Keep the reason for showing an approximate model when relaxed preparation succeeds.
-fn prepare(
-    doc: &Document,
-    atoms: &[u64],
-) -> Result<(Prepared, Option<geometry::Error>), geometry::Error> {
-    match Prepared::starting(doc, atoms, geometry::Mode::Strict) {
-        Ok(prepared) => Ok((prepared, None)),
-        Err(strict) => Prepared::starting(doc, atoms, geometry::Mode::Relaxed)
-            .map(|prepared| (prepared, Some(strict))),
-    }
-}
-
-fn element_name(symbol: &str) -> String {
-    super::command_palette::catalog::element_name(symbol)
-        .unwrap_or_else(|| if symbol == "*" { "wildcard" } else { symbol }.into())
-        .to_lowercase()
-}
-
-/// A build note as a saved model note may be: one line of at most 512 bytes.
-fn model_note(note: &str) -> String {
-    let mut note: String = note
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    if note.len() > 512 {
-        let mut end = 509;
-        while !note.is_char_boundary(end) {
-            end -= 1;
-        }
-        note.truncate(end);
-        note.push('…');
-    }
-    note
-}
-
-fn force_field_caution(job: &Job, field: ForceField) -> Option<String> {
-    match &job.strict_error {
-        Some(geometry::Error::Atom {
-            symbol,
-            problem: AtomProblem::NoMmffParameters,
-            ..
-        }) => Some(format!(
-            "Approximate {field} model · MMFF has no parameters for {symbol} ({})",
-            element_name(symbol)
-        )),
-        Some(_) => Some(format!("Approximate {field} model · relaxed checks")),
-        None if field != job.force_field => Some(format!(
-            "{field} used: no {} parameters for this molecule",
-            job.force_field
-        )),
-        None => None,
-    }
-}
-
-fn build_failure(error: &geometry::Error) -> Failure {
-    let geometry::Error::Atom {
-        atom,
-        symbol,
-        problem,
-        ..
-    } = error
-    else {
-        return Failure::other(error);
-    };
-    let name = element_name(symbol);
-    let sentence = match problem {
-        AtomProblem::NoMmffParameters | AtomProblem::NoParameters => {
-            "The force field has no parameters for it".into()
-        }
-        AtomProblem::WrongShape { bonds } => {
-            let noun = if *bonds == 1 { "bond" } else { "bonds" };
-            format!("The force field gives {name} with {bonds} {noun} the wrong shape")
-        }
-        AtomProblem::Query => "It is a query atom; give it an element".into(),
-        AtomProblem::OutOfRange => "Its charge, isotope or hydrogen count is out of range".into(),
-    };
-    Failure {
-        message: format!("Can't build a starting 3D structure for {symbol} ({name}). {sentence}."),
-        atom: Some(*atom),
-    }
-}
-
-/// Replaced by the parent's IUPAC name once naming answers.
-const UNNAMED_PARENT: &str = "its closed-shell parent";
-
-fn radical_subject(radicals: &[Radical]) -> Option<String> {
-    match radicals {
-        [] => None,
-        [radical] if radical.electrons == 1 => Some(format!("{} is a radical", radical.label)),
-        // Two electrons on one atom may be a singlet or a triplet.
-        [radical] => Some(format!(
-            "{} has {} nonbonding electrons",
-            radical.label, radical.electrons
-        )),
-        _ => {
-            let labels: Vec<_> = radicals
-                .iter()
-                .map(|radical| radical.label.as_str())
-                .collect();
-            Some(format!("{} are radical centers", labels.join(", ")))
-        }
     }
 }
 

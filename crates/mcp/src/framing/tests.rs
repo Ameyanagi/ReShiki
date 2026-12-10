@@ -641,6 +641,8 @@ impl Harness {
             limits,
             Log::silent(),
             Some(on_cancel),
+            None,
+            Duration::ZERO,
         );
         let seen = Arc::new(AtomicUsize::new(0));
         let initialized = Arc::new(AtomicUsize::new(0));
@@ -1003,6 +1005,8 @@ fn the_writer_refuses_multi_line_messages_and_completes_their_slot() {
         Limits::default(),
         Log::silent(),
         None,
+        None,
+        Duration::ZERO,
     );
     assert_eq!(tracker.admit(&Key::Int(1), 8), Admit::Ok);
     let refused = Outbound {
@@ -1029,6 +1033,53 @@ fn the_writer_refuses_multi_line_messages_and_completes_their_slot() {
 }
 
 #[test]
+fn the_writer_sends_the_withheld_line_in_place_of_an_answer() {
+    let sink = Sink::default();
+    let writer_sink = sink.clone();
+    let withhold: Withhold = Arc::new(|key: &Key| {
+        (*key == Key::Int(1))
+            .then(|| br#"{"jsonrpc":"2.0","id":1,"result":{"withheld":true}}"#.to_vec())
+    });
+    let Connection {
+        inbound,
+        outbound,
+        tracker,
+        status,
+        writer,
+    } = start(
+        Cursor::new(Vec::new()),
+        move || writer_sink,
+        Limits::default(),
+        Log::silent(),
+        None,
+        Some(withhold),
+        Duration::ZERO,
+    );
+    for id in [1, 2] {
+        assert_eq!(tracker.admit(&Key::Int(id), 8), Admit::Ok);
+        let line = format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#);
+        outbound
+            .blocking_send(Outbound {
+                key: Some(Key::Int(id)),
+                line: line.into_bytes(),
+            })
+            .unwrap();
+    }
+    drop(outbound);
+    assert!(writer.wait(TIMEOUT));
+    assert_eq!(
+        sink.lines(),
+        [
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"withheld": true}}),
+            json!({"jsonrpc": "2.0", "id": 2, "result": {}}),
+        ]
+    );
+    assert_eq!(tracker.outstanding(), 0);
+    drop(inbound);
+    wait_until("end of input", || status.eof());
+}
+
+#[test]
 fn a_failed_closing_flush_is_a_writer_failure() {
     let sink = Sink {
         flush_fails: true,
@@ -1046,6 +1097,8 @@ fn a_failed_closing_flush_is_a_writer_failure() {
         Limits::default(),
         Log::silent(),
         None,
+        None,
+        Duration::ZERO,
     );
     // Nothing is queued, so only the closing flush runs.
     drop(outbound);

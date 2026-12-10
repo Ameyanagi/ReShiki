@@ -235,6 +235,7 @@ fn insert_fragment(doc: &Document, id: u64, fragment: &Document) -> Result<Docum
             a.display.set_variable(None);
             a.text_style = anchor.text_style.clone();
             a.map_num = anchor.map_num;
+            a.map_origin = anchor.map_origin;
             a.depth = anchor.depth;
             a.marks = anchor.marks.clone();
         }

@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-needle-valve-1-8",
-  "revision": 1,
+  "revision": 2,
   "family": "gas-needle-valve",
   "variant": {
     "connection": "1/8 in compression"
@@ -149,7 +149,7 @@
       "id": "inlet-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-12.4 4.88 L-13.36 4.16 L-14.32 4.88 L-15.28 4.16 M-12.4 -4.88 L-13.36 -4.16 L-14.32 -4.88 L-15.28 -4.16",
       "when": {
         "view": [
@@ -157,25 +157,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "inlet-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-13.2 5.76 L-17.6 5.76 L-18.64 4.72 L-14 4.72 Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "outlet-neck",
@@ -300,7 +281,7 @@
       "id": "outlet-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M12.4 -4.88 L13.36 -4.16 L14.32 -4.88 L15.28 -4.16 M12.4 4.88 L13.36 4.16 L14.32 4.88 L15.28 4.16",
       "when": {
         "view": [
@@ -308,25 +289,6 @@
         ]
       },
       "depth": 5
-    },
-    {
-      "id": "outlet-nut-highlight",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M13.2 -5.76 L17.6 -5.76 L18.64 -4.72 L14 -4.72 Z",
-      "color": [
-        242,
-        245,
-        247
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "depth": 4,
-      "style": "shaded"
     },
     {
       "id": "inlet-exterior-back-seam",
@@ -415,25 +377,6 @@
           "section"
         ]
       }
-    },
-    {
-      "id": "body-upper-face",
-      "layer": "front",
-      "material": "metal",
-      "role": "fill",
-      "path": "M-8.4 -7.04L8.4 -7.04L9.36 -6.08L-9.36 -6.08Z",
-      "depth": 1,
-      "color": [
-        237,
-        242,
-        245
-      ],
-      "when": {
-        "view": [
-          "exterior"
-        ]
-      },
-      "style": "shaded"
     },
     {
       "id": "body-seams",
@@ -542,7 +485,7 @@
       "id": "packing-section-rings",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-1.76 -12.64L-1.08 -12.64M1.08 -12.64L1.76 -12.64M-1.76 -11.52L-1.08 -11.52M1.08 -11.52L1.76 -11.52",
       "depth": 5,
       "when": {
@@ -629,7 +572,7 @@
       "id": "stem-section-thread",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-0.96 -16.16L0.96 -16.8M-0.96 -14.72L0.96 -15.36M-0.96 -13.28L0.96 -13.92M-0.96 -11.84L0.96 -12.48M-0.96 -10.4L0.96 -11.04M-0.96 -8.96L0.96 -9.6",
       "depth": 7,
       "when": {
@@ -654,21 +597,6 @@
       "part": "handle"
     },
     {
-      "id": "handwheel-highlight",
-      "layer": "front",
-      "material": "plastic",
-      "role": "fill",
-      "path": "M-5.44 -24.96L5.44 -24.96L5.44 -24.24L-5.44 -24.24Z",
-      "depth": 7,
-      "color": [
-        91,
-        105,
-        119
-      ],
-      "part": "handle",
-      "style": "shaded"
-    },
-    {
       "id": "handwheel-grip",
       "layer": "front",
       "material": "ink",
@@ -681,7 +609,7 @@
       "id": "section-material-hatching",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
+      "role": "fine",
       "path": "M-8 -6.24L-6.64 -4.88M-6.4 -6.24L-5.04 -4.88M6.4 -6.24L7.76 -4.88M-4.64 5.68L-3.68 6.64M-2.24 5.68L-1.28 6.64M0.16 5.68L1.12 6.64M2.56 5.68L3.52 6.64M5.6 4.48L7.2 6.08",
       "depth": 3,
       "when": {

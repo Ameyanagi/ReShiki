@@ -286,15 +286,4 @@ mod tests;
 
 /// The status after an element change on a crystal site that kept its ion's
 /// charge, such as "Br−: charge kept".
-pub(in crate::app) fn charge_kept_status(element: &str, charge: i32) -> String {
-    let amount = charge.unsigned_abs();
-    format!(
-        "{element}{}{}: charge kept · Edit atom label to change it",
-        if amount > 1 {
-            amount.to_string()
-        } else {
-            String::new()
-        },
-        if charge > 0 { "+" } else { "−" }
-    )
-}
+pub(in crate::app) use reshiki::atom_text::charge_kept_status;

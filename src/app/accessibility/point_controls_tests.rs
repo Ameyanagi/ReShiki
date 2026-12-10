@@ -806,7 +806,7 @@ async fn pen_continue_native_activation_preserves_select_and_edit_points_targets
 #[tokio::test]
 #[ignore = "Opt-in real selected-graphic keyboard and accessibility regression"]
 async fn selected_arc_and_curve_point_controls_are_reachable_and_exit_without_editing() {
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new(size).await;
         for kind in [GraphicKind::Arc, GraphicKind::Curve, GraphicKind::Path] {
             ui.cache = Cache::new();
@@ -921,7 +921,7 @@ async fn selected_width_fields_publish_units_and_apply_one_undo_step() {
     use crate::app::arrows::{Action, Field};
     use reshiki::document::Document;
 
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new(size).await;
         for selected in [vec![10], vec![1, 2, 3, 10, 20]] {
             ui.cache = Cache::new();
@@ -1035,7 +1035,7 @@ async fn selected_width_fields_publish_units_and_apply_one_undo_step() {
 async fn path_head_fields_publish_ids_and_support_native_edits() {
     use crate::app::graphics::{Action, HeadField};
 
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new(size).await;
         for kind in [GraphicKind::Curve, GraphicKind::Path] {
             ui.cache = Cache::new();
@@ -1121,7 +1121,7 @@ async fn path_head_fields_publish_ids_and_support_native_edits() {
 #[tokio::test]
 #[ignore = "Opt-in real Help open/close focus and input-selection regression"]
 async fn help_returns_keyboard_focus_and_preserves_the_underlying_input_selection() {
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new(size).await;
         let mut app = selected_graphic(GraphicKind::Arc, size);
         let drawing = app.tab.doc.clone();
@@ -1244,7 +1244,7 @@ async fn help_returns_keyboard_focus_and_preserves_the_underlying_input_selectio
 async fn changed_popovers_keep_the_keyboard_opener_focused_after_closing() {
     use crate::app::{InspectorTab, inspector};
 
-    for size in [Size::new(1280., 820.), Size::new(1040., 680.)] {
+    for size in [Size::new(1280., 820.), crate::MIN_DESKTOP_SIZE] {
         let mut ui = Ui::new(size).await;
         for popup in ["import", "export", "arrange"] {
             ui.cache = Cache::new();

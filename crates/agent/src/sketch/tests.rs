@@ -1,4 +1,42 @@
 use super::*;
+
+#[test]
+fn sketch_bond_displays_use_the_partial_bond_presets() {
+    use crate::bonds::BondPreset;
+
+    for (order, display, preset) in [
+        (7, "plain", BondPreset::DashedDouble),
+        (7, "dashed", BondPreset::DoubleDashed),
+        (2, "plain", BondPreset::Double),
+    ] {
+        let sketch: Sketch = serde_json::from_value(json!({
+            "atoms": [
+                {"element": "C", "x": 0, "y": 0, "charge": 0, "isotope": 0, "hydrogens": 0},
+                {"element": "C", "x": 1, "y": 0, "charge": 0, "isotope": 0, "hydrogens": 0}
+            ],
+            "bonds": [{"a": 0, "b": 1, "order": order, "display": display}],
+            "shapes": []
+        }))
+        .unwrap();
+        let doc = sketch.render(&DrawingSettings::default()).unwrap();
+        if preset == BondPreset::DashedDouble {
+            let xml = crate::exchange::drawing::write(&doc, Default::default()).unwrap();
+            assert!(xml.contains("Order=\"1.5\""), "{xml}");
+            assert!(xml.contains("Display2=\"Dash\""), "{xml}");
+            let reopened = crate::chemistry::cdxml::import_cdxml(&xml)
+                .unwrap()
+                .document;
+            assert_eq!(reopened.bonds[0].order, 7);
+            assert_eq!(BondPreset::of(&reopened.bonds[0]), Some(preset));
+        }
+        assert_eq!(
+            BondPreset::of(&doc.bonds[0]),
+            Some(preset),
+            "order {order}, display {display}"
+        );
+    }
+}
+
 fn sandwich() -> Sketch {
     let mut atoms = vec![Atom {
         color: None,
@@ -256,7 +294,7 @@ fn two_sided_abbreviations_preserve_both_sketch_attachment_indices() {
     let group = &document.abbreviations[0];
     assert_eq!(group.anchor, 2);
     assert_eq!(group.exit, Some(3));
-    assert_eq!(document.file_version(), crate::document::RESIDUE_GROUPS);
+    assert_eq!(document.file_version(), crate::document::MULTI_NODE_ARROWS);
     for exit in [1, 3, 4] {
         sketch.abbreviations[0].exit = Some(exit);
         assert!(sketch.validate().is_err(), "exit {exit}");

@@ -233,3 +233,63 @@ async fn properties_leave_atom_maps_out_of_the_molecule_smiles() {
         .unwrap();
     assert_eq!(analysis.smiles, "CCO");
 }
+
+#[tokio::test]
+#[ignore = "Opt-in renderer selection inspector check"]
+async fn whole_molecules_fold_atom_and_bond_cards_but_keep_grouping_outside() {
+    use crate::app::drawing_polish_qa::Ui;
+    let (mut app, _) = App::new();
+    app.tab.doc = reshiki::rings::Preset::Benzene.document(42., false);
+    app.set_selection(app.tab.doc.atoms.iter().map(|atom| atom.id).collect());
+    let mut ui = Ui::new(iced::Size::new(1280., 820.), false).await;
+    let sections = |ui: &mut Ui, app: &App| ui.semantics(app).nodes;
+    let collapsed = sections(&mut ui, &app);
+    let has =
+        |nodes: &[reshiki::accessibility::Node], id: &str| nodes.iter().any(|node| node.id == id);
+    assert!(has(&collapsed, "inspector-section-AtomsAndBonds"));
+    assert!(has(&collapsed, "inspector-section-Groups"));
+    assert!(has(&collapsed, "inspector-section-Transform"));
+    assert!(!has(&collapsed, "inspector-section-Atoms"));
+    assert!(!has(&collapsed, "inspector-section-Bonds"));
+    ui.activate(&mut app, "inspector-section-AtomsAndBonds");
+    let expanded = sections(&mut ui, &app);
+    assert!(has(&expanded, "inspector-section-Atoms"));
+    assert!(has(&expanded, "inspector-section-Bonds"));
+
+    let before = app.tab.doc.clone();
+    let arrow = app.tab.doc.next_id();
+    app.tab.doc.arrows.push(reshiki::document::Arrow::new(
+        arrow,
+        reshiki::document::Point::new(80., 0.),
+        reshiki::document::Point::new(160., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    app.changed(before);
+    let mut selected = app.tab.selected.clone();
+    selected.push(arrow);
+    app.set_selection(selected);
+    let _ = app.update(Message::InspectorAction(Action::Section(
+        Section::AtomsAndBonds,
+        false,
+    )));
+    let mixed = sections(&mut ui, &app);
+    let y = |id| {
+        mixed
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("Missing {id}"))
+            .bounds
+            .y
+    };
+    assert_eq!(
+        mixed
+            .iter()
+            .find(|node| node.id == "inspector-section-Molecule")
+            .unwrap()
+            .expanded,
+        Some(false),
+    );
+    assert!(y("inspector-section-Molecule") < y("inspector-section-AtomsAndBonds"));
+    assert!(y("inspector-section-AtomsAndBonds") < y("arrow-line-width"));
+}

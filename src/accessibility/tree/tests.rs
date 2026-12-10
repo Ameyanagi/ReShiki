@@ -207,3 +207,27 @@ fn invalid_unretained_semantics_still_revoke_native_targets() {
         assert_eq!(bridge.resolve(&request(id)), None);
     }
 }
+
+#[test]
+fn a_focusable_picture_takes_focus_and_is_never_clicked() {
+    let viewport = Rectangle::with_size(iced::Size::new(320., 220.));
+    let mut bridge = NativeTree::default();
+    let mut picture = node("box");
+    picture.role = Role::FocusImage;
+    let update = bridge
+        .update(&snapshot(vec![picture]), "ReShiki", viewport, 1.)
+        .unwrap();
+    let id = update.focus;
+    let native = &update.nodes.iter().find(|(n, _)| *n == id).unwrap().1;
+    assert_eq!(native.role(), accesskit::Role::Image);
+    assert!(native.supports_action(Action::Focus));
+    assert!(!native.supports_action(Action::Click));
+    assert_eq!(bridge.resolve(&request(id)), None, "no click");
+    assert_eq!(
+        bridge.resolve(&ActionRequest {
+            action: Action::Focus,
+            ..request(id)
+        }),
+        Some(Request::Focus("box".into()))
+    );
+}

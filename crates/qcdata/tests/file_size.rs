@@ -124,6 +124,7 @@ fn fixture(n_atoms: u32) -> (Frame, CalcResult) {
             },
             beta: Beta::Restricted,
         }),
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: (0..width as u32 - 6)
                 .map(|i| f64::from(i) * 5.527_106 + 22.331)
@@ -333,6 +334,7 @@ fn light_transition_state_run_metadata_costs_at_most_four_kilobytes() {
         finished: Some("2026-11-26T05:03:00Z".into()),
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
+            independent_endpoints: None,
             method: Default::default(),
             refined_from: None,
             irc: None,

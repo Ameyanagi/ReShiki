@@ -1,55 +1,178 @@
 {
- "format": "reshiki-piece",
- "format_version": 0,
- "id": "reshiki/kugelrohr-oven",
- "revision": 1,
- "family": "kugelrohr-oven",
- "variant": {},
- "names": {
-  "en": "Kugelrohr oven",
-  "ja": "クーゲルロール オーブン"
- },
- "category": "distillation",
- "keywords": [
-  "kugelrohr oven",
-  "distillation"
- ],
- "credits": {
-  "author": "ReShiki"
- },
- "units": "mm",
- "grounded": true,
- "shapes": [
-  {
-   "layer": "front",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    154,
-    163,
-    170
-   ],
-   "id": "shape-1",
-   "path": "M-43 -44L43 -44A7 7 0 0 1 50 -37L50 37A7 7 0 0 1 43 44L-43 44A7 7 0 0 1 -50 37L-50 -37A7 7 0 0 1 -43 -44ZM-33 -30A5 5 0 0 0 -38 -25L-38 25A5 5 0 0 0 -33 30L33 30A5 5 0 0 0 38 25L38 -25A5 5 0 0 0 33 -30Z"
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/kugelrohr-oven",
+  "revision": 2,
+  "family": "kugelrohr-oven",
+  "variant": {},
+  "names": {
+    "en": "Kugelrohr oven",
+    "ja": "クーゲルロール オーブン"
   },
-  {
-   "layer": "front",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-2",
-   "path": "M-35 -33L35 -33A6 6 0 0 1 41 -27L41 27A6 6 0 0 1 35 33L-35 33A6 6 0 0 1 -41 27L-41 -27A6 6 0 0 1 -35 -33Z"
+  "category": "distillation",
+  "keywords": [
+    "kugelrohr oven",
+    "distillation"
+  ],
+  "credits": {
+    "author": "ReShiki"
   },
-  {
-   "layer": "front",
-   "material": "metal",
-   "role": "solid",
-   "color": [
-    154,
-    163,
-    170
-   ],
-   "id": "shape-3",
-   "path": "M-48 44L48 44A2 2 0 0 1 50 46L50 52A2 2 0 0 1 48 54L-48 54A2 2 0 0 1 -50 52L-50 46A2 2 0 0 1 -48 44Z"
-  }
- ]
+  "units": "mm",
+  "grounded": true,
+  "shapes": [
+    {
+      "id": "chamber-back",
+      "layer": "back",
+      "depth": 0,
+      "material": "glass",
+      "color": [
+        248,
+        244,
+        236
+      ],
+      "role": "fill",
+      "path": "M-38 -36H38A10 10 0 0 1 48 -26V26A10 10 0 0 1 38 36H-38A10 10 0 0 1 -48 26V-26A10 10 0 0 1 -38 -36Z"
+    },
+    {
+      "id": "heater-coils",
+      "layer": "back",
+      "depth": 1,
+      "material": "ink",
+      "role": "fine",
+      "path": "M-36 -32V-24M-36 24V32M-24 -32V-24M-24 24V32M-12 -32V-24M-12 24V32M0 -32V-24M0 24V32M12 -32V-24M12 24V32M24 -32V-24M24 24V32M36 -32V-24M36 24V32"
+    },
+    {
+      "id": "feet",
+      "layer": "front",
+      "depth": 0,
+      "material": "rubber",
+      "color": [
+        72,
+        76,
+        82
+      ],
+      "role": "solid",
+      "path": "M-44.5 64H-35.5A1.5 1.5 0 0 1 -34 65.5V66.5A1.5 1.5 0 0 1 -35.5 68H-44.5A1.5 1.5 0 0 1 -46 66.5V65.5A1.5 1.5 0 0 1 -44.5 64ZM35.5 64H44.5A1.5 1.5 0 0 1 46 65.5V66.5A1.5 1.5 0 0 1 44.5 68H35.5A1.5 1.5 0 0 1 34 66.5V65.5A1.5 1.5 0 0 1 35.5 64Z"
+    },
+    {
+      "id": "base-controller",
+      "layer": "front",
+      "depth": 1,
+      "material": "metal",
+      "color": [
+        210,
+        216,
+        222
+      ],
+      "role": "solid",
+      "path": "M-50.5 42H50.5A3.5 3.5 0 0 1 54 45.5V60.5A3.5 3.5 0 0 1 50.5 64H-50.5A3.5 3.5 0 0 1 -54 60.5V45.5A3.5 3.5 0 0 1 -50.5 42Z"
+    },
+    {
+      "id": "top-shroud",
+      "layer": "front",
+      "depth": 2,
+      "material": "metal",
+      "color": [
+        224,
+        229,
+        234
+      ],
+      "role": "solid",
+      "path": "M-50 -42A6 6 0 0 1 -44 -48H44A6 6 0 0 1 50 -42V-22H-50Z"
+    },
+    {
+      "id": "bot-shroud",
+      "layer": "front",
+      "depth": 2,
+      "material": "metal",
+      "color": [
+        224,
+        229,
+        234
+      ],
+      "role": "solid",
+      "path": "M-50 22H50V38A4 4 0 0 1 46 42H-46A4 4 0 0 1 -50 38Z"
+    },
+    {
+      "id": "left-cap",
+      "layer": "front",
+      "depth": 3,
+      "material": "metal",
+      "color": [
+        196,
+        204,
+        212
+      ],
+      "role": "solid",
+      "path": "M-49 -44H-45A3 3 0 0 1 -42 -41V39A3 3 0 0 1 -45 42H-49A3 3 0 0 1 -52 39V-41A3 3 0 0 1 -49 -44Z"
+    },
+    {
+      "id": "right-port",
+      "layer": "front",
+      "depth": 3,
+      "material": "metal",
+      "color": [
+        196,
+        204,
+        212
+      ],
+      "role": "solid",
+      "path": "M42 -44H50A2 2 0 0 1 52 -42V-16H42ZM42 16H52V40A2 2 0 0 1 50 42H42Z"
+    },
+    {
+      "id": "window-frame",
+      "layer": "front",
+      "depth": 4,
+      "material": "ink",
+      "role": "detail",
+      "path": "M-39 -22H39A3 3 0 0 1 42 -19V19A3 3 0 0 1 39 22H-39A3 3 0 0 1 -42 19V-19A3 3 0 0 1 -39 -22Z"
+    },
+    {
+      "id": "temp-display",
+      "layer": "front",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        64,
+        72,
+        80
+      ],
+      "role": "solid",
+      "path": "M-36.5 47H-11.5A1.5 1.5 0 0 1 -10 48.5V57.5A1.5 1.5 0 0 1 -11.5 59H-36.5A1.5 1.5 0 0 1 -38 57.5V48.5A1.5 1.5 0 0 1 -36.5 47Z"
+    },
+    {
+      "id": "power-switch",
+      "layer": "front",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        226,
+        122,
+        62
+      ],
+      "role": "solid",
+      "path": "M5.2 48.5H9.8A1.2 1.2 0 0 1 11 49.7V56.3A1.2 1.2 0 0 1 9.8 57.5H5.2A1.2 1.2 0 0 1 4 56.3V49.7A1.2 1.2 0 0 1 5.2 48.5Z"
+    },
+    {
+      "id": "temp-knob",
+      "layer": "front",
+      "depth": 3,
+      "material": "plastic",
+      "color": [
+        244,
+        246,
+        248
+      ],
+      "role": "solid",
+      "path": "M19.8 53A6.2 6.2 0 1 0 32.2 53A6.2 6.2 0 1 0 19.8 53Z"
+    },
+    {
+      "id": "temp-knob-ptr",
+      "layer": "front",
+      "depth": 4,
+      "material": "ink",
+      "role": "detail",
+      "path": "M26 53L29.5 49.5"
+    }
+  ]
 }

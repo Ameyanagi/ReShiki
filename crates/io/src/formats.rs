@@ -174,6 +174,33 @@ pub async fn write_with(
     engine: &LocalEngine,
     svg_text: SvgText,
 ) -> Result<Vec<u8>, String> {
+    write_with_details(doc, format, engine, svg_text)
+        .await
+        .map(|(bytes, _)| bytes)
+}
+
+/// The editable writer's loss notices for a drawing before saving it.
+/// Drawing features that the writer rejects return its error message.
+pub fn chemdraw_save_notices(doc: &Document, format: &str) -> Result<Vec<String>, String> {
+    use crate::engine::export_notices::{Route, notices};
+    crate::exchange::drawing::check_editable_appearance(doc).map_err(|error| error.to_string())?;
+    Ok(notices(
+        doc,
+        format,
+        Route::Prepared {
+            source: doc,
+            figure_only: false,
+        },
+    ))
+}
+
+/// Export bytes and the accompanying engine warnings or figure status details.
+pub async fn write_with_details(
+    doc: Document,
+    format: &str,
+    engine: &LocalEngine,
+    svg_text: SvgText,
+) -> Result<(Vec<u8>, Vec<String>), String> {
     if let Some(figure) = ["svg", "png", "pdf"].into_iter().find(|f| *f == format) {
         let figure = if figure == "svg" && svg_text == SvgText::Outline {
             "svg-office"
@@ -191,25 +218,25 @@ pub async fn write_with(
             EXPORT_PNG_PIXELS,
         )
         .await
-        .map(|Publication { bytes, .. }| bytes);
+        .map(|Publication { bytes, details }| (bytes, details));
     }
     match format {
-        "rsk" | "reshiki" => doc.file_json(),
+        "rsk" | "reshiki" => Ok((doc.file_json()?, Vec::new())),
         "mol" | "smiles" | "inchi" | "cdxml" | "cdx" | "rxn" | "rsmi" => {
             let mut request = Request::molecule("export", doc);
             request.format = Some(format.into());
-            let output = engine
-                .request(request)
-                .await?
+            let response = engine.request(request).await?;
+            let output = response
                 .output
                 .ok_or_else(|| format!("The chemistry engine returned no {format} output"))?;
-            if format == "cdx" {
+            let bytes = if format == "cdx" {
                 STANDARD
                     .decode(output)
-                    .map_err(|_| "Invalid binary drawing base64".to_owned())
+                    .map_err(|_| "Invalid binary drawing base64".to_owned())?
             } else {
-                Ok(output.into_bytes())
-            }
+                output.into_bytes()
+            };
+            Ok((bytes, response.warnings))
         }
         format => Err(format!("Unknown output format {format}")),
     }

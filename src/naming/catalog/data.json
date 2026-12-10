@@ -2103,6 +2103,40 @@
           ]
         }
       ]
+    },
+    {
+      "id": "ozone",
+      "smiles": "[O-][O+]=O",
+      "aliases": [
+        {
+          "name": "ozone",
+          "source": "opsin",
+          "fallback": true,
+          "evidence": [
+            {
+              "file": "simpleGroups.xml",
+              "token": "ozone"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hydrazoic-acid",
+      "smiles": "[N-]=[N+]=N",
+      "aliases": [
+        {
+          "name": "hydrazoic acid",
+          "source": "opsin",
+          "fallback": true,
+          "evidence": [
+            {
+              "file": "simpleGroups.xml",
+              "token": "hydrazoic acid"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

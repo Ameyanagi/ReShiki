@@ -1,74 +1,14 @@
-//! Attach finished calculations to their drawn molecules. A balancing species
-//! without drawing atoms belongs only to the scheme report and placed figure.
+//! Store finished calculations from a reaction scheme.
 use crate::app::App;
-use reshiki::document::Document;
-use reshiki::qcdata::{CalcResult, Frame};
-use reshiki::science::{self, Freshness, Launch};
+use reshiki::calculation_result::{attach_drawn_result as save, same_drawn_atoms as same_atoms};
+#[cfg(test)]
+use reshiki::{
+    document::Document,
+    qcdata::{CalcResult, Frame},
+    science::{self, Launch},
+};
+#[cfg(test)]
 use std::sync::Arc;
-
-fn same_atoms(order: &[Option<u64>], molecule: &[u64]) -> bool {
-    order.iter().flatten().count() == molecule.len()
-        && molecule.iter().all(|id| order.contains(&Some(*id)))
-}
-
-fn save(
-    doc: &mut Document,
-    atoms: &[u64],
-    launch: Option<&Launch>,
-    result: &Arc<CalcResult>,
-    frames: &[Arc<Frame>],
-) -> Result<(), String> {
-    if atoms.is_empty() {
-        return Ok(());
-    }
-    // A cached single-card minimum may have acquired frequencies in this run.
-    // In that case the original input frame and drawing order are already stored.
-    let stored_launch;
-    let launch = match launch {
-        Some(launch) if same_atoms(&launch.atoms, atoms) => launch,
-        Some(_) => return Ok(()),
-        None => {
-            let hash = result.input_frame.unwrap_or(result.frame);
-            let existing = doc.science.attachments.iter().find(|link| {
-                link.frame == hash
-                    && same_atoms(&link.atoms, atoms)
-                    && link.freshness(doc) == Freshness::Current
-            });
-            let Some(link) = existing else {
-                return Ok(());
-            };
-            let Some(frame) = doc.science.frame(&hash) else {
-                return Ok(());
-            };
-            stored_launch = Launch {
-                frame: Arc::clone(frame),
-                atoms: link.atoms.clone(),
-                baseline: link.baseline.clone(),
-            };
-            &stored_launch
-        }
-    };
-    let ids: Vec<_> = launch.atoms.iter().flatten().copied().collect();
-    if science::baseline(doc, &ids) != launch.baseline {
-        return Ok(());
-    }
-    if doc.science.results.iter().any(|stored| {
-        doc.science
-            .attachment(stored.attachment)
-            .is_some_and(|link| link.atoms == launch.atoms)
-            && (Arc::ptr_eq(&stored.result, result) || stored.result == *result)
-    }) {
-        return Ok(());
-    }
-    science::attach(
-        doc,
-        launch,
-        frames.iter().map(|f| f.as_ref().clone()).collect(),
-        result.as_ref().clone(),
-    )
-    .map(|_| ())
-    .map_err(|error| error.to_string())
-}
 
 impl App {
     pub(in crate::app) fn xtb_finish_pending_scheme(&mut self) {
@@ -116,7 +56,14 @@ impl App {
                 }
             }
         }
-        for (index, step) in state.work.report.steps.iter().enumerate() {
+        // Cycle saddles use temporary arrows in the runner. Only the live
+        // scheme and cycle-linked figure own those step results.
+        let authored_steps = if state.plan.cycle.is_some() {
+            &[]
+        } else {
+            state.work.report.steps.as_slice()
+        };
+        for (index, step) in authored_steps.iter().enumerate() {
             let Some(step) = step else {
                 continue;
             };
@@ -223,7 +170,7 @@ mod tests {
                 &[oxygen],
                 0,
                 1,
-                qcdata::XtbMethod::Gfn2Xtb,
+                crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
                 false
             )
             .is_some()
@@ -271,7 +218,7 @@ mod tests {
         let mut work = super::super::run::State::default();
         work.report.species.push(super::super::run::SpeciesValue {
             species: 0,
-            method: qcdata::XtbMethod::Gfn2Xtb,
+            level: crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
             frame,
             result,
             launch: Some(launch),
@@ -282,9 +229,10 @@ mod tests {
         app.tab.xtb.scheme = Some(super::super::State {
             options: vec![super::super::run::StepOptions::default(); 2],
             plan,
+            endpoint_warning: false,
             name_requests: Vec::new(),
             refresh_names: false,
-            method: qcdata::XtbMethod::Gfn2Xtb,
+            level: crate::app::xtb::level::Level::gas(qcdata::XtbMethod::Gfn2Xtb),
             sheet: false,
             original: None,
             reviews: None,

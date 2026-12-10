@@ -7,6 +7,11 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+mod dihydrogen;
+mod transfers;
+pub use dihydrogen::{DihydrogenMapping, HydrogenAssignment, is_dihydrogen, map_dihydrogen};
+pub use transfers::{Ambiguity, PinRefusal, Transfers, pin_transfers};
+
 /// Maximum number of atoms in the search, including hydrogens.
 pub const MAX_TS_ATOMS: usize = reshiki_qcdata::MAX_TS_ATOMS;
 
@@ -24,8 +29,9 @@ pub struct TsPlan {
     pub start_atoms: Vec<u64>,
     /// Map numbers in use, sorted.
     pub mapped: Vec<u32>,
-    /// Start-side drawing IDs of all mapped hydrogens, in map order.
+    /// Start-side IDs of all mapped hydrogens, including calculation-only H.
     pub mapped_hydrogens: Vec<u64>,
+    pub dihydrogen: Option<DihydrogenMapping>,
     /// Bonds formed in the search direction, by start-side drawing atom IDs.
     pub form: Vec<(u64, u64)>,
     /// Bonds broken in the search direction, by start-side drawing atom IDs.
@@ -48,9 +54,9 @@ pub enum TsPlanError {
     Shape { reactants: usize, products: usize },
     #[error("Atom map: {mapped} of {heavy} heavy atoms. Map every heavy atom first.")]
     Unmapped { mapped: usize, heavy: usize },
-    #[error("Map drawn hydrogens that are not terminal on a heavy atom")]
+    #[error("Map drawn hydrogens that are not terminal on a heavy atom.")]
     UnmappedHydrogen,
-    #[error("Map every isotope-labelled hydrogen before searching")]
+    #[error("Map every isotope-labelled hydrogen before searching.")]
     UnmappedIsotopeHydrogen,
     #[error("{0}")]
     Mismatch(String),
@@ -60,21 +66,26 @@ pub enum TsPlanError {
         "Transition-state search handles up to {MAX_TS_ATOMS} atoms (this molecule has {atoms})"
     )]
     TooLarge { atoms: usize },
+    #[error("{moving} hydrogens move; the limit is {MAX_TS_ATOMS}")]
+    TooManyHydrogens { moving: usize },
     #[error("The atom map shows no bonds forming or breaking and no hydrogen moves")]
     NoChange,
     #[error("{0}")]
     Unsupported(String),
 }
 
-/// Changes in the arrow direction, identified by reactant-side drawing IDs.
+/// Changes in the arrow direction, identified by reactant-side atom IDs.
 pub struct MapReview {
     pub form: Vec<(u64, u64)>,
     pub break_: Vec<(u64, u64)>,
     pub hydrogen_moves: Vec<(u64, u64)>,
+    pub dihydrogen: Option<DihydrogenMapping>,
 }
 
 /// Read a drawing's atom correspondence regardless of its reaction shape.
 pub fn map_review(doc: &Document, arrow: u64) -> Result<MapReview, TsPlanError> {
+    let mapped = map_dihydrogen(doc, arrow)?;
+    let doc = mapped.as_ref().map_or(doc, |(copy, _)| copy);
     let reaction = reaction_mapping::reaction(doc, arrow).map_err(|_| TsPlanError::NotReaction)?;
     if !reaction.ready() {
         return Err(TsPlanError::NotReaction);
@@ -91,7 +102,9 @@ pub fn map_review(doc: &Document, arrow: u64) -> Result<MapReview, TsPlanError> 
     let from = MappedSide::new(&reactants, &prepare(&reactants)?)?;
     let to = MappedSide::new(&products, &prepare(&products)?)?;
     compatible_maps(&from, &to)?;
-    mapped_changes(&from, &to)
+    let mut changes = mapped_changes(&from, &to)?;
+    changes.dihydrogen = mapped.map(|(_, mapping)| mapping);
+    Ok(changes)
 }
 
 /// Read the explicitly assigned reaction and plan changes away from its
@@ -131,8 +144,17 @@ fn plan_inner(doc: &Document, arrow: u64, check_drawn_charge: bool) -> Result<Ts
             "Expand reaction coefficients before searching for a transition state".into(),
         ));
     }
+    let mapped = map_dihydrogen(doc, arrow)?;
+    let doc = mapped.as_ref().map_or(doc, |(copy, _)| copy);
     let reactant_ids: Vec<_> = reactant_molecules.into_iter().flatten().collect();
-    let product_ids: Vec<_> = product_molecules.into_iter().flatten().collect();
+    let mut product_ids: Vec<_> = product_molecules.into_iter().flatten().collect();
+    let virtual_hydrogens: Vec<_> = mapped
+        .iter()
+        .flat_map(|(_, mapping)| &mapping.assignments)
+        .filter(|assignment| assignment.implicit_product)
+        .map(|assignment| assignment.product_atom)
+        .collect();
+    product_ids.extend(&virtual_hydrogens);
     let (start_atoms, other_atoms) = match start {
         Side::Reactant => (reactant_ids, product_ids),
         Side::Product => (product_ids, reactant_ids),
@@ -167,13 +189,17 @@ fn plan_inner(doc: &Document, arrow: u64, check_drawn_charge: bool) -> Result<Ts
         form,
         break_,
         hydrogen_moves,
+        ..
     } = mapped_changes(&from, &to)?;
     if form.is_empty() && break_.is_empty() && hydrogen_moves.is_empty() {
         return Err(TsPlanError::NoChange);
     }
     Ok(TsPlan {
         start,
-        start_atoms,
+        start_atoms: start_atoms
+            .into_iter()
+            .filter(|id| !virtual_hydrogens.contains(id))
+            .collect(),
         mapped: from.atoms.keys().copied().collect(),
         mapped_hydrogens: from
             .atoms
@@ -181,6 +207,7 @@ fn plan_inner(doc: &Document, arrow: u64, check_drawn_charge: bool) -> Result<Ts
             .filter(|a| a.drawing.element == "H")
             .map(|a| a.drawing.id)
             .collect(),
+        dihydrogen: mapped.as_ref().map(|(_, mapping)| mapping.clone()),
         form,
         break_,
         hydrogen_moves,
@@ -223,10 +250,11 @@ fn mapped_changes(from: &MappedSide<'_>, to: &MappedSide<'_>) -> Result<MapRevie
         form: from.drawing_bonds(to.bonds.difference(&from.bonds))?,
         break_: from.drawing_bonds(from.bonds.difference(&to.bonds))?,
         hydrogen_moves: hydrogen_moves(from, to)?,
+        dihydrogen: None,
     })
 }
 
-fn side_molecules(
+pub(super) fn side_molecules(
     doc: &Document,
     participants: &[Participant],
 ) -> Result<Vec<Vec<u64>>, TsPlanError> {
@@ -396,32 +424,22 @@ fn hydrogen_moves(
     if donated != accepted {
         return Err(TsPlanError::HydrogenBalance);
     }
-    let mut candidates = Vec::new();
-    for (donor, (a, _)) in donors.iter().enumerate() {
-        for (acceptor, (b, _)) in acceptors.iter().enumerate() {
-            let dx = f64::from(a.position.x) - f64::from(b.position.x);
-            let dy = f64::from(a.position.y) - f64::from(b.position.y);
-            candidates.push((dx * dx + dy * dy, donor, acceptor));
-        }
+    // More moving H than any search holds; the pairing is cubic in them.
+    if donated > MAX_TS_ATOMS {
+        return Err(TsPlanError::TooManyHydrogens { moving: donated });
     }
-    // Both site lists are in map order, so their indices also break ties by map.
-    candidates.sort_unstable_by(|a, b| {
-        a.0.total_cmp(&b.0)
-            .then_with(|| (a.1, a.2).cmp(&(b.1, b.2)))
-    });
-    let mut moves = Vec::with_capacity(donated);
-    for (_, donor, acceptor) in candidates {
-        if let (Some((a, remaining)), Some((b, needed))) =
-            (donors.get_mut(donor), acceptors.get_mut(acceptor))
-        {
-            let count = (*remaining).min(*needed);
-            moves.extend(std::iter::repeat_n((a.id, b.id), count));
-            *remaining -= count;
-            *needed -= count;
-        }
+    // By drawing ID, so renumbering the map keeps exact ties.
+    donors.sort_by_key(|(atom, _)| atom.id);
+    acceptors.sort_by_key(|(atom, _)| atom.id);
+    let moves = transfers::shortest_route(&donors, &acceptors);
+    // A plan covers every hydrogen that moves, never part of them.
+    if moves.len() != donated {
+        return Err(TsPlanError::Mismatch(
+            "Not every moving hydrogen could be paired with an atom that takes one".into(),
+        ));
     }
     Ok(moves)
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

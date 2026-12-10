@@ -730,6 +730,7 @@ fn step_tools_act_on_the_chosen_step_and_color_is_one_undo_step() {
         revision: app.tab.revision,
         format: reshiki::clipboard::CopyFormat::ReactionSmiles,
         selected: app.tab.selected.clone(),
+        model: None,
         what: Some("Step 2".into()),
     };
     let _ = app.update(Message::CopyAsWritten(key, Ok(vec![])));

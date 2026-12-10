@@ -4,7 +4,7 @@ use super::workspace::horizontal_line;
 use super::{App, InspectorTab, Message, inspector};
 use crate::canvas::Tool;
 use iced::widget::{button, column, container, rich_text, row, scrollable, text};
-use iced::{Border, Color, Element, Length, Point, Task, keyboard::key::Named};
+use iced::{Color, Element, Length, Point, Task, keyboard::key::Named};
 use reshiki::export::Background as Paper;
 use std::borrow::Cow;
 
@@ -187,6 +187,21 @@ impl Entry {
 }
 
 impl App {
+    #[cfg(test)]
+    pub(super) fn main_context_menu_action(&self, name: &str) -> Option<Message> {
+        self.context_entries(Page::Main)
+            .into_iter()
+            .find_map(|entry| match entry {
+                Entry::Item {
+                    label,
+                    action,
+                    enabled: true,
+                    ..
+                } if label == name => Some(Message::ContextMenu(action)),
+                _ => None,
+            })
+    }
+
     /// The inline 3D menu and its four ordinary overflow commands share actions.
     pub(super) fn model_commands(&self) -> Vec<super::workspace::RowCommand> {
         use super::workspace::RowCommand;
@@ -232,7 +247,7 @@ impl App {
             Message::Xtb(super::xtb::Action::Entry(super::xtb::Entry::OptimizeGfn2))))
         {
             return (self.xtb.settings.task == super::xtb::CalcTask::Optimize
-                && self.xtb.settings.method == reshiki::qcdata::XtbMethod::Gfn2Xtb)
+                && self.xtb_level().method == reshiki::qcdata::XtbMethod::Gfn2Xtb)
                 .then(super::xtb::rerun_keys)
                 .filter(|keys| !keys.is_empty());
         }
@@ -258,6 +273,35 @@ impl App {
         let tilt = crate::canvas::tilt::available(&self.tab.doc, &self.tab.selected);
         let multiple = self.alignment_count() >= 2;
         match page {
+            Page::Main if self.selected_model_view().is_some() => {
+                let mut entries = vec![
+                    Hint("3D view"),
+                    command(
+                        "Rotate 180°",
+                        Message::Transform(Transform::Rotate(180.)),
+                        true,
+                    ),
+                    submenu("Tilt", Page::Tilt),
+                    submenu("Show as", Page::Model),
+                ];
+                if super::xtb::available() {
+                    entries.push(submenu("Calculate", Page::Calculate));
+                }
+                entries.extend([
+                    Separator,
+                    command("Copy", Message::Copy(false), true),
+                    submenu("Copy as", Page::CopyAs),
+                    self.export_selection_entry(),
+                    Entry::Item {
+                        label: "Properties…",
+                        action: Action::Properties(false),
+                        enabled: true,
+                        swatch: None,
+                    },
+                    command("Hide 3D view", Message::Delete, true),
+                ]);
+                entries
+            }
             Page::Main if self.tab.selected.is_empty() => vec![
                 command("Undo", Message::Undo, self.tab.history.can_undo()),
                 command("Redo", Message::Redo, self.tab.history.can_redo()),
@@ -292,7 +336,7 @@ impl App {
                 command(
                     "Emphasize front bonds",
                     Message::InspectorAction(inspector::Action::DepthBonds),
-                    bonds,
+                    bonds && self.selected_model_view().is_none(),
                 ),
                 Hint("Labels stay upright"),
             ],
@@ -424,6 +468,19 @@ impl App {
             } else {
                 vec![]
             },
+            self.path_animation_menu()
+                .map(|items| {
+                    items
+                        .into_iter()
+                        .map(|(label, message, enabled)| command(label, message, enabled))
+                        .chain(
+                            self.selected_path_animation().and_then(|(_, a)| {
+                                self.path_animation_unavailable(a).map(Entry::Hint)
+                            }),
+                        )
+                        .collect()
+                })
+                .unwrap_or_default(),
             self.tube_bend_context_command()
                 .map(|(label, action)| {
                     vec![command(
@@ -452,6 +509,7 @@ impl App {
             .chain(self.copy_image_on_entry())
             .chain([
                 Entry::page("Copy as", Page::CopyAs),
+                self.export_selection_entry(),
                 command("Paste", Message::Paste, !self.tab.clipboard_busy),
                 command("Duplicate", Message::Duplicate, true),
             ])
@@ -483,6 +541,13 @@ impl App {
                 parts,
             )]
             .into_iter()
+            .chain(super::xtb::available().then(|| {
+                Entry::command(
+                    "Calculate (xTB)",
+                    super::xtb::ts::scheme::open_message(),
+                    self.xtb_can_open_scheme(),
+                )
+            }))
             .chain(
                 [
                     ("Copy step as reaction SMILES", Action::CopySmiles),
@@ -608,6 +673,30 @@ impl App {
         let mut entries = vec![];
         if !atoms {
             return entries;
+        }
+        if super::xtb::available()
+            && let Some(atoms) =
+                reshiki::models3d::selected_molecule(&self.tab.doc, &self.tab.selected)
+            && atoms.iter().all(|id| {
+                self.tab
+                    .doc
+                    .atom(*id)
+                    .is_some_and(|atom| atom.purpose.is_chemistry())
+            })
+        {
+            let marked = reshiki::reactions::resting_state_role(&self.tab.doc, &atoms);
+            let label = if marked {
+                "Remove resting-state role"
+            } else {
+                "Mark as resting state"
+            };
+            entries.push(command(
+                label,
+                Message::Xtb(super::xtb::Action::Ts(
+                    super::xtb::ts::Action::MarkRestingState(!marked),
+                )),
+                !self.tab.busy && !self.tab.drawing_edit_active(),
+            ));
         }
         if let Some(target) = self.context_name_target() {
             // One molecule's name is the Name row of its property caption. A
@@ -839,7 +928,7 @@ impl App {
         }
         // Builds that cannot calculate hide it, as they hide Run.
         if super::xtb::available() {
-            if self.xtb_scheme_selection() {
+            if self.selected_cycle().is_none() && self.xtb_scheme_selection() {
                 entries.push(command(
                     "Calculate scheme…",
                     super::xtb::ts::scheme::open_message(),
@@ -990,6 +1079,14 @@ impl App {
         )]
     }
 
+    fn export_selection_entry(&self) -> Entry {
+        Entry::command(
+            "Export selection…",
+            self.selection_picture_message(),
+            self.picture_export_enabled(),
+        )
+    }
+
     /// Copy image on ›, where a native clipboard can hold pictures.
     fn copy_image_on_entry(&self) -> Option<Entry> {
         reshiki::clipboard::available().then(|| Entry::page("Copy image on", Page::CopyImageOn))
@@ -1076,11 +1173,13 @@ impl App {
         for format in CopyFormat::ALL {
             if matches!(
                 format,
-                CopyFormat::Mol | CopyFormat::Cdxml | CopyFormat::Rxn
+                CopyFormat::Glb | CopyFormat::Mol | CopyFormat::Cdxml | CopyFormat::Rxn
             ) {
                 entries.push(Separator);
             }
-            let reason = if format.is_chemical() {
+            let reason = if format.is_model_file() {
+                self.model_copy_target(format).err()
+            } else if format.is_chemical() {
                 match &chemical {
                     Ok(doc) => format.unavailable_reason_for_selection(&self.tab.doc, doc),
                     Err(reason) => Some(*reason),
@@ -1644,7 +1743,6 @@ impl App {
                     enabled,
                     swatch,
                 } => {
-                    let destructive = matches!(&action, Action::Run(message) if matches!(message.as_ref(), Message::Delete));
                     let label = shown(label, swatch);
                     // Copy image on's check row: on, and whether that is the default.
                     let check = matches!(action, Action::Editable).then(|| {
@@ -1666,11 +1764,6 @@ impl App {
                     ))
                     .then_some(super::graphics::SYMMETRISE_HINT);
                     let label = text(label).size(12).width(Length::Fill);
-                    let label = if destructive {
-                        label.style(crate::appearance::text_color(Color::from_rgb8(167, 59, 51)))
-                    } else {
-                        label
-                    };
                     let mut content = row![]
                         .spacing(SHORTCUT_GAP)
                         .align_y(iced::Alignment::Center);
@@ -1805,21 +1898,13 @@ impl App {
             .padding(5)
             .width(self.context_width(page))
             .style(|theme| {
-                crate::appearance::container(
+                crate::appearance::panel_surface(
                     theme,
-                    container::Style {
-                        background: Some(Color::WHITE.into()),
-                        border: Border {
-                            color: Color::from_rgb8(192, 204, 201),
-                            width: 1.,
-                            radius: 7.into(),
-                        },
-                        shadow: crate::appearance::surface_shadow(iced::Shadow {
-                            color: Color::from_rgba8(20, 40, 35, 0.18),
-                            offset: iced::Vector::new(0., 4.),
-                            blur_radius: 12.,
-                        }),
-                        ..Default::default()
+                    7.,
+                    iced::Shadow {
+                        color: Color::BLACK.scale_alpha(0.18),
+                        offset: iced::Vector::new(0., 4.),
+                        blur_radius: 12.,
                     },
                 )
             })
@@ -1854,6 +1939,11 @@ impl App {
                 })
             })
             .collect();
-        Element::new(cascade::Cascade::new(base, panels, menu))
+        Element::new(cascade::Cascade::new(
+            base,
+            panels,
+            menu,
+            self.inspector_overlay_width(),
+        ))
     }
 }

@@ -60,11 +60,8 @@ pub fn temporary_in(
     tempfile::NamedTempFile::new_in(parent)
 }
 
-fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(key) = browser::key(path) {
-        return browser::write(&key, bytes);
-    }
+/// Resolve the destination of an atomic save, including a dangling symlink chain.
+pub fn save_destination(path: &Path) -> Result<std::path::PathBuf, String> {
     // Save through links, even a chain whose last target is gone, so no link is
     // replaced; `with_file_name` resolves a relative target against its link's
     // folder. A loop is refused, as the OS refuses to open it.
@@ -80,6 +77,15 @@ fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     if path.is_symlink() {
         return Err(format!("Too many symbolic links: {}", opened.display()));
     }
+    Ok(path)
+}
+
+fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(key) = browser::key(path) {
+        return browser::write(&key, bytes);
+    }
+    let path = save_destination(path)?;
     let path = path.as_path();
     let parent = path
         .parent()

@@ -53,38 +53,75 @@ fn parse_svg_with_fontdb(
     svg: &str,
     fontdb: std::sync::Arc<resvg::usvg::fontdb::Database>,
 ) -> Result<resvg::usvg::Tree, String> {
-    let default_selector = resvg::usvg::FontResolver::default_font_selector();
     let options = resvg::usvg::Options {
         fontdb,
-        font_resolver: resvg::usvg::FontResolver {
-            select_font: Box::new(move |font, db| {
-                default_selector(font, db).or_else(|| {
-                    let family = font.families().iter().find_map(|family| match family {
-                        resvg::usvg::FontFamily::Named(name) => Some(name.as_str()),
-                        _ => None,
-                    })?;
-                    // usvg selects the base face before it exposes characters;
-                    // its default glyph fallback handles the rest of the span.
-                    crate::style::resolve_font(
-                        db,
-                        family,
-                        resvg::usvg::fontdb::Weight(font.weight()),
-                        font.style().into(),
-                        'N',
-                    )
-                })
-            }),
-            ..Default::default()
-        },
+        font_resolver: crate::style::svg_font_resolver(),
         ..Default::default()
     };
-    resvg::usvg::Tree::from_str(svg, &options).map_err(|error| error.to_string())
+    resvg::usvg::Tree::from_str(&carry_mo_levels(svg), &options).map_err(|error| error.to_string())
 }
 
-/// Office's SVG importer does not honor the editor's text-before-edge baseline.
+const MO_LEVEL: &str = "<g class=\"mo-level\"";
+const MO_LEVEL_ID: &str = "reshiki-mo-level-";
+
+/// usvg keeps a group's id but drops its other attributes, and the click box,
+/// which paints nothing. Carry each MO level's attributes and box in the id,
+/// hex-encoded so no escaping changes them, for [`office_svg`] to restore.
+fn carry_mo_levels(svg: &str) -> std::borrow::Cow<'_, str> {
+    if !svg.contains(MO_LEVEL) {
+        return svg.into();
+    }
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg;
+    while let Some(at) = rest.find(MO_LEVEL) {
+        out.push_str(&rest[..at]);
+        // The group's attributes and its box: `class=… data-…><path …/>`.
+        let carried = &rest[at + 3..];
+        let Some(end) = carried.find("/>") else { break };
+        out.push_str("<g id=\"");
+        out.push_str(MO_LEVEL_ID);
+        for byte in carried[..end + 2].bytes() {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        out.push_str("\">");
+        rest = &carried[end + 2..];
+    }
+    out.push_str(rest);
+    out.into()
+}
+
+/// Undo [`carry_mo_levels`] in usvg's output.
+fn restore_mo_levels(svg: String) -> String {
+    let marker = format!("id=\"{MO_LEVEL_ID}");
+    if !svg.contains(&marker) {
+        return svg;
+    }
+    let mut out = String::with_capacity(svg.len());
+    let mut rest = svg.as_str();
+    while let Some(at) = rest.find(&marker) {
+        out.push_str(&rest[..at]);
+        let hex = &rest[at + marker.len()..];
+        let hex = &hex[..hex.find('"').unwrap_or(hex.len())];
+        let bytes = (0..hex.len() / 2)
+            .filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok());
+        let carried = String::from_utf8(bytes.collect()).unwrap_or_default();
+        let (attributes, hit) = carried.split_once('>').unwrap_or((&carried, ""));
+        out.push_str(attributes);
+        // The rest of the group's tag, then its box under the ink.
+        let tail = &rest[at + marker.len() + hex.len() + 1..];
+        let close = tail.find('>').map_or(tail.len(), |i| i + 1);
+        out.push_str(&tail[..close]);
+        out.push_str(hit);
+        rest = &tail[close..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Office's SVG importer does not reliably handle the editor's text baseline.
 /// Resolve fonts to paths and retain physical dimensions for picture placement.
 fn office_svg(tree: &resvg::usvg::Tree) -> Result<Vec<u8>, String> {
-    let outlined = tree.to_string(&resvg::usvg::WriteOptions::default());
+    let outlined = restore_mo_levels(tree.to_string(&resvg::usvg::WriteOptions::default()));
     let (_, contents) = outlined.split_once('>').ok_or("Invalid outlined SVG")?;
     // usvg serializes in CSS pixels. Explicit points plus a matching viewBox
     // keep Office from interpreting the coordinates as point-sized pixels.
@@ -106,13 +143,20 @@ pub fn outlined_svg(svg: String) -> Result<Vec<u8>, String> {
 /// Refresh derived chemistry for an export snapshot without touching editing history.
 pub async fn checked_document(
     engine: &crate::engine::LocalEngine,
-    mut doc: Document,
+    doc: Document,
 ) -> Result<Document, String> {
+    checked_with_notice(engine, doc).await.map(|(doc, _)| doc)
+}
+
+async fn checked_with_notice(
+    engine: &crate::engine::LocalEngine,
+    mut doc: Document,
+) -> Result<(Document, Option<String>), String> {
     doc.validate()?;
     // Tracked drawing anchors and semantic attachments can be rendered without
     // assigning a molecular identity to their contacts or ALL/ANY target sets.
     if doc.atoms.is_empty() || doc.atoms.iter().any(|atom| !atom.centroid.is_empty()) {
-        return Ok(doc);
+        return Ok((doc, None));
     }
     let response = engine
         .request(crate::engine::Request::molecule("analyze", doc.clone()))
@@ -121,7 +165,11 @@ pub async fn checked_document(
         .document
         .ok_or("Chemistry engine returned no drawing")?;
     crate::atom_labels::copy_computed(&mut doc, &checked);
-    Ok(doc)
+    let notice = response
+        .warnings
+        .into_iter()
+        .find(|warning| warning == crate::chemistry::stereo::cip::label::BUDGET_WARNING);
+    Ok((doc, notice))
 }
 
 /// Figure export needs valid drawing geometry, not a resolved molecular identity.
@@ -131,8 +179,8 @@ pub async fn figure_document(
     doc: Document,
 ) -> Result<(Document, Option<String>), String> {
     doc.validate()?;
-    match checked_document(engine, doc.clone()).await {
-        Ok(checked) => Ok((checked, None)),
+    match checked_with_notice(engine, doc.clone()).await {
+        Ok(checked) => Ok(checked),
         Err(error) => Ok((
             doc,
             Some(format!(
@@ -184,13 +232,70 @@ pub async fn publication(
     .await
 }
 
+/// Export a picture of the drawing or selected objects. A selected MO diagram
+/// can still paint its pictures from the original drawing's orbital data.
+#[allow(clippy::too_many_arguments)]
+pub async fn publication_scoped(
+    engine: &crate::engine::LocalEngine,
+    source: Document,
+    selection: Option<&[u64]>,
+    format: &'static str,
+    pages: bool,
+    editable: bool,
+    background: Background,
+    dpi: u32,
+    max_pixels: u64,
+) -> Result<Publication, String> {
+    let (doc, plot_source) = if let Some(ids) = selection {
+        let part = crate::editing::selection(&source, ids);
+        if part.object_ids().next().is_none() {
+            return Err("Select objects to export".into());
+        }
+        let has_mo = part.graphics.iter().any(|graphic| graphic.mo.is_some());
+        (part, has_mo.then(|| Box::new(source)))
+    } else {
+        (source, None)
+    };
+    publication_snapshot(
+        engine,
+        doc,
+        plot_source,
+        format,
+        pages && selection.is_none(),
+        editable,
+        background,
+        dpi,
+        max_pixels,
+        usize::MAX,
+    )
+    .await
+}
+
 /// [`publication`] for a caller that accepts at most `max_bytes`: an
 /// `svg-office` figure certain to be larger fails early with [`OVER_BYTES`].
 /// The caller still checks the size of the figure it gets.
 #[allow(clippy::too_many_arguments)]
-pub async fn publication_within(
+pub fn publication_within(
     engine: &crate::engine::LocalEngine,
     doc: Document,
+    format: &'static str,
+    pages: bool,
+    editable: bool,
+    background: Background,
+    dpi: u32,
+    max_pixels: u64,
+    max_bytes: usize,
+) -> impl std::future::Future<Output = Result<Publication, String>> {
+    publication_snapshot(
+        engine, doc, None, format, pages, editable, background, dpi, max_pixels, max_bytes,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn publication_snapshot(
+    engine: &crate::engine::LocalEngine,
+    doc: Document,
+    plot_source: Option<Box<Document>>,
     format: &'static str,
     pages: bool,
     editable: bool,
@@ -215,7 +320,9 @@ pub async fn publication_within(
             png_fits(scene::bounds(&scene::primitives(&doc)), budget)?;
         }
     }
-    let (doc, notice) = figure_document(engine, doc).await?;
+    // This chemistry preparation future was about 32 KiB in the debug build.
+    // Boxing it kept the convert tests within the Tokio worker's stack budget.
+    let (doc, notice) = Box::pin(figure_document(engine, doc)).await?;
     let doc = doc.current();
     let attachment_notice = pages
         .then(|| crate::arrow_anchors::export_notice(&doc))
@@ -256,6 +363,7 @@ pub async fn publication_within(
                     RasterBudget::file(dpi, max_pixels),
                     max_bytes,
                     drawing.as_deref(),
+                    plot_source.as_deref(),
                 ),
             )
         }?;
@@ -293,6 +401,7 @@ pub fn figure(doc: &Document, format: &str) -> Result<Figure, String> {
             RasterBudget::file(crate::style::DEFAULT.png_dpi, FILE_PIXELS),
             usize::MAX,
             None,
+            None,
         ),
     )
 }
@@ -318,7 +427,16 @@ fn figure_with_budget_and_drawing(
 ) -> Result<Figure, String> {
     with_attachment_notice(
         doc,
-        render_drawing(doc, format, false, background, budget, usize::MAX, drawing),
+        render_drawing(
+            doc,
+            format,
+            false,
+            background,
+            budget,
+            usize::MAX,
+            drawing,
+            None,
+        ),
     )
 }
 
@@ -363,6 +481,7 @@ pub fn clipboard_figure_with_drawing(
             RasterBudget::clipboard(cfg!(windows), dpi),
             usize::MAX,
             drawing,
+            None,
         ),
     )
 }
@@ -451,6 +570,7 @@ pub const OVER_BYTES: &str = "The figure is larger than the output limit";
 /// `budget` sets the PNG resolution and its limits. An SVG with outlined text
 /// that cannot fit `max_bytes` is refused before it is written; the caller
 /// still checks the size of the figure it gets.
+#[allow(clippy::too_many_arguments)]
 fn render_drawing(
     doc: &Document,
     format: &str,
@@ -463,18 +583,24 @@ fn render_drawing(
     budget: RasterBudget,
     max_bytes: usize,
     drawing: Option<&[u8]>,
+    plot_source: Option<&Document>,
 ) -> Result<Figure, String> {
     doc.validate()?;
     let (doc, paper) = background.apply(doc);
     let doc = doc.as_ref();
     // Vector formats stroke plain bonds, so editors restyle their widths.
-    let primitives = if format == "png" {
-        let primitives = scene::primitives(doc);
-        png_fits(scene::bounds(&primitives), budget)?;
-        primitives
-    } else {
-        scene::vector_primitives(doc)
+    let vector = format != "png";
+    let primitives = match plot_source {
+        Some(source) => {
+            let (source, _) = background.apply(source);
+            scene::selection_primitives(doc, &source, vector)
+        }
+        None if vector => scene::vector_primitives(doc),
+        None => scene::primitives(doc),
     };
+    if !vector {
+        png_fits(scene::bounds(&primitives), budget)?;
+    }
     #[cfg(test)]
     SCENES.with(|scenes| scenes.set(scenes.get() + 1));
     let svg = scene::svg_of(doc, primitives, paper);

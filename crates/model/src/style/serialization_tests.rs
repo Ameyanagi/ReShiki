@@ -88,15 +88,22 @@ fn hydrogen_isotopes_default_to_auto_and_roundtrip_without_changing_atoms() {
 }
 
 #[test]
-fn crossing_clearance_defaults_to_the_fixed_gap_and_only_serializes_changes() {
+fn crossing_clearance_in_style_files_uses_the_legacy_fallback() {
     let source = include_str!("../../../../assets/drawing_style.json");
-    let legacy: DrawingStyle = serde_json::from_str(source).unwrap();
-    assert_eq!(legacy.crossing_clearance_pt, super::CROSSING_CLEARANCE_PT);
+    let mut fields: serde_json::Value = serde_json::from_str(source).unwrap();
+    fields
+        .as_object_mut()
+        .unwrap()
+        .remove("crossing_clearance_pt");
+    let legacy: DrawingStyle = serde_json::from_value(fields).unwrap();
+    assert_eq!(legacy.crossing_clearance_pt, 1.1);
     assert_eq!(
-        serde_json::to_string_pretty(&legacy).unwrap(),
-        source.trim_end()
+        serde_json::to_value(&legacy)
+            .unwrap()
+            .get("crossing_clearance_pt"),
+        None
     );
-    for clearance in [0., 0.35, 12.] {
+    for clearance in [0., 0.35, 0.8, 12.] {
         let style = DrawingStyle {
             crossing_clearance_pt: clearance,
             ..legacy.clone()

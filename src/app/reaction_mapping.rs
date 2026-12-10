@@ -6,6 +6,7 @@ use super::workspace::{
 use super::{App, InspectorTab, Message, Tool};
 use iced::widget::{Column, column, row, text, tooltip};
 use iced::{Alignment, Element, Length, Task};
+use reshiki::reactions::review::with_roles;
 use reshiki::{
     document::{Document, Point},
     reaction_mapping::{self as mapping, Budget, Proposal},
@@ -45,16 +46,6 @@ pub(super) struct Preview {
     theme: Option<Box<reshiki::theme_files::ThemeFile>>,
 }
 
-/// Keep the map numbers in a review and a reaction card in the same colours.
-pub(super) fn map_label_color(number: u32) -> reshiki::palette::Color {
-    use reshiki::palette::{Color, Hue, Row};
-    let index = number.saturating_sub(1) as usize % Hue::ALL.len();
-    Color::Palette(
-        Hue::ALL.get(index).copied().unwrap_or(Hue::Blue),
-        Row::Strong,
-    )
-}
-
 fn pair_label(doc: &Document, proposal: &Proposal, a: u64, b: u64) -> String {
     let atom = |id| {
         let element = doc.atom(id).map_or("?", |atom| atom.element.as_str());
@@ -72,32 +63,50 @@ impl Preview {
         preview
     }
 
-    #[cfg(test)]
-    pub(super) fn for_reaction(mut doc: Document, arrow: u64) -> Self {
-        for atom in &mut doc.atoms {
-            if atom.map_num != 0 {
-                atom.display.mapping.style.color = map_label_color(atom.map_num);
-            }
-        }
-        let mut preview = Self::empty((0, 0), &doc, true);
-        preview.set_drawing(Some(doc), arrow);
-        preview
-    }
-
-    /// One reaction side, detached from the full scheme for a map-choice card.
-    pub(super) fn for_atoms(doc: &Document, atoms: &[u64]) -> Self {
+    /// One reaction side for pinning. Map numbers are drawn as chips, so the
+    /// copy drops them and its cached drawing outlives every pin change.
+    pub(super) fn for_pins(doc: &Document, atoms: &[u64]) -> Self {
         let mut document = reshiki::editing::selection(doc, atoms);
-        document.atom_labels.maps = true;
+        document.atom_labels.maps = false;
         for atom in &mut document.atoms {
-            atom.display.mapping.show = Some(true);
-            if atom.map_num != 0 {
-                atom.display.mapping.style.color = map_label_color(atom.map_num);
-            }
+            atom.display.mapping.show = Some(false);
+            atom.map_num = 0;
+            atom.map_origin = Default::default();
         }
         let mut preview = Self::empty((0, 0), &document, true);
         preview.focus = reshiki::scene::selection_bounds(&document, &document.all_ids());
         preview.document = Some(document);
         preview
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn document(&self) -> Option<&Document> {
+        self.document.as_ref()
+    }
+
+    pub(super) fn pin_picker<'a>(
+        &'a self,
+        marks: &'a [crate::canvas::BondChangeMark],
+        chips: &'a [crate::canvas::MapChip],
+        hydrogens: &'a [crate::canvas::HydrogenChip],
+        rings: &'a [(u64, bool)],
+        on_pick: Option<crate::canvas::Picks>,
+        height: u32,
+    ) -> Option<Element<'a, Message>> {
+        Some(
+            crate::canvas::layered::canvas(crate::canvas::PinPicker {
+                document: self.document.as_ref()?,
+                focus: self.focus,
+                marks,
+                chips,
+                hydrogens,
+                rings,
+                on_pick,
+            })
+            .width(Length::Fill)
+            .height(height)
+            .into(),
+        )
     }
 
     fn empty(key: (u64, u64), doc: &Document, current: bool) -> Self {
@@ -138,35 +147,6 @@ impl Preview {
             .into(),
         )
     }
-
-    pub(super) fn marked_thumbnail<'a>(
-        &'a self,
-        marks: &'a [crate::canvas::BondChangeMark],
-        height: u32,
-    ) -> Option<Element<'a, Message>> {
-        Some(
-            crate::canvas::layered::canvas(crate::canvas::BondChangeThumbnail {
-                document: self.document.as_ref()?,
-                focus: self.focus,
-                marks,
-            })
-            .width(Length::Fill)
-            .height(height)
-            .into(),
-        )
-    }
-}
-
-/// Supply inferred roles on a copy so the mapper and planner can use their
-/// ordinary input. Only an accepted edit installs the copy in the document.
-pub(super) fn with_roles(doc: &Document, arrow: u64) -> Result<Cow<'_, Document>, &'static str> {
-    if mapping::reaction(doc, arrow).is_ok() {
-        return Ok(Cow::Borrowed(doc));
-    }
-    let reaction = reshiki::reactions::preview(doc, arrow)?;
-    let mut candidate = doc.clone();
-    candidate.reactions.push(reaction);
-    Ok(Cow::Owned(candidate))
 }
 
 impl State {

@@ -31,6 +31,7 @@ fn proposal(doc: &Document, assignments: Vec<(u64, u32)>) -> Proposal {
         source: snapshot(doc),
         arrow: 0,
         assignments,
+        origins: vec![],
         pairs: vec![],
         unmatched_reactants: 0,
         unmatched_products: 0,
@@ -129,6 +130,7 @@ fn atom(id: u64) -> Atom {
         map: id as u32,
         charge: 0,
         h: 0,
+        undrawn_h: 0,
         radical: 0,
     }
 }
@@ -144,6 +146,7 @@ fn dative_direction_is_compared_after_endpoint_mapping() {
                 ring: false,
             },
         )]),
+        aromatic: vec![],
         strict: false,
     };
     let target = Graph {
@@ -156,15 +159,16 @@ fn dative_direction_is_compared_after_endpoint_mapping() {
                 ring: false,
             },
         )]),
+        aromatic: vec![],
         strict: false,
     };
     let fixed = HashMap::from([(0, 0), (1, 1)]);
-    let changed = score(&source, &target, &fixed);
+    let changed = score(&source, &target, &fixed, false, &mut 0);
     assert_eq!(changed.adjacency, 1);
     assert_eq!(changed.unchanged_bonds, 0);
     assert_eq!(changed.changed_atoms, 2);
     let swapped = HashMap::from([(0, 1), (1, 0)]);
-    let same = score(&source, &target, &swapped);
+    let same = score(&source, &target, &swapped, false, &mut 0);
     assert_eq!(same.unchanged_bonds, 1);
     assert_eq!(same.changed_atoms, 0);
 }
@@ -252,4 +256,355 @@ fn compare_breaks_ties_by_the_lowest_cost_not_by_id() {
     );
     assert!(!short.complete);
     assert!(short.work <= budget.work);
+}
+
+/// A pre-pin native drawing with the old [1,3] map already applied.
+fn legacy_claisen() -> (Document, u64, Vec<u64>, Vec<u64>) {
+    let mut doc = Document::default();
+    let mut chain = |elements: [&str; 6], maps: [u32; 6], x| {
+        let atoms: Vec<_> = elements
+            .iter()
+            .zip(maps)
+            .enumerate()
+            .map(|(i, (&e, map))| {
+                let id = doc.add_atom(e, Point::new(x + 30. * i as f32, 0.));
+                doc.atom_mut(id).unwrap().map_num = map;
+                id
+            })
+            .collect();
+        for (ends, order) in atoms.windows(2).zip([2, 1, 1, 1, 2]) {
+            doc.add_bond(ends[0], ends[1], order, "plain");
+        }
+        atoms
+    };
+    let left = chain(["C", "C", "C", "O", "C", "C"], [1, 2, 3, 4, 5, 6], 0.);
+    let right = chain(["C", "C", "C", "C", "C", "O"], [1, 2, 3, 6, 5, 4], 400.);
+    add_reaction(&mut doc, &[], &[]);
+    let r = doc.reactions.last_mut().unwrap();
+    r.reactants = vec![Participant {
+        atoms: left.clone(),
+        coefficient: 1,
+    }];
+    r.products = vec![Participant {
+        atoms: right.clone(),
+        coefficient: 1,
+    }];
+    let arrow = r.arrow;
+    let bytes = doc.file_json().unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("map_origin"));
+    (
+        Document::from_native_file(&bytes).unwrap(),
+        arrow,
+        left,
+        right,
+    )
+}
+
+#[test]
+fn one_pin_releases_a_wrong_complete_map_and_survives_native_save() {
+    let (doc, arrow, l, r) = legacy_claisen();
+    let wrong = propose(&doc, arrow, Budget::default()).unwrap();
+    assert!(!wrong.score.six_center_cycle && wrong.pairs.contains(&(l[2], r[2])));
+    let pin = (l[2], r[0]);
+    let correct = remap(&doc, arrow, &[pin], Budget::default()).unwrap();
+    assert!(correct.complete && !correct.multiple_best && correct.score.six_center_cycle);
+    for score in [wrong.score, correct.score] {
+        assert_eq!(
+            (score.heavy_adjacency, score.adjacency, score.property_delta),
+            (4, 4, 0)
+        );
+    }
+    assert_eq!(
+        (wrong.score.unchanged_bonds, correct.score.unchanged_bonds),
+        (2, 0)
+    );
+    let expected: Vec<_> = l
+        .iter()
+        .copied()
+        .zip([r[2], r[1], r[0], r[5], r[4], r[3]])
+        .collect();
+    assert_eq!(correct.pairs, expected);
+    let mapped = correct.apply(&doc, false).unwrap();
+    let reopened = Document::from_native_file(&mapped.file_json().unwrap()).unwrap();
+    assert_eq!(mapped.current(), reopened);
+    assert!(doc.has_legacy_map_numbers());
+    assert!(!reopened.has_legacy_map_numbers());
+    assert_eq!(mapped.file_version(), crate::document::MAP_PINS);
+    assert!(doc.file_version() < crate::document::MAP_PINS);
+    for atom in &reopened.atoms {
+        assert_eq!(atom.map_origin.pinned(), [pin.0, pin.1].contains(&atom.id));
+    }
+    assert_eq!(reopened.atom(pin.1).unwrap().map_num, 3);
+    assert_eq!(
+        remap(&reopened, arrow, &[], Budget::default())
+            .unwrap()
+            .pairs,
+        expected
+    );
+    assert!(remap(&reopened, arrow, &[(l[0], r[0])], Budget::default()).is_err());
+    assert!(doc.atoms.iter().all(|a| !a.map_origin.pinned()));
+}
+
+#[test]
+fn remap_refuses_incompatible_pins_and_returns_a_pinned_incumbent_at_the_state_limit() {
+    let (doc, arrow, l, r) = legacy_claisen();
+    assert!(
+        remap(&doc, arrow, &[(l[2], r[5])], Budget::default())
+            .unwrap_err()
+            .to_string()
+            .contains("same element and isotope")
+    );
+    let pin = (l[2], r[0]);
+    let short = remap(
+        &doc,
+        arrow,
+        &[pin],
+        Budget {
+            states: 0,
+            ..Budget::default()
+        },
+    )
+    .unwrap();
+    assert!(!short.complete && short.pairs.contains(&pin));
+    assert_eq!(short.pairs.len(), 6);
+    assert!(short.apply(&doc, false).is_err());
+    assert!(
+        short
+            .apply(&doc, true)
+            .unwrap()
+            .atom(pin.0)
+            .unwrap()
+            .map_origin
+            .pinned()
+    );
+}
+
+#[test]
+fn remap_renumbers_both_neighbours_of_the_middle_step() {
+    let (mut doc, arrow, l, r) = legacy_claisen();
+    let mut copy = |atoms: &[u64], dy| {
+        let mut extras = Vec::new();
+        for &id in atoms {
+            let atom = doc.atom(id).unwrap().clone();
+            let new = doc.add_atom(&atom.element, atom.position.offset(0., dy));
+            doc.atom_mut(new).unwrap().map_num = atom.map_num;
+            extras.push(new);
+        }
+        for bond in doc.bonds.clone() {
+            if let Some((i, j)) = atoms
+                .iter()
+                .position(|&a| a == bond.a)
+                .zip(atoms.iter().position(|&a| a == bond.b))
+            {
+                doc.add_bond(extras[i], extras[j], bond.order, "plain");
+            }
+        }
+        extras
+    };
+    let a = copy(&l, -100.);
+    let d = copy(&r, 100.);
+    for (left, right) in [(&a, &l), (&r, &d)] {
+        add_reaction(&mut doc, &[], &[]);
+        let rx = doc.reactions.last_mut().unwrap();
+        rx.reactants = vec![Participant {
+            atoms: left.clone(),
+            coefficient: 1,
+        }];
+        rx.products = vec![Participant {
+            atoms: right.clone(),
+            coefficient: 1,
+        }];
+    }
+    let doc = super::super::set_map(&doc, d[4], 5).unwrap();
+    let fixed = doc.atom(d[4]).unwrap().clone();
+    let pin = (l[2], r[0]);
+    let proposal = remap(&doc, arrow, &[pin], Budget::default()).unwrap();
+    assert!(proposal.score.six_center_cycle);
+    let mapped = proposal.apply(&doc, false).unwrap();
+    for (left, right) in [(&a, &l), (&r, &d)] {
+        for (&x, &y) in left.iter().zip(right) {
+            assert_eq!(
+                mapped.atom(x).unwrap().map_num,
+                mapped.atom(y).unwrap().map_num
+            );
+        }
+    }
+    assert_eq!(
+        mapped.atom(l[2]).unwrap().map_num,
+        mapped.atom(d[0]).unwrap().map_num
+    );
+    assert_eq!(mapped.atom(d[4]), Some(&fixed));
+    assert_eq!(mapped.reactions, doc.reactions);
+    // Close the return path. The two adjacent steps keep their pairs while
+    // the far, automatically numbered return step absorbs the permutation.
+    let mut cycle = doc.clone();
+    add_reaction(&mut cycle, &[], &[]);
+    let ret = cycle.reactions.last_mut().unwrap();
+    ret.reactants = vec![Participant {
+        atoms: d.clone(),
+        coefficient: 1,
+    }];
+    ret.products = vec![Participant {
+        atoms: a.clone(),
+        coefficient: 1,
+    }];
+    let p = remap(&cycle, arrow, &[pin], Budget::default()).unwrap();
+    let resolved = p.apply(&cycle, false).unwrap();
+    assert!(p.score.six_center_cycle && p.pairs.contains(&pin));
+    assert_eq!(resolved.atom(d[4]), Some(&fixed));
+    for (&x, &y) in a.iter().zip(&l).chain(r.iter().zip(&d)) {
+        assert_eq!(
+            resolved.atom(x).unwrap().map_num,
+            resolved.atom(y).unwrap().map_num
+        );
+    }
+}
+
+#[test]
+fn remap_clears_only_released_labels_on_unmatched_atoms() {
+    let mut doc = Document::default();
+    let c = doc.add_atom("C", Point::default());
+    let cl = doc.add_atom("Cl", Point::new(0., 90.));
+    let o = doc.add_atom("O", Point::new(0., 180.));
+    let product = doc.add_atom("C", Point::new(200., 0.));
+    add_reaction(&mut doc, &[c, cl, o], &[product]);
+    let arrow = doc.reactions[0].arrow;
+    doc.atom_mut(cl).unwrap().map_num = 19;
+    let doc = super::super::set_map(&doc, o, 23).unwrap();
+    let proposal = remap(&doc, arrow, &[], Budget::default()).unwrap();
+    assert_eq!(proposal.unmatched_reactants, 2);
+    assert_eq!(proposal.number(cl), None);
+    let result = proposal.apply(&doc, false).unwrap();
+    assert_eq!(result.atom(cl).unwrap().map_num, 0);
+    assert_eq!(result.atom(o), doc.atom(o));
+    assert!(doc.atom(o).unwrap().map_origin.pinned());
+}
+
+#[test]
+fn polar_and_rearranged_products_reach_but_do_not_match_the_six_center_test() {
+    fn graph(smiles: &str) -> Graph {
+        let mol = crate::chemistry::smiles::parse(smiles).unwrap().graph;
+        let mut doc = Document::default();
+        let ids: Vec<_> = mol
+            .atoms
+            .iter()
+            .enumerate()
+            .map(|(i, a)| {
+                doc.add_atom(
+                    crate::chemistry::ELEMENTS[usize::from(a.atomic_number)].symbol,
+                    Point::new(30. * i as f32, 0.),
+                )
+            })
+            .collect();
+        for b in mol.bonds {
+            doc.add_bond(ids[b.a], ids[b.b], b.order, "plain");
+        }
+        Graph::build(&doc, &ids, false).unwrap()
+    }
+    // Explicit chemical correspondences. An unchanged vinyl group supplies a
+    // second π bond where needed, so the graph-level preflight actually passes.
+    for (left, right, partners) in [
+        ("ClCC=CC=C.O", "C=CC(O)C=C.Cl", &[6, 0, 1, 2, 4, 5, 3][..]), // SN2′
+        ("CC(=O)CC=C", "C=C(O)CC=C", &[0, 1, 2, 3, 4, 5]),            // keto–enol
+        ("C=CC(O)CC=C", "O=CCCCC=C", &[3, 2, 1, 0, 6, 5, 4]),         // oxy-Cope to aldehyde
+        (
+            "CC(O)(C)C(O)(C)C.C=C",
+            "CC(=O)C(C)(C)C.O.C=C",
+            &[0, 1, 2, 4, 3, 7, 5, 6, 8, 9],
+        ), // pinacol
+    ] {
+        let (source, target) = (graph(left), graph(right));
+        assert!(
+            six_center_cycle::possible(&source, &target, partners.len()),
+            "{left}"
+        );
+        let map = partners.iter().copied().enumerate().collect();
+        assert!(
+            !score(&source, &target, &map, true, &mut 0).six_center_cycle,
+            "{left}"
+        );
+    }
+}
+
+#[test]
+fn pair_pins_both_atoms_and_clearing_a_number_releases_its_pin() {
+    use crate::{
+        document::MapOrigin,
+        reaction_mapping::{pair, set_map},
+    };
+    let (mut doc, arrow, l, r) = legacy_claisen();
+    for a in &mut doc.atoms {
+        a.map_num = 0;
+    }
+    let result = pair(&doc, arrow, &[l[2], r[0]]).unwrap();
+    for id in [l[2], r[0]] {
+        assert_eq!(result.atom(id).unwrap().map_origin, MapOrigin::User);
+    }
+    let result = set_map(&result, r[0], 0).unwrap();
+    assert_eq!(
+        result.atom(r[0]).unwrap().map_origin,
+        MapOrigin::Unspecified
+    );
+    assert!(result.file_version() >= crate::document::MAP_PINS);
+    let result = set_map(&result, l[2], 0).unwrap();
+    assert!(result.file_version() < crate::document::MAP_PINS);
+}
+
+#[test]
+fn reconstruction_keeps_existing_provenance_and_marks_a_new_imported_number() {
+    use crate::{
+        chemistry::document::{for_drawing, prepare},
+        document::MapOrigin,
+    };
+    let mut doc = Document::default();
+    let id = doc.add_atom("C", Point::default());
+    for (old, new, origin, expected) in [
+        (1, 1, MapOrigin::User, MapOrigin::User),
+        (1, 1, MapOrigin::Automatic, MapOrigin::Automatic),
+        (0, 2, MapOrigin::Unspecified, MapOrigin::Imported),
+        (1, 2, MapOrigin::Automatic, MapOrigin::Imported),
+    ] {
+        let a = doc.atom_mut(id).unwrap();
+        (a.map_num, a.map_origin) = (old, origin);
+        let mut mol = prepare(&doc).unwrap();
+        mol.state.metadata.atoms[0].map_number = new;
+        let draft = for_drawing(&mol, &doc).unwrap();
+        let labels = draft.labels().unwrap();
+        let out = draft.finish(labels).unwrap();
+        assert_eq!(out.atom(id).unwrap().map_origin, expected);
+    }
+}
+
+#[test]
+fn pair_reports_the_clear_first_error_for_imported_maps() {
+    use crate::{document::MapOrigin, reaction_mapping::pair};
+    let (mut doc, arrow, l, r) = legacy_claisen();
+    for a in &mut doc.atoms {
+        a.map_origin = MapOrigin::Imported;
+    }
+    let before = doc.clone();
+    assert_eq!(
+        pair(&doc, arrow, &[l[2], r[0]]).unwrap_err(),
+        "These atoms have different maps; clear one before pairing"
+    );
+    assert_eq!(doc, before);
+}
+
+#[test]
+fn imported_and_user_pins_raise_the_native_floor() {
+    use crate::document::{MAP_PINS, MapOrigin};
+    let (mut doc, _, _, _) = legacy_claisen();
+    let old_floor = doc.file_version();
+    for (origin, version) in [
+        (MapOrigin::Automatic, old_floor),
+        (MapOrigin::Imported, MAP_PINS),
+        (MapOrigin::User, MAP_PINS),
+    ] {
+        for a in &mut doc.atoms {
+            a.map_origin = origin;
+        }
+        let reopened = Document::from_native_file(&doc.file_json().unwrap()).unwrap();
+        assert_eq!(reopened.version, version, "{origin:?}");
+        assert!(reopened.atoms.iter().all(|a| a.map_origin == origin));
+    }
 }

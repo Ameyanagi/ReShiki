@@ -46,6 +46,7 @@ pub fn arrow_semantics_hints(doc: &Document) -> Vec<ArrowSemanticsHint> {
         .map(|atom| atom.id)
         .collect();
     let parts = molecules(doc, &ids);
+    let resting = HashSet::new();
     let positions: HashMap<_, _> = doc
         .atoms
         .iter()
@@ -67,7 +68,7 @@ pub fn arrow_semantics_hints(doc: &Document) -> Vec<ArrowSemanticsHint> {
             ends,
             agents,
             ambiguous,
-        }) = Row::new(arrow, &arrows, &parts, &positions)
+        }) = Row::new(arrow, &arrows, &parts, &positions, &resting)
         else {
             continue;
         };

@@ -2,7 +2,7 @@
 use super::icons::{Glyph, Icon};
 use super::workspace::{accessible_unit_field, control, hover_hint, text_width};
 use super::{App, Message};
-use iced::widget::{Space, canvas, column, container, row, text, tooltip};
+use iced::widget::{canvas, column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length, Task};
 use reshiki::{
     document::{Document, Point},
@@ -481,6 +481,9 @@ impl App {
         &mut self,
         target: crate::canvas::TransformField,
     ) -> Task<Message> {
+        if self.refuse_model_view_geometry() {
+            return Task::none();
+        }
         if self.tab.selected.is_empty() {
             return Task::none();
         }
@@ -490,7 +493,7 @@ impl App {
             crate::canvas::TransformField::Width => Field::Width,
             crate::canvas::TransformField::Height => Field::Height,
         };
-        let old_width = self.inspector_width();
+        let old_width = self.inspector_docked_width();
         self.inspector_open = true;
         self.inspector_tab = super::InspectorTab::Properties;
         self.tab
@@ -500,7 +503,7 @@ impl App {
                 true,
             ));
         // Revealing the panel must not move the handle the user just clicked.
-        let width_change = old_width - self.inspector_width();
+        let width_change = old_width - self.inspector_docked_width();
         self.tab.camera.center.x += width_change / (2. * self.tab.camera.zoom);
         self.viewport.width += width_change;
         self.sync_numeric_transforms();
@@ -610,6 +613,13 @@ impl App {
     }
 
     pub(super) fn numeric_transform_action(&mut self, action: Action) -> Task<Message> {
+        if matches!(
+            action,
+            Action::Apply(_) | Action::ApplyAll | Action::Reference(_)
+        ) && self.refuse_model_view_geometry()
+        {
+            return Task::none();
+        }
         match action {
             Action::Reference(action) => self.reference_transform_action(action),
             Action::Input(field, input) => {
@@ -789,55 +799,49 @@ impl App {
             ),
         ]
         .spacing(8);
-        if state.more {
-            body = body.push(pair(Field::TiltX, label(Field::TiltY).into(), Field::TiltY));
-        }
         let pending = state.to_apply(&self.tab.doc, &self.tab.selected);
         let edited = selected && !pending.is_empty();
         let hidden_tilt = !state.more
             && pending
                 .iter()
                 .any(|f| matches!(f, Field::TiltX | Field::TiltY));
-        body = body.push(
-            row![
-                reshiki::accessibility::button(
-                    "transform-more",
-                    "More transform controls: tilt X and Y",
-                    text(match (state.more, hidden_tilt) {
-                        (true, _) => "▾ More: tilt X / Y",
-                        (false, false) => "▸ More: tilt X / Y",
-                        (false, true) => "▸ More: tilt X / Y · edited",
-                    })
-                    .size(12)
+        let more = crate::app::workspace::disclosure(
+            "transform-more",
+            if hidden_tilt {
+                "More · edited"
+            } else {
+                "More"
+            },
+            state.more,
+        )
+        .on_press(Message::NumericTransform(Action::More(!state.more)));
+        let apply = hover_hint(
+            reshiki::accessibility::button(
+                "transform-apply",
+                "Apply numeric transforms",
+                text("Apply").size(12),
+            )
+            .padding([6, 14])
+            .style(crate::appearance::primary)
+            .on_press_maybe(edited.then_some(Message::NumericTransform(Action::ApplyAll))),
+            if edited {
+                let names: Vec<_> = pending.iter().map(|f| f.name()).collect();
+                format!(
+                    "Apply {} as one Undo step · Enter applies only its field",
+                    names.join(", ")
                 )
-                .padding([7, 9])
-                .style(control(false))
-                .expanded(state.more)
-                .on_press(Message::NumericTransform(Action::More(!state.more))),
-                Space::new().width(Length::Fill),
-                hover_hint(
-                    reshiki::accessibility::button(
-                        "transform-apply",
-                        "Apply numeric transforms",
-                        text("Apply").size(12)
-                    )
-                    .padding([6, 14])
-                    .style(crate::appearance::primary)
-                    .on_press_maybe(edited.then_some(Message::NumericTransform(Action::ApplyAll))),
-                    if edited {
-                        let names: Vec<_> = pending.iter().map(|f| f.name()).collect();
-                        format!(
-                            "Apply {} as one Undo step · Enter applies only its field",
-                            names.join(", ")
-                        )
-                    } else {
-                        "Edit a value first · Enter applies only its field".to_owned()
-                    },
-                    tooltip::Position::Top,
-                ),
-            ]
-            .align_y(Alignment::Center),
+            } else {
+                "Edit a value first · Enter applies only its field".to_owned()
+            },
+            tooltip::Position::Top,
         );
+        body = if state.more {
+            body.push(more)
+                .push(pair(Field::TiltX, label(Field::TiltY).into(), Field::TiltY))
+                .push(container(apply).align_right(Length::Fill))
+        } else {
+            body.push(row![more, apply].align_y(Alignment::Center))
+        };
         if let Some(error) = &state.error {
             body = body.push(text(error).size(12).style(text::danger));
         }

@@ -6,13 +6,17 @@ mod basis;
 mod capabilities;
 /// Serde codecs for compact floating-point arrays.
 pub mod compact;
+pub mod esp;
+mod excited;
 mod frame;
 mod irc;
 mod molden;
 mod result;
 mod structure;
+pub mod uv_vis;
 /// Thermochemistry, IR spectra, and normal-mode geometries.
 pub mod vibrational;
+pub mod walsh;
 
 pub use basis::{
     BasisSet, Beta, OrbitalSet, Orbitals, Shell, Spin, canonical_cartesian_order,
@@ -20,6 +24,10 @@ pub use basis::{
 };
 pub use capabilities::{
     Capabilities, OrbitalRequest, SolventSupport, XtbMethod, check_calculation,
+};
+pub use excited::{
+    ExcitationConfiguration, ExcitationDirection, ExcitedState, NTO_SHOWN_SHARE,
+    NTO_WEIGHT_TOLERANCE, NtoPair, OrbitalRef,
 };
 pub use frame::{Frame, FrameHash, Trajectory};
 pub use irc::{IrcEndpoint, IrcPath, IrcRelaxedEnd};
@@ -29,12 +37,19 @@ pub use molden::{
 };
 pub use result::{
     AtomicCharges, BondOrder, CalcResult, ChargeScheme, Convergence, Endpoints, GfnFfTopology,
-    MappedAtom, MlipSettings, Provenance, RunSummary, ScfRetry, SearchSummary, Settings,
-    SolvationState, Solvent, SolventCorrection, SolventModel, Source, Status, Task, Thermo,
-    TransitionStateContext, TransitionStateId, TransitionStateMapping, TransitionStateRun,
-    Vibrations, XtbConventions, XtbSettings,
+    IndependentEndpoints, MappedAtom, MlipSettings, Provenance, RunSummary, ScfRetry,
+    SearchSummary, Settings, SolvationState, Solvent, SolventCorrection, SolventModel, Source,
+    Status, Task, Thermo, TransitionStateContext, TransitionStateId, TransitionStateMapping,
+    TransitionStateRun, Vibrations, XtbConventions, XtbSettings,
 };
 pub use structure::{HydrideBridgeChanges, hydride_bridge_changes};
+
+/// Periodic-table metals used by relaxed geometry and coordination admission.
+/// Keep this shared with callers so alkali ions such as crown-bound K are
+/// treated consistently with transition-metal coordination centres.
+pub fn is_metal_atomic_number(number: u32) -> bool {
+    matches!(number, 3 | 4 | 11..=13 | 19..=31 | 37..=50 | 55..=84 | 87..=116)
+}
 
 /// Ångströms per bohr, CODATA 2022.
 pub const ANGSTROM_PER_BOHR: f64 = 0.529177210544;
@@ -50,6 +65,14 @@ pub const MAX_CALC_ATOMS: usize = 500;
 pub const MAX_HESSIAN_ATOMS: usize = 200;
 /// Atom limit for transition-state searches.
 pub const MAX_TS_ATOMS: usize = 120;
+/// Maximum number of NEB images, including both endpoints.
+pub const MAX_TS_IMAGES: usize = 24;
+
+/// Image count for a finer search after a transition-state run.
+pub fn finer_ts_images(images: usize) -> usize {
+    (images + 6).min(MAX_TS_IMAGES)
+}
+
 /// Maximum number of conformers retained in a conformer result.
 pub const MAX_SAVED_CONFORMERS: usize = 32;
 /// Step limit for trajectories and frames read from a single file.

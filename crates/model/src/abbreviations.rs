@@ -550,6 +550,7 @@ fn same_except_bonds(a: &Document, b: &Document) -> bool {
         property_captions,
         compound_numbers,
         science,
+        calc_level,
     } = a;
     *atoms == b.atoms
         && *abbreviations == b.abbreviations
@@ -578,6 +579,7 @@ fn same_except_bonds(a: &Document, b: &Document) -> bool {
         && *property_captions == b.property_captions
         && *compound_numbers == b.compound_numbers
         && *science == b.science
+        && *calc_level == b.calc_level
 }
 
 /// The abbreviations holding each atom, built once for a pass over the whole

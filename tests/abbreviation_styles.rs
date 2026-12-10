@@ -1,5 +1,5 @@
 use reshiki::{
-    document::{DISTANCE_BONDS, Document, Point},
+    document::{Document, MULTI_NODE_ARROWS, Point},
     palette::{self, Color, Hue, Row},
     typography::TextStyle,
 };
@@ -33,7 +33,7 @@ fn independent_label_style_survives_native_save_and_expansion_keeps_internal_typ
     group.label_color_override = true;
     let bytes = doc.file_json().unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(json["version"], DISTANCE_BONDS);
+    assert_eq!(json["version"], MULTI_NODE_ARROWS);
     assert!(
         json["abbreviations"][0]["label_color_override"]
             .as_bool()

@@ -5,6 +5,12 @@ use crate::graphics::table::{CellRef, Frame, Membership};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+#[cfg(any(test, feature = "canvas-metrics"))]
+thread_local! {
+    #[doc(hidden)]
+    pub static PAINT_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Derived cell geometry shared by painting and pointer/region picking.
 /// No stored position, text width, or ownership is changed by this view.
 pub struct Layout {
@@ -335,15 +341,112 @@ pub fn annotation_layout(
     crate::typography::cell_layout(&effective.text, &effective.format)
 }
 
-pub(super) fn primitives_with_lines(doc: &Document, lines: bool) -> Vec<Primitive> {
-    primitives_with_profile_view(doc, lines, None)
+/// The fixed clip and underlying fill used to paint one cell during a child drag.
+pub struct CellPaint {
+    pub owner: CellRef,
+    pub frame: Frame,
+    index: usize,
+    backdrops: crate::canvas_theme::FillBackdrops,
+    plots: super::PlotLayouts,
 }
 
-pub(super) fn primitives_with_profile_view(
+impl CellPaint {
+    pub fn new(doc: &Document, id: u64) -> Option<(Self, Document)> {
+        let owners = Membership::new(doc).ok()?;
+        let owner = owners.cell_of(id)?;
+        let mut parts = partition(doc, &owners);
+        let cell = parts.remove(&Some(owner))?;
+        let outer = parts.remove(&None)?;
+        let index = outer.graphics.iter().position(|g| g.id == owner.table)?;
+        let g = outer.graphics.get(index)?;
+        let frame = g.table.as_ref()?.cell(owner.cell)?.frame(g)?;
+        let backdrops = crate::canvas_theme::FillBackdrops::new(&outer);
+        Some((
+            Self {
+                owner,
+                frame,
+                index,
+                backdrops,
+                plots: Default::default(),
+            },
+            cell,
+        ))
+    }
+
+    pub fn clip(&self, source: &Document, cell: &mut Document) -> Primitive {
+        Primitive::Clip {
+            corners: self.frame.corners(),
+            primitives: cell_ink(
+                source,
+                cell,
+                self.frame,
+                self.backdrops.before_graphic(self.index),
+                false,
+                super::SceneGraphics {
+                    plots: Some(&self.plots),
+                    ..Default::default()
+                },
+            ),
+        }
+    }
+}
+
+fn cell_ink(
+    source: &Document,
+    part: &mut Document,
+    frame: Frame,
+    backdrop: crate::canvas_theme::FillBackdrop<'_>,
+    lines: bool,
+    options: super::SceneGraphics<'_>,
+) -> Vec<Primitive> {
+    for a in &mut part.annotations {
+        wrap(frame, a);
+    }
+    // Keep per-cell shading, clipping and ordering local; plots can still
+    // share their prepared layout with the ordered full-scene fallback.
+    super::primitives_in_cell(
+        source,
+        part,
+        backdrop,
+        lines,
+        super::SceneGraphics {
+            plots: options.plots,
+            hidden_picture: options.hidden_picture,
+            ..Default::default()
+        },
+    )
+}
+
+/// Each table's contiguous paint range in the resting scene, including all
+/// of its cell clips and the borders interleaved between them.
+pub type PaintRanges = HashMap<u64, std::ops::Range<usize>>;
+
+pub fn scene_with_ranges(doc: &Document) -> (Vec<Primitive>, PaintRanges) {
+    let ranges = std::cell::RefCell::default();
+    let ink = primitives_with_options(
+        doc,
+        doc,
+        false,
+        super::SceneGraphics {
+            table_ranges: Some(&ranges),
+            ..Default::default()
+        },
+    );
+    (ink, ranges.into_inner())
+}
+
+pub(super) fn primitives_with_lines(doc: &Document, lines: bool) -> Vec<Primitive> {
+    primitives_with_options(doc, doc, lines, Default::default())
+}
+
+pub(super) fn primitives_with_options(
+    source: &Document,
     doc: &Document,
     lines: bool,
-    hidden_picture: Option<(u64, usize)>,
+    options: super::SceneGraphics<'_>,
 ) -> Vec<Primitive> {
+    #[cfg(any(test, feature = "canvas-metrics"))]
+    PAINT_LAYOUTS.update(|n| n + 1);
     // Malformed ownership must never paint the same child outside its clip.
     // Stored drawings are validated; an invalid transient view paints no ink.
     let Ok(owners) = Membership::new(doc) else {
@@ -368,15 +471,13 @@ pub(super) fn primitives_with_profile_view(
                 cell: cell.id,
             });
             let content = if let Some(mut part) = parts.remove(&key) {
-                for a in &mut part.annotations {
-                    wrap(frame, a);
-                }
-                super::primitives_in_cell(
-                    doc,
-                    &part,
+                cell_ink(
+                    source,
+                    &mut part,
+                    frame,
                     backdrops.before_graphic(index),
                     lines,
-                    hidden_picture,
+                    options,
                 )
             } else {
                 vec![]
@@ -398,14 +499,13 @@ pub(super) fn primitives_with_profile_view(
     let flat = crate::models3d::drawn(&ordinary);
     let opacity = crate::rear_opacity::Paint::new(&flat);
     super::primitives_with_tables(
-        doc,
+        source,
         &ordinary,
         &flat,
         &opacity,
         super::SceneGraphics {
             tables: Some(&tables),
-            hidden_picture,
-            ..Default::default()
+            ..options
         },
         super::Resolve::Scene,
         lines,

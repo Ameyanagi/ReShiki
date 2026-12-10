@@ -7,8 +7,7 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// Bonded when closer than the two covalent radii plus this, in ångström.
-const TOLERANCE: f64 = 0.45;
+use reshiki_model::editing::BOND_TOLERANCE as TOLERANCE;
 /// Closer atoms are the same site, or overlapping alternatives.
 const SAME_SITE: f64 = 0.25;
 /// Fractional coordinates within this of 1 wrap to 0, so atoms on a cell
@@ -169,6 +168,29 @@ struct Link {
     a: usize,
     b: usize,
     image: [i32; 3],
+}
+
+/// The bonds an opened XYZ or calculation geometry gets: atom pairs closer
+/// than their covalent radii plus [`TOLERANCE`].
+pub(crate) fn molecule_bonds(numbers: &[u8], positions: &[V3]) -> Vec<(usize, usize)> {
+    let atoms: Vec<Atom> = numbers
+        .iter()
+        .zip(positions)
+        .map(|(&z, &xyz)| Atom {
+            element: elements::from_number(z.into()).unwrap_or_default(),
+            charge: 0,
+            label: String::new(),
+            xyz,
+            adp: None,
+            asymmetric: false,
+        })
+        .collect();
+    // Without a lattice there are no images to reach, so this cannot fail.
+    links(&atoms, None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|l| (l.a, l.b))
+        .collect()
 }
 
 /// Every bond by covalent radii, each once; across periodic images with a

@@ -14,6 +14,8 @@ use crate::{
 /// Independent limits for the complete discovery, including the initial search.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
+    /// Accept the IRC classification of conformers at the two original endpoints.
+    pub accept_endpoint_conformers: bool,
     pub max_searches: usize,
     pub max_minima: usize,
     /// Combined bound on minimum relaxation and tight identity normalization calls.
@@ -26,6 +28,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            accept_endpoint_conformers: false,
             max_searches: 24,
             max_minima: 12,
             max_relaxations: 32,
@@ -74,6 +77,11 @@ pub trait Backend {
         product: &Minimum,
     ) -> Result<(TsReport, Self::Verification), TsError>;
 
+    /// Drawing identity by connectivity, isotope and stereo, without an energy calculation.
+    fn drawn_species(&self, _minimum: &Minimum) -> Option<usize> {
+        None
+    }
+
     fn on_event(&mut self, _event: Event) -> ControlFlow<()> {
         ControlFlow::Continue(())
     }
@@ -115,6 +123,8 @@ pub struct Report<T> {
     pub error: Option<TsError>,
     /// Stable IDs into this list are used throughout the report.
     pub minima: Vec<Minimum>,
+    /// Route node to its drawing label. Multiple measured minima can share a label.
+    pub drawn: BTreeMap<usize, usize>,
     /// Ordered route, starting at minimum 0 and ending at minimum 1.
     pub order: Vec<usize>,
     /// Verified elementary edges, in route order.
@@ -131,6 +141,11 @@ impl<T> Report<T> {
     pub fn complete(&self) -> bool {
         self.gaps.is_empty()
     }
+}
+
+/// Explain why a path could not be finished while preserving the engine's reason.
+pub fn failure_reason(error: &TsError) -> String {
+    format!("Could not finish the reaction path ({error})")
 }
 
 fn poll(backend: &mut impl Backend, event: Event) -> Result<(), TsError> {
@@ -369,9 +384,7 @@ struct Planner<'a, T> {
 
 impl<T> Planner<'_, T> {
     fn fail(&mut self, error: TsError) {
-        self.result
-            .diagnostics
-            .push(format!("discovery stopped: {error}"));
+        self.result.diagnostics.push(failure_reason(&error));
         self.result.error = Some(error);
     }
 
@@ -608,6 +621,16 @@ impl<T> Planner<'_, T> {
             return None;
         }
         let id = self.result.minima.len();
+        let resolved = canonical.as_ref().unwrap_or(&minimum);
+        // A drawing with unspecified stereo can label multiple minima in the
+        // same atom correspondence. Other correspondences remain unlabelled.
+        if let Some(label) = backend.drawn_species(resolved)
+            && self.result.drawn.iter().all(|(&node, &other)| {
+                other != label || same_graph(self.numbers, resolved, &self.result.minima[node])
+            })
+        {
+            self.result.drawn.insert(id, label);
+        }
         self.result.minima.push(minimum);
         if let Some(normalized) = canonical {
             self.canonical.insert(id, Some(normalized));
@@ -644,13 +667,19 @@ impl<T> Planner<'_, T> {
                 break;
             }
         }
+        let accept_conformers = self.options.accept_endpoint_conformers;
+        let original_endpoint = |reached| match reached {
+            Reached::Reactant if accept_conformers && reactant < 2 => Some(reactant),
+            Reached::Product if accept_conformers && product < 2 => Some(product),
+            _ => None,
+        };
         let mut branch_ids = None;
         let mut reason = if !report.saddle_converged {
-            "saddle refinement did not converge".to_string()
+            "The transition-state optimization did not converge".to_string()
         } else if report.imaginary != 1 {
-            "candidate does not have exactly one significant imaginary frequency".to_string()
+            "The frequency check did not find exactly one imaginary frequency".to_string()
         } else {
-            "candidate has no independently accepted two-branch IRC".to_string()
+            "The reaction path could not be confirmed in both directions".to_string()
         };
         if !self.result.cancelled
             && self.result.error.is_none()
@@ -662,9 +691,10 @@ impl<T> Planner<'_, T> {
                 .iter()
                 .all(|b| b.path.first().is_some_and(|p| p.energy < report.ts.energy))
             {
-                let ends = branches.each_ref().map(|b| &b.end);
-                let first = self.minimum(ends[0], None, backend);
-                let second = self.minimum(ends[1], None, backend);
+                let [first, second] = branches.each_ref().map(|branch| {
+                    original_endpoint(branch.reached)
+                        .or_else(|| self.minimum(&branch.end, None, backend))
+                });
                 for id in [first, second].into_iter().flatten() {
                     insertions.push((id, progress(&report.path, &self.result.minima[id])));
                 }
@@ -673,18 +703,21 @@ impl<T> Planner<'_, T> {
                         branch_ids = Some([a, b]);
                     }
                     (Some(_), Some(_)) => {
-                        reason = "both IRC branches reach the same minimum; no progress".into()
+                        reason =
+                            "Both ends of the reaction path lead back to the same structure".into()
                     }
-                    _ => reason = "IRC endpoints did not verify as distinct minima".into(),
+                    _ => reason =
+                        "The two ends of the path could not be confirmed as different structures"
+                            .into(),
                 }
             } else {
-                reason = "IRC has no downhill evidence in both directions".into();
+                reason = "The energy did not decrease on both sides of the transition state".into();
             }
         }
         if self.result.cancelled {
-            reason = "discovery cancelled".into();
+            reason = "Search cancelled".into();
         } else if let Some(error) = &self.result.error {
-            reason = format!("discovery stopped: {error}");
+            reason = failure_reason(error);
         }
 
         let position = self
@@ -738,16 +771,20 @@ impl<T> Planner<'_, T> {
                         let minimum = &self.result.minima[id];
                         // Keep each IRC endpoint in its actual trace frame.
                         // Registry geometries can come from a different segment.
-                        branch.end = Minimum {
-                            positions: mapping::superpose(
-                                &branch.end.positions,
-                                &minimum.positions,
-                                &vec![1.; self.numbers.len()],
-                            ),
-                            energy: minimum.energy,
-                        };
-                        if let Some(last) = branch.energies.last_mut() {
-                            *last = minimum.energy;
+                        // A rotamer is the same structure for a single arrow. Its
+                        // measured IRC end and energy remain part of the trace.
+                        if original_endpoint(branch.reached) != Some(id) {
+                            branch.end = Minimum {
+                                positions: mapping::superpose(
+                                    &branch.end.positions,
+                                    &minimum.positions,
+                                    &vec![1.; self.numbers.len()],
+                                ),
+                                energy: minimum.energy,
+                            };
+                            if let Some(last) = branch.energies.last_mut() {
+                                *last = minimum.energy;
+                            }
                         }
                         branch.reached = if id == left {
                             Reached::Reactant
@@ -763,7 +800,7 @@ impl<T> Planner<'_, T> {
                     });
                 }
             } else {
-                reason = "IRC connects nonadjacent discovered minima; adjacent gaps remain".into();
+                reason = "The path connected two structures but skipped a step between them".into();
             }
         }
         (attempt, reason)
@@ -805,6 +842,7 @@ pub fn discover<T>(
             error: None,
             minima: vec![initial.0.reactant.clone(), initial.0.product.clone()],
             order: vec![0, 1],
+            drawn: BTreeMap::new(),
             edges: Vec::new(),
             gaps: Vec::new(),
             attempts: Vec::new(),
@@ -822,7 +860,7 @@ pub fn discover<T>(
             report: initial.0,
             verification: initial.1,
         });
-        (0, "discovery cancelled".into())
+        (0, "Search cancelled".into())
     } else {
         planner.process(0, 1, initial.0, initial.1, backend)
     };
@@ -831,16 +869,34 @@ pub fn discover<T>(
         if planner.result.cancelled || planner.result.error.is_some() {
             break;
         }
-        let next = planner.result.order.windows(2).find_map(|pair| {
-            let key = (pair[0], pair[1]);
-            (!tried.contains_key(&key)
-                && !planner
-                    .result
-                    .edges
-                    .iter()
-                    .any(|e| (e.reactant, e.product) == key))
-            .then_some(key)
-        });
+        let next = planner
+            .result
+            .order
+            .windows(2)
+            .map(|pair| (pair[0], pair[1]))
+            .filter(|key| {
+                !tried.contains_key(key)
+                    && !planner
+                        .result
+                        .edges
+                        .iter()
+                        .any(|edge| (edge.reactant, edge.product) == *key)
+            })
+            .min_by_key(|&(a, b)| {
+                // First close a gap joining identified drawn structures. When
+                // there are several, prefer the fewest mapped bond changes.
+                let drawn = |id| id < 2 || planner.result.drawn.contains_key(&id);
+                if planner.result.drawn.is_empty() {
+                    return (0, 0);
+                }
+                let graphs = [a, b].map(|id| {
+                    endpoint::bonds_prevalidated(numbers, &planner.result.minima[id].positions)
+                });
+                let [left, right] = graphs;
+                let changes = left.iter().filter(|bond| !right.contains(bond)).count()
+                    + right.iter().filter(|bond| !left.contains(bond)).count();
+                (usize::from(!drawn(a)) + usize::from(!drawn(b)), changes)
+            });
         let Some((reactant, product)) = next else {
             break;
         };
@@ -872,9 +928,12 @@ pub fn discover<T>(
             }
             Err(TsError::Cancelled) => {
                 planner.result.cancelled = true;
-                tried.insert((reactant, product), (None, "discovery cancelled".into()));
+                tried.insert((reactant, product), (None, "Search cancelled".into()));
             }
-            Err(error @ TsError::Scf(_)) => {
+            Err(error)
+                if error.is_scf()
+                    || matches!(error, TsError::NoBarrier { .. } | TsError::InvalidSaddle(_)) =>
+            {
                 tried.insert((reactant, product), (None, error.to_string()));
             }
             Err(error) => {
@@ -897,11 +956,11 @@ pub fn discover<T>(
             (
                 None,
                 if planner.result.cancelled {
-                    "discovery cancelled".into()
+                    "Search cancelled".into()
                 } else if let Some(error) = &planner.result.error {
-                    format!("discovery stopped: {error}")
+                    failure_reason(error)
                 } else {
-                    "discovery search limit reached".into()
+                    "No further step found within the search limit".into()
                 },
             )
         });

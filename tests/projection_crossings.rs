@@ -150,7 +150,8 @@ fn one_contact_can_cross_in_front_of_the_far_side_and_behind_the_near_side() -> 
     let paths = curves(&doc);
     assert!(!paths.is_empty());
     let points: Vec<_> = paths.iter().flat_map(|p| flattened(p)).flatten().collect();
-    let clearance = doc.drawing_style.line_width() / 2. + reshiki::style::DEFAULT.world(1.1);
+    let style = &doc.drawing_style;
+    let clearance = style.line_width() / 2. + style.world(style.crossing_clearance_pt);
     assert!(
         points
             .iter()

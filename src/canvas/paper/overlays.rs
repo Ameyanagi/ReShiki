@@ -1,6 +1,6 @@
 //! Editing aids drawn over the document: handles, notices and badges, gesture outlines and hover, the erase cursor, the selection box and tilt bounds.
 
-use crate::canvas::hit::{bond_target_with, bond_text_at, hit_selection_cached};
+use crate::canvas::hit::{bond_target_with, bond_text_at, selection_hit_cached};
 use crate::canvas::overlay::{ACCENT, ACCENT_STRONG, ACCENT_TINT};
 use crate::canvas::{
     Camera, Gesture, Handle, MoleculeCanvas, SelectionBox, State, Tool, World, layered, markers,
@@ -223,7 +223,15 @@ impl MoleculeCanvas<'_> {
         preview: &Document,
         bounds: Rectangle,
     ) {
-        for (lo, hi) in self.outdated_frames(preview) {
+        let figures = self.outdated_figures.iter().filter_map(|id| {
+            let g = preview.graphics.iter().find(|g| g.id == *id)?;
+            let (lo, hi) = g.bounds();
+            Some((lo, hi, g.path_animation.is_some()))
+        });
+        let models = self
+            .outdated_frames(preview)
+            .map(|(lo, hi)| (lo, hi, false));
+        for (lo, hi, titled) in models.chain(figures) {
             let lo = self.camera.screen(lo, bounds);
             let hi = self.camera.screen(hi, bounds);
             let size = iced::Size::new(hi.x - lo.x, hi.y - lo.y);
@@ -236,7 +244,7 @@ impl MoleculeCanvas<'_> {
             badge(
                 frame,
                 bounds,
-                lo - Vector::new(4., 9.),
+                outdated_badge_anchor(lo, titled),
                 "Outdated · drawing changed".into(),
                 false,
             );
@@ -1249,12 +1257,22 @@ impl MoleculeCanvas<'_> {
                         }
                         return ControlFlow::Continue(());
                     }
-                    let mut hit = hit_selection_cached(
+                    let picked = selection_hit_cached(
                         self.doc,
                         point,
                         self.camera.world_len(pick::PICK_RADIUS_PX),
                         &mut state.scene.borrow_mut(),
                     );
+                    if self.tool.selects()
+                        && picked.model().is_some_and(|id| {
+                            reshiki::models3d::model_of(self.doc, id).is_some_and(|model| {
+                                model.display == reshiki::models3d::Display::Both
+                            })
+                        })
+                    {
+                        return ControlFlow::Continue(());
+                    }
+                    let mut hit = picked.ids;
                     if self.tool.selects() && hit.is_empty() {
                         hit = state
                             .scene
@@ -1268,7 +1286,7 @@ impl MoleculeCanvas<'_> {
                         hit = if state.modifiers.shift() {
                             self.doc.expand_groups(&hit)
                         } else {
-                            self.doc.click_selection(self.selected, &hit)
+                            self.doc.click_selection(self.drawing_selected(), &hit)
                         };
                     }
                     markers::Markers::hover(self.doc, &hit).draw(frame, self.camera, bounds, false);
@@ -1310,6 +1328,9 @@ impl MoleculeCanvas<'_> {
             document: preview,
             ids: selected,
             translation: cached,
+            figure_camera,
+            artwork_offset,
+            memo,
             ink: rotation_ink,
         } = selection;
         if let Some(target) = self.graphics.table_cell
@@ -1366,6 +1387,43 @@ impl MoleculeCanvas<'_> {
             return;
         }
         if self.tool.selects() && self.optimizer.is_none() {
+            if !selected.is_empty()
+                && (!preview.graphics.is_empty()
+                    || !preview.arrows.is_empty()
+                    || !preview.groups.is_empty())
+            {
+                let outlines = if artwork_offset.is_some() {
+                    state.scene.borrow_mut().object_outlines(self.doc, selected)
+                } else if let Some(memo) = memo {
+                    memo.object_outlines(selected)
+                } else {
+                    markers::Markers::object_outlines(preview, selected).into()
+                };
+                if outlines.has_object_outlines() {
+                    let offset = artwork_offset.unwrap_or_default();
+                    let camera = Camera {
+                        center: self.camera.center.offset(-offset.x, -offset.y),
+                        ..self.camera
+                    };
+                    state
+                        .object_outlines
+                        .borrow_mut()
+                        .draw_markers(frame, outlines, camera, bounds);
+                }
+            }
+            if let Some(camera) = figure_camera
+                && let Some(geometry) = &state.scene.borrow().moved_geometry
+            {
+                geometry.draw_outline(frame, camera);
+                return;
+            }
+            if let Some(id) = self.active_model_view(state) {
+                if let Some(selection) = SelectionBox::model_view(preview, id, self.camera, bounds)
+                {
+                    selection.draw(frame, 0.);
+                }
+                return;
+            }
             if let (Some(Gesture::Transform(drag)), Some(p)) = (&state.gesture, state.cursor)
                 && matches!(drag.handle, Handle::Rotate)
             {
@@ -1942,6 +2000,17 @@ mod result_label_tests {
 }
 
 /// A one-line label beside the pointer at `p`, kept inside the canvas.
+/// Where an Outdated badge goes for a frame whose top-left is `lo`: at the
+/// corner, or under a path animation's title row so it never covers it.
+pub(in crate::canvas) fn outdated_badge_anchor(lo: Point, titled: bool) -> Point {
+    let below = if titled {
+        crate::canvas::path_animation::TITLE_BOTTOM_PX - 5.
+    } else {
+        -9.
+    };
+    lo + Vector::new(-4., below)
+}
+
 fn badge(
     frame: &mut layered::Frame<'_>,
     bounds: Rectangle,

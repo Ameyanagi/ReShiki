@@ -126,7 +126,9 @@ pub fn check_calculation(
         Task::Optimize => (capabilities.optimize, MAX_CALC_ATOMS),
         Task::Hessian => (capabilities.hessian, MAX_HESSIAN_ATOMS),
         Task::Conformers => (capabilities.conformers, MAX_HESSIAN_ATOMS),
-        Task::TransitionState => (capabilities.transition_state, MAX_TS_ATOMS),
+        Task::FormingBondScan | Task::TransitionState => {
+            (capabilities.transition_state, MAX_TS_ATOMS)
+        }
     };
     if !supported {
         return Err(Error::Unsupported(format!(

@@ -3,7 +3,7 @@
 use super::{
     App, Message,
     help::{Placement, modal},
-    workspace::{accessible_checkbox, control, horizontal_line, muted_text},
+    workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment_track},
 };
 use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Settings};
 use iced::keyboard::{Key, Modifiers, key::Named};
@@ -90,6 +90,7 @@ pub enum Action {
     Close,
     Section(Section),
     Query(String),
+    ClearQuery,
     NewCanvas(CanvasTheme),
     DrawingUnit(Unit),
     EnergyUnit(EnergyUnit),
@@ -111,7 +112,7 @@ pub enum Action {
     /// The copied and exported pictures of a drawing.
     Preview(PreviewKey, Result<Preview, String>),
     /// The PNG close-ups of a drawing at each of [`Dpi::ALL`].
-    CloseUps(Drawing, Result<Vec<image::Handle>, String>),
+    CloseUps(CloseUpKey, Result<Vec<image::Handle>, String>),
     /// Put the section's preferences back to the built-in ones.
     Restore(Section),
     /// Machine learning potential model setup, download, and device preferences.
@@ -125,6 +126,9 @@ pub type Drawing = (super::document_tab::TabId, u64, u64, u64);
 
 /// A drawing and the [`Pictures`] made of it.
 pub type PreviewKey = (Drawing, Pictures);
+
+/// The drawing revision and the paper used to compare PNG resolutions.
+pub type CloseUpKey = (Drawing, CanvasTheme);
 
 /// The backgrounds of the copied and the exported picture, and the PNG
 /// resolution the exported one shows, while the Export tab is on PNG.
@@ -177,6 +181,11 @@ impl Preview {
         format!("{:.1} × {:.1} cm", cm(self.size.0), cm(self.size.1))
     }
 
+    pub(super) fn limited_dpi(&self, dpi: Dpi) -> Option<u32> {
+        let (_, _, written) = reshiki::export::png_file_size(self.size, dpi.get()).ok()?;
+        (written < dpi.get()).then_some(written)
+    }
+
     /// "<W> × <H> px" of the file exported at `dpi`, and the resolution it
     /// is written at when it is too large for `dpi`.
     pub(super) fn pixels(&self, dpi: Dpi) -> String {
@@ -193,7 +202,7 @@ impl Preview {
 /// The PNG export of `doc`, or of a sample structure when it is empty, at
 /// each of [`Dpi::ALL`], cut to a square around its first atom that is not
 /// carbon.
-fn close_ups(doc: &Document) -> Result<Vec<image::Handle>, String> {
+fn close_ups(doc: &Document, paper: CanvasTheme) -> Result<Vec<image::Handle>, String> {
     let sample = doc.all_ids().is_empty().then(|| sample_structure(doc));
     let doc = sample.as_ref().unwrap_or(doc);
     let focus = match doc
@@ -210,7 +219,7 @@ fn close_ups(doc: &Document) -> Result<Vec<image::Handle>, String> {
     };
     let close_ups = reshiki::export::png_close_ups(
         doc,
-        Paper::Canvas,
+        Paper::Color(paper.background()),
         focus,
         CLOSE_UP_POINTS,
         &Dpi::ALL.map(Dpi::get),
@@ -334,9 +343,9 @@ pub(super) struct State {
     /// The drawing whose pictures are being rendered.
     rendering: Option<PreviewKey>,
     /// The latest close-ups, and the drawing they show.
-    close_ups: Option<(Drawing, Result<Vec<image::Handle>, String>)>,
+    close_ups: Option<(CloseUpKey, Result<Vec<image::Handle>, String>)>,
     /// The drawing whose close-ups are being rendered.
-    rendering_close_ups: Option<Drawing>,
+    rendering_close_ups: Option<CloseUpKey>,
     /// The last failed save of a preference, and the section it shows in.
     save_error: Option<(Section, String)>,
     /// Live MLIP downloader, hardware probe, and setup feedback.
@@ -392,6 +401,16 @@ impl App {
             }
             Action::Mlip(action) => return self.mlip_settings_action(action),
             Action::Query(query) => settings.query = query,
+            Action::ClearQuery => {
+                settings.query.clear();
+                return Task::batch([
+                    iced::widget::operation::focus(SEARCH),
+                    iced::widget::operation::snap_to(
+                        PANE,
+                        iced::widget::operation::RelativeOffset::START,
+                    ),
+                ]);
+            }
             Action::NewCanvas(theme) => {
                 self.appearance.canvas_theme = theme;
                 self.save_preference(Section::Appearance, "canvas");
@@ -551,11 +570,23 @@ impl App {
         )
     }
 
+    fn close_up_key(&self, drawing: Drawing) -> CloseUpKey {
+        let canvas = self.tab.doc.canvas_theme;
+        let mode = self.appearance.mode;
+        let paper = if mode.is_dark(canvas) {
+            CanvasTheme::Dark
+        } else {
+            CanvasTheme::Light
+        };
+        (drawing, paper)
+    }
+
     /// Renders the front drawing's pictures off the UI thread, once per
     /// revision and choice, while Settings or the Export tab shows them, and
-    /// its close-ups once per revision, while Settings shows them.
+    /// its close-ups once per revision and interface mode while Settings shows them.
     pub(super) fn render_png_preview(&mut self) -> Task<Message> {
         let key = self.preview_key();
+        let close_up = self.close_up_key(key.0);
         let export_tab = self.inspector_open && self.inspector_tab == super::InspectorTab::Export;
         let (doc, settings) = (&self.tab.doc, &mut self.settings);
         Task::batch([
@@ -571,10 +602,10 @@ impl App {
             render_once(
                 &mut settings.rendering_close_ups,
                 settings.close_ups.as_ref().map(|(key, _)| key),
-                key.0,
+                close_up,
                 settings.open,
                 doc,
-                close_ups,
+                move |doc| close_ups(doc, close_up.1),
                 Action::CloseUps,
             ),
         ])
@@ -640,20 +671,33 @@ impl App {
             .map(str::to_lowercase)
             .collect();
         let sections = Section::ALL.into_iter().filter(|s| s.shown());
-        let mut nav = column![
-            reshiki::accessibility::text_input(
-                SEARCH,
-                "Search settings",
-                "Search settings",
-                &state.query
+        let search = reshiki::accessibility::text_input(
+            SEARCH,
+            "Search settings",
+            "Search settings",
+            &state.query,
+        )
+        .style(crate::appearance::input_style)
+        .on_input(|query| Message::Settings(Action::Query(query)))
+        .size(13)
+        .padding(iced::Padding::new(8.).right(28));
+        let clear = (!state.query.is_empty()).then(|| {
+            container(
+                reshiki::accessibility::button(
+                    "settings-search-clear",
+                    "Clear settings search",
+                    text("×").size(16).center(),
+                )
+                .width(24)
+                .height(24)
+                .padding(0)
+                .style(control(false))
+                .on_press(Message::Settings(Action::ClearQuery)),
             )
-            .style(crate::appearance::input_style)
-            .on_input(|query| Message::Settings(Action::Query(query)))
-            .size(13)
-            .padding(8),
-        ]
-        .spacing(3)
-        .width(190);
+            .padding([2, 3])
+            .align_right(Length::Fill)
+        });
+        let mut nav = column![stack![search, clear]].spacing(3).width(190);
         let mut pane = column![].spacing(18);
         let mut found_any = false;
         for section in sections {
@@ -701,13 +745,15 @@ impl App {
                         Section::Names => !self.naming_idle(),
                         _ => false,
                     };
-                    pane = pane.push(text_button(
-                        format!("settings-restore-{section:?}").to_lowercase(),
-                        format!("Restore {} defaults", section.label()),
-                        "Restore defaults",
-                        (!busy && !self.at_defaults(section))
-                            .then_some(Message::Settings(Action::Restore(section))),
-                    ));
+                    let restore = (!self.at_defaults(section)).then(|| {
+                        text_button(
+                            format!("settings-restore-{section:?}").to_lowercase(),
+                            format!("Restore {} defaults", section.label()),
+                            "Restore defaults",
+                            (!busy).then_some(Message::Settings(Action::Restore(section))),
+                        )
+                    });
+                    pane = pane.push(row![restore].height(26).align_y(Alignment::Center));
                     pane = pane.push(self.section_error(section).map(error));
                 }
             } else if matches > 0 {
@@ -760,22 +806,7 @@ impl App {
             ]
             .spacing(24)
             .height(Length::Fill),
-            row![
-                text("Saved as you change them. They apply to every drawing. Esc closes.")
-                    .size(12)
-                    .style(muted_text)
-                    .width(Length::Fill),
-                reshiki::accessibility::button(
-                    "settings-done",
-                    "Done; close Settings",
-                    text("Done").size(13)
-                )
-                .padding([7, 18])
-                .on_press(close.clone())
-                .style(control(true)),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
+            text("Saved automatically.").size(12).style(muted_text),
         ]
         .spacing(16);
         modal(base, page.into(), 880., 640., Placement::Center, close)
@@ -1009,7 +1040,7 @@ impl App {
                     vec![
                         Item::check(
                             "settings-editable-drawing",
-                            "Put the editable drawing in pictures",
+                            "Include editable drawing",
                             "ReShiki can reopen the picture as this drawing. Anyone with it can too.",
                             a.export_editable_drawing,
                             Message::View(View::ExportEditableDrawing(!a.export_editable_drawing)),
@@ -1035,14 +1066,25 @@ impl App {
                         Message::View(View::NameTypography(!a.name_typography)),
                     ),
                     Item::choice(
-                        "Molecular weight",
-                        "Properties shows exact mass with 5 decimal places; captions with 4 unless set.",
-                        choices(
-                            "settings-weight",
-                            &[(false, "3 decimals".into()), (true, "2 decimals".into())],
-                            a.two_decimal_weight,
-                            |two| Message::View(View::TwoDecimalWeight(two)),
-                        ),
+                        "Molecular weight decimals",
+                        "In Properties and new captions. Exact mass uses 5 in Properties and defaults to 4 in captions.",
+                        row![
+                            choices(
+                                "settings-weight",
+                                &[(false, "3 decimals".into()), (true, "2 decimals".into())],
+                                a.two_decimal_weight,
+                                |two| Message::View(View::TwoDecimalWeight(two)),
+                            ),
+                            text(if a.two_decimal_weight {
+                                "MW 60.05"
+                            } else {
+                                "MW 60.052"
+                            })
+                            .size(12)
+                            .style(muted_text),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
                     ),
                     Item::check(
                         "settings-iupac-notes",
@@ -1106,7 +1148,7 @@ impl App {
                     Some(Message::Settings(Action::PickColor(rgb))),
                 )
             };
-            let mut body = column![
+            let body = column![
                 text("New background color").size(13),
                 super::color_popover::palette_swatches(
                     &palette,
@@ -1118,19 +1160,13 @@ impl App {
                 super::color_popover::color_box(
                     (COLOR, "New background color: hexadecimal, RGB or OKLCH"),
                     input,
+                    *invalid,
                     |input| Message::Settings(Action::ColorInput(input)),
                     Message::Settings(Action::SaveColor),
                     ("settings-save-color", "Add this color", "Add"),
                 ),
             ]
             .spacing(10);
-            if *invalid {
-                body = body.push(
-                    text(super::color_popover::HINT)
-                        .size(11)
-                        .style(text::danger),
-                );
-            }
             super::color_popover::card(body)
         });
         let open = picker.is_some();
@@ -1209,20 +1245,17 @@ impl App {
         let tile = container(content)
             .center_x(PICTURE.0 + 2.)
             .center_y(PICTURE.1 + 2.)
-            // A grey tile, so white and black paper show their edges.
             .style(|theme| {
-                crate::appearance::container(
-                    theme,
-                    container::Style {
-                        background: Some(Color::from_rgb8(242, 244, 246).into()),
-                        border: Border {
-                            color: Color::from_rgb8(224, 228, 233),
-                            width: 1.,
-                            radius: 6.into(),
-                        },
-                        ..Default::default()
+                let colors = crate::appearance::panel_colors(theme);
+                container::Style {
+                    background: Some(colors.raised.into()),
+                    border: Border {
+                        color: colors.border,
+                        width: 1.,
+                        radius: 6.into(),
                     },
-                )
+                    ..Default::default()
+                }
             });
         let name = if exported {
             "Preview of the exported picture"
@@ -1237,7 +1270,13 @@ impl App {
     fn dpi_strip(&self) -> Element<'_, Message> {
         let a = &self.appearance;
         let preview = self.settings.preview.as_ref().map(|(_, preview)| preview);
-        let close_ups = self.settings.close_ups.as_ref().map(|(_, tiles)| tiles);
+        let key = self.close_up_key(self.preview_key().0);
+        let close_ups = self
+            .settings
+            .close_ups
+            .as_ref()
+            .filter(|(cached, _)| *cached == key)
+            .map(|(_, tiles)| tiles);
         let tiles = close_ups
             .and_then(|tiles| tiles.as_ref().ok())
             .map(Vec::as_slice)
@@ -1285,10 +1324,7 @@ impl App {
                                 color: if chosen {
                                     theme.palette().primary
                                 } else {
-                                    crate::appearance::themed(
-                                        theme,
-                                        Color::from_rgb8(224, 228, 233),
-                                    )
+                                    crate::appearance::panel_colors(theme).border
                                 },
                                 width: if chosen { 2. } else { 1. },
                                 radius: 6.into(),
@@ -1375,12 +1411,10 @@ impl App {
                 ),
             ),
             Item::choice("Reasoning", "For the model in use.", effort),
-            Item::check(
-                "settings-auto-apply",
-                "Accept all edits",
-                "Apply valid changes to the canvas automatically. Every change can be undone.",
-                choices_now.auto_apply,
-                Message::Assistant(Action::AutoApply(!choices_now.auto_apply)),
+            Item::choice(
+                "Edit mode",
+                "Checked drafts apply. Drafts that change unselected objects wait.",
+                super::assistant::edit_mode("settings-auto-apply", choices_now.auto_apply, false),
             ),
         ]
     }
@@ -1531,7 +1565,17 @@ fn found(words: &[String], section: Section, group: Option<&str>, item: &Item<'_
         item.detail
     )
     .to_lowercase();
-    words.iter().all(|word| haystack.contains(word.as_str()))
+    words.iter().all(|word| {
+        let stem = word
+            .strip_suffix('s')
+            .filter(|stem| stem.chars().nth(2).is_some());
+        haystack.contains(word.as_str())
+            || stem.is_some_and(|stem| {
+                haystack
+                    .split(|ch: char| !ch.is_alphanumeric())
+                    .any(|candidate| candidate.starts_with(stem))
+            })
+    })
 }
 
 fn error(message: &str) -> Element<'_, Message> {
@@ -1561,40 +1605,26 @@ fn group<'a>(title: Option<&'static str>, items: Vec<Item<'a>>) -> Element<'a, M
     container(body)
         .padding([6, 16])
         .width(Length::Fill)
-        .style(|theme| {
-            crate::appearance::container(
-                theme,
-                container::Style {
-                    border: Border {
-                        color: Color::from_rgb8(224, 228, 233),
-                        width: 1.,
-                        radius: 10.into(),
-                    },
-                    ..Default::default()
-                },
-            )
+        .style(|theme| container::Style {
+            border: Border {
+                color: crate::appearance::panel_colors(theme).border,
+                width: 1.,
+                radius: 10.into(),
+            },
+            ..Default::default()
         })
         .into()
 }
 
-/// A button that is just its words, muted while it has no `message`.
 pub(super) fn text_button<'a>(
     id: impl Into<String>,
     name: impl Into<String>,
     label: &'a str,
     message: Option<Message>,
 ) -> Element<'a, Message> {
-    use iced::widget::button::{Status, Style};
     reshiki::accessibility::button(id, name, text(label).size(12))
-        .padding([4, 0])
-        .style(|theme: &iced::Theme, status| Style {
-            text_color: match status {
-                Status::Disabled => theme.palette().text.scale_alpha(0.4),
-                Status::Hovered => theme.palette().text,
-                _ => theme.palette().primary,
-            },
-            ..Default::default()
-        })
+        .padding([4, 8])
+        .style(crate::appearance::secondary)
         .on_press_maybe(message)
         .into()
 }
@@ -1603,29 +1633,16 @@ pub(super) fn text_button<'a>(
 fn segmented<'a>(options: iced::widget::Row<'a, Message>) -> Element<'a, Message> {
     container(options.align_y(Alignment::Center))
         .padding(3)
-        .style(|theme| {
-            crate::appearance::container(
-                theme,
-                container::Style {
-                    background: Some(Color::from_rgb8(242, 244, 246).into()),
-                    border: Border {
-                        color: Color::from_rgb8(224, 228, 233),
-                        width: 1.,
-                        radius: 8.into(),
-                    },
-                    ..Default::default()
-                },
-            )
-        })
+        .style(segment_track)
         .into()
 }
 
 /// A segmented choice between labeled values.
-fn choices<'a, T: Clone + PartialEq + 'a>(
+pub(super) fn choices<'a, T: Clone + PartialEq + 'a, M: Into<Option<Message>>>(
     id: &str,
     options: &[(T, String)],
     selected: T,
-    message: impl Fn(T) -> Message,
+    message: impl Fn(T) -> M,
 ) -> Element<'a, Message> {
     let mut strip = row![].spacing(2);
     for (value, label) in options {
@@ -1639,7 +1656,7 @@ fn choices<'a, T: Clone + PartialEq + 'a>(
             .checked(current)
             .padding([5, 11])
             .style(control(current))
-            .on_press(message(value.clone())),
+            .on_press_maybe(message(value.clone()).into()),
         );
     }
     segmented(strip)

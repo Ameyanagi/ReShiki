@@ -98,83 +98,12 @@ pub fn bond_edit(doc: &Document, a: u64, b: u64, preset: BondPreset) -> Result<D
         .ok_or("The bond is no longer available")?;
     preset.apply(bond);
     if preset == BondPreset::Triple {
-        for id in [a, b] {
-            let atom = result.atom(id).ok_or("Missing triple-bond endpoint")?;
-            if templates::valence(&result, id)
-                + 2 * (atom.explicit_h + u32::from(atom.radical_electrons))
-                > templates::capacity(atom)
-            {
-                return Err("This endpoint would exceed its valence with a triple bond".into());
-            }
-        }
-        straighten_alkyne(&mut result, a, b)?;
+        crate::bonds::finish_triple_edit(&mut result, a, b)?;
     }
     // A bond across a hydrogen bond joins its molecules' reaction participants.
     crate::reactions::reconcile(&mut result)?;
     result.validate()?;
     Ok(result)
-}
-
-fn straighten_alkyne(doc: &mut Document, a: u64, b: u64) -> Result<(), String> {
-    use std::collections::{HashMap, HashSet};
-    let mut adjacency = HashMap::<u64, Vec<u64>>::new();
-    for bond in &doc.bonds {
-        adjacency.entry(bond.a).or_default().push(bond.b);
-        adjacency.entry(bond.b).or_default().push(bond.a);
-    }
-    let mut rotations = Vec::new();
-    for (anchor, other) in [(a, b), (b, a)] {
-        let adjacent: Vec<_> = adjacency
-            .get(&anchor)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|id| *id != other)
-            .collect();
-        let [start] = adjacent.as_slice() else {
-            continue;
-        };
-        let mut component = HashSet::new();
-        let mut pending = vec![*start];
-        while let Some(id) = pending.pop() {
-            if id == anchor || !component.insert(id) {
-                continue;
-            }
-            pending.extend(
-                adjacency
-                    .get(&id)
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .filter(|id| *id != anchor),
-            );
-        }
-        // A ring cannot be straightened by rotating an independent branch.
-        if component.contains(&other) {
-            continue;
-        }
-        if doc.abbreviations.iter().any(|g| {
-            g.members.iter().any(|id| component.contains(id))
-                && !g.members.iter().all(|id| component.contains(id))
-        }) {
-            continue;
-        }
-        let pivot = doc.atom(anchor).ok_or("Missing alkyne anchor")?.position;
-        let other = doc.atom(other).ok_or("Missing alkyne endpoint")?.position;
-        let start = doc.atom(*start).ok_or("Missing substituent")?.position;
-        let angle = (pivot.y - other.y).atan2(pivot.x - other.x)
-            - (start.y - pivot.y).atan2(start.x - pivot.x);
-        rotations.push((
-            component.into_iter().collect::<Vec<_>>(),
-            pivot,
-            angle.to_degrees(),
-        ));
-    }
-    for (ids, pivot, angle) in rotations {
-        editing::transform_about(doc, &ids, pivot, 1., angle);
-    }
-    crate::projection::sync_centroids(doc);
-    Ok(())
 }
 
 /// Label an atom as an element hotkey or group hotkey does; an element shows
@@ -284,7 +213,10 @@ pub fn atom_edit(
                 atom.charge = atom
                     .charge
                     .checked_add(if key == "+" { 1 } else { -1 })
-                    .filter(|charge| (-15..=15).contains(charge))
+                    .filter(|charge| {
+                        (-atom_text::MAX_ENTERED_CHARGE..=atom_text::MAX_ENTERED_CHARGE)
+                            .contains(charge)
+                    })
                     .ok_or("Charge limit reached")?;
                 // An entered charge is shown, even where a shortcut hid one.
                 atom.display.hide_charge = false;

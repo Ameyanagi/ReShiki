@@ -208,6 +208,67 @@ fn rich_names_publish_html_rtf_and_text_without_changing_paste() {
 }
 
 #[test]
+fn model_file_copies_publish_exact_file_formats_without_changing_paste() {
+    for extension in ["glb", "stl"] {
+        let uri =
+            format!("file:///tmp/reshiki-models/%E6%97%A5%E6%9C%AC%E8%AA%9E%20model.{extension}");
+        let uri_list = format!("{uri}\r\n");
+        let gnome_files = format!("copy\n{uri}");
+        let offer = prepare_offer(&[
+            item(URI_LIST[0], uri_list.as_bytes()),
+            item(GNOME_FILES[0], gnome_files.as_bytes()),
+        ])
+        .unwrap();
+        assert_eq!(offer.len(), 2);
+        assert_eq!(
+            offer.get(URI_LIST[0]).unwrap().as_ref(),
+            uri_list.as_bytes()
+        );
+        assert_eq!(
+            offer.get(GNOME_FILES[0]).unwrap().as_ref(),
+            gnome_files.as_bytes()
+        );
+        assert!(exit_text_filter(&offer).is_empty());
+        for picture_only in [false, true] {
+            let formats = read_formats(&[], picture_only).unwrap();
+            assert!(choose_type(|mime| offer.contains_key(mime), &formats).is_none());
+            assert!(
+                requested_mime_types(&formats, &[])
+                    .iter()
+                    .all(|mime| !offer.contains_key(mime))
+            );
+        }
+    }
+    for kind in [URI_LIST[0], GNOME_FILES[0]] {
+        assert!(!priority::READABLE.contains(&kind));
+        assert!(mime_types(kind).is_none());
+        assert!(read_formats(&[kind.into()], false).is_err());
+    }
+}
+
+#[test]
+fn file_offer_encoding_and_conflicts_are_rejected_before_publication() {
+    for kind in [URI_LIST[0], GNOME_FILES[0]] {
+        assert!(prepare_offer(&[item(kind, &[0xff])]).is_err());
+        assert!(prepare_offer(&[item(kind, b"")]).is_err());
+        assert!(
+            prepare_offer(&[
+                item(kind, b"file:///tmp/first.glb\r\n"),
+                item(kind, b"file:///tmp/second.glb\r\n"),
+            ])
+            .is_err()
+        );
+    }
+    assert!(
+        prepare_offer(&[
+            item(URI_LIST[0], b"file:///tmp/model.glb\r\n"),
+            item(GNOME_FILES[0], &[0xff]),
+        ])
+        .is_err()
+    );
+}
+
+#[test]
 fn reads_validate_remaining_formats_and_ignore_embedded_options() {
     let request = parse_request(
         br#"{"operation":"read","formats":["public.utf8-plain-text","public.png"],"skip_embedded":true}"#,

@@ -7,6 +7,7 @@ use anyhow::Context;
 
 fn labels(drawing: &Drawing) -> Labels {
     Labels {
+        warning: None,
         rdkit_version: RDKIT_VERSION.into(),
         atoms: vec![None; drawing.molecule().ids.len()],
         bonds: drawing

@@ -45,6 +45,7 @@ fn source() -> Source {
         dipole_e_bohr: None,
         bond_orders: vec![],
         orbitals: None,
+        excited_states: Vec::new(),
         vibrations: Some(Vibrations {
             frequencies_cm1: vec![-350.],
             ir_intensities_km_mol: vec![],
@@ -149,6 +150,7 @@ fn ts_export_titles_follow_the_current_app_energy_unit() {
     });
     let (mut app, _) = App::new();
     let _ = app.open_qc_export_source(source);
+    send(&mut app, ExportAction::BasisPreset("cc-pVTZ"));
     for (unit, barrier, reaction) in [
         (EnergyUnit::KjPerMol, "110.9 kJ/mol", "−34.3 kJ/mol"),
         (EnergyUnit::Ev, "1.15 eV", "−0.36 eV"),
@@ -214,6 +216,7 @@ fn gamess_title_fits_eighty_columns_with_all_energies_and_the_complex_reference(
         finished: None,
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
+            independent_endpoints: None,
             method: Default::default(),
             refined_from: None,
             irc: None,
@@ -285,6 +288,7 @@ fn dialog_defaults_to_transition_state_and_keeps_the_source_when_the_drawing_cha
 fn each_program_has_its_own_default_ts_file_name() {
     let (mut app, _) = App::new();
     let _ = app.open_qc_export_source(source());
+    send(&mut app, ExportAction::BasisPreset("cc-pVTZ"));
     for (program, name) in [
         (Program::Gaussian, "test-ts.gjf"),
         (Program::Orca, "test-ts-orca.inp"),
@@ -404,7 +408,7 @@ fn arrow_export_uses_its_reaction_title_when_another_result_is_shown() {
     other.result = Arc::new(result);
     app.tab.doc.science.results.push(other.clone());
     app.tab.xtb.palette.show(&other.result);
-    let title = app.xtb_reaction_label(arrow).title();
+    let title = app.xtb_reaction_label(arrow).stored_title();
     assert_eq!(title, "Allyl vinyl ether → pent-4-enal");
 
     let _ = app.xtb_ts_export_arrow(arrow);
@@ -437,7 +441,7 @@ fn reopened_palette_export_uses_the_reactant_formula_without_a_linked_name() {
         output
             .main
             .text
-            .contains(&app.xtb_reaction_label(arrow).title())
+            .contains(&app.xtb_reaction_label(arrow).stored_title())
     );
 }
 
@@ -454,7 +458,7 @@ fn late_cached_name_updates_a_fresh_export_stem_and_keeps_the_saved_title() {
         .unwrap()
         .smiles;
     let plan = reshiki::reactions::ts_plan::plan(doc, arrow).unwrap();
-    let title = app.xtb_reaction_label(arrow).title();
+    let title = app.xtb_reaction_label(arrow).stored_title();
     let context = TransitionStateContext {
         reactant_chemistry: super::super::endpoint_chemistry(doc, reaction, Role::Reactant),
         product_chemistry: super::super::endpoint_chemistry(doc, reaction, Role::Product),
@@ -469,6 +473,7 @@ fn late_cached_name_updates_a_fresh_export_stem_and_keeps_the_saved_title() {
         finished: None,
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
+            independent_endpoints: None,
             method: Default::default(),
             refined_from: None,
             irc: None,
@@ -590,7 +595,7 @@ fn orca_neb_companions_follow_chosen_names_when_reactant_stems_collide() {
         app.qc_input().unwrap().write(&path).unwrap();
         let input = std::fs::read_to_string(&path).unwrap();
         for (suffix, keyword, expected_z) in [
-            ("product", "NEB_End_XYZFile", z + 0.2),
+            ("product_input", "NEB_End_XYZFile", z + 0.2),
             ("ts", "NEB_TS_XYZFile", z),
         ] {
             let name = format!("{stem}_{suffix}.xyz");
@@ -599,8 +604,12 @@ fn orca_neb_companions_follow_chosen_names_when_reactant_stems_collide() {
             let frame = qc_input::parse_xyz(&text).unwrap();
             assert!((frame.positions_angstrom[1][2] - expected_z).abs() < 1e-8);
         }
-        assert!(!input.contains("sample-a-neb-orca_product.xyz"));
+        assert!(!input.contains("sample-a-neb-orca_product_input.xyz"));
         assert!(!input.contains("sample-a-neb-orca_ts.xyz"));
+        send(&mut app, ExportAction::NebGuess(false));
+        let no_guess = app.qc_output().unwrap();
+        assert!(!no_guess.main.text.contains("NEB_TS_XYZFile"));
+        assert_eq!(no_guess.companions.len(), 1);
     }
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 9);
     let first = std::fs::read_to_string(directory.path().join("sample_a_ts.xyz")).unwrap();
@@ -611,10 +620,8 @@ fn orca_neb_companions_follow_chosen_names_when_reactant_stems_collide() {
 #[test]
 fn orca_hessian_companions_follow_chosen_names_and_keep_existing_files() {
     let directory = tempfile::tempdir().unwrap();
-    for (job, stem, keyword) in [
-        (Job::TransitionState, "refined_ts", "InHessName"),
-        (Job::Irc, "refined_irc", "Hess_Filename"),
-    ] {
+    {
+        let (job, stem, keyword) = (Job::TransitionState, "refined_ts", "InHessName");
         let (mut app, _) = App::new();
         let _ = app.open_qc_export_source(source());
         send(&mut app, ExportAction::Program(Program::Orca));

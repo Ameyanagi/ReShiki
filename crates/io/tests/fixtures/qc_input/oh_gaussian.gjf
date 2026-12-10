@@ -1,7 +1,7 @@
 %nprocshared=8
 %mem=16GB
 %chk=oh.chk
-#p UB3LYP/Def2SVP EmpiricalDispersion=GD3BJ SP
+#p UB3LYP/Def2SVP EmpiricalDispersion=GD3BJ SP SCF=Tight
 
 OH radical
 

@@ -81,6 +81,11 @@ impl Cancel {
         self.cancelled()
     }
 
+    /// Share the signal with calculations that run outside the xTB worker.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
+
     fn cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }

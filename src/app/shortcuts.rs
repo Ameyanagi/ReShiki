@@ -14,6 +14,8 @@ use reshiki::{
 #[cfg(test)]
 mod atom_target_tests;
 #[cfg(test)]
+mod delete_tests;
+#[cfg(test)]
 mod ring_tool_tests;
 
 #[derive(Debug, Clone)]
@@ -35,6 +37,13 @@ pub enum Action {
 /// The shortcut of a menu or context row command, as `keys` shows it.
 pub(super) fn label(message: &Message) -> Option<String> {
     binding(message).map(|(mods, key)| keys(mods, key))
+}
+
+const UNDO: (Modifiers, &str) = (Modifiers::COMMAND, "Z");
+
+pub(super) fn undo_key() -> String {
+    let (mods, key) = UNDO;
+    keys(mods, key)
 }
 
 pub(super) use super::file_shortcuts::TabKey;
@@ -63,7 +72,7 @@ pub(super) fn rotation_keys() -> String {
 /// Enter, Delete). An empty key gives the modifiers alone, as in "⌥ drag".
 /// `Modifiers::COMMAND` is ⌘ on a Mac, also in a browser, and Ctrl elsewhere;
 /// `platform::control_modifier` is ⌃.
-pub(super) fn keys(mods: Modifiers, key: &str) -> String {
+pub(crate) fn keys(mods: Modifiers, key: &str) -> String {
     let mac = crate::platform::mac();
     let key = match key {
         "Enter" if mac => "↩",
@@ -141,7 +150,7 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
         Message::Printing(super::printing::Action::Start(reshiki::printing::Scope::Document)) => {
             (command, "P")
         }
-        Message::Undo => (command, "Z"),
+        Message::Undo => UNDO,
         Message::Redo => (shift, "Z"),
         Message::Copy(cut) => (command, if *cut { "X" } else { "C" }),
         Message::Paste => (command, "V"),
@@ -185,6 +194,7 @@ fn binding(message: &Message) -> Option<(Modifiers, &'static str)> {
                     Action::Toggle => "F8",
                     // Keys of the keyboard drawing mode, through `keyboard_context_key`.
                     Action::Mark => "[",
+                    Action::ClearMark => "Esc",
                     Action::Connect => "]",
                     Action::Coordinate => "}",
                     _ => return None,
@@ -364,6 +374,7 @@ pub(super) fn key_message(key: &Key, modified: &Key, mods: Modifiers) -> Option<
 impl App {
     pub(super) fn shortcut_action(&mut self, action: Action) -> Task<Message> {
         match action {
+            Action::ReactionCopy if self.refuse_model_view_geometry() => return Task::none(),
             Action::ReactionCopy => self.reaction_copy_shortcut(),
             Action::SelectRecent => self.select_recent_shortcut(),
             Action::SelectRing(size) => {
@@ -387,6 +398,14 @@ impl App {
                 return self.update(Message::View(super::view_settings::Action::Crosshair(
                     !self.guides.crosshair,
                 )));
+            }
+            Action::Nudge(x, y) if self.selected_model_view().is_some() => {
+                if let Some(atom) = self.selected_model_view() {
+                    self.model_edit(crate::canvas::Edit::MoveModelView(
+                        atom,
+                        reshiki::document::Point::new(x, y),
+                    ));
+                }
             }
             // ↑ and ↓ choose orbitals right after one was chosen in the xTB
             // Orbitals tab, until the drawing changes or something is selected.
@@ -427,15 +446,37 @@ impl App {
             Action::DeleteKey => {
                 use reshiki::keyboard_drawing::Target;
 
+                if self.delete_selected_model_view() {
+                    return Task::none();
+                }
+                if let Some((a, b)) = self.selected_bond() {
+                    self.delete_bond(a, b);
+                    return Task::none();
+                }
                 self.sync_keyboard_drawing();
-                let from_hotspot = self.tool.selects() && self.tab.keyboard_drawing.active();
-                let target = if from_hotspot {
-                    match self.tab.keyboard_drawing.target() {
-                        Target::Atom(id) => Some(id),
-                        _ => None,
+                let hotspot = (self.tool.selects() && self.tab.keyboard_drawing.active())
+                    .then(|| self.tab.keyboard_drawing.target());
+                let from_hotspot = matches!(hotspot, Some(Target::Atom(_) | Target::Bond(..)));
+                let (target, bond) = match hotspot {
+                    Some(Target::Atom(id)) => (Some(id), None),
+                    Some(Target::Bond(a, b)) => (None, Some((a, b))),
+                    _ => {
+                        // A pointer hit on a model cannot reach its source drawing.
+                        let covered_by_model = self.tab.hover.is_some_and(|(point, epoch)| {
+                            epoch == self.tab.file_epoch
+                                && crate::canvas::selected_model_at(
+                                    &self.tab.doc,
+                                    point,
+                                    10. / self.tab.camera.zoom,
+                                )
+                                .is_some()
+                        });
+                        if covered_by_model {
+                            (None, None)
+                        } else {
+                            self.hovered_target()
+                        }
                     }
-                } else {
-                    self.hovered_target().0
                 };
                 let doc = &self.tab.doc;
                 // A crystal site keeps its charge as carbon, like the `c` key.
@@ -476,11 +517,24 @@ impl App {
                             self.tab.hover = Some((position, self.tab.file_epoch));
                         }
                     }
+                } else if self.tab.selected.is_empty()
+                    && (!from_hotspot || self.tab.keyboard_drawing.shown())
+                {
+                    if let Some(id) = target {
+                        let before = self.tab.doc.clone();
+                        self.tab.doc.delete(&[id]);
+                        self.changed(before);
+                    } else if let Some((a, b)) = bond {
+                        self.delete_bond(a, b);
+                    }
                 } else {
                     self.delete_selection();
                 }
             }
             Action::Join => {
+                if self.refuse_model_view_geometry() {
+                    return Task::none();
+                }
                 let (result, status) = match self.join_shortcut() {
                     Ok((doc, selected, status)) => (Ok((doc, selected)), status),
                     Err(error) => (Err(error), String::new()),
@@ -488,6 +542,9 @@ impl App {
                 self.commit_hotkey(result, &status);
             }
             Action::MergeAtoms => {
+                if self.refuse_model_view_geometry() {
+                    return Task::none();
+                }
                 let result = self.merge_selected_atoms();
                 self.commit_hotkey(result, "Merged selected atoms");
             }
@@ -675,6 +732,19 @@ impl App {
     }
 
     pub(super) fn context_key(&mut self, key: &str) -> Task<Message> {
+        if self.selected_model_view().is_some() {
+            return match key {
+                "/" | "?" | "=" | "Enter" => {
+                    self.update(Message::Inspector(super::InspectorTab::Properties))
+                }
+                "g" => Task::none(),
+                _ => {
+                    self.status = "Select the 2D drawing to edit its structure".into();
+                    self.error = false;
+                    Task::none()
+                }
+            };
+        }
         self.sync_keyboard_drawing();
         let (hovered_atom, hovered_bond) = self.hovered_target();
         // Connect a selected equipment piece by its joints.

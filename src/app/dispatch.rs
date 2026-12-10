@@ -8,6 +8,7 @@ impl App {
         matches!(
             message,
             Message::Inspector(_)
+                | Message::Canvas(Edit::RevealSelection(_))
                 | Message::InsertTemplate(_)
                 | Message::Tool(
                     Tool::Arrow
@@ -19,7 +20,7 @@ impl App {
         ) || (matches!(message, Message::Tool(Tool::EditPoints))
             && !(self.inspector_open && self.inspector_tab == InspectorTab::Properties))
             || (self.inspector_tab != InspectorTab::Templates
-                && matches!(message, Message::Canvas(Edit::Select(ids)) if ids.iter().any(|id| self.tab.doc.annotations.iter().any(|a| a.id == *id) || self.tab.doc.graphics.iter().any(|g|g.id==*id))))
+                && matches!(message, Message::Canvas(Edit::Select(ids) | Edit::SelectAt(ids, _)) if ids.iter().any(|id| self.tab.doc.annotations.iter().any(|a| a.id == *id) || self.tab.doc.graphics.iter().any(|g|g.id==*id))))
     }
 
     pub(super) fn dispatch_message(&mut self, message: Message) -> Option<Task<Message>> {
@@ -52,9 +53,12 @@ impl App {
             #[cfg(any(windows, target_os = "linux"))]
             Message::Desktop(_) => {}
             #[cfg(not(target_arch = "wasm32"))]
-            Message::GitHub(_) => {}
+            Message::GitHub(_) | Message::Agent(_) => {}
             #[cfg(target_arch = "wasm32")]
             Message::Host(_) | Message::SaveDownload(_) | Message::Opening => {}
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::Orca(_) | Message::SaveAsPicked(..) => {}
+            Message::Cube(action) => return Some(self.cube_action(action)),
             Message::KeyboardDrawing(action) => return Some(self.keyboard_drawing_action(action)),
             Message::Optimization(action) => return Some(self.optimization_action(action)),
             Message::Models3d(action) => return Some(self.models3d_action(action)),
@@ -120,9 +124,7 @@ impl App {
             Message::AtomSinglet(value) => self.set_singlet(value),
             Message::ToggleInspector => return Some(self.toggle_inspector()),
             Message::Inspector(tab) => {
-                if tab == InspectorTab::Predict
-                    && !(super::xtb::available() && self.xtb.page == super::xtb::Page::Xtb)
-                {
+                if tab == InspectorTab::Predict && self.xtb.page == super::xtb::Page::Nmr {
                     return Some(self.nmr_action(super::nmr::Action::Dock));
                 }
                 if let Some(task) = self.show_inspector_tab(tab) {
@@ -135,6 +137,8 @@ impl App {
             Message::Commands(action) => return Some(self.commands_action(action)),
             Message::OpenShortcutExamples if self.pending.is_some() => {}
             Message::OpenShortcutExamples => return Some(self.open_shortcut_examples()),
+            Message::OpenScanExample(_) if self.pending.is_some() => {}
+            Message::OpenScanExample(example) => return Some(self.open_scan_example(example)),
             Message::Viewport(size) => self.set_viewport(size),
             Message::Tool(tool) => self.select_tool(tool),
             Message::Element(e) => self.choose_element(e),
@@ -171,7 +175,10 @@ impl App {
             Message::ArrowStyle(style) => self.set_arrow_style(style),
             Message::ArrowAction(action) => self.arrow_action(action),
             Message::ArrowLabelGap(action) => self.arrow_label_gap_action(action),
-            Message::CustomElement(s) => self.custom_element = s,
+            Message::CustomElement(s) => {
+                self.custom_element = s;
+                self.custom_element_invalid = false;
+            }
             Message::ApplyElement => self.apply_custom_element(),
             Message::CopyImage => return Some(self.copy_native(false, true, None)),
             Message::CopyForOffice => return Some(self.copy_for_office()),
@@ -212,9 +219,15 @@ impl App {
             Message::CenterRingCharge => self.center_ring_charge(),
             Message::InsertTemplate(index) => self.insert_template(index),
             Message::Tick => self.request_drafts(),
+            Message::FileFeedback(action) => return Some(self.file_feedback_action(action)),
             Message::Restore if self.pending.is_some() => {}
-            Message::Restore => return Some(self.restore_recovered()),
-            Message::DismissRecovery => self.dismiss_recovery(),
+            Message::Restore => {
+                return Some(self.recovery_action(super::recovery_manager::Action::RestoreAll));
+            }
+            Message::DismissRecovery => {
+                self.dismiss_recovery();
+                return Some(super::focus_drawing());
+            }
             Message::Recovery(action) => return Some(self.recovery_action(action)),
             Message::Canvas(Edit::BeginTransform(field)) => {
                 return Some(self.begin_numeric_transform(field));
@@ -303,12 +316,17 @@ impl App {
                 return Some(self.save_drawing(None));
             }
             Message::SaveAs => return Some(self.save_as()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Message::SaveAsPath(path) => return Some(self.save_as_path(path)),
             Message::SaveFormat(format) => return Some(self.save_drawing(Some(format))),
             Message::KeepFormat => return Some(self.keep_format()),
             Message::Export(format) => return Some(self.export_drawing(format)),
             Message::ExportAgain => return Some(self.export_again()),
             Message::ExportFigure(format, editable) => {
-                return Some(self.export_panel_figure(format, editable));
+                return Some(self.export_panel_figure(format, editable, false));
+            }
+            Message::ExportSelectionFigure(format, editable) => {
+                return Some(self.export_panel_figure(format, editable, true));
             }
             Message::FigureExported(result) => self.figure_exported(result),
             message @ (Message::EngineDone { .. }
@@ -341,6 +359,7 @@ impl App {
             Message::LabelsReady(key, result) => self.labels_ready(key, result),
             Message::Mapping(action) => return self.mapping_action(action),
             Message::FigureExported(result) => self.figure_exported(result),
+            Message::FileFeedback(action) => return self.file_feedback_action(action),
             Message::ExportReady(export) => {
                 return self.export_ready(export, cfg!(target_arch = "wasm32"));
             }

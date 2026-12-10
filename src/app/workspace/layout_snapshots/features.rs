@@ -734,6 +734,42 @@ fn model_polish(app: &mut App, driver: &Driver<'_>) {
     )));
 }
 
+/// An opened SN2 saddle XYZ shown as 2D and 3D, a partial bond drawn from
+/// C to the unbonded Cl, then the xTB card for the molecule.
+fn model_xyz_partial_bond(app: &mut App, _: &Driver<'_>) {
+    use crate::app::{Edit, Tool, xtb};
+    let xyz = "6\nSN2 saddle\n\
+        C -0.0001528355 -0.0000124957 -0.5017472903\n\
+        Br -0.0002717584 -0.0000221615 1.9004405168\n\
+        H 1.0762178742 -0.0000123123 -0.5529368680\n\
+        H -0.5383344415 0.9321499047 -0.5530132307\n\
+        H -0.5383344450 -0.9321745357 -0.5530209539\n\
+        Cl -0.0000345446 -0.0000028860 -2.8908651094\n";
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    let at = |app: &App, element: &str| {
+        let atom = app
+            .tab
+            .doc
+            .atoms
+            .iter()
+            .find(|a| a.element == element)
+            .unwrap();
+        (atom.id, atom.position)
+    };
+    let ((c, from), (cl, to)) = (at(app, "C"), at(app, "Cl"));
+    select(app, vec![c]);
+    let _ = app.update(Message::Models3d(models3d::Action::Show(
+        reshiki::models3d::Display::Both,
+    )));
+    let _ = app.update(Message::Fit);
+    app.tool = Tool::StyledBond(reshiki::bonds::BondPreset::DoubleDashed);
+    app.edit(Edit::Bond(from, to, Some(c), Some(cl)));
+    app.tool = Tool::Select;
+    select(app, vec![c]);
+    let _ = app.update(Message::Inspector(InspectorTab::Predict));
+    let _ = app.update(Message::Xtb(xtb::Action::Page(xtb::Page::Xtb)));
+}
+
 fn model_stale(app: &mut App, driver: &Driver<'_>) {
     model_polish(app, driver);
     let before = app.tab.doc.clone();
@@ -1037,6 +1073,38 @@ fn xtb_running(app: &mut App, _: &Driver<'_>) {
     });
 }
 
+/// Frequencies on an opened SN2 saddle XYZ whose chloride is not bonded:
+/// g-xTB, charge −1, Run. With `RESHIKI_XTB_EXECUTABLE` set, the real
+/// worker answers.
+fn xtb_complex_frequencies(app: &mut App, _: &Driver<'_>) {
+    use crate::app::xtb::{Action, CalcTask, Page};
+    let xyz = include_str!("../../../../tests/fixtures/xtb/sn2_saddle_gxtb.xyz");
+    app.tab.doc = reshiki::crystal::read("xyz", xyz).unwrap().0;
+    let _ = app.update(Message::Fit);
+    select(app, vec![app.tab.doc.atoms[0].id]);
+    let _ = app.update(Message::Inspector(InspectorTab::Predict));
+    for action in [
+        Action::Page(Page::Xtb),
+        Action::Method(reshiki_qcdata::XtbMethod::GXtb),
+        Action::Task(CalcTask::Frequencies),
+        Action::Charge("-1".into()),
+        Action::Run,
+    ] {
+        let _ = app.update(Message::Xtb(action));
+    }
+    let Some(executable) = std::env::var_os("RESHIKI_XTB_EXECUTABLE") else {
+        return;
+    };
+    let Some(job) = app.xtb_job() else {
+        return;
+    };
+    let cancel = reshiki_xtb_worker::client::Cancel::default();
+    let report = reshiki_xtb_jobs::run::run(executable.as_ref(), job, &cancel, |_| {});
+    app.xtb_answer(crate::app::xtb::RunEvent::Done(
+        report.map(std::sync::Arc::new),
+    ));
+}
+
 /// The finished optimization mirrored the centre: the stereo warning card.
 fn xtb_stereo(app: &mut App, _: &Driver<'_>) {
     let start = xtb_halocarbon(app);
@@ -1168,6 +1236,7 @@ async fn manual_xtb_layout_snapshots() {
             xtb_results_inspector_steps as Scene,
         ),
         ("xtb-size-prompt", xtb_size_prompt as Scene),
+        ("xtb-complex-frequencies", xtb_complex_frequencies as Scene),
     ] {
         let (mut app, _) = App::new();
         app.tab.busy = false;
@@ -1206,6 +1275,7 @@ async fn manual_models3d_polish_layout_snapshots() {
             ("model-polish", model_polish as Scene),
             ("model-stale", model_stale as Scene),
             ("model-polish-lower", model_polish_lower as Scene),
+            ("model-xyz-partial-bond", model_xyz_partial_bond as Scene),
         ] {
             let (mut app, _) = App::new();
             app.appearance.mode = crate::appearance::Mode::Light;

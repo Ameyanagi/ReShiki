@@ -28,6 +28,7 @@ pub enum Action {
     Connect,
     Connected(u64, Result<codex::Account, codex::ConnectionError>),
     SetupHelp(Help),
+    CopySignInCommand,
     SetupHelpOpened(Help, Result<(), String>),
     ImageExample,
     Input(text_editor::Action),
@@ -92,7 +93,6 @@ pub struct Draft {
 pub enum Menu {
     Models,
     Effort,
-    Edits,
     Attachments,
 }
 
@@ -240,6 +240,22 @@ impl State {
             .collect()
     }
 }
+pub(super) fn edit_mode(
+    id: &str,
+    automatic: bool,
+    review_required: bool,
+) -> iced::Element<'static, Message> {
+    super::settings_page::choices(
+        id,
+        &[
+            (false, "Review first".into()),
+            (true, "Apply automatically".into()),
+        ],
+        automatic && !review_required,
+        |value| (!review_required).then_some(Message::Assistant(Action::AutoApply(value))),
+    )
+}
+
 impl App {
     pub(super) fn retire_assistant(&mut self, id: TabId) {
         if self.assistant.tab == Some(id) {
@@ -275,6 +291,12 @@ impl App {
             }
             Action::Open => return self.assistant_open(),
             Action::SetupHelp(help) => return self.assistant_setup_help(help),
+            Action::CopySignInCommand => {
+                self.assistant.connection = setup::Connection::SignInCommandCopied;
+                self.status = "Sign-in command copied".into();
+                self.error = false;
+                return iced::clipboard::write("codex login".to_owned());
+            }
             Action::SetupHelpOpened(help, result) => {
                 self.assistant_setup_help_opened(help, result);
             }
@@ -390,7 +412,7 @@ fn action<'a>(
     button(text(label.into()).size(12))
         .padding([7, 10])
         .on_press(Message::Assistant(value))
-        .style(super::workspace::control(false))
+        .style(crate::appearance::secondary)
 }
 /// The tail of assistant_action: follow the chat to its end when `scroll` is set.
 fn chat_scroll(scroll: bool) -> Task<Message> {

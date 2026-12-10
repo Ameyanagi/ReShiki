@@ -227,6 +227,105 @@ fn templates_keep_3d_models() {
 }
 
 #[test]
+fn imported_templates_upgrade_legacy_mo_frames() {
+    use crate::document::{CALC_LEVEL, Document, MO_ENERGY_AXES};
+    use crate::templates::Anchor;
+
+    let bytes = include_bytes!("../../../../tests/fixtures/canvas-performance/placed-figures.rsk");
+    let mut document: Document = serde_json::from_slice(bytes).unwrap();
+    document.version = CALC_LEVEL;
+    let legacy = document.graphics.iter().find(|g| g.mo.is_some()).unwrap();
+    let opened = Document::from_json(&serde_json::to_vec(&document).unwrap()).unwrap();
+    let reopened = opened.graphics.iter().find(|g| g.id == legacy.id).unwrap();
+    assert_ne!(reopened.axis_x, legacy.axis_x);
+
+    let mut library = super::Library::default();
+    library
+        .add("Orbitals", "Mine", document, Anchor::Auto)
+        .unwrap();
+    // Simulate a library written before new templates were versioned at add.
+    library.templates[0].document.version = CALC_LEVEL;
+    let imported = super::Library::from_bytes(&library.to_bytes().unwrap()).unwrap();
+    let imported = &imported.templates[0].document;
+    let restored = imported
+        .graphics
+        .iter()
+        .find(|g| g.id == reopened.id)
+        .unwrap();
+    assert_eq!(restored.axis_x, reopened.axis_x);
+    assert_eq!(imported.version, MO_ENERGY_AXES);
+}
+
+#[test]
+fn newly_placed_mo_template_preserves_layout_and_allows_a_second_save() {
+    use crate::document::{Document, MO_LAYOUT_STYLES, Point};
+    use crate::graphics::{Graphic, MoDiagram};
+    use crate::orbital_levels::Column;
+    use crate::qcdata::Spin;
+    use crate::templates::Anchor;
+
+    let mut drawing = Document::default();
+    let atom = drawing.add_atom("C", Point::default());
+    let diagram = MoDiagram::new(
+        atom,
+        "test".into(),
+        vec![Column {
+            spin: Spin::Alpha,
+            label: String::new(),
+            energies_ev: vec![-12., -6., 1., 7.],
+            occupations: vec![2., 2., 0., 0.],
+            occupied: Some(2),
+        }],
+    );
+    let (width, height) = diagram.natural_size(&drawing.drawing_style);
+    let graphic = Graphic::mo_diagram(
+        drawing.next_id(),
+        Point::new(40., 20.),
+        Point::new(width, height),
+        diagram,
+        Default::default(),
+    );
+    drawing.graphics.push(graphic.clone());
+    let selection = crate::editing::selection(&drawing, &[graphic.id]);
+    assert!(selection.version < MO_LAYOUT_STYLES);
+    assert_eq!(selection.file_version(), MO_LAYOUT_STYLES);
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("templates.json");
+    let empty = super::Library::default();
+    let mut library = empty.clone();
+    library
+        .add("Orbitals", "Mine", selection, Anchor::Auto)
+        .unwrap();
+    library.save_checked(&path, &empty).unwrap();
+
+    let loaded = super::Library::load(&path).unwrap();
+    let reopened = &loaded.templates[0].document;
+    let restored = &reopened.graphics[0];
+    let mut revised = library.clone();
+    revised.templates[0].name = "Renamed orbitals".into();
+    let second_save = revised.save_checked(&path, &library);
+    assert_eq!(
+        (restored.axis_x, restored.axis_y),
+        (graphic.axis_x, graphic.axis_y),
+        "reload changed the frame; second save returned {second_save:?}"
+    );
+    let labels = |graphic: &Graphic| {
+        graphic
+            .mo_parts(&reopened.drawing_style)
+            .1
+            .into_iter()
+            .map(|label| label.format.style.size_pt)
+            .collect::<Vec<_>>()
+    };
+    assert!(!labels(&graphic).is_empty());
+    assert_eq!(labels(restored), labels(&graphic));
+    assert_eq!(loaded, library);
+    second_save.unwrap();
+    assert_eq!(super::Library::load(&path).unwrap(), revised);
+}
+
+#[test]
 fn templates_store_no_science() {
     let (doc, oxygen) = crate::payload::calculated_water();
     let anchor = crate::templates::Anchor::Atom(oxygen);

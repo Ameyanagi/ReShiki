@@ -83,6 +83,7 @@ fn short_rows_fold_commands_then_arrange_then_summary_then_name() {
         options: 70.,
         summary: 50.,
         commands: &commands,
+        keep_first: false,
         arrange: Some((227., 80.)),
     };
     let steps = |width| {
@@ -110,6 +111,7 @@ fn short_rows_fold_commands_then_arrange_then_summary_then_name() {
                 options: 120.,
                 summary: 0.,
                 commands,
+                keep_first: false,
                 arrange: None,
             },
         );
@@ -145,9 +147,8 @@ fn keyboard_commands_need_a_target_atom_and_a_mark() {
     assert_eq!(shown(&app), [("Mark", true, Some("[".into()))]);
     app.tab.keyboard_drawing.mark(ids[0]);
     let same = [
-        ("Mark", true, Some("[".into())),
         ("Connect", false, Some("]".into())),
-        ("Coordinate", false, Some("}".into())),
+        ("Clear", true, Some("Esc".into())),
     ];
     assert_eq!(shown(&app), same);
     app.tab
@@ -157,12 +158,12 @@ fn keyboard_commands_need_a_target_atom_and_a_mark() {
         .into_iter()
         .map(|(_, enabled, _)| enabled)
         .collect();
-    assert_eq!(other, [true, true, true]);
+    assert_eq!(other, [true, true]);
     // They lead the row, so they are the last to fold into ⋯.
     app.tab.selected = vec![ids[2]];
     assert!(matches!(
         app.context_commands()[0].message,
-        Message::KeyboardDrawing(super::super::keyboard_drawing::Action::Mark)
+        Message::KeyboardDrawing(super::super::keyboard_drawing::Action::Connect)
     ));
 }
 
@@ -473,4 +474,35 @@ fn selection_preserves_manual_pan_and_zoom_then_inspector_toggle_resizes_normall
         app.tab.camera.zoom > zoom,
         "Explicit inspector toggle still refits"
     );
+}
+
+#[test]
+fn keyboard_connection_replaces_mark_and_names_the_source_atom() {
+    use reshiki::keyboard_drawing::Target;
+    let (mut app, _) = App::new();
+    let source = app
+        .tab
+        .doc
+        .add_atom("O", reshiki::document::Point::default());
+    let target = app
+        .tab
+        .doc
+        .add_atom("C", reshiki::document::Point::new(42., 0.));
+    app.tab
+        .keyboard_drawing
+        .set_target(Target::Atom(target), &app.tab.doc);
+    app.tab.keyboard_drawing.mark(source);
+    let commands = app.context_commands();
+    assert_eq!(commands[0].label, "Connect");
+    assert!(commands[0].enabled);
+    assert!(commands.iter().all(|command| command.label != "Mark"));
+    assert_eq!(
+        app.keyboard_context_summary(),
+        Some(format!("O #{source} marked"))
+    );
+    let drawing = app.tab.doc.clone();
+    let _ = app.update(Message::Escape);
+    assert_eq!(app.tab.keyboard_drawing.marked(), None);
+    assert!(app.keyboard_drawing_active());
+    assert_eq!(app.tab.doc, drawing);
 }

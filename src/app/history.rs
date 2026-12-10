@@ -1,8 +1,19 @@
 //! Undo and redo of drawing history.
 use super::{App, chemistry_changed, pages};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 impl App {
+    pub(super) fn history_command_name(&self, redo: bool) -> Cow<'static, str> {
+        let action = if redo { "Redo" } else { "Undo" };
+        if self.text_history_available(redo).is_some() {
+            return action.into();
+        }
+        self.tab.history.operation(redo).map_or_else(
+            || action.into(),
+            |operation| format!("{action} {operation}").into(),
+        )
+    }
+
     pub(super) fn step_history(&mut self, redo: bool) {
         self.tab.erase_stroke = false;
         let before = self.tab.doc.clone();
@@ -15,8 +26,10 @@ impl App {
         };
         if changed {
             self.xtb_mo_cancel_pending();
-            // The canvas brightness is view state, which history leaves alone.
+            // The canvas brightness is view state, which history leaves alone,
+            // as is the calculation level.
             self.tab.doc.canvas_theme = before.canvas_theme;
+            self.tab.doc.calc_level.clone_from(&before.calc_level);
             self.trim_histories(super::tabs::HISTORY_BYTES);
             self.tab
                 .nmr

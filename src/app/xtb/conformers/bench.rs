@@ -198,15 +198,15 @@ fn benchmark(args: Args) -> Result<Value, String> {
             format!("{message} {detail}")
         }
     };
-    let search =
-        search::search_for(&doc, &atoms, &launch, &settings, &calc).map_err(failure_message)?;
+    let search = search::search_for(&doc, &atoms, &launch, &settings, &calc, None)
+        .map_err(failure_message)?;
     let prepare_search_seconds = began.elapsed().as_secs_f64();
 
     if args.embed_probe {
         // Embedding only, in a run of its own so it never warms the machine
         // before a timed search: the same starts without minimization.
         let began = Instant::now();
-        // The pipeline's private BASE_SEED has the same value as DEFAULT_SEED.
+        // The pipeline's BASE_SEED has the same value as DEFAULT_SEED.
         let embedded = runtime
             .block_on(Client::default().conformer_starts_with(
                 search.prepared(),

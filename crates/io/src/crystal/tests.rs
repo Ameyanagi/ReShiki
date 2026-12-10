@@ -506,7 +506,7 @@ fn saved_drawings_keep_the_structure_and_drop_the_rest_of_the_file() {
             assert!(!saved.contains(dropped), "{format}: {dropped}");
         }
         let read = Document::from_json(&bytes).unwrap();
-        assert_eq!(read.version, DISTANCE_BONDS);
+        assert_eq!(read.version, crate::document::MULTI_NODE_ARROWS);
         assert_eq!(read.models, doc.models);
         assert_eq!(read.atoms, doc.atoms);
     }

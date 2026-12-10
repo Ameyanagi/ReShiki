@@ -45,7 +45,7 @@ impl std::fmt::Display for ColorScope {
 impl App {
     /// The selected atom and group labels with their alignment, each group
     /// once by its anchor.
-    fn selected_labels(&self) -> impl Iterator<Item = (u64, LabelAlignment)> + '_ {
+    pub(super) fn selected_labels(&self) -> impl Iterator<Item = (u64, LabelAlignment)> + '_ {
         let doc = &self.tab.doc;
         let selected: &[u64] = if self.tab.inline_text.is_some() {
             &[]
@@ -1074,8 +1074,6 @@ impl App {
                 self.apply_text_style(reshiki::typography::StyleChange::Color(color));
             }
         } else {
-            self.error = true;
-            self.status = super::color_popover::HINT.into();
             self.flag_color_input(true);
         }
     }

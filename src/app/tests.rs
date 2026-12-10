@@ -117,8 +117,9 @@ fn idle_windows_stop_polling_and_pending_work_restarts_timers() -> Result<(), St
     // macOS adds Finder events; macOS/Windows add the native accessibility
     // action receiver and window/input events; Linux adds window-open
     // events for clipboard initialization. Windows/Linux add desktop launch
-    // requests. These streams do not poll.
-    let event_streams = 2
+    // requests. Agent attach requests arrive on one app-lifetime receiver,
+    // which waits without polling. These streams do not poll.
+    let event_streams = 3
         + usize::from(cfg!(target_os = "macos"))
         + 2 * usize::from(cfg!(any(target_os = "macos", windows)))
         + usize::from(cfg!(target_os = "linux"))
@@ -1259,7 +1260,12 @@ fn library_authoring_is_independent_of_drawing_history_and_repeat_placement_keep
     app.tab.selected.clear();
     let _ = app.update(Message::Templates(A::Name("Methanol".into())));
     let _ = app.update(Message::Templates(A::SaveDetails));
-    assert_eq!(app.templates.library.templates[0].document, before);
+    let mut expected_template = before.clone();
+    expected_template.require_version(before.file_version());
+    assert_eq!(
+        app.templates.library.templates[0].document,
+        expected_template
+    );
     assert_eq!(app.tab.doc, before);
     assert_eq!(app.tab.revision, revision);
     let index = app.template_index;

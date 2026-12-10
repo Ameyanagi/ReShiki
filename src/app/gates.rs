@@ -12,6 +12,10 @@ pub(super) type Gate = ControlFlow<Task<Message>, Message>;
 
 impl App {
     pub(super) fn gate(&mut self, message: Message) -> Gate {
+        if matches!(message, Message::Canvas(Edit::RevealSelection(_))) && self.modal_dialog_open()
+        {
+            return Break(Task::none());
+        }
         // A stale Properties action cannot commit the current inline text draft.
         if let Message::IrFigure(
             super::ir_figure::Action::Apply(target) | super::ir_figure::Action::Edit(target, _),
@@ -88,6 +92,69 @@ impl App {
         self.abbreviation_member_gate(message)
     }
 
+    /// Why an agent edit to tab `id` must wait. This is the one place that
+    /// says when the user has an uncommitted interaction: a dialog or modal
+    /// surface owns input, or the drawing is mid-gesture, mid-placement or
+    /// showing a preview that a Cancel would take back. The edit is answered
+    /// Busy; nothing is queued. A new interaction that edits the drawing
+    /// before it commits belongs here.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn agent_busy(&self, id: super::document_tab::TabId) -> Option<&'static str> {
+        if self.exit.frozen() || self.updates.restarting {
+            return Some("ReShiki is closing");
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.desktop.opening {
+            return Some("ReShiki is opening drawings");
+        }
+        if self.pending.is_some()
+            || self.prompt.is_some()
+            || self.recovery_manager.open()
+            || self.updates.open
+            || self.github.dialog_open()
+            || self.frames_import.is_some()
+            || self.qc_export.is_some()
+            || (self.gif_export.is_some() && id == self.tab.id)
+        {
+            return Some("A dialog is open in ReShiki");
+        }
+        if self.file_io.saving && self.file_io.saving_tab == Some(id) {
+            return Some("ReShiki is saving the drawing");
+        }
+        // Front-tab interactions: a pointer gesture, the color popover (whose
+        // hue session recolors the drawing until Done or Cancel) and a context
+        // menu, whose items act on what the pointer touched.
+        if id == self.tab.id
+            && (self.canvas_pointer.held()
+                || self.style_menu.is_some()
+                || self.context_menu.is_some())
+        {
+            return Some("The drawing is being edited in ReShiki");
+        }
+        if self.tabs.opening.iter().any(|(tab, _)| *tab == id) {
+            return Some("The drawing is still opening");
+        }
+        let tab = self.strip().find(|tab| tab.id == id)?;
+        // A slider drag continues one Undo step only at its own revision.
+        let sliding = tab
+            .piece_sliding
+            .as_ref()
+            .is_some_and(|slide| slide.0 == tab.revision)
+            || tab
+                .model_sliding
+                .is_some_and(|slide| slide.0 == tab.revision);
+        let gesture = tab.drawing_edit_active()
+            || tab.tube_bend.is_some()
+            || sliding
+            || tab.erase_stroke
+            || tab.busy
+            || tab.cycle_inputs.proposal.is_some()
+            // The first click of a two-click placement.
+            || tab.arrows.source().is_some()
+            || tab.connect.is_some();
+        gesture.then_some("The drawing is being edited in ReShiki")
+    }
+
     /// Join admission precedes hue/text commits and preview cancellation.
     /// Modal atom text/cleanup ownership and unrelated commands are unchanged.
     fn generic_join_gate(&mut self, message: Message) -> Gate {
@@ -100,8 +167,15 @@ impl App {
     }
 
     fn early_results_gate(&mut self, message: Message) -> Gate {
+        if let Message::Cube(action @ super::cube::Action::Built(..)) = message {
+            return Break(self.cube_action(action));
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Message::GifExport(action @ super::gif_export::Action::Finished(..)) = message {
+        if let Message::GifExport(
+            action @ (super::gif_export::Action::Finished(..)
+            | super::gif_export::Action::CloseTimeout(..)),
+        ) = message
+        {
             return Break(self.gif_export_action(action));
         }
         if let Message::Stereo(action @ super::stereo::Action::Pulse) = message {
@@ -187,6 +261,10 @@ impl App {
     }
 
     fn file_prepared_gate(&mut self, message: Message) -> Gate {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Message::Orca(action) = message {
+            return Break(self.orca_action(action));
+        }
         if let Message::FilePrepared(opened) = message {
             return Break(self.file_prepared(opened));
         }
@@ -433,6 +511,9 @@ impl App {
                 self.optimization_action(optimization::Action::Cancel)
             } else if self.inspector_tab == InspectorTab::Templates && self.cancel_add_name() {
                 Task::none()
+            } else if self.keyboard_drawing_active() && self.tab.keyboard_drawing.marked().is_some()
+            {
+                self.keyboard_drawing_action(super::keyboard_drawing::Action::ClearMark)
             } else if self.tab.engine_job.is_some() {
                 self.cancel_engine_job();
                 Task::none()
@@ -441,7 +522,12 @@ impl App {
             } else if self.xtb_end_preview() {
                 self.status = "Showing the xTB result geometry".into();
                 Task::none()
+            } else if let Some(task) = self.cancel_orca_on_escape() {
+                task
             } else if self.cancel_model_generation() {
+                Task::none()
+            } else if self.selected_model_view().is_some() {
+                self.set_selection(Vec::new());
                 Task::none()
             } else if self.inspector_open
                 && matches!(
@@ -463,6 +549,16 @@ impl App {
             });
         }
         Continue(message)
+    }
+
+    fn cancel_orca_on_escape(&mut self) -> Option<Task<Message>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (id, _) = self.orca_progress()?;
+            Some(self.orca_action(super::files::orca::Action::Cancel(id)))
+        }
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 
     fn inline_text_gate(&mut self, mut message: Message) -> Gate {

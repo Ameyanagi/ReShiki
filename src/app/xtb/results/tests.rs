@@ -1,4 +1,50 @@
 use super::*;
+
+#[test]
+fn saved_reaction_title_formats_formula_counts_but_preserves_compound_names() {
+    let mixture = Frame {
+        numbers: vec![1, 1, 8, 8],
+        positions_angstrom: vec![[0., 0., 0.], [0.74, 0., 0.], [5., 0., 0.], [6.21, 0., 0.]],
+        ..frame(&START)
+    };
+    let ends = [Some(&mixture), Some(&mixture)];
+    assert_eq!(
+        display_saved_reaction_title("H2 + O2 → H2O2", ends),
+        "H₂ + O₂ → H₂O₂"
+    );
+    assert_eq!(
+        display_saved_reaction_title("2 H2 + 1a → isomer 2", ends),
+        "2 H₂ + 1a → isomer 2"
+    );
+    assert_eq!(display_saved_reaction_title("S1 → P1", ends), "S1 → P1");
+    assert_eq!(display_saved_reaction_title("I2", ends), "I2");
+    assert_eq!(
+        display_saved_reaction_title("O2", [Some(&frame(&START)), None]),
+        "O2"
+    );
+    assert_eq!(display_saved_reaction_title("H2O2 → H2O2", ends), "H₂O₂");
+
+    let ethene = [
+        [0., 0., 0.],
+        [1.34, 0., 0.],
+        [-0.53, 0.92, 0.],
+        [-0.53, -0.92, 0.],
+        [1.87, 0.92, 0.],
+        [1.87, -0.92, 0.],
+    ];
+    let separated = Frame {
+        numbers: [6, 6, 1, 1, 1, 1].repeat(2),
+        positions_angstrom: ethene
+            .into_iter()
+            .chain(ethene.map(|[x, y, z]| [x + 8., y, z]))
+            .collect(),
+        ..frame(&START)
+    };
+    assert_eq!(
+        display_saved_reaction_title("2 C2H4 → C4H8", [Some(&separated), Some(&separated)]),
+        "2 C₂H₄ → C₄H₈"
+    );
+}
 use reshiki::qcdata::{self, Provenance, Source, Trajectory, XtbSettings};
 
 const START: [[f64; 3]; 3] = [[0., 0., 0.], [0.96, 0., 0.], [-0.24, 0.93, 0.]];
@@ -68,6 +114,7 @@ fn optimized(full: bool) -> CalcResult {
         dipole_e_bohr: None,
         bond_orders: vec![],
         orbitals: None,
+        excited_states: Vec::new(),
         vibrations: None,
         thermo: None,
         trajectory: Some(Trajectory {
@@ -1080,7 +1127,8 @@ fn recalculate_reads_the_settings_the_result_stored() {
 #[test]
 fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
     let mut res = optimized(false);
-    assert_eq!(title(Some(&res), None), "xTB results");
+    assert_eq!(title(None), "Results");
+    assert_eq!(title(Some("HCN -> HNC")), "Results · HCN -> HNC");
     assert_eq!(limitations(&res), LIMITATIONS);
 
     if let Settings::Xtb(settings) = &mut res.settings {
@@ -1093,11 +1141,6 @@ fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
             electronic_properties: None,
         }));
     }
-    assert_eq!(title(Some(&res), None), "ML Potential results");
-    assert_eq!(
-        title(Some(&res), Some("HCN -> HNC")),
-        "ML Potential results · HCN -> HNC"
-    );
     let plain = limitations(&res);
     assert!(plain.contains("ML potential"), "{plain}");
     assert!(plain.contains("enable hybrid xTB"), "{plain}");

@@ -46,7 +46,7 @@
 //!   Every tool returns the envelope `{value, warnings, validation,
 //!   versions}`. Tool errors are `{error, versions}` objects, where `error`
 //!   is [`error::OpError::json`]: `{code, message, retryable}` plus `reason`,
-//!   `param` and `current_revision` when known. Rejected edits retain the
+//!   `param`, `current_revision` and `retry_after_ms` when known. Rejected edits retain the
 //!   envelope with `value: null` and append the same `error` member.
 //! - Errors are an [`error::OpError`]; only [`error::ErrorKind::UnknownTool`]
 //!   is a protocol error, everything else is a tool execution error.
@@ -69,6 +69,7 @@ mod ids;
 pub mod import;
 pub mod inspect;
 pub mod label_atoms;
+pub mod live;
 pub mod naming;
 pub mod policy;
 pub mod predict_nmr;
@@ -77,6 +78,8 @@ pub mod read_output;
 pub mod render;
 pub mod result;
 pub mod schema;
+mod selection;
 pub mod session;
+mod set;
 pub mod store;
 pub mod wire;

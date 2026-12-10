@@ -15,18 +15,21 @@
 //!
 //! Cancellation and deadlines are cooperative: an operation observes them at
 //! [`Context::checkpoint`], which [`Context::blocking`] calls before and after
-//! its job. [`Context::effect`] is the last such point. Once its job starts,
-//! the operation is committed and later checkpoints always pass, so a
-//! deadline that passes after the commit never turns the result into a
-//! timeout. A cancelled request still ends in [`ErrorKind::Cancelled`] (no
-//! response is sent), and anything the effect stored stays replayable.
+//! its job. [`Context::effect`] is the last executor checkpoint. The effect
+//! reports its own outcome. A live store may return [`ErrorKind::Busy`],
+//! [`ErrorKind::Timeout`] or [`ErrorKind::Cancelled`] before claiming an edit.
+//! Once claimed, the edit finishes even if the deadline passes. The executor
+//! still returns [`ErrorKind::Cancelled`] when the caller cancels, suppressing
+//! the response while any stored receipt stays replayable.
 //!
 //! Only tokio's `sync` and `rt` features are used: no `select!` and no tokio
 //! timers. The transport bounds [`Executor::drained`] with its own clock.
 use super::{
     budget::Budgets,
     error::{ErrorKind, OpError},
+    policy::Access,
     progress::{Monotonic, Sink},
+    store::Req,
     wire::{Principal, RequestId},
 };
 use std::{
@@ -60,7 +63,7 @@ fn internal() -> OpError {
 
 /// Set once, by [`Executor::cancel`] or [`Executor::drained`].
 #[derive(Clone, Default)]
-struct CancelToken(Arc<TokenState>);
+pub struct CancelToken(Arc<TokenState>);
 
 #[derive(Default)]
 struct TokenState {
@@ -69,17 +72,17 @@ struct TokenState {
 }
 
 impl CancelToken {
-    fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         self.0.flag.store(true, Ordering::SeqCst);
         self.0.notify.notify_waiters();
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.0.flag.load(Ordering::SeqCst)
     }
 
     /// Resolves once the token is cancelled.
-    async fn cancelled(&self) {
+    pub async fn cancelled(&self) {
         loop {
             // Register before checking the flag, so a cancel between the
             // check and the await still wakes this waiter.
@@ -411,7 +414,7 @@ pub struct Context {
     /// `None` when the deadline is too far away to represent.
     deadline: Option<Instant>,
     progress: Option<Arc<Monotonic>>,
-    /// Set when the effect starts. Later checkpoints always pass.
+    /// Set before the effect is scheduled. Later checkpoints always pass.
     committed: bool,
     lease: Arc<Lease>,
     #[cfg(test)]
@@ -429,6 +432,17 @@ impl Context {
     /// When this operation's cooperative deadline expires, if representable.
     pub fn deadline(&self) -> Option<Instant> {
         self.deadline
+    }
+
+    /// Passes the executor's cancellation signal and deadline to the store.
+    pub(crate) fn request(&self, who: Principal, access: Access) -> Req {
+        Req {
+            who,
+            access,
+            source: None,
+            cancel: self.token.clone(),
+            deadline: self.deadline,
+        }
     }
 
     /// Ok once committed; otherwise [`ErrorKind::Cancelled`] when the call
@@ -482,9 +496,9 @@ impl Context {
     }
 
     /// Runs the operation's effect `f` on the blocking pool after a final
-    /// checkpoint. The operation is committed from then on: there is no
-    /// checkpoint after `f`, and every later checkpoint passes. A panic in
-    /// `f` becomes [`ErrorKind::Failed`].
+    /// checkpoint. Later checkpoints pass, and the executor uses the outcome
+    /// of `f`. A live store may still refuse an edit before claiming it.
+    /// A panic in `f` becomes [`ErrorKind::Failed`].
     pub async fn effect<R: Send + 'static>(
         &mut self,
         f: impl FnOnce() -> Result<R, OpError> + Send + 'static,

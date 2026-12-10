@@ -49,7 +49,11 @@ The command palette's **Copy SMILES**, **Copy CDXML** and **Copy MOL** rows copy
 
 ## Copy as
 
-Right-click and choose **Copy as…** to choose one format: **PNG**, **SVG**, **PDF**, **MOL**, **SMILES**, **InChI**, **Name**, **CDXML**, **CDX**, **RXN · V3000**, **Reaction SMILES**, or **ChemDoodle JSON · reaction**. The submenu says **selected objects** when there is a selection and **whole drawing** otherwise. It uses the same selection rules as ordinary Copy, retaining required abbreviation and attachment members. It does not automatically select the rest of a partially selected molecule; use **Select molecule** first when that is what you need.
+Right-click and choose **Copy as…** to choose one format: **PNG**, **SVG**, **PDF**, **PowerPoint 3D model (GLB)**, **STL**, **MOL**, **SMILES**, **InChI**, **Name**, **CDXML**, **CDX**, **RXN · V3000**, **Reaction SMILES**, or **ChemDoodle JSON · reaction**. The submenu says **selected objects** when there is a selection and **whole drawing** otherwise. For pictures and chemical formats it uses the same selection rules as ordinary Copy, retaining required abbreviation and attachment members. Use **Select molecule** to pick the rest of a partially selected molecule.
+
+On desktop, select one stored 3D model or its molecule and choose **Copy as… → PowerPoint 3D model (GLB)** or **STL**. Paste the copied file into a folder in the system file manager. GLB uses the current model style, orientation and hydrogen visibility. STL uses the longest dimension set under **Export**, which defaults to 100 mm. In the browser, save a file from **Export**. [3D model export](figure-export.md#export-a-3d-model)
+
+![The Copy as menu for the same selected caffeine model before and after GLB and STL were added.](images/3d-model-export/copy-as-glb-stl.png)
 
 **Name** requires one complete connected molecule and generates its name locally, accepting it only when parsing the name reconstructs the same structure. It copies unchanged plain text alongside HTML with italic descriptors and superscript element locants, and RTF in the desktop app. **Copy name** in the Chemical names inspector uses the same rich text formats. Text fields can use the plain name, while rich text editors can retain its typography.
 

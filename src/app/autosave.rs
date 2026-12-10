@@ -183,6 +183,12 @@ impl App {
 
     /// Starts one draft write or removal for every tab that waits for one.
     pub(super) fn start_autosave(&mut self) -> Task<Message> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.exit.closing()
+            && let Some(wait) = self.cancel_export_for_close()
+        {
+            return wait;
+        }
         // Explicit saves and library writes must finish before the process
         // exits. Their completion messages are handled before this gate.
         if self.exit.closing() && (self.file_io.saving || self.templates.pending()) {
@@ -241,6 +247,8 @@ impl App {
     /// Removes a closed tab's draft; a write still running for it finishes
     /// first, and its result, which finds no tab, starts the removal.
     pub(super) fn retire(&mut self, mut tab: DocumentTab) -> Task<Message> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.agent_forget_tab(tab.id);
         tab.detach_office();
         self.retire_assistant(tab.id);
         let Some(recovery) = tab.recovery else {

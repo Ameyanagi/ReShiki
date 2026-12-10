@@ -30,7 +30,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BASE_SEED: i32 = 0x52534b;
 const CANCELED: &str = "Calculation canceled";
 const FRAME_MISMATCH: &str =
     "The 3D model does not match the generated conformers. Update the 3D model and run again.";
@@ -69,6 +68,11 @@ impl Search {
         geometry: Client,
         executable: Option<PathBuf>,
     ) -> Result<Self, Failure> {
+        // Report the method's spin restriction before preparing the drawing.
+        let selected = config.minimizer.effective_method(job.method.xtb_method());
+        if !method::accepts_spin(selected, job.uhf) {
+            return Err(Failure::Other(super::CLOSED_SHELL.into()));
+        }
         let mut prepared =
             Prepared::new(doc, ids).map_err(|error| Failure::Other(error.to_string()))?;
         let positions = launch
@@ -96,12 +100,6 @@ impl Search {
             .into_iter()
             .map(|(a, b, _)| [a, b])
             .collect();
-        let selected = config.minimizer.effective_method(job.method.xtb_method());
-        if !method::accepts_spin(selected, job.uhf) {
-            return Err(Failure::Other(
-                "GFN-FF calculates closed shells only".into(),
-            ));
-        }
         job.method = run::worker_method(selected);
         job.scf = method::scf_options(selected, || job.scf).unwrap_or_default();
         job.solvent = job.solvent.filter(|_| method::supports_solvent(selected));
@@ -429,7 +427,7 @@ fn sample(
             &search.prepared,
             field,
             search.config.starts,
-            BASE_SEED,
+            search.config.seed,
             mode,
             Instant::now() + Duration::from_secs(600),
             |done| on_event(Phase::Sampled { done, total }),
@@ -1025,7 +1023,7 @@ mod tests {
             );
             let request = search
                 .prepared()
-                .ensemble_request(ForceField::Uff, BASE_SEED, 8, Ensemble::Embedded)
+                .ensemble_request(ForceField::Uff, search.config.seed, 8, Ensemble::Embedded)
                 .unwrap();
             assert_eq!(request.atoms[0].chiral_tag, if invert { 1 } else { 2 });
             assert!(request.atoms[1..].iter().all(|atom| atom.chiral_tag == 0));

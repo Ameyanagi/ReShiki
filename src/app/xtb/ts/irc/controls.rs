@@ -8,6 +8,8 @@ use iced::{Element, Length};
 
 pub(crate) struct Actions {
     pub toggle: Message,
+    /// Places the path as its own animation object; `None` hides the button.
+    pub place: Option<Message>,
     pub seek: fn(usize) -> Message,
     pub step: fn(i32) -> Message,
     pub mode: fn(PlaybackMode) -> Message,
@@ -25,13 +27,13 @@ pub(crate) struct State {
     pub speed: PlaybackSpeed,
 }
 
+/// The readout, frame slider and Play row, pinned under the path's plots.
 pub(crate) fn view(
     prefix: &'static str,
     state: State,
     sample: PathSample,
     unit: EnergyUnit,
     actions: Actions,
-    chart: Element<'static, Message>,
 ) -> Element<'static, Message> {
     let label = if state.playing {
         "Pause"
@@ -40,7 +42,10 @@ pub(crate) fn view(
     } else {
         state.initial_label
     };
+    let frame_label = sample.frame_label(state.frame, state.len);
+    let frame_detail = sample.readout(unit, state.frame, state.len);
     let play = accessible_command(prefix, label, label)
+        .value(format!("{frame_label}. {frame_detail}"))
         .on_press_maybe(state.enabled.then_some(actions.toggle));
     let mode = reshiki::accessibility::select(
         format!("{prefix}-mode"),
@@ -62,16 +67,32 @@ pub(crate) fn view(
             .text_size(12)
             .padding(6),
     );
-    let transport = row![play, mode, speed]
+    let place = actions.place.map(|message| {
+        accessible_command(
+            format!("{prefix}-place"),
+            "Place the path animation on the drawing",
+            "Place path animation",
+        )
+        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
+        .style(crate::appearance::outline)
+        .on_press_maybe(state.enabled.then_some(message))
+    });
+    let mut transport = row![play];
+    if let Some(place) = place {
+        transport = transport.push(place);
+    }
+    let transport = transport
+        .push(mode)
+        .push(speed)
         .spacing(6)
         .align_y(iced::Alignment::Center)
         .wrap();
-    let readout = format!(
-        "{} · {}",
-        sample.readout(unit, state.frame, state.len),
-        sample.direction()
+    let readout = crate::app::workspace::hover_hint(
+        text(frame_label).size(12),
+        frame_detail,
+        iced::widget::tooltip::Position::Top,
     );
-    let mut timeline = column![chart, text(readout).size(12)].spacing(6);
+    let mut timeline = column![readout].spacing(6);
     if state.enabled && state.len > 1 {
         let seek = actions.seek;
         timeline = timeline.push(

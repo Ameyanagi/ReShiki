@@ -4,6 +4,7 @@ use crate::{
     ops::{
         headless::HeadlessHost,
         host::{Call, ToolHost},
+        policy::Access,
         wire::RequestId,
     },
 };
@@ -20,7 +21,10 @@ fn hosting() -> (HeadlessHost, DocHandle) {
     let host = HeadlessHost::new("9.8.7", Budgets::default());
     let created = host
         .store()
-        .create(&Principal::local(), ethyl_acetate())
+        .create(
+            &Req::detached(Principal::local(), Access::Edit),
+            ethyl_acetate(),
+        )
         .unwrap();
     (host, created.handle)
 }
@@ -61,11 +65,7 @@ fn label(handle: &DocHandle, rows: &Value, base: &Value, key: Value) -> Value {
 fn stored(host: &HeadlessHost, handle: &DocHandle) -> (Document, Revision) {
     let snapshot = host
         .store()
-        .snapshot(
-            &Principal::local(),
-            handle,
-            crate::ops::policy::Access::Read,
-        )
+        .snapshot(&Req::detached(Principal::local(), Access::Read), handle)
         .unwrap();
     ((*snapshot.doc).clone(), snapshot.revision)
 }
@@ -85,7 +85,7 @@ fn decode_checks_the_format_the_row_count_and_the_key() {
             "document": "doc_1", "rows": rows, "format": format,
             "base_revision": "0", "idempotency_key": key,
         });
-        decode(args, &budgets).map(drop)
+        decode(args, &budgets, false).map(drop)
     };
     let row = json!([{"atom": "1", "ppm": 14.2}, {"atom": "3", "ppm": null}]);
     for format in ["value", "numbers", "ppm", "both"] {
@@ -106,14 +106,14 @@ fn decode_checks_the_format_the_row_count_and_the_key() {
     );
     let unbound =
         json!({"document": "doc_1", "rows": row, "format": "both", "idempotency_key": null});
-    let error = decode(unbound, &budgets).unwrap_err();
+    let error = decode(unbound, &budgets, false).unwrap_err();
     assert_eq!(error.message, "missing field `base_revision`");
     let with_decimals = |decimals: Value| {
         let args = json!({
             "document": "doc_1", "rows": row, "format": "ppm", "decimals": decimals,
             "base_revision": "0", "idempotency_key": null,
         });
-        decode(args, &budgets).map(|decoded| decoded.decimals)
+        decode(args, &budgets, false).map(|decoded| decoded.decimals)
     };
     assert_eq!(with_decimals(Value::Null), Ok(2));
     for decimals in 0..=4 {
@@ -287,7 +287,7 @@ async fn a_call_that_writes_nothing_changes_nothing_and_binds_its_key() {
     .unwrap();
     let handle = host
         .store()
-        .create(&Principal::local(), unsettled)
+        .create(&Req::detached(Principal::local(), Access::Edit), unsettled)
         .unwrap()
         .handle;
     let before = stored(&host, &handle);

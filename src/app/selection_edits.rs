@@ -11,6 +11,8 @@ impl App {
     /// Replaces the selection and refreshes its cached inspector controls.
     pub(super) fn set_selection(&mut self, ids: Vec<u64>) {
         self.tab.connect = None;
+        self.tab.selected_bond = None;
+        self.tab.selected_model_view = None;
         self.tab.selected = ids;
         self.sync_requested_molecular_properties();
         self.sync_typography();
@@ -19,12 +21,30 @@ impl App {
         self.sync_bonds();
     }
 
+    /// Reveal a newly placed figure in the paper left by the inspector.
+    pub(super) fn select_placed_figure(&mut self, ids: Vec<u64>) {
+        let width = self.inspector_docked_width();
+        let viewport = self.viewport;
+        self.set_selection(ids);
+        self.preserve_inspector_page_position(width, viewport);
+        if let Some((lo, hi)) = reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
+        {
+            self.reveal_placed_figure(lo, hi);
+        }
+    }
+
     pub(super) fn add_frame(&mut self, kind: reshiki::graphics::GraphicKind) {
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         let ids = self.tab.doc.complete_selection(&self.tab.selected);
         self.frame(kind, ids, None);
     }
 
     pub(super) fn bracket_ion(&mut self) {
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         match reshiki::ionic::bracket_charge(&self.tab.doc, &self.tab.selected) {
             Ok((atoms, charge)) => self.frame(
                 reshiki::graphics::GraphicKind::Brackets,
@@ -100,6 +120,9 @@ impl App {
     }
 
     pub(super) fn draw_charge_separated(&mut self, ids: &[u64]) {
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         let before = self.tab.doc.clone();
         match reshiki::depiction::draw_as_charge_separated(&mut self.tab.doc, ids) {
             Ok(count) if count > 0 => {
@@ -119,6 +142,9 @@ impl App {
         }
     }
     pub(super) fn group_selected(&mut self) {
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         let before = self.tab.doc.clone();
         match self.tab.doc.group_selection(&self.tab.selected) {
             Ok(ids) => {
@@ -138,6 +164,9 @@ impl App {
         }
     }
     pub(super) fn ungroup_selected(&mut self) {
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         let before = self.tab.doc.clone();
         if self.tab.doc.ungroup_selection(&self.tab.selected) {
             self.changed(before);
@@ -145,6 +174,9 @@ impl App {
         }
     }
     pub(super) fn set_integral_groups(&mut self, integral: bool) {
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         let before = self.tab.doc.clone();
         let ids = self.tab.doc.outer_selected_groups(&self.tab.selected);
         for g in &mut self.tab.doc.groups {
@@ -167,13 +199,19 @@ impl App {
         self.set_selection(ids);
     }
     pub(super) fn duplicate_selection(&mut self) {
-        let part = editing::selection(&self.tab.doc, &self.tab.selected);
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         let before = self.tab.doc.clone();
-        self.tab.selected = editing::append(&mut self.tab.doc, &part, Point::new(28.0, 28.0));
+        let ids = self.tab.selected.clone();
+        self.tab.selected = editing::duplicate(&mut self.tab.doc, &ids, Point::new(28.0, 28.0));
         self.changed(before);
         self.tool = Tool::Select;
     }
     pub(super) fn transform_selection(&mut self, transform: reshiki::editing::Transform) {
+        if self.transform_model_view(transform) {
+            return;
+        }
         // A molecule shown only in 3D keeps its hidden drawing: Rotate rolls
         // its model and tilt turns it, while a flip has no 3D equivalent (a
         // mirrored model would be the other enantiomer), so it skips them.
@@ -214,17 +252,40 @@ impl App {
         }
     }
     pub(super) fn arrange_selection(&mut self, arrange: reshiki::editing::Arrange) {
+        if self.refuse_model_view_geometry() {
+            return;
+        }
         let before = self.tab.doc.clone();
         editing::arrange(&mut self.tab.doc, &self.tab.selected, arrange);
         self.changed(before);
     }
     pub(super) fn delete_selection(&mut self) {
+        if self.delete_selected_model_view() {
+            return;
+        }
+        if let Some((a, b)) = self.selected_bond() {
+            self.delete_bond(a, b);
+            return;
+        }
         let before = self.tab.doc.clone();
         let ids = reshiki::shape_text::with_texts(
             &self.tab.doc,
             &reshiki::arrow_labels::with_labels(&self.tab.doc, &self.tab.selected),
         );
         self.tab.doc.delete(&ids);
+        self.changed(before);
+    }
+    /// Pointer-picked bonds still use endpoints for movement and styling.
+    pub(super) fn selected_bond(&self) -> Option<(u64, u64)> {
+        self.tab.picked_bond()
+    }
+    pub(super) fn delete_bond(&mut self, a: u64, b: u64) {
+        let before = self.tab.doc.clone();
+        self.tab.doc.invalidate_chemistry(&[a, b]);
+        self.tab.doc.bonds.retain(|bond| !bond.connects(a, b));
+        reshiki::generic::prune(&mut self.tab.doc);
+        self.tab.selected.clear();
+        self.tab.selected_bond = None;
         self.changed(before);
     }
     pub(super) fn select_all_objects(&mut self) {

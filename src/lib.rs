@@ -19,6 +19,9 @@ pub(crate) use reshiki_process_heap::allocation_metrics;
 static ALLOCATOR: allocation_metrics::MeasuredAllocator<std::alloc::System> =
     allocation_metrics::MeasuredAllocator::new(std::alloc::System);
 
+/// Smallest desktop window supported by the application layout.
+pub const MIN_DESKTOP_SIZE: iced::Size = iced::Size::new(1024., 640.);
+
 pub use reshiki_model::{
     abbreviations, aromatic, arrow_anchors, arrow_labels, arrows, atom_labels, atom_text,
     attachments, bonds, canvas_theme, chains, color_contrast, common_groups, compare,
@@ -37,8 +40,8 @@ pub use reshiki_agent::envelope;
 use reshiki_io::native_windows;
 pub use reshiki_io::{
     chemistry, cleanup, compatibility, crystal, document_styles, engine, exchange, export, formats,
-    geometry, nmr, payload, piece_library, qc_input, qcdata, qcread, recovery, svg_drawing, task,
-    template_library,
+    geometry, model_export, nmr, payload, piece_library, qc_input, qcdata, qcread, recovery,
+    svg_drawing, task, template_library,
 };
 
 pub mod accessibility;
@@ -49,6 +52,12 @@ pub mod browser_render;
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub mod browser_worker;
+#[doc(hidden)]
+pub mod calculation_model;
+#[doc(hidden)]
+pub mod calculation_result;
+#[doc(hidden)]
+pub mod calculation_stereo;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod cli;
@@ -68,12 +77,21 @@ pub mod naming;
 #[cfg(not(any(windows, target_arch = "wasm32")))]
 pub(crate) mod native_process;
 pub mod office_addin;
+pub mod path_orbitals;
 pub mod printing;
+#[doc(hidden)]
+pub mod reaction_energy;
+pub mod reaction_profile;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[doc(hidden)]
+pub mod ts_search;
 pub mod updates;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod workers;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub mod xtb_agent;
+#[doc(hidden)]
+pub mod xtb_data;
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[doc(hidden)]
 pub mod xtb_pool;

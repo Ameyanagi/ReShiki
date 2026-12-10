@@ -100,6 +100,48 @@ fn tilted_ring_uses_foreshortened_xyz_offset_and_shared_scene_rails() {
 }
 
 #[test]
+fn tilted_labelled_ring_clips_each_rail_from_its_own_geometry() {
+    crate::atom_labels::test_support::with_fonts(|| {
+        let mut doc = ring(35.);
+        doc.drawing_style.font_family = "Liberation Sans".into();
+        for (index, atom) in doc.atoms.iter_mut().enumerate() {
+            atom.element = if index % 2 == 0 { "B" } else { "N" }.into();
+            atom.no_implicit = true;
+        }
+        let drawing = scene::primitives(&doc);
+        let style = &doc.drawing_style;
+        let margin = style.world(style.margin_width_pt);
+        for bond in doc.bonds.iter().filter(|bond| bond.order == 2) {
+            let (a, b) = doc.atom(bond.a).zip(doc.atom(bond.b)).unwrap();
+            let (first, last) = secondary(&doc, bond).unwrap();
+            let length = first.distance(last);
+            let (ux, uy) = ((last.x - first.x) / length, (last.y - first.y) / length);
+            let expected =
+                [(a, first, ux, uy), (b, last, -ux, -uy)].map(|(atom, origin, dx, dy)| {
+                    let boxes = scene::atom_label_ink_boxes(atom, &doc);
+                    assert!(!boxes.is_empty());
+                    scene::label_end(origin, dx, dy, &boxes, length, margin)
+                });
+            let painted = expected[0].distance(expected[1]);
+            assert!(
+                painted >= style.line_width() * 2.,
+                "Short tilted rail ({painted})"
+            );
+            assert!(
+                drawing
+                    .iter()
+                    .any(|part| matches!(part, scene::Primitive::Line(p, q, _)
+                if p.distance(expected[0]) < 0.002 && q.distance(expected[1]) < 0.002))
+            );
+            let face = face(&doc, bond).unwrap();
+            for end in expected {
+                assert_inside(&face, end, style.line_width() / 2.);
+            }
+        }
+    });
+}
+
+#[test]
 fn frozen_optimized_c60_and_c70_rails_remain_in_their_projected_faces() {
     for (fixture, count, doubles) in [
         (

@@ -1,0 +1,462 @@
+use super::super::test_fixtures::completion;
+use super::test_fixtures::{TestEngine, request};
+use super::*;
+
+#[test]
+fn ordinary_single_arrow_keeps_free_energy_and_neb_without_discovery() {
+    let result = ordinary_single_arrow();
+    assert_eq!(result.result.status, qcdata::Status::Converged);
+    assert!(result.result.thermo.is_some());
+    assert!(
+        result
+            .extras
+            .endpoint_thermo
+            .as_ref()
+            .unwrap()
+            .iter()
+            .all(Option::is_some)
+    );
+    assert_eq!(
+        result
+            .result
+            .trajectory
+            .as_ref()
+            .unwrap()
+            .energies_hartree
+            .len(),
+        3
+    );
+    let delta_g = result.result.energy_hartree.unwrap()
+        + result
+            .result
+            .thermo
+            .as_ref()
+            .unwrap()
+            .gibbs_correction_hartree
+        - result.extras.endpoint_energies_hartree[0]
+        - result.extras.endpoint_thermo.as_ref().unwrap()[0]
+            .as_ref()
+            .unwrap()
+            .gibbs_correction_hartree;
+    assert!(delta_g.is_finite() && delta_g > 0.);
+    assert!(result.extras.connects);
+}
+
+fn tetrahedral_enantiomers() -> [ts::Minimum; 2] {
+    let a = ts::Minimum {
+        positions: bohr(&[
+            [0., 0., 0.],
+            [0.78, 0.78, 0.78],
+            [-1.02, -1.02, 1.02],
+            [-1.12, 1.12, -1.12],
+            [1.18, -1.18, -1.18],
+        ]),
+        energy: -5.,
+    };
+    let mut b = a.clone();
+    for xyz in b.positions.as_chunks_mut::<3>().0 {
+        xyz[0] *= -1.;
+    }
+    [a, b]
+}
+
+#[test]
+fn stereo_distinguishes_a_rotamer_when_both_endpoint_graphs_are_the_same() {
+    let (launch, mut done) = completion();
+    let template = Frame {
+        numbers: vec![6, 9, 17, 35, 53],
+        ..(*launch.frame).clone()
+    };
+    let [a, b] = tetrahedral_enantiomers();
+    done.report.reactant = a.clone();
+    done.report.product = b.clone();
+    done.report.connects = false;
+    for (branch, end) in done.report.irc.as_mut().unwrap().iter_mut().zip([a, b]) {
+        branch.end = end;
+        branch.end.positions[4] += 0.2;
+        branch.reached = ts::Reached::Other;
+        branch.path = vec![branch.end.clone()];
+    }
+    assert!(!follows_single_irc(&template, &mut done.report));
+    assert!(done.report.connects);
+    assert_eq!(
+        done.report.irc.unwrap().map(|b| b.reached),
+        [ts::Reached::Reactant, ts::Reached::Product]
+    );
+}
+
+#[test]
+fn local_changes_follow_observed_endpoints_instead_of_global_edits() {
+    let (_, mut done) = completion();
+    done.report.reactant.positions = vec![0., 0., 0., 0., 0., 1.4];
+    done.report.product.positions = vec![0., 0., 0., 0., 0., 5.];
+    let changes = local_changes(&[1, 1], &done.report).unwrap();
+    assert!(changes.form.is_empty());
+    assert_eq!(changes.break_, [(0, 1)]);
+}
+
+#[test]
+fn rebound_local_edge_retains_irc_without_relabeling_the_global_neb() {
+    let (launch, mut done) = completion();
+    done.report.reactant.positions[5] = 2.25;
+    let reactant = done.report.reactant.clone();
+    done.report.irc.as_mut().unwrap()[0].end = reactant;
+    let report = complete_with_thermo(&launch, done, false).unwrap();
+    assert_eq!(report.result.status, qcdata::Status::Converged);
+    assert!(report.result.trajectory.is_none());
+    assert!(report.extras.image_positions.is_empty());
+    assert!(
+        report
+            .extras
+            .irc
+            .as_ref()
+            .unwrap()
+            .neb_arc_lengths_sqrt_amu_bohr
+            .is_empty()
+    );
+    assert_eq!(
+        report.frames[1].positions_angstrom[1][2],
+        2.25 * ANGSTROM_PER_BOHR
+    );
+}
+
+#[test]
+fn minimum_correction_reuses_the_checked_spectrum_and_minimum_frequency_rule() {
+    let (launch, mut done) = completion();
+    let computed = done.checked.as_mut().unwrap();
+    computed.vibrations.as_mut().unwrap().frequencies_cm1 = vec![-25.];
+    assert!(
+        minimum_thermochemistry(
+            &launch.frame,
+            &done.report.reactant.positions,
+            &done.masses,
+            computed,
+        )
+        .is_none()
+    );
+    computed.vibrations.as_mut().unwrap().frequencies_cm1 = vec![150.];
+    assert!(
+        minimum_thermochemistry(
+            &launch.frame,
+            &done.report.reactant.positions,
+            &done.masses,
+            computed,
+        )
+        .is_some_and(f64::is_finite)
+    );
+}
+
+fn discovery_report(report: &TsReport) -> discovery::Report<()> {
+    discovery::Report {
+        drawn: Default::default(),
+        cancelled: false,
+        error: None,
+        minima: vec![report.reactant.clone(), report.product.clone()],
+        order: vec![0, 1],
+        edges: Vec::new(),
+        gaps: vec![discovery::Gap {
+            reactant: 0,
+            product: 1,
+            reason: "Both ends of the reaction path lead back to the same structure".into(),
+            attempt: Some(0),
+        }],
+        attempts: Vec::new(),
+        diagnostics: Vec::new(),
+    }
+}
+
+#[test]
+fn unresolved_single_step_cannot_keep_the_loose_original_connection_or_barrier() {
+    let (launch, done) = completion();
+    let found = discovery_report(&done.report);
+    let mut report = complete_with_thermo(&launch, done, false).unwrap();
+    assert_eq!(report.result.status, qcdata::Status::Converged);
+    assert!(report.extras.connects);
+    apply_discovery_verification(&mut report, &found);
+    assert!(
+        matches!(&report.result.status, qcdata::Status::NotConverged { reason }
+        if reason.contains("same structure"))
+    );
+    assert!(!report.extras.connects);
+    assert!(report.discovered.is_none());
+}
+
+#[test]
+fn a_failed_single_step_keeps_its_specific_reason_and_recovery() {
+    let (launch, mut done) = completion();
+    done.report.connects = false;
+    for branch in done.report.irc.as_mut().unwrap() {
+        branch.reached = ts::Reached::Reactant;
+    }
+    let found = discovery_report(&done.report);
+    let mut report = complete_with_thermo(&launch, done, false).unwrap();
+    let original = report.result.status.clone();
+    apply_discovery_verification(&mut report, &found);
+    assert!(
+        report
+            .extras
+            .diagnostics
+            .iter()
+            .all(|(label, _)| label != DISCOVERED_PATH)
+    );
+    assert_eq!(report.result.status, original);
+}
+
+#[test]
+fn fatal_discovery_error_is_retained_without_additional_minima() {
+    let (launch, done) = completion();
+    let mut found = discovery_report(&done.report);
+    found.error = Some(ts::TsError::Failed("native session disconnected".into()));
+    let mut report = complete_with_thermo(&launch, done, false).unwrap();
+    apply_discovery_verification(&mut report, &found);
+    assert!(
+        matches!(&report.result.status, qcdata::Status::NotConverged { reason }
+        if reason.contains("native session disconnected"))
+    );
+    assert!(
+        report
+            .extras
+            .diagnostics
+            .iter()
+            .any(|(_, text)| text.contains("native session disconnected"))
+    );
+    assert!(!report.extras.connects);
+    assert!(report.discovered.is_none());
+}
+
+#[test]
+fn exact_single_step_uses_the_planners_corrected_irc_and_worker_acceptance() {
+    let (launch, mut done) = completion();
+    done.report.connects = false;
+    for branch in done.report.irc.as_mut().unwrap() {
+        branch.reached = ts::Reached::Other;
+        branch.path = vec![ts::Minimum {
+            energy: -1.5,
+            positions: branch.end.positions.clone(),
+        }];
+    }
+    let tx: Arc<Progress> = Arc::new(|_| ControlFlow::Continue(()));
+    let report = complete_scheme(
+        &launch,
+        &request(),
+        done,
+        ThermoScope::SaddleOnly,
+        &mut [],
+        &Cancel::default(),
+        &tx,
+    )
+    .unwrap();
+    assert_eq!(report.result.status, qcdata::Status::Converged);
+    assert!(report.extras.connects);
+    assert!(report.discovered.is_none());
+    assert!(report.result.trajectory.is_some());
+    assert_eq!(
+        report.extras.irc.as_ref().unwrap().reached,
+        [qcdata::IrcEndpoint::Reactant, qcdata::IrcEndpoint::Product]
+    );
+}
+
+#[test]
+fn canonicalization_checks_cancellation_before_any_worker_evaluation() {
+    let (launch, done) = completion();
+    let cancel = Cancel::default();
+    cancel.cancel();
+    let tx: Arc<Progress> = Arc::new(|_| ControlFlow::Continue(()));
+    let mut backend = Native {
+        single_arrow: false,
+        references: Default::default(),
+        workers: &mut [],
+        frame: &launch.frame,
+        numbers: &launch.frame.numbers,
+        masses: &done.masses,
+        method: done.method,
+        images: 5,
+        cancel: &cancel,
+        tx: &tx,
+        free: false,
+        minimum_thermo: Vec::new(),
+    };
+    assert_eq!(
+        discovery::Backend::canonicalize(&mut backend, &done.report.reactant),
+        Err(ts::TsError::Cancelled)
+    );
+}
+
+#[test]
+fn single_arrow_follows_an_unexpected_irc_end_and_reports_a_limited_search() {
+    for (limit, expected) in [
+        (2, "Found an intermediate · path has 2 steps"),
+        (
+            1,
+            "1 verified step · No further step found within the search limit",
+        ),
+    ] {
+        let report = limited_single_arrow(limit);
+        assert!(
+            report
+                .extras
+                .diagnostics
+                .iter()
+                .any(|(label, summary)| label == DISCOVERED_PATH && summary == expected)
+        );
+        assert!(matches!(
+            report.result.status,
+            qcdata::Status::NotConverged { .. }
+        ));
+    }
+}
+
+#[test]
+fn an_irc_end_follows_its_measured_geometry_and_labels_a_species_from_another_arrow() {
+    use crate::{
+        document::{Arrow, Document, Point},
+        reactions::{Participant, Reaction},
+    };
+
+    let mut doc = Document::default();
+    let a = doc.add_atom("Cl", Point::new(0., 300.));
+    let b = doc.add_atom("Cl", Point::new(32., 300.));
+    doc.add_bond(a, b, 1, "plain");
+    for row in [0., 150.] {
+        let arrow = doc.next_id();
+        doc.arrows.push(Arrow::new(
+            arrow,
+            Point::new(50., row),
+            Point::new(150., row),
+            Default::default(),
+            Default::default(),
+        ));
+        doc.reactions.push(Reaction::new(arrow));
+    }
+    doc.reactions
+        .last_mut()
+        .unwrap()
+        .products
+        .push(Participant {
+            atoms: vec![a, b],
+            coefficient: 1,
+        });
+    let (launch, done) = completion();
+    let mut initial = done.report.clone();
+    let mut observed = initial.product.clone();
+    observed.positions[5] = 3.;
+    observed.energy = -2.1;
+    let branches = initial.irc.as_mut().unwrap();
+    branches[1].end = observed.clone();
+    branches[1].reached = ts::Reached::Other;
+    for branch in branches {
+        branch.path = vec![branch.end.clone()];
+    }
+    initial.connects = false;
+    let target = Frame {
+        numbers: vec![17, 17],
+        ..(*launch.frame).clone()
+    };
+    let drawings = Drawings::new(&doc);
+    let mut backend = TestEngine {
+        report: initial.clone(),
+        frame: &target,
+        references: References::new(&drawings),
+    };
+    let found = discovery::discover(
+        &target.numbers,
+        (initial, ()),
+        &discovery::Options::default(),
+        &mut backend,
+    )
+    .unwrap();
+    assert!(found.complete(), "{:?}", found.gaps);
+    assert_eq!(found.order, [0, 2, 1]);
+    assert_eq!(found.minima.len(), 3);
+    let drawn = backend.references.identity(found.drawn[&2]).unwrap();
+    assert_eq!(drawn.atoms, [a, b]);
+    assert_eq!(
+        found.attempts[1].report.reactant.positions,
+        observed.positions
+    );
+}
+
+#[test]
+fn one_stereo_unassigned_drawing_keeps_both_measured_enantiomers_and_their_connection() {
+    use crate::document::{Document, Point};
+
+    let mut doc = Document::default();
+    let carbon = doc.add_atom("C", Point::default());
+    for (symbol, x, y) in [
+        ("F", 42., 0.),
+        ("Cl", 0., 42.),
+        ("Br", -42., 0.),
+        ("I", 0., -42.),
+    ] {
+        let atom = doc.add_atom(symbol, Point::new(x, y));
+        doc.add_bond(carbon, atom, 1, "plain");
+    }
+    let drawings = Drawings::new(&doc);
+    let (launch, done) = completion();
+    let frame = Frame {
+        numbers: vec![6, 9, 17, 35, 53],
+        ..(*launch.frame).clone()
+    };
+    let [first, mirror] = tetrahedral_enantiomers();
+    let refs = References::new(&drawings);
+    let label = refs.identify(&frame, &first).unwrap();
+    assert_eq!(refs.identify(&frame, &mirror), Some(label));
+
+    for first_is_reactant in [false, true] {
+        let mut initial = done.report.clone();
+        initial.reactant = first.clone();
+        initial.product = mirror.clone();
+        if !first_is_reactant {
+            initial.reactant.positions[3] += 20.; // Dissociate F from the reactant.
+        }
+        initial.product.positions[12] += 20.; // Dissociate I from the product.
+        initial.ts = ts::Minimum {
+            energy: -4.,
+            ..first.clone()
+        };
+        initial.path = vec![
+            initial.reactant.clone(),
+            initial.ts.clone(),
+            initial.product.clone(),
+        ];
+        for (branch, end) in initial
+            .irc
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .zip([&first, &mirror])
+        {
+            branch.end = end.clone();
+            branch.path = vec![end.clone()];
+            branch.reached = ts::Reached::Other;
+        }
+        assert!(follows_single_irc(&frame, &mut initial));
+        let mut engine = TestEngine {
+            report: initial.clone(),
+            frame: &frame,
+            references: References::new(&drawings),
+        };
+        let found = discovery::discover(
+            &frame.numbers,
+            (initial, ()),
+            &discovery::Options {
+                accept_endpoint_conformers: true,
+                max_searches: 1,
+                ..Default::default()
+            },
+            &mut engine,
+        )
+        .unwrap();
+        let (a, b) = if first_is_reactant { (0, 2) } else { (2, 3) };
+        assert_eq!(found.minima.len(), b + 1);
+        assert_eq!(found.minima[a], first);
+        assert_eq!(found.minima[b], mirror);
+        assert_eq!(found.drawn.get(&b), Some(&label));
+        if !first_is_reactant {
+            assert_eq!(found.drawn.get(&a), Some(&label));
+        }
+        assert_eq!(found.edges.len(), 1);
+        let edge = &found.edges[0];
+        assert!([(a, b), (b, a)].contains(&(edge.reactant, edge.product)));
+    }
+}
