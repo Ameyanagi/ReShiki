@@ -74,16 +74,19 @@ fn scientific_notation_uses_superscripts_and_a_real_minus() {
 #[test]
 fn progress_line_follows_the_steps_and_replaces_repeats() {
     let mut progress = Progress::default();
-    assert_eq!(progress.line(Task::Optimize, 0.42), "Starting xTB · 0.4 s");
+    assert_eq!(
+        progress.line_for(Task::Optimize, "xTB", 0.42),
+        "Starting xTB · 0.4 s"
+    );
     progress.push(0, &[-5.0]);
     assert_eq!(
-        progress.line(Task::Optimize, 0.5),
+        progress.line_for(Task::Optimize, "xTB", 0.5),
         "Optimizing · step 0 · 0.5 s"
     );
     progress.push(1, &[-5.01, -5.010_021]);
     assert_eq!(progress.step(), 2);
     assert_eq!(
-        progress.line(Task::Optimize, 3.21),
+        progress.line_for(Task::Optimize, "xTB", 3.21),
         "Optimizing · step 2 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s"
     );
     // A batch that starts at an earlier step replaces what followed it.
@@ -92,7 +95,19 @@ fn progress_line_follows_the_steps_and_replaces_repeats() {
     let deltas: Vec<f64> = progress.deltas().collect();
     assert_eq!(deltas.len(), 2);
     assert!((deltas[1] + 1e-4).abs() < 1e-12);
-    assert_eq!(progress.line(Task::Energy, 1.0), "Computing energy · 1.0 s");
+    assert_eq!(
+        progress.line_for(Task::Energy, "xTB", 1.0),
+        "Computing energy · 1.0 s"
+    );
+    assert_eq!(
+        progress.line_for(Task::Optimize, "OrbMol-v2", 0.42),
+        "Optimizing · step 2 · ΔE −1.0 × 10⁻⁴ Eh · 0.4 s"
+    );
+    let empty = Progress::default();
+    assert_eq!(
+        empty.line_for(Task::Optimize, "OrbMol-v2", 0.42),
+        "Starting OrbMol-v2 · 0.4 s"
+    );
 }
 
 #[test]
@@ -120,17 +135,17 @@ fn frequency_tasks_have_the_hessian_atom_limit() {
 fn frequency_progress_follows_optimization_then_hessian() {
     let mut progress = Progress::default();
     assert_eq!(
-        progress.line(Task::Frequencies, 3.21),
+        progress.line_for(Task::Frequencies, "xTB", 3.21),
         "Computing frequencies · 3.2 s"
     );
     progress.push(0, &[-5.0, -5.01]);
     assert_eq!(
-        progress.line(Task::OptFreq, 3.21),
-        progress.line(Task::Optimize, 3.21)
+        progress.line_for(Task::OptFreq, "xTB", 3.21),
+        progress.line_for(Task::Optimize, "xTB", 3.21)
     );
     progress.hessian = true;
     assert_eq!(
-        progress.line(Task::OptFreq, 3.21),
+        progress.line_for(Task::OptFreq, "xTB", 3.21),
         "Computing frequencies · 3.2 s"
     );
 }

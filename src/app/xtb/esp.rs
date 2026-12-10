@@ -222,6 +222,15 @@ impl App {
             );
         }
         let Some(orbitals) = &result.orbitals else {
+            if matches!(
+                &result.settings,
+                Settings::Xtb(s) if s.method == reshiki::qcdata::XtbMethod::Mlip
+            ) {
+                return Err(
+                    "This ML potential result has no orbital data for an ESP surface. Enable orbitals in Settings → Calculations and recalculate."
+                        .into(),
+                );
+            }
             return Err("This result has no orbital data for an ESP surface.".into());
         };
         if orbitals.basis.is_none() && !matches!(result.settings, Settings::Xtb(_)) {

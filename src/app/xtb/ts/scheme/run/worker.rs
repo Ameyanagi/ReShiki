@@ -690,7 +690,7 @@ impl Native {
             tight: true,
             fixed: Vec::new(),
             mlip_model: None,
-            mlip_electronic: None,
+            mlip_electronic: reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
         };
         let mut job = reshiki::calculation_result::job_for_frame(&config, input, Vec::new());
         job.mlip = (level.method == qcdata::XtbMethod::Mlip)

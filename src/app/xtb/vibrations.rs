@@ -1044,7 +1044,10 @@ impl App {
                     Settings::Xtb(s) => s.mlip.as_ref().map(|m| m.model_id.as_str()),
                     _ => None,
                 };
-                job.mlip = self.appearance.mlip.to_worker_open(model_id, Some(false));
+                job.mlip = self.appearance.mlip.to_worker_open(
+                    model_id,
+                    reshiki::calculation_result::MlipElectronicOverride::Disabled,
+                );
                 if job.mlip.is_none() {
                     self.status =
                         "Install an ML model in Settings to recompute frequencies.".into();

@@ -886,7 +886,11 @@ impl App {
                                 .unwrap_or("making the 3D model first (MMFF94s)")
                                 .to_owned()
                         },
-                        |_| run.progress.line(run.config.task, run.seconds())
+                        |_| run.progress.line_for(
+                            run.config.task,
+                            &run.engine_label,
+                            run.seconds()
+                        )
                     )
                 ),
                 accessible_command("xtb-results-cancel", "Cancel the calculation", "Cancel")

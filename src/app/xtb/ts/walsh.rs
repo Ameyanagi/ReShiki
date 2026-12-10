@@ -324,6 +324,9 @@ impl App {
         }) {
             return None;
         }
+        if !orbitals::supports_orbitals(result) {
+            return None;
+        }
         if !path.has_frames() && path.orbital_geometries.is_empty() {
             return path.orbitals.warning().map(|w| text(w).size(12).into());
         }
@@ -442,5 +445,33 @@ mod tests {
         app.begin_file_epoch();
         assert!(app.tab.xtb.walsh.active.is_none());
         assert!(Arc::ptr_eq(&result, &app.tab.doc.science.results[0].result));
+    }
+
+    #[test]
+    fn pure_mlip_path_hides_walsh_controls_and_does_not_queue_orbitals() {
+        use reshiki::qcdata::{MlipSettings, Settings, XtbMethod};
+
+        let (mut app, arrow) = super::super::tests::irc_profile::finished();
+        app.tab.xtb.walsh.active = None;
+        app.tab.xtb.walsh.queue.clear();
+        let mut mlip_result = (*app.tab.doc.science.results[0].result).clone();
+        if let Settings::Xtb(settings) = &mut mlip_result.settings {
+            settings.method = XtbMethod::Mlip;
+            settings.mlip = Some(Box::new(MlipSettings {
+                model_id: "orbmol-v2-fp16".into(),
+                model_name: "OrbMol-v2".into(),
+                weights_sha256: None,
+                backend: None,
+                electronic_properties: None,
+            }));
+        }
+        let mlip_result = Arc::new(mlip_result);
+        let _ = app.xtb_queue_orbitals([mlip_result.clone()], Some(arrow));
+        assert!(app.tab.xtb.walsh.active.is_none());
+        assert!(app.tab.xtb.walsh.queue.is_empty());
+        assert!(
+            app.xtb_walsh_controls(&mlip_result, "xtb-irc-orbitals".into())
+                .is_none()
+        );
     }
 }

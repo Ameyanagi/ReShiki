@@ -2232,3 +2232,19 @@ fn history_omits_the_model_clause_when_the_result_has_no_model() {
     let _ = app.update(Message::Redo);
     assert_eq!(app.status, "Redid xTB energy");
 }
+
+#[test]
+fn mlip_electronic_toggle_stays_in_sync_between_predict_and_settings() {
+    let (mut app, _) = App::new();
+    assert!(app.appearance.mlip.electronic_properties);
+
+    // Unchecking the Predict checkbox updates the shared preference directly.
+    send(&mut app, Action::MlipElectronic(false));
+    assert!(!app.appearance.mlip.electronic_properties);
+
+    // Settings updates the exact same preference.
+    let _ = app.update(Message::Settings(crate::app::settings_page::Action::Mlip(
+        crate::app::mlip::Action::ElectronicProperties(true),
+    )));
+    assert!(app.appearance.mlip.electronic_properties);
+}

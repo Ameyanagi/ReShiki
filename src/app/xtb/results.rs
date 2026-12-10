@@ -856,10 +856,13 @@ pub(super) fn config_for(
             .filter_map(|&index| atoms.get(index as usize).copied().flatten())
             .collect(),
         mlip_model: settings.mlip.as_ref().map(|m| m.model_id.clone()),
-        mlip_electronic: settings
-            .mlip
-            .as_ref()
-            .map(|m| m.electronic_properties.is_some()),
+        mlip_electronic: match settings.mlip.as_ref() {
+            Some(m) => match m.electronic_properties {
+                Some(ep) => reshiki::calculation_result::MlipElectronicOverride::Method(ep),
+                None => reshiki::calculation_result::MlipElectronicOverride::Disabled,
+            },
+            None => reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
+        },
     })
 }
 

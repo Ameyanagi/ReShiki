@@ -134,8 +134,6 @@ pub(crate) struct Settings {
     pub molecule: Option<[u64; 3]>,
     /// Per-run MLIP model override (None follows ★ default in Settings).
     pub mlip_model: Option<String>,
-    /// Per-run override for hybrid xTB orbitals/ESP (None follows Settings).
-    pub mlip_electronic: Option<bool>,
 }
 
 impl Default for Settings {
@@ -156,7 +154,6 @@ impl Default for Settings {
             xtb68: false,
             molecule: None,
             mlip_model: None,
-            mlip_electronic: None,
         }
     }
 }
@@ -227,7 +224,7 @@ impl Settings {
                 vec![]
             },
             mlip_model: self.mlip_model.clone(),
-            mlip_electronic: self.mlip_electronic,
+            mlip_electronic: reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
         })
     }
 
@@ -348,8 +345,9 @@ impl Progress {
             .map(|(before, after)| after - before)
     }
 
-    /// "Optimizing · step 12 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s".
-    pub(crate) fn line(&self, task: Task, seconds: f64) -> String {
+    /// "Optimizing · step 12 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s", naming the active
+    /// calculation engine (e.g. `"OrbMol-v2"` or `"xTB"`).
+    pub(crate) fn line_for(&self, task: Task, engine: &str, seconds: f64) -> String {
         let time = format!("{seconds:.1} s");
         match task {
             Task::Energy => format!("Computing energy · {time}"),
@@ -362,7 +360,7 @@ impl Progress {
                     self.step(),
                     scientific(delta)
                 ),
-                None if self.energies.is_empty() => format!("Starting xTB · {time}"),
+                None if self.energies.is_empty() => format!("Starting {engine} · {time}"),
                 None => format!("Optimizing · step 0 · {time}"),
             },
         }

@@ -917,11 +917,16 @@ impl App {
             tight: false,
             fixed: vec![],
             mlip_model: None,
-            mlip_electronic: None,
+            mlip_electronic: reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
         };
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         let mlip = (search.level.method == XtbMethod::Mlip)
-            .then(|| self.appearance.mlip.to_worker_open(None, None))
+            .then(|| {
+                self.appearance.mlip.to_worker_open(
+                    None,
+                    reshiki::calculation_result::MlipElectronicOverride::FollowPreference,
+                )
+            })
             .flatten();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if search.level.method == XtbMethod::Mlip && mlip.is_none() {

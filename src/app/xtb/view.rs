@@ -498,15 +498,17 @@ impl App {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if mlip_active.is_some() && reshiki_xtb_worker::INCLUDED {
-                    let ep_on = settings
-                        .mlip_electronic
-                        .unwrap_or(self.appearance.mlip.electronic_properties);
-                    let ep_hint = match self.appearance.mlip.electronic_method {
-                        crate::appearance::MlipElectronicMethod::Gfn2Xtb => {
-                            "Single-point GFN2-xTB at the final geometry; energies stay ML"
-                        }
-                        crate::appearance::MlipElectronicMethod::GXtb => {
-                            "Single-point g-xTB at the final geometry; energies stay ML"
+                    let ep_on = self.appearance.mlip.electronic_properties;
+                    let ep_hint = if !ep_on {
+                        "Off: ML potential only (shared with Settings)"
+                    } else {
+                        match self.appearance.mlip.electronic_method {
+                            crate::appearance::MlipElectronicMethod::Gfn2Xtb => {
+                                "Single-point GFN2-xTB at the final geometry; energies stay ML (shared with Settings)"
+                            }
+                            crate::appearance::MlipElectronicMethod::GXtb => {
+                                "Single-point g-xTB at the final geometry; energies stay ML (shared with Settings)"
+                            }
                         }
                     };
                     body = body.push(
@@ -515,7 +517,7 @@ impl App {
                                 "xtb-mlip-electronic",
                                 "Orbitals, ESP and bond orders",
                                 ep_on,
-                                set(Action::MlipElectronic(Some(!ep_on))),
+                                set(Action::MlipElectronic(!ep_on)),
                             ),
                             line(ep_hint, Tone::Muted),
                         ]
@@ -892,7 +894,9 @@ fn progress(run: &super::Run) -> Element<'_, Message> {
             },
             |_| match &run.search {
                 Some(live) => live.line(run.seconds()),
-                None => run.progress.line(run.config.task, run.seconds()),
+                None => run
+                    .progress
+                    .line_for(run.config.task, &run.engine_label, run.seconds()),
             },
         ),
         Tone::Muted,

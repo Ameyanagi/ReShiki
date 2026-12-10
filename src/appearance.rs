@@ -275,17 +275,27 @@ impl MlipPrefs {
     pub fn to_worker_open(
         &self,
         override_id: Option<&str>,
-        electronic_override: Option<bool>,
+        electronic_override: reshiki::calculation_result::MlipElectronicOverride,
     ) -> Option<reshiki_xtb_worker::protocol::MlipOpen> {
+        use reshiki::calculation_result::MlipElectronicOverride;
+
         let model = self.active_model(override_id)?;
         let device = match self.device {
             MlipDevicePref::Auto => reshiki_xtb_worker::protocol::MlipDevice::Auto,
             MlipDevicePref::Gpu => reshiki_xtb_worker::protocol::MlipDevice::Gpu,
             MlipDevicePref::Cpu => reshiki_xtb_worker::protocol::MlipDevice::Cpu,
         };
-        let want_electronic = electronic_override.unwrap_or(self.electronic_properties);
-        let electronic_properties = (want_electronic && reshiki_xtb_worker::INCLUDED)
-            .then(|| self.electronic_method.xtb_method());
+        let electronic_properties = if !reshiki_xtb_worker::INCLUDED {
+            None
+        } else {
+            match electronic_override {
+                MlipElectronicOverride::FollowPreference => self
+                    .electronic_properties
+                    .then(|| self.electronic_method.xtb_method()),
+                MlipElectronicOverride::Disabled => None,
+                MlipElectronicOverride::Method(method) => Some(method),
+            }
+        };
         Some(reshiki_xtb_worker::protocol::MlipOpen {
             weights_path: model.path.clone(),
             model_id: model.id.clone(),

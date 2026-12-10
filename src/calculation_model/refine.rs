@@ -218,7 +218,13 @@ impl Refinement {
             topology: None,
             mlip: None,
             max_steps: None,
-            properties: None,
+            // Starting-geometry refinement only needs the relaxed coordinates and energy,
+            // never orbital levels or bond orders.
+            properties: Some(run::Properties {
+                gradient: false,
+                bond_orders: false,
+                orbitals: reshiki_xtb_worker::protocol::OrbitalOutput::None,
+            }),
             thermo: Default::default(),
         }
     }

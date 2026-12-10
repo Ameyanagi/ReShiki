@@ -715,13 +715,32 @@ pub enum XtbConventions {
 }
 
 impl XtbSettings {
+    /// The xTB method that provides molecular orbitals for these settings, if any.
+    ///
+    /// For `XtbMethod::Mlip`, this returns the configured hybrid
+    /// `electronic_properties` method (`GFN2-xTB` or `g-xTB`), or `None` when
+    /// hybrid xTB is disabled.
+    pub fn orbital_method(&self) -> Option<XtbMethod> {
+        if self.method == XtbMethod::Mlip {
+            self.mlip
+                .as_ref()
+                .and_then(|m| m.electronic_properties)
+                .filter(|m| m.capabilities().orbitals)
+        } else if self.method.capabilities().orbitals {
+            Some(self.method)
+        } else {
+            None
+        }
+    }
+
     /// The SCF's primitive-pair overlap screening: a pair of Gaussians with
     /// exponents a, b at distance r is skipped when ab·r²/(a+b) exceeds it.
     /// As axtb sets it: `integral_cutoff_xtb` for axtb conventions, tblite's
     /// `integral_cutoff` for xtb 6.8, the fixed `INTCUT` for g-xTB.
     pub fn primitive_cutoff(&self) -> f64 {
         let accuracy = self.accuracy.unwrap_or(1.);
-        match (self.method, self.conventions) {
+        let method = self.orbital_method().unwrap_or(self.method);
+        match (method, self.conventions) {
             (XtbMethod::GXtb, _) => 25.,
             (_, XtbConventions::Axtb) => (25. - 10. * accuracy.log10()).max(20.),
             (_, XtbConventions::Xtb68) => {
@@ -909,10 +928,8 @@ impl CalcResult {
             check_calculation(self.task, settings, frame, request)?;
             let provides_bond_orders = settings.method.capabilities().bond_orders
                 || settings
-                    .mlip
-                    .as_ref()
-                    .and_then(|m| m.electronic_properties)
-                    .is_some();
+                    .orbital_method()
+                    .is_some_and(|m| m.capabilities().bond_orders);
             if !provides_bond_orders && !self.bond_orders.is_empty() {
                 return Err(Error::Unsupported(format!(
                     "{} does not provide bond orders",

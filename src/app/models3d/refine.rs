@@ -75,7 +75,10 @@ pub(super) fn choose_refiner(app: &App, frame: &Frame) -> (XtbMethod, Option<Mli
         let neutral_closed_shell = frame.charge == 0 && frame.multiplicity == 1;
         if conservative
             && (neutral_closed_shell || model.charge_spin_aware)
-            && let Some(open) = app.appearance.mlip.to_worker_open(None, Some(false))
+            && let Some(open) = app.appearance.mlip.to_worker_open(
+                None,
+                reshiki::calculation_result::MlipElectronicOverride::Disabled,
+            )
         {
             return (XtbMethod::Mlip, Some(open), model.name.clone());
         }
@@ -197,7 +200,7 @@ impl App {
             tight: false,
             fixed: vec![],
             mlip_model: mlip_open.as_ref().map(|m| m.model_id.clone()),
-            mlip_electronic: Some(false),
+            mlip_electronic: reshiki::calculation_result::MlipElectronicOverride::Disabled,
         };
         let mut job = xtb::job(&config, &frame, vec![]);
         job.mlip = mlip_open;
