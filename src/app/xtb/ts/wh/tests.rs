@@ -373,8 +373,8 @@ fn a_line_label_keeps_off_the_gap_marker() {
     let gap = chart.gap_box(&axes).expect("the smallest gap is marked");
     // Along the bracket's lower end, the HOMO line, on both sides of it.
     let (x, y) = (gap.x + gap.width / 2., gap.y + gap.height);
-    let tips: Vec<_> = (-12..=12)
-        .flat_map(|dx| (-2..=2).map(move |dy| Point::new(x + dx as f32 * 4., y + dy as f32)))
+    let tips: Vec<_> = (-24..=24)
+        .flat_map(|dx| (-30..=30).map(move |dy| Point::new(x + dx as f32 * 2., y + dy as f32)))
         .filter_map(|point| chart.hover_tip(bounds, point).map(|tip| (point, tip.0)))
         .collect();
     assert!(!tips.is_empty(), "the lines near the gap are hovered");

@@ -179,13 +179,10 @@ impl Chart {
         }
     }
 
-    /// The smallest gap's bracket: its x, HOMO and LUMO y, value and side.
-    fn gap(&self, axes: &Axes) -> Option<(f32, [f32; 2], String, bool)> {
+    /// The smallest gap's bracket at `sample`: its x, HOMO and LUMO y,
+    /// value and side.
+    fn gap(&self, axes: &Axes, sample: usize, ev: f64) -> Option<(f32, [f32; 2], String, bool)> {
         let plot = &self.plot;
-        let Some(Mark::Gap { sample, ev }) = plot.mark(&plot.verdict(self.light), self.light)
-        else {
-            return None;
-        };
         let homo = plot.diagram.scan_homo()?;
         let x = axes.x(plot.coordinate(sample));
         let y = [
@@ -195,9 +192,17 @@ impl Chart {
         Some((x, y, format!("{ev:.2}\u{a0}eV"), x > axes.plot.center_x()))
     }
 
-    /// The box the gap marker and its value cover, for labels to keep off.
+    /// The box the gap marker and its value cover, stroke and a label's
+    /// border included, for labels to keep off. Only the ground state marks it.
     pub(crate) fn gap_box(&self, axes: &Axes) -> Option<Rectangle> {
-        let (x, [y0, y1], label, left) = self.gap(axes)?;
+        if self.light {
+            return None;
+        }
+        let Some(Mark::Gap { sample, ev }) = self.plot.mark(&self.plot.verdict(false), false)
+        else {
+            return None;
+        };
+        let (x, [y0, y1], label, left) = self.gap(axes, sample, ev)?;
         let width = label.chars().count() as f32 * super::TIP_CHAR;
         let (left, right) = if left {
             (x - 6. - width, x + 4.)
@@ -207,9 +212,11 @@ impl Chart {
         let middle = (y0 + y1) / 2.;
         let top = y0.min(y1).min(middle - super::FONT / 2.);
         let bottom = y0.max(y1).max(middle + super::FONT / 2.);
+        // Half the bracket's 1.8 px stroke and the label's 0.8 px border.
+        let pad = 1.5;
         Some(Rectangle::new(
-            Point::new(left, top),
-            iced::Size::new(right - left, bottom - top),
+            Point::new(left - pad, top - pad),
+            iced::Size::new(right - left + 2. * pad, bottom - top + 2. * pad),
         ))
     }
 
@@ -222,8 +229,8 @@ impl Chart {
                 let circle = Path::circle(Point::new(axes.x(distance), axes.y(energy)), 7.);
                 frame.stroke(&circle, stroke);
             }
-            Some(Mark::Gap { .. }) => {
-                let Some((x, [y0, y1], label, left)) = self.gap(axes) else {
+            Some(Mark::Gap { sample, ev }) => {
+                let Some((x, [y0, y1], label, left)) = self.gap(axes, sample, ev) else {
                     return;
                 };
                 let bracket = Path::new(|p| {
