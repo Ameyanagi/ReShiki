@@ -606,6 +606,16 @@ class LicenseNoticeTests(unittest.TestCase):
         )
         self.assertIn("wayland-protocols-misc@0.3.12/protocols/server-decoration.xml", result)
 
+    def test_orb_models_apache_license_and_notice_are_included(self):
+        repository = Path(__file__).resolve().parents[1]
+        notice = (repository / "NOTICE").read_text(encoding="utf-8")
+        self.assertIn("licenses/orb-models/", notice)
+        self.assertIn("Orbital Materials", notice)
+        content = consolidated_notices(repository, {"packages": []}).decode()
+        self.assertIn("  licenses/orb-models/LICENSE\n", content)
+        self.assertIn("  licenses/orb-models/NOTICE\n", content)
+        self.assertIn("Copyright 2024 Orbital Materials, Inc.", content)
+
 
 if __name__ == "__main__":
     unittest.main()

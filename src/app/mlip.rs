@@ -483,16 +483,19 @@ impl App {
                         .map(|s| format!(" · sha256 {}…", s.get(..8).unwrap_or(s)))
                         .unwrap_or_default();
                     info = info.push(
-                        text(format!("Ready · {mb} MB{sha_short}"))
+                        text(format!("Ready · {mb} MB · {}{sha_short}", entry.license))
                             .size(11)
                             .style(muted_text),
                     );
                 } else {
                     let short_path = abbreviate_path(&inst.path);
                     info = info.push(hover_hint(
-                        text(format!("Ready · {mb} MB · {short_path}"))
-                            .size(11)
-                            .style(muted_text),
+                        text(format!(
+                            "Ready · {mb} MB · {} · {short_path}",
+                            entry.license
+                        ))
+                        .size(11)
+                        .style(muted_text),
                         &inst.path,
                         tooltip::Position::Bottom,
                     ));
@@ -501,11 +504,16 @@ impl App {
             } else {
                 let status_text = if any_downloading {
                     format!(
-                        "Not downloaded · {} MB · One download at a time",
-                        entry.size_mb()
+                        "Not downloaded · {} MB · {} · One download at a time",
+                        entry.size_mb(),
+                        entry.license
                     )
                 } else {
-                    format!("Not downloaded · {} MB", entry.size_mb())
+                    format!(
+                        "Not downloaded · {} MB · {}",
+                        entry.size_mb(),
+                        entry.license
+                    )
                 };
                 info = info.push(text(status_text).size(11).style(muted_text));
                 let emphasize = entry.recommended && active_default.is_none();
@@ -654,6 +662,11 @@ impl App {
                     text("Load any conservative OrbMol or Orb-v3 checkpoint from disk.")
                         .size(11)
                         .style(muted_text),
+                    text(
+                        "Curated OrbMol and Orb-v3 weights © Orbital Materials, Inc. (Apache-2.0)."
+                    )
+                    .size(11)
+                    .style(muted_text),
                 ]
                 .spacing(4),
             )
