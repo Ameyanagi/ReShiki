@@ -227,7 +227,7 @@ impl App {
                 Settings::Xtb(s) if s.method == reshiki::qcdata::XtbMethod::Mlip
             ) {
                 return Err(
-                    "This ML potential result has no orbital data for an ESP surface. Enable orbitals in Settings → Calculations and recalculate."
+                    "This ML potential result has no orbital data for an ESP surface. Enable orbitals in Predict or Settings → Calculations and run a new calculation."
                         .into(),
                 );
             }
