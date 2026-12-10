@@ -84,6 +84,60 @@ pub struct EvalOutput {
     pub n_edges: usize,
 }
 
+/// Result of a batched central-difference Hessian evaluation.
+#[derive(Debug, Clone)]
+pub struct HessianOutput {
+    /// Symmetrized Cartesian Hessian (`3N x 3N` row-major, in `eV/Å²`).
+    pub hessian_ev_per_ang2: Vec<f64>,
+    /// Optional `3N x 3` Cartesian dipole derivative tensor (`∂μ/∂R` in `e = e·bohr/bohr`),
+    /// computed from center-of-mass-referenced latent atomic charges at zero extra evaluations.
+    pub dipole_derivatives_e: Option<Vec<[f64; 3]>>,
+}
+
+/// Center-of-mass-referenced molecular dipole moment in `e·Å` from latent atomic charges.
+fn latent_dipole_e_ang(
+    positions_ang: &[[f64; 3]],
+    charges: &[f32],
+    masses_amu: &[f64],
+) -> [f64; 3] {
+    let mut total_mass = 0.0_f64;
+    let mut com = [0.0_f64; 3];
+    for (p, &m) in positions_ang.iter().zip(masses_amu) {
+        total_mass += m;
+        com[0] += m * p[0];
+        com[1] += m * p[1];
+        com[2] += m * p[2];
+    }
+    if total_mass > 0.0 {
+        com[0] /= total_mass;
+        com[1] /= total_mass;
+        com[2] /= total_mass;
+    }
+    let mut mu = [0.0_f64; 3];
+    for (p, &q) in positions_ang.iter().zip(charges) {
+        let q = f64::from(q);
+        mu[0] += q * (p[0] - com[0]);
+        mu[1] += q * (p[1] - com[1]);
+        mu[2] += q * (p[2] - com[2]);
+    }
+    mu
+}
+
+/// Center-of-mass-referenced molecular dipole moment in `e·bohr` from latent atomic charges.
+pub fn latent_dipole_e_bohr(
+    positions_ang: &[[f64; 3]],
+    charges: &[f32],
+    masses_amu: &[f64],
+) -> [f64; 3] {
+    let mu_ang = latent_dipole_e_ang(positions_ang, charges, masses_amu);
+    let inv_bohr = 1.0 / reshiki_qcdata::ANGSTROM_PER_BOHR;
+    [
+        mu_ang[0] * inv_bohr,
+        mu_ang[1] * inv_bohr,
+        mu_ang[2] * inv_bohr,
+    ]
+}
+
 #[derive(Default)]
 struct EdgeMlpCache {
     pre0: Vec<f32>,
@@ -928,6 +982,38 @@ impl OrbModel {
         step_ang: f64,
         batch_size: usize,
     ) -> Result<Vec<f64>, OrbError> {
+        let masses: Vec<f64> = atomic_numbers
+            .iter()
+            .map(|&z| crate::vibrational::standard_atomic_mass(z))
+            .collect();
+        Ok(self
+            .hessian_with_dipole_derivatives_batched(
+                atomic_numbers,
+                positions_ang,
+                &masses,
+                total_charge,
+                spin_multiplicity,
+                step_ang,
+                batch_size,
+            )?
+            .hessian_ev_per_ang2)
+    }
+
+    /// Streaming batched central-difference Cartesian Hessian (`3N x 3N` row-major, in `eV/Å²`)
+    /// together with the `3N x 3` dipole derivative tensor (`∂μ/∂R`, in `e = e·bohr/bohr`)
+    /// computed at zero extra evaluation cost from latent atomic charges when the model
+    /// provides them (e.g., OrbMol-v2).
+    #[allow(clippy::too_many_arguments)]
+    pub fn hessian_with_dipole_derivatives_batched(
+        &self,
+        atomic_numbers: &[u8],
+        positions_ang: &[[f64; 3]],
+        masses_amu: &[f64],
+        total_charge: f32,
+        spin_multiplicity: f32,
+        step_ang: f64,
+        batch_size: usize,
+    ) -> Result<HessianOutput, OrbError> {
         if self.backend.is_metal_fp16() {
             return Err(OrbError::UnsupportedPrecisionForHessian);
         }
@@ -938,10 +1024,16 @@ impl OrbModel {
             spin_multiplicity,
         )?;
         let n = atomic_numbers.len();
+        if masses_amu.len() != n || masses_amu.iter().any(|&m| !m.is_finite() || m <= 0.0) {
+            return Err(OrbError::NonFiniteInput(
+                "masses must be finite, positive, and match atom count",
+            ));
+        }
         let dim = 3 * n;
         // Ensure chunk_pairs >= 1 so each chunk contains complete (+/-) column pairs.
         let pairs_per_chunk = (batch_size / 2).max(1);
         let mut hess = vec![0.0_f64; dim * dim];
+        let mut dipole_derivs: Option<Vec<[f64; 3]>> = Some(vec![[0.0_f64; 3]; dim]);
         let inv_2h = 1.0 / (2.0 * step_ang);
 
         let mut chunk_pos: Vec<Vec<[f64; 3]>> = Vec::with_capacity(pairs_per_chunk * 2);
@@ -982,6 +1074,28 @@ impl OrbModel {
                         hess[i * dim + j] = val;
                     }
                 }
+                if let Some(d_mu) = dipole_derivs.as_mut() {
+                    if let (Some(q_plus), Some(q_minus)) = (
+                        outs[2 * k].latent_charges.as_deref(),
+                        outs[2 * k + 1].latent_charges.as_deref(),
+                    ) {
+                        let mu_plus = latent_dipole_e_ang(&chunk_pos[2 * k], q_plus, masses_amu);
+                        let mu_minus =
+                            latent_dipole_e_ang(&chunk_pos[2 * k + 1], q_minus, masses_amu);
+                        let d = [
+                            (mu_plus[0] - mu_minus[0]) * inv_2h,
+                            (mu_plus[1] - mu_minus[1]) * inv_2h,
+                            (mu_plus[2] - mu_minus[2]) * inv_2h,
+                        ];
+                        if d.iter().all(|v| v.is_finite()) {
+                            d_mu[j] = d;
+                        } else {
+                            dipole_derivs = None;
+                        }
+                    } else {
+                        dipole_derivs = None;
+                    }
+                }
             }
             col = end_col;
         }
@@ -994,7 +1108,10 @@ impl OrbModel {
                 hess[j * dim + i] = avg;
             }
         }
-        Ok(hess)
+        Ok(HessianOutput {
+            hessian_ev_per_ang2: hess,
+            dipole_derivatives_e: dipole_derivs,
+        })
     }
 
     fn evaluate_batch_impl(
