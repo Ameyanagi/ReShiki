@@ -515,6 +515,7 @@ explains how the crates and modules fit together.
 - `src/ts_search/discovery/evidence.rs`: Numerical checks using the production worker and discovery backend.
 - `src/ts_search/discovery/test_fixtures.rs`: Shared fixtures for ordinary and limited single-arrow searches.
 - `src/ts_search/drawn.rs`: Match an IRC minimum to a drawn structure by connectivity and stereochemistry.
+- `src/ts_search/encounter.rs`: The encounter complex a 2→2 search starts from
 - `src/ts_search/launch.rs`: Freeze the calculation inputs and saved identity of a reviewed arrow.
 - `src/ts_search/orbitals.rs`: Determine, calculate, and publish orbitals for a transition-state path.
 - `src/ts_search/report.rs`: Convert worker reports into the calculations and path data used by callers.

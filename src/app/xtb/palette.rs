@@ -1549,6 +1549,32 @@ impl App {
             index
         };
         let atoms = shown.atoms.to_vec();
+        // Step 0 of an optimization is its input: the level of the newest
+        // other optimization of these same atoms that produced those
+        // coordinates, if any.
+        let science = &self.tab.doc.science;
+        let settings = if index > 0 || super::conformers::is_search(&shown.stored.result) {
+            Some(shown.stored.result.settings.clone())
+        } else {
+            science
+                .results
+                .iter()
+                .rev()
+                .find(|stored| {
+                    stored.result.task == reshiki::qcdata::Task::Optimize
+                        && !Arc::ptr_eq(&stored.result, &shown.stored.result)
+                        && science
+                            .attachment(stored.attachment)
+                            .is_some_and(|link| link.atoms == atoms)
+                        && science.frame(&stored.result.frame).is_some_and(|end| {
+                            end.positions_angstrom.len() == positions.len()
+                                && end.positions_angstrom.iter().zip(&positions).all(|(a, b)| {
+                                    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
+                                })
+                        })
+                })
+                .map(|stored| stored.result.settings.clone())
+        };
         let frame = Frame {
             positions_angstrom: positions,
             ..(**shown.frame).clone()
@@ -1584,6 +1610,7 @@ impl App {
             self.xtb_set_result_status(format!("{error}; nothing applied"), true);
             return;
         }
+        ts::retag(&mut doc, &atoms, settings.as_ref());
         let before = std::mem::replace(&mut self.tab.doc, doc);
         self.changed(before);
         if !self.error {

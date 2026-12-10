@@ -576,7 +576,9 @@ fn example_report(launch: &Launch) -> Arc<job::Report> {
     transition.positions_angstrom[0][2] += 0.5;
     let mut product = reactant.clone();
     product.positions_angstrom[0][2] += 1.;
-    let mut result = run::example_computed(-4.95777, 0.9)
+    let mut computed = run::example_computed(-4.95777, 0.9);
+    computed.settings.charge = reactant.charge;
+    let mut result = computed
         .to_calc_result(&transition, CalcTask::Energy, &run::example_engine(), None)
         .unwrap();
     result.task = CalcTask::TransitionState;
@@ -3361,6 +3363,722 @@ async fn stale_molecule_result_does_not_take_the_edited_molecule_name() {
     let texts = ui.inspect(app.xtb_inspector_palette().unwrap()).texts;
     assert!(
         texts.iter().any(|text| text == "Results · H₂O"),
+        "{texts:?}"
+    );
+}
+
+/// Cl⁻ + CH₃Br → CH₃Cl + Br⁻, mapped Cl 1, C 2, Br 3.
+fn sn2() -> (Document, u64, [u64; 3]) {
+    use reshiki::document::{Arrow, Point};
+    use reshiki::reactions::{Participant, Reaction};
+    let mut doc = Document::default();
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(120., 0.),
+        Point::new(200., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let atom = |doc: &mut Document, element: &str, map: u32, charge: i32, x: f32| {
+        let id = doc.add_atom(element, Point::new(x, 0.));
+        let atom = doc.atom_mut(id).unwrap();
+        atom.map_num = map;
+        atom.charge = charge;
+        id
+    };
+    let cl = atom(&mut doc, "Cl", 1, -1, 0.);
+    let c = atom(&mut doc, "C", 2, 0, 40.);
+    let br = atom(&mut doc, "Br", 3, 0, 68.);
+    doc.add_bond(c, br, 1, "plain");
+    let c2 = atom(&mut doc, "C", 2, 0, 240.);
+    let cl2 = atom(&mut doc, "Cl", 1, 0, 268.);
+    doc.add_bond(c2, cl2, 1, "plain");
+    let br2 = atom(&mut doc, "Br", 3, -1, 320.);
+    let mut reaction = Reaction::new(arrow);
+    let participant = |atoms: Vec<u64>| Participant {
+        atoms,
+        coefficient: 1,
+    };
+    reaction.reactants = vec![participant(vec![cl]), participant(vec![c, br])];
+    reaction.products = vec![participant(vec![c2, cl2]), participant(vec![br2])];
+    doc.reactions.push(reaction);
+    (doc, arrow, [cl, c, br])
+}
+
+/// Answer one species' 3D model, if it asked for one, and its optimization.
+fn optimize_species(app: &mut App) {
+    answer_model(app);
+    let run = app.tab.xtb.run.as_ref().unwrap();
+    let launch = run.launch.as_ref().expect("the species starts");
+    let positions = launch.frame.positions_angstrom.clone();
+    app.xtb_test_finish_optimization(&positions, &positions);
+}
+
+/// Answer a species' 3D model, if it asked for one: carbon at the origin, a
+/// halogen bonded along +x, hydrogens behind carbon.
+fn answer_model(app: &mut App) {
+    if app.tab.model_job.is_some() {
+        let order = app.model_atoms();
+        let elements: Vec<_> = order
+            .iter()
+            .map(|id| app.tab.doc.atom(*id).unwrap().element.clone())
+            .collect();
+        let carbon = elements.iter().position(|e| e == "C");
+        // Carbon's tetrahedral directions: halogens first, then hydrogens.
+        let direction = |k: usize, length: f64| {
+            let turn = (k as f64 - 1.) * std::f64::consts::TAU / 3.;
+            if k == 0 {
+                Point3 {
+                    x: length,
+                    y: 0.,
+                    z: 0.,
+                }
+            } else {
+                Point3 {
+                    x: -length / 3.,
+                    y: 0.943 * length * turn.cos(),
+                    z: 0.943 * length * turn.sin(),
+                }
+            }
+        };
+        let on_carbon = |id: u64| {
+            carbon
+                .and_then(|c| order.get(c))
+                .is_some_and(|&c| app.tab.doc.bond_between(c, id).is_some())
+        };
+        let mut halogens = 0;
+        let mut positions: Vec<_> = order
+            .iter()
+            .map(|&id| {
+                if on_carbon(id) {
+                    halogens += 1;
+                    direction(halogens - 1, 1.9)
+                } else {
+                    Point3 {
+                        x: if carbon.is_some() && app.tab.doc.atom(id).unwrap().element != "C" {
+                            -6.
+                        } else {
+                            0.
+                        },
+                        y: 0.,
+                        z: 0.,
+                    }
+                }
+            })
+            .collect();
+        let mut parents = vec![];
+        if let Some(carbon) = carbon {
+            for k in halogens..4 {
+                positions.push(direction(k, 1.09));
+                parents.push(carbon);
+            }
+        }
+        let _ = app.finish_model(positions, parents);
+    }
+}
+
+fn complex_models(app: &App, [cl, c, br]: [u64; 3]) -> usize {
+    let models = &app.tab.doc.models;
+    assert!(
+        models.iter().all(|m| m.contains(cl) == m.contains(c)
+            || !models.iter().any(|m| m.contains(cl) && m.contains(c))),
+        "a reactant has one model"
+    );
+    models
+        .iter()
+        .filter(|m| m.contains(cl) && m.contains(c) && m.contains(br))
+        .count()
+}
+
+/// An SN2 2→2 search run to completion: the reactant energies, then the
+/// search from the staged encounter complex. Also returns the drawing from
+/// before the result.
+fn two_to_two_search() -> (App, u64, [u64; 3], Document) {
+    let (doc, arrow, reactants) = sn2();
+    let mut app = reaction_app(doc, arrow);
+    send(&mut app, XtbAction::Ts(Action::Calculate(arrow)));
+    let dialog = app
+        .tab
+        .xtb
+        .ts_review
+        .as_ref()
+        .expect("a first run is reviewed");
+    assert_eq!(dialog.encounter_line(), Some(review::ENCOUNTER_LINE));
+    send(
+        &mut app,
+        XtbAction::Ts(Action::ReviewSheet(review::Action::Accept)),
+    );
+    for _ in 0..4 {
+        assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+        optimize_species(&mut app);
+    }
+    let run = app.tab.xtb.run.as_ref().expect("the search starts");
+    assert!(run.ts.is_some(), "{}", app.status);
+    assert!(run.generated.is_some(), "the complex is staged");
+    let launch = run.launch.as_ref().unwrap();
+    assert_eq!(launch.frame.numbers.len(), 6);
+    assert_eq!(launch.frame.charge, -1);
+    assert_eq!(
+        complex_models(&app, reactants),
+        0,
+        "staged until the result"
+    );
+    let before = app.tab.doc.clone();
+    complete(&mut app);
+    (app, arrow, reactants, before)
+}
+
+/// 2→2: the separated species are optimized first; the search then starts
+/// from their encounter complex, which joins the drawing with the result in
+/// one Undo step and is reused by the next run.
+#[test]
+fn a_two_to_two_search_adds_its_encounter_complex_once() {
+    let (mut app, arrow, reactants @ [cl, c, br], before) = two_to_two_search();
+    assert_eq!(complex_models(&app, reactants), 1, "{}", app.status);
+    let search = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+    assert!(
+        app.xtb_energy_levels(&app.tab.doc, arrow, Some(&search))
+            .0
+            .is_some(),
+        "the separated-species energies belong to this search"
+    );
+    let after = app.tab.doc.clone();
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, before, "one Undo step");
+    let _ = app.update(Message::Redo);
+    assert_eq!(app.tab.doc, after);
+
+    calculate(&mut app, arrow);
+    let run = app.tab.xtb.run.as_ref().expect("the search starts again");
+    assert!(run.ts.is_some(), "the energies are reused: {}", app.status);
+    assert!(run.generated.is_none(), "the complex is reused");
+    let launch = run.launch.as_ref().unwrap();
+    assert!(
+        [cl, c, br]
+            .iter()
+            .all(|id| launch.atoms.contains(&Some(*id)))
+    );
+    complete(&mut app);
+    assert_eq!(complex_models(&app, reactants), 1);
+}
+
+/// A g-xTB refinement moves the hydrogen its parent search moved, even
+/// when another hydrogen on the donor is nearer the acceptor.
+#[test]
+fn a_refinement_moves_its_parents_hydrogen() {
+    let (mut app, arrow, ..) = two_to_two_search();
+    let science = &app.tab.doc.science;
+    let frame = science
+        .frame(&science.results.last().unwrap().result.frame)
+        .unwrap()
+        .clone();
+    let index = |number| frame.numbers.iter().position(|&n| n == number).unwrap();
+    let (cl, c) = (index(17), index(6));
+    let distance = |h: usize| {
+        let [a, b] = [frame.positions_angstrom[h], frame.positions_angstrom[cl]];
+        (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>()
+    };
+    let mut hydrogens: Vec<_> = (0..frame.numbers.len())
+        .filter(|&i| frame.numbers[i] == 1)
+        .collect();
+    hydrogens.sort_by(|&a, &b| distance(a).total_cmp(&distance(b)));
+    let far = *hydrogens.last().unwrap();
+    assert_ne!(far, hydrogens[0], "the placed hydrogen is not the nearest");
+    let stored = app.tab.doc.science.results.last_mut().unwrap();
+    let result = Arc::make_mut(&mut stored.result);
+    let search = result
+        .run
+        .as_mut()
+        .unwrap()
+        .transition_state
+        .as_mut()
+        .unwrap();
+    search.breaking_bonds.push([c, far]);
+    search.forming_bonds.push([far, cl]);
+    let source = Arc::clone(&stored.result);
+    send(&mut app, XtbAction::Ts(Action::RefineGxtb(arrow, source)));
+    let run = app.tab.xtb.run.as_ref().expect("the refinement starts");
+    assert_eq!(
+        run.ts.as_ref().unwrap().request.placed_hydrogens,
+        [[c, far, cl]],
+        "{}",
+        app.status
+    );
+}
+
+/// After a 2→2 run, the encounter complex in the drawing does not block the
+/// next one: in water each reactant is optimized again from its own model,
+/// and the search builds a new complex at that level. A run after an edit
+/// leaves the complex stale builds a new one too.
+#[test]
+fn a_rerun_rebuilds_the_encounter_complex() {
+    for edit in [false, true] {
+        let (mut app, arrow, reactants @ [_, c, _], _) = two_to_two_search();
+        if edit {
+            // ¹³C on both sides keeps the reaction balanced.
+            for atom in &mut app.tab.doc.atoms {
+                if atom.map_num == 2 {
+                    atom.isotope = 13;
+                }
+            }
+            let complex = app.tab.doc.models.iter().find(|m| m.contains(c)).unwrap();
+            assert!(complex.is_stale(&app.tab.doc));
+        } else {
+            app.xtb_set_level(crate::app::xtb::level::Level {
+                method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+                solvent: Some("water"),
+            });
+        }
+        calculate(&mut app, arrow);
+        let mut species = 0;
+        while app.tab.xtb.energy_state.in_progress() && species < 4 {
+            optimize_species(&mut app);
+            species += 1;
+        }
+        // After the edit only the two ¹³C species run again, the reactant
+        // one from its own new model.
+        assert_eq!(species, if edit { 2 } else { 4 }, "{}", app.status);
+        let run = app.tab.xtb.run.as_ref().expect("the search starts");
+        assert!(run.ts.is_some(), "edit {edit}: {}", app.status);
+        assert!(run.generated.is_some(), "a new complex");
+        complete(&mut app);
+        assert_eq!(complex_models(&app, reactants), 1, "edit {edit}");
+    }
+}
+
+/// Cl⁻ + CH₂Br₂ → CH₂BrCl + Br⁻, the leaving bromine mapped 3: either
+/// C–Br is a site, and swapping the two bromines' maps picks the other.
+fn dibromomethane() -> (Document, u64, [u64; 4]) {
+    use reshiki::document::{Arrow, Point};
+    use reshiki::reactions::{Participant, Reaction};
+    let mut doc = Document::default();
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(120., 0.),
+        Point::new(200., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let atom = |doc: &mut Document, element: &str, map: u32, charge: i32, x: f32, y: f32| {
+        let id = doc.add_atom(element, Point::new(x, y));
+        let atom = doc.atom_mut(id).unwrap();
+        atom.map_num = map;
+        atom.charge = charge;
+        id
+    };
+    let cl = atom(&mut doc, "Cl", 1, -1, 0., 0.);
+    let c = atom(&mut doc, "C", 2, 0, 40., 0.);
+    let br = atom(&mut doc, "Br", 3, 0, 68., 0.);
+    let other = atom(&mut doc, "Br", 4, 0, 40., 28.);
+    doc.add_bond(c, br, 1, "plain");
+    doc.add_bond(c, other, 1, "plain");
+    let c2 = atom(&mut doc, "C", 2, 0, 240., 0.);
+    let cl2 = atom(&mut doc, "Cl", 1, 0, 268., 0.);
+    let other2 = atom(&mut doc, "Br", 4, 0, 240., 28.);
+    doc.add_bond(c2, cl2, 1, "plain");
+    doc.add_bond(c2, other2, 1, "plain");
+    let br2 = atom(&mut doc, "Br", 3, -1, 320., 0.);
+    let mut reaction = Reaction::new(arrow);
+    let participant = |atoms: Vec<u64>| Participant {
+        atoms,
+        coefficient: 1,
+    };
+    reaction.reactants = vec![participant(vec![cl]), participant(vec![c, br, other])];
+    reaction.products = vec![participant(vec![c2, cl2, other2]), participant(vec![br2])];
+    doc.reactions.push(reaction);
+    (doc, arrow, [cl, c, br, other])
+}
+
+/// Run every species the batch asks for, then report whether the search
+/// built a new complex.
+fn search_builds_a_complex(app: &mut App, arrow: u64) -> bool {
+    calculate(app, arrow);
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species(app);
+    }
+    let run = app.tab.xtb.run.as_ref().expect("the search starts");
+    assert!(run.ts.is_some(), "{}", app.status);
+    run.generated.is_some()
+}
+
+/// A complex is reused only for the bonds it was placed for. Re-mapping
+/// CH₂Br₂ so the other bromine leaves keeps every element and map label of
+/// the route, but not its atoms: a new complex replaces the old one.
+#[test]
+fn a_complex_for_the_other_c_br_site_is_not_reused() {
+    let (doc, arrow, [cl, c, br, other]) = dibromomethane();
+    let mut app = reaction_app(doc, arrow);
+    assert!(search_builds_a_complex(&mut app, arrow));
+    complete(&mut app);
+    assert!(
+        !search_builds_a_complex(&mut app, arrow),
+        "same site: reused"
+    );
+    send(&mut app, XtbAction::Cancel);
+    // The reactant's bromines swap maps: the one mapped 3 now leaves.
+    for (id, map) in [(br, 4), (other, 3)] {
+        app.tab.doc.atom_mut(id).unwrap().map_num = map;
+    }
+    assert!(search_builds_a_complex(&mut app, arrow), "the other site");
+    complete(&mut app);
+    let complexes = app.tab.doc.models.iter().filter(|m| m.encounter.is_some());
+    assert_eq!(complexes.count(), 1);
+    assert!(
+        app.tab
+            .doc
+            .models
+            .iter()
+            .any(|m| m.contains(cl) && m.contains(c))
+    );
+}
+
+/// The complex is reused after save and reopen: its route and level are
+/// saved with it.
+#[test]
+fn a_reopened_complex_is_reused() {
+    let (app, arrow, ..) = two_to_two_search();
+    let file = app.tab.doc.file_json().unwrap();
+    let mut reopened = reaction_app(Document::from_native_file(&file).unwrap(), arrow);
+    assert!(!search_builds_a_complex(&mut reopened, arrow));
+}
+
+/// A complex placed from water geometries is not reused for the gas phase.
+#[test]
+fn a_gas_run_after_water_builds_its_own_complex() {
+    let (mut app, arrow, reactants, _) = two_to_two_search();
+    let level = |solvent| crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent,
+    };
+    app.xtb_set_level(level(Some("water")));
+    assert!(search_builds_a_complex(&mut app, arrow), "water");
+    complete(&mut app);
+    app.xtb_set_level(level(None));
+    assert!(search_builds_a_complex(&mut app, arrow), "gas again");
+    complete(&mut app);
+    assert_eq!(complex_models(&app, reactants), 1);
+}
+
+/// Reaction energy run alone, with no search to follow, applies each
+/// reactant's geometry: the complex gives way to the reactants' own models.
+#[test]
+fn a_reaction_energy_run_alone_applies_its_species_models() {
+    let (mut app, arrow, reactants @ [cl, c, _], _) = two_to_two_search();
+    app.xtb_set_level(crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    });
+    app.tab.xtb.ts_card.barrier = false;
+    calculate(&mut app, arrow);
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species(&mut app);
+    }
+    assert!(app.tab.xtb.run.is_none(), "species only: {}", app.status);
+    assert_eq!(complex_models(&app, reactants), 0, "{}", app.status);
+    let models = &app.tab.doc.models;
+    assert!(models.iter().any(|m| m.contains(cl) && !m.contains(c)));
+    assert!(models.iter().any(|m| m.contains(c) && !m.contains(cl)));
+}
+
+/// A whole-model optimization of the complex in water retags it, so a
+/// later gas-phase search does not reuse water coordinates.
+#[test]
+fn optimizing_the_complex_at_another_level_retags_it() {
+    let (mut app, arrow, [cl, ..], _) = two_to_two_search();
+    let level = |solvent| crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent,
+    };
+    app.xtb_set_level(level(Some("water")));
+    app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
+    app.tab.selected = vec![cl];
+    send(&mut app, XtbAction::Run);
+    let positions = app
+        .tab
+        .xtb
+        .run
+        .as_ref()
+        .and_then(|run| run.launch.as_ref())
+        .expect("the whole complex runs")
+        .frame
+        .positions_angstrom
+        .clone();
+    assert_eq!(positions.len(), 6);
+    app.xtb_test_finish_optimization(&positions, &positions);
+    if matches!(
+        app.tab.xtb.outcome,
+        Some(crate::app::xtb::Outcome::Review(_))
+    ) {
+        send(&mut app, XtbAction::ApplyAnyway);
+    }
+    let complex = app
+        .tab
+        .doc
+        .models
+        .iter()
+        .find_map(|m| m.encounter.as_ref())
+        .unwrap();
+    assert_eq!(complex.solvent.as_deref(), Some("water"), "{}", app.status);
+    app.xtb_set_level(level(None));
+    assert!(
+        search_builds_a_complex(&mut app, arrow),
+        "gas: a new complex"
+    );
+}
+
+/// A 2→2 search starts at the level its species were accepted at, even when
+/// the drawing's level changes while they run, as it can while one waits
+/// for geometry review.
+#[test]
+fn a_two_to_two_search_keeps_its_accepted_level() {
+    let (doc, arrow, _) = sn2();
+    let mut app = reaction_app(doc, arrow);
+    calculate(&mut app, arrow);
+    optimize_species(&mut app);
+    send(&mut app, XtbAction::Solvent(Some("water")));
+    while app.tab.xtb.energy_state.in_progress() {
+        optimize_species(&mut app);
+    }
+    let run = app.tab.xtb.run.as_ref().expect(&app.status);
+    assert!(run.ts.is_some(), "{}", app.status);
+    assert_eq!(run.config.solvent, None, "the accepted gas phase");
+}
+
+/// "Use this geometry" tags the complex with the level of the coordinates
+/// it commits: a water optimization's own step with water, its step 0 (the
+/// gas optimization's result it started from, not a methanol single point
+/// at those same coordinates, nor another molecule's methanol optimization
+/// that ended there) with gas, and a gas step with gas.
+#[test]
+fn using_a_step_retags_the_complex_with_that_steps_level() {
+    let (mut app, _, [cl, ..], _) = two_to_two_search();
+    app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
+    app.tab.selected = vec![cl];
+    let optimize = |app: &mut App, solvent| {
+        app.xtb_set_level(crate::app::xtb::level::Level {
+            method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+            solvent,
+        });
+        send(app, XtbAction::Run);
+        let start = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
+        let start = start.frame.positions_angstrom.clone();
+        let end: Vec<_> = start.iter().map(|&[x, y, z]| [x + 0.05, y, z]).collect();
+        app.xtb_test_finish_optimization(&start, &end);
+        if matches!(
+            app.tab.xtb.outcome,
+            Some(crate::app::xtb::Outcome::Review(_))
+        ) {
+            send(app, XtbAction::ApplyAnyway);
+        }
+        Arc::clone(&app.tab.doc.science.results.last().unwrap().result)
+    };
+    let gas = optimize(&mut app, None);
+    app.xtb.settings.task = crate::app::xtb::state::Task::Energy;
+    app.xtb_set_level(crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("methanol"),
+    });
+    send(&mut app, XtbAction::Run);
+    let at = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
+    let at = at.frame.positions_angstrom.clone();
+    app.xtb_test_finish_energy(&at);
+    let point = &app.tab.doc.science.results.last().unwrap().result;
+    assert_eq!(point.task, reshiki::qcdata::Task::Energy, "{}", app.status);
+    // Another molecule's methanol optimization that ended at the same
+    // coordinates, as one started from a copy of them can.
+    let science = &app.tab.doc.science;
+    let atoms = |stored: &reshiki::science::Stored| {
+        science
+            .attachment(stored.attachment)
+            .map(|link| link.atoms.clone())
+    };
+    let complex = science
+        .results
+        .iter()
+        .find(|stored| Arc::ptr_eq(&stored.result, &gas))
+        .and_then(atoms);
+    let mut other = science
+        .results
+        .iter()
+        .find(|stored| atoms(stored).is_some_and(|other| Some(other) != complex))
+        .unwrap()
+        .clone();
+    let mut copy = (*gas).clone();
+    let reshiki::qcdata::Settings::Xtb(settings) = &mut copy.settings else {
+        unreachable!()
+    };
+    settings.solvent = Some(reshiki::qcdata::Solvent {
+        model: reshiki::qcdata::SolventModel::Alpb,
+        name: "methanol".into(),
+        state: Default::default(),
+        correction: None,
+    });
+    other.result = Arc::new(copy);
+    app.tab.doc.science.results.push(other);
+    app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
+    let water = optimize(&mut app, Some("water"));
+    let solvent = |app: &App| {
+        app.tab
+            .doc
+            .models
+            .iter()
+            .find_map(|m| m.encounter.as_ref())
+            .unwrap()
+            .solvent
+            .clone()
+    };
+    assert_eq!(solvent(&app).as_deref(), Some("water"), "{}", app.status);
+    let mut use_step = |result: &Arc<_>, step| {
+        app.xtb_show_result(result);
+        send(&mut app, XtbAction::Palette(palette::Action::Step(step)));
+        send(&mut app, XtbAction::Palette(palette::Action::UseStep));
+        solvent(&app)
+    };
+    assert_eq!(
+        use_step(&water, 0),
+        None,
+        "the gas result water started from"
+    );
+    assert_eq!(use_step(&water, 1).as_deref(), Some("water"));
+    assert_eq!(use_step(&gas, 1), None);
+}
+
+/// Step 0 of the complex's first whole optimization is its placement, which
+/// no other stored optimization produced, even when the optimization barely
+/// moved it: its level is unknown, so the complex forgets its route instead
+/// of keeping the water tag on gas coordinates. The next water search then
+/// optimizes each reactant in a model of its own and builds a fresh complex.
+#[test]
+fn step_zero_of_a_first_optimization_forgets_the_complex_route() {
+    for shift in [0.05, 0.0005] {
+        let (mut app, arrow, [cl, ..], _) = two_to_two_search();
+        let water = crate::app::xtb::level::Level {
+            method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+            solvent: Some("water"),
+        };
+        app.xtb.settings.task = crate::app::xtb::state::Task::Optimize;
+        app.tab.selected = vec![cl];
+        app.xtb_set_level(water);
+        send(&mut app, XtbAction::Run);
+        let start = app.tab.xtb.run.as_ref().unwrap().launch.as_ref().unwrap();
+        let start = start.frame.positions_angstrom.clone();
+        let end: Vec<_> = start.iter().map(|&[x, y, z]| [x + shift, y, z]).collect();
+        app.xtb_test_finish_optimization(&start, &end);
+        if matches!(
+            app.tab.xtb.outcome,
+            Some(crate::app::xtb::Outcome::Review(_))
+        ) {
+            send(&mut app, XtbAction::ApplyAnyway);
+        }
+        let optimized = Arc::clone(&app.tab.doc.science.results.last().unwrap().result);
+        let complex = |app: &App| {
+            app.tab
+                .doc
+                .models
+                .iter()
+                .find_map(|m| m.encounter.clone())
+                .expect("the complex stays marked")
+        };
+        assert_eq!(complex(&app).solvent.as_deref(), Some("water"));
+        app.xtb_show_result(&optimized);
+        send(&mut app, XtbAction::Palette(palette::Action::Step(0)));
+        send(&mut app, XtbAction::Palette(palette::Action::UseStep));
+        assert!(app.status.contains("step 0"), "{shift}: {}", app.status);
+        assert!(
+            complex(&app).form.is_empty(),
+            "{shift}: {:?}",
+            complex(&app)
+        );
+        calculate(&mut app, arrow);
+        for _ in 0..4 {
+            assert!(
+                app.tab.xtb.energy_state.in_progress(),
+                "{shift}: {}",
+                app.status
+            );
+            optimize_species(&mut app);
+        }
+        let run = app.tab.xtb.run.as_ref().expect("the search starts");
+        assert!(run.ts.is_some(), "{shift}: {}", app.status);
+        assert!(
+            run.generated.is_some(),
+            "{shift}: a fresh complex is staged"
+        );
+    }
+}
+
+/// Cancelling a re-run partway leaves the drawing's complex in place: the
+/// reactants' new geometries stay with their results.
+#[test]
+fn a_cancelled_rerun_keeps_the_complex() {
+    let (mut app, arrow, reactants, _) = two_to_two_search();
+    let models = app.tab.doc.models.clone();
+    app.xtb_set_level(crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    });
+    calculate(&mut app, arrow);
+    for _ in 0..2 {
+        optimize_species(&mut app);
+        assert_eq!(app.tab.doc.models, models, "{}", app.status);
+    }
+    send(&mut app, XtbAction::Cancel);
+    assert_eq!(app.tab.doc.models, models);
+    assert_eq!(complex_models(&app, reactants), 1);
+}
+
+/// A reactant that failed during a re-run and is then run again on its own
+/// keeps its new geometry with its result: no search follows it, so the
+/// drawing's complex stays.
+#[test]
+fn a_retried_species_keeps_the_complex() {
+    let (mut app, arrow, reactants, _) = two_to_two_search();
+    let models = app.tab.doc.models.clone();
+    app.xtb_set_level(crate::app::xtb::level::Level {
+        method: reshiki::qcdata::XtbMethod::Gfn2Xtb,
+        solvent: Some("water"),
+    });
+    calculate(&mut app, arrow);
+    assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+    answer_model(&mut app);
+    assert!(app.tab.xtb.run.as_ref().unwrap().launch.is_some());
+    app.xtb_fail(crate::app::xtb::state::Failure::Other("crashed".into()));
+    assert!(!app.tab.xtb.energy_state.in_progress());
+    assert!(
+        matches!(
+            app.tab.xtb.outcome,
+            Some(crate::app::xtb::Outcome::Failed(_))
+        ),
+        "{}",
+        app.status
+    );
+    send(&mut app, XtbAction::RunAgain);
+    assert!(app.tab.xtb.run.is_some(), "{}", app.status);
+    optimize_species(&mut app);
+    assert!(app.tab.xtb.run.is_none(), "{}", app.status);
+    assert_eq!(app.tab.doc.models, models, "{}", app.status);
+    assert_eq!(complex_models(&app, reactants), 1);
+}
+
+/// A 2→2 barrier is measured from the encounter complex, and says so; the
+/// reactant energies that ran with the search do not make it "previous".
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn a_two_to_two_barrier_names_the_encounter_complex() {
+    let (app, arrow, ..) = two_to_two_search();
+    let ui = card::tests::ViewHarness::new().await;
+    let texts = ui.inspect(app.xtb_reaction_card(arrow)).texts;
+    let barrier = texts
+        .iter()
+        .position(|text| text.ends_with("Barrier ΔE‡"))
+        .unwrap_or_else(|| panic!("{texts:?}"));
+    assert!(!texts[barrier].contains("Previous"), "{texts:?}");
+    assert!(
+        texts[barrier..]
+            .iter()
+            .any(|text| text == "from the encounter complex"),
         "{texts:?}"
     );
 }

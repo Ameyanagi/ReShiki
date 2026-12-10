@@ -20,7 +20,8 @@ pub use crate::reactions::review::scheme::{
     arrow_has_resting_state, path_resting_states, preview as scheme_preview,
 };
 
-/// The arrow if the launch atoms still belong to one of its drawn endpoints.
+/// The arrow if the launch atoms still belong to one of its drawn endpoints,
+/// or to a 2→2 search's encounter complex of both reactants.
 pub fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
     if !is_reaction_arrow(doc, arrow) {
         return None;
@@ -28,12 +29,20 @@ pub fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<
     let reaction = crate::reaction_mapping::reaction(doc, arrow).ok()?;
     let mut linked = atoms.iter().flatten().peekable();
     linked.peek()?;
-    reaction
-        .reactants
-        .iter()
-        .chain(&reaction.products)
-        .any(|participant| linked.clone().all(|id| participant.atoms.contains(id)))
-        .then_some(arrow)
+    let side = |side: &[crate::reactions::Participant]| {
+        linked.clone().all(|id| {
+            side.iter()
+                .any(|participant| participant.atoms.contains(id))
+        })
+    };
+    let complex = reaction.reactants.len() == 2 && side(&reaction.reactants);
+    (complex
+        || reaction
+            .reactants
+            .iter()
+            .chain(&reaction.products)
+            .any(|participant| linked.clone().all(|id| participant.atoms.contains(id))))
+    .then_some(arrow)
 }
 
 /// The arrow's review plan, including hydrogen supplied by the drawn conditions.

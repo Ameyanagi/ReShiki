@@ -181,21 +181,23 @@ fn a_failed_worker_proposal_keeps_its_reason() {
     }
 }
 
+/// A 2→2 search is allowed, but one with no bond change has nothing to
+/// search: like any reaction without changes, it runs the reaction energy
+/// alone.
 #[test]
-fn two_to_two_refuses_the_barrier() {
-    // imbalance_blocks_accept_and_two_to_two_allows_reaction_energy reports SHAPE_NOTE.
+fn two_to_two_without_a_bond_change_runs_the_reaction_energy_alone() {
     let (mut doc, arrow) = ions(false);
     for atom in &mut doc.atoms {
         atom.element = if atom.map_num == 1 { "O" } else { "C" }.into();
         atom.charge = 0;
     }
     let sheet = sheet_for(&doc, arrow, false, true);
-    assert_eq!(
-        sheet
-            .reviewed(false, DEFAULT_PATH_POINTS, PinEdit::Ready)
-            .unwrap_err(),
-        SHAPE_NOTE
-    );
+    assert_eq!(sheet.shape, (2, 2));
+    assert!(sheet.energy_only(false));
+    let run = sheet
+        .reviewed_launch(false, DEFAULT_PATH_POINTS, PinEdit::Ready, false, false)
+        .unwrap();
+    assert!(run.search.is_none());
 }
 
 #[test]

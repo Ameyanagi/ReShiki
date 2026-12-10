@@ -62,6 +62,7 @@ pub(super) fn request() -> Request {
             atoms: 2,
         },
         images: 5,
+        placed_hydrogens: Vec::new(),
     }
 }
 

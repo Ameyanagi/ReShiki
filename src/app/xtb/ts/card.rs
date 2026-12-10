@@ -473,7 +473,7 @@ impl App {
         reaction: &Reaction,
         shape: (usize, usize),
     ) -> Option<&'static str> {
-        if !matches!(shape, (1, 1 | 2) | (2, 1)) {
+        if !matches!(shape, (1 | 2, 1 | 2)) {
             return None;
         }
         let key = ((self.tab.file_epoch, reaction.arrow), self.tab.revision);
@@ -837,6 +837,9 @@ impl App {
         );
         let barrier_gibbs =
             barrier.and_then(|_| result.and_then(|result| view::barrier_gibbs_kcal(result)));
+        // 2→2 measures the barrier from the encounter complex, whose
+        // reactant energies ran with this search.
+        let encounter = plan.as_ref().is_ok_and(|plan| plan.shape == (2, 2));
         let unreliable =
             failed.is_some() || presentation.as_ref().is_some_and(|view| !view.reliable());
         let reference = if batch.is_some() {
@@ -884,13 +887,13 @@ impl App {
                         energy_number(
                             unit,
                             method,
-                            if barrier.is_some() && batch.is_some() {
+                            if barrier.is_some() && batch.is_some() && !encounter {
                                 "Previous barrier ΔE‡"
                             } else {
                                 "Barrier ΔE‡"
                             },
                             barrier,
-                            None,
+                            encounter.then_some("from the encounter complex"),
                             "ΔG‡",
                             barrier_gibbs,
                         )

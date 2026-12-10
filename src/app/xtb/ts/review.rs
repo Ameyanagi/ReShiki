@@ -50,6 +50,8 @@ pub(in crate::app::xtb) struct EndpointWarning {
 use reshiki::reactions::review::sheet::{self, Mapping, PinEdit, Sheet};
 use reshiki::reactions::review::{Card, DEFAULT_PATH_POINTS, hydrogen_note, proposal_needs_review};
 pub(super) use reshiki::reactions::review::{NO_CHANGE_NOTE, SHAPE_NOTE};
+pub(super) const ENCOUNTER_LINE: &str =
+    "Optimizes each reactant, then adds their encounter complex to the drawing as a 3D model";
 pub(super) use sheet::barrier_refusal;
 /// Why "Orbitals along the path" waits when the map forms no bond.
 pub(super) const SCAN_NO_FORMING: &str = "No bond forms in this map, so there is no path to follow";
@@ -627,6 +629,15 @@ impl Dialog {
     /// because the results attach to the saved reaction.
     fn energy_alone(&self) -> bool {
         self.energy_only() || (self.mode == Mode::Energy && self.energy_accepted)
+    }
+
+    /// A 2→2 search adds the complex it starts from to the drawing.
+    pub(super) fn encounter_line(&self) -> Option<&'static str> {
+        (self.mode == Mode::TransitionState
+            && !self.energy_only()
+            && self.scheme.is_none()
+            && self.plan.as_ref().is_ok_and(|plan| plan.shape == (2, 2)))
+        .then_some(ENCOUNTER_LINE)
     }
 
     fn free_energy_line(&self) -> Option<&'static str> {
@@ -2113,13 +2124,42 @@ impl App {
                 .xtb
                 .ts_card
                 .keep_hydrogen_pins(scope, dialog.pins.hydrogens);
+            // 2→2 starts from the two reactants' optimized geometries,
+            // which also give the separated-species energies.
+            if search.plan.shape == (2, 2) && !matches!(dialog.retry, Some(Retry::Gxtb(_))) {
+                let (free_energy, retry) = (reviewed.free_energy, dialog.retry);
+                let task = if free_energy {
+                    CalcTask::OptFreq
+                } else {
+                    CalcTask::Optimize
+                };
+                let level = self.xtb_level();
+                let begin = move |app: &mut App| {
+                    app.xtb_ts_begin(
+                        arrow,
+                        search.plan,
+                        search.images,
+                        (search.charge, search.unpaired),
+                        (free_energy, None),
+                        (retry, Some(level)),
+                    )
+                };
+                return self.xtb_reaction_energy_begin_at_level(
+                    arrow,
+                    reviewed.species,
+                    task,
+                    None,
+                    level,
+                    (None, Some(Box::new(begin))),
+                );
+            }
             self.xtb_ts_begin(
                 arrow,
                 search.plan,
                 search.images,
                 (search.charge, search.unpaired),
                 (reviewed.free_energy, search.endpoint_fallback),
-                dialog.retry,
+                (dialog.retry, None),
             )
         } else {
             self.xtb_reaction_energy_begin(

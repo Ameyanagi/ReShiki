@@ -299,10 +299,33 @@ impl App {
         start: &[[f64; 3]],
         end: &[[f64; 3]],
     ) {
+        self.xtb_test_finish(optimization(start, end));
+    }
+
+    /// Finish the running single point at `positions`, at its own level.
+    #[cfg(feature = "xtb")]
+    pub(in crate::app) fn xtb_test_finish_energy(&mut self, positions: &[[f64; 3]]) {
+        let mut report = optimization(positions, positions);
+        report.steps = 0;
+        report.optimizers.clear();
+        report.energies = vec![report.energy];
+        report.path.clear();
+        report.computed.gradient = None;
+        self.xtb_test_finish(report);
+    }
+
+    /// Finish the running calculation with `report`, in its charge, spin
+    /// and solvent.
+    fn xtb_test_finish(&mut self, mut report: Report) {
         let config = &self.tab.xtb.run.as_ref().unwrap().config;
-        let mut report = optimization(start, end);
         report.computed.settings.charge = config.charge;
         report.computed.settings.uhf = config.unpaired;
+        report.computed.settings.solvent = config.solvent.map(|name| reshiki::qcdata::Solvent {
+            model: reshiki::qcdata::SolventModel::Alpb,
+            name: name.into(),
+            state: Default::default(),
+            correction: None,
+        });
         event(self, Event::Done(Ok(Arc::new(report))));
     }
 }

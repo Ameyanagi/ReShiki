@@ -1,12 +1,16 @@
 //! Run a drawing's reaction using the desktop calculation and storage pipeline.
 use super::{ERROR_PREFIX, WARNING_PREFIX, args::TsRsk, host::CliError, io};
 use crate::{
-    calculation_model::{self, Start},
+    calculation_model::{
+        self, CalculationModel, Start,
+        stages::{self, Decision},
+    },
     calculation_result::{self, CalcTask, StoreDecision, StoreInput},
     document::{Document, History, View},
     graphics::EnergyUnit,
+    models3d::Model3d,
     naming,
-    qcdata::{CalcResult, XtbMethod},
+    qcdata::{CalcResult, Frame, XtbMethod},
     reaction_energy::{self, Batch, EndpointResult, StartError, Step, StopReason},
     reaction_profile::{self as profile, path},
     reactions::{
@@ -15,8 +19,12 @@ use crate::{
     },
     science::Freshness,
     transaction,
-    ts_search::{self, DiscoveredPath, SearchPath, ThermoScope, launch, orbitals},
-    xtb_data::{Level, arrow, ts::assess_result},
+    ts_search::{self, DiscoveredPath, SearchPath, ThermoScope, encounter, launch, orbitals},
+    xtb_data::{
+        Level, arrow,
+        species::Species,
+        ts::{assess_result, saved_search},
+    },
 };
 use reshiki_xtb_jobs::Failure;
 use reshiki_xtb_worker::client::Cancel;
@@ -46,25 +54,23 @@ pub(super) async fn run(
         level.label(),
         summary.verdict
     )];
-    for (label, energy) in [
-        ("Barrier", summary.barrier),
-        ("Reaction energy", summary.energy),
+    // The references the desktop card names beside each energy.
+    for (label, energy, reference) in [
+        ("Barrier", summary.barrier, summary.barrier_reference),
+        ("Reaction energy", summary.energy, summary.energy_reference),
     ] {
         if let Some(energy) = energy {
-            lines.push(format!("{label} · {}", unit.format(energy)));
+            let reference = reference.map_or_else(String::new, |r| format!(" · {r}"));
+            lines.push(format!("{label} · {}{reference}", unit.format(energy)));
         }
     }
     let saved = match summary.results {
-        0 if summary.saved => "Updated the linked reaction profile".into(),
-        0 => "No calculation result saved".into(),
+        0 if summary.refreshed_profile => "Updated the linked reaction profile".into(),
+        0 => "No new calculation result".into(),
         1 => "Saved 1 calculation result".into(),
         count => format!("Saved {count} calculation results"),
     };
-    lines.push(if summary.saved {
-        format!("{saved} · {}", output.display())
-    } else {
-        saved
-    });
+    lines.push(format!("{saved} · {}", output.display()));
     writeln!(out, "{}", lines.join("\n")).map_err(CliError::Stdout)?;
     Ok(summary.verified)
 }
@@ -72,9 +78,11 @@ pub(super) async fn run(
 struct Summary {
     verdict: &'static str,
     barrier: Option<f64>,
+    barrier_reference: Option<&'static str>,
     energy: Option<f64>,
+    energy_reference: Option<&'static str>,
     results: usize,
-    saved: bool,
+    refreshed_profile: bool,
     verified: bool,
 }
 
@@ -118,6 +126,8 @@ fn calculate(
         names: SpeciesNames::collect(&doc, [&reaction]),
         unit: command.unit,
     };
+    let multiple_species =
+        arrow::reaction_label(&doc, Some(&reaction), |_| None).has_multiple_species();
     if crate::reaction_mapping::reaction(&original, arrow_id).is_err() {
         let inferred = arrow::reaction_label(&doc, Some(&reaction), |atoms| {
             labels.names.for_atoms(&doc, atoms)
@@ -138,16 +148,18 @@ fn calculate(
     let mut summary = Summary {
         verdict: "Endpoint energy only",
         barrier: None,
+        barrier_reference: None,
         energy: None,
+        energy_reference: None,
         results: 0,
-        saved: false,
+        refreshed_profile: false,
         verified: false,
     };
     let mut orbital_results = Vec::new();
     let mut unverified = None;
     let fallback = if let Some(search) = reviewed.search {
         summary.verdict = "No transition state stored";
-        let frozen = launch::prepare(
+        let mut frozen = launch::prepare(
             &doc,
             arrow_id,
             search.plan,
@@ -163,26 +175,48 @@ fn calculate(
             |atoms| labels.names.for_atoms(&doc, atoms),
         )
         .map_err(CliError::Failed)?;
-        let start = build(
-            &doc,
-            &frozen.search.plan.start_atoms,
-            (frozen.charge, frozen.unpaired),
-            CalcTask::Energy,
-            threads,
-            &cancel,
-            diagnostics,
-        )
+        // A 2→2 search starts from the encounter complex of its separated
+        // species, which then give its reaction energy, as in the desktop.
+        let encounter = frozen.search.plan.shape == (2, 2);
+        let (start, separated) = if encounter {
+            encounter_start(
+                &mut doc,
+                &mut frozen,
+                (reviewed.species.clone(), endpoint_task),
+                command,
+                &labels,
+                threads,
+                &cancel,
+                diagnostics,
+            )
+            .map(|(start, batch)| (start, Some(batch)))
+        } else {
+            build(
+                &doc,
+                &frozen.search.plan.start_atoms,
+                (frozen.charge, frozen.unpaired),
+                CalcTask::Energy,
+                threads,
+                &cancel,
+                diagnostics,
+            )
+            .map(|start| (Some(start), None))
+        }
         .map_err(CliError::Failed)?;
-        match ts_search::run(
-            &start.launch,
-            &frozen.search,
-            &launch::drawn_bonds(&doc, &frozen.search.plan),
-            SearchPath::New(frozen.search.images),
-            &cancel,
-            |_| ControlFlow::Continue(()),
-            ThermoScope::Endpoints,
-        ) {
-            Ok(report) => {
+        let searched = start.map(|start| {
+            let report = ts_search::run(
+                &start.launch,
+                &frozen.search,
+                &launch::drawn_bonds(&doc, &frozen.search.plan),
+                SearchPath::New(frozen.search.images),
+                &cancel,
+                |_| ControlFlow::Continue(()),
+                ThermoScope::Endpoints,
+            );
+            (report, start)
+        });
+        match searched {
+            Some((Ok(report), start)) => {
                 let finished = ts_search::finish_report(
                     report,
                     ts_search::ReportMetadata {
@@ -210,6 +244,10 @@ fn calculate(
                         accepted: None,
                         pushed: false,
                         energy_arrow: None,
+                        withheld: start
+                            .staged
+                            .as_ref()
+                            .is_some_and(|model| model.replaces_encounter()),
                     },
                     command.keep_stereo_change,
                     diagnostics,
@@ -219,7 +257,7 @@ fn calculate(
                             doc,
                             details,
                             &start.launch.atoms,
-                            assessment.refined_kcal,
+                            (assessment.refined_kcal, separated.as_ref()),
                             discovered,
                         )
                     },
@@ -227,6 +265,7 @@ fn calculate(
                 .map_err(CliError::Failed)?;
                 if let Some(result) = &stored {
                     summary.barrier = assessment.refined_kcal;
+                    summary.barrier_reference = encounter.then_some("from the encounter complex");
                     summary.verified = discovered.map_or_else(
                         || summary.barrier.is_some(),
                         |path| !path.segments.is_empty() && path.gaps.is_empty(),
@@ -237,8 +276,15 @@ fn calculate(
                         (false, true) => "Verified transition state",
                         (false, false) => "Unverified transition-state candidate",
                     };
-                    if summary.verified || discovered.is_some() {
+                    if let Some(batch) = &separated {
+                        summary.energy = Some(batch.totals.energy);
+                        summary.energy_reference = Some("separated species");
+                    } else if summary.verified || discovered.is_some() {
                         summary.energy = reaction_energy::reaction_energy_kcal(result);
+                        summary.energy_reference = saved_search(result)
+                            .and_then(|search| search.context.as_ref()?.endpoint_complex)
+                            .unwrap_or(multiple_species)
+                            .then_some("optimized complex");
                     }
                     orbital_results.push(Arc::clone(result));
                     orbital_results.extend(segments.iter().map(|segment| Arc::clone(&segment.ts)));
@@ -256,13 +302,16 @@ fn calculate(
                     None
                 }
             }
-            Err(error) => {
+            Some((Err(error), _)) => {
                 diagnostics(format!(
                     "{ERROR_PREFIX}Barrier search failed: {}",
                     worker_error(&error)
                 ));
                 frozen.endpoint_fallback
             }
+            // The 2→2 species finished, but their complex could not start a
+            // search: their energies stand, reused without running again.
+            None => Some(reviewed.species),
         }
     } else {
         if let Some(reason) = reviewed.barrier_refusal {
@@ -283,7 +332,7 @@ fn calculate(
                 run_batch(
                     &mut doc,
                     &mut batch,
-                    command,
+                    (command, false),
                     &labels,
                     threads,
                     &cancel,
@@ -293,6 +342,7 @@ fn calculate(
         match endpoints {
             Ok(endpoints) => {
                 summary.energy = Some(endpoints.totals.energy);
+                summary.energy_reference = multiple_species.then_some("separated species");
                 if let Some(source) = unverified {
                     if let Err(error) = endpoints.record(&mut doc.science, &source) {
                         warn(diagnostics, error);
@@ -335,11 +385,10 @@ fn calculate(
     }
 
     summary.results = doc.science.results.len().saturating_sub(initial_results);
-    summary.saved = summary.results > 0 || refreshed_profile;
-    if summary.saved {
-        let saved = doc.file_json_with_view(view).map_err(CliError::Failed)?;
-        io::write_output(&command.output, &saved, command.force).map_err(CliError::Failed)?;
-    }
+    summary.refreshed_profile = refreshed_profile;
+    // The output asked for is written even when the run changed nothing.
+    let saved = doc.file_json_with_view(view).map_err(CliError::Failed)?;
+    io::write_output(&command.output, &saved, command.force).map_err(CliError::Failed)?;
     Ok((arrow_id, level, summary))
 }
 
@@ -472,6 +521,107 @@ fn build(
     Ok(start)
 }
 
+/// A 2→2 search starts, as in the desktop, from its reactants' encounter
+/// complex: the reactants are optimized at the search's level first, then
+/// the complex in the drawing for this route and level is reused, or one is
+/// built from those geometries.
+#[allow(clippy::too_many_arguments)]
+fn encounter_start(
+    doc: &mut Document,
+    frozen: &mut launch::Frozen,
+    (species, task): (Vec<Species>, CalcTask),
+    command: &TsRsk,
+    labels: &ProfileLabels,
+    threads: u32,
+    cancel: &Cancel,
+    diagnostics: &mut dyn FnMut(String),
+) -> Result<(Option<Start>, EndpointResult), String> {
+    let mut batch = Batch::new(doc, frozen.arrow, species, task, frozen.search.level)
+        .map_err(|_| "Review the reaction species before calculating its barrier".to_owned())?;
+    let separated = run_batch(
+        doc,
+        &mut batch,
+        (command, true),
+        labels,
+        threads,
+        cancel,
+        diagnostics,
+    )?;
+    // As in the desktop, a complex that can't be placed or launched leaves
+    // the species energies just calculated.
+    let start = encounter_launch(doc, frozen, &batch, diagnostics)
+        .map_err(|reason| diagnostics(format!("{ERROR_PREFIX}Barrier search failed: {reason}")))
+        .ok();
+    Ok((start, separated))
+}
+
+/// The encounter complex a 2→2 search starts from: the saved one when it
+/// fits, else one placed from the reactants `batch` optimized.
+fn encounter_launch(
+    doc: &Document,
+    frozen: &mut launch::Frozen,
+    batch: &Batch,
+    diagnostics: &mut dyn FnMut(String),
+) -> Result<Start, String> {
+    let request = &frozen.search;
+    let atoms = &request.plan.start_atoms;
+    let state = (frozen.charge, frozen.unpaired);
+    let fits = |model: &Model3d, frame: &Frame| {
+        encounter::fits(
+            model,
+            &request.plan,
+            request.level,
+            request.free_energy,
+            frame,
+        )
+    };
+    let launch = |staged| match stages::decide(doc, atoms, state.0, state.1, true, staged, false) {
+        Ok(Decision::Ready(launch)) => Some(launch),
+        _ => None,
+    };
+    let (launch, staged) = match launch(None)
+        .filter(|launch| encounter::reuses_complex(doc, atoms, launch, fits))
+    {
+        Some(launch) => (launch, None),
+        None => {
+            let reactants = batch
+                .reactant_frames(doc)
+                .ok_or("the reactants have no optimized geometry at this level")?;
+            let model = encounter::model(
+                doc,
+                &reactants,
+                &request.plan,
+                request.level,
+                request.free_energy,
+            )
+            .map_err(|error| format!("Can't build the encounter complex: {error}"))?;
+            let staged = CalculationModel::new(doc, model, None);
+            let launch = launch(Some(&staged)).ok_or("Can't start from the encounter complex")?;
+            (launch, Some(staged))
+        }
+    };
+    let models = staged.iter().map(CalculationModel::model).chain(
+        doc.models
+            .iter()
+            .filter(|model| atoms.first().is_some_and(|&atom| model.contains(atom))),
+    );
+    frozen.search.placed_hydrogens = encounter::placed_hydrogens(models, &launch.frame, fits);
+    let (count, limit) = (launch.frame.numbers.len(), CalcTask::Energy.limit());
+    if count > limit {
+        return Err(format!(
+            "xTB allows {limit} atoms for this calculation; the structure has {count}."
+        ));
+    }
+    for note in stages::build_notes(doc, &launch, staged.as_ref()) {
+        warn(diagnostics, note);
+    }
+    Ok(Start {
+        launch,
+        staged,
+        notes: Vec::new(),
+    })
+}
+
 fn store(
     doc: &mut Document,
     input: StoreInput<'_>,
@@ -585,7 +735,7 @@ impl ProfileLabels {
         doc: &mut Document,
         details: &calculation_result::StoreDetails,
         atoms: &[Option<u64>],
-        barrier: Option<f64>,
+        (barrier, separated): (Option<f64>, Option<&EndpointResult>),
         discovered: Option<&DiscoveredPath>,
     ) -> bool {
         let Some(arrow_id) = details.reaction_arrow else {
@@ -597,7 +747,7 @@ impl ProfileLabels {
         let result = Arc::clone(&stored.result);
         let current = details.attached.freshness == Freshness::Current;
         let mut reset =
-            current && self.refresh_arrow(doc, arrow_id, Some((&result, barrier)), None);
+            current && self.refresh_arrow(doc, arrow_id, Some((&result, barrier)), separated);
         if let Some(discovered) = discovered
             && arrow::bound_arrow(before, arrow_id, atoms).is_some()
             && let Some((plan, value, _)) =
@@ -647,10 +797,12 @@ impl ProfileLabels {
     }
 }
 
+/// `for_search`: the species a 2→2 search starts from, whose own models
+/// leave its encounter complex in the drawing, as in the desktop.
 fn run_batch(
     doc: &mut Document,
     batch: &mut Batch,
-    command: &TsRsk,
+    (command, for_search): (&TsRsk, bool),
     labels: &ProfileLabels,
     threads: u32,
     cancel: &Cancel,
@@ -724,6 +876,10 @@ fn run_batch(
                 pushed: false,
                 segments: &[],
                 energy_arrow: Some(arrow_id),
+                withheld: for_search
+                    && staged
+                        .as_ref()
+                        .is_some_and(|model| model.replaces_encounter()),
             },
             command.keep_stereo_change,
             diagnostics,

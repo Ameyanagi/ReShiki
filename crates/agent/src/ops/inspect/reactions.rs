@@ -200,7 +200,7 @@ impl Step {
         }
         report.ts_reason = report.errors.first().cloned().or_else(|| {
             let source = if matches!(source, Source::Inferred)
-                && matches!((reactants, products), (1, 1 | 2) | (2, 1))
+                && matches!((reactants, products), (1 | 2, 1 | 2))
             {
                 let inferred = candidate.get_or_insert_with(|| doc.clone());
                 inferred.reactions.push(reaction.clone());
@@ -225,7 +225,7 @@ fn ts_preflight(
         .iter()
         .find(|item| item.species.atoms.is_empty())
         .map(|item| item.species.coefficient);
-    let plan = if !matches!(shape, (1, 1 | 2) | (2, 1)) {
+    let plan = if !matches!(shape, (1 | 2, 1 | 2)) {
         Err(TsPlanError::Shape {
             reactants: shape.0,
             products: shape.1,
@@ -250,6 +250,7 @@ fn ts_preflight(
     review::path_images(review::DEFAULT_PATH_POINTS)?;
     let species: Vec<_> = inputs.iter().map(|input| input.species.clone()).collect();
     review::ts_state(&species, plan.start)?;
+    review::check_joined(&plan, &species)?;
     if let Some(note) = crate::reactions::ts_plan::pin_transfers(doc, arrow, &plan, &[])
         .ok()
         .and_then(|transfers| transfers.ambiguous)

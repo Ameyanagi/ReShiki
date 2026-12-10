@@ -119,7 +119,10 @@ pub(super) fn review_document(
         (count(&step.reactants), count(&step.products)),
         (1, 1) | (1, 2) | (2, 1)
     ) {
-        return Err(super::super::review::SHAPE_NOTE.into());
+        return Err(
+            "Scheme transition-state search handles 1→1, 1→2 and 2→1 steps. Reaction energy works for any stoichiometry."
+                .into(),
+        );
     }
     let ids: Vec<_> = std::iter::once(step.arrow)
         .chain(

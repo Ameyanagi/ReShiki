@@ -420,6 +420,8 @@ pub const MO_FRONTIER_LABELS: u32 = 55;
 pub const COMPUTED_ESP: u32 = 56;
 /// Placed IBO-style localized orbitals of a single calculation.
 pub const LOCALIZED_ORBITALS: u32 = 57;
+/// The route and level saved on a 2→2 search's encounter complex.
+pub const ENCOUNTER_COMPLEXES: u32 = 58;
 
 /// The newest document format this build reads. Native output uses version 30
 /// unless a custom reaction-label gap requires version 31, ORTEP settings
@@ -498,7 +500,8 @@ pub const LOCALIZED_ORBITALS: u32 = 57;
 /// | 55 | Placed MO diagrams with labels limited to frontier levels. |
 /// | 56 | Computed electrostatic potential surfaces. |
 /// | 57 | Placed IBO-style localized orbitals of a single calculation. |
-pub const VERSION: u32 = LOCALIZED_ORBITALS;
+/// | 58 | The route and level of a 2→2 search's encounter complex. |
+pub const VERSION: u32 = ENCOUNTER_COMPLEXES;
 
 /// Bytes of text in one annotation. Layout time grows faster than the text.
 pub const MAX_ANNOTATION_TEXT: usize = 64 * 1024;
@@ -1121,12 +1124,18 @@ impl Document {
         } else {
             0
         };
+        let encounter_floor = if self.models.iter().any(|m| m.encounter.is_some()) {
+            ENCOUNTER_COMPLEXES
+        } else {
+            0
+        };
         drawing_floor
             .max(pin_floor)
             .max(pair_floor)
             .max(level_floor)
             .max(mo_floor)
             .max(localized_floor)
+            .max(encounter_floor)
     }
     /// The next free ID: the largest object or group ID plus one, saturating.
     /// Objects and groups share this counter, and a deleted maximum is reused.

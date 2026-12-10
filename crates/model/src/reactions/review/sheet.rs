@@ -1,7 +1,8 @@
 //! Prepare a reaction review sheet and validate its atom map, plan and species.
 use super::hydrogen::{HydrogenPin, PinProblem, sides, solve_hydrogens};
 use super::{
-    NO_CHANGE_NOTE, SHAPE_NOTE, Species, hydrogen_note, path_images, species, ts_state, with_roles,
+    NO_CHANGE_NOTE, SHAPE_NOTE, Species, check_joined, hydrogen_note, path_images, species,
+    ts_state, with_roles,
 };
 use super::{ReviewedArrow, Search};
 use crate::document::{Document, MapOrigin};
@@ -134,6 +135,9 @@ pub struct Sheet {
     pub hydrogen_choice: Option<Ambiguity>,
 }
 
+/// A search's plan, path images, and start charge and multiplicity.
+type SearchStart<'a> = (&'a TsPlan, usize, (i32, u32));
+
 impl Sheet {
     /// Open the sheet as Calculate does: `reaction` comes from
     /// [`crate::reactions::preview`] on the drawing, which also reads arrow-label
@@ -196,7 +200,7 @@ impl Sheet {
         let fallback = energy_fallback && mode == Mode::Energy;
         let mapping = if fallback {
             Mapping::Drawing
-        } else if mode == Mode::TransitionState && !matches!(shape, (1, 1 | 2) | (2, 1)) {
+        } else if mode == Mode::TransitionState && !matches!(shape, (1 | 2, 1 | 2)) {
             Mapping::Failed(SHAPE_NOTE.into())
         } else if reaction
             .reactants
@@ -365,7 +369,7 @@ impl Sheet {
         scheme: bool,
         images: &str,
         pin: PinEdit,
-    ) -> Result<Option<(&'a TsPlan, usize, &'a Species)>, String> {
+    ) -> Result<Option<SearchStart<'a>>, String> {
         if matches!(self.mapping, Mapping::Finding) || pin == PinEdit::Finding {
             return Err("Finding atom correspondence…".into());
         }
@@ -391,6 +395,7 @@ impl Sheet {
         })?;
         let images = path_images(images)?;
         let start = ts_state(species, plan.start)?;
+        check_joined(plan, species)?;
         if let Some(choice) = self.hydrogen_choice {
             return Err(hydrogen_note(choice).into());
         }
@@ -412,8 +417,8 @@ impl Sheet {
                 .map(|(plan, images, start)| Search {
                     plan: plan.clone(),
                     images,
-                    charge: start.charge,
-                    unpaired: start.multiplicity - 1,
+                    charge: start.0,
+                    unpaired: start.1 - 1,
                     endpoint_fallback: self.energy_fallback.then(|| species.clone()),
                 });
         Ok(ReviewedArrow {
