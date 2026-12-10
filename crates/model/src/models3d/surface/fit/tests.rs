@@ -1424,3 +1424,148 @@ fn a_contour_touching_a_sliver_at_one_vertex_is_not_its_child() {
         .count();
     assert_eq!(moves, 1, "{path:?}");
 }
+
+fn run_with_timeout<T: Send + 'static>(label: &str, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(Duration::from_secs(5))
+        .unwrap_or_else(|err| panic!("{label} timed out or panicked: {err}"))
+}
+
+fn assert_all_commands_finite(commands: &[PathCommand]) {
+    let finite = |p: Point| p.x.is_finite() && p.y.is_finite();
+    for cmd in commands {
+        match *cmd {
+            PathCommand::Move(p) | PathCommand::Line(p) => assert!(finite(p), "non-finite {cmd:?}"),
+            PathCommand::Cubic(b, c, d) => {
+                assert!(finite(b) && finite(c) && finite(d), "non-finite {cmd:?}");
+            }
+            PathCommand::Close => {}
+        }
+    }
+}
+
+#[test]
+fn region_with_smoothing_terminates_on_one_ulp_adjacent_vertices() {
+    let commands = run_with_timeout("one-ulp smoothed region", || {
+        let x0: f32 = 1000.0;
+        let x1 = x0.next_up();
+        let x2 = x1.next_up();
+        let y0: f32 = 1000.0;
+        let y1 = y0.next_up();
+        let contour = vec![
+            [x0, y0],
+            [x1, y0],
+            [x2, y1],
+            [1100.0, 1000.0],
+            [1150.0, 1050.0],
+            [1100.0, 1100.0],
+            [1000.0, 1100.0],
+            [950.0, 1050.0],
+        ];
+        region_with_smoothing(&[contour], 0.06, 0.0, 0.0, 5.0)
+    });
+    assert!(!commands.is_empty());
+    assert_all_commands_finite(&commands);
+    let paths = flatten(&commands);
+    assert_eq!(paths.len(), 1);
+    assert!(paths[0].closed);
+}
+
+#[test]
+fn region_with_smoothing_terminates_when_sharp_corner_collapses_close_neighbors() {
+    let commands = run_with_timeout("collapsed sharp-corner smoothed region", || {
+        let x0: f32 = 1024.0;
+        let x1 = x0.next_up();
+        let contour = vec![
+            [x0, 1024.0],
+            [x1, 1024.0],
+            [1200.0, 1024.0],
+            [1200.0, 1200.0],
+            [1024.0, 1200.0],
+        ];
+        region_with_smoothing(&[contour], 0.04, 0.0, 0.0, 4.0)
+    });
+    assert!(!commands.is_empty());
+    assert_all_commands_finite(&commands);
+    let paths = flatten(&commands);
+    assert_eq!(paths.len(), 1);
+    assert!(paths[0].closed);
+}
+
+#[test]
+fn region_with_smoothing_handles_closing_edge_lost_in_cumulative_arc() {
+    let commands = run_with_timeout("cumulative-arc closing edge", || {
+        let contour = vec![[0.0_f32, 0.0], [1e10, 0.0], [0.0, 1e10], [0.0, 1e-6]];
+        region_with_smoothing(&[contour], 0.06, 0.0, 0.0, 1e-7)
+    });
+    assert!(!commands.is_empty());
+    assert_all_commands_finite(&commands);
+    let paths = flatten(&commands);
+    assert_eq!(paths.len(), 1);
+    assert!(paths[0].closed);
+}
+
+#[test]
+fn span_fit_and_fit_chain_terminate_on_degenerate_and_unrounded_knots() {
+    use super::{Knot, Span, V, fit_chain};
+    run_with_timeout("degenerate Span::fit + fit_chain", || {
+        // Case 1: coincident knots (chord2 == 0.0).
+        let p = V { x: 100.0, y: 50.0 };
+        let dir = V { x: 1.0, y: 0.0 };
+        let coincident = [
+            Knot {
+                p,
+                incoming: dir,
+                outgoing: dir,
+                corner: false,
+                max_handle: f64::INFINITY,
+            },
+            Knot {
+                p,
+                incoming: dir,
+                outgoing: dir,
+                corner: false,
+                max_handle: f64::INFINITY,
+            },
+        ];
+        let span = Span::fit(&coincident, 0, 1, false, 1e-4);
+        assert_eq!(span.left, 0.0);
+        assert_eq!(span.right, 0.0);
+        let mut out = vec![PathCommand::Move(p.point())];
+        fit_chain(&coincident, 0.01, false, &mut out);
+        assert_all_commands_finite(&out);
+
+        // Case 2: unrounded f64 midpoint between adjacent f32 values with a
+        // sub-ULP chord where |round(p) - p| > chord / 2.
+        let lo = f64::from(1000.0_f32);
+        let hi = f64::from(1000.0_f32.next_up());
+        let mid = 0.5 * (lo + hi);
+        let unrounded = [
+            Knot {
+                p: V { x: mid, y: 0.0 },
+                incoming: dir,
+                outgoing: dir,
+                corner: false,
+                max_handle: f64::INFINITY,
+            },
+            Knot {
+                p: V {
+                    x: mid + (hi - lo) * 0.1,
+                    y: 0.0,
+                },
+                incoming: dir,
+                outgoing: dir,
+                corner: false,
+                max_handle: f64::INFINITY,
+            },
+        ];
+        let span = Span::fit(&unrounded, 0, 1, false, 1e-4);
+        assert!(span.left.is_finite() && span.right.is_finite());
+        let mut out = vec![PathCommand::Move(unrounded[0].p.point())];
+        fit_chain(&unrounded, 0.01, false, &mut out);
+        assert_all_commands_finite(&out);
+    });
+}
