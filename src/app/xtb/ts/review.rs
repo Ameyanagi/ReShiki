@@ -935,9 +935,6 @@ impl Dialog {
             if plan.shape.0 != 2 {
                 return Err("Orbitals along the path needs two reactants for now".into());
             }
-            if plan.shape.1 != 1 {
-                return Err("Orbitals along the path needs one product molecule".into());
-            }
             let forming = if plan.start == Side::Product {
                 &plan.break_
             } else {

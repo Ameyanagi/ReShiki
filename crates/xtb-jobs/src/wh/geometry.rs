@@ -155,7 +155,29 @@ fn align(
             ));
         }
     }
-    Ok(best.unwrap().1)
+    let best: Vec<(usize, usize, DVec3)> = best.unwrap().1;
+    // Mapped atoms on one line leave the turn about it free: let the
+    // hydrogens set it, so a methyl keeps its rotamer along the scan.
+    let axis = a
+        .iter()
+        .map(|p| *p - ca)
+        .max_by(|p, q| p.length_squared().total_cmp(&q.length_squared()))
+        .and_then(DVec3::try_normalize);
+    let collinear = axis.is_none_or(|x| {
+        a.iter()
+            .all(|p| (*p - ca - x * x.dot(*p - ca)).length() < 0.1)
+    });
+    if face.is_some() || !collinear || best.len() == pairs.len() {
+        return Ok(best);
+    }
+    let src: Vec<_> = best.iter().map(|&(i, _, _)| mobile[i]).collect();
+    let dst: Vec<_> = best.iter().map(|&(_, j, _)| xyz[j]).collect();
+    let (cs, cd) = (mean(src.iter().copied()), mean(dst.iter().copied()));
+    let rotation = fit(&src, &dst);
+    Ok(best
+        .into_iter()
+        .map(|(i, j, _)| (i, j, cd + rotation * (mobile[i] - cs)))
+        .collect())
 }
 
 pub(super) fn place(
@@ -182,10 +204,22 @@ pub(super) fn place(
         }
     }
     let approach = mean(contacts.iter().map(|p| xyz[p[1]] - xyz[p[0]])).try_normalize();
-    let normal = if let [a, b] = contacts.as_slice() {
-        (xyz[a[0]] + xyz[a[1]] - xyz[b[0]] - xyz[b[1]]).try_normalize()
-    } else {
-        None
+    // Two contacts: the plane that exchanges them. One: a plane along it,
+    // through any atom off its line.
+    let normals: Vec<DVec3> = match contacts.as_slice() {
+        [a, b] => (xyz[a[0]] + xyz[a[1]] - xyz[b[0]] - xyz[b[1]])
+            .try_normalize()
+            .into_iter()
+            .collect(),
+        [[p, q]] => {
+            let axis = (xyz[*q] - xyz[*p]).normalize_or_zero();
+            xyz.iter()
+                .map(|v| axis.cross(*v - xyz[*p]))
+                .filter(|n| n.length() > 0.1)
+                .map(DVec3::normalize)
+                .collect()
+        }
+        _ => vec![],
     };
     let mut reactant_bonds = Vec::new();
     for (f, fragment) in reactants.iter().enumerate() {
@@ -215,7 +249,7 @@ pub(super) fn place(
     }
     // The two ends must admit the same isotope-preserving permutation. Average
     // small puckering about the plane that exchanges the forming bonds.
-    if let Some(n) = normal {
+    for n in normals {
         let mirror = |coords: &[[f64; 3]]| {
             Mirror::fit(
                 n.to_array(),
@@ -231,16 +265,21 @@ pub(super) fn place(
                 bonds.contains(&(i.min(j), i.max(j), order))
             })
         };
+        let keeps_contacts = |m: &Mirror| match contacts.as_slice() {
+            [c] => c.iter().all(|&i| m.permutation[i] == i),
+            _ => contacts[1]
+                .iter()
+                .all(|j| contacts[0].iter().any(|&i| m.permutation[i] == *j)),
+        };
         if let (Some(p), Some(r)) = (mirror(&product.frame.positions_angstrom), mirror(&start))
             && p.permutation == r.permutation
             && preserves_bonds(&p, &product.bonds)
             && preserves_bonds(&r, &reactant_bonds)
-            && contacts[1]
-                .iter()
-                .all(|j| contacts[0].iter().any(|&i| p.permutation[i] == *j))
+            && keeps_contacts(&p)
         {
             p.project(&mut product.frame.positions_angstrom);
             r.project(&mut start);
+            break;
         }
     }
     xyz = start.iter().copied().map(DVec3::from).collect();

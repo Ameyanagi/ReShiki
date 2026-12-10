@@ -6,6 +6,7 @@ use reshiki_model::{
     reactions::{self, ts_plan},
     science,
 };
+use reshiki_optimize::{ANGSTROM_PER_BOHR, ts::encounter_complex};
 use reshiki_qcdata::{
     self as qc, Frame, IrcEndpoint, IrcPath, Trajectory, XtbMethod, XtbSettings, walsh::MAX_SAMPLES,
 };
@@ -233,9 +234,6 @@ fn prepare(
         .map_err(|_| "Orbitals along the path needs two reactants for now")?;
     // Charges are checked below on the reviewed values, not as drawn.
     let plan = ts_plan::plan_for_review(doc, arrow).map_err(|e| e.to_string())?;
-    if plan.shape.1 != 1 {
-        return Err("Orbitals along the path needs one product molecule".into());
-    }
     let charge = |ids: &[u64]| {
         charge_of(charges, ids).unwrap_or_else(|| {
             ids.iter()
@@ -244,12 +242,12 @@ fn prepare(
                 .sum()
         })
     };
-    let product_ids = ids(&rxn.products);
-    if charge(&parts[0]) + charge(&parts[1]) != charge(&product_ids) {
+    let products = reactions::molecules(doc, &ids(&rxn.products));
+    if charge(&parts[0]) + charge(&parts[1]) != products.iter().map(|p| charge(p)).sum::<i32>() {
         return Err("Total charge differs between reactants and products".into());
     }
     // Every endpoint is a closed shell: an even electron count at its reviewed charge.
-    for species in [&parts[0], &parts[1], &product_ids] {
+    for species in parts.iter().chain(&products) {
         let m = reshiki_model::chemistry::document::prepare(&reshiki_model::editing::selection(
             doc, species,
         ))
@@ -271,22 +269,35 @@ fn prepare(
             return Err("Orbitals along the path needs closed-shell molecules".into());
         }
     }
-    // The TS planner starts from the single product. Reverse its edits to scan
-    // in the reaction arrow direction.
+    // The planner starts from a 2→1 map's single product, else from the
+    // reactants. Read its edits in the reaction arrow direction.
+    let (form, break_, moves): (_, _, Vec<_>) = if plan.start == ts_plan::Side::Product {
+        let moves = plan.hydrogen_moves.iter().map(|&(d, a)| (a, d)).collect();
+        (&plan.break_, &plan.form, moves)
+    } else {
+        (&plan.form, &plan.break_, plan.hydrogen_moves.clone())
+    };
     let map = |id| {
         doc.atom(id)
             .map(|a| a.map_num)
             .ok_or("Missing forming atom")
     };
-    let maps = plan
-        .break_
+    let maps = form
         .iter()
         .map(|&(a, b)| Ok([map(a)?, map(b)?]))
         .collect::<Result<Vec<_>, String>>()?;
     if maps.is_empty() {
         return Err("The map has no forming bonds".into());
     }
-    let mut product = load(&product_ids, &maps)?;
+    let mut loaded = Vec::new();
+    for ids in &products {
+        loaded.push(load(ids, &maps)?);
+        check(cancel)?;
+    }
+    let (mut product, halves) = match <[_; 2]>::try_from(loaded) {
+        Ok(halves) => (Species::joined(doc, &halves), Some(halves)),
+        Err(mut one) => (one.pop().ok_or("Missing product")?, None),
+    };
     let index = |m| {
         product
             .sites
@@ -299,16 +310,42 @@ fn prepare(
         .map(|&[a, b]| Ok([index(a)?, index(b)?]))
         .collect::<Result<Vec<_>, String>>()?;
     let resolve = |&(a, b): &(u64, u64)| Ok([index(map(a)?)?, index(map(b)?)?]);
-    let breaking = plan
-        .form
+    let breaking: Vec<_> = break_.iter().map(resolve).collect::<Result<_, String>>()?;
+    let transfers = moves
         .iter()
         .map(resolve)
-        .collect::<Result<_, String>>()?;
-    let transfers = plan
-        .hydrogen_moves
-        .iter()
-        .map(|&(donor, acceptor)| resolve(&(acceptor, donor)))
         .collect::<Result<Vec<_>, String>>()?;
+    if let Some(halves) = &halves {
+        // Two products: met for the reverse reaction as a 2→2 search meets its
+        // reactants, then their breaking contacts set to 3.6 Å, as the
+        // reactants' forming contacts are below.
+        let pairs = |p: &[[usize; 2]]| p.iter().map(|&[a, b]| (a, b)).collect::<Vec<_>>();
+        let bohr: Vec<_> = product
+            .frame
+            .positions_angstrom
+            .iter()
+            .flatten()
+            .map(|x| x / ANGSTROM_PER_BOHR)
+            .collect();
+        let met = encounter_complex(
+            &product.frame.numbers,
+            &bohr,
+            halves[0].sites.len(),
+            &pairs(&breaking),
+            &pairs(&forming),
+        )
+        .map_err(|e| e.to_string())?;
+        product.frame.positions_angstrom = met
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| p.map(|x| x * ANGSTROM_PER_BOHR))
+            .collect();
+        product.frame.positions_angstrom =
+            geometry::place(&mut product, [&halves[0], &halves[1]], &breaking)?;
+        // The placed complex is the scan's input geometry.
+        product.launch.frame = Arc::new(product.frame.clone());
+    }
     let [first, second] = parts;
     let first = load(&first, &maps)?;
     check(cancel)?;
