@@ -329,6 +329,7 @@ impl ComputeResult {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Deserialize)]
 struct MlipWorkerFrame {
     energy_ev: f64,
@@ -345,6 +346,7 @@ struct MlipWorkerFrame {
 }
 
 /// Parse a shell-like worker command string, respecting single and double quotes.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn split_command_args(cmd: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut current = String::new();

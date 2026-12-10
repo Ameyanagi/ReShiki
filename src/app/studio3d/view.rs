@@ -2154,10 +2154,13 @@ fn status_bar(
             .style(muted_text)
             .into()
     } else {
-        text("Orbit: drag · Pan: ⇧-drag · Zoom: scroll")
-            .size(11.5)
-            .style(muted_text)
-            .into()
+        text(format!(
+            "Orbit: drag · Pan: {} drag · Zoom: scroll",
+            crate::app::shortcuts::keys(iced::keyboard::Modifiers::SHIFT, "")
+        ))
+        .size(11.5)
+        .style(muted_text)
+        .into()
     };
 
     let color_picker = studio_hint(

@@ -140,6 +140,7 @@ pub enum Action {
     CenterStructure,
     LoadPreset(Preset),
     ImportFile,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ImportedFile(Result<Option<(PathBuf, String, String)>, String>),
     SetPeriodic(bool),
     CellField(CellField, String),
@@ -175,6 +176,7 @@ pub enum Action {
     RunCompute,
     RunLocalPreview,
     CancelCompute,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     ComputeFinished(TabId, u64, Result<ComputeResult, String>),
     SetInputFormat(InputFormat),
     SetQcJob(QcJob),
@@ -184,7 +186,9 @@ pub enum Action {
     CopyActiveInput,
     SaveActiveInput,
     SaveInputBundle,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SavedInput(Result<Option<PathBuf>, String>),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     SavedStudioDoc(TabId, usize, Result<Option<PathBuf>, String>),
 }
 
@@ -202,6 +206,7 @@ struct StudioDocument {
 impl StudioDocument {
     const FORMAT_ID: &'static str = "reshiki.studio3d.v1";
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn from_studio(studio: &Studio) -> Self {
         Self {
             format: Self::FORMAT_ID.into(),
@@ -213,6 +218,7 @@ impl StudioDocument {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn to_json_pretty(&self) -> Result<String, String> {
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
@@ -726,14 +732,10 @@ impl App {
                             studio.compute.worker_status = "Completed via JSONL worker".into();
                             studio.status = if res.converged {
                                 format!(
-                                    "{} converged in {final_idx} steps (Fmax {final_fmax:.3} eV/Å) — click Apply frame to commit",
-                                    res.executed_backend
+                                    "Converged in {final_idx} steps (Fmax {final_fmax:.3} eV/Å)"
                                 )
                             } else {
-                                format!(
-                                    "{} stopped at step {final_idx} (Fmax {final_fmax:.3} > {:.2} eV/Å)",
-                                    res.executed_backend, res.fmax_target
-                                )
+                                format!("Stopped at step {final_idx} (Fmax {final_fmax:.3} eV/Å)")
                             };
                             studio.compute_result = Some(res);
                         }
@@ -1352,7 +1354,10 @@ impl App {
         self.copy_studio3d_input()
     }
 
-    fn run_studio3d_compute(&mut self, force_local: bool) -> Task<Message> {
+    fn run_studio3d_compute(
+        &mut self,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] force_local: bool,
+    ) -> Task<Message> {
         let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
         };
@@ -1401,15 +1406,9 @@ impl App {
         let final_idx = result.active_frame;
         let final_fmax = result.current_frame().map_or(0.0, |f| f.fmax_ev_a);
         studio.status = if result.converged {
-            format!(
-                "{} converged in {final_idx} steps (Fmax {final_fmax:.3} eV/Å) — click Apply frame to commit",
-                result.executed_backend
-            )
+            format!("Converged in {final_idx} steps (Fmax {final_fmax:.3} eV/Å)")
         } else {
-            format!(
-                "{} stopped at step {final_idx} (Fmax {final_fmax:.3} > {:.2} eV/Å)",
-                result.executed_backend, result.fmax_target
-            )
+            format!("Stopped at step {final_idx} (Fmax {final_fmax:.3} eV/Å)")
         };
         studio.compute_result = Some(result);
         Task::none()
@@ -1872,8 +1871,7 @@ fn handle_studio_local_action(
                     .fit(&studio.structure, studio.repeat, studio.viewport_size);
                 studio.status = format!("Updated cell (V = {:.2} Å³)", new_cell.volume());
             } else {
-                studio.status =
-                    "Invalid lattice parameters (lengths > 0.5 Å, angles 20°–160°)".into();
+                studio.status = "Invalid lattice (lengths > 0.5 Å, angles 20°–160°)".into();
             }
         }
         Action::SetRepeat(axis, val) => {
@@ -1947,7 +1945,7 @@ fn handle_studio_local_action(
                         .camera
                         .fit(&studio.structure, studio.repeat, studio.viewport_size);
                     studio.status = format!(
-                        "Cleaved ({h}{k}{l}) slab ({}, {} bottom frozen, {vac:.0} Å vacuum)",
+                        "Cleaved ({h}{k}{l}) slab ({}, {} frozen)",
                         plural(n, "atom", "atoms"),
                         studio.structure.frozen_count()
                     );
