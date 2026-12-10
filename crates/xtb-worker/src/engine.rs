@@ -13,6 +13,7 @@ use reshiki_qcdata::{
 pub(crate) const VERSION: &str = axtb_driver::VERSION;
 
 pub(crate) fn hello() -> Hello {
+    #[cfg_attr(not(feature = "mlip"), allow(unused_mut))]
     let mut methods = Method::ALL.to_vec();
     #[cfg(feature = "mlip")]
     methods.push(Method::Mlip);
