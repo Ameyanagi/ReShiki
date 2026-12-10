@@ -338,6 +338,10 @@ impl State {
         options: &[StepOptions],
     ) {
         let frequencies = frequency_species(plan, options, 0..plan.steps.len());
+        let reaction_mlip = mlip.map(|m| reshiki::reaction_energy::MlipIdentity {
+            model_id: m.model_id.clone(),
+            weights_sha256: m.weights_sha256.clone(),
+        });
         for (index, species) in plan.species.iter().enumerate() {
             let lookup = |frequencies| {
                 species.instances.iter().find_map(|atoms| {
@@ -347,7 +351,7 @@ impl State {
                         species.charge,
                         species.multiplicity,
                         level,
-                        mlip.map(|m| m.model_id.as_str()),
+                        reaction_mlip.as_ref(),
                         frequencies,
                     )
                     .filter(|(frame, result, launch)| {

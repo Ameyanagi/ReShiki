@@ -148,6 +148,7 @@ explains how the crates and modules fit together.
 - `src/app/label_refresh.rs`: A single label calculation in flight, with exact snapshot identity checks.
 - `src/app/linked_properties.rs`: Property captions shown from the Properties panel pins and the right-click "Show properties" menu.
 - `src/app/macos_files.rs`: Finder and Dock requests to open drawings, which open as tabs.
+- `src/app/mlip.rs`: Machine Learning Potential (OrbMol / Orb-v3) management for Settings
 - `src/app/model_export.rs`: Export the selected stored conformer through the usual file workflow.
 - `src/app/models3d.rs`: Show a selected molecule as its 2D drawing, a 3D model or both (#386).
 - `src/app/models3d/refine.rs`: Drive a starting-geometry refinement and keep its progress attached to the model job.
@@ -837,6 +838,7 @@ explains how the crates and modules fit together.
 - `crates/io/src/formats.rs`: Drawings read from and written to named formats, as the CLI and the MCP tools exchange them.
 - `crates/io/src/geometry.rs`: Detached molecular geometry, stable drawing identities and isolated solving.
 - `crates/io/src/geometry/client.rs`: One immutable native request per disposable process.
+- `crates/io/src/geometry/coordination_seed.rs`: General 3D template seeder for fixed multi-center haptic complexes (`Kind::MultiCenter`) and hypervalent VSEPR / coordination polyhedra.
 - `crates/io/src/geometry/metal_cluster.rs`: Topology-based starts for fixed η5 Cp/Cp\* diruthenium hydride drawings.
 - `crates/io/src/geometry/view.rs`: Proper rigid view transforms.
 - `crates/io/src/geometry/wire.rs`: Byte-bounded, versioned frames; native memory layouts never cross the pipe.
@@ -901,6 +903,20 @@ explains how the crates and modules fit together.
 ## reshiki-metafile
 
 - `crates/metafile/src/lib.rs`: Validate EMF framing before retaining or passing a picture to native playback.
+
+## reshiki-mlip
+
+- `crates/mlip/src/catalog.rs`: Curated MLIP model catalog, local app-data storage paths, and SHA-256 verification.
+- `crates/mlip/src/gemm.rs`: Dense SGEMM and compute-backend selection across macOS Metal/Accelerate, cross-platform wgpu (DX12 / Vulkan / Metal) GPUs, and multi-threaded faer CPU.
+- `crates/mlip/src/lib.rs`: Native Rust OrbMol / Orb-v3 machine learning interatomic potential engine.
+- `crates/mlip/src/metal_backend.rs`: Native Apple Metal + MetalPerformanceShaders (MPS) GNN backend for `orb-rs`.
+- `crates/mlip/src/model.rs`: High-speed, low-memory native Rust OrbMol GNS engine with
+- `crates/mlip/src/ops.rs`: Forward and analytical reverse-mode primitives with zero-allocation buffer reuse, fused bias + SiLU + pre-activation save, and runtime-checked vForce / Rayon dispatch.
+- `crates/mlip/src/physics.rs`: Analytical physics terms
+- `crates/mlip/src/potential.rs`: Bridge connecting `OrbModel` to ReShiki's `reshiki_optimize::Potential` trait, including batched central-difference Cartesian Hessians for `Task::Hessian` and `Task::TransitionState` (`reshiki_optimize::ts`).
+- `crates/mlip/src/vibrational.rs`: Harmonic vibrational analysis (Eckart projection + mass-weighted Hessian diagonalization) and RRHO thermochemistry for MLIP Hessians.
+- `crates/mlip/src/weights.rs`: Safe safetensors loader with fail-closed config & layer-shape validation, cryptographic SHA-256 hashing of loaded bytes, and pre-split edge-MLP first-layer weights for exact algebraic acceleration.
+- `crates/mlip/src/wgpu_backend.rs`: Cross-platform `wgpu` FP32 GPU compute backend for OrbMol / Orb-v3 MLIPs.
 
 ## reshiki-model
 
@@ -1312,7 +1328,8 @@ explains how the crates and modules fit together.
 - `crates/xtb-worker/src/client.rs`: Persistent, synchronous supervision of one bounded xTB worker.
 - `crates/xtb-worker/src/engine.rs`: Warm-started calculations through the pinned axtb driver.
 - `crates/xtb-worker/src/lib.rs`: The xTB protocol, client and engine-backed worker.
-- `crates/xtb-worker/src/protocol.rs`: Version 2 of the ReShiki xTB worker wire format.
+- `crates/xtb-worker/src/mlip_engine.rs`: Native OrbMol / Orb-v3 MLIP worker session with optional single-point xTB electronic properties (orbitals, Wiberg–Mayer bond orders, dipole, Mulliken charges) while strictly preserving MLIP energies, gradients, Hessians, and frequencies.
+- `crates/xtb-worker/src/protocol.rs`: Version 3 of the ReShiki xTB / MLIP worker wire format.
 - `crates/xtb-worker/src/protocol/wire_orbitals.rs`: Orbital metadata on the wire.
 - `crates/xtb-worker/src/worker.rs`: Request dispatch and error responses for the xTB worker.
 

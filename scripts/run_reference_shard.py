@@ -94,6 +94,7 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-agent", "headless"): 0,
     ("reshiki-mcp", "panic_hook"): 0,
     ("reshiki-mcp", "transcripts"): 0,
+    ("reshiki-mlip", "backend_parity"): 0,
     ("reshiki-process-heap", "global_allocator_unwind"): 0,
     ("reshiki-python", "bitmap_budget"): 0,
     ("reshiki-qcdata", "file_size"): 0,
@@ -102,6 +103,7 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-qcdata", "irc_path"): 0,
     ("reshiki-qcdata", "json_round_trip"): 0,
     ("reshiki-qcdata", "uv_vis"): 0,
+    ("reshiki-xtb-worker", "mlip_hybrid"): 0,
 }
 
 

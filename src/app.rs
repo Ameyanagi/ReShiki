@@ -1553,7 +1553,8 @@ impl App {
                     mlip::Action::DownloadProgress { .. }
                     | mlip::Action::DownloadFinished { .. }
                     | mlip::Action::HardwareDetected(_)
-                    | mlip::Action::LocalPicked(_),
+                    | mlip::Action::LocalPicked(_)
+                    | mlip::Action::LocalValidated(_),
                 )),
             ) => {
                 return ControlFlow::Break(self.settings_action(action));

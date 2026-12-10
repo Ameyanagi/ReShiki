@@ -774,45 +774,7 @@ fn build_csr(n_nodes: usize, keys: &[usize]) -> (Vec<u32>, Vec<u32>) {
     (ptr, idx)
 }
 
-pub struct WgpuAdapterSummary {
-    pub name: String,
-    pub backend: String,
-    pub is_integrated: bool,
-    pub is_software: bool,
-}
-
-/// Probe the best available `wgpu` GPU adapter without allocating model weights.
-pub fn probe_adapter() -> Option<WgpuAdapterSummary> {
-    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
-        ..Default::default()
-    });
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-    }))
-    .ok()?;
-    let info = adapter.get_info();
-    let is_software = matches!(info.device_type, wgpu::DeviceType::Cpu);
-    if is_software {
-        return None;
-    }
-    let backend = match info.backend {
-        wgpu::Backend::Vulkan => "Vulkan",
-        wgpu::Backend::Metal => "Metal",
-        wgpu::Backend::Dx12 => "DX12",
-        wgpu::Backend::Gl => "OpenGL",
-        _ => "GPU",
-    }
-    .to_owned();
-    Some(WgpuAdapterSummary {
-        name: info.name,
-        backend,
-        is_integrated: matches!(info.device_type, wgpu::DeviceType::IntegratedGpu),
-        is_software,
-    })
-}
+pub use crate::gemm::{WgpuAdapterSummary, probe_wgpu_adapter as probe_adapter};
 
 pub struct WgpuRunner {
     device: wgpu::Device,

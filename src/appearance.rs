@@ -121,6 +121,7 @@ pub enum MlipDevicePref {
     Cpu,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl MlipDevicePref {
     pub const ALL: [Self; 3] = [Self::Auto, Self::Gpu, Self::Cpu];
 
@@ -143,6 +144,7 @@ pub enum MlipElectronicMethod {
     GXtb,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl MlipElectronicMethod {
     pub const ALL: [Self; 2] = [Self::Gfn2Xtb, Self::GXtb];
 

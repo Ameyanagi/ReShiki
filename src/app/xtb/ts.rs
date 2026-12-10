@@ -866,7 +866,7 @@ impl App {
         if level::Use::Barrier.refusal(level.method).is_some() {
             // Direct runs skip the sheet that greys the method.
             self.status = format!(
-                "{}: no transition-state search · choose GFN2-xTB, g-xTB or ML Potential",
+                "{}: no TS search · choose GFN2-xTB, g-xTB or MLIP",
                 level.method.label()
             );
             self.error = false;
@@ -925,8 +925,7 @@ impl App {
             .flatten();
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if search.level.method == XtbMethod::Mlip && mlip.is_none() {
-            self.status =
-                "Install an ML Potential checkpoint in Settings → Calculations first.".into();
+            self.status = "Install an ML model in Settings → Calculations first.".into();
             self.error = true;
             return Task::none();
         }

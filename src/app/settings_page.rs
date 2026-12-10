@@ -116,6 +116,7 @@ pub enum Action {
     /// Put the section's preferences back to the built-in ones.
     Restore(Section),
     /// Machine learning potential model setup, download, and device preferences.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Mlip(super::mlip::Action),
 }
 
@@ -884,6 +885,7 @@ impl App {
                 ],
             )],
             Section::Calculations => {
+                #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
                 let mut groups = vec![(
                     None,
                     vec![Item::choice(

@@ -1046,7 +1046,8 @@ impl App {
                 };
                 job.mlip = self.appearance.mlip.to_worker_open(model_id, Some(false));
                 if job.mlip.is_none() {
-                    self.status = "Install an ML Potential checkpoint in Settings → Calculations to recompute frequencies".into();
+                    self.status =
+                        "Install an ML model in Settings to recompute frequencies.".into();
                     self.error = true;
                     return Task::none();
                 }

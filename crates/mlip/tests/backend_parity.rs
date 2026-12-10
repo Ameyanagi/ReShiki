@@ -1,3 +1,5 @@
+#![cfg(feature = "engine")]
+
 use std::path::PathBuf;
 use std::time::Instant;
 

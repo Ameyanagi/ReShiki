@@ -2,19 +2,26 @@
 
 pub mod catalog;
 pub mod gemm;
-#[cfg(all(target_os = "macos", feature = "metal"))]
+#[cfg(all(feature = "engine", target_os = "macos", feature = "metal"))]
 pub mod metal_backend;
+#[cfg(feature = "engine")]
 pub mod model;
+#[cfg(feature = "engine")]
 pub mod ops;
+#[cfg(feature = "engine")]
 pub mod physics;
+#[cfg(feature = "engine")]
 pub mod potential;
+#[cfg(feature = "engine")]
 pub mod vibrational;
 pub mod weights;
-#[cfg(feature = "wgpu")]
+#[cfg(all(feature = "engine", feature = "wgpu"))]
 pub mod wgpu_backend;
 
 pub use catalog::{CATALOG, CatalogEntry, file_sha256, find_catalog, models_dir};
 pub use gemm::{Backend, ComputeDevice, HardwareInfo, detect_hardware};
+#[cfg(feature = "engine")]
 pub use model::{EvalOutput, MemoryMode, OrbError, OrbModel};
+#[cfg(feature = "engine")]
 pub use potential::{EV_PER_HARTREE, KCAL_PER_EV, OrbPotential};
 pub use weights::{CheckpointSummary, LoadError, ModelConfig, OrbWeights, inspect_safetensors};

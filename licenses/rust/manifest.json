@@ -1660,6 +1660,19 @@
       }
     ]
   },
+  "valuable@0.1.1": {
+    "license": "MIT",
+    "repository": "https://github.com/tokio-rs/valuable",
+    "revision": "9efc29b6e58cef28f6566a47aa7e142a55fead77",
+    "authors": ["Valuable Contributors"],
+    "files": [
+      {
+        "path": "texts/valuable-LICENSE-ed60d479b8fd.txt",
+        "sha256": "ed60d479b8fd1f64e9cbc3de449a16a53ac1b3d1b6aeb9bf9d190a8e93061b44",
+        "source": "https://raw.githubusercontent.com/tokio-rs/valuable/9efc29b6e58cef28f6566a47aa7e142a55fead77/LICENSE"
+      }
+    ]
+  },
   "wayland-protocols-misc@0.3.12": {
     "license": "MIT",
     "repository": "https://github.com/KDE/plasma-wayland-protocols",

@@ -247,21 +247,28 @@ impl App {
             }
             Err(StartError::MissingReaction) => return Task::none(),
         };
-        let mlip_model = (level.method == reshiki::qcdata::XtbMethod::Mlip)
+        let mlip = (level.method == reshiki::qcdata::XtbMethod::Mlip)
             .then(|| {
-                self.appearance
-                    .mlip
-                    .active_model(None)
-                    .map(|m| m.id.clone())
+                let model = self.appearance.mlip.active_model(None)?;
+                #[cfg(not(target_arch = "wasm32"))]
+                let sha = model
+                    .sha256
+                    .clone()
+                    .or_else(|| reshiki_mlip::file_sha256(&model.path).ok())?;
+                #[cfg(target_arch = "wasm32")]
+                let sha = model.sha256.clone()?;
+                Some(reshiki::reaction_energy::MlipIdentity {
+                    model_id: model.id.clone(),
+                    weights_sha256: Some(sha),
+                })
             })
             .flatten();
-        if level.method == reshiki::qcdata::XtbMethod::Mlip && mlip_model.is_none() {
-            self.status =
-                "Install an ML Potential checkpoint in Settings → Calculations first.".into();
+        if level.method == reshiki::qcdata::XtbMethod::Mlip && mlip.is_none() {
+            self.status = "Install an ML model in Settings → Calculations first.".into();
             self.error = true;
             return Task::none();
         }
-        let terms = terms.with_mlip_model(mlip_model);
+        let terms = terms.with_mlip_identity(mlip);
         self.tab.xtb.energy_state.stopped = None;
         self.tab.xtb.energy_state.batch = Some(ActiveBatch {
             terms,

@@ -1,8 +1,8 @@
 //! Sequence independent endpoint calculations against a single reaction.
 
 use super::{
-    EndpointResult, hydrogen_launch, job_config, matches_minimum_with_mlip, newly_stored_with_mlip,
-    reusable_with_mlip, totals, valid_species,
+    EndpointResult, MlipIdentity, hydrogen_launch, job_config, matches_minimum_with_mlip,
+    newly_stored_with_mlip, reusable_with_mlip, totals, valid_species,
 };
 use crate::calculation_result::{CalcTask, JobConfig};
 use crate::document::Document;
@@ -58,7 +58,7 @@ pub struct Batch {
     species: Vec<Species>,
     task: CalcTask,
     level: Level,
-    mlip_model: Option<String>,
+    mlip: Option<MlipIdentity>,
     snapshot: String,
     inputs: Vec<Input>,
     reused: usize,
@@ -81,15 +81,15 @@ impl Batch {
             species,
             task,
             level: level.effective(),
-            mlip_model: None,
+            mlip: None,
             snapshot,
             inputs: Vec::new(),
             reused: 0,
         })
     }
 
-    pub fn with_mlip_model(mut self, mlip_model: Option<String>) -> Self {
-        self.mlip_model = mlip_model;
+    pub fn with_mlip_identity(mut self, mlip: Option<MlipIdentity>) -> Self {
+        self.mlip = mlip;
         self
     }
 
@@ -144,19 +144,15 @@ impl Batch {
                 .map(Step::Complete)
                 .ok_or(StopReason::StaleResult);
         };
-        if let Some(view) = reusable_with_mlip(
-            doc,
-            species,
-            self.task,
-            self.level,
-            self.mlip_model.as_deref(),
-        ) {
+        if let Some(view) =
+            reusable_with_mlip(doc, species, self.task, self.level, self.mlip.as_ref())
+        {
             self.inputs.push(Input::from_view(view));
             self.reused += 1;
             return Ok(Step::Reused);
         }
         let mut config = job_config(species, self.task, self.level, threads);
-        config.mlip_model = self.mlip_model.clone();
+        config.mlip_model = self.mlip.as_ref().map(|m| m.model_id.clone());
         Ok(Step::Run {
             atoms: species.atoms.clone(),
             config,
@@ -171,13 +167,7 @@ impl Batch {
             .species
             .get(self.inputs.len())
             .and_then(|species| {
-                newly_stored_with_mlip(
-                    doc,
-                    species,
-                    self.task,
-                    self.level,
-                    self.mlip_model.as_deref(),
-                )
+                newly_stored_with_mlip(doc, species, self.task, self.level, self.mlip.as_ref())
             })
             .ok_or(StopReason::SpeciesNotConverged)?;
         self.inputs.push(Input::from_view(view));
@@ -202,7 +192,7 @@ impl Batch {
                             species,
                             self.task,
                             self.level,
-                            self.mlip_model.as_deref(),
+                            self.mlip.as_ref(),
                         )
                 })
             })
@@ -228,7 +218,7 @@ impl Batch {
             current,
             self.task,
             self.level,
-            self.mlip_model.as_deref(),
+            self.mlip.as_ref(),
         )?)];
         for species in remaining {
             tail.push(Input::from_view(reusable_with_mlip(
@@ -236,7 +226,7 @@ impl Batch {
                 species,
                 self.task,
                 self.level,
-                self.mlip_model.as_deref(),
+                self.mlip.as_ref(),
             )?));
         }
         self.result_with(doc, self.inputs.iter().chain(&tail))

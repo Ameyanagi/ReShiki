@@ -913,8 +913,7 @@ impl App {
             && method == reshiki::qcdata::XtbMethod::Mlip
             && self.appearance.mlip.active_model(None).is_none()
         {
-            self.status =
-                "Install an ML Potential checkpoint in Settings → Calculations first.".into();
+            self.status = "Install an ML model in Settings → Calculations first.".into();
             self.error = true;
             return Task::none();
         }
@@ -926,9 +925,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|m| std::path::Path::new(&m.weights_path).exists())
         {
-            self.status =
-                "The ML Potential weights used by this scheme are no longer available. Reinstall them or start a new scheme run."
-                    .into();
+            self.status = "Scheme ML weights are missing. Reinstall or rerun.".into();
             self.error = true;
             return Task::none();
         }
@@ -1037,18 +1034,16 @@ impl App {
             if state.level.method == reshiki::qcdata::XtbMethod::Mlip {
                 let Some(open) = &mlip else {
                     self.status = if reviews.retry.is_some() {
-                        "The ML Potential model for this scheme is unavailable. Start a new scheme run."
+                        "Scheme ML model unavailable. Start a new scheme run."
                     } else {
-                        "Install an ML Potential checkpoint in Settings → Calculations first."
+                        "Install an ML model in Settings → Calculations first."
                     }
                     .into();
                     self.error = true;
                     return Task::none();
                 };
                 if !std::path::Path::new(&open.weights_path).exists() {
-                    self.status =
-                        "The ML Potential weights used by this scheme are no longer available. Reinstall them or start a new scheme run."
-                            .into();
+                    self.status = "Scheme ML weights are missing. Reinstall or rerun.".into();
                     self.error = true;
                     return Task::none();
                 }

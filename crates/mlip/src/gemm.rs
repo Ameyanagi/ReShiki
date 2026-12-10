@@ -1,7 +1,9 @@
 //! Dense SGEMM and compute-backend selection across macOS Metal/Accelerate,
 //! cross-platform wgpu (DX12 / Vulkan / Metal) GPUs, and multi-threaded faer CPU.
 
+#[cfg(feature = "engine")]
 use faer::linalg::matmul::matmul;
+#[cfg(feature = "engine")]
 use faer::{Accum, MatMut, MatRef, Par};
 use serde::{Deserialize, Serialize};
 
@@ -148,6 +150,48 @@ pub struct HardwareInfo {
     pub cpu_label: String,
 }
 
+#[cfg(feature = "wgpu")]
+pub struct WgpuAdapterSummary {
+    pub name: String,
+    pub backend: String,
+    pub is_integrated: bool,
+    pub is_software: bool,
+}
+
+/// Probe the best available `wgpu` GPU adapter without allocating model weights.
+#[cfg(feature = "wgpu")]
+pub fn probe_wgpu_adapter() -> Option<WgpuAdapterSummary> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::PRIMARY,
+        ..Default::default()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+    }))
+    .ok()?;
+    let info = adapter.get_info();
+    let is_software = matches!(info.device_type, wgpu::DeviceType::Cpu);
+    if is_software {
+        return None;
+    }
+    let backend = match info.backend {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Dx12 => "DX12",
+        wgpu::Backend::Gl => "OpenGL",
+        _ => "GPU",
+    }
+    .to_owned();
+    Some(WgpuAdapterSummary {
+        name: info.name,
+        backend,
+        is_integrated: matches!(info.device_type, wgpu::DeviceType::IntegratedGpu),
+        is_software,
+    })
+}
+
 pub fn detect_hardware() -> HardwareInfo {
     #[cfg(all(target_os = "macos", feature = "accelerate"))]
     let cpu_label = "Apple Accelerate AMX".to_owned();
@@ -158,7 +202,7 @@ pub fn detect_hardware() -> HardwareInfo {
     );
 
     #[cfg(feature = "wgpu")]
-    if let Some(adapter) = crate::wgpu_backend::probe_adapter() {
+    if let Some(adapter) = probe_wgpu_adapter() {
         #[cfg(all(target_os = "macos", feature = "metal"))]
         let api = "Metal (MPS)".to_owned();
         #[cfg(not(all(target_os = "macos", feature = "metal")))]
@@ -200,195 +244,203 @@ pub fn detect_hardware() -> HardwareInfo {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "accelerate"))]
-const CBLAS_ROW_MAJOR: i32 = 101;
-#[cfg(all(target_os = "macos", feature = "accelerate"))]
-const CBLAS_NO_TRANS: i32 = 111;
-#[cfg(all(target_os = "macos", feature = "accelerate"))]
-const CBLAS_TRANS: i32 = 112;
+#[cfg(feature = "engine")]
+mod engine_gemm {
+    use super::*;
 
-#[cfg(all(target_os = "macos", feature = "accelerate"))]
-unsafe extern "C" {
-    fn cblas_sgemm(
-        order: i32,
-        trans_a: i32,
-        trans_b: i32,
-        m: i32,
-        n: i32,
-        k: i32,
-        alpha: f32,
-        a: *const f32,
-        lda: i32,
-        b: *const f32,
-        ldb: i32,
+    #[cfg(all(target_os = "macos", feature = "accelerate"))]
+    const CBLAS_ROW_MAJOR: i32 = 101;
+    #[cfg(all(target_os = "macos", feature = "accelerate"))]
+    const CBLAS_NO_TRANS: i32 = 111;
+    #[cfg(all(target_os = "macos", feature = "accelerate"))]
+    const CBLAS_TRANS: i32 = 112;
+
+    #[cfg(all(target_os = "macos", feature = "accelerate"))]
+    unsafe extern "C" {
+        fn cblas_sgemm(
+            order: i32,
+            trans_a: i32,
+            trans_b: i32,
+            m: i32,
+            n: i32,
+            k: i32,
+            alpha: f32,
+            a: *const f32,
+            lda: i32,
+            b: *const f32,
+            ldb: i32,
+            beta: f32,
+            c: *mut f32,
+            ldc: i32,
+        );
+    }
+
+    /// Compute `C (M x N) = A (M x K) @ B^T (K x N) + beta * C`, all row-major.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sgemm_nt_beta(
+        backend: Backend,
+        threads: usize,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: &[f32],
+        b: &[f32],
+        c: &mut [f32],
         beta: f32,
-        c: *mut f32,
-        ldc: i32,
-    );
-}
-
-/// Compute `C (M x N) = A (M x K) @ B^T (K x N) + beta * C`, all row-major.
-#[allow(clippy::too_many_arguments)]
-pub fn sgemm_nt_beta(
-    backend: Backend,
-    threads: usize,
-    m: usize,
-    n: usize,
-    k: usize,
-    a: &[f32],
-    b: &[f32],
-    c: &mut [f32],
-    beta: f32,
-) {
-    assert_eq!(a.len(), m.checked_mul(k).expect("sgemm_nt m*k overflow"));
-    assert_eq!(b.len(), n.checked_mul(k).expect("sgemm_nt n*k overflow"));
-    assert_eq!(c.len(), m.checked_mul(n).expect("sgemm_nt m*n overflow"));
-    if m == 0 || n == 0 || k == 0 {
-        if beta == 0.0 {
-            c.fill(0.0);
+    ) {
+        assert_eq!(a.len(), m.checked_mul(k).expect("sgemm_nt m*k overflow"));
+        assert_eq!(b.len(), n.checked_mul(k).expect("sgemm_nt n*k overflow"));
+        assert_eq!(c.len(), m.checked_mul(n).expect("sgemm_nt m*n overflow"));
+        if m == 0 || n == 0 || k == 0 {
+            if beta == 0.0 {
+                c.fill(0.0);
+            }
+            return;
         }
-        return;
-    }
 
-    match backend.cpu_fallback() {
-        #[cfg(all(target_os = "macos", feature = "accelerate"))]
-        Backend::Accelerate => {
-            let m_i = i32::try_from(m).expect("m exceeds i32");
-            let n_i = i32::try_from(n).expect("n exceeds i32");
-            let k_i = i32::try_from(k).expect("k exceeds i32");
-            unsafe {
-                cblas_sgemm(
-                    CBLAS_ROW_MAJOR,
-                    CBLAS_NO_TRANS,
-                    CBLAS_TRANS,
-                    m_i,
-                    n_i,
-                    k_i,
-                    1.0,
-                    a.as_ptr(),
-                    k_i,
-                    b.as_ptr(),
-                    k_i,
-                    beta,
-                    c.as_mut_ptr(),
-                    n_i,
-                );
+        match backend.cpu_fallback() {
+            #[cfg(all(target_os = "macos", feature = "accelerate"))]
+            Backend::Accelerate => {
+                let m_i = i32::try_from(m).expect("m exceeds i32");
+                let n_i = i32::try_from(n).expect("n exceeds i32");
+                let k_i = i32::try_from(k).expect("k exceeds i32");
+                unsafe {
+                    cblas_sgemm(
+                        CBLAS_ROW_MAJOR,
+                        CBLAS_NO_TRANS,
+                        CBLAS_TRANS,
+                        m_i,
+                        n_i,
+                        k_i,
+                        1.0,
+                        a.as_ptr(),
+                        k_i,
+                        b.as_ptr(),
+                        k_i,
+                        beta,
+                        c.as_mut_ptr(),
+                        n_i,
+                    );
+                }
+            }
+            _ => {
+                let a_mat = MatRef::from_row_major_slice(a, m, k);
+                let b_mat = MatRef::from_row_major_slice(b, n, k);
+                let c_mat = MatMut::from_row_major_slice_mut(c, m, n);
+                let par = if threads <= 1 {
+                    Par::Seq
+                } else {
+                    Par::rayon(threads)
+                };
+                let accum = if beta == 0.0 {
+                    Accum::Replace
+                } else {
+                    assert_eq!(beta, 1.0, "faer backend only supports beta 0.0 or 1.0");
+                    Accum::Add
+                };
+                matmul(c_mat, accum, a_mat, b_mat.transpose(), 1.0_f32, par);
             }
         }
-        _ => {
-            let a_mat = MatRef::from_row_major_slice(a, m, k);
-            let b_mat = MatRef::from_row_major_slice(b, n, k);
-            let c_mat = MatMut::from_row_major_slice_mut(c, m, n);
-            let par = if threads <= 1 {
-                Par::Seq
-            } else {
-                Par::rayon(threads)
-            };
-            let accum = if beta == 0.0 {
-                Accum::Replace
-            } else {
-                assert_eq!(beta, 1.0, "faer backend only supports beta 0.0 or 1.0");
-                Accum::Add
-            };
-            matmul(c_mat, accum, a_mat, b_mat.transpose(), 1.0_f32, par);
-        }
-    }
-}
-
-/// Compute `C (M x N) = A (M x K) @ B (K x N) + beta * C`, all row-major.
-#[allow(clippy::too_many_arguments)]
-pub fn sgemm_nn_beta(
-    backend: Backend,
-    threads: usize,
-    m: usize,
-    n: usize,
-    k: usize,
-    a: &[f32],
-    b: &[f32],
-    c: &mut [f32],
-    beta: f32,
-) {
-    assert_eq!(a.len(), m.checked_mul(k).expect("sgemm_nn m*k overflow"));
-    assert_eq!(b.len(), k.checked_mul(n).expect("sgemm_nn k*n overflow"));
-    assert_eq!(c.len(), m.checked_mul(n).expect("sgemm_nn m*n overflow"));
-    if m == 0 || n == 0 || k == 0 {
-        if beta == 0.0 {
-            c.fill(0.0);
-        }
-        return;
     }
 
-    match backend.cpu_fallback() {
-        #[cfg(all(target_os = "macos", feature = "accelerate"))]
-        Backend::Accelerate => {
-            let m_i = i32::try_from(m).expect("m exceeds i32");
-            let n_i = i32::try_from(n).expect("n exceeds i32");
-            let k_i = i32::try_from(k).expect("k exceeds i32");
-            unsafe {
-                cblas_sgemm(
-                    CBLAS_ROW_MAJOR,
-                    CBLAS_NO_TRANS,
-                    CBLAS_NO_TRANS,
-                    m_i,
-                    n_i,
-                    k_i,
-                    1.0,
-                    a.as_ptr(),
-                    k_i,
-                    b.as_ptr(),
-                    n_i,
-                    beta,
-                    c.as_mut_ptr(),
-                    n_i,
-                );
+    /// Compute `C (M x N) = A (M x K) @ B (K x N) + beta * C`, all row-major.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sgemm_nn_beta(
+        backend: Backend,
+        threads: usize,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: &[f32],
+        b: &[f32],
+        c: &mut [f32],
+        beta: f32,
+    ) {
+        assert_eq!(a.len(), m.checked_mul(k).expect("sgemm_nn m*k overflow"));
+        assert_eq!(b.len(), k.checked_mul(n).expect("sgemm_nn k*n overflow"));
+        assert_eq!(c.len(), m.checked_mul(n).expect("sgemm_nn m*n overflow"));
+        if m == 0 || n == 0 || k == 0 {
+            if beta == 0.0 {
+                c.fill(0.0);
+            }
+            return;
+        }
+
+        match backend.cpu_fallback() {
+            #[cfg(all(target_os = "macos", feature = "accelerate"))]
+            Backend::Accelerate => {
+                let m_i = i32::try_from(m).expect("m exceeds i32");
+                let n_i = i32::try_from(n).expect("n exceeds i32");
+                let k_i = i32::try_from(k).expect("k exceeds i32");
+                unsafe {
+                    cblas_sgemm(
+                        CBLAS_ROW_MAJOR,
+                        CBLAS_NO_TRANS,
+                        CBLAS_NO_TRANS,
+                        m_i,
+                        n_i,
+                        k_i,
+                        1.0,
+                        a.as_ptr(),
+                        k_i,
+                        b.as_ptr(),
+                        n_i,
+                        beta,
+                        c.as_mut_ptr(),
+                        n_i,
+                    );
+                }
+            }
+            _ => {
+                let a_mat = MatRef::from_row_major_slice(a, m, k);
+                let b_mat = MatRef::from_row_major_slice(b, k, n);
+                let c_mat = MatMut::from_row_major_slice_mut(c, m, n);
+                let par = if threads <= 1 {
+                    Par::Seq
+                } else {
+                    Par::rayon(threads)
+                };
+                let accum = if beta == 0.0 {
+                    Accum::Replace
+                } else {
+                    assert_eq!(beta, 1.0, "faer backend only supports beta 0.0 or 1.0");
+                    Accum::Add
+                };
+                matmul(c_mat, accum, a_mat, b_mat, 1.0_f32, par);
             }
         }
-        _ => {
-            let a_mat = MatRef::from_row_major_slice(a, m, k);
-            let b_mat = MatRef::from_row_major_slice(b, k, n);
-            let c_mat = MatMut::from_row_major_slice_mut(c, m, n);
-            let par = if threads <= 1 {
-                Par::Seq
-            } else {
-                Par::rayon(threads)
-            };
-            let accum = if beta == 0.0 {
-                Accum::Replace
-            } else {
-                assert_eq!(beta, 1.0, "faer backend only supports beta 0.0 or 1.0");
-                Accum::Add
-            };
-            matmul(c_mat, accum, a_mat, b_mat, 1.0_f32, par);
-        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn sgemm_nt(
+        backend: Backend,
+        threads: usize,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: &[f32],
+        b: &[f32],
+        c: &mut [f32],
+    ) {
+        sgemm_nt_beta(backend, threads, m, n, k, a, b, c, 0.0);
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn sgemm_nn(
+        backend: Backend,
+        threads: usize,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: &[f32],
+        b: &[f32],
+        c: &mut [f32],
+    ) {
+        sgemm_nn_beta(backend, threads, m, n, k, a, b, c, 0.0);
     }
 }
 
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub fn sgemm_nt(
-    backend: Backend,
-    threads: usize,
-    m: usize,
-    n: usize,
-    k: usize,
-    a: &[f32],
-    b: &[f32],
-    c: &mut [f32],
-) {
-    sgemm_nt_beta(backend, threads, m, n, k, a, b, c, 0.0);
-}
-
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub fn sgemm_nn(
-    backend: Backend,
-    threads: usize,
-    m: usize,
-    n: usize,
-    k: usize,
-    a: &[f32],
-    b: &[f32],
-    c: &mut [f32],
-) {
-    sgemm_nn_beta(backend, threads, m, n, k, a, b, c, 0.0);
-}
+#[cfg(feature = "engine")]
+pub use engine_gemm::{sgemm_nn, sgemm_nn_beta, sgemm_nt, sgemm_nt_beta};

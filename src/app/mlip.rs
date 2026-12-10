@@ -9,15 +9,24 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use iced::Task;
+#[cfg(not(target_arch = "wasm32"))]
 use iced::widget::{Space, column, container, progress_bar, row, text, tooltip};
-use iced::{Alignment, Border, Color, Element, Length, Task};
+#[cfg(not(target_arch = "wasm32"))]
+use iced::{Alignment, Border, Color, Element, Length};
 
-use crate::appearance::{MlipDevicePref, MlipElectronicMethod, MlipLocalModel, outline, primary};
+use crate::appearance::{MlipDevicePref, MlipElectronicMethod, MlipLocalModel};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::appearance::{outline, primary};
 
-use super::settings_page::{Section, text_button};
+use super::settings_page::Section;
+#[cfg(not(target_arch = "wasm32"))]
+use super::settings_page::text_button;
+#[cfg(not(target_arch = "wasm32"))]
 use super::workspace::{control, error_text, horizontal_line, hover_hint, muted_text};
 use super::{App, Message};
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Debug, Clone)]
 pub enum Action {
     Star(String),
@@ -70,6 +79,7 @@ pub(super) struct State {
     pub probing_hardware: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn send(action: Action) -> Message {
     Message::Settings(super::settings_page::Action::Mlip(action))
 }
@@ -328,6 +338,8 @@ impl App {
                 self.settings.mlip.error = None;
                 self.settings.mlip.notice = None;
                 self.settings.mlip.confirm_remove = None;
+                #[cfg(target_arch = "wasm32")]
+                let _ = id;
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(pos) = self.appearance.mlip.models.iter().position(|m| m.id == id) {
                     if let Some(target) = self.appearance.mlip.models.get(pos)
