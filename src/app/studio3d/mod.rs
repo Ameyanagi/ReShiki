@@ -1602,6 +1602,15 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn save_studio3d_document(&mut self, force_save_as: bool) -> Task<Message> {
         if self.file_io.saving {
+            // Only this tab's own save can go on with the dialog's action.
+            if self.file_io.saving_tab != Some(self.tab.id) {
+                self.pending = None;
+            }
+            let msg = "A document save is already in progress";
+            if let Some(studio) = &mut self.tab.studio3d {
+                studio.status = msg.into();
+            }
+            self.status = msg.into();
             return Task::none();
         }
         let Some(studio) = &self.tab.studio3d else {
@@ -3496,5 +3505,24 @@ mod tests {
             Ok(fake_res),
         ));
         assert!(app.tab.studio3d.as_ref().unwrap().compute_result.is_some());
+    }
+
+    #[test]
+    fn overlapping_save_clears_other_tabs_pending_close() {
+        let (mut app, _) = crate::app::App::new();
+        let tab_a = app.tab.id;
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let tab_b = app.tab.id;
+        assert_ne!(tab_a, tab_b);
+        // Tab A is already saving while the user closes dirty Studio tab B and chooses Save.
+        app.file_io.saving = true;
+        app.file_io.saving_tab = Some(tab_a);
+        app.pending = Some(crate::app::Pending::CloseTab(tab_b));
+        let _ = app.save_studio3d_document(false);
+        assert!(
+            app.pending.is_none(),
+            "overlapping save from another tab must clear pending close"
+        );
+        assert!(app.status.contains("already in progress"));
     }
 }
