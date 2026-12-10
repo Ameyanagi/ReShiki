@@ -248,7 +248,8 @@ impl App {
         };
         let result = shown.stored.result.clone();
         let key = (shown.stored.row, PATH);
-        let atom = shown.atoms.iter().flatten().next().copied();
+        let atoms = shown.atoms.to_vec();
+        let atom = atoms.iter().flatten().next().copied();
         // Shown: the Path view of an IRC, in an open dock or inspector.
         let visible = self.tab.xtb.palette.view == crate::app::xtb::results::View::Path
             && self.xtb_profile(&result) == super::Profile::Irc
@@ -290,13 +291,15 @@ impl App {
                     kept: Arc::default(),
                 });
         }
-        // The view the drawing shows: the model the path used to play in.
+        // The view the drawing shows: the model the path plays in, holding
+        // every atom it ran on. A model of only some of them, such as one
+        // product of a scan, is not the path's, so the box opens as default.
         let model = atom.and_then(|atom| {
             self.tab
                 .doc
                 .models
                 .iter()
-                .find(|m| m.linked_atoms.contains(&atom))
+                .find(|m| m.linked_atoms.contains(&atom) && m.frame_sources() == atoms)
         });
         let state = &mut self.tab.xtb.palette.irc_viewer;
         let opening = state.opening(key);

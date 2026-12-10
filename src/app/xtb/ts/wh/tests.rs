@@ -1516,14 +1516,15 @@ fn assert_previews_in_3d(app: &mut App, atoms: &[Option<u64>]) {
 }
 
 /// A Diels–Alder scan finished on a drawing with no 3D model, as drawn by
-/// hand, so only the scan holds geometry.
-fn flat_scan() -> (App, Vec<Option<u64>>) {
+/// hand, so only the scan holds geometry; `draw` adds to it before the end.
+fn flat_scan(draw: impl FnOnce(&mut App, &[Option<u64>])) -> (App, Vec<Option<u64>>) {
     let mut app = opened(ScanExample::DielsAlder);
     send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
     let serial = app.tab.xtb.scan.as_ref().expect("scan running").serial;
     let scan = replay(&app.tab.doc, ScanExample::DielsAlder);
     let atoms = scan.launch.atoms.clone();
     app.tab.doc.models.clear();
+    draw(&mut app, &atoms);
     send(
         &mut app,
         TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
@@ -1534,14 +1535,14 @@ fn flat_scan() -> (App, Vec<Option<u64>>) {
 
 #[test]
 fn a_scan_on_a_flat_drawing_previews_in_3d() {
-    let (mut app, atoms) = flat_scan();
+    let (mut app, atoms) = flat_scan(|_, _| {});
     assert_previews_in_3d(&mut app, &atoms);
 }
 
 /// Clicking a line on a flat drawing's scan opens the path's 3D box.
 #[test]
 fn a_selected_line_on_a_flat_drawing_opens_the_3d_box() {
-    let (mut app, _) = flat_scan();
+    let (mut app, _) = flat_scan(|_, _| {});
     let result = app.xtb_scan_for(app.tab.doc.reactions[0].arrow).unwrap();
     let plot = Plot::of(&result).unwrap();
     let homo = plot.track_at(0, plot.diagram.scan_homo().unwrap()).unwrap();
@@ -1552,6 +1553,35 @@ fn a_selected_line_on_a_flat_drawing_opens_the_3d_box() {
     assert!(!app.error, "{}", app.status);
     assert!(app.xtb_irc_viewer().is_some(), "{}", app.status);
     assert!(app.tab.doc.models.is_empty(), "the drawing gains no model");
+}
+
+/// A drawn model of part of the scan does not style the path's 3D box.
+#[test]
+fn a_partial_model_leaves_the_3d_box_its_default_view() {
+    let (mut app, _) = flat_scan(|app, atoms| {
+        let first = atoms.iter().flatten().copied().next().unwrap();
+        let mut part = reshiki::models3d::Model3d::new(
+            &app.tab.doc,
+            vec![reshiki::models3d::Placed {
+                id: first,
+                xyz: [0.; 3],
+            }],
+            vec![],
+            Default::default(),
+        );
+        part.style = reshiki::models3d::Style::Wireframe;
+        app.tab.doc.models.push(part);
+    });
+    let result = app.xtb_scan_for(app.tab.doc.reactions[0].arrow).unwrap();
+    let plot = Plot::of(&result).unwrap();
+    let homo = plot.track_at(0, plot.diagram.scan_homo().unwrap()).unwrap();
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Select(Some(homo))),
+    );
+    assert!(!app.error, "{}", app.status);
+    let view = app.xtb_irc_view().expect("the 3D box");
+    assert_eq!(view.style, reshiki::models3d::Style::default());
 }
 
 /// A model of part of the scan, listed before the full one, gives way to it.
