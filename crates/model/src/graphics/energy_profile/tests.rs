@@ -929,6 +929,25 @@ fn rerun_retains_frame_style_and_molecular_view() {
     assert_eq!(g.style, style);
 }
 
+/// A build that reads up to an older version refuses a profile with an
+/// encounter-complex barrier by its version number, instead of meeting the
+/// unknown field.
+#[test]
+fn an_encounter_barrier_saves_above_every_older_version() {
+    use crate::document::{ENCOUNTER_COMPLEXES, SEPARATED_REACTANTS};
+    let mut g = placed(profile(&[0., 18., -6.]));
+    g.energy_profile.as_mut().unwrap().encounter_barrier_kcal = Some(12.);
+    let doc = Document {
+        graphics: vec![g],
+        ..Document::default()
+    };
+    let bytes = doc.file_json().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["version"], SEPARATED_REACTANTS);
+    assert!(json["version"].as_u64() > Some(ENCOUNTER_COMPLEXES.into()));
+    assert_eq!(Document::from_json(&bytes).unwrap().graphics, doc.graphics);
+}
+
 #[test]
 fn native_roundtrip_budget_and_validation_cover_profile_payloads() {
     let g = placed(profile(&[0., 18., -6.]));

@@ -1014,15 +1014,19 @@ impl App {
         let Some(run) = &self.tab.xtb.run else {
             return Task::none();
         };
-        if run.atoms.is_empty() {
+        let Some(&atom) = run.atoms.first() else {
             return Task::none();
-        }
+        };
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if let Some(live) = &run.ts
             && let Some(parent) = live.request.refined_from()
         {
-            return match self.xtb_gxtb_launch(live.request.arrow, parent) {
-                Some(launch) => self.xtb_start(launch),
+            let arrow = live.request.arrow;
+            return match self.xtb_gxtb_launch(arrow, parent) {
+                Some(launch) => {
+                    self.xtb_gxtb_take_placed_hydrogens(arrow, parent, &launch.frame);
+                    self.xtb_start(launch)
+                }
                 None => {
                     self.xtb_fail(state::Failure::Other(
                         "The saved GFN2-xTB calculation changed. Calculate the barrier again."
@@ -1032,16 +1036,65 @@ impl App {
                 }
             };
         }
-        match stages::decide(
-            &self.tab.doc,
-            &run.atoms,
-            run.config.charge,
-            run.config.unpaired,
-            run.reaction.is_none() && run.search.is_none(),
-            run.generated.as_ref(),
-            run.model.is_some(),
-        ) {
-            Ok(Decision::Ready(launch)) => self.xtb_start(launch),
+        // A 2→2 search starts from both reactants in one model: their
+        // encounter complex.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let request = run
+            .ts
+            .as_ref()
+            .map(|live| &live.request)
+            .filter(|request| request.encounter());
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let encounter = request.is_some();
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+        let encounter = false;
+        let doc = &self.tab.doc;
+        // A species never runs in a 2→2 search's encounter complex, which
+        // stays in the drawing until the search's result: it gets a model of
+        // its own.
+        let decision = if run.reaction.is_some()
+            && !encounter
+            && run.generated.is_none()
+            && reshiki::calculation_model::in_encounter_complex(doc, atom)
+        {
+            if run.model.is_some() {
+                Err(LaunchError::Science(science::ScienceError::Fragments))
+            } else {
+                stages::species_in_complex(doc, &run.atoms)
+            }
+        } else {
+            // A run the user starts and a 2→2 search take the whole model,
+            // which may hold a complex.
+            stages::decide(
+                doc,
+                &run.atoms,
+                run.config.charge,
+                run.config.unpaired,
+                encounter || (run.reaction.is_none() && run.search.is_none()),
+                run.generated.as_ref(),
+                run.model.is_some(),
+            )
+        };
+        // A complex already in the drawing for the same route and level is
+        // reused; otherwise one is built.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(request) = request
+            && run.generated.is_none()
+            && !matches!(&decision, Ok(Decision::Ready(launch))
+            if reshiki::ts_search::encounter::reuses_complex(doc, &run.atoms, launch, |model, frame| {
+                request.encounter_fits(model, frame)
+            }))
+        {
+            return self.xtb_ts_encounter();
+        }
+        match decision {
+            Ok(Decision::Ready(launch)) => {
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                if encounter {
+                    self.xtb_ts_take_placed_hydrogens(atom, &launch.frame);
+                }
+                self.xtb_start(launch)
+            }
             Ok(Decision::Cluster(model)) => {
                 if let Some(run) = &mut self.tab.xtb.run {
                     run.generated = Some(*model);
@@ -1436,7 +1489,21 @@ impl App {
             return;
         }
         if let Some(Outcome::Review(review)) = self.tab.xtb.outcome.take() {
+            // A 2→2 search links its separated species as on the normal path.
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            let search = review
+                .ts
+                .as_ref()
+                .zip(match &review.pending.result.settings {
+                    qcdata::Settings::Xtb(settings) => Some(level::Level::of(settings)),
+                    _ => None,
+                })
+                .map(|(session, level)| (session.arrow, level));
             self.xtb_store_with_session(review.pending, true, review.ts);
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            if let Some((arrow, level)) = search {
+                self.xtb_link_encounter_search(arrow, level);
+            }
         }
     }
 
@@ -1468,6 +1535,17 @@ impl App {
                     .energy_state
                     .placement_arrow(&self.tab.doc, serial)
             });
+        // Only a reaction energy run's species replace a 2→2 search's
+        // encounter complex. A reactant of a re-run, or one run again on its
+        // own, keeps its geometry with its result, until a search's own
+        // result replaces the complex.
+        let withheld = !pending
+            .energy_serial
+            .is_some_and(|serial| self.tab.xtb.energy_state.energy_only(serial))
+            && pending
+                .generated
+                .as_ref()
+                .is_some_and(|model| model.replaces_encounter());
         let mut prepared = match calculation_result::prepare_store(
             &self.tab.doc,
             StoreInput {
@@ -1482,6 +1560,7 @@ impl App {
                     .as_deref()
                     .map_or(&[][..], ts::Session::discovered_segments),
                 energy_arrow,
+                withheld,
             },
         ) {
             Ok(prepared) => prepared,
@@ -1543,6 +1622,9 @@ impl App {
             notes.push(format!("The geometry was not applied: {error}."));
         }
         let (doc, details) = prepared.for_figure_refresh();
+        if details.geometry_applied {
+            ts::retag(doc, &pending.launch.atoms, Some(&pending.result.settings));
+        }
         if let Some(orbitals) = &details.orbitals {
             orbitals.relink(doc, &pending.launch.atoms, &details.result_key);
         }

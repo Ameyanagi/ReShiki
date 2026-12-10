@@ -656,23 +656,11 @@ impl App {
         let Some((species, inputs, totals)) =
             level.and_then(|level| self.xtb_reaction_energy_for_dock(arrow, level))
         else {
-            if let Some((shown, energy)) = self.xtb_palette_path_energy(arrow) {
-                let result = &shown.stored.result;
+            if let Some((shown, energy, gibbs, label)) = self.xtb_palette_path_reaction(arrow) {
                 return column![]
                     .push(shown.stale.then(|| self.xtb_stale_banner(&shown)))
-                    .push(numbers(
-                        energy,
-                        super::ts::view::reaction_gibbs_kcal(result),
-                        shown.stale,
-                    ))
-                    .push(line(
-                        format!(
-                            "{} · {}",
-                            super::ts::view::method_name(result),
-                            results::solvent(result),
-                        ),
-                        Tone::Muted,
-                    ))
+                    .push(numbers(energy, gibbs, shown.stale))
+                    .push(line(label, Tone::Muted))
                     .spacing(6)
                     .into();
             }

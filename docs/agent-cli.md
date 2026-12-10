@@ -1090,7 +1090,7 @@ reshiki --cli calc [--task energy|gradient|hessian|orbitals] [--method gfn2|gfnf
     [--alpb NAME | --gbsa NAME] [--solvent-correction gfn2]
     [--etemp K] [--accuracy X] [--max-iter N] [--scf-retry K[:N]]... [--threads N]
     [--thermo-temperature K] [--gradient] [--wbo]
-    [--cube DIR [--orbitals LIST] [--spacing BOHR]] [--localize ibo] FILE.xyz
+    [--cube DIR [--orbitals LIST] [--spacing BOHR] [--esp]] [--localize ibo] FILE.xyz
 ```
 
 Runs one GFN2-xTB (default), GFN-FF or g-xTB 2.0.1 calculation through the
@@ -1098,14 +1098,22 @@ Runs one GFN2-xTB (default), GFN-FF or g-xTB 2.0.1 calculation through the
 atoms, Ångström). It has no MCP tool. `--task` is `energy` (default),
 `gradient`, `hessian` (with vibrations and thermochemistry, at most 200 atoms)
 or `orbitals` (every coefficient row and the basis; `--cube DIR` also writes
-chosen orbitals as Gaussian cube files, and `--localize ibo` adds the
-localized orbitals and each occupied MO's share of them); `--gradient` and `--wbo`
+chosen orbitals as Gaussian cube files, `--esp` adds the density and its
+electrostatic potential as `density.cube` and `esp.cube` on one grid, and
+`--localize ibo` adds the localized orbitals and each occupied MO's share of
+them); `--gradient` and `--wbo`
 (bond orders) add to any task; `--energy` is accepted for compatibility.
 `--scf-retry K[:N]` repeats to build an SCF retry ladder. g-xTB in solvent
 needs `--solvent-correction gfn2`. GFN-FF takes no solvent, SCF settings,
 orbitals or bond orders. Unsupported combinations exit 1 with the capability
 message. The options and output are described in
 [the worker's command line](xtb-worker.md#command-line).
+
+The `--esp` potential is the solute's own, with no solvent reaction field.
+With `--alpb` or `--gbsa`, GFN2-xTB's density is polarized by the solvent
+through the SCF; g-xTB's is the gas-phase electronic structure, since only the
+GFN2-xTB correction adds solvent to its energies. See
+[the worker's command line](xtb-worker.md#command-line) for the grid and units.
 
 It prints the worker's `Computed` JSON plus `engine`, with binary arrays as
 `{"shape":[rows,columns],"values":[...]}`, and no experimental envelope. A gap

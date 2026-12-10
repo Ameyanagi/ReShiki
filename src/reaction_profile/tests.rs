@@ -113,6 +113,7 @@ impl Replay {
                         level: Level::from_doc(level),
                         energy: *energy,
                         gibbs: *gibbs,
+                        reactants: None,
                     },
                     frames: frames.clone(),
                 };
@@ -264,6 +265,7 @@ fn a_finished_endpoint_batch_supplies_a_refresh() {
             level: Level::from_doc(level),
             energy: recipe.energy,
             gibbs: *gibbs,
+            reactants: None,
         },
         frames: frames.clone(),
     };
@@ -300,6 +302,7 @@ fn endpoint_batch_takes_precedence_over_current_and_stale_searches() {
             level: Level::gas(crate::qcdata::XtbMethod::Gfn2Xtb),
             energy: energies.1 + 10.,
             gibbs: None,
+            reactants: None,
         },
         frames: [vec![], vec![]],
     };
@@ -354,12 +357,13 @@ fn endpoint_profile_keeps_each_sides_geometry_and_the_energy_difference() {
             level,
             energy: delta,
             gibbs: None,
+            reactants: None,
         },
         frames: frames.map(|frame| vec![Arc::new(frame)]),
     };
     let names = ["Reactant".into(), "Product".into()];
     let unit = EnergyUnit::KjPerMol;
-    let profile = from_endpoints(&doc, &reaction, &batch, names, unit);
+    let profile = from_endpoints(&doc, &reaction, &batch, None, names, unit);
 
     // The original xtb_endpoint_energy_profile gives R zero and P the
     // batch total. Its profile_side shifts each frame to x=0 and centers y/z.

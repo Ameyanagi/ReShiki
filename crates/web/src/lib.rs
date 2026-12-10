@@ -201,6 +201,19 @@ pub async fn render_png(
     preview_png(&doc, max_width.unwrap_or(1600), max_height.unwrap_or(1000))
 }
 
+/// Draw a density cube with an ESP cube on a fixed colour scale.
+#[wasm_bindgen(js_name = renderEsp)]
+pub fn render_esp(density: &[u8], esp: &[u8], options: &str) -> Result<String, Error> {
+    use reshiki_io::esp_scene::{self, Error};
+    let options =
+        serde_json::from_str(options).map_err(|error| invalid(format!("ESP options: {error}")))?;
+    let rendered = esp_scene::render(density, esp, options).map_err(|problem| match problem {
+        Error::Invalid(message) => invalid(message),
+        Error::Failed(message) => failed(message),
+    })?;
+    serde_json::to_string(&rendered).map_err(|error| failed(error.to_string()))
+}
+
 /// The SMILES of `data` read as `format`.
 #[wasm_bindgen]
 pub async fn smiles(data: Vec<u8>, format: String) -> Result<String, Error> {

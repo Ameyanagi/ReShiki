@@ -100,6 +100,8 @@ pub(crate) struct CubeRequest {
     pub(crate) orbitals: Vec<String>,
     /// Grid spacing in bohr; the default coarsens to fit the app's cube reader.
     pub(crate) spacing: Option<f64>,
+    /// `--esp`: also `density.cube` and `esp.cube` on one lattice.
+    pub(crate) esp: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -544,9 +546,12 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
                 .ok_or("--cube needs a directory path")
         })
         .transpose()?;
+    if options.esp && method == Method::Gfnff {
+        return Err("--esp needs --method gfn2 or gxtb; GFN-FF has no electron density".into());
+    }
     let cube = match dir {
-        None if options.orbitals.is_some() || options.spacing.is_some() => {
-            return Err("--orbitals and --spacing need --cube DIR".into());
+        None if options.orbitals.is_some() || options.spacing.is_some() || options.esp => {
+            return Err("--orbitals, --spacing and --esp need --cube DIR".into());
         }
         None => None,
         Some(_) if task != CalcTask::Orbitals => {
@@ -555,6 +560,7 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
         Some(dir) => Some(CubeRequest {
             dir,
             orbitals: match options.orbitals.as_deref() {
+                None if options.esp => vec![],
                 None => vec!["HOMO".into(), "LUMO".into()],
                 // HOMO, HOMO-n, LUMO, LUMO+n or an MO number, with the app's U+2212
                 // minus accepted as copied, so each file name is known before the run.
@@ -590,6 +596,7 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
                         .ok_or("--spacing must be from 0.05 to 1 bohr")
                 })
                 .transpose()?,
+            esp: options.esp,
         }),
     };
     let localize = match options.localize.as_deref().map(OsStr::to_str) {
@@ -1617,6 +1624,7 @@ struct Options {
     locants: bool,
     gradient: bool,
     wbo: bool,
+    esp: bool,
     light: bool,
     coefficients: bool,
 }
@@ -1761,6 +1769,7 @@ fn parse_options(
                 "--locants" => options.locants = true,
                 "--gradient" => options.gradient = true,
                 "--wbo" => options.wbo = true,
+                "--esp" => options.esp = true,
                 "--remap-hydrogens" => options.remap_hydrogens = true,
                 "--keep-endpoints" => options.keep_endpoints = true,
                 "--accept-proposed" => options.accept_proposed = true,

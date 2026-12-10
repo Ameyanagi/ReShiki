@@ -653,14 +653,16 @@ fn mesh_strokes_keep_subunit_runs() {
         alpha: 1.,
         width: 1.,
     };
-    let Some(Primitive::Surface { groups }) = prepared.paint(
-        &[demo_colors(false)],
-        [255.; 3],
-        [255.; 3],
-        0.,
-        Some(outline),
-        1.,
-    ) else {
+    let paint = SurfacePaint {
+        colors: vec![demo_colors(false)],
+        backdrop: [255.; 3],
+        page: [255.; 3],
+        fade: 0.,
+        painted: 1.,
+        outline: Some(outline),
+        line_width: 1.,
+    };
+    let Some(Primitive::Surface { groups }) = prepared.paint(&paint, 1.) else {
         panic!("the 0.3-unit mesh line should be painted");
     };
     assert_eq!(groups.len(), 1);

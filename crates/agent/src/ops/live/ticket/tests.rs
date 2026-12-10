@@ -520,9 +520,21 @@ fn a_claimed_reply_round_trips() {
 
 #[test]
 fn the_deadline_wins_over_a_late_claim() {
-    let (mut receiver, _cancel, caller) = spawn_call(soon());
-    let ticket = receiver.blocking_recv().unwrap();
-    assert_eq!(kind(caller.join().unwrap()), ErrorKind::Timeout);
+    // The request keeps a clone, as the app's message may. Whether the deadline
+    // passes before or after the enqueue, the clone must not claim afterwards.
+    let (sender, _receiver) = mpsc::channel::<Message>(4);
+    let mut kept = None;
+    let result = call(
+        &sender,
+        &CancelToken::default(),
+        soon(),
+        |ticket: Message| {
+            kept = Some(ticket.clone());
+            ticket
+        },
+    );
+    assert_eq!(kind(result), ErrorKind::Timeout);
+    let ticket = kept.unwrap();
     assert!(!ticket.is_open());
     assert!(ticket.claim().is_none());
     assert!(!ticket.answer(Ok(EDIT)));
@@ -550,15 +562,21 @@ fn cancel_after_the_claim_returns_the_edit() {
 }
 
 #[test]
-fn a_reply_after_the_deadline_is_returned_when_claimed_before_it() {
-    // A wide margin so the claim lands before the deadline on a busy machine.
-    let deadline = Instant::now() + Duration::from_millis(300);
-    let (mut receiver, _cancel, caller) = spawn_call(Some(deadline));
-    let ticket = receiver.blocking_recv().unwrap();
-    let claim = ticket.claim().unwrap();
-    thread::sleep(deadline.saturating_duration_since(Instant::now()) + POLL * 3);
-    claim.reply(Ok(EDIT));
-    assert_eq!(caller.join().unwrap().unwrap(), EDIT);
+fn a_claim_before_the_caller_gives_up_returns_its_reply() {
+    // The claim wins the settle, so the expired caller returns the reply, not
+    // Timeout. claim_before_the_deadline_poll_returns_the_edit covers a reply
+    // that arrives during the grace.
+    let (sender, _receiver) = mpsc::channel::<Message>(4);
+    let result = call(
+        &sender,
+        &CancelToken::default(),
+        expired(),
+        |ticket: Message| {
+            ticket.claim().unwrap().reply(Ok(EDIT));
+            ticket
+        },
+    );
+    assert_eq!(result.unwrap(), EDIT);
 }
 
 #[test]

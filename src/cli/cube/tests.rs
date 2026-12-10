@@ -1,6 +1,7 @@
 use super::*;
 use crate::models3d::surface::volume::Kind;
-use crate::qcdata::{Frame, Orbitals};
+use crate::qcdata::{Frame, Orbitals, esp::Potential};
+use std::sync::atomic::AtomicBool;
 
 /// The orbitals and geometry of a Molden fixture.
 fn molden(name: &str) -> (Orbitals, Frame) {
@@ -12,6 +13,36 @@ fn molden(name: &str) -> (Orbitals, Frame) {
     let job = &file.jobs[0];
     let frame = job.result_step().unwrap().frame.clone();
     (job.result.clone().unwrap().orbitals.unwrap(), frame)
+}
+
+/// [`write`] without `--esp`.
+fn orbital_cubes(
+    dir: &Path,
+    frame: &Frame,
+    orbitals: &Orbitals,
+    names: &[String],
+    spacing: Option<f64>,
+    method: &str,
+    err: &mut dyn Write,
+) -> Result<Vec<Cube>, String> {
+    write(
+        &request(dir, names, spacing, false),
+        frame,
+        orbitals,
+        1,
+        method,
+        err,
+    )
+    .map(|(cubes, _)| cubes)
+}
+
+fn request(dir: &Path, names: &[String], spacing: Option<f64>, esp: bool) -> CubeRequest {
+    CubeRequest {
+        dir: dir.to_path_buf(),
+        orbitals: names.to_vec(),
+        spacing,
+        esp,
+    }
 }
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -35,14 +66,10 @@ fn listing(dir: &Path) -> Vec<String> {
 #[test]
 fn a_cube_reads_back_as_the_app_samples_the_orbital() {
     let (orbitals, frame) = molden("molden5.7_water_mp2.molden");
-    let atoms = (
-        frame.numbers.as_slice(),
-        frame.positions_angstrom.as_slice(),
-    );
     let dir = tempfile::tempdir().unwrap();
-    let cubes = write(
+    let cubes = orbital_cubes(
         dir.path(),
-        atoms,
+        &frame,
         &orbitals,
         &names(&["homo"]),
         Some(0.3),
@@ -113,14 +140,10 @@ fn a_cube_reads_back_as_the_app_samples_the_orbital() {
 #[test]
 fn an_open_shell_writes_alpha_and_beta_cubes() {
     let (orbitals, frame) = molden("molden5.7_dvb_un_sp.molden");
-    let atoms = (
-        frame.numbers.as_slice(),
-        frame.positions_angstrom.as_slice(),
-    );
     let dir = tempfile::tempdir().unwrap();
-    let cubes = write(
+    let cubes = orbital_cubes(
         dir.path(),
-        atoms,
+        &frame,
         &orbitals,
         &names(&["HOMO"]),
         Some(0.6),
@@ -143,14 +166,10 @@ fn an_open_shell_writes_alpha_and_beta_cubes() {
 #[test]
 fn names_numbers_and_duplicates() {
     let (orbitals, frame) = molden("molden5.7_water_mp2.molden");
-    let atoms = (
-        frame.numbers.as_slice(),
-        frame.positions_angstrom.as_slice(),
-    );
     let dir = tempfile::tempdir().unwrap();
-    let written = write(
+    let written = orbital_cubes(
         dir.path(),
-        atoms,
+        &frame,
         &orbitals,
         &names(&["HOMO", "5", "LUMO+1", "homo−1", "1"]),
         Some(0.5),
@@ -165,9 +184,9 @@ fn names_numbers_and_duplicates() {
     );
     let other = tempfile::tempdir().unwrap();
     assert_eq!(
-        write(
+        orbital_cubes(
             &other.path().join("new"),
-            atoms,
+            &frame,
             &orbitals,
             &names(&["LUMO+9"]),
             None,
@@ -186,30 +205,36 @@ fn names_numbers_and_duplicates() {
 #[test]
 fn existing_files_are_refused_before_the_run_or_before_any_file_moves() {
     let (orbitals, frame) = molden("molden5.7_water_mp2.molden");
-    let atoms = (
-        frame.numbers.as_slice(),
-        frame.positions_angstrom.as_slice(),
-    );
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("alpha-lumo.cube"), "").unwrap();
     std::fs::write(dir.path().join("homo-1.cube"), "").unwrap();
     let positions = &frame.positions_angstrom;
     let list = names(&["HOMO", "LUMO"]);
     // Only the names this shell writes are checked.
-    assert!(preflight(dir.path(), &list, None, positions, false).is_ok());
+    assert!(preflight(dir.path(), &list, None, false, positions, false).is_ok());
     assert_eq!(
-        preflight(dir.path(), &list, None, positions, true),
+        preflight(dir.path(), &list, None, false, positions, true),
         Err(format!(
             "{} already exists",
             dir.path().join("alpha-lumo.cube").display()
         ))
     );
     // MO 4 is the HOMO−1: known only after the run.
-    assert!(preflight(dir.path(), &names(&["HOMO", "4"]), None, positions, false).is_ok());
-    assert_eq!(
-        write(
+    assert!(
+        preflight(
             dir.path(),
-            atoms,
+            &names(&["HOMO", "4"]),
+            None,
+            false,
+            positions,
+            false
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        orbital_cubes(
+            dir.path(),
+            &frame,
             &orbitals,
             &names(&["HOMO", "4"]),
             Some(0.5),
@@ -272,25 +297,44 @@ fn without_hard_links_cubes_move_in_after_a_check() {
 #[test]
 fn the_estimate_is_near_the_written_size() {
     let (orbitals, frame) = molden("molden5.7_water_mp2.molden");
-    let atoms = (
-        frame.numbers.as_slice(),
-        frame.positions_angstrom.as_slice(),
-    );
     let list = names(&["HOMO", "LUMO"]);
     let dir = tempfile::tempdir().unwrap();
-    let estimate = preflight(dir.path(), &list, None, atoms.1, false).unwrap();
+    let estimate = preflight(
+        dir.path(),
+        &list,
+        None,
+        false,
+        &frame.positions_angstrom,
+        false,
+    )
+    .unwrap();
     // Huge coordinates cap at the most a cube holds instead of overflowing.
     assert_eq!(
-        preflight(dir.path(), &list, None, &[[0.; 3], [1e300; 3]], false),
+        preflight(
+            dir.path(),
+            &list,
+            None,
+            false,
+            &[[0.; 3], [1e300; 3]],
+            false
+        ),
         Ok(2 * MAX_VALUES * 73 / 6)
     );
     assert_eq!(
-        preflight(dir.path(), &list, None, atoms.1, true).unwrap(),
+        preflight(
+            dir.path(),
+            &list,
+            None,
+            false,
+            &frame.positions_angstrom,
+            true
+        )
+        .unwrap(),
         2 * estimate
     );
-    write(
+    orbital_cubes(
         dir.path(),
-        atoms,
+        &frame,
         &orbitals,
         &list,
         None,
@@ -318,12 +362,15 @@ fn the_default_spacing_fits_the_app_reader() {
         .iter()
         .map(|p| p.map(|x| x * 40.))
         .collect();
-    let atoms = (frame.numbers.as_slice(), spread.as_slice());
+    let frame = Frame {
+        positions_angstrom: spread,
+        ..frame
+    };
     let dir = tempfile::tempdir().unwrap();
     let [cube] = <[Cube; 1]>::try_from(
-        write(
+        orbital_cubes(
             dir.path(),
-            atoms,
+            &frame,
             &orbitals,
             &names(&["HOMO-1"]),
             None,
@@ -344,4 +391,277 @@ fn the_default_spacing_fits_the_app_reader() {
     assert!(cube.points.iter().map(|n| n + 2).product::<usize>() <= MAX_FIXED_SAMPLES);
     let read = crate::qcread::cube::read(&cube.file, text(dir.path(), &cube).as_bytes()).unwrap();
     assert_eq!(read.fields[0].data().lattice.size, cube.points);
+}
+
+/// A GFN2-xTB fixture from [`xtb_esp_fixtures`]: the frame and every occupied row.
+fn xtb_fixture(name: &str) -> (Orbitals, Frame) {
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        frame: Frame,
+        orbitals: Orbitals,
+    }
+    let path = format!("{PYSCF_FIXTURES}/{name}.json");
+    let fixture: Fixture = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    (fixture.orbitals, fixture.frame)
+}
+
+const PYSCF_FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/io/tests/fixtures/pyscf-esp"
+);
+
+/// `--esp` output read back as the app reads cubes: one lattice, the geometry, the
+/// field kinds from the comments, the sample order, and the electrons it holds.
+fn check_esp_cubes(dir: &Path, frame: &Frame, orbitals: &Orbitals, grid: &EspGrid, electrons: f64) {
+    let read = |file: &str| {
+        crate::qcread::cube::read(file, &std::fs::read(dir.join(file)).unwrap()).unwrap()
+    };
+    let (density, esp) = (read(DENSITY_FILE), read(ESP_FILE));
+    assert_eq!(density.geometry.numbers, frame.numbers);
+    for (read, written) in density
+        .geometry
+        .positions_angstrom
+        .iter()
+        .zip(&frame.positions_angstrom)
+    {
+        assert!(read.iter().zip(written).all(|(a, b)| (a - b).abs() < 1e-5));
+    }
+    let (density, esp) = (density.fields[0].data(), esp.fields[0].data());
+    assert_eq!((density.kind, esp.kind), (Kind::Density, Kind::Potential));
+    assert_eq!(density.lattice, esp.lattice);
+    assert_eq!(density.lattice.size, grid.points);
+    let step = grid.spacing_bohr * ANGSTROM_PER_BOHR;
+    assert!((density.lattice.axes[0][0] - step).abs() < 1e-5);
+    let held =
+        density.values.iter().map(|&v| f64::from(v)).sum::<f64>() * grid.spacing_bohr.powi(3);
+    assert!(
+        (held - electrons).abs() < 2e-3 * electrons,
+        "{held} of {electrons} electrons"
+    );
+    // Nodes in sample order, first axis fastest, against the potential itself.
+    let [nx, ny, nz] = grid.points;
+    let nodes = [
+        0,
+        nx - 1,
+        nx * ny * nz - 1,
+        nx / 2 + nx * (ny / 2 + ny * (nz / 2)),
+        7 + nx * (3 + ny * 5),
+    ];
+    let points: Vec<_> = nodes
+        .iter()
+        .map(|&i| {
+            esp.lattice
+                .point([i % nx, i / nx % ny, i / (nx * ny)].map(|n| n as f64))
+                .map(|v| v / ANGSTROM_PER_BOHR)
+        })
+        .collect();
+    let canceled = AtomicBool::new(false);
+    let expected = Potential::new(frame, orbitals, &canceled)
+        .unwrap()
+        .values(&points, 1, &canceled, &|_| {})
+        .unwrap();
+    for (&i, expected) in nodes.iter().zip(expected) {
+        let written = f64::from(esp.values[i]);
+        assert!(
+            (written - expected).abs() <= 1e-5 * expected.abs() + 1e-9,
+            "node {i}: {written} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn esp_writes_the_density_and_its_potential_on_one_lattice() {
+    let (orbitals, frame) = xtb_fixture("water-gfn2");
+    let dir = tempfile::tempdir().unwrap();
+    let mut err = Vec::new();
+    let (cubes, grid) = write(
+        &request(dir.path(), &[], Some(0.3), true),
+        &frame,
+        &orbitals,
+        2,
+        "GFN2-xTB",
+        &mut err,
+    )
+    .unwrap();
+    assert!(cubes.is_empty());
+    assert_eq!(listing(dir.path()), ["density.cube", "esp.cube"]);
+    let grid = grid.unwrap();
+    assert_eq!(grid.spacing_bohr, 0.3);
+    // Eight valence electrons: xTB keeps O 1s in the core.
+    check_esp_cubes(dir.path(), &frame, &orbitals, &grid, 8.);
+    let head = |file| {
+        std::fs::read_to_string(dir.path().join(file))
+            .unwrap()
+            .lines()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(
+        head(DENSITY_FILE),
+        "ReShiki GFN2-xTB electron density\nbohr^-3 spin-summed valence electrons"
+    );
+    assert_eq!(
+        head(ESP_FILE),
+        "ReShiki GFN2-xTB electrostatic potential\nhartree/e from the nuclei and spin-summed valence electrons"
+    );
+    let err = String::from_utf8(err).unwrap();
+    assert!(
+        err.ends_with("reshiki: electrostatic potential 100%\n"),
+        "{err}"
+    );
+}
+
+/// An open shell sums both spins into one density, next to its α and β orbitals.
+#[test]
+fn an_open_shell_esp_sums_both_spins() {
+    let (orbitals, frame) = xtb_fixture("methyl-gfn2");
+    let dir = tempfile::tempdir().unwrap();
+    let (cubes, grid) = write(
+        &request(dir.path(), &names(&["HOMO"]), Some(0.3), true),
+        &frame,
+        &orbitals,
+        2,
+        "GFN2-xTB",
+        &mut std::io::sink(),
+    )
+    .unwrap();
+    assert_eq!(cubes.len(), 2);
+    assert_eq!(
+        listing(dir.path()),
+        [
+            "alpha-homo.cube",
+            "beta-homo.cube",
+            "density.cube",
+            "esp.cube"
+        ]
+    );
+    check_esp_cubes(dir.path(), &frame, &orbitals, &grid.unwrap(), 7.);
+}
+
+#[test]
+fn esp_cubes_never_replace_a_file() {
+    let (orbitals, frame) = xtb_fixture("water-gfn2");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(ESP_FILE), "").unwrap();
+    let exists = Err(format!(
+        "{} already exists",
+        dir.path().join(ESP_FILE).display()
+    ));
+    assert_eq!(
+        preflight(
+            dir.path(),
+            &[],
+            None,
+            true,
+            &frame.positions_angstrom,
+            false
+        )
+        .map(|_| ()),
+        exists
+    );
+    assert!(
+        preflight(
+            dir.path(),
+            &[],
+            None,
+            false,
+            &frame.positions_angstrom,
+            false
+        )
+        .is_ok()
+    );
+    // Written anyway, the pair is refused as it links in, and the orbital before it goes.
+    let written = write(
+        &request(dir.path(), &names(&["HOMO"]), Some(0.5), true),
+        &frame,
+        &orbitals,
+        1,
+        "test",
+        &mut std::io::sink(),
+    );
+    assert_eq!(written.map(|_| ()), exists);
+    assert_eq!(listing(dir.path()), ["esp.cube"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join(ESP_FILE)).unwrap(),
+        ""
+    );
+}
+
+/// Writes the GFN2-xTB fixtures for the ESP tests and the PySCF references:
+/// `RESHIKI_INCHI_HELPER=target/debug/reshiki cargo test --features xtb --bin reshiki
+/// -- --ignored xtb_esp_fixtures`, then `uv run --no-build
+/// scripts/esp_pyscf_reference.py`.
+#[cfg(feature = "xtb")]
+#[test]
+#[ignore = "Needs the desktop helper in RESHIKI_INCHI_HELPER and rewrites fixtures"]
+fn xtb_esp_fixtures() {
+    use reshiki_xtb_worker::{
+        client::{Cancel, Limits, Session},
+        protocol::{Compute, Method, Open, OrbitalOutput, Units},
+    };
+    let worker = std::env::var_os("RESHIKI_INCHI_HELPER").unwrap();
+    std::fs::create_dir_all(PYSCF_FIXTURES).unwrap();
+    for (name, xyz, uhf) in [
+        (
+            "water-gfn2",
+            "3\n\nO 0 0 0.1173\nH 0 0.7572 -0.4692\nH 0 -0.7572 -0.4692\n",
+            0,
+        ),
+        (
+            "methyl-gfn2",
+            "4\n\nC 0 0 0\nH 1.079 0 0\nH -0.5395 0.93444 0\nH -0.5395 -0.93444 0\n",
+            1,
+        ),
+    ] {
+        let geometry = super::super::calc::xyz(xyz.as_bytes()).unwrap();
+        let (limits, cancel) = (Limits::default(), Cancel::default());
+        let (mut session, _) = Session::start(Path::new(&worker), limits, &cancel).unwrap();
+        session
+            .open(
+                &Open {
+                    numbers: geometry.numbers.clone(),
+                    positions: geometry.positions.clone(),
+                    units: Units::Angstrom,
+                    charge: 0,
+                    uhf: Some(uhf),
+                    method: Method::Gfn2,
+                    conventions: Default::default(),
+                    solvent: None,
+                    scf: Default::default(),
+                    gfnff: None,
+                    threads: 1,
+                    heap_bytes: limits.heap_bytes,
+                },
+                &cancel,
+            )
+            .unwrap();
+        let computed = session
+            .compute(
+                &Compute {
+                    orbitals: OrbitalOutput::All,
+                    ..Compute::default()
+                },
+                &cancel,
+            )
+            .unwrap();
+        session.close(&cancel).unwrap();
+        let frame = Frame {
+            numbers: geometry.numbers,
+            positions_angstrom: geometry.positions,
+            isotopes: vec![],
+            masses_amu: vec![],
+            charge: 0,
+            multiplicity: uhf + 1,
+            drawing_atoms: vec![],
+        };
+        let orbitals = computed.orbitals.unwrap();
+        orbitals.validate(&frame).unwrap();
+        let json = serde_json::json!({ "frame": frame, "orbitals": orbitals });
+        std::fs::write(
+            format!("{PYSCF_FIXTURES}/{name}.json"),
+            serde_json::to_string_pretty(&json).unwrap() + "\n",
+        )
+        .unwrap();
+    }
 }

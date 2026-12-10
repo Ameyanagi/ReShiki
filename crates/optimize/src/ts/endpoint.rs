@@ -65,6 +65,20 @@ pub fn bonds_at_most(
     Ok(result)
 }
 
+/// Whether hydrogen `h` (an index into `numbers`) sits nearer `acceptor`
+/// than `donor`, each distance over that pair's covalent radii. Bohr.
+pub fn nearer_acceptor(
+    numbers: &[u8],
+    positions: &[f64],
+    [donor, h, acceptor]: [usize; 3],
+) -> bool {
+    let relative = |atom: usize| {
+        distance(positions, h, atom)
+            / (covalent_radius(numbers[h]) + covalent_radius(numbers[atom]))
+    };
+    relative(acceptor) < relative(donor)
+}
+
 fn validate_input(numbers: &[u8], positions: &[f64]) -> Result<(), TsError> {
     if numbers.iter().any(|z| !(1..=118).contains(z)) {
         return Err(TsError::Invalid("atomic numbers must be in 1..=118".into()));

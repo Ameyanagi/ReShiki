@@ -29,6 +29,8 @@ pub(super) fn connected_report(launch: &Launch) -> job::Report {
                 1 => 1.008,
                 6 => 12.011,
                 8 => 15.999,
+                17 => 35.45,
+                35 => 79.904,
                 _ => unreachable!(),
             })
             .collect();

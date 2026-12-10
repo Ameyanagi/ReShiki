@@ -212,7 +212,7 @@ pub fn target_stereo_note(
     selected_smiles: impl Fn(&Document, &[u64]) -> Option<String>,
 ) -> Option<&'static str> {
     let (target, note) = match shape {
-        (1, 1 | 2) => (
+        (1, 1 | 2) | (2, 2) => (
             &reaction.products,
             "Stereochemistry of the drawn product is not checked; compare it with the result.",
         ),

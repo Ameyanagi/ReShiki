@@ -387,13 +387,19 @@ impl App {
         reaction: &Reaction,
         answer: ReactionAnswer<'_>,
     ) -> Option<EnergyProfile> {
-        let search = answer.result.map(Arc::as_ref).zip(answer.search_energies);
-        reaction_profile::resolved_profile(
+        reaction_profile::arrow_profile(
             doc,
             reaction,
-            search,
-            answer.stale,
-            answer.batch.as_ref(),
+            reaction_profile::Answer {
+                search: answer.result.map(Arc::as_ref),
+                stale: answer.stale,
+                refined_kcal: answer
+                    .presentation
+                    .as_ref()
+                    .and_then(|view| view.refined_kcal),
+                batch: answer.batch.as_ref(),
+            },
+            self.xtb_species_batches(doc, reaction.arrow),
             || self.xtb_reaction_label(reaction.arrow).endpoint_names(),
             self.appearance.energy_unit,
         )
@@ -421,36 +427,48 @@ impl App {
         false
     }
 
+    /// After a species batch on `arrow`: its energies saved with the searches
+    /// it answers and the placed profile refreshed, joining the last
+    /// species' Undo step when `continuing`.
     pub(super) fn xtb_follow_energy_batch_profile(
         &mut self,
         arrow: u64,
         unverified_searches: &[Weak<CalcResult>],
+        continuing: bool,
     ) {
         let doc = &self.tab.doc;
-        let Some(batch) = self.xtb_resolve_reaction(doc, arrow, None).batch else {
+        let answer = self.xtb_resolve_reaction(doc, arrow, None);
+        let Some(batch) = &answer.batch else {
             return;
         };
         let mut next = doc.clone();
-        let save_error = batch
+        let mut save_error = batch
             .record_for_searches(&mut next.science, unverified_searches)
             .err();
+        // A current 2→2 search whose reference these species now are saves
+        // them, so a reopened drawing gives the card the same barrier as the
+        // profile.
+        for (search, batch) in reshiki::reaction_energy::separated_updates(
+            doc,
+            arrow,
+            |result| self.xtb_ts_result_stale_in(doc, result),
+            |result| self.xtb_separated_batch(doc, arrow, result),
+        ) {
+            if let Err(reason) = batch.record_separated(&mut next.science, search) {
+                save_error.get_or_insert(reason);
+            }
+        }
+        // Through the resolver, so a placed 2→2 profile keeps its saddle
+        // when these species are not its reference.
         let reset = reaction_profile::linked_reaction(doc, arrow).is_some_and(|reaction| {
-            reaction_profile::refresh_arrow(
-                &mut next,
-                reaction_profile::from_endpoints(
-                    doc,
-                    &reaction,
-                    &batch,
-                    self.xtb_reaction_label(arrow).endpoint_names(),
-                    self.appearance.energy_unit,
-                ),
-            )
+            self.xtb_resolved_profile(doc, &reaction, answer)
+                .is_some_and(|fresh| reaction_profile::refresh_arrow(&mut next, fresh))
         });
         if next != *doc {
             let status = self.status.clone();
             self.xtb_follow_results(&next);
             let before = std::mem::replace(&mut self.tab.doc, next);
-            self.changed(before);
+            self.changed_continuing(before, continuing);
             if !self.error {
                 self.status = status;
                 if reset {

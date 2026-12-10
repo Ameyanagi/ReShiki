@@ -129,7 +129,7 @@ pub(crate) struct Palette {
     picks: RefCell<Vec<(PickKey, Option<usize>)>>,
     hovered_bond: Option<hover::Preview>,
     /// The reaction and its species calculation level, if the overview has one.
-    reaction_energy: Option<(u64, Option<Level>)>,
+    pub(super) reaction_energy: Option<(u64, Option<Level>)>,
 }
 
 struct Step {
@@ -444,6 +444,39 @@ impl App {
         }
         let energy = self.xtb_path_endpoint_energy(result)?;
         Some((shown, energy))
+    }
+
+    /// The reaction ΔE and ΔG the results panel shows from a search while no
+    /// species summary does, with the line that names them. A 2→2 search
+    /// gives them from the separated species, as its card does, not from
+    /// the encounter complexes at the path's ends.
+    pub(super) fn xtb_palette_path_reaction(
+        &self,
+        arrow: u64,
+    ) -> Option<(Shown<'_>, f64, Option<f64>, String)> {
+        let (shown, energy) = self.xtb_palette_path_energy(arrow)?;
+        let result = &shown.stored.result;
+        let (energy, gibbs, line) = match self.xtb_separated_reaction(arrow) {
+            Some(totals) => (
+                totals.energy,
+                totals.gibbs,
+                format!("{} · separated species", totals.level.label()),
+            ),
+            // Named as on the card, which gives a reaction between
+            // complexes as from the optimized complex.
+            None => {
+                let mut line = format!(
+                    "{} · {}",
+                    ts::view::method_name(result),
+                    results::solvent(result)
+                );
+                if let Some(reference) = self.xtb_ts_reference(result, Some(arrow)) {
+                    line = format!("{line} · {reference}");
+                }
+                (energy, ts::view::reaction_gibbs_kcal(result), line)
+            }
+        };
+        Some((shown, energy, gibbs, line))
     }
 
     fn xtb_path_endpoint_energy(&self, result: &Arc<CalcResult>) -> Option<f64> {
@@ -1549,6 +1582,32 @@ impl App {
             index
         };
         let atoms = shown.atoms.to_vec();
+        // Step 0 of an optimization is its input: the level of the newest
+        // other optimization of these same atoms that produced those
+        // coordinates, if any.
+        let science = &self.tab.doc.science;
+        let settings = if index > 0 || super::conformers::is_search(&shown.stored.result) {
+            Some(shown.stored.result.settings.clone())
+        } else {
+            science
+                .results
+                .iter()
+                .rev()
+                .find(|stored| {
+                    stored.result.task == reshiki::qcdata::Task::Optimize
+                        && !Arc::ptr_eq(&stored.result, &shown.stored.result)
+                        && science
+                            .attachment(stored.attachment)
+                            .is_some_and(|link| link.atoms == atoms)
+                        && science.frame(&stored.result.frame).is_some_and(|end| {
+                            end.positions_angstrom.len() == positions.len()
+                                && end.positions_angstrom.iter().zip(&positions).all(|(a, b)| {
+                                    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
+                                })
+                        })
+                })
+                .map(|stored| stored.result.settings.clone())
+        };
         let frame = Frame {
             positions_angstrom: positions,
             ..(**shown.frame).clone()
@@ -1584,6 +1643,7 @@ impl App {
             self.xtb_set_result_status(format!("{error}; nothing applied"), true);
             return;
         }
+        ts::retag(&mut doc, &atoms, settings.as_ref());
         let before = std::mem::replace(&mut self.tab.doc, doc);
         self.changed(before);
         if !self.error {

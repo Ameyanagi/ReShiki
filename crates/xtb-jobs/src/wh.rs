@@ -119,6 +119,7 @@ pub fn calculate_charged(
     };
     let metadata = qc::TransitionStateRun {
         independent_endpoints: None,
+        separated_reactants_hartree: None,
         method: XtbMethod::Gfn2Xtb,
         arrow: Some(arrow),
         refined_from: None,

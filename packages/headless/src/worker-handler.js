@@ -30,7 +30,7 @@ export function createWorkerHandler(load, wasm, post) {
         fonts += 1;
       }
       const scene = sceneOperations.includes(data.operation);
-      if (!scene && !["convert", "renderSvg", "renderPng"].includes(data.operation)) {
+      if (!scene && !["convert", "renderSvg", "renderPng", "renderEsp"].includes(data.operation)) {
         throw new Error(`Unknown rendering operation ${data.operation}`);
       }
       const output = await (scene ? scenes : wasm)[data.operation](...data.args);

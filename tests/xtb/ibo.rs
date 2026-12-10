@@ -30,6 +30,14 @@ H -1.240500 2.148609 0.000000\n\
 H -2.481000 0.000000 0.000000\n\
 H -1.240500 -2.148609 0.000000\n\
 H 1.240500 -2.148609 0.000000\n";
+/// Neutral CeF₃: 85 electrons, but GFN2 keeps 55 core electrons on Ce, so the
+/// valence shell of 24 is closed (#1705).
+const CEF3: &str = "4\n\
+CeF3\n\
+Ce 0.000 0.000 0.000\n\
+F 2.150 0.000 0.000\n\
+F -1.075 1.862 0.000\n\
+F -1.075 -1.862 0.000\n";
 
 fn localize(xyz: &str, extra: &[&str]) -> Value {
     let dir = tempfile::tempdir().unwrap();
@@ -167,4 +175,18 @@ fn weights_use_the_scf_overlap_screening() {
             .sum();
         assert!((sum - 1.).abs() < 1e-6, "{extra:?}: {sum}");
     }
+}
+
+#[test]
+fn an_odd_core_closed_shell_localizes_into_lone_pairs_and_bonds() {
+    let result = localize(CEF3, &[]);
+    assert_eq!(
+        result["orbitals"]["core_electrons"],
+        serde_json::json!([55, 2, 2, 2])
+    );
+    let ibos = &result["ibos"];
+    let kinds = kinds(ibos);
+    assert_eq!(kinds.len(), 12, "24 valence electrons in closed pairs");
+    assert_eq!(kinds.iter().filter(|k| **k == "lone_pair").count(), 9);
+    assert_eq!(kinds.iter().filter(|k| **k == "sigma").count(), 3);
 }

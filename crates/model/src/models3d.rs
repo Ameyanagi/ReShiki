@@ -165,6 +165,44 @@ pub struct Hydrogen {
     pub xyz: [f32; 3],
 }
 
+/// The route and level a 2→2 search's encounter complex was placed for. A
+/// search reuses the complex only when both match; an empty route, once its
+/// geometry has no known level, matches none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncounterComplex {
+    /// Bonds formed and broken, as sorted pairs of frame atom indices.
+    pub form: Vec<[usize; 2]>,
+    pub break_: Vec<[usize; 2]>,
+    /// Moved hydrogens as (donor, hydrogen, acceptor) frame atom indices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hydrogen_moves: Vec<[usize; 3]>,
+    pub method: reshiki_qcdata::XtbMethod,
+    /// The ALPB solvent of the reactant geometries; none in the gas phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub solvent: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub free_energy: bool,
+}
+
+impl EncounterComplex {
+    /// Whether every index is one of `count` frame atoms, each pair is sorted
+    /// and listed once, and each move names three atoms and its own hydrogen.
+    fn indices_valid(&self, count: usize) -> bool {
+        let pairs = |pairs: &[[usize; 2]]| {
+            pairs.iter().all(|&[a, b]| a < b && b < count)
+                && pairs.windows(2).all(|w| w.first() < w.get(1))
+        };
+        let hydrogens: HashSet<_> = self.hydrogen_moves.iter().map(|&[_, h, _]| h).collect();
+        pairs(&self.form)
+            && pairs(&self.break_)
+            && hydrogens.len() == self.hydrogen_moves.len()
+            && self
+                .hydrogen_moves
+                .iter()
+                .all(|&[d, h, a]| d < count && h < count && a < count && d != h && h != a && d != a)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model3d {
     pub display: Display,
@@ -205,6 +243,9 @@ pub struct Model3d {
     /// Import decisions that affect the atoms shown, retained as provenance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Set on a 2→2 search's encounter complex: what it was placed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encounter: Option<EncounterComplex>,
     /// View rotation as a unit quaternion `[w, x, y, z]`.
     pub rotation: [f32; 4],
     /// Frame centre minus the molecule's 2D centre, in drawing units.
@@ -662,6 +703,7 @@ impl Model3d {
             linked_atoms,
             file_geometry: false,
             coordination_guess: false,
+            encounter: None,
             seed: 0,
             cell: None,
             sites: vec![],
@@ -1735,13 +1777,17 @@ fn placement_bounds(
 }
 
 /// The document version a drawing's models need: none without models,
-/// [`crate::document::COMPUTED_ESP`] for computed ESP surfaces,
+/// [`crate::document::ENCOUNTER_COMPLEXES`] for a 2→2 search's encounter
+/// complex, [`crate::document::COMPUTED_ESP`] for computed ESP surfaces,
 /// [`crate::document::CUBE_SURFACES`] for sampled cube fields,
 /// [`crate::document::MODEL_POLISH`] for generated chemistry or label settings,
 /// [`crate::document::ORTEP`] for thermal ellipsoid settings,
 /// [`crate::document::CRYSTALS`] for imported cells or sites, else
 /// [`crate::document::MODELS_3D`].
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
+    if models.iter().any(|model| model.encounter.is_some()) {
+        return Some(crate::document::ENCOUNTER_COMPLEXES);
+    }
     if models
         .iter()
         .filter_map(|model| model.volume.as_ref())
@@ -2157,6 +2203,9 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             || m.hydrogens
                 .iter()
                 .any(|h| !ids.contains(&h.parent) || !finite(&h.xyz))
+            || m.encounter
+                .as_ref()
+                .is_some_and(|complex| !complex.indices_valid(count))
             || !m.rotation.iter().all(|v| v.is_finite())
             || (norm - 1.).abs() > 1e-3
             || !m.offset.is_finite()

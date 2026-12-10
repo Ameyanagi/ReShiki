@@ -216,6 +216,10 @@ pub struct EnergyProfile {
     pub resting_source_key: Option<String>,
     pub linked: bool,
     pub method: String,
+    /// A 2→2 barrier from the encounter complex (kcal/mol), noted after the
+    /// method in the profile's unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encounter_barrier_kcal: Option<f64>,
     pub energy_kind: EnergyProfileKind,
     pub unit: EnergyUnit,
     pub states: Vec<EnergyProfileState>,
@@ -243,6 +247,7 @@ impl EnergyProfile {
             resting_source_key: None,
             linked: true,
             method,
+            encounter_barrier_kcal: None,
             energy_kind: EnergyProfileKind::Electronic,
             unit: EnergyUnit::default(),
             states,
@@ -549,6 +554,9 @@ impl EnergyProfile {
             || self.source.is_some_and(|id| id == 0 || id == u64::MAX)
             || self.method.len() > 128
             || self.method.chars().any(char::is_control)
+            || self
+                .encounter_barrier_kcal
+                .is_some_and(|x| !valid_energy(x))
             || !(2..=Self::MAX_STATES).contains(&self.states.len())
             || self.states.first().is_none_or(|s| {
                 s.kind != EnergyProfileStateKind::Reactant
@@ -1170,8 +1178,16 @@ impl Layout {
             layout.labels.extend(name);
         }
         layout.add_irc_end_labels();
-        let caption = (!profile.method.is_empty())
-            .then(|| Label::new(profile.method.clone(), Point::default(), em * 0.72));
+        let caption = match profile.encounter_barrier_kcal {
+            Some(barrier) => format!(
+                "{} · encounter-complex barrier {}",
+                profile.method,
+                profile.unit.format(barrier)
+            ),
+            None => profile.method.clone(),
+        };
+        let caption =
+            (!caption.is_empty()).then(|| Label::new(caption, Point::default(), em * 0.72));
         let leftmost_tick = axis - em * 0.25;
         let rightmost_bar = plot_left + plot_width - (slot - bar) / 2.;
         layout.fit_frame(g, plot_right, leftmost_tick, rightmost_bar, caption);

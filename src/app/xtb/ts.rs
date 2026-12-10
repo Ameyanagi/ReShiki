@@ -39,6 +39,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 pub(super) mod card;
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+use reshiki::ts_search::encounter;
 pub(super) mod energy;
 pub(in crate::app) mod export;
 pub(in crate::app) mod irc;
@@ -58,6 +60,40 @@ pub(in crate::app) mod wh;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 pub(super) use job::Event;
+
+/// After new coordinates from a calculation at `settings` are committed to
+/// `atoms`: each encounter complex they moved holds that level's geometry
+/// now. Every coordinate commit calls this. Coordinates no stored result
+/// made (`None`), such as a complex's placement, have no known level: the
+/// complex forgets its route, so no search reuses it, but its reactants
+/// still get models of their own.
+pub(super) fn retag(
+    doc: &mut Document,
+    atoms: &[Option<u64>],
+    settings: Option<&reshiki::qcdata::Settings>,
+) {
+    let level = match settings {
+        Some(reshiki::qcdata::Settings::Xtb(settings)) => Some(Level::of(settings)),
+        Some(_) => return,
+        None => None,
+    };
+    for model in doc.models.iter_mut().filter(|model| {
+        model.encounter.is_some() && atoms.iter().flatten().any(|&id| model.contains(id))
+    }) {
+        match (level, model.encounter.as_mut()) {
+            (Some(level), Some(complex)) => {
+                complex.method = level.method;
+                complex.solvent = level.solvent.map(str::to_owned);
+            }
+            (None, Some(complex)) => {
+                complex.form.clear();
+                complex.break_.clear();
+                complex.hydrogen_moves.clear();
+            }
+            (_, None) => {}
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -114,6 +150,10 @@ pub(super) struct Request {
     drawings: scheme::run::Drawings,
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     pub images: usize,
+    /// The encounter complex's moved hydrogens, (donor, hydrogen, acceptor)
+    /// frame indices, which the search moves as placed.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    placed_hydrogens: Vec<[usize; 3]>,
     retry: Option<Retry>,
 }
 
@@ -123,6 +163,23 @@ impl Request {
             method: self.method,
             solvent: self.solvent,
         }
+    }
+
+    /// A 2→2 search, which starts from the reactants' encounter complex.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn encounter(&self) -> bool {
+        self.plan.shape == (2, 2)
+    }
+
+    /// Whether `model`, launched as `frame`, is an encounter complex for
+    /// this search's route and level.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) fn encounter_fits(
+        &self,
+        model: &reshiki::models3d::Model3d,
+        frame: &reshiki::qcdata::Frame,
+    ) -> bool {
+        encounter::fits(model, &self.plan, self.level(), self.free_energy, frame)
     }
 
     pub(super) fn refined_from(&self) -> Option<TransitionStateId> {
@@ -779,14 +836,16 @@ impl App {
         images: usize,
         (charge, unpaired): (i32, u32),
         (free_energy, endpoint_fallback): (bool, Option<Vec<energy::Species>>),
-        retry: Option<Retry>,
+        (retry, accepted): (Option<Retry>, Option<Level>),
     ) -> Task<Message> {
         if !super::available() || !self.xtb_can_start() {
             return Task::none();
         }
-        // g-xTB refinement keeps its source search's solvent. Other retries
-        // run at the drawing's level, as the card names it; a saved path is
-        // reused only at its own level (`xtb_ts_retry_path`).
+        // g-xTB refinement keeps its source search's solvent. A 2→2 search
+        // runs at the level its species were accepted at, even if the
+        // drawing's level changed while they ran. Other runs use the
+        // drawing's level, as the card names it; a saved path is reused only
+        // at its own level (`xtb_ts_retry_path`).
         let level = match retry {
             Some(Retry::Gxtb(parent)) => {
                 let solvent = self.xtb_ts_source(arrow, parent).and_then(|stored| {
@@ -800,7 +859,7 @@ impl App {
                     solvent,
                 }
             }
-            _ => self.xtb_level(),
+            _ => accepted.unwrap_or_else(|| self.xtb_level()),
         };
         if level::Use::Barrier.refusal(level.method).is_some() {
             // Direct runs skip the sheet that greys the method.
@@ -876,6 +935,7 @@ impl App {
                 plan: search.plan,
                 drawings: search.drawings,
                 images: search.images,
+                placed_hydrogens: search.placed_hydrogens,
                 retry,
             }),
         })
@@ -889,7 +949,7 @@ impl App {
         _images: usize,
         _electronic_state: (i32, u32),
         _options: (bool, Option<Vec<energy::Species>>),
-        _retry: Option<Retry>,
+        _run: (Option<Retry>, Option<Level>),
     ) -> Task<Message> {
         Task::none()
     }
@@ -954,6 +1014,47 @@ impl App {
         })
     }
 
+    /// Build a 2→2 search's encounter complex from the reactants' optimized
+    /// geometries at its level and start from it. The complex joins the
+    /// drawing with the result, in the same Undo step.
+    pub(super) fn xtb_ts_encounter(&mut self) -> Task<Message> {
+        let built = self
+            .xtb_live_ts()
+            .ok_or_else(|| "the search stopped".to_owned())
+            .and_then(|live| {
+                let request = &live.request;
+                let reactants = self
+                    .tab
+                    .xtb
+                    .energy_state
+                    .reactant_frames(&self.tab.doc, request.arrow, request.level())
+                    .ok_or("the reactants have no optimized geometry at this level")?;
+                encounter::model(
+                    &self.tab.doc,
+                    &reactants,
+                    &request.plan,
+                    request.level(),
+                    request.free_energy,
+                )
+            });
+        match built {
+            Ok(model) => {
+                let model =
+                    reshiki::calculation_model::CalculationModel::new(&self.tab.doc, model, None);
+                if let Some(run) = &mut self.tab.xtb.run {
+                    run.generated = Some(model);
+                }
+                self.xtb_launch()
+            }
+            Err(error) => {
+                self.xtb_fail(state::Failure::Other(format!(
+                    "Can't build the encounter complex: {error}"
+                )));
+                Task::none()
+            }
+        }
+    }
+
     pub(super) fn xtb_ts_start(&mut self, launch: reshiki::science::Launch) -> Task<Message> {
         let Some(live) = self.xtb_live_ts() else {
             return Task::none();
@@ -998,6 +1099,71 @@ impl App {
         self.status = run.status();
         self.error = false;
         task
+    }
+
+    /// After a 2→2 search on `arrow` is stored: the separated-species
+    /// energies at `level` were calculated for it.
+    pub(super) fn xtb_link_encounter_search(&mut self, arrow: u64, level: Level) {
+        let Some(stored) = self
+            .tab
+            .doc
+            .science
+            .results
+            .last()
+            .filter(|_| review::two_to_two(&self.tab.doc, arrow))
+        else {
+            return;
+        };
+        if saved_search(&stored.result).and_then(|search| search.arrow) != Some(arrow) {
+            return;
+        }
+        let result = Arc::clone(&stored.result);
+        self.tab.xtb.energy_state.link_search(arrow, level, &result);
+        // Saved with the search, so a reopened drawing keeps the separated
+        // reference; a placed profile now reads from it. Both join the
+        // search's Undo step.
+        let mut next = self.tab.doc.clone();
+        if let Some(batch) = self.xtb_separated_batch(&next, arrow, &result) {
+            if let Err(reason) = batch.record_separated(&mut next.science, &result) {
+                self.status =
+                    format!("Could not save the reaction energy with the drawing. {reason}");
+                self.error = true;
+            }
+            self.xtb_follow_results(&next);
+        }
+        if self.xtb_refresh_reaction_profile(&mut next, arrow, None) {
+            self.note_profile_zero_reset();
+        }
+        if next != self.tab.doc {
+            let before = std::mem::replace(&mut self.tab.doc, next);
+            self.changed_continuing(before, true);
+        }
+    }
+
+    /// Before a 2→2 search starts on `atom`'s model: the hydrogens its
+    /// encounter complex was placed for, which the search moves.
+    pub(super) fn xtb_ts_take_placed_hydrogens(
+        &mut self,
+        atom: u64,
+        frame: &reshiki::qcdata::Frame,
+    ) {
+        let tab = &mut self.tab;
+        let Some(run) = tab.xtb.run.as_mut() else {
+            return;
+        };
+        let Some(live) = run.ts.as_mut() else {
+            return;
+        };
+        let models = run
+            .generated
+            .as_ref()
+            .map(reshiki::calculation_model::CalculationModel::model)
+            .into_iter()
+            .chain(tab.doc.models.iter().filter(|model| model.contains(atom)));
+        live.request.placed_hydrogens =
+            encounter::placed_hydrogens(models, frame, |model, frame| {
+                live.request.encounter_fits(model, frame)
+            });
     }
 
     pub(super) fn xtb_ts_event(&mut self, serial: u64, event: Event) -> Task<Message> {
@@ -1083,6 +1249,10 @@ impl App {
                 let has_discovered_path = session.discovered_path.is_some();
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));
+                // A result held for review links when it is applied.
+                if !matches!(self.tab.xtb.outcome, Some(super::Outcome::Review(_))) {
+                    self.xtb_link_encounter_search(request.arrow, level);
+                }
                 let orbitals = self.xtb_queue_orbitals(paths, Some(request.arrow));
                 // The path may start from a reactive conformer. When the search
                 // could not verify a barrier, calculate the requested endpoint
@@ -1111,7 +1281,7 @@ impl App {
                             endpoint_task,
                             Some(reason),
                             level,
-                            search,
+                            (search, None),
                         ),
                     ]);
                 }
@@ -1146,7 +1316,7 @@ impl App {
                         task,
                         Some(reason),
                         level,
-                        None,
+                        (None, None),
                     );
                 }
                 return Task::none();

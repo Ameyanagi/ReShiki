@@ -446,6 +446,8 @@ mod presentation_tests {
         let ui = ViewHarness::new().await.at_width(330.);
         let both = ui.inspect(crate::app::xtb::ts::card::linked_barriers(
             [&source, &Arc::new(gxtb_result())],
+            [None, None],
+            false,
             EnergyUnit::KjPerMol,
         ));
         for expected in [
@@ -474,6 +476,8 @@ mod presentation_tests {
         let refined = Arc::new(refined);
         let view = ui.inspect(crate::app::xtb::ts::card::linked_barriers(
             [&source, &refined],
+            [None, None],
+            false,
             EnergyUnit::KcalPerMol,
         ));
         assert!(view.texts.iter().any(|text| text == "GFN2-xTB Barrier ΔE‡"));
@@ -542,6 +546,7 @@ mod presentation_tests {
         });
         let search = TransitionStateRun {
             independent_endpoints: None,
+            separated_reactants_hartree: None,
             method: Default::default(),
             refined_from: None,
             irc: None,

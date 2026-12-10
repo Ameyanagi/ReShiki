@@ -230,6 +230,7 @@ fn stage<'a>(
             same_source: true,
             segments: &[],
             energy_arrow: Some(arrow),
+            withheld: false,
         },
     )
     .unwrap()

@@ -751,6 +751,114 @@ fn balanced_nitro_reduction_calculates_energy_without_a_sheet_on_both_runs() {
     }
 }
 
+/// A rerun in which only the added H₂ is calculated stores no result: the
+/// profile update it brings is its own Undo step, not part of the edit
+/// before it.
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[test]
+fn an_added_hydrogen_alone_does_not_join_the_edit_before_it() {
+    use crate::app::xtb::{run::Event, tests};
+    let (doc, arrow) = nitro_reduction("H2, Pd/C", true);
+    let mut app = app(doc, arrow);
+    calculate_hydrogenation(&mut app, arrow);
+    for _ in 0..5 {
+        if !app.xtb_running() {
+            break;
+        }
+        finish_fake_energy_term(&mut app);
+    }
+    let _ = app.update(Message::Xtb(XtbAction::Ts(TsAction::PlaceEnergyProfile(
+        Some(arrow),
+    ))));
+    let placed = |app: &App| {
+        let graphic = app.tab.doc.graphics.last().unwrap();
+        graphic.energy_profile.clone().expect("a placed profile")
+    };
+    let before = placed(&app);
+    let unedited = app.tab.doc.clone();
+    app.tab.doc.add_atom("O", Point::new(0., 300.));
+    app.changed(unedited);
+    let edited = app.tab.doc.clone();
+    calculate_hydrogenation(&mut app, arrow);
+    let run = app.tab.xtb.run.as_ref().expect(&app.status);
+    let positions = run
+        .launch
+        .as_ref()
+        .unwrap()
+        .frame
+        .positions_angstrom
+        .clone();
+    assert_eq!(positions.len(), 2, "only H₂ runs");
+    let mut report = tests::optimization(&positions, &positions);
+    report.energy -= 0.01;
+    report.computed.energy -= 0.01;
+    tests::event(&mut app, Event::Done(Ok(Arc::new(report))));
+    assert!(!app.xtb_running(), "{}", app.status);
+    assert_ne!(placed(&app), before, "the profile follows the new H₂");
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, edited, "{}", app.status);
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+/// A 2→2 step whose bond changes all stay inside one reactant, as an allyl
+/// bromide 1,3-shift beside a spectator chloride, is refused on the review
+/// sheet before any species runs: no encounter complex can join them.
+#[test]
+fn a_two_to_two_review_refuses_reactants_that_never_bond() {
+    let mut doc = Document::default();
+    let mut side = |offset: f32, bonds: &[(usize, usize, u8)]| {
+        let atoms: Vec<_> = [
+            ("C", 0., 0.),
+            ("C", 30., 0.),
+            ("C", 60., 0.),
+            ("Br", 30., 30.),
+        ]
+        .into_iter()
+        .zip([1, 2, 3, 5])
+        .map(|((element, x, y), map)| {
+            let id = doc.add_atom(element, Point::new(offset + x, y));
+            doc.atom_mut(id).unwrap().map_num = map;
+            id
+        })
+        .collect();
+        for &(a, b, order) in bonds {
+            doc.add_bond(atoms[a], atoms[b], order, "plain");
+        }
+        let chloride = doc.add_atom("Cl", Point::new(offset + 90., 0.));
+        let atom = doc.atom_mut(chloride).unwrap();
+        atom.map_num = 4;
+        atom.charge = -1;
+        [atoms, vec![chloride]].map(|atoms| Participant {
+            atoms,
+            coefficient: 1,
+        })
+    };
+    let reactants = side(-200., &[(0, 1, 1), (1, 2, 2), (0, 3, 1)]);
+    let products = side(100., &[(0, 1, 2), (1, 2, 1), (2, 3, 1)]);
+    let arrow = doc.next_id();
+    doc.arrows.push(Arrow::new(
+        arrow,
+        Point::new(-40., 0.),
+        Point::new(40., 0.),
+        Default::default(),
+        Default::default(),
+    ));
+    let mut reaction = Reaction::new(arrow);
+    reaction.reactants = reactants.into();
+    reaction.products = products.into();
+    doc.reactions.push(reaction);
+    let mut app = app(doc, arrow);
+    calculate_hydrogenation(&mut app, arrow);
+    let dialog = app.tab.xtb.ts_review.as_ref().unwrap();
+    assert_eq!(
+        dialog.validate().unwrap_err(),
+        "A 2→2 search needs a bond forming between the two reactants"
+    );
+    let _ = app.update(send(Action::Accept));
+    assert!(!app.xtb_running());
+    assert!(!app.tab.xtb.energy_state.in_progress());
+}
+
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
 fn calculate_nitro_reduction_reports_missing_water_oxygen() {
@@ -1035,6 +1143,21 @@ fn unsupported_barrier_falls_back_to_energy_and_no_effective_output_blocks_calcu
     for atom in &mut doc.atoms {
         atom.element = if atom.map_num == 1 { "O" } else { "C" }.into();
         atom.charge = 0;
+    }
+    // A third molecule on each side: 3→3 has no barrier search.
+    for (product, x) in [(false, 44.), (true, 229.)] {
+        let ne = doc.add_atom("Ne", Point::new(x, 0.));
+        doc.atom_mut(ne).unwrap().map_num = 3;
+        let reaction = &mut doc.reactions[0];
+        let side = if product {
+            &mut reaction.products
+        } else {
+            &mut reaction.reactants
+        };
+        side.push(Participant {
+            atoms: vec![ne],
+            coefficient: 1,
+        });
     }
     for (energy, free) in [(false, false), (true, false), (false, true)] {
         let mut app = app(doc.clone(), arrow);
@@ -2130,7 +2253,7 @@ fn reviewed_charges_set_the_run_state_and_incompatible_unpaired_counts_block_it(
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
-fn imbalance_blocks_accept_and_two_to_two_allows_reaction_energy() {
+fn imbalance_blocks_accept_and_three_to_three_allows_reaction_energy() {
     let (doc, arrow) = ions(true);
     let mut blocked = app(doc, arrow);
     open(&mut blocked, Mode::Energy);
@@ -2149,6 +2272,20 @@ fn imbalance_blocks_accept_and_two_to_two_allows_reaction_energy() {
     for atom in &mut doc.atoms {
         atom.element = if atom.map_num == 1 { "O" } else { "C" }.into();
         atom.charge = 0;
+    }
+    for (x, product) in [(44., false), (229., true)] {
+        let n = doc.add_atom("N", Point::new(x, 0.));
+        doc.atom_mut(n).unwrap().map_num = 3;
+        let side = &mut doc.reactions[0];
+        let side = if product {
+            &mut side.products
+        } else {
+            &mut side.reactants
+        };
+        side.push(Participant {
+            atoms: vec![n],
+            coefficient: 1,
+        });
     }
     let mut app = app(doc, arrow);
     open(&mut app, Mode::TransitionState);
@@ -3548,6 +3685,7 @@ fn a_run_with_a_pinned_h_stays_fresh_on_the_same_drawing() {
     let chemistry = |role| super::super::endpoint_chemistry(&doc, reaction, role);
     let search = TransitionStateRun {
         independent_endpoints: None,
+        separated_reactants_hartree: None,
         method: Default::default(),
         refined_from: None,
         irc: None,
