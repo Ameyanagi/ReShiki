@@ -586,6 +586,64 @@ pub(super) fn preview_image(
     preview_model(doc, atoms, input, image).map(|_| ())
 }
 
+/// The drawing with one model of every launch atom in launch order: the
+/// drawing's own if it has one, else, for this preview only, one at the input
+/// geometry in place of any model of some of those atoms. A flat drawing, or
+/// a scan of two products, previews in 3D without changing the drawing.
+pub(super) fn with_launch_model<'a>(
+    doc: &'a Document,
+    atoms: &[Option<u64>],
+    input: &Frame,
+) -> Option<std::borrow::Cow<'a, Document>> {
+    use reshiki::models3d::{ForceField, Hydrogen, Model3d, Placed};
+    if doc
+        .models
+        .iter()
+        .any(|model| model.frame_sources() == atoms)
+    {
+        return Some(std::borrow::Cow::Borrowed(doc));
+    }
+    let point =
+        |i: usize| -> Option<[f32; 3]> { Some(input.positions_angstrom.get(i)?.map(|x| x as f32)) };
+    let drawn = atoms.iter().flatten().count();
+    let (mut placed, mut hydrogens, mut order) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, atom) in atoms.iter().enumerate() {
+        let xyz = point(i)?;
+        if let Some(id) = *atom {
+            order.push(placed.len());
+            placed.push(Placed { id, xyz });
+            continue;
+        }
+        // A hydrogen the drawing leaves implicit, on its nearest drawn atom.
+        let parent = atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(j, id)| {
+                let d: f32 = point(j)?
+                    .iter()
+                    .zip(&xyz)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum();
+                Some(((*id)?, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))?
+            .0;
+        order.push(drawn + hydrogens.len());
+        hydrogens.push(Hydrogen { parent, xyz });
+    }
+    let mut model = Model3d::new(doc, placed, hydrogens, ForceField::default());
+    // Hydrogens between drawn atoms, as in a scan of two products, keep their
+    // place in the frame.
+    if !order.iter().copied().eq(0..order.len()) {
+        model.frame_atom_order = order;
+    }
+    let mut doc = doc.clone();
+    doc.models
+        .retain(|old| !reshiki::calculation_model::models_overlap(&model, old));
+    doc.models.push(model);
+    Some(std::borrow::Cow::Owned(doc))
+}
+
 fn preview_model<'a>(
     doc: &'a mut Document,
     atoms: &[Option<u64>],

@@ -125,14 +125,15 @@ impl App {
         let start = path.ts_index.min(path.steps().checked_sub(1)?);
         let frame = path.frame(start)?;
         let doc = shown.atoms.iter().flatten().next().and_then(|&atom| {
-            let mut doc = super::super::preview(&self.tab.doc, atom, &frame.positions_angstrom)?;
+            let base = super::with_launch_model(&self.tab.doc, shown.atoms, shown.input)?;
+            let mut doc = super::super::preview(&base, atom, &frame.positions_angstrom)?;
             super::preview_endpoint_image(&mut doc, shown.atoms, shown.input, &frame).ok()?;
             if let Some(arrow) = shown.arrow {
                 let index = doc
                     .models
                     .iter()
                     .position(|m| m.linked_atoms.contains(&atom))?;
-                super::show_path_model(&self.tab.doc, &mut doc, index, arrow);
+                super::show_path_model(&base, &mut doc, index, arrow);
             }
             Some(doc)
         });
