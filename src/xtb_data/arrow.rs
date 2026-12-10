@@ -21,7 +21,7 @@ pub use crate::reactions::review::scheme::{
 };
 
 /// The arrow if the launch atoms still belong to one of its drawn endpoints,
-/// or to a 2→2 search's encounter complex of both reactants.
+/// or to a complex of both reactants or both products.
 pub fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<u64> {
     if !is_reaction_arrow(doc, arrow) {
         return None;
@@ -35,7 +35,9 @@ pub fn bound_arrow(doc: &Document, arrow: u64, atoms: &[Option<u64>]) -> Option<
                 .any(|participant| participant.atoms.contains(id))
         })
     };
-    let complex = reaction.reactants.len() == 2 && side(&reaction.reactants);
+    let complex = [&reaction.reactants, &reaction.products]
+        .into_iter()
+        .any(|molecules| molecules.len() == 2 && side(molecules));
     (complex
         || reaction
             .reactants

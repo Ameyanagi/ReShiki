@@ -289,13 +289,39 @@ fn prepare(
     if maps.is_empty() {
         return Err("The map has no forming bonds".into());
     }
+    // Each new bond joins the two reactants, and with two products each
+    // broken bond joins them, or neither side can be placed 3.6 Å apart.
+    let joins = |molecules: &[Vec<u64>], pair: [u32; 2]| {
+        let side = |m| {
+            molecules.iter().position(|ids| {
+                ids.iter()
+                    .any(|&id| doc.atom(id).is_some_and(|a| a.map_num == m))
+            })
+        };
+        matches!(pair.map(side), [Some(x), Some(y)] if x != y)
+    };
+    if !maps.iter().all(|&pair| joins(&parts, pair)) {
+        return Err("Orbitals along the path needs each new bond to join the two reactants".into());
+    }
+    if products.len() == 2
+        && !break_
+            .iter()
+            .map(|&(a, b)| Ok([map(a)?, map(b)?]))
+            .collect::<Result<Vec<_>, String>>()?
+            .into_iter()
+            .all(|pair| joins(&products, pair))
+    {
+        return Err(
+            "Orbitals along the path needs each broken bond to join the two products".into(),
+        );
+    }
     let mut loaded = Vec::new();
     for ids in &products {
         loaded.push(load(ids, &maps)?);
         check(cancel)?;
     }
-    let (mut product, halves) = match <[_; 2]>::try_from(loaded) {
-        Ok(halves) => (Species::joined(doc, &halves), Some(halves)),
+    let (mut product, split) = match <[_; 2]>::try_from(loaded) {
+        Ok(halves) => (Species::joined(doc, &halves), Some(halves[0].sites.len())),
         Err(mut one) => (one.pop().ok_or("Missing product")?, None),
     };
     let index = |m| {
@@ -315,10 +341,29 @@ fn prepare(
         .iter()
         .map(resolve)
         .collect::<Result<Vec<_>, String>>()?;
-    if let Some(halves) = &halves {
-        // Two products: met for the reverse reaction as a 2→2 search meets its
-        // reactants, then their breaking contacts set to 3.6 Å, as the
-        // reactants' forming contacts are below.
+    // Two products move apart until each broken bond is 3.6 Å long, as the
+    // reactants are placed below with each new bond 3.6 Å long.
+    let apart = split.map(|split| {
+        let contacts: Vec<_> = breaking
+            .iter()
+            .map(|&[a, b]| if a < split { [a, b] } else { [b, a] })
+            .collect();
+        move |xyz: &mut Vec<[f64; 3]>| -> Result<(), String> {
+            let mut v: Vec<_> = xyz.iter().copied().map(glam::DVec3::from).collect();
+            let approach = contacts
+                .iter()
+                .map(|&[a, b]| v[b] - v[a])
+                .sum::<glam::DVec3>()
+                .try_normalize()
+                .ok_or("Undefined approach direction")?;
+            geometry::separate(&mut v, &contacts, approach, |i| i < split)?;
+            *xyz = v.iter().map(|p| p.to_array()).collect();
+            Ok(())
+        }
+    });
+    if let (Some(split), Some(apart)) = (split, &apart) {
+        // They meet as for the reverse reaction, as a 2→2 search meets its
+        // reactants: each keeps the orientation that placement gives it.
         let pairs = |p: &[[usize; 2]]| p.iter().map(|&[a, b]| (a, b)).collect::<Vec<_>>();
         let bohr: Vec<_> = product
             .frame
@@ -330,7 +375,7 @@ fn prepare(
         let met = encounter_complex(
             &product.frame.numbers,
             &bohr,
-            halves[0].sites.len(),
+            split,
             &pairs(&breaking),
             &pairs(&forming),
         )
@@ -341,10 +386,7 @@ fn prepare(
             .iter()
             .map(|p| p.map(|x| x * ANGSTROM_PER_BOHR))
             .collect();
-        product.frame.positions_angstrom =
-            geometry::place(&mut product, [&halves[0], &halves[1]], &breaking)?;
-        // The placed complex is the scan's input geometry.
-        product.launch.frame = Arc::new(product.frame.clone());
+        apart(&mut product.frame.positions_angstrom)?;
     }
     let [first, second] = parts;
     let first = load(&first, &maps)?;
@@ -354,6 +396,12 @@ fn prepare(
 
     let optimized = product.frame.positions_angstrom.clone();
     let start = geometry::place(&mut product, [&first, &second], &forming)?;
+    if let Some(apart) = &apart {
+        // A mirror projection above may have moved the products a little.
+        apart(&mut product.frame.positions_angstrom)?;
+        // The placed products are the scan's input geometry.
+        product.launch.frame = Arc::new(product.frame.clone());
+    }
     let displacement = optimized
         .iter()
         .zip(&product.frame.positions_angstrom)
