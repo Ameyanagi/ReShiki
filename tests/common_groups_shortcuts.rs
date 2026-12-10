@@ -67,7 +67,6 @@ fn pi_ligands_keep_metal_focus_real_ring_chemistry_and_multicenter_targets()
 -> Result<(), Box<dyn std::error::Error>> {
     let mut doc = Document::default();
     let fe = doc.add_atom("Fe", Point::default());
-    doc.atom_mut(fe).ok_or("iron")?.charge = 2;
     let original = doc.clone();
     for count in 1..=2 {
         let (candidate, focus) = hotkeys::atom_edit(&doc, fe, "j", 42.).ok_or("Cp shortcut")??;
@@ -107,32 +106,16 @@ fn pi_ligands_keep_metal_focus_real_ring_chemistry_and_multicenter_targets()
         }
         doc = candidate;
     }
+    // Cp from `j` is an L2X neutral ligand: all ring carbons and neutral Fe
+    // stay uncharged, with no hidden balancing charges anywhere.
     assert_eq!(reshiki::attachments::composition(&doc)?.formula, "C10H10Fe");
     assert_eq!(doc.atoms.iter().map(|a| a.charge).sum::<i32>(), 0);
-    // Issue #317: two Cp⁻ on neutral Fe give neutral ferrocene with Fe²⁺.
-    // Every balancing charge is stored but hidden, so the drawing reads as
-    // plain ferrocene with no charge text on Fe or the Cp carbons.
-    let mut neutral = Document::default();
-    let iron = neutral.add_atom("Fe", Point::default());
-    for _ in 0..2 {
-        neutral = hotkeys::atom_edit(&neutral, iron, "j", 42.)
-            .ok_or("Cp shortcut")??
-            .0;
-        let fe = neutral.atom(iron).ok_or("iron")?;
-        assert!(fe.charge > 0 && fe.display.hide_charge);
-    }
-    assert_eq!(neutral.atom(iron).ok_or("iron")?.charge, 2);
-    assert_eq!(neutral.atoms.iter().map(|a| a.charge).sum::<i32>(), 0);
     assert!(
-        neutral
-            .atoms
+        doc.atoms
             .iter()
-            .filter(|a| a.charge != 0)
-            .all(|a| a.display.hide_charge)
+            .all(|a| a.charge == 0 && !a.display.hide_charge)
     );
-    let composition = reshiki::attachments::composition(&neutral)?;
-    assert_eq!(composition.formula, "C10H10Fe");
-    let texts: Vec<_> = reshiki::scene::primitives(&neutral)
+    let texts: Vec<_> = reshiki::scene::primitives(&doc)
         .into_iter()
         .filter_map(|p| match p {
             reshiki::scene::Primitive::Text { text, .. } => Some(text),
@@ -146,30 +129,54 @@ fn pi_ligands_keep_metal_focus_real_ring_chemistry_and_multicenter_targets()
             .all(|t| !t.contains(['+', '−', '-']) && !t.starts_with('2')),
         "{texts:?}"
     );
-    // Changing the balanced charge by hand (ferrocenium) shows it.
-    let (oxidized, _) = hotkeys::atom_edit(&neutral, iron, "+", 42.).ok_or("Charge key")??;
-    let fe = oxidized.atom(iron).ok_or("iron")?;
-    assert!(fe.charge == 3 && !fe.display.hide_charge);
-    let typed = atom_text::apply(&neutral, iron, "Fe3+", Mode::Auto)?;
-    let fe = typed.atom(iron).ok_or("iron")?;
-    assert!(fe.charge == 3 && !fe.display.hide_charge);
-    let mut symbol = neutral.atom(iron).ok_or("iron")?.clone();
+    // Changing the metal charge by hand gives ferrocenium (Fe+, net +1).
+    let (oxidized, _) = hotkeys::atom_edit(&doc, fe, "+", 42.).ok_or("Charge key")??;
+    let iron = oxidized.atom(fe).ok_or("iron")?;
+    assert!(iron.charge == 1 && !iron.display.hide_charge);
+    assert_eq!(oxidized.atoms.iter().map(|a| a.charge).sum::<i32>(), 1);
+    assert_eq!(
+        reshiki::attachments::composition(&oxidized)?.formula,
+        "C10H10Fe+"
+    );
+    let typed = atom_text::apply(&doc, fe, "Fe+", Mode::Auto)?;
+    let iron = typed.atom(fe).ok_or("iron")?;
+    assert!(iron.charge == 1 && !iron.display.hide_charge);
+    let mut symbol = doc.atom(fe).ok_or("iron")?.clone();
     reshiki::scientific::attach(
         &mut symbol,
         reshiki::scientific::SymbolKind::Plus,
         Point::default(),
     )?;
-    assert!(symbol.charge == 3 && !symbol.display.hide_charge);
-    // A charge the user entered and showed on the metal stays visible.
-    let mut shown = Document::default();
-    let anion = shown.add_atom("Fe", Point::default());
-    shown.atom_mut(anion).ok_or("anion")?.charge = -1;
-    let (shown, _) = hotkeys::atom_edit(&shown, anion, "j", 42.).ok_or("Cp shortcut")??;
-    let fe = shown.atom(anion).ok_or("anion")?;
-    assert_eq!(fe.charge, 0);
-    assert!(!fe.display.hide_charge);
-    // A charged Cp substituent keeps its own charge: the second Cp is still
-    // balanced on the metal, as it would be if the substituent came last.
+    assert!(symbol.charge == 1 && !symbol.display.hide_charge);
+    // A cationic metal keeps its entered charge when Cp ligands are added (ferrocenium).
+    let mut cation = Document::default();
+    let fe_plus = cation.add_atom("Fe", Point::default());
+    cation.atom_mut(fe_plus).ok_or("cation")?.charge = 1;
+    for _ in 0..2 {
+        cation = hotkeys::atom_edit(&cation, fe_plus, "j", 42.)
+            .ok_or("Cp shortcut")??
+            .0;
+    }
+    assert_eq!(cation.atom(fe_plus).ok_or("cation")?.charge, 1);
+    assert!(!cation.atom(fe_plus).ok_or("cation")?.display.hide_charge);
+    assert_eq!(cation.atoms.iter().map(|a| a.charge).sum::<i32>(), 1);
+    assert_eq!(
+        reshiki::attachments::composition(&cation)?.formula,
+        "C10H10Fe+"
+    );
+    // Pressing `j` on a non-metal creates a neutral L2X Cp ligand, NOT an anion.
+    let mut standalone = Document::default();
+    let c = standalone.add_atom("C", Point::default());
+    let (cp_only, _) = hotkeys::atom_edit(&standalone, c, "j", 42.).ok_or("Cp shortcut")??;
+    assert_eq!(cp_only.atoms.iter().map(|a| a.charge).sum::<i32>(), 0);
+    assert!(
+        cp_only
+            .atoms
+            .iter()
+            .all(|a| a.charge == 0 && !a.display.hide_charge)
+    );
+    assert_eq!(reshiki::attachments::composition(&cp_only)?.formula, "C5H5");
+    // A charged Cp substituent keeps its own charge without mutating the metal.
     let mut substituted = Document::default();
     let iron = substituted.add_atom("Fe", Point::default());
     substituted = hotkeys::atom_edit(&substituted, iron, "j", 42.)
@@ -178,7 +185,7 @@ fn pi_ligands_keep_metal_focus_real_ring_chemistry_and_multicenter_targets()
     let carbon = substituted
         .atoms
         .iter()
-        .find(|a| a.element == "C" && a.charge == 0)
+        .find(|a| a.element == "C")
         .ok_or("ring carbon")?;
     let (carbon, far) = (carbon.id, carbon.position.offset(0., -42.));
     let ammonium = substituted.add_atom("N", far);
@@ -187,23 +194,9 @@ fn pi_ligands_keep_metal_focus_real_ring_chemistry_and_multicenter_targets()
     let (substituted, _) =
         hotkeys::atom_edit(&substituted, iron, "j", 42.).ok_or("Cp shortcut")??;
     let fe = substituted.atom(iron).ok_or("iron")?;
-    assert!(fe.charge == 2 && fe.display.hide_charge);
-    // A ring charge owned by the attachment point counts like one on a carbon.
-    let mut owned = Document::default();
-    let iron = owned.add_atom("Fe", Point::default());
-    owned = hotkeys::atom_edit(&owned, iron, "j", 42.)
-        .ok_or("Cp shortcut")??
-        .0;
-    for atom in &mut owned.atoms {
-        if atom.attachment.is_some() {
-            atom.charge = -1;
-        } else if atom.element == "C" {
-            atom.charge = 0;
-        }
-    }
-    let (owned, _) = hotkeys::atom_edit(&owned, iron, "j", 42.).ok_or("Cp shortcut")??;
-    assert_eq!(owned.atom(iron).ok_or("iron")?.charge, 2);
-    assert_eq!(owned.atoms.iter().map(|a| a.charge).sum::<i32>(), 0);
+    assert_eq!(fe.charge, 0);
+    assert!(!fe.display.hide_charge);
+    assert_eq!(substituted.atoms.iter().map(|a| a.charge).sum::<i32>(), 1);
     let mut metal = Document::default();
     let ru = metal.add_atom("Ru", Point::default());
     let (arene, _) = hotkeys::atom_edit(&metal, ru, "J", 42.).ok_or("Arene shortcut")??;
@@ -252,21 +245,14 @@ fn pi_shortcuts_retain_a_retiltable_3d_plane_and_keep_contacts_behind_the_ring()
         assert_eq!(edges.iter().filter(|b| b.display == "bold").count(), 1);
         assert_eq!(edges.iter().filter(|b| b.display == "wedge").count(), 2);
         assert!(doc.atoms.iter().all(|a| a.stereo.is_none()));
-        for atom in doc.atoms.iter().filter(|a| ring.contains(&a.id)) {
-            if atom.charge != 0 {
-                assert_eq!(atom.charge, -1);
-                assert!(atom.display.hide_charge);
-            }
-        }
+        assert!(
+            doc.atoms
+                .iter()
+                .all(|a| a.charge == 0 && !a.display.hide_charge)
+        );
         assert_eq!(doc.atoms.iter().map(|a| a.charge).sum::<i32>(), 0);
-        assert_eq!(
-            doc.atom(metal).ok_or("metal")?.charge,
-            if key == "j" { 1 } else { 0 }
-        );
-        assert_eq!(
-            doc.atom(metal).ok_or("metal")?.display.hide_charge,
-            key == "j"
-        );
+        assert_eq!(doc.atom(metal).ok_or("metal")?.charge, 0);
+        assert!(!doc.atom(metal).ok_or("metal")?.display.hide_charge);
         let circles = reshiki::aromatic::circles(&doc);
         assert_eq!(circles.len(), 1);
         assert!(circles.first().ok_or("circle")?.projected_axes.is_some());

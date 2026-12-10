@@ -81,6 +81,7 @@ fn molecule(name: &str) -> Open {
         solvent: None,
         scf: Default::default(),
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: limits().heap_bytes,
     }
@@ -1328,6 +1329,7 @@ fn fake_opened(open: &Open, basis_functions: Option<u32>) -> Opened {
             Method::Gfn2 => "gfn2:1",
             Method::Gfnff => "gfnff:1",
             Method::Gxtb => "gxtb-v2.0.1:1",
+            Method::Mlip => "mlip:orbmol-v2:1",
         }
         .into(),
         engine_conventions: "axtb".into(),
@@ -1594,10 +1596,12 @@ mod protocol_v2 {
                     fragment_charges: vec![open.charge],
                 }),
                 threads: open.threads,
+                mlip: None,
             },
             energy: -5.125,
             energy_terms: Default::default(),
             gradient: None,
+            extra_charges: Vec::new(),
             charges: Some(AtomicCharges {
                 scheme: if gfnff {
                     ChargeScheme::Eeq

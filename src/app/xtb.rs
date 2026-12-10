@@ -906,7 +906,7 @@ impl App {
             Err(science::ScienceError::NoModel | science::ScienceError::StaleModel)
                 if run.model.is_none() && run.generated.is_none() =>
             {
-                match reshiki::geometry::metal_cluster_start(&self.tab.doc, &run.atoms) {
+                match reshiki::geometry::coordination_start(&self.tab.doc, &run.atoms) {
                     Ok(Some(mut model)) => {
                         model.display = reshiki::models3d::Display::Both;
                         let target = reshiki::geometry::ModelGeneration::for_calculation(

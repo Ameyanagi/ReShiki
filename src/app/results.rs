@@ -473,23 +473,25 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::ExportMenu(..) => None,
             }
         }
-        Message::Models3d(action) => match action {
-            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-            super::models3d::Action::Refined(..) => Some(Completion::Models3d),
-            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-            super::models3d::Action::Cancel => None,
-            super::models3d::Action::Generated(..) | super::models3d::Action::ParentNamed(..) => {
-                Some(Completion::Models3d)
+        Message::Models3d(action) => {
+            match action {
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                super::models3d::Action::Refined(..)
+                | super::models3d::Action::SeededRefined(..) => Some(Completion::Models3d),
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                super::models3d::Action::Cancel => None,
+                super::models3d::Action::Generated(..)
+                | super::models3d::Action::ParentNamed(..) => Some(Completion::Models3d),
+                super::models3d::Action::Show(..)
+                | super::models3d::Action::Update
+                | super::models3d::Action::Regenerate
+                | super::models3d::Action::Set(..)
+                | super::models3d::Action::SlideEnd
+                | super::models3d::Action::Unchanged
+                | super::models3d::Action::Flatten
+                | super::models3d::Action::Layout(..) => None,
             }
-            super::models3d::Action::Show(..)
-            | super::models3d::Action::Update
-            | super::models3d::Action::Regenerate
-            | super::models3d::Action::Set(..)
-            | super::models3d::Action::SlideEnd
-            | super::models3d::Action::Unchanged
-            | super::models3d::Action::Flatten
-            | super::models3d::Action::Layout(..) => None,
-        },
+        }
         Message::Optimization(action) => {
             use super::optimization::Action;
             match action {

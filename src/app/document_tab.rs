@@ -79,6 +79,8 @@ pub(super) struct DocumentTab {
     pub(super) optimization: Option<super::optimization::Session>,
     pub(super) optimization_serial: u64,
     pub(super) model_job: Option<super::models3d::Job>,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    pub(super) seeded_model_job: Option<super::models3d::refine::SeededJob>,
     pub(super) model_failure: Option<super::models3d::ModelFailure>,
     pub(super) model_serial: u64,
     pub(super) model_stale: std::cell::RefCell<super::models3d::StaleCache>,
@@ -231,6 +233,8 @@ impl DocumentTab {
             optimization: None,
             optimization_serial: 0,
             model_job: None,
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            seeded_model_job: None,
             model_failure: None,
             model_serial: 0,
             model_stale: Default::default(),

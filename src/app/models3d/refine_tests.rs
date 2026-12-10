@@ -678,3 +678,167 @@ fn build_notes_always_pass_model_validation() {
     assert!(note.len() <= 512, "{}", note.len());
     assert!(note.starts_with("worker said: heap limit C1"));
 }
+
+#[test]
+fn ferrocene_drawn_with_j_hotkey_builds_3d_centroid_model_and_cancels_cleanly() {
+    if !xtb::available() {
+        return;
+    }
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    let fe = app.tab.doc.add_atom("Fe", Point::default());
+    for _ in 0..2 {
+        app.tab.doc = reshiki::hotkeys::atom_edit(&app.tab.doc, fe, "j", 42.)
+            .expect("j hotkey")
+            .expect("Cp added")
+            .0;
+    }
+    assert_eq!(reshiki::science::drawn_state(&app.tab.doc, fe), (0, 1));
+    app.tab.selected = vec![fe];
+    app.tab.saved = app.tab.doc.clone();
+
+    show(&mut app);
+    assert!(!app.error, "{}", app.status);
+    assert!(
+        app.tab.seeded_model_job.is_some(),
+        "centroid complex starts seeded refinement: {}",
+        app.status
+    );
+    let job = app.tab.seeded_model_job.as_ref().expect("seeded job");
+    let key = job.key;
+    assert_eq!(app.pending(&[fe]), Some(Display::Both));
+
+    // Esc cancels cleanly.
+    let _ = app.update(Message::Escape);
+    assert!(app.tab.seeded_model_job.is_none());
+    assert_eq!(app.status, "3D model canceled · Drawing unchanged");
+
+    // Re-trigger and inject a converged refinement report.
+    show(&mut app);
+    let job = app.tab.seeded_model_job.as_ref().expect("seeded job");
+    let key2 = job.key;
+    assert_ne!(key, key2);
+    let seeded_positions = {
+        let model = reshiki::geometry::coordination_start(&app.tab.doc, &[fe])
+            .unwrap()
+            .unwrap();
+        model
+            .atoms
+            .iter()
+            .map(|a| a.xyz.map(f64::from))
+            .chain(model.hydrogens.iter().map(|h| h.xyz.map(f64::from)))
+            .collect::<Vec<_>>()
+    };
+    let mut rep = report();
+    rep.positions = seeded_positions;
+    rep.computed.method = reshiki_xtb_worker::protocol::Method::Gfn2;
+    rep.computed.settings.uhf = 0;
+    let _ = app.update(Message::Models3d(Action::SeededRefined(
+        key2,
+        xtb::RunEvent::Done(Ok(Arc::new(rep))),
+    )));
+    assert!(app.tab.seeded_model_job.is_none());
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(app.tab.doc.models.len(), 1);
+    assert_eq!(app.tab.doc.models[0].atoms.len(), 11);
+    assert_eq!(app.tab.doc.models[0].hydrogens.len(), 10);
+}
+
+#[test]
+fn choose_refiner_uses_compatible_default_mlip_and_respects_charge_spin_and_fblock() {
+    use crate::appearance::MlipLocalModel;
+    use reshiki::qcdata::Frame;
+
+    let tmp = tempfile::NamedTempFile::new().expect("temp weights");
+    let path = tmp.path().to_string_lossy().into_owned();
+
+    let make_frame = |numbers: Vec<u8>, charge: i32, multiplicity: u32| Frame {
+        positions_angstrom: vec![[0.; 3]; numbers.len()],
+        numbers,
+        isotopes: vec![],
+        masses_amu: vec![],
+        charge,
+        multiplicity,
+        drawing_atoms: vec![],
+    };
+
+    let (mut app, _) = App::new();
+    // Without MLIP weights installed, defaults to GFN2-xTB / g-xTB.
+    let ferrocene = make_frame(vec![26, 6, 6, 1], 0, 1);
+    assert_eq!(
+        super::refine::choose_refiner(&app, &ferrocene).0,
+        XtbMethod::Gfn2Xtb
+    );
+
+    // Install conservative OrbMol-v2 as ★ default.
+    app.appearance.mlip.models.push(MlipLocalModel {
+        id: "orbmol-v2-fp16".into(),
+        name: "OrbMol-v2".into(),
+        path: path.clone(),
+        file_bytes: 1024,
+        sha256: None,
+        charge_spin_aware: true,
+        compact_fp16: true,
+        from_catalog: true,
+    });
+    app.appearance.mlip.default_model = Some("orbmol-v2-fp16".into());
+
+    // Neutral closed-shell AND charged open-shell ferrocenium both use OrbMol-v2!
+    let (m, open, label) = super::refine::choose_refiner(&app, &ferrocene);
+    assert_eq!(m, XtbMethod::Mlip);
+    assert!(open.is_some());
+    assert_eq!(label, "OrbMol-v2");
+
+    let ferrocenium = make_frame(vec![26, 6, 6, 1], 1, 2);
+    assert_eq!(
+        super::refine::choose_refiner(&app, &ferrocenium).0,
+        XtbMethod::Mlip
+    );
+
+    // Lanthanides/actinides still route to g-xTB!
+    let cef3 = make_frame(CEF3.to_vec(), 0, 2);
+    assert_eq!(
+        super::refine::choose_refiner(&app, &cef3).0,
+        XtbMethod::GXtb
+    );
+
+    // Direct (non-conservative) models are skipped for geometry refinement.
+    app.appearance.mlip.models.clear();
+    app.appearance.mlip.models.push(MlipLocalModel {
+        id: "orbmol-v1-direct".into(),
+        name: "OrbMol-v1 Direct".into(),
+        path: path.clone(),
+        file_bytes: 1024,
+        sha256: None,
+        charge_spin_aware: false,
+        compact_fp16: true,
+        from_catalog: true,
+    });
+    app.appearance.mlip.default_model = Some("orbmol-v1-direct".into());
+    assert_eq!(
+        super::refine::choose_refiner(&app, &ferrocene).0,
+        XtbMethod::Gfn2Xtb
+    );
+
+    // Neutral-only Orb-v3 is used for neutral closed-shell, skipped for charged/open-shell.
+    app.appearance.mlip.models.clear();
+    app.appearance.mlip.models.push(MlipLocalModel {
+        id: "orb-v3-conservative-omol".into(),
+        name: "Orb-v3".into(),
+        path,
+        file_bytes: 1024,
+        sha256: None,
+        charge_spin_aware: false,
+        compact_fp16: true,
+        from_catalog: true,
+    });
+    app.appearance.mlip.default_model = Some("orb-v3-conservative-omol".into());
+    assert_eq!(
+        super::refine::choose_refiner(&app, &ferrocene).0,
+        XtbMethod::Mlip
+    );
+    assert_eq!(
+        super::refine::choose_refiner(&app, &ferrocenium).0,
+        XtbMethod::Gfn2Xtb
+    );
+}
