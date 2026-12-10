@@ -398,7 +398,8 @@ fn prepare(
     let start = geometry::place(&mut product, [&first, &second], &forming)?;
     if let Some(apart) = &apart {
         // A mirror projection above may have moved the products a little.
-        apart(&mut product.frame.positions_angstrom)?;
+        // If they can no longer be set 3.6 Å apart, keep them as projected.
+        let _ = apart(&mut product.frame.positions_angstrom);
         // The placed products are the scan's input geometry.
         product.launch.frame = Arc::new(product.frame.clone());
     }
