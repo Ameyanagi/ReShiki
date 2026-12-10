@@ -1,42 +1,15 @@
 //! Resolve a saved saddle and its endpoint frames on the originating reaction.
-use super::{Retry, saved_search, view};
+use super::{Retry, view};
 use crate::app::{App, Message};
 use iced::Task;
 use reshiki::{
-    document::Document,
-    qcdata::{CalcResult, TransitionStateId, XtbMethod},
+    qcdata::{CalcResult, TransitionStateId},
     science::Stored,
 };
 use std::sync::Arc;
 
-pub(super) fn linked_pair<'a>(
-    doc: &'a Document,
-    result: &Arc<CalcResult>,
-) -> Option<[&'a Arc<CalcResult>; 2]> {
-    let search = saved_search(result)?;
-    let arrow = search.arrow?;
-    let runs = &doc.science.results;
-    let shown = &runs.iter().find(|s| Arc::ptr_eq(&s.result, result))?.result;
-    if let Some(id) = search.refined_from {
-        return Some([&source(doc, arrow, id)?.result, shown]);
-    }
-    let id = result.transition_state_id()?;
-    let child = runs.iter().rfind(|s| {
-        saved_search(&s.result)
-            .is_some_and(|run| run.arrow == Some(arrow) && run.refined_from == Some(id))
-    })?;
-    Some([shown, &child.result])
-}
-
-fn source(doc: &Document, arrow: u64, id: TransitionStateId) -> Option<&Stored> {
-    // A forming-bond scan also records a path but is never a refinement source.
-    doc.science.results.iter().rev().find(|stored| {
-        super::is_ts(&stored.result)
-            && saved_search(&stored.result)
-                .is_some_and(|s| s.arrow == Some(arrow) && s.method == XtbMethod::Gfn2Xtb)
-            && stored.result.transition_state_id() == Some(id)
-    })
-}
+pub(super) use reshiki::xtb_data::ts::linked_pair;
+use reshiki::xtb_data::ts::refinement_source as source;
 
 impl App {
     /// Resolve both profiles through the saved source calculation on this arrow.

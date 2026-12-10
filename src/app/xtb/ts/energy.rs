@@ -11,8 +11,10 @@ use iced::{Element, Task};
 use reshiki::document::Document;
 use reshiki::qcdata::CalcResult;
 pub(super) use reshiki::reaction_energy::EndpointResult;
+pub(super) use reshiki::reaction_energy::saved_separated_barrier;
 use reshiki::reaction_energy::{Batch, StartError, Step, StopReason, Totals};
 pub(in crate::app::xtb) use reshiki::reaction_energy::{Input, scheme_reusable};
+use reshiki::reaction_energy::{saved_reactants, separated_barrier};
 use reshiki::science;
 pub(in crate::app::xtb) use reshiki::xtb_data::species::Species;
 use std::sync::{Arc, Weak};
@@ -322,14 +324,34 @@ impl App {
             _ => Vec::new(),
         };
         self.error = false;
+        // Species in another electronic state or without free energies are
+        // another reference, which a 2→2 saddle may still need.
+        let states = |species: &[Species]| {
+            species
+                .iter()
+                .map(|species| (species.charge, species.multiplicity))
+                .collect::<Vec<_>>()
+        };
+        let replaced = states(batch.terms.species());
+        // The last species calculated with atoms stored a result; the added
+        // H₂ is never reused and stores none.
+        let hydrogen = (batch.terms.species().iter())
+            .filter(|s| s.atoms.is_empty())
+            .count();
+        let continuing = batch.terms.reused() + hydrogen < batch.terms.species().len();
         let summaries = &mut self.tab.xtb.energy_state.summaries;
-        summaries.retain(|s| s.terms.arrow() != arrow || s.terms.level() != level);
+        summaries.retain(|s| {
+            s.terms.arrow() != arrow
+                || s.terms.level() != level
+                || s.terms.task() != batch.terms.task()
+                || states(s.terms.species()) != replaced
+        });
         summaries.push(Summary {
             terms: batch.terms,
             barrier_refusal: batch.barrier_refusal,
             preceding_ts,
         });
-        self.xtb_follow_energy_batch_profile(arrow, &batch.unverified_searches);
+        self.xtb_follow_energy_batch_profile(arrow, &batch.unverified_searches, continuing);
         self.xtb_show_reaction_energy(arrow, level);
     }
 
@@ -407,21 +429,11 @@ impl App {
         newer_ts: Option<&Arc<CalcResult>>,
     ) -> Vec<(&'a Summary, EndpointResult)> {
         let mut valid: Vec<(&Summary, EndpointResult)> = Vec::new();
-        for summary in self.tab.xtb.energy_state.summaries.iter().rev() {
-            if summary.terms.arrow() != arrow
-                || valid
-                    .iter()
-                    .any(|(kept, _)| kept.terms.level() == summary.terms.level())
-                || newer_ts.is_some_and(|result| {
-                    !summary
-                        .preceding_ts
-                        .iter()
-                        .any(|previous| xtb::is(previous, result))
-                })
+        for (summary, result) in self.xtb_energy_summaries(doc, arrow, newer_ts) {
+            if valid
+                .iter()
+                .all(|(kept, _)| kept.terms.level() != summary.terms.level())
             {
-                continue;
-            }
-            if let Some(result) = summary.terms.result(doc) {
                 valid.push((summary, result));
             }
         }
@@ -434,6 +446,99 @@ impl App {
             valid.insert(0, shown);
         }
         valid
+    }
+
+    /// Every summary for `arrow` that still holds, newest first: unchanged
+    /// chemistry, inputs that still validate and, after a newer search
+    /// `newer_ts`, only energies calculated with it.
+    fn xtb_energy_summaries<'a>(
+        &'a self,
+        doc: &Document,
+        arrow: u64,
+        newer_ts: Option<&Arc<CalcResult>>,
+    ) -> Vec<(&'a Summary, EndpointResult)> {
+        self.tab
+            .xtb
+            .energy_state
+            .summaries
+            .iter()
+            .rev()
+            .filter(|summary| {
+                summary.terms.arrow() == arrow
+                    && newer_ts.is_none_or(|result| {
+                        summary
+                            .preceding_ts
+                            .iter()
+                            .any(|previous| xtb::is(previous, result))
+                    })
+            })
+            .filter_map(|summary| Some((summary, summary.terms.result(doc)?)))
+            .collect()
+    }
+
+    /// The newest species energies this session that are a 2→2 search's
+    /// separated reference: at its level, in the saddle's electronic state
+    /// by the reviewed charges and spins, and with a Gibbs energy when the
+    /// search has one.
+    pub(super) fn xtb_separated_batch(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        search: &CalcResult,
+    ) -> Option<EndpointResult> {
+        reshiki::reaction_energy::separated_batch(doc, search, self.xtb_species_batches(doc, arrow))
+    }
+
+    /// This session's species energies for `arrow`, newest first, with the
+    /// species each batch ran.
+    pub(super) fn xtb_species_batches<'a>(
+        &'a self,
+        doc: &Document,
+        arrow: u64,
+    ) -> impl Iterator<Item = (&'a [reshiki::xtb_data::species::Species], EndpointResult)> {
+        self.xtb_energy_summaries(doc, arrow, None)
+            .into_iter()
+            .map(|(summary, result)| (summary.terms.species(), result))
+    }
+
+    /// The species a 2→2 search is measured from: this session's in the
+    /// saddle's state, else those saved with it.
+    pub(super) fn xtb_separated_reference(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        search: &CalcResult,
+    ) -> Option<EndpointResult> {
+        self.xtb_separated_batch(doc, arrow, search)
+            .or_else(|| EndpointResult::saved_separated(doc, search))
+    }
+
+    /// The separated reactants of a 2→2 search on `arrow`, at the search's
+    /// level (hartree): the species calculated at that level this session,
+    /// whose reviewed charges and spins give the saddle's own state, else
+    /// as saved with the search. A free-energy search takes only reactants
+    /// with a Gibbs energy. The reaction energy shown beside the barrier
+    /// comes from those same species.
+    pub(in crate::app::xtb) fn xtb_separated_reactants(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        search: &CalcResult,
+    ) -> Option<(f64, Option<f64>)> {
+        self.xtb_separated_batch(doc, arrow, search)
+            .and_then(|batch| batch.totals.reactants)
+            .or_else(|| saved_reactants(search))
+    }
+
+    /// A 2→2 search's barrier from its separated reactants, ΔE‡ and ΔG‡ in
+    /// kcal/mol.
+    pub(in crate::app::xtb) fn xtb_separated_barrier(
+        &self,
+        doc: &Document,
+        arrow: u64,
+        search: &CalcResult,
+    ) -> Option<(f64, Option<f64>)> {
+        separated_barrier(search, self.xtb_separated_reactants(doc, arrow, search)?)
     }
 
     /// The energy shown for `arrow` and the other levels the card links.

@@ -1487,7 +1487,21 @@ impl App {
             return;
         }
         if let Some(Outcome::Review(review)) = self.tab.xtb.outcome.take() {
+            // A 2→2 search links its separated species as on the normal path.
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            let search = review
+                .ts
+                .as_ref()
+                .zip(match &review.pending.result.settings {
+                    qcdata::Settings::Xtb(settings) => Some(level::Level::of(settings)),
+                    _ => None,
+                })
+                .map(|(session, level)| (session.arrow, level));
             self.xtb_store_with_session(review.pending, true, review.ts);
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            if let Some((arrow, level)) = search {
+                self.xtb_link_encounter_search(arrow, level);
+            }
         }
     }
 

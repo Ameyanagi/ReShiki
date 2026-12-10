@@ -595,6 +595,7 @@ fn transition_state_context_survives_light_save_and_old_metadata_loads() {
         search: None,
         transition_state: Some(Box::new(TransitionStateRun {
             independent_endpoints: None,
+            separated_reactants_hartree: None,
             method: Default::default(),
             refined_from: None,
             irc: None,

@@ -98,6 +98,10 @@ impl Batch {
         self.level
     }
 
+    pub fn task(&self) -> CalcTask {
+        self.task
+    }
+
     pub fn inputs(&self) -> &[Input] {
         &self.inputs
     }

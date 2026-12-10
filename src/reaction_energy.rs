@@ -37,14 +37,19 @@ pub fn reaction_gibbs_kcal(result: &CalcResult) -> Option<f64> {
 pub type ReactantFrame = (Arc<Frame>, Vec<Option<u64>>);
 
 /// Electronic and optional Gibbs reaction energies in kcal/mol.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Totals {
     pub level: Level,
     pub energy: f64,
     pub gibbs: Option<f64>,
+    /// The separated reactants' electronic energy and Gibbs free energy
+    /// (hartree): the zero a 2→2 barrier is measured from. Not saved with
+    /// a search's independent endpoints.
+    pub reactants: Option<(f64, Option<f64>)>,
 }
 
 /// Independently optimized endpoint geometries and their totals.
+#[derive(Clone)]
 pub struct EndpointResult {
     pub totals: Totals,
     pub frames: [Vec<Arc<Frame>>; 2],
@@ -67,9 +72,43 @@ impl EndpointResult {
                 level: Level::of(settings),
                 energy: endpoints.energy_kcal,
                 gibbs: endpoints.gibbs_kcal,
+                reactants: None,
             },
             frames,
         })
+    }
+
+    /// The separated species saved with a 2→2 search.
+    pub fn saved_separated(doc: &Document, search: &CalcResult) -> Option<Self> {
+        let reactants = saved_reactants(search)?;
+        let mut saved = Self::from_search(doc, search)?;
+        saved.totals.reactants = Some(reactants);
+        Some(saved)
+    }
+
+    /// Saves a 2→2 search's separated species with it: the reactants its
+    /// barrier is measured from and the reaction energy, so a reopened card
+    /// reads both as before.
+    pub fn record_separated(
+        self,
+        science: &mut science::Science,
+        search: &Arc<CalcResult>,
+    ) -> Result<(), String> {
+        let Some(saved) = self
+            .totals
+            .reactants
+            .and_then(|reactants| science.record_separated_reactants(search, reactants))
+        else {
+            return Ok(());
+        };
+        // An electronic search saves no ΔG, even beside Opt+Freq species.
+        let free_energy = saved_search(&saved).is_some_and(|search| search.free_energy);
+        science.record_independent_endpoints(
+            &saved,
+            self.totals.energy,
+            self.totals.gibbs.filter(|_| free_energy),
+            self.frames,
+        )
     }
 
     /// Group the exact optimized frame of each term by side, in species order.
@@ -118,6 +157,148 @@ impl EndpointResult {
             self.frames.clone(),
         )
     }
+}
+
+impl Totals {
+    /// A 2→2 search's barrier from these separated reactants, ΔE‡ and ΔG‡
+    /// in kcal/mol; none when the saddle is at another method or solvent.
+    pub fn separated_barrier(&self, search: &CalcResult) -> Option<(f64, Option<f64>)> {
+        let qcdata::Settings::Xtb(settings) = &search.settings else {
+            return None;
+        };
+        if !self.level.matches(settings) {
+            return None;
+        }
+        separated_barrier(search, self.reactants?)
+    }
+}
+
+/// Whether a batch has the species saved with a search: each molecule, by
+/// its drawing atoms and elements, in its own charge and multiplicity.
+/// Equal totals can hide a product pair in other states.
+pub fn same_species(saved: &[Vec<Arc<Frame>>; 2], batch: &[Vec<Arc<Frame>>; 2]) -> bool {
+    let species = |frames: &[Vec<Arc<Frame>>; 2]| {
+        frames.each_ref().map(|side| {
+            let mut species: Vec<_> = side
+                .iter()
+                .map(|frame| {
+                    let mut atoms = frame.drawing_atoms.clone();
+                    let mut numbers = frame.numbers.clone();
+                    atoms.sort_unstable();
+                    numbers.sort_unstable();
+                    (atoms, numbers, frame.charge, frame.multiplicity)
+                })
+                .collect();
+            species.sort_unstable();
+            species
+        })
+    };
+    species(saved) == species(batch)
+}
+
+/// The newest of `batches` (species and their energies, newest first) that
+/// is a 2→2 search's separated reference: at its level, in the saddle's
+/// electronic state by the reviewed charges and spins, with a Gibbs energy
+/// when the search has one, and with the species saved with it, if any.
+pub fn separated_batch<'a>(
+    doc: &Document,
+    search: &CalcResult,
+    batches: impl IntoIterator<Item = (&'a [Species], EndpointResult)>,
+) -> Option<EndpointResult> {
+    let free_energy = saved_search(search)?.free_energy;
+    let state = doc
+        .science
+        .frame(&search.frame)
+        .map(|frame| (frame.charge, frame.multiplicity));
+    let saved = EndpointResult::from_search(doc, search);
+    batches
+        .into_iter()
+        .find(|(species, result)| {
+            result.totals.separated_barrier(search).is_some()
+                && result
+                    .totals
+                    .reactants
+                    .is_some_and(|(_, gibbs)| !free_energy || gibbs.is_some())
+                && crate::reactions::review::ts_state(
+                    species,
+                    crate::reactions::ts_plan::Side::Reactant,
+                )
+                .ok()
+                    == state
+                && saved
+                    .as_ref()
+                    .is_none_or(|saved| same_species(&saved.frames, &result.frames))
+        })
+        .map(|(_, result)| result)
+}
+
+/// After a species batch on `arrow`: each current 2→2 search there whose
+/// separated reference, as `separated` gives it, differs from the one saved
+/// with it, paired with that reference to save. `stale` says whether the
+/// drawing has changed since a search ran. The desktop and the command line
+/// both save these, so a reopened card reads the reference a profile drew.
+pub fn separated_updates(
+    doc: &Document,
+    arrow: u64,
+    stale: impl Fn(&Arc<CalcResult>) -> bool,
+    separated: impl Fn(&CalcResult) -> Option<EndpointResult>,
+) -> Vec<(&Arc<CalcResult>, EndpointResult)> {
+    if !crate::xtb_data::arrow::current_plan(doc, arrow).is_ok_and(|plan| plan.shape == (2, 2)) {
+        return Vec::new();
+    }
+    doc.science
+        .results
+        .iter()
+        .filter_map(|stored| {
+            let saved =
+                saved_search(&stored.result).filter(|search| search.arrow == Some(arrow))?;
+            if stale(&stored.result) {
+                return None;
+            }
+            let batch = separated(&stored.result)?;
+            // Every species feeds the saved ΔE, a product alone too.
+            let energies = saved
+                .independent_endpoints
+                .as_ref()
+                .map(|saved| (saved.energy_kcal, saved.gibbs_kcal));
+            let fresh = (
+                batch.totals.energy,
+                batch.totals.gibbs.filter(|_| saved.free_energy),
+            );
+            (saved.separated_reactants_hartree != batch.totals.reactants || energies != Some(fresh))
+                .then_some((&stored.result, batch))
+        })
+        .collect()
+}
+
+/// The separated reactants saved with a 2→2 search (hartree); a
+/// free-energy search's only with a Gibbs energy.
+pub fn saved_reactants(search: &CalcResult) -> Option<(f64, Option<f64>)> {
+    let saved = saved_search(search)?;
+    saved
+        .separated_reactants_hartree
+        .filter(|&(_, gibbs)| !saved.free_energy || gibbs.is_some())
+}
+
+/// A 2→2 search's barrier from the reactants saved with it, ΔE‡ and ΔG‡
+/// in kcal/mol.
+pub fn saved_separated_barrier(search: &CalcResult) -> Option<(f64, Option<f64>)> {
+    separated_barrier(search, saved_reactants(search)?)
+}
+
+/// A 2→2 search's barrier from separated reactants' electronic and Gibbs
+/// energies (hartree), ΔE‡ and ΔG‡ in kcal/mol.
+pub fn separated_barrier(
+    search: &CalcResult,
+    (energy, gibbs): (f64, Option<f64>),
+) -> Option<(f64, Option<f64>)> {
+    let ts = search.energy_hartree?;
+    let gibbs = gibbs
+        .zip(search.thermo.as_ref())
+        .map(|(reactants, thermo)| {
+            (ts + thermo.gibbs_correction_hartree - reactants) * KCAL_PER_HARTREE
+        });
+    Some(((ts - energy) * KCAL_PER_HARTREE, gibbs))
 }
 
 /// Whether the terms describe whole drawn species or calculation-only H₂.
@@ -391,6 +572,7 @@ pub fn totals<'a>(
 ) -> Option<Totals> {
     let mut energy = 0.;
     let mut gibbs = (task == CalcTask::OptFreq).then_some(0.);
+    let mut reactants = (0., gibbs);
     for (species, result) in values {
         if result.status != qcdata::Status::Converged
             || !matches!(&result.settings, qcdata::Settings::Xtb(settings) if level.matches(settings))
@@ -400,9 +582,15 @@ pub fn totals<'a>(
         let coefficient = f64::from(species.coefficient) * if species.product { 1. } else { -1. };
         let electronic = result.energy_hartree.filter(|e| e.is_finite())?;
         energy += coefficient * electronic;
+        if !species.product {
+            reactants.0 -= coefficient * electronic;
+        }
         if let Some(total) = &mut gibbs {
             let correction = result.thermo.as_ref()?.gibbs_correction_hartree;
             *total += coefficient * (electronic + correction);
+            if let Some(reactants) = reactants.1.as_mut().filter(|_| !species.product) {
+                *reactants -= coefficient * (electronic + correction);
+            }
         }
     }
     let energy = energy * KCAL_PER_HARTREE;
@@ -411,6 +599,7 @@ pub fn totals<'a>(
         level,
         energy,
         gibbs,
+        reactants: Some(reactants),
     })
 }
 

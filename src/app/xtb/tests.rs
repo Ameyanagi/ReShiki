@@ -330,7 +330,7 @@ impl App {
     }
 }
 
-fn optimization(start: &[[f64; 3]], end: &[[f64; 3]]) -> Report {
+pub(in crate::app) fn optimization(start: &[[f64; 3]], end: &[[f64; 3]]) -> Report {
     // An optimization's last compute carries the gradient.
     let mut computed = run::example_computed(-5.070176, 14.01);
     computed.gradient = Some(vec![[0.; 3]; end.len()]);

@@ -1101,6 +1101,45 @@ impl App {
         task
     }
 
+    /// After a 2→2 search on `arrow` is stored: the separated-species
+    /// energies at `level` were calculated for it.
+    pub(super) fn xtb_link_encounter_search(&mut self, arrow: u64, level: Level) {
+        let Some(stored) = self
+            .tab
+            .doc
+            .science
+            .results
+            .last()
+            .filter(|_| review::two_to_two(&self.tab.doc, arrow))
+        else {
+            return;
+        };
+        if saved_search(&stored.result).and_then(|search| search.arrow) != Some(arrow) {
+            return;
+        }
+        let result = Arc::clone(&stored.result);
+        self.tab.xtb.energy_state.link_search(arrow, level, &result);
+        // Saved with the search, so a reopened drawing keeps the separated
+        // reference; a placed profile now reads from it. Both join the
+        // search's Undo step.
+        let mut next = self.tab.doc.clone();
+        if let Some(batch) = self.xtb_separated_batch(&next, arrow, &result) {
+            if let Err(reason) = batch.record_separated(&mut next.science, &result) {
+                self.status =
+                    format!("Could not save the reaction energy with the drawing. {reason}");
+                self.error = true;
+            }
+            self.xtb_follow_results(&next);
+        }
+        if self.xtb_refresh_reaction_profile(&mut next, arrow, None) {
+            self.note_profile_zero_reset();
+        }
+        if next != self.tab.doc {
+            let before = std::mem::replace(&mut self.tab.doc, next);
+            self.changed_continuing(before, true);
+        }
+    }
+
     /// Before a 2→2 search starts on `atom`'s model: the hydrogens its
     /// encounter complex was placed for, which the search moves.
     pub(super) fn xtb_ts_take_placed_hydrogens(
@@ -1162,7 +1201,6 @@ impl App {
                 let request = live.request.clone();
                 let level = request.level();
                 let endpoint_task = request.endpoint_task();
-                let encounter = request.encounter();
                 let attempt = run.attempt();
                 let Some(launch) = run.launch.take() else {
                     return Task::none();
@@ -1211,17 +1249,9 @@ impl App {
                 let has_discovered_path = session.discovered_path.is_some();
                 self.tab.xtb.run = None;
                 self.xtb_store_with_session(pending, false, Some(session));
-                // The separated-species energies were calculated for this search.
-                if encounter
-                    && let Some(stored) = self.tab.doc.science.results.last()
-                    && saved_search(&stored.result).and_then(|search| search.arrow)
-                        == Some(request.arrow)
-                {
-                    let result = Arc::clone(&stored.result);
-                    self.tab
-                        .xtb
-                        .energy_state
-                        .link_search(request.arrow, level, &result);
+                // A result held for review links when it is applied.
+                if !matches!(self.tab.xtb.outcome, Some(super::Outcome::Review(_))) {
+                    self.xtb_link_encounter_search(request.arrow, level);
                 }
                 let orbitals = self.xtb_queue_orbitals(paths, Some(request.arrow));
                 // The path may start from a reactive conformer. When the search

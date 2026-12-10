@@ -1,5 +1,7 @@
 //! Search data used by both the saved-result views and native TS calculations.
-use crate::qcdata::{CalcResult, Frame, TransitionStateId};
+use crate::document::Document;
+use crate::qcdata::{CalcResult, Frame, TransitionStateId, XtbMethod};
+use crate::science::Stored;
 use std::sync::Arc;
 
 mod assessment;
@@ -7,6 +9,66 @@ pub use assessment::{
     Assessment, AssessmentIssue, IMAGINARY_CM1, assess_result, is_ts, method_name,
     optimized_reactant_energy, path_energies, relative_energies, reported_reason, saved_search,
 };
+
+/// A saved search and its g-xTB refinement on the arrow both name, the
+/// parent first: `result`'s parent when it is a refinement, else its newest
+/// refinement.
+pub fn linked_pair<'a>(
+    doc: &'a Document,
+    result: &Arc<CalcResult>,
+) -> Option<[&'a Arc<CalcResult>; 2]> {
+    let search = saved_search(result)?;
+    let arrow = search.arrow?;
+    let runs = &doc.science.results;
+    let shown = &runs.iter().find(|s| Arc::ptr_eq(&s.result, result))?.result;
+    if let Some(id) = search.refined_from {
+        return Some([&refinement_source(doc, arrow, id)?.result, shown]);
+    }
+    let id = result.transition_state_id()?;
+    let child = runs.iter().rfind(|s| {
+        saved_search(&s.result)
+            .is_some_and(|run| run.arrow == Some(arrow) && run.refined_from == Some(id))
+    })?;
+    Some([shown, &child.result])
+}
+
+/// The GFN2-xTB search on `arrow` that a refinement named `id` started from.
+pub fn refinement_source(doc: &Document, arrow: u64, id: TransitionStateId) -> Option<&Stored> {
+    // A forming-bond scan also records a path but is never a refinement source.
+    doc.science.results.iter().rev().find(|stored| {
+        is_ts(&stored.result)
+            && saved_search(&stored.result)
+                .is_some_and(|s| s.arrow == Some(arrow) && s.method == XtbMethod::Gfn2Xtb)
+            && stored.result.transition_state_id() == Some(id)
+    })
+}
+
+/// What a reaction card answers for `arrow` when `latest` is its newest
+/// search: the parent of a linked refinement that found no reliable barrier,
+/// else `latest`; with the linked pair when both still bind to the arrow.
+/// The desktop's card and the command line both choose by this rule.
+pub fn card_answer<'a>(
+    doc: &'a Document,
+    arrow: u64,
+    latest: &'a Arc<CalcResult>,
+) -> (&'a Arc<CalcResult>, Option<[&'a Arc<CalcResult>; 2]>) {
+    let linked = linked_pair(doc, latest).filter(|pair| {
+        pair.iter().all(|result| {
+            doc.science
+                .results
+                .iter()
+                .find(|stored| Arc::ptr_eq(&stored.result, result))
+                .and_then(|stored| doc.science.attachment(stored.attachment))
+                .is_some_and(|link| {
+                    crate::xtb_data::arrow::bound_arrow(doc, arrow, &link.atoms).is_some()
+                })
+        })
+    });
+    let answer = linked
+        .filter(|pair| assess_result(pair[1], None).refined_kcal.is_none())
+        .map_or(latest, |pair| pair[0]);
+    (answer, linked)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
