@@ -396,22 +396,43 @@ pub(crate) fn tooltip_layout(content: &str, width: f32) -> (Size, Vec<String>) {
     (size, lines)
 }
 
-/// Above and right of the pointer, flipped and clamped to stay inside the canvas.
-pub(crate) fn tooltip_origin(point: Point, size: Size, bounds: Size) -> Point {
-    let x = if point.x + 10. + size.width <= bounds.width - 2. {
-        point.x + 10.
-    } else {
-        point.x - 10. - size.width
+/// Above and right of the pointer, flipped and clamped to stay inside the
+/// canvas, and off `avoid` (the gap marker) when a corner allows.
+pub(crate) fn tooltip_origin(
+    point: Point,
+    size: Size,
+    bounds: Size,
+    avoid: Option<Rectangle>,
+) -> Point {
+    let right = point.x + 10. + size.width <= bounds.width - 2.;
+    let above = point.y - 8. - size.height >= 2.;
+    let corner = |right: bool, above: bool| {
+        let x = if right {
+            point.x + 10.
+        } else {
+            point.x - 10. - size.width
+        };
+        let y = if above {
+            point.y - 8. - size.height
+        } else {
+            point.y + 16.
+        };
+        Point::new(
+            x.clamp(2., (bounds.width - size.width - 2.).max(2.)),
+            y.clamp(2., (bounds.height - size.height - 2.).max(2.)),
+        )
     };
-    let y = if point.y - 8. - size.height >= 2. {
-        point.y - 8. - size.height
-    } else {
-        point.y + 16.
-    };
-    Point::new(
-        x.clamp(2., (bounds.width - size.width - 2.).max(2.)),
-        y.clamp(2., (bounds.height - size.height - 2.).max(2.)),
-    )
+    let clear = |at: Point| avoid.is_none_or(|gap| !gap.intersects(&Rectangle::new(at, size)));
+    [
+        (right, above),
+        (right, !above),
+        (!right, above),
+        (!right, !above),
+    ]
+    .into_iter()
+    .map(|(right, above)| corner(right, above))
+    .find(|&at| clear(at))
+    .unwrap_or_else(|| corner(right, above))
 }
 
 /// The canvas and everything it needs, rebuilt with each view.
@@ -863,13 +884,21 @@ impl Chart {
         );
     }
 
+    /// The hovered line's label box and lines, kept off the gap marker.
+    pub(crate) fn hover_tip(&self, bounds: Size, point: Point) -> Option<(Rectangle, Vec<String>)> {
+        let axes = self.axes(bounds);
+        let content = self.hover_text(&axes, point)?;
+        let (size, lines) = tooltip_layout(&content, bounds.width);
+        let gap = self.plot.is_scan().then(|| self.gap_box(&axes)).flatten();
+        let origin = tooltip_origin(point, size, bounds, gap);
+        Some((Rectangle::new(origin, size), lines))
+    }
+
     fn draw_hover(&self, frame: &mut Frame, theme: &Theme, point: Point) {
-        let axes = self.axes(frame.size());
-        let Some(content) = self.hover_text(&axes, point) else {
+        let Some((tip, lines)) = self.hover_tip(frame.size(), point) else {
             return;
         };
-        let (size, lines) = tooltip_layout(&content, frame.width());
-        let origin = tooltip_origin(point, size, frame.size());
+        let (origin, size) = (tip.position(), tip.size());
         frame.fill_rectangle(origin, size, theme.palette().background);
         frame.stroke(
             &Path::rectangle(origin, size),

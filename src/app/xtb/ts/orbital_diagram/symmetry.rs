@@ -5,7 +5,7 @@ use crate::app::Message;
 use crate::app::workspace::accessible_command;
 use iced::widget::canvas::{self, Frame, Path, Stroke, Text};
 use iced::widget::{column, row, text};
-use iced::{Color, Element, Point};
+use iced::{Color, Element, Point, Rectangle};
 use reshiki::palette::Hue;
 pub(crate) use reshiki::path_orbitals::symmetry::*;
 use reshiki::qcdata::walsh::WalshDiagram;
@@ -179,6 +179,40 @@ impl Chart {
         }
     }
 
+    /// The smallest gap's bracket: its x, HOMO and LUMO y, value and side.
+    fn gap(&self, axes: &Axes) -> Option<(f32, [f32; 2], String, bool)> {
+        let plot = &self.plot;
+        let Some(Mark::Gap { sample, ev }) = plot.mark(&plot.verdict(self.light), self.light)
+        else {
+            return None;
+        };
+        let homo = plot.diagram.scan_homo()?;
+        let x = axes.x(plot.coordinate(sample));
+        let y = [
+            axes.y(plot.energy(sample, homo)),
+            axes.y(plot.energy(sample, homo + 1)),
+        ];
+        Some((x, y, format!("{ev:.2}\u{a0}eV"), x > axes.plot.center_x()))
+    }
+
+    /// The box the gap marker and its value cover, for labels to keep off.
+    pub(crate) fn gap_box(&self, axes: &Axes) -> Option<Rectangle> {
+        let (x, [y0, y1], label, left) = self.gap(axes)?;
+        let width = label.chars().count() as f32 * super::TIP_CHAR;
+        let (left, right) = if left {
+            (x - 6. - width, x + 4.)
+        } else {
+            (x - 4., x + 6. + width)
+        };
+        let middle = (y0 + y1) / 2.;
+        let top = y0.min(y1).min(middle - super::FONT / 2.);
+        let bottom = y0.max(y1).max(middle + super::FONT / 2.);
+        Some(Rectangle::new(
+            Point::new(left, top),
+            iced::Size::new(right - left, bottom - top),
+        ))
+    }
+
     /// The verdict's circled crossing, or the smallest gap as a bracket with its value.
     pub(super) fn draw_mark(&self, frame: &mut Frame, axes: &Axes, amber: Color) {
         let plot = &self.plot;
@@ -188,15 +222,10 @@ impl Chart {
                 let circle = Path::circle(Point::new(axes.x(distance), axes.y(energy)), 7.);
                 frame.stroke(&circle, stroke);
             }
-            Some(Mark::Gap { sample, ev }) => {
-                let Some(homo) = plot.diagram.scan_homo() else {
+            Some(Mark::Gap { .. }) => {
+                let Some((x, [y0, y1], label, left)) = self.gap(axes) else {
                     return;
                 };
-                let x = axes.x(plot.coordinate(sample));
-                let (y0, y1) = (
-                    axes.y(plot.energy(sample, homo)),
-                    axes.y(plot.energy(sample, homo + 1)),
-                );
                 let bracket = Path::new(|p| {
                     for y in [y0, y1] {
                         p.move_to(Point::new(x - 4., y));
@@ -206,9 +235,8 @@ impl Chart {
                     p.line_to(Point::new(x, y1));
                 });
                 frame.stroke(&bracket, stroke);
-                let left = x > axes.plot.center_x();
                 frame.fill_text(Text {
-                    content: format!("{ev:.2}\u{a0}eV"),
+                    content: label,
                     position: Point::new(if left { x - 6. } else { x + 6. }, (y0 + y1) / 2.),
                     color: amber,
                     size: super::FONT.into(),

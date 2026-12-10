@@ -1319,7 +1319,7 @@ fn tooltips_wrap_and_stay_inside_a_narrow_panel() {
         Point::new(2., 198.),
         Point::new(144., 100.),
     ] {
-        let at = tooltip_origin(point, size, bounds);
+        let at = tooltip_origin(point, size, bounds, None);
         assert!(
             at.x >= 2. && at.x + size.width <= bounds.width - 2.,
             "{at:?}"
