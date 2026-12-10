@@ -131,6 +131,8 @@ pub(super) async fn run(
             threads,
             tight: false,
             fixed: Vec::new(),
+            mlip_model: None,
+            mlip_electronic: None,
         };
         let mut job = job_for_frame(&config, frame, vec![]);
         job.solvent = solvent;

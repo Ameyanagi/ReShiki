@@ -74,7 +74,7 @@ pub fn decide(
         Err(reason @ (ScienceError::NoModel | ScienceError::StaleModel))
             if !generation_started && staged.is_none() =>
         {
-            let cluster = geometry::metal_cluster_start(doc, atoms)?;
+            let cluster = geometry::coordination_start(doc, atoms)?;
             let generation = ModelGeneration::for_calculation(doc, atoms);
             if let Some(mut model) = cluster {
                 model.display = Display::Both;

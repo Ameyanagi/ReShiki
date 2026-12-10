@@ -1500,3 +1500,112 @@ fn fragment_prior_and_supplied_seed_use_the_requested_curvature_floor() {
     let expected = [2., 0., 0., 0., 0.007, 0., 0., 0., 4.];
     assert!(maximum_error(&physical_hessian(&with, &x, &free), &expected) < 1e-12);
 }
+
+#[test]
+fn unanchored_tric_steps_have_zero_global_rigid_drift_and_converge_under_torque() {
+    use crate::optimizer::{Level, Method, Status, coordinates::rigid, optimize};
+    use std::ops::ControlFlow;
+
+    // 1. Check both single-fragment (water) and multi-fragment (water_dimer)
+    //    unanchored molecules have zero linearized global rigid drift while
+    //    preserving relative inter-fragment displacements.
+    let mut state = 0x51a7_9b13_20c4_e61d;
+    for (numbers, x) in [water(), water_dimer()] {
+        let free = free_components(&x, &[]);
+        let model = lindh_model(&numbers, &free, &x, true).unwrap();
+        let g = cartesian_gradient(
+            &model,
+            &x,
+            &free,
+            &random_vector(model.dimension(), 0.01, &mut state),
+        );
+        let dir = model.direction(&x, &g).unwrap();
+        let tangent = model.tangent_at(&x).unwrap();
+        let lin_dx = tangent.cartesian_step(&dir.step).unwrap();
+        for axis in rigid(&x) {
+            assert!(
+                dot(&lin_dx, &axis).abs() < 1e-11,
+                "rigid projection {:.3e}",
+                dot(&lin_dx, &axis)
+            );
+        }
+    }
+
+    // 2. Non-equivariant surface (harmonic water + weak rotational ripple
+    //    modeling an MLIP or DFT integration grid with ~1e-3 Eh/rad torque).
+    let (numbers, mut x) = water();
+    x[3] += 0.25;
+    x[7] -= 0.15;
+    let mut surface = crate::optimizer::tests::surface(|p, g, _| {
+        g.fill(0.);
+        let mut e = 0.;
+        // Two O-H harmonic stretches (r0 = 1.81) + H-H stretch (r0 = 2.86).
+        for &(a, b, r0, k) in &[
+            (0usize, 1usize, 1.81, 0.5),
+            (0, 2, 1.81, 0.5),
+            (1, 2, 2.86, 0.15),
+        ] {
+            let d = [
+                p[3 * b] - p[3 * a],
+                p[3 * b + 1] - p[3 * a + 1],
+                p[3 * b + 2] - p[3 * a + 2],
+            ];
+            let r = norm(&d);
+            let dr = r - r0;
+            e += 0.5 * k * dr * dr;
+            for c in 0..3 {
+                let f = k * dr * d[c] / r;
+                g[3 * a + c] -= f;
+                g[3 * b + c] += f;
+            }
+        }
+        // Small non-rotationally-invariant torque term ~2e-3 Eh/rad.
+        let eps = 2e-3;
+        let dx = p[3] - p[0];
+        let dy = p[4] - p[1];
+        let angle = dy.atan2(dx);
+        let r2 = dx * dx + dy * dy;
+        e += eps * angle.sin();
+        let d_angle = eps * angle.cos();
+        g[3] += d_angle * (-dy / r2);
+        g[4] += d_angle * (dx / r2);
+        g[0] -= d_angle * (-dy / r2);
+        g[1] -= d_angle * (dx / r2);
+        Ok(e)
+    });
+    let opts = Options {
+        method: Method::Internal,
+        level: Level::Tight,
+        max_steps: 60,
+        ..Options::default()
+    };
+    let out = optimize(&mut surface, &numbers, &x, &opts, |_| {
+        ControlFlow::Continue(())
+    });
+    assert_eq!(
+        out.status,
+        Status::Converged,
+        "stalled in {} steps",
+        out.steps
+    );
+    assert!(out.evaluations <= 25, "too many evals: {}", out.evaluations);
+}
+
+#[test]
+fn metal_ligand_chart_hysteresis_prevents_boundary_thrashing() {
+    use super::topology::Topology;
+    use crate::model_hessian::covalent_radius;
+
+    // Pd (46) – P (15) coordination pair: hysteresis window is [1.25, 1.35] * r_sum.
+    let numbers = [46, 15];
+    let r_sum = covalent_radius(46) + covalent_radius(15);
+    let bonded_start = [0., 0., 0., 1.28 * r_sum, 0., 0.];
+    let topo_bonded = Topology::generate(&numbers, &bonded_start, false).unwrap();
+    assert!(topo_bonded.same_chart_at(&numbers, &[0., 0., 0., 1.33 * r_sum, 0., 0.], false));
+    assert!(!topo_bonded.same_chart_at(&numbers, &[0., 0., 0., 1.36 * r_sum, 0., 0.], false));
+
+    let unbonded_start = [0., 0., 0., 1.32 * r_sum, 0., 0.];
+    let topo_unbonded = Topology::generate(&numbers, &unbonded_start, false).unwrap();
+    assert!(topo_unbonded.same_chart_at(&numbers, &[0., 0., 0., 1.27 * r_sum, 0., 0.], false));
+    assert!(!topo_unbonded.same_chart_at(&numbers, &[0., 0., 0., 1.23 * r_sum, 0., 0.], false));
+}

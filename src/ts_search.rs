@@ -107,6 +107,7 @@ pub enum SearchPath {
 /// The calculation inputs for a search on one mapped reaction arrow.
 pub struct Request {
     pub level: Level,
+    pub mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
     pub plan: TsPlan,
     pub drawings: Drawings,
     pub free_energy: bool,
@@ -146,9 +147,12 @@ pub fn run(
     let tx = &callback;
     let plan = &request.plan;
     let method = request.level.method;
-    if !matches!(method, qcdata::XtbMethod::Gfn2Xtb | qcdata::XtbMethod::GXtb) {
+    if !matches!(
+        method,
+        qcdata::XtbMethod::Gfn2Xtb | qcdata::XtbMethod::GXtb | qcdata::XtbMethod::Mlip
+    ) {
         return Err(Failure::Other(
-            "Transition-state calculations require GFN2-xTB or g-xTB".into(),
+            "Transition-state calculations require GFN2-xTB, g-xTB, or ML Potential".into(),
         ));
     }
     let images = match &path {
@@ -191,7 +195,8 @@ pub fn run(
     let masses = engine_masses(&launch.frame)?;
     let limits = Limits::default();
     let executable = std::env::current_exe().map_err(|error| Failure::Other(error.to_string()))?;
-    let open = worker_open(&launch.frame, request.level, limits);
+    let mut open = worker_open(&launch.frame, request.level, limits);
+    open.mlip = request.mlip.clone();
     let count = if refining {
         1
     } else {
@@ -368,6 +373,7 @@ pub fn run(
         checked,
         endpoint_thermo,
         method,
+        mlip: request.mlip.clone(),
         solvent: request.level.solvent,
         engine,
         changes: changes.in_reaction_direction(plan.start),
@@ -596,8 +602,13 @@ pub fn worker_open(frame: &Frame, level: Level, limits: Limits) -> Open {
         method: reshiki_xtb_jobs::run::worker_method(level.method),
         conventions: Conventions::Axtb,
         solvent: alpb(level),
-        scf: reshiki_xtb_jobs::scf::ts_settings(Default::default()),
+        scf: if reshiki_xtb_jobs::method::supports_scf(level.method) {
+            reshiki_xtb_jobs::scf::ts_settings(Default::default())
+        } else {
+            Default::default()
+        },
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     }
@@ -838,6 +849,7 @@ struct Completion<C = Computed> {
     checked: Result<C, ts::TsError>,
     endpoint_thermo: Option<EndpointThermo>,
     method: qcdata::XtbMethod,
+    mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
     solvent: Option<&'static str>,
     engine: Engine,
     changes: Changes,
@@ -1010,6 +1022,7 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         checked,
         endpoint_thermo,
         method,
+        mlip,
         solvent,
         engine,
         changes,
@@ -1068,7 +1081,13 @@ fn complete_with_thermo<C: Borrow<Computed>>(
         }
         Err(ts::TsError::Cancelled) => return Err(failed(ts::TsError::Cancelled)),
         Err(error) => (
-            engine_candidate(&transition, &report, &engine, Level { method, solvent }),
+            engine_candidate(
+                &transition,
+                &report,
+                &engine,
+                Level { method, solvent },
+                mlip.as_ref(),
+            ),
             Vec::new(),
             Some(format!("worker check failed: {error}")),
         ),
@@ -1384,7 +1403,13 @@ fn diagnostics(
     rows
 }
 
-fn engine_candidate(frame: &Frame, report: &TsReport, engine: &Engine, level: Level) -> CalcResult {
+fn engine_candidate(
+    frame: &Frame,
+    report: &TsReport,
+    engine: &Engine,
+    level: Level,
+    mlip: Option<&reshiki_xtb_worker::protocol::MlipOpen>,
+) -> CalcResult {
     let method = level.method;
     CalcResult {
         frame: frame.hash(),
@@ -1400,6 +1425,15 @@ fn engine_candidate(frame: &Frame, report: &TsReport, engine: &Engine, level: Le
             max_iterations: None,
             scf_retries: Vec::new(),
             gfnff: None,
+            mlip: mlip.map(|m| {
+                Box::new(qcdata::MlipSettings {
+                    model_id: m.model_id.clone(),
+                    model_name: m.model_name.clone(),
+                    weights_sha256: None,
+                    backend: None,
+                    electronic_properties: m.electronic_properties,
+                })
+            }),
             threads: Some(1),
             convergence: None,
             fixed_atoms: Vec::new(),

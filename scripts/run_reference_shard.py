@@ -94,6 +94,7 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-agent", "headless"): 0,
     ("reshiki-mcp", "panic_hook"): 0,
     ("reshiki-mcp", "transcripts"): 0,
+    ("reshiki-mlip", "backend_parity"): 0,
     ("reshiki-process-heap", "global_allocator_unwind"): 0,
     ("reshiki-python", "bitmap_budget"): 0,
     ("reshiki-qcdata", "file_size"): 0,
@@ -102,6 +103,13 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-qcdata", "irc_path"): 0,
     ("reshiki-qcdata", "json_round_trip"): 0,
     ("reshiki-qcdata", "uv_vis"): 0,
+    ("reshiki-xtb-worker", "mlip_hybrid"): 0,
+}
+
+
+WORKSPACE_TARGET_FEATURES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("reshiki-mlip", "backend_parity"): ("engine",),
+    ("reshiki-xtb-worker", "mlip_hybrid"): ("engine", "mlip"),
 }
 
 
@@ -179,7 +187,11 @@ def commands_for(targets: list[str], index: int) -> list[list[str]]:
         )
     for (package, target), assigned in WORKSPACE_TARGET_SHARDS.items():
         if index == assigned:
-            commands.append(["cargo", "test", "--locked", "--package", package, "--test", target])
+            features = WORKSPACE_TARGET_FEATURES.get((package, target), ())
+            feature_args = ["--features", ",".join(features)] if features else []
+            commands.append(
+                ["cargo", "test", "--locked", "--package", package, *feature_args, "--test", target]
+            )
     return commands
 
 

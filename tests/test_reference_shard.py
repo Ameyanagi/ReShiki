@@ -55,6 +55,39 @@ class ReferenceShardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f"{package['name']}::new_suite"):
             integration_targets(metadata)
 
+    def test_mlip_workspace_targets_enable_required_features(self):
+        from scripts.run_reference_shard import commands_for
+
+        cmds = commands_for(["it"], 0)
+        self.assertIn(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "--package",
+                "reshiki-mlip",
+                "--features",
+                "engine",
+                "--test",
+                "backend_parity",
+            ],
+            cmds,
+        )
+        self.assertIn(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "--package",
+                "reshiki-xtb-worker",
+                "--features",
+                "engine,mlip",
+                "--test",
+                "mlip_hybrid",
+            ],
+            cmds,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

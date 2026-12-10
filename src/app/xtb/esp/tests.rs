@@ -844,6 +844,7 @@ fn gfn2_levels(worker: &Path, frame: &Frame, cancel: &Cancel) -> CalcResult {
                 solvent: None,
                 scf: Default::default(),
                 gfnff: None,
+                mlip: None,
                 threads: 1,
                 heap_bytes: limits.heap_bytes,
             },

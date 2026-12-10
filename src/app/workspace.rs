@@ -1349,7 +1349,7 @@ impl App {
         }
         if xtb && self.xtb_scheme_selection() {
             let label = if self.selected_cycle().is_some() {
-                "Calculate (xTB)"
+                "Calculate cycle…"
             } else {
                 "Calculate scheme…"
             };
@@ -1366,8 +1366,8 @@ impl App {
         {
             use super::xtb::{Action, ts};
             commands.push(RowCommand {
-                label: "Calculate (xTB)",
-                menu: "Calculate (xTB)",
+                label: "Calculate",
+                menu: "Calculate",
                 message: Message::Xtb(Action::Ts(ts::Action::Calculate(arrow.id))),
                 enabled: self.xtb_can_calculate_reaction(arrow.id),
             });
@@ -3539,7 +3539,7 @@ impl App {
             && !self.xtb_reaction_card_shows_live_search()
         {
             status = status.push(hover_hint(
-                accessible_command("xtb.status.cancel", "Cancel xTB calculation", "Cancel")
+                accessible_command("xtb.status.cancel", "Cancel calculation", "Cancel")
                     .on_press(Message::Xtb(super::xtb::Action::Cancel)),
                 "Cancel the calculation · Esc",
                 tooltip::Position::Top,

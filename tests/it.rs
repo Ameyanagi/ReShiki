@@ -36,6 +36,7 @@ mod attachments;
 mod bonds;
 mod bridge;
 mod canvas_theme;
+mod centroid_e2e;
 mod chains;
 mod chemdraw_arrows;
 mod chemdraw_captions;

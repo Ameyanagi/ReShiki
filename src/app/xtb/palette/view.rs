@@ -470,14 +470,17 @@ impl App {
         if !matches!(view, View::Conformers | View::Path) && (inspector || view != View::UvVis) {
             content = content.extend(key_tiles(&shown, inspector, false));
         }
-        // The semi-empirical caveat is about xTB, not imported results.
+        // Method caveat applies to xTB and ML potential results, not imported files.
         if view != View::Path
             && matches!(
                 shown.stored.result.settings,
                 reshiki::qcdata::Settings::Xtb(_)
             )
         {
-            content = content.push(line(results::LIMITATIONS, Tone::Muted));
+            content = content.push(line(
+                results::limitations(&shown.stored.result),
+                Tone::Muted,
+            ));
         }
         if shown.stale {
             content = content.push(self.xtb_stale_banner(&shown));

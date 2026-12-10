@@ -1,0 +1,27 @@
+[package]
+name = "reshiki-mlip"
+version.workspace = true
+edition = "2024"
+description = "Native Rust OrbMol / Orb-v3 machine learning interatomic potential engine for ReShiki"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["accelerate", "metal", "wgpu"]
+engine = ["dep:faer", "dep:rayon", "dep:reshiki-optimize", "dep:reshiki-qcdata"]
+accelerate = []
+metal = []
+wgpu = ["dep:wgpu", "dep:pollster"]
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+directories-next = "2"
+faer = { version = "0.22", default-features = false, features = ["std", "rayon"], optional = true }
+pollster = { version = "0.4", optional = true }
+rayon = { version = "1", optional = true }
+reshiki-optimize = { path = "../optimize", optional = true }
+reshiki-qcdata = { path = "../qcdata", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"] }
+thiserror = "2"
+wgpu = { version = "27", optional = true }

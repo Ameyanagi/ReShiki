@@ -12,10 +12,12 @@ required-features = ["engine"]
 
 [features]
 engine = ["dep:axtb-driver", "dep:reshiki-io"]
+mlip = ["dep:reshiki-mlip"]
 
 [dependencies]
 axtb-driver = { workspace = true, optional = true }
 reshiki-io = { path = "../io", optional = true }
+reshiki-mlip = { path = "../mlip", features = ["engine"], optional = true }
 reshiki-process-heap = { path = "../process-heap" }
 reshiki-qcdata = { path = "../qcdata" }
 serde = { version = "1", features = ["derive"] }

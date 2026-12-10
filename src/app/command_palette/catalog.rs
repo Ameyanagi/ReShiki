@@ -1614,15 +1614,15 @@ fn analysis(app: &App) -> Vec<Command> {
     for (name, detail, synonyms, mode) in xtb::available()
         .then_some([
             (
-                "Find transition state (xTB)",
-                "Review the reaction before finding its transition state with GFN2-xTB",
-                "xtb gfn2 reaction scheme transition state ts saddle neb barrier activation",
+                "Find transition state…",
+                "Review the reaction before finding its transition state at the drawing's calculation level",
+                "xtb gfn2 ml mlip potential orb orbmol orb-v3 reaction scheme transition state ts saddle neb barrier activation",
                 xtb::ts::review::Mode::TransitionState,
             ),
             (
-                "Reaction energy (xTB)",
-                "Review the reaction before calculating its endpoint energies with GFN2-xTB",
-                "xtb gfn2 reaction scheme reaction energy thermochemistry enthalpy delta",
+                "Reaction energy…",
+                "Review the reaction before calculating its endpoint energies at the drawing's calculation level",
+                "xtb gfn2 ml mlip potential orb orbmol orb-v3 reaction scheme reaction energy thermochemistry enthalpy delta",
                 xtb::ts::review::Mode::Energy,
             ),
         ])
@@ -1679,45 +1679,45 @@ fn analysis(app: &App) -> Vec<Command> {
             .need(Need::XtbScheme),
         );
         list.push(Command::new(
-            "Calculate (xTB)…",
+            "Calculate…",
             Analyze,
-            "Energy, geometry optimization or conformer search with GFN2-xTB, g-xTB or GFN-FF",
-            "xtb gfn2 gfn-ff gfnff g-xtb gxtb semiempirical quantum chemistry energy optimize calculate conformer conformers search ensemble dft homo lumo orbital frequencies ir",
+            "Energy, geometry optimization or conformer search with GFN2-xTB, g-xTB, GFN-FF or an ML potential",
+            "xtb gfn2 gfn-ff gfnff g-xtb gxtb ml mlip potential machine learning neural orb orbmol orb-v3 semiempirical quantum chemistry energy optimize calculate conformer conformers search ensemble dft homo lumo orbital frequencies ir",
             Run::Send(xtb::settings_messages().into()),
         ));
         for (name, detail, synonyms, entry, search_title) in [
             (
-                "Optimize geometry (xTB quantum)",
+                "Optimize with GFN2-xTB",
                 "Optimize the selected molecule's geometry with GFN2-xTB",
                 "optimize optimise optimization geometry minimize minimise minimum relax structure quantum qm semiempirical dft xtb gfn2 energy",
                 xtb::Entry::OptimizeGfn2,
                 None,
             ),
             (
-                "Optimize and calculate frequencies (xTB Opt + freq)",
+                "Opt + freq",
                 "Optimize the selected molecule and calculate its vibrational frequencies",
-                "frequencies frequency freq vibrations vibrational ir infrared spectrum hessian zpve thermochemistry enthalpy gibbs free energy minimum opt+freq",
+                "xtb ml mlip potential orb orbmol frequencies frequency freq vibrations vibrational ir infrared spectrum hessian zpve thermochemistry enthalpy gibbs free energy minimum opt+freq",
                 xtb::Entry::Task(xtb::CalcTask::OptFreq),
                 Some("IR spectrum and vibrational frequencies"),
             ),
             (
-                "Frequencies at the current geometry (xTB)",
+                "Frequencies at the current geometry",
                 "Calculate vibrational frequencies without optimizing the current geometry",
-                "frequencies hessian vibrations ir normal modes",
+                "xtb ml mlip potential orb orbmol frequencies hessian vibrations ir normal modes",
                 xtb::Entry::Task(xtb::CalcTask::Frequencies),
                 None,
             ),
             (
-                "Single-point energy, HOMO and LUMO (xTB)",
+                "Single-point energy, HOMO and LUMO",
                 "Calculate the selected molecule's energy and frontier molecular orbitals",
-                "energy single point sp homo lumo gap orbital orbitals frontier dipole charges quantum",
+                "xtb ml mlip potential orb orbmol energy single point sp homo lumo gap orbital orbitals frontier dipole charges quantum",
                 xtb::Entry::Orbitals,
                 Some("Molecular orbitals"),
             ),
             (
-                "Find low-energy conformers (xTB)",
+                "Find low-energy conformers",
                 "Search for low-energy conformers of the selected molecule",
-                "conformer conformers conformation conformational search ensemble rotamer crest boltzmann",
+                "xtb ml mlip potential orb orbmol conformer conformers conformation conformational search ensemble rotamer crest boltzmann",
                 xtb::Entry::Task(xtb::CalcTask::Conformers),
                 None,
             ),
@@ -1735,10 +1735,10 @@ fn analysis(app: &App) -> Vec<Command> {
         }
         list.push(
             Command::new(
-                "Run the last xTB calculation",
+                "Run the last calculation",
                 Analyze,
                 "Calculate the selected molecule again with the card's last settings",
-                "xtb rerun repeat again calculate",
+                "xtb ml mlip potential rerun repeat again calculate",
                 Run::Send(vec![Message::Xtb(xtb::Action::Entry(xtb::Entry::Rerun))]),
             )
             .keys(xtb::rerun_keys())

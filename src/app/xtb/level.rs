@@ -12,7 +12,7 @@ use reshiki::qcdata::XtbMethod;
 pub(crate) use reshiki::xtb_data::Level;
 use reshiki_xtb_jobs::method::supports_solvent;
 
-const METHOD_WIDTH: f32 = 84.;
+const METHOD_WIDTH: f32 = 90.;
 const SOLVENT_WIDTH: f32 = 140.;
 
 /// What a Calculate button runs, for the methods that cannot.
@@ -29,9 +29,9 @@ impl Use {
     pub(crate) fn refusal(self, method: XtbMethod) -> Option<&'static str> {
         match (self, method) {
             (Self::Barrier, XtbMethod::GfnFf) => Some("no transition-state search"),
-            (Self::Scheme, XtbMethod::GfnFf) => Some("schemes run GFN2-xTB or g-xTB"),
+            (Self::Scheme, XtbMethod::GfnFf) => Some("schemes run GFN2-xTB, g-xTB or ML potential"),
             (Self::Scan, XtbMethod::GfnFf) => Some("no orbitals"),
-            (Self::Scan, XtbMethod::GXtb) => Some("this scan runs GFN2-xTB only"),
+            (Self::Scan, XtbMethod::GXtb | XtbMethod::Mlip) => Some("this scan runs GFN2-xTB only"),
             _ => None,
         }
     }
@@ -65,6 +65,21 @@ impl App {
     pub(crate) fn xtb_set_level(&mut self, level: Level) {
         self.tab.doc.calc_level = Some(level.to_doc());
     }
+
+    /// Summary of the default ML potential for reaction/scheme Level blocks.
+    pub(crate) fn mlip_level_summary(&self) -> String {
+        match self.appearance.mlip.active_model(None) {
+            Some(m) => {
+                let dom = if m.charge_spin_aware {
+                    "charge & spin aware"
+                } else {
+                    "neutral closed-shell only"
+                };
+                format!("{} ★ · {dom} · gas phase", m.name)
+            }
+            None => "Not set up · Settings → Calculations".into(),
+        }
+    }
 }
 
 pub(crate) fn solvent_name(solvent: Option<&'static str>) -> String {
@@ -94,13 +109,18 @@ impl std::fmt::Display for Solvent {
 /// Method buttons and the solvent menu, for a sheet above its Calculate
 /// button. Reaction runs use each method's default SCF settings.
 /// `idle` is false while a calculation runs.
-pub(crate) fn block<'a>(level: Level, task: Use, idle: bool) -> Element<'a, Message> {
+pub(crate) fn block<'a>(
+    level: Level,
+    task: Use,
+    idle: bool,
+    mlip_summary: Option<String>,
+) -> Element<'a, Message> {
     let set = |level: Level| idle.then_some(Message::Xtb(Action::Level(level)));
     let methods = row(METHODS.map(|method| {
         let refusal = task.refusal(method);
         let active = level.method == method;
         let button = reshiki::accessibility::button(
-            format!("xtb-level-{}", method.label().to_lowercase()),
+            format!("xtb-level-{}", method.slug()),
             match refusal {
                 Some(reason) => format!("{}: {reason}", method.label()),
                 None => method.label().into(),
@@ -117,18 +137,22 @@ pub(crate) fn block<'a>(level: Level, task: Use, idle: bool) -> Element<'a, Mess
             None => button.into(),
         }
     }))
-    .spacing(4);
+    .spacing(4)
+    .wrap()
+    .vertical_spacing(4);
     // What the chosen method is for, then why the greyed ones are.
-    let purpose = match level.method {
-        XtbMethod::GXtb => Some("More accurate, slower"),
-        XtbMethod::GfnFf => Some("Fast, geometry only"),
+    let purpose: Option<String> = match level.method {
+        XtbMethod::GXtb => Some("More accurate, slower".into()),
+        XtbMethod::GfnFf => Some("Fast, geometry only".into()),
+        XtbMethod::Mlip => {
+            Some(mlip_summary.unwrap_or_else(|| "Gas phase · Settings → Calculations".into()))
+        }
         XtbMethod::Gfn2Xtb => None,
     }
     .filter(|_| task.refusal(level.method).is_none());
     let refused = task.refusal(level.method).is_some();
     let notes: Vec<_> =
         purpose
-            .map(str::to_owned)
             .into_iter()
             .chain(METHODS.into_iter().filter_map(|method| {
                 Some(format!("{}: {}", method.label(), task.refusal(method)?))
@@ -220,7 +244,12 @@ pub(crate) fn molecule_line<'a>(
     } else {
         line(level.method.label(), Tone::Muted)
     };
-    let menus = row![text("Level").size(12), method, solvent(level, idle)]
+    let solvent_view = if !supports_solvent(level.method) {
+        line("Gas phase", Tone::Muted)
+    } else {
+        solvent(level, idle)
+    };
+    let menus = row![text("Level").size(12), method, solvent_view]
         .spacing(6)
         .align_y(Alignment::Center);
     let mut column = column![menus].spacing(2);

@@ -68,6 +68,7 @@ fn start_with_scope(
         .spawn(move || {
             let request = ts_search::Request {
                 level: request.level(),
+                mlip: request.mlip,
                 plan: request.plan,
                 drawings: request.drawings,
                 free_energy: request.free_energy,

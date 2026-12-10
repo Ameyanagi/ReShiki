@@ -35,7 +35,7 @@ Solvents use the ALPB model: water, methanol, DMSO, chloroform, toluene and othe
 ## Run a calculation
 
 1. Select the molecule. If the drawing holds only one molecule, you can leave the selection empty.
-2. Open **Predict → xTB**, or search the command palette for **Calculate (xTB)…**.
+2. Open **Predict → Calculations**, or search the command palette for **Calculate…**.
 3. Choose the **Task** and the **Method**. **Energy** and **Optimize** are described here; **Opt + freq** and **Frequencies** on [Frequencies and IR spectra](/guide/calculation-frequencies/), **Conformers** on [Conformer search](/guide/calculation-conformers/). Every GFN2-xTB and g-xTB run shows its orbitals in the results' [Orbitals tab](/guide/calculation-orbitals/).
 4. Check **Charge** and **Unpaired electrons**. They start from the charges and radicals you drew, and you can change them. Once the molecule has a 3D model, the line below checks the electron count, for example `40 electrons · multiplicity 1`.
 5. Pick a **Solvent**, or leave **None (gas phase)**.
@@ -43,9 +43,9 @@ Solvents use the ALPB model: water, methanol, DMSO, chloroform, toluene and othe
 
 The **Level** line under **Run** repeats Method and Solvent, so you can check them where you click, and **More settings…** opens the advanced settings. The method and solvent belong to the drawing: it saves them with the file, and reaction calculations use them too.
 
-In builds with xTB, open **3D model ▾** in the row above the canvas (or **⋯** when the row is narrow). Choose **Optimize with xTB (quantum, GFN2)** or **Opt + freq (xTB)** to start at once. **Force-field 3D model (MMFF94s)…** opens a preview, and **More xTB settings…** opens **Predict → xTB**. Builds without xTB keep **3D optimize…**.
+In desktop builds, open **3D model ▾** in the row above the canvas (or **⋯** when the row is narrow). Choose **Optimize with GFN2-xTB** or **Opt + freq** to start at once. **Force-field 3D model (MMFF94s)…** opens a preview, and **Calculation settings…** opens **Predict → Calculations**. Builds without calculations keep **3D optimize…**.
 
-To start from the drawing, right-click the molecule and choose **Calculate (xTB) → Energy** or **Optimize**. The card's other settings apply. Press ⌘R (Ctrl+R on Linux) to run the selected molecule with the card's current settings.
+To start from the drawing, right-click the molecule and choose **Calculate → Energy** or **Optimize**. The card's other settings apply. Press ⌘R (Ctrl+R on Linux) to run the selected molecule with the card's current settings.
 
 <Screenshot
   src="/manual/xtb-card.webp"

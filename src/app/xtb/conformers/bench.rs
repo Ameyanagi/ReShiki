@@ -198,8 +198,8 @@ fn benchmark(args: Args) -> Result<Value, String> {
             format!("{message} {detail}")
         }
     };
-    let search =
-        search::search_for(&doc, &atoms, &launch, &settings, &calc).map_err(failure_message)?;
+    let search = search::search_for(&doc, &atoms, &launch, &settings, &calc, None)
+        .map_err(failure_message)?;
     let prepare_search_seconds = began.elapsed().as_secs_f64();
 
     if args.embed_probe {

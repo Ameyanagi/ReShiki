@@ -447,6 +447,21 @@ fn write_impl(
                 .collect();
             (graph, rings, stereocentres)
         }
+        Err(crate::chemistry::document::Error::Sanitization(ref err))
+            if err.stage == crate::chemistry::sanitize::Stage::Kekulize
+                && crate::attachments::has_odd_haptic_aromatic_ring(document) =>
+        {
+            let graph = crate::chemistry::document::drawing_graph(&interchange)?;
+            let rings = crate::chemistry::rings::perceive(&graph, Default::default())
+                .map_err(|e| invalid(e.to_string()))?
+                .atoms;
+            let stereocentres = document
+                .atoms
+                .iter()
+                .map(|atom| atom.stereo.is_some())
+                .collect();
+            (graph, rings, stereocentres)
+        }
         Err(error) => return Err(error.into()),
     };
     if document.bonds.iter().enumerate().any(|(i, bond)| {

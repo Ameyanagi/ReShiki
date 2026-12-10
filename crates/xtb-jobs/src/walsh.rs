@@ -125,6 +125,7 @@ pub(crate) fn sample(
             retries: settings.scf_retries.clone(),
         },
         gfnff: None,
+        mlip: None,
         // Background sampling can overlap a scheme worker, including a scheme
         // started after sampling. Reserve its foreground thread budget.
         threads: 1,

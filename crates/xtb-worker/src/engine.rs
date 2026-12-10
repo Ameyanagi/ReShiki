@@ -13,6 +13,10 @@ use reshiki_qcdata::{
 pub(crate) const VERSION: &str = axtb_driver::VERSION;
 
 pub(crate) fn hello() -> Hello {
+    #[cfg_attr(not(feature = "mlip"), allow(unused_mut))]
+    let mut methods = Method::ALL.to_vec();
+    #[cfg(feature = "mlip")]
+    methods.push(Method::Mlip);
     Hello {
         protocol: protocol::VERSION,
         engine: Some(Engine {
@@ -22,7 +26,7 @@ pub(crate) fn hello() -> Hello {
             source: crate::AXTB_SOURCE.into(),
             rev: crate::AXTB_REV.into(),
         }),
-        methods: Method::ALL.to_vec(),
+        methods,
         max_atoms: protocol::MAX_ATOMS,
         max_hessian_atoms: protocol::MAX_HESSIAN_ATOMS,
     }
@@ -132,6 +136,14 @@ impl Session {
             numerics: calculator.numerics().to_owned(),
             engine_conventions: calculator.conventions().into(),
             basis_functions,
+            core_electrons: open
+                .numbers
+                .iter()
+                .map(|&z| {
+                    let valence = axtb_driver::valence_electrons(method, usize::from(z));
+                    u32::from(z).saturating_sub(valence.map_or(0., f64::round) as u32)
+                })
+                .collect(),
         };
         let settings = SessionSettings {
             charge: open.charge,
@@ -139,6 +151,7 @@ impl Session {
             solvent: open.solvent.clone(),
             scf,
             gfnff,
+            mlip: None,
             threads: open.threads,
         };
         Ok((
@@ -448,6 +461,7 @@ impl Session {
                 },
                 values: response.charges.ok_or_else(|| incomplete("charges"))?,
             }),
+            extra_charges: Vec::new(),
             dipole_e_bohr: response.dipole,
             quadrupole_e_bohr2: response.scf.as_ref().map(|s| s.quadrupole_traceless),
             bond_orders,
@@ -482,7 +496,7 @@ impl Session {
     }
 }
 
-fn canonical_orbitals(
+pub(crate) fn canonical_orbitals(
     response: &axtb_driver::Response,
     method: Method,
     uhf: u32,
@@ -563,11 +577,12 @@ fn incomplete(part: &str) -> ResponseError {
     ResponseError::new(ErrorKind::Numerical, format!("axtb returned no {part}"))
 }
 
-fn driver_method(method: Method) -> axtb_driver::Method {
+pub(crate) fn driver_method(method: Method) -> axtb_driver::Method {
     match method {
         Method::Gfn2 => axtb_driver::Method::Gfn2,
         Method::Gfnff => axtb_driver::Method::Gfnff,
         Method::Gxtb => axtb_driver::Method::GxtbV2_0_1,
+        Method::Mlip => unreachable!("MLIP is handled by mlip_engine"),
     }
 }
 
@@ -636,7 +651,7 @@ fn to_bohr(
     Ok(positions)
 }
 
-fn engine_error(error: axtb_driver::Error) -> ResponseError {
+pub(crate) fn engine_error(error: axtb_driver::Error) -> ResponseError {
     let kind = match error.kind() {
         "unsupported_element" => ErrorKind::UnsupportedElement,
         "topology" => ErrorKind::Topology,
