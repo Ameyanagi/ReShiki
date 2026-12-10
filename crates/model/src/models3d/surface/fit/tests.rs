@@ -1564,8 +1564,30 @@ fn span_fit_and_fit_chain_terminate_on_degenerate_and_unrounded_knots() {
         ];
         let span = Span::fit(&unrounded, 0, 1, false, 1e-4);
         assert!(span.left.is_finite() && span.right.is_finite());
-        let mut out = vec![PathCommand::Move(unrounded[0].p.point())];
-        fit_chain(&unrounded, 0.01, false, &mut out);
+
+        // Non-collinear 3-knot chain with a forced interior cut at index 1 so
+        // `fit_chain` cannot take the `straight` fast path and must execute its
+        // main loop on the unrounded 2-knot span [0..=1].
+        let three_knot = [
+            unrounded[0],
+            Knot {
+                max_handle: 1.0,
+                ..unrounded[1]
+            },
+            Knot {
+                p: V {
+                    x: mid + 5.0,
+                    y: 4.0,
+                },
+                incoming: V { x: 0.6, y: 0.8 },
+                outgoing: V { x: 0.6, y: 0.8 },
+                corner: false,
+                max_handle: f64::INFINITY,
+            },
+        ];
+        let mut out = vec![PathCommand::Move(three_knot[0].p.point())];
+        fit_chain(&three_knot, 0.01, false, &mut out);
+        assert_eq!(out.len(), 3, "expected Move + two span commands: {out:?}");
         assert_all_commands_finite(&out);
     });
 }
