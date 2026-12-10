@@ -1,7 +1,7 @@
 use super::{super::plan::Step, *};
 use crate::app::xtb::level::Level;
 use crate::app::xtb::ts::{self as transition, job};
-use crate::app::xtb::{self, CalcTask, state};
+use crate::app::xtb::{CalcTask, state};
 use iced::futures::{StreamExt, channel::mpsc};
 use reshiki::{
     geometry::{Client, ForceField, Mode, Prepared},
@@ -27,6 +27,7 @@ pub(super) struct Request {
     pub retry: Option<usize>,
     pub cache: Vec<Cached>,
     pub serial: u64,
+    pub mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
 }
 
 pub(super) fn start(request: Request, cancel: Cancel) -> mpsc::UnboundedReceiver<Event> {
@@ -46,6 +47,7 @@ pub(super) fn start(request: Request, cancel: Cancel) -> mpsc::UnboundedReceiver
                     let mut backend = Native {
                         executable,
                         threads: request.threads,
+                        mlip: request.mlip.clone(),
                     };
                     calculate(&request, &mut backend, &cancel, |kind| {
                         if tx.unbounded_send(Event { serial, kind }).is_err() {
@@ -279,9 +281,9 @@ fn calculate(
 ) -> Result<(), String> {
     if !matches!(
         request.level.method,
-        qcdata::XtbMethod::Gfn2Xtb | qcdata::XtbMethod::GXtb
+        qcdata::XtbMethod::Gfn2Xtb | qcdata::XtbMethod::GXtb | qcdata::XtbMethod::Mlip
     ) {
-        return Err("Scheme calculations require GFN2-xTB or g-xTB".into());
+        return Err("Scheme calculations require GFN2-xTB, g-xTB, or ML Potential".into());
     }
     if request.options.len() != request.plan.steps.len()
         || request.inputs.len() != request.plan.steps.len()
@@ -389,11 +391,20 @@ fn calculate(
             stage: None,
         };
         emit(EventKind::Progress(progress));
+        let expected_mlip = request.mlip.as_ref().map(MlipIdentity::from_open);
         let cached = request
             .cache
             .iter()
             .rev()
-            .find(|value| value.key == species.key && value.level == request.level)
+            .find(|value| {
+                value.key == species.key
+                    && value.level == request.level
+                    && mlip_identity_matches(
+                        request.level,
+                        expected_mlip.as_ref(),
+                        value.mlip.as_ref(),
+                    )
+            })
             .map(|value| SpeciesValue {
                 species: species_index,
                 level: value.level,
@@ -597,6 +608,7 @@ fn calculate(
 struct Native {
     executable: PathBuf,
     threads: u32,
+    mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
 }
 
 impl Native {
@@ -677,8 +689,13 @@ impl Native {
             threads: self.threads.max(1),
             tight: true,
             fixed: Vec::new(),
+            mlip_model: None,
+            mlip_electronic: None,
         };
-        let mut job = xtb::job(&config, input, Vec::new());
+        let mut job = reshiki::calculation_result::job_for_frame(&config, input, Vec::new());
+        job.mlip = (level.method == qcdata::XtbMethod::Mlip)
+            .then(|| self.mlip.clone())
+            .flatten();
         job.frequencies = frequencies;
         let started = Instant::now();
         let report = driver::run(&self.executable, job, cancel, |_| {})
@@ -876,6 +893,9 @@ impl Backend for Native {
             context,
             plan: input.plan.clone(),
             images: input.images,
+            mlip: (level.method == qcdata::XtbMethod::Mlip)
+                .then(|| self.mlip.clone())
+                .flatten(),
             placed_hydrogens: Vec::new(),
             retry: None,
         };

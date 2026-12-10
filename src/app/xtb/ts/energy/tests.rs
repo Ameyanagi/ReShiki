@@ -196,6 +196,81 @@ fn selected_method_is_required_for_reuse_and_all_total_terms() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn mlip_reuse_requires_matching_model_id_and_weights_digest() {
+    use reshiki::reaction_energy::MlipIdentity;
+
+    let (frame, mut v2) = result(-1.0);
+    if let qcdata::Settings::Xtb(settings) = &mut v2.settings {
+        settings.method = qcdata::XtbMethod::Mlip;
+        settings.mlip = Some(Box::new(qcdata::MlipSettings {
+            model_id: "orbmol-v2-compact".into(),
+            model_name: "OrbMol-v2 Compact".into(),
+            weights_sha256: Some("sha256-a".into()),
+            backend: Some("metal-fp32".into()),
+            electronic_properties: None,
+        }));
+    }
+    let reactant = species(false, 1);
+    let same = MlipIdentity {
+        model_id: "orbmol-v2-compact".into(),
+        weights_sha256: Some("sha256-a".into()),
+    };
+    let same_id_other_weights = MlipIdentity {
+        model_id: "orbmol-v2-compact".into(),
+        weights_sha256: Some("sha256-b".into()),
+    };
+    let other_id = MlipIdentity {
+        model_id: "orb-v3-direct-20-omat".into(),
+        weights_sha256: Some("sha256-a".into()),
+    };
+    let missing_digest = MlipIdentity {
+        model_id: "orbmol-v2-compact".into(),
+        weights_sha256: None,
+    };
+    assert!(reshiki::reaction_energy::matches_minimum_with_mlip(
+        &v2,
+        &frame,
+        &reactant,
+        CalcTask::Optimize,
+        Level::gas(qcdata::XtbMethod::Mlip),
+        Some(&same),
+    ));
+    assert!(!reshiki::reaction_energy::matches_minimum_with_mlip(
+        &v2,
+        &frame,
+        &reactant,
+        CalcTask::Optimize,
+        Level::gas(qcdata::XtbMethod::Mlip),
+        Some(&same_id_other_weights),
+    ));
+    assert!(!reshiki::reaction_energy::matches_minimum_with_mlip(
+        &v2,
+        &frame,
+        &reactant,
+        CalcTask::Optimize,
+        Level::gas(qcdata::XtbMethod::Mlip),
+        Some(&other_id),
+    ));
+    assert!(!reshiki::reaction_energy::matches_minimum_with_mlip(
+        &v2,
+        &frame,
+        &reactant,
+        CalcTask::Optimize,
+        Level::gas(qcdata::XtbMethod::Mlip),
+        Some(&missing_digest),
+    ));
+    assert!(!reshiki::reaction_energy::matches_minimum_with_mlip(
+        &v2,
+        &frame,
+        &reactant,
+        CalcTask::Optimize,
+        Level::gas(qcdata::XtbMethod::Mlip),
+        None,
+    ));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn failed_or_unconverged_terms_never_produce_reaction_totals() {
     let (frame, mut failed) = result(-1.);
     let (_, product) = result(-0.9);

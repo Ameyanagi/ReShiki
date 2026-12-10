@@ -73,7 +73,7 @@ pub fn needed(
 /// tetrahedral ThCl₄ and octahedral UF₆ (U–F 1.97 Å) with g-xTB, and
 /// square-planar XeF₄ and linear XeF₂ with GFN2-xTB. Generation already refuses
 /// elements past Lr.
-fn refine_method(numbers: &[u8]) -> XtbMethod {
+pub fn refine_method(numbers: &[u8]) -> XtbMethod {
     if numbers.iter().any(|&z| (57..=71).contains(&z) || z > 86) {
         XtbMethod::GXtb
     } else {
@@ -92,7 +92,7 @@ pub fn spin_note(unpaired: u32) -> String {
 }
 
 /// A fixed per-coordinate offset in Å so an exactly symmetric start can leave a saddle.
-fn nudge(index: usize, axis: usize) -> f64 {
+pub fn nudge(index: usize, axis: usize) -> f64 {
     let hash = (3 * index as u64 + axis as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let unit = f64::from((hash ^ (hash >> 32)) as u32) / f64::from(u32::MAX);
     (2. * unit - 1.) * 0.05
@@ -174,6 +174,10 @@ impl Refinement {
         self.method
     }
 
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
     pub fn new(
         doc: &Document,
         prepared: &Prepared,
@@ -212,6 +216,7 @@ impl Refinement {
             fixed: vec![],
             tight: false,
             topology: None,
+            mlip: None,
             max_steps: None,
             properties: None,
             thermo: Default::default(),

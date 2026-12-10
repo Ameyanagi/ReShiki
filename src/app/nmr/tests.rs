@@ -3466,7 +3466,7 @@ fn explicit_xtb_settings_open_without_starting_nmr() {
     let mut app = ethyl_acetate();
     let _ = app.update(Message::Commands(command_palette::Action::Open));
     let _ = app.update(Message::Commands(command_palette::Action::Query(
-        "Calculate (xTB)…".into(),
+        "Calculate…".into(),
     )));
     let _ = app.update(Message::Commands(command_palette::Action::Submit));
     check(&app);

@@ -1972,22 +1972,27 @@ fn changes(
         .peekable();
     if fixed.peek().is_some() {
         let members: HashSet<_> = ids.iter().copied().chain(fixed).collect();
-        let captured_stereo = doc.bonds.iter().any(|bond| {
+        let has_atom_stereo = doc.atoms.iter().any(|atom| {
+            members.contains(&atom.id) && (atom.stereo.is_some() || atom.stereo_group.is_some())
+        });
+        let has_bond_stereo = doc.bonds.iter().any(|bond| {
             members.contains(&bond.a)
                 && members.contains(&bond.b)
-                && (bond.stereo_authoritative
+                && (bond.stereo.is_some()
+                    || bond.stereo_authoritative
                     || !bond.stereo_atoms.is_empty()
                     || !bond.projection
-                        && bond
-                            .secondary_display
-                            .as_deref()
-                            .is_some_and(crate::bonds::is_stereo_marker))
+                        && (crate::bonds::is_stereo_marker(&bond.display)
+                            || bond
+                                .secondary_display
+                                .as_deref()
+                                .is_some_and(crate::bonds::is_stereo_marker)))
         });
-        // This bounded Cp/Cp* and hydride topology has no conventional tetrahedral
-        // or E/Z centres. Its ring wedges describe depth; semantic haptic anchors
-        // cannot enter the ordinary molecular stereo preparation below. Recognition
-        // refuses assigned atom/bond stereo, enhanced groups and signed bond marks.
-        if !captured_stereo && crate::models3d::coordination_topology(doc, members).is_some() {
+        // Fixed haptic complexes without assigned atom/bond stereo or
+        // non-projection stereochemical wedges have no conventional tetrahedral
+        // or E/Z centres to diff; semantic haptic anchors cannot enter the
+        // ordinary molecular stereo preparation below.
+        if !has_atom_stereo && !has_bond_stereo {
             return Ok(vec![]);
         }
     }

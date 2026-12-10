@@ -16,6 +16,18 @@ pub fn method(
         qcdata::XtbMethod::Gfn2Xtb => Method::Gfn2,
         qcdata::XtbMethod::GXtb => Method::Gxtb,
         qcdata::XtbMethod::GfnFf => return Err("GFN-FF has no orbitals".into()),
+        qcdata::XtbMethod::Mlip => {
+            match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
+                Some(qcdata::XtbMethod::Gfn2Xtb) => Method::Gfn2,
+                Some(qcdata::XtbMethod::GXtb) => Method::Gxtb,
+                _ => {
+                    return Err(
+                        "This ML Potential calculation has no hybrid xTB orbitals to recompute"
+                            .into(),
+                    );
+                }
+            }
+        }
     };
     Ok((settings, method))
 }
@@ -64,6 +76,7 @@ pub fn recompute_with_worker(
             retries: settings.scf_retries.clone(),
         },
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };

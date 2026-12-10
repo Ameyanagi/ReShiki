@@ -153,7 +153,18 @@ class ReferenceShardTests(unittest.TestCase):
             ]
             for package, target in runner.WORKSPACE_TARGET_SHARDS:
                 with self.subTest(count=count, package=package, target=target):
-                    expected = ["cargo", "test", "--locked", "--package", package, "--test", target]
+                    features = runner.WORKSPACE_TARGET_FEATURES.get((package, target), ())
+                    feature_args = ["--features", ",".join(features)] if features else []
+                    expected = [
+                        "cargo",
+                        "test",
+                        "--locked",
+                        "--package",
+                        package,
+                        *feature_args,
+                        "--test",
+                        target,
+                    ]
                     self.assertEqual(commands.count(expected), 1)
 
     @patch.dict(runner.WORKSPACE_TARGET_SHARDS, NATIVE_PRINT_ONLY, clear=True)

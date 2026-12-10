@@ -1038,7 +1038,20 @@ impl App {
                 return Task::none();
             };
             config.fixed.clear();
-            let job = super::job(&config, shown.frame, vec![]);
+            let mut job = super::job(&config, shown.frame, vec![]);
+            if config.method == reshiki::qcdata::XtbMethod::Mlip {
+                let model_id = match &result.settings {
+                    Settings::Xtb(s) => s.mlip.as_ref().map(|m| m.model_id.as_str()),
+                    _ => None,
+                };
+                job.mlip = self.appearance.mlip.to_worker_open(model_id, Some(false));
+                if job.mlip.is_none() {
+                    self.status =
+                        "Install an ML model in Settings to recompute frequencies.".into();
+                    self.error = true;
+                    return Task::none();
+                }
+            }
             let epoch = self.tab.file_epoch;
             let settings = &mut self.tab.xtb.vibrations;
             settings.recompute_serial = settings.recompute_serial.wrapping_add(1);

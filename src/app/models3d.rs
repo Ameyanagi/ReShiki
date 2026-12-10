@@ -22,7 +22,7 @@ use reshiki::models3d::{
 use std::sync::Arc;
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-mod refine;
+pub(super) mod refine;
 mod selection;
 pub(in crate::app) mod thumbnail;
 
@@ -56,6 +56,8 @@ pub(crate) enum Action {
     Generated(Key, Result<Arc<Optimized>, String>),
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     Refined(Key, super::xtb::RunEvent),
+    #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+    SeededRefined(Key, super::xtb::RunEvent),
     #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
     Cancel,
     /// The closed-shell parent's name for the radical model that the tab's
@@ -206,6 +208,8 @@ impl App {
             Action::Generated(key, result) => self.model_generated(key, result),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             Action::Refined(key, event) => self.model_refined(key, event),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+            Action::SeededRefined(key, event) => self.seeded_model_refined(key, event),
             #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
             Action::Cancel => {
                 self.cancel_model_generation();
@@ -388,7 +392,8 @@ impl App {
 
     /// The display a still-current generation for these atoms will show.
     pub(super) fn pending(&self, atoms: &[u64]) -> Option<Display> {
-        self.tab
+        if let Some(display) = self
+            .tab
             .model_job
             .as_ref()
             .filter(|job| {
@@ -403,30 +408,57 @@ impl App {
                     .and_then(|i| self.tab.doc.models.get(i))
                     .map_or(job.display, |model| model.display)
             })
+        {
+            return Some(display);
+        }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(job) = self.tab.seeded_model_job.as_ref().filter(|job| {
+            job.current == self.model_key()
+                && !atoms.is_empty()
+                && atoms.iter().any(|id| job.atoms.contains(id))
+        }) {
+            return Some(job.display_for(&self.tab.doc));
+        }
+        None
     }
 
     /// The current generation's own target, independent of later selection,
     /// or the molecule an xTB calculation runs on.
     pub(super) fn model_generation(&self) -> Option<crate::canvas::ModelGeneration<'_>> {
-        let Some(job) = self.tab.model_job.as_ref() else {
-            return self.xtb_outline();
-        };
-        (job.current == self.model_key()).then_some(crate::canvas::ModelGeneration {
-            atoms: job.prepared.ids(),
-            started: job.started,
-            label: "Generating 3D",
-        })
+        if let Some(job) = self.tab.model_job.as_ref() {
+            return (job.current == self.model_key()).then_some(crate::canvas::ModelGeneration {
+                atoms: job.prepared.ids(),
+                started: job.started,
+                label: "Generating 3D",
+            });
+        }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(job) = self.tab.seeded_model_job.as_ref() {
+            return (job.current == self.model_key()).then_some(crate::canvas::ModelGeneration {
+                atoms: &job.atoms,
+                started: job.started,
+                label: "Refining 3D",
+            });
+        }
+        self.xtb_outline()
     }
 
     pub(super) fn cancel_model_generation(&mut self) -> bool {
-        let Some(job) = self.tab.model_job.take() else {
-            return false;
-        };
-        self.status = "3D model canceled · Drawing unchanged".into();
-        self.error = false;
-        // A calculation waiting for this model stops too.
-        let _ = self.xtb_model_finished(job.key, Some("3D model canceled"));
-        true
+        if let Some(job) = self.tab.model_job.take() {
+            self.status = "3D model canceled · Drawing unchanged".into();
+            self.error = false;
+            // A calculation waiting for this model stops too.
+            let _ = self.xtb_model_finished(job.key, Some("3D model canceled"));
+            return true;
+        }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(job) = self.tab.seeded_model_job.take() {
+            self.status = "3D model canceled · Drawing unchanged".into();
+            self.error = false;
+            let _ = self.xtb_model_finished(job.key, Some("3D model canceled"));
+            return true;
+        }
+        false
     }
 
     /// The selected molecule and the index of its model, if it has one.
@@ -636,6 +668,38 @@ impl App {
         self.tab
             .model_failure
             .take_if(|failure| failure.molecule.iter().any(|id| atoms.contains(id)));
+        // Fixed multi-center haptic complexes (metallocenes, half-sandwiches,
+        // arene/allyl/alkene complexes, metal clusters) bypass the force-field
+        // worker via our pure-Rust coordination seeder and refine with MLIP/xTB.
+        match reshiki::geometry::coordination_start(&self.tab.doc, &atoms) {
+            Ok(Some(mut model)) => {
+                #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+                if super::xtb::available() || self.appearance.mlip.active_model(None).is_some() {
+                    return self.start_seeded_model_refinement(
+                        atoms, model, display, generation, reaction,
+                    );
+                }
+                model.seed = generation.seed;
+                if let Some(index) = generation.target {
+                    self.replace_model(index, model);
+                } else {
+                    self.add_model(model, display);
+                }
+                return Task::none();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.record_model_failure(atoms, Failure::other(error.to_string()));
+                return if generation.target.is_none() {
+                    iced::widget::operation::snap_to(
+                        "inspector-content",
+                        iced::widget::operation::RelativeOffset::END,
+                    )
+                } else {
+                    Task::none()
+                };
+            }
+        }
         let build = match Build::prepare(&self.tab.doc, &atoms, generation) {
             Ok(build) => Arc::new(build),
             Err(failure) => {
@@ -807,6 +871,12 @@ impl App {
         }
         let next = self.model_key();
         if let Some(job) = &mut self.tab.model_job
+            && job.current == current
+        {
+            job.current = next;
+        }
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        if let Some(job) = &mut self.tab.seeded_model_job
             && job.current == current
         {
             job.current = next;
@@ -1216,9 +1286,21 @@ impl App {
             .map_or(Display::TwoD, |m| m.display);
         let pending = self.pending(&atoms);
         let pending_job = self.tab.model_job.as_ref().filter(|_| pending.is_some());
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let pending_seeded = self
+            .tab
+            .seeded_model_job
+            .as_ref()
+            .filter(|_| pending.is_some());
         let model = index.and_then(|i| self.tab.doc.models.get(i));
         let stale = index.is_some_and(|i| self.model_stale(i));
         let enabled = !self.tab.busy && self.tab.optimization.is_none();
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        let subtitle_text = pending_seeded
+            .map(refine::SeededJob::line)
+            .unwrap_or_else(|| subtitle(pending_job, model));
+        #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]
+        let subtitle_text = subtitle(pending_job, model);
         let mut body = column![
             row([
                 (Display::TwoD, "2D", "Show the 2D drawing"),
@@ -1251,13 +1333,11 @@ impl App {
                     .into()
             }),)
             .spacing(4),
-            text(subtitle(pending_job, model))
-                .size(11)
-                .style(muted_text),
+            text(subtitle_text).size(11).style(muted_text),
         ]
         .spacing(6);
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
-        if pending_job.is_some_and(|job| job.refining.is_some()) {
+        if pending_job.is_some_and(|job| job.refining.is_some()) || pending_seeded.is_some() {
             body = body.push(
                 accessible_command("structure-cancel-3d", "Cancel the 3D build", "Cancel")
                     .on_press(Message::Models3d(Action::Cancel)),

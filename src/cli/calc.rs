@@ -144,6 +144,7 @@ pub(super) fn run(
             reshiki_xtb_worker::protocol::Method::Gfn2 => "GFN2-xTB",
             reshiki_xtb_worker::protocol::Method::Gxtb => "g-xTB",
             reshiki_xtb_worker::protocol::Method::Gfnff => "GFN-FF",
+            reshiki_xtb_worker::protocol::Method::Mlip => "ML Potential",
         };
         let (cubes, grid) = super::cube::write(
             request,
@@ -287,6 +288,7 @@ pub(super) fn compute(
         solvent: command.solvent.clone(),
         scf: command.scf.clone().unwrap_or_default(),
         gfnff: None,
+        mlip: None,
         threads: command.threads,
         heap_bytes: limits.heap_bytes,
     };

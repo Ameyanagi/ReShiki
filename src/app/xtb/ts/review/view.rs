@@ -452,7 +452,8 @@ impl App {
             let mut block = column![level::block(
                 level,
                 task,
-                self.tab.xtb.run.is_none() && !self.tab.busy
+                self.tab.xtb.run.is_none() && !self.tab.busy,
+                Some(self.mlip_level_summary()),
             )]
             .spacing(4);
             // The card's own estimate, for the default method only.

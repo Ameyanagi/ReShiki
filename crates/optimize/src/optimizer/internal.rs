@@ -230,9 +230,161 @@ impl InternalModel {
         cartesian_gradient: &[f64],
     ) -> Option<InternalDirection<'a>> {
         profile_phase!("RFO direction");
-        let g = self.gradient(positions, cartesian_gradient)?;
-        let step = rfo::step(&self.hessian, &g, self.positive_definite)?;
+        let tangent = self.tangent_at(positions)?;
+        let free_g = self.free_gradient(cartesian_gradient)?;
+        let g = tangent.gradient(&free_g)?;
+        let step = if self.free.len() == positions.len() {
+            self.rigid_free_rfo_step(positions, &tangent, &g)?
+        } else {
+            rfo::step(&self.hessian, &g, self.positive_definite)?
+        };
         self.model_direction(positions, g, step)
+    }
+
+    /// Solve one RFO step in DLC coordinates at `positions`, applying the
+    /// rigid-free subspace constraint for unanchored molecules (shared by
+    /// ordinary RFO and GDIIS/GEDIIS).
+    pub(crate) fn rfo_step_at(&self, positions: &[f64], g: &[f64]) -> Option<Vec<f64>> {
+        if self.free.len() == positions.len() {
+            let tangent = self.tangent_at(positions)?;
+            self.rigid_free_rfo_step(positions, &tangent, g)
+        } else {
+            rfo::step(&self.hessian, g, self.positive_definite)
+        }
+    }
+
+    /// Solve RFO in the `(3N - k)`-dimensional DLC subspace whose linearized
+    /// Cartesian step `B_u⁺ s` is strictly orthogonal to every global rigid
+    /// translation and rotation at `positions`.
+    ///
+    /// For any unanchored molecule, a step in this subspace satisfies
+    /// `vᵀ (B_u⁺ s) = ((B_u⁺)ᵀ v)ᵀ s = 0` for all `v ∈ rigid(positions)`, so
+    /// the optimizer never wastes trust radius on global rigid drift and
+    /// guarantees `g_raw · dx = g_active · dx < 0` even on potentials with
+    /// small rotational grid or non-equivariant MLIP torque. Relative motions
+    /// between multiple fragments remain completely unconstrained.
+    ///
+    /// Applies the `k ≤ 6` Householder reflectors directly to `H` and `g` in
+    /// `O(k · d²)` flops without materializing a dense `(d − k) × d` basis.
+    fn rigid_free_rfo_step(
+        &self,
+        positions: &[f64],
+        tangent: &Tangent,
+        g: &[f64],
+    ) -> Option<Vec<f64>> {
+        let d = self.dimension();
+        let rigid_axes = rigid(positions);
+        let mut constraints: Vec<Vec<f64>> = Vec::with_capacity(rigid_axes.len());
+        for axis in &rigid_axes {
+            let free_axis: Vec<f64> = self.free.iter().map(|&i| axis[i]).collect();
+            let mut c = tangent.gradient(&free_axis)?;
+            // Two-pass Modified Gram-Schmidt for machine-precision orthonormality.
+            for _ in 0..2 {
+                for prev in &constraints {
+                    let proj = dot(&c, prev);
+                    for (ci, &pi) in c.iter_mut().zip(prev) {
+                        *ci -= proj * pi;
+                    }
+                }
+            }
+            let c_norm = norm(&c);
+            if !c_norm.is_finite() {
+                return None;
+            }
+            if c_norm > 1e-12 {
+                let inv = c_norm.recip();
+                for ci in &mut c {
+                    *ci *= inv;
+                }
+                constraints.push(c);
+            }
+        }
+        let k = constraints.len();
+        if k == 0 {
+            return rfo::step(&self.hessian, g, self.positive_definite);
+        }
+        if k >= d {
+            return None;
+        }
+        // Householder QR of Cᵀ gives `k ≤ 6` reflectors `P_j = I - β_j u_j u_jᵀ`.
+        let mut reflectors: Vec<(usize, Vec<f64>, f64)> = Vec::with_capacity(k);
+        for j in 0..k {
+            let col = &constraints[j][j..d];
+            let sigma = norm(col);
+            if sigma == 0.0 {
+                continue;
+            }
+            let mut u = col.to_vec();
+            u[0] += if u[0] >= 0.0 { sigma } else { -sigma };
+            let uu = dot(&u, &u);
+            if uu == 0.0 {
+                continue;
+            }
+            let beta = 2.0 / uu;
+            for next in constraints.iter_mut().skip(j + 1) {
+                let scale = beta * dot(&u, &next[j..d]);
+                for (entry, &ui) in next[j..d].iter_mut().zip(&u) {
+                    *entry -= scale * ui;
+                }
+            }
+            reflectors.push((j, u, beta));
+        }
+
+        // Apply each Householder similarity transform `H ← P_j H P_j` and
+        // `g ← P_j g` in O(k · d²) without materializing Q.
+        let mut h_ref = self.hessian.clone();
+        let mut g_ref = g.to_vec();
+        let mut p = Vec::with_capacity(d);
+        let mut w = Vec::with_capacity(d);
+        for (j, u, beta) in &reflectors {
+            let j = *j;
+            let beta = *beta;
+            let len = d - j;
+            let g_scale = beta * dot(u, &g_ref[j..d]);
+            for (entry, &ui) in g_ref[j..d].iter_mut().zip(u) {
+                *entry -= g_scale * ui;
+            }
+            // p = β H[j..d, j..d] u
+            p.clear();
+            for row in j..d {
+                let slice = &h_ref[row * d + j..row * d + d];
+                p.push(beta * dot(slice, u));
+            }
+            // w = p - 0.5 β (uᵀ p) u
+            let alpha = 0.5 * beta * dot(u, &p);
+            w.clear();
+            for (&pi, &ui) in p.iter().zip(u) {
+                w.push(pi - alpha * ui);
+            }
+            // H[j..d, j..d] -= u wᵀ + w uᵀ
+            for r in 0..len {
+                let row = &mut h_ref[(j + r) * d + j..(j + r) * d + d];
+                let ur = u[r];
+                let wr = w[r];
+                for c in 0..len {
+                    row[c] -= ur * w[c] + wr * u[c];
+                }
+            }
+        }
+
+        // Trailing (d - k) × (d - k) block is Qᵀ H Q; g_ref[k..d] is Qᵀ g.
+        let m = d - k;
+        let mut h_sub = Vec::with_capacity(m * m);
+        for r in k..d {
+            h_sub.extend_from_slice(&h_ref[r * d + k..r * d + d]);
+        }
+        let s_sub = rfo::step(&h_sub, &g_ref[k..d], self.positive_definite)?;
+
+        // Lift back: step = P_0 ... P_{k-1} [0; s_sub].
+        let mut step = vec![0.0; d];
+        step[k..d].copy_from_slice(&s_sub);
+        for (j, u, beta) in reflectors.iter().rev() {
+            let scale = *beta * dot(u, &step[*j..d]);
+            for (entry, &ui) in step[*j..d].iter_mut().zip(u) {
+                *entry -= scale * ui;
+            }
+        }
+        Some(step)
     }
 
     pub(crate) fn model_direction<'a>(

@@ -74,6 +74,7 @@ impl WorkerSettings {
             fixed: vec![],
             tight: false,
             topology: None,
+            mlip: None,
             max_steps: None,
             properties: None,
             thermo: Default::default(),

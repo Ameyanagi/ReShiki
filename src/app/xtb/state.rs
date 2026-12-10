@@ -13,7 +13,12 @@ pub(crate) use reshiki::calculation_result::CalcTask as Task;
 
 /// Shown disabled, each with the reason, until their tabs arrive.
 /// The methods in the card's order; GFN2-xTB is the default.
-pub(crate) const METHODS: [XtbMethod; 3] = [XtbMethod::Gfn2Xtb, XtbMethod::GXtb, XtbMethod::GfnFf];
+pub(crate) const METHODS: [XtbMethod; 4] = [
+    XtbMethod::Gfn2Xtb,
+    XtbMethod::GXtb,
+    XtbMethod::GfnFf,
+    XtbMethod::Mlip,
+];
 #[cfg(test)]
 pub(crate) use reshiki::calculation_result::RETRY_TEMPERATURE_K;
 /// The default when Max SCF iterations is left blank.
@@ -31,6 +36,7 @@ pub(crate) fn method_note(method: XtbMethod, solvent: bool) -> Option<&'static s
         XtbMethod::GXtb if solvent => Some(
             "g-xTB in solvent: the GFN2-xTB solvation energy (ALPB) is added to the gas-phase g-xTB energy.",
         ),
+        XtbMethod::Mlip => Some("Gas phase only. Orbitals and charges need the xTB option above."),
         _ => None,
     }
 }
@@ -126,6 +132,10 @@ pub(crate) struct Settings {
     pub xtb68: bool,
     /// The molecule the typed values belong to: tab, file epoch, first atom.
     pub molecule: Option<[u64; 3]>,
+    /// Per-run MLIP model override (None follows ★ default in Settings).
+    pub mlip_model: Option<String>,
+    /// Per-run override for hybrid xTB orbitals/ESP (None follows Settings).
+    pub mlip_electronic: Option<bool>,
 }
 
 impl Default for Settings {
@@ -145,6 +155,8 @@ impl Default for Settings {
             iterations: String::new(),
             xtb68: false,
             molecule: None,
+            mlip_model: None,
+            mlip_electronic: None,
         }
     }
 }
@@ -214,6 +226,8 @@ impl Settings {
             } else {
                 vec![]
             },
+            mlip_model: self.mlip_model.clone(),
+            mlip_electronic: self.mlip_electronic,
         })
     }
 

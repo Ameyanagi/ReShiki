@@ -1,4 +1,4 @@
-//! The Predict tab's NMR · xTB switch and the Calculate card.
+//! The Predict tab's NMR · Calculations switch and the Calculation card.
 use super::state::{self, METHODS, SOLVENTS, Settings};
 use super::tone::{Tone, line};
 use super::{Action, CalcTask, Outcome, Page};
@@ -61,17 +61,19 @@ impl App {
     ) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
         let mut pinned = None;
         let page = self.xtb.page;
-        let switch = row([(Page::Nmr, "NMR", "nmr"), (Page::Xtb, "xTB", "xtb")].map(
-            |(choice, name, id)| {
-                segment(
-                    format!("predict-page-{id}"),
-                    name,
-                    page == choice,
-                    Some(Message::Xtb(Action::Page(choice))),
-                    None,
-                )
-            },
-        ))
+        let switch = row([
+            (Page::Nmr, "NMR", "nmr"),
+            (Page::Xtb, "Calculations", "xtb"),
+        ]
+        .map(|(choice, name, id)| {
+            segment(
+                format!("predict-page-{id}"),
+                name,
+                page == choice,
+                Some(Message::Xtb(Action::Page(choice))),
+                None,
+            )
+        }))
         .spacing(4);
         let mut content = column![switch].spacing(12);
         match page {
@@ -153,17 +155,24 @@ impl App {
         let first = target.as_ref().and_then(|atoms| atoms.first().copied());
         let model = self.xtb_card_model(first);
         let numbers = model.and_then(|model| model_numbers(&self.tab.doc, model));
+        let mlabel = if settings.method == XtbMethod::Mlip {
+            self.appearance
+                .mlip
+                .active_model(settings.mlip_model.as_deref())
+                .map(|m| m.name.as_str())
+                .unwrap_or(settings.method.label())
+        } else {
+            settings.method.label()
+        };
         let subtitle = match (&target, &numbers) {
             (None, _) => self.xtb_selection_hint().0,
             (Some(_), Some(numbers)) => format!(
-                "{} · {} ({} atoms)",
-                settings.method.label(),
+                "{mlabel} · {} ({} atoms)",
                 state::formula(numbers),
                 numbers.len()
             ),
             (Some(atoms), None) => format!(
-                "{} · {} atom{} drawn",
-                settings.method.label(),
+                "{mlabel} · {} atom{} drawn",
                 atoms.len(),
                 if atoms.len() == 1 { "" } else { "s" }
             ),
@@ -192,33 +201,81 @@ impl App {
             .collect::<Vec<Element<'_, Message>>>(),
         )
         .spacing(4);
+        let mlip_ready = self.appearance.mlip.ready_models();
+        let mlip_active = self
+            .appearance
+            .mlip
+            .active_model(settings.mlip_model.as_deref());
         let methods = column(METHODS.map(|method| {
-            let name = method.label();
-            let purpose = match method {
-                XtbMethod::Gfn2Xtb => "default · most molecules",
-                XtbMethod::GXtb => "closer to DFT energies",
-                XtbMethod::GfnFf => "very large molecules, metals",
+            #[cfg(not(target_arch = "wasm32"))]
+            let engine_included = match method {
+                XtbMethod::Mlip => reshiki_xtb_worker::MLIP_INCLUDED,
+                _ => reshiki_xtb_worker::INCLUDED,
+            };
+            #[cfg(target_arch = "wasm32")]
+            let engine_included = false;
+            let (name, purpose): (Cow<'_, str>, Cow<'_, str>) = match method {
+                XtbMethod::Gfn2Xtb => ("GFN2-xTB".into(), "default · most molecules".into()),
+                XtbMethod::GXtb => ("g-xTB".into(), "closer to DFT energies".into()),
+                XtbMethod::GfnFf => ("GFN-FF".into(), "very large molecules, metals".into()),
+                XtbMethod::Mlip => match mlip_active {
+                    Some(m) => {
+                        let star = if self.appearance.mlip.default_model.as_deref()
+                            == Some(m.id.as_str())
+                        {
+                            " ★"
+                        } else {
+                            ""
+                        };
+                        let dom = if m.charge_spin_aware {
+                            "charge & spin aware"
+                        } else {
+                            "neutral closed-shell only"
+                        };
+                        (
+                            "ML potential".into(),
+                            format!("{}{star} · {dom}", m.name).into(),
+                        )
+                    }
+                    None if !mlip_ready.is_empty() => (
+                        "ML potential".into(),
+                        "selected model removed · pick another below".into(),
+                    ),
+                    None => (
+                        "ML potential".into(),
+                        "not set up · Settings → Calculations".into(),
+                    ),
+                },
             };
             let active = settings.method == method;
+            let disabled_reason = if !engine_included {
+                Some(if method == XtbMethod::Mlip {
+                    "ML potential engine is not included in this build"
+                } else {
+                    "xTB engine is not included in this build"
+                })
+            } else if fixed_method {
+                Some("The search's minimizer sets the method")
+            } else {
+                None
+            };
             let button = reshiki::accessibility::button(
-                format!("xtb-method-{}", name.to_lowercase()),
+                format!("xtb-method-{}", method.slug()),
                 format!("{name} — {purpose}"),
-                column![label(name), line(purpose, Tone::Muted)].spacing(2),
+                column![
+                    text(name.into_owned()).size(12),
+                    line(purpose.into_owned(), Tone::Muted)
+                ]
+                .spacing(2),
             )
             .padding([7, 8])
             .checked(active)
             .style(control(active))
             .width(WIDE)
-            .on_press_maybe(set(Action::Method(method)).filter(|_| !fixed_method));
-            if fixed_method {
-                hover_hint(
-                    button,
-                    "The search's minimizer sets the method",
-                    tooltip::Position::Top,
-                )
-                .into()
-            } else {
-                button.into()
+            .on_press_maybe(set(Action::Method(method)).filter(|_| disabled_reason.is_none()));
+            match disabled_reason {
+                Some(hint) => hover_hint(button, hint, tooltip::Position::Top).into(),
+                None => button.into(),
             }
         }))
         .spacing(4);
@@ -359,6 +416,114 @@ impl App {
             body = body.push(show);
         }
         body = body.push(column![label("Task"), tasks, label("Method"), methods,].spacing(6));
+        if settings.method == XtbMethod::Mlip {
+            let open_mlip_settings = || {
+                accessible_command(
+                    "xtb-open-mlip-settings",
+                    "Set up ML potential in Settings",
+                    "Set up ML potential…",
+                )
+                .on_press(Message::Settings(
+                    crate::app::settings_page::Action::Open(Some(
+                        crate::app::settings_page::Section::Calculations,
+                    )),
+                ))
+            };
+            if mlip_active.is_none() && mlip_ready.is_empty() {
+                body = body.push(
+                    row![
+                        line("No ML potential installed", Tone::Warning),
+                        open_mlip_settings(),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .wrap()
+                    .vertical_spacing(4),
+                );
+            } else {
+                if mlip_active.is_none() {
+                    body = body.push(line(
+                        "Selected model is no longer installed. Choose another model below.",
+                        Tone::Warning,
+                    ));
+                }
+                if mlip_ready.len() >= 2 || mlip_active.is_none() {
+                    let active_id = mlip_active.map(|m| m.id.as_str());
+                    let chips = row(mlip_ready.iter().map(|m| {
+                        let chosen = active_id == Some(m.id.as_str());
+                        let star = if self.appearance.mlip.default_model.as_deref()
+                            == Some(m.id.as_str())
+                        {
+                            " ★"
+                        } else {
+                            ""
+                        };
+                        reshiki::accessibility::button(
+                            format!("xtb-mlip-pick-{}", m.id),
+                            format!("Use {} for this calculation", m.name),
+                            text(format!("{}{star}", m.name)).size(11),
+                        )
+                        .padding([4, 8])
+                        .checked(chosen)
+                        .style(control(chosen))
+                        .on_press_maybe(set(Action::MlipModel(Some(m.id.clone()))))
+                        .into()
+                    }))
+                    .spacing(4)
+                    .wrap();
+                    body = body.push(chips);
+                }
+                if let Some(m) = mlip_active
+                    && !m.charge_spin_aware
+                {
+                    let (q, unp) = if typed {
+                        settings.state(drawn).unwrap_or(drawn)
+                    } else {
+                        drawn
+                    };
+                    if q != 0 || unp != 0 {
+                        let has_charge_aware = mlip_ready.iter().any(|r| r.charge_spin_aware);
+                        let msg = format!(
+                            "{} handles neutral closed shells only. Choose a charge & spin aware model.",
+                            m.name
+                        );
+                        if has_charge_aware {
+                            body = body.push(line(msg, Tone::Warning));
+                        } else {
+                            body = body.push(
+                                column![line(msg, Tone::Warning), open_mlip_settings()].spacing(4),
+                            );
+                        }
+                    }
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if mlip_active.is_some() && reshiki_xtb_worker::INCLUDED {
+                    let ep_on = settings
+                        .mlip_electronic
+                        .unwrap_or(self.appearance.mlip.electronic_properties);
+                    let ep_hint = match self.appearance.mlip.electronic_method {
+                        crate::appearance::MlipElectronicMethod::Gfn2Xtb => {
+                            "Single-point GFN2-xTB at the final geometry; energies stay ML"
+                        }
+                        crate::appearance::MlipElectronicMethod::GXtb => {
+                            "Single-point g-xTB at the final geometry; energies stay ML"
+                        }
+                    };
+                    body = body.push(
+                        column![
+                            accessible_checkbox(
+                                "xtb-mlip-electronic",
+                                "Orbitals, ESP and bond orders",
+                                ep_on,
+                                set(Action::MlipElectronic(Some(!ep_on))),
+                            ),
+                            line(ep_hint, Tone::Muted),
+                        ]
+                        .spacing(2),
+                    );
+                }
+            }
+        }
         if let Some(note) =
             state::method_note(settings.method, settings.solvent.is_some() && solvent_ok)
         {
@@ -393,7 +558,7 @@ impl App {
         if self.xtb.settings.advanced {
             body = body.push(self.xtb_advanced_fields(idle, electronic));
         }
-        self.inspector_section(Section::Xtb, "xTB calculation", subtitle, true, body)
+        self.inspector_section(Section::Xtb, "Calculation", subtitle, true, body)
     }
 
     /// A search whose minimizer is an xTB method runs with it, whatever the level says.
@@ -432,9 +597,40 @@ impl App {
                 .conformers
                 .config(numbers.as_ref().map(Vec::len))
                 .is_ok();
+        let mlip_ok = if settings.method == XtbMethod::Mlip {
+            #[cfg(not(target_arch = "wasm32"))]
+            let included = reshiki_xtb_worker::MLIP_INCLUDED;
+            #[cfg(target_arch = "wasm32")]
+            let included = false;
+            if included
+                && let Some(m) = self
+                    .appearance
+                    .mlip
+                    .active_model(settings.mlip_model.as_deref())
+            {
+                let (q, unp) = if typed {
+                    settings.state(drawn).unwrap_or(drawn)
+                } else {
+                    drawn
+                };
+                m.charge_spin_aware || (q == 0 && unp == 0)
+            } else {
+                false
+            }
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                reshiki_xtb_worker::INCLUDED
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                false
+            }
+        };
         let ready = first.is_some()
             && count <= limit
             && search_ok
+            && mlip_ok
             && check_electrons(settings, drawn, typed, numbers.as_deref()).is_ok();
         let keys = super::rerun_keys();
         let mut footer = column![
@@ -442,7 +638,7 @@ impl App {
                 hover_hint(
                     reshiki::accessibility::button(
                         "xtb-run",
-                        "Run xTB calculation",
+                        "Run calculation",
                         text("Run").size(12)
                     )
                     .padding([7, 18])

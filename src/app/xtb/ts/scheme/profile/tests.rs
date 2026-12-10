@@ -131,6 +131,8 @@ fn app() -> App {
         plan,
         endpoint_warning: false,
         level: crate::app::xtb::level::Level::gas(reshiki::qcdata::XtbMethod::Gfn2Xtb),
+        #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+        mlip: None,
         sheet: false,
         original: None,
         reviews: None,

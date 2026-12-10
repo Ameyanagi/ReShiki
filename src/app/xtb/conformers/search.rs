@@ -206,12 +206,26 @@ impl App {
             self.xtb_fail(failure);
             return Task::none();
         }
+        let mlip = (run.config.method == reshiki::qcdata::XtbMethod::Mlip)
+            .then(|| {
+                self.appearance
+                    .mlip
+                    .to_worker_open(run.config.mlip_model.as_deref(), Some(false))
+            })
+            .flatten();
+        if run.config.method == reshiki::qcdata::XtbMethod::Mlip && mlip.is_none() {
+            self.xtb_fail(state::Failure::Other(
+                "Install an ML model in Settings → Calculations first.".into(),
+            ));
+            return Task::none();
+        }
         let mut search = match search_for(
             &self.tab.doc,
             &run.atoms,
             &launch,
             &live.config,
             &run.config,
+            mlip,
         ) {
             Ok(search) => search,
             Err(failure) => {
@@ -298,13 +312,16 @@ pub(super) fn search_for(
     launch: &Launch,
     search: &super::Config,
     calc: &state::Config,
+    mlip: Option<reshiki_xtb_worker::protocol::MlipOpen>,
 ) -> Result<super::Search, state::Failure> {
+    let mut job = crate::app::xtb::job(calc, &launch.frame, vec![]);
+    job.mlip = mlip;
     super::Search::from_launch(
         doc,
         run_atoms,
         launch,
         search.clone(),
-        crate::app::xtb::job(calc, &launch.frame, vec![]),
+        job,
         reshiki::geometry::Client::default(),
         None,
     )

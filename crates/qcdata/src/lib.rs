@@ -37,10 +37,10 @@ pub use molden::{
 };
 pub use result::{
     AtomicCharges, BondOrder, CalcResult, ChargeScheme, Convergence, Endpoints, GfnFfTopology,
-    IndependentEndpoints, MappedAtom, Provenance, RunSummary, ScfRetry, SearchSummary, Settings,
-    SolvationState, Solvent, SolventCorrection, SolventModel, Source, Status, Task, Thermo,
-    TransitionStateContext, TransitionStateId, TransitionStateMapping, TransitionStateRun,
-    Vibrations, XtbConventions, XtbSettings,
+    IndependentEndpoints, MappedAtom, MlipSettings, Provenance, RunSummary, ScfRetry,
+    SearchSummary, Settings, SolvationState, Solvent, SolventCorrection, SolventModel, Source,
+    Status, Task, Thermo, TransitionStateContext, TransitionStateId, TransitionStateMapping,
+    TransitionStateRun, Vibrations, XtbConventions, XtbSettings,
 };
 pub use structure::{HydrideBridgeChanges, hydride_bridge_changes};
 

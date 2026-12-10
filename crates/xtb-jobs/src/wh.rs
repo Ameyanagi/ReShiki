@@ -182,6 +182,7 @@ pub fn settings_in(solvent: Option<&str>) -> XtbSettings {
         max_iterations: Some(1000),
         scf_retries: vec![],
         gfnff: None,
+        mlip: None,
         threads: Some(1),
         convergence: None,
         fixed_atoms: vec![],

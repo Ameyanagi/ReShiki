@@ -592,7 +592,7 @@ const CYCLE_TEXT_NOTICE: &str = "Draw a structure for “Resting state” to cal
 fn calculate_cycle_names_the_text_intermediate_that_needs_a_structure() {
     let (mut app, cycle, structure) = cycle_with_text_intermediate();
     app.inspector_open = false;
-    let command = app.main_context_menu_action("Calculate (xTB)").unwrap();
+    let command = app.main_context_menu_action("Calculate cycle…").unwrap();
     let _ = app.update(command);
     assert_eq!(app.status, CYCLE_TEXT_NOTICE);
     assert!(app.error);
@@ -646,7 +646,7 @@ fn continuing_a_cycle_warning_opens_its_setup_error_card() {
     doc.graphics.push(bracket);
 
     app.inspector_open = false;
-    let command = app.main_context_menu_action("Calculate (xTB)").unwrap();
+    let command = app.main_context_menu_action("Calculate cycle…").unwrap();
     let _ = app.update(command);
     assert!(app.ts_review_visible(), "{}", app.status);
     assert!(app.xtb_cycle_setup_error().is_none());

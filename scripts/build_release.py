@@ -38,7 +38,7 @@ XTB_SYSTEMS = {"macos", "linux", "windows"}
 XTB_FIXTURES = ROOT / "tests/fixtures/xtb"
 XTB_HEADER = struct.Struct("<8sHHI")
 # Must match crates/xtb-worker/src/protocol.rs VERSION.
-XTB_PROTOCOL = 2
+XTB_PROTOCOL = 3
 XTB_VERIFY_TIMEOUT_SECONDS = 60
 
 

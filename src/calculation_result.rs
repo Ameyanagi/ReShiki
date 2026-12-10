@@ -57,7 +57,7 @@ impl CalcTask {
 pub const RETRY_TEMPERATURE_K: f64 = 1000.;
 
 /// Settings shared by ordinary xTB launches and report conversion.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct JobConfig {
     pub task: CalcTask,
     pub method: XtbMethod,
@@ -75,6 +75,35 @@ pub struct JobConfig {
     pub tight: bool,
     /// Drawing atoms the optimizer holds fixed.
     pub fixed: Vec<u64>,
+    /// Optional ML potential model ID override (`None` uses the ★ default model).
+    pub mlip_model: Option<String>,
+    /// Optional override for computing xTB electronic properties on MLIP geometries.
+    pub mlip_electronic: Option<bool>,
+}
+
+impl std::fmt::Debug for JobConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("JobConfig");
+        s.field("task", &self.task)
+            .field("method", &self.method)
+            .field("charge", &self.charge)
+            .field("unpaired", &self.unpaired)
+            .field("solvent", &self.solvent)
+            .field("xtb68", &self.xtb68)
+            .field("accuracy", &self.accuracy)
+            .field("temperature_k", &self.temperature_k)
+            .field("max_iterations", &self.max_iterations)
+            .field("threads", &self.threads)
+            .field("tight", &self.tight)
+            .field("fixed", &self.fixed);
+        if self.mlip_model.is_some() {
+            s.field("mlip_model", &self.mlip_model);
+        }
+        if self.mlip_electronic.is_some() {
+            s.field("mlip_electronic", &self.mlip_electronic);
+        }
+        s.finish()
+    }
 }
 
 impl JobConfig {

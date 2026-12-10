@@ -1,0 +1,2053 @@
+//! High-speed, low-memory native Rust OrbMol GNS engine with:
+//! - Apple Metal + MPS GPU acceleration (FP32 & FP16 tensor cores, 2 command buffers per eval)
+//! - Apple Accelerate (AMX) and pure-Rust `faer` CPU backends
+//! - Exact algebraic split of `edge_mlp` first layer (25% fewer FLOPs, zero E x 3D concat)
+//! - Disjoint-supergraph multi-geometry batching (`evaluate_batch`, `evaluate_energy_batch`, `hessian_batched`)
+//! - Energy-only fast path (`evaluate_energy_only` skips backward & caches)
+//! - Consolidated zero-allocation `OrbWorkspace` + optional `MemoryMode::Checkpoint`
+//! - Fail-closed input validation & f64 geometry/energy accumulation.
+
+use std::f32::consts::TAU;
+use std::sync::Mutex;
+
+use thiserror::Error;
+
+use crate::gemm::{Backend, ComputeDevice, sgemm_nn, sgemm_nn_beta, sgemm_nt};
+#[cfg(all(target_os = "macos", feature = "metal"))]
+use crate::metal_backend::MetalRunner;
+use crate::ops::{
+    MlpCache, MlpNormCache, MlpScratch, add_bias_inplace, bessel_with_deriv, bias_and_silu_inplace,
+    mlp_bwd_into, mlp_fwd_into, mlp_norm_bwd_into, mlp_norm_fwd_into, poly_cutoff_with_deriv,
+    resize_uninit_zero, rms_norm_bwd_into, rms_norm_fwd_into, sigmoid, silu_bwd_inplace,
+    silu_inplace_with_save, spherical_harmonics_l3, spherical_harmonics_l3_bwd,
+};
+use crate::physics::{
+    direct_coulomb_fwd_bwd, remove_net_force_and_torque, zbl_energy_and_forces_offset,
+};
+use crate::weights::{InteractionWeights, OrbWeights};
+#[cfg(feature = "wgpu")]
+use crate::wgpu_backend::WgpuRunner;
+
+#[derive(Debug, Error)]
+pub enum OrbError {
+    #[error("system must contain at least one atom")]
+    EmptySystem,
+    #[error("atomic_numbers length ({0}) != positions length ({1})")]
+    LengthMismatch(usize, usize),
+    #[error("unsupported atomic number Z={0} (supported range: 1..=117)")]
+    UnsupportedAtomicNumber(u8),
+    #[error("non-finite input value in {0}")]
+    NonFiniteInput(&'static str),
+    #[error("atoms {0} and {1} are too close ({2:.2e} Å < 1e-4 Å)")]
+    CoincidentAtoms(usize, usize, f64),
+    #[error("Metal GPU error: {0}")]
+    Metal(String),
+    #[error("GPU compute error: {0}")]
+    Gpu(String),
+    #[error("unsupported electronic state for this model: {0}")]
+    UnsupportedDomain(String),
+    #[error(
+        "finite-difference Hessians require FP32 compute precision (FP16 activation noise breaks second derivatives)"
+    )]
+    UnsupportedPrecisionForHessian,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MemoryMode {
+    /// Keep per-layer edge pre-activations in a reused workspace for maximum speed.
+    #[default]
+    Fast,
+    /// Store only `(nodes_in, edges_in)` per layer and recompute `edge_mlp` + `encoder_edge`
+    /// forward during backward. Cuts activation memory by ~8-10x while remaining bit-identical.
+    Checkpoint,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BatchItem<'a> {
+    pub atomic_numbers: &'a [u8],
+    pub positions_ang: &'a [[f64; 3]],
+    pub total_charge: f32,
+    pub spin_multiplicity: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct EvalOutput {
+    /// Total absolute energy in eV (computed in f64 for sub-meV precision).
+    pub energy_ev: f64,
+    /// Interaction energy (before reference atom energies) in eV.
+    pub interaction_energy_ev: f64,
+    /// Forces in eV/Å, shape `(n_atoms, 3)` (empty when `evaluate_energy_only` is called).
+    pub forces_ev_per_ang: Vec<[f64; 3]>,
+    /// Optional per-atom latent charges (for `orbmol-v2`).
+    pub latent_charges: Option<Vec<f32>>,
+    /// Number of directed graph edges built within cutoff.
+    pub n_edges: usize,
+}
+
+#[derive(Default)]
+struct EdgeMlpCache {
+    pre0: Vec<f32>,
+    tail_pre: Vec<Vec<f32>>,
+    norm_in: Vec<f32>,
+    inv_rms: Vec<f32>,
+}
+
+#[derive(Default)]
+struct LayerFastCache {
+    node_mlp: MlpNormCache,
+    edge_mlp: EdgeMlpCache,
+    updated_edges: Vec<f32>,
+    sig_recv: Vec<f32>,
+    sig_send: Vec<f32>,
+}
+
+#[derive(Default)]
+struct LayerCheckpoint {
+    /// Conditioned `nodes` entering this layer (N * D)
+    nodes_c: Vec<f32>,
+    /// `edges` entering this layer (E * D)
+    edges_in: Vec<f32>,
+    /// Node MLP is tiny (N rows), so keep its cache directly
+    node_mlp: MlpNormCache,
+    sig_recv: Vec<f32>,
+    sig_send: Vec<f32>,
+}
+
+/// Consolidated reusable scratch arena eliminating per-evaluation heap allocations
+/// and duplicate edge/node scratch buffers.
+#[derive(Default)]
+pub struct OrbWorkspace {
+    // Batched disjoint supergraph
+    senders: Vec<usize>,
+    receivers: Vec<usize>,
+    vectors: Vec<[f32; 3]>,
+    lengths: Vec<f32>,
+    nbrs: Vec<(f64, usize, [f32; 3])>,
+    node_offsets: Vec<usize>,
+    edge_offsets: Vec<usize>,
+
+    // Edge featurization
+    edge_in: Vec<f32>,
+    cutoffs: Vec<f32>,
+    d_cutoffs_dr: Vec<f32>,
+    saved_bessel: Vec<[f32; 8]>,
+    saved_dbessel: Vec<[f32; 8]>,
+    saved_sh: Vec<[f32; 16]>,
+    unit_vecs: Vec<[f32; 3]>,
+
+    // Node & edge latents
+    node_in: Vec<f32>,
+    nodes: Vec<f32>,
+    edges: Vec<f32>,
+    enc_node_cache: MlpNormCache,
+    enc_edge_cache: MlpNormCache,
+
+    // Layer temporaries (consolidated: single `mlp_scratch` shared by node & edge MLPs!)
+    attn_logits: Vec<f32>,
+    p_send: Vec<f32>,
+    p_recv: Vec<f32>,
+    updated_edges: Vec<f32>,
+    updated_nodes: Vec<f32>,
+    sent_agg: Vec<f32>,
+    recv_agg: Vec<f32>,
+    node_mlp_in: Vec<f32>,
+    mlp_scratch: MlpScratch,
+    recompute_edge_cache: EdgeMlpCache,
+
+    // Backward temporaries (d_h0 eliminated by reusing mlp_scratch.a/b!)
+    d_nodes: Vec<f32>,
+    d_edges: Vec<f32>,
+    d_cutoffs: Vec<f32>,
+    d_node_mlp_in: Vec<f32>,
+    d_norm_tmp: Vec<f32>,
+    d_recv_agg: Vec<f32>,
+    d_sent_agg: Vec<f32>,
+    d_updated_edges: Vec<f32>,
+    d_attn_logits: Vec<f32>,
+    d_hs: Vec<f32>,
+    d_hr: Vec<f32>,
+    d_edge_in: Vec<f32>,
+
+    // Head caches & scratch
+    q_raw: Vec<f32>,
+    q_cache: MlpCache,
+    e_in: Vec<f32>,
+    e_raw: Vec<f32>,
+    e_cache: MlpCache,
+    d_e_in: Vec<f32>,
+    d_nodes_from_q: Vec<f32>,
+    f_raw: Vec<f32>,
+
+    // Per-layer caches (CPU path)
+    fast_caches: Vec<LayerFastCache>,
+    checkpoints: Vec<LayerCheckpoint>,
+}
+
+pub struct OrbModel {
+    pub weights: OrbWeights,
+    pub backend: Backend,
+    pub threads: usize,
+    pub memory_mode: MemoryMode,
+    /// When true (default in `ComputeDevice::Auto`), graphs with `< 100` edges
+    /// run on CPU to avoid GPU dispatch overhead on tiny molecules.
+    pub auto_route_small_cpu: bool,
+    workspace: Mutex<OrbWorkspace>,
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    metal: Mutex<Option<MetalRunner>>,
+    #[cfg(feature = "wgpu")]
+    wgpu: Mutex<Option<WgpuRunner>>,
+}
+
+impl OrbModel {
+    pub fn new(weights: OrbWeights, backend: Backend, threads: usize) -> Self {
+        Self::with_memory_mode(weights, backend, threads, MemoryMode::Fast)
+    }
+
+    pub fn with_memory_mode(
+        weights: OrbWeights,
+        backend: Backend,
+        threads: usize,
+        memory_mode: MemoryMode,
+    ) -> Self {
+        Self {
+            weights,
+            backend,
+            threads,
+            memory_mode,
+            auto_route_small_cpu: false,
+            workspace: Mutex::new(OrbWorkspace::default()),
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            metal: Mutex::new(None),
+            #[cfg(feature = "wgpu")]
+            wgpu: Mutex::new(None),
+        }
+    }
+
+    /// Construct an `OrbModel` from a user-facing `ComputeDevice` preference,
+    /// automatically probing GPU backends and falling back cleanly to CPU.
+    pub fn from_device(
+        weights: OrbWeights,
+        device: ComputeDevice,
+        threads: usize,
+        memory_mode: MemoryMode,
+    ) -> Self {
+        let auto_route = device == ComputeDevice::Auto;
+        if device == ComputeDevice::Cpu {
+            return Self::with_memory_mode(weights, Backend::default_cpu(), threads, memory_mode);
+        }
+
+        // Prefer native Metal (MPS) on macOS for maximum AMX/MPS throughput.
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        {
+            if let Ok(runner) = MetalRunner::new(&weights, false) {
+                return Self {
+                    weights,
+                    backend: Backend::MetalFp32,
+                    threads,
+                    memory_mode,
+                    auto_route_small_cpu: auto_route,
+                    workspace: Mutex::new(OrbWorkspace::default()),
+                    metal: Mutex::new(Some(runner)),
+                    #[cfg(feature = "wgpu")]
+                    wgpu: Mutex::new(None),
+                };
+            }
+        }
+
+        // Cross-platform wgpu (DX12 / Vulkan / Metal) for Windows, Linux, and fallback.
+        #[cfg(feature = "wgpu")]
+        {
+            if let Ok(runner) = WgpuRunner::new(&weights) {
+                return Self {
+                    weights,
+                    backend: Backend::WgpuFp32,
+                    threads,
+                    memory_mode,
+                    auto_route_small_cpu: auto_route,
+                    workspace: Mutex::new(OrbWorkspace::default()),
+                    #[cfg(all(target_os = "macos", feature = "metal"))]
+                    metal: Mutex::new(None),
+                    wgpu: Mutex::new(Some(runner)),
+                };
+            }
+        }
+
+        Self::with_memory_mode(weights, Backend::default_cpu(), threads, memory_mode)
+    }
+
+    /// Eagerly initialize backend resources (e.g. GPU shader compilation & weight upload)
+    /// so load/setup timing can be measured independently from inference timing.
+    pub fn init_backend(&self) -> Result<(), OrbError> {
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        if self.backend.is_metal() {
+            let mut slot = self.metal.lock().unwrap();
+            if slot.is_none() {
+                let runner = MetalRunner::new(&self.weights, self.backend.is_metal_fp16())?;
+                *slot = Some(runner);
+            }
+        }
+        #[cfg(feature = "wgpu")]
+        if self.backend.is_wgpu() {
+            let mut slot = self.wgpu.lock().unwrap();
+            if slot.is_none() {
+                let runner = WgpuRunner::new(&self.weights)?;
+                *slot = Some(runner);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn device_description(&self) -> String {
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        if self.backend.is_metal()
+            && let Some(ref runner) = *self.metal.lock().unwrap()
+        {
+            return format!("{} ({})", runner.device_name, self.backend.display_label());
+        }
+        #[cfg(feature = "wgpu")]
+        if self.backend.is_wgpu()
+            && let Some(ref runner) = *self.wgpu.lock().unwrap()
+        {
+            return format!("{} ({} FP32)", runner.device_name(), runner.backend_name());
+        }
+        self.backend.display_label().to_owned()
+    }
+
+    pub fn metal_device_name(&self) -> Option<String> {
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        {
+            if let Some(ref runner) = *self.metal.lock().unwrap() {
+                return Some(runner.device_name.clone());
+            }
+        }
+        None
+    }
+
+    /// Release cached CPU and GPU activation workspaces (reclaims memory on worker idle).
+    pub fn trim_workspace(&self) {
+        *self.workspace.lock().unwrap() = OrbWorkspace::default();
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        if let Some(ref mut runner) = *self.metal.lock().unwrap() {
+            runner.trim_workspace();
+        }
+        #[cfg(feature = "wgpu")]
+        if let Some(ref mut runner) = *self.wgpu.lock().unwrap() {
+            runner.trim_workspace();
+        }
+    }
+
+    fn validate_inputs(
+        atomic_numbers: &[u8],
+        positions_ang: &[[f64; 3]],
+        total_charge: f32,
+        spin_multiplicity: f32,
+    ) -> Result<(), OrbError> {
+        if atomic_numbers.is_empty() {
+            return Err(OrbError::EmptySystem);
+        }
+        if atomic_numbers.len() != positions_ang.len() {
+            return Err(OrbError::LengthMismatch(
+                atomic_numbers.len(),
+                positions_ang.len(),
+            ));
+        }
+        for &z in atomic_numbers {
+            if z == 0 || z > 117 {
+                return Err(OrbError::UnsupportedAtomicNumber(z));
+            }
+        }
+        for p in positions_ang {
+            if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+                return Err(OrbError::NonFiniteInput("positions"));
+            }
+        }
+        if !total_charge.is_finite() {
+            return Err(OrbError::NonFiniteInput("total_charge"));
+        }
+        if !spin_multiplicity.is_finite() {
+            return Err(OrbError::NonFiniteInput("spin_multiplicity"));
+        }
+        Ok(())
+    }
+
+    /// Build non-periodic disjoint supergraph across `items` with f64 differences before f32 cast.
+    fn build_graph_batch(
+        &self,
+        items: &[BatchItem<'_>],
+        ws: &mut OrbWorkspace,
+    ) -> Result<(), OrbError> {
+        let r_max = self.weights.config.radius as f64;
+        let r_max2 = r_max * r_max;
+        let min_d2 = 1e-8_f64; // (1e-4 Å)^2 guard against coincident atoms
+        let max_nn = self.weights.config.max_num_neighbors;
+
+        ws.senders.clear();
+        ws.receivers.clear();
+        ws.vectors.clear();
+        ws.lengths.clear();
+        ws.node_offsets.clear();
+        ws.edge_offsets.clear();
+        ws.node_offsets.push(0);
+        ws.edge_offsets.push(0);
+
+        let mut node_base = 0usize;
+        for item in items {
+            let pos = item.positions_ang;
+            let n = pos.len();
+            for s in 0..n {
+                ws.nbrs.clear();
+                let ps = pos[s];
+                for (r, pr) in pos.iter().enumerate() {
+                    if s == r {
+                        continue;
+                    }
+                    let vx = pr[0] - ps[0];
+                    let vy = pr[1] - ps[1];
+                    let vz = pr[2] - ps[2];
+                    let d2 = vx * vx + vy * vy + vz * vz;
+                    if d2 < min_d2 {
+                        return Err(OrbError::CoincidentAtoms(s, r, d2.sqrt()));
+                    }
+                    if d2 < r_max2 {
+                        ws.nbrs.push((d2, r, [vx as f32, vy as f32, vz as f32]));
+                    }
+                }
+                if ws.nbrs.len() > max_nn {
+                    ws.nbrs
+                        .select_nth_unstable_by(max_nn, |a, b| a.0.total_cmp(&b.0));
+                    ws.nbrs.truncate(max_nn);
+                }
+                for &(d2, r, v) in &ws.nbrs {
+                    ws.senders.push(node_base + s);
+                    ws.receivers.push(node_base + r);
+                    ws.vectors.push(v);
+                    ws.lengths.push(d2.sqrt() as f32);
+                }
+            }
+            node_base += n;
+            ws.node_offsets.push(node_base);
+            ws.edge_offsets.push(ws.senders.len());
+        }
+        Ok(())
+    }
+
+    fn charge_spin_cond(&self, total_charge: f32, spin_multiplicity: f32) -> Option<Vec<f32>> {
+        let cw = self.weights.charge_w.as_ref()?.as_slice();
+        let sw = self.weights.spin_w.as_ref()?.as_slice();
+        let quarter = cw.len();
+        let mut out = vec![0.0_f32; quarter * 4];
+
+        for i in 0..quarter {
+            let p = total_charge * cw[i] * TAU;
+            let (s, c) = p.sin_cos();
+            out[i] = s;
+            out[quarter + i] = c;
+        }
+        if spin_multiplicity != 0.0 {
+            for i in 0..quarter {
+                let p = spin_multiplicity * sw[i] * TAU;
+                let (s, c) = p.sin_cos();
+                out[2 * quarter + i] = s;
+                out[3 * quarter + i] = c;
+            }
+        }
+        Some(out)
+    }
+
+    fn layer_cond_bias(layer: &InteractionWeights, cond: Option<&[f32]>) -> Option<Vec<f32>> {
+        let proj = layer.cond_node_proj.as_ref()?;
+        let c = cond?;
+        let w = proj.weight.as_slice();
+        let b = proj.bias.as_slice();
+        let mut bias = vec![0.0_f32; proj.out_dim];
+        for o in 0..proj.out_dim {
+            let row = &w[o * proj.in_dim..(o + 1) * proj.in_dim];
+            let mut acc = b[o];
+            for j in 0..proj.in_dim {
+                acc += row[j] * c[j];
+            }
+            bias[o] = acc;
+        }
+        Some(bias)
+    }
+
+    /// Build conditioning biases per layer: either `(D,)` broadcast (when all items share charge/spin)
+    /// or `(N_tot * D,)` per-node bias (for heterogeneous batches).
+    fn build_cond_biases(
+        &self,
+        items: &[BatchItem<'_>],
+        node_offsets: &[usize],
+    ) -> (Vec<Option<Vec<f32>>>, bool) {
+        let n_layers = self.weights.gnn_stacks.len();
+        if !self.weights.config.has_charge_spin_cond {
+            return (vec![None; n_layers], false);
+        }
+        let first_q = items[0].total_charge;
+        let first_s = items[0].spin_multiplicity;
+        let uniform = items
+            .iter()
+            .all(|it| it.total_charge == first_q && it.spin_multiplicity == first_s);
+        if uniform {
+            let cond = self.charge_spin_cond(first_q, first_s);
+            let biases = self
+                .weights
+                .gnn_stacks
+                .iter()
+                .map(|l| Self::layer_cond_bias(l, cond.as_deref()))
+                .collect();
+            (biases, false)
+        } else {
+            let n_tot = *node_offsets.last().unwrap();
+            let d = self.weights.config.latent_dim;
+            let conds: Vec<Option<Vec<f32>>> = items
+                .iter()
+                .map(|it| self.charge_spin_cond(it.total_charge, it.spin_multiplicity))
+                .collect();
+            let mut per_layer = Vec::with_capacity(n_layers);
+            for layer in &self.weights.gnn_stacks {
+                if layer.cond_node_proj.is_none() {
+                    per_layer.push(None);
+                    continue;
+                }
+                let mut buf = vec![0.0_f32; n_tot * d];
+                for (m, cond_opt) in conds.iter().enumerate() {
+                    if let Some(b) = Self::layer_cond_bias(layer, cond_opt.as_deref()) {
+                        for i in node_offsets[m]..node_offsets[m + 1] {
+                            buf[i * d..(i + 1) * d].copy_from_slice(&b);
+                        }
+                    }
+                }
+                per_layer.push(Some(buf));
+            }
+            (per_layer, true)
+        }
+    }
+
+    /// Run split `edge_mlp` forward: `nodes_c (N, D)` + `edges_in (E, D)` -> `out (E, D)`.
+    #[allow(clippy::too_many_arguments)]
+    fn run_edge_mlp_fwd(
+        backend: Backend,
+        threads: usize,
+        layer: &InteractionWeights,
+        nodes_c: &[f32],
+        edges_in: &[f32],
+        senders: &[usize],
+        receivers: &[usize],
+        n: usize,
+        n_edges: usize,
+        p_send: &mut Vec<f32>,
+        p_recv: &mut Vec<f32>,
+        scratch: &mut MlpScratch,
+        out: &mut Vec<f32>,
+        cache: &mut EdgeMlpCache,
+        save_cache: bool,
+    ) {
+        let d = layer.edge_first.latent_dim;
+        let h = layer.edge_first.out_dim;
+        if n_edges == 0 {
+            out.clear();
+            return;
+        }
+
+        resize_uninit_zero(p_send, n * h);
+        resize_uninit_zero(p_recv, n * h);
+        sgemm_nt(
+            backend,
+            threads,
+            n,
+            h,
+            d,
+            nodes_c,
+            &layer.edge_first.w_send,
+            p_send,
+        );
+        sgemm_nt(
+            backend,
+            threads,
+            n,
+            h,
+            d,
+            nodes_c,
+            &layer.edge_first.w_recv,
+            p_recv,
+        );
+
+        resize_uninit_zero(&mut scratch.a, n_edges * h);
+        sgemm_nt(
+            backend,
+            threads,
+            n_edges,
+            h,
+            d,
+            edges_in,
+            &layer.edge_first.w_edge,
+            &mut scratch.a,
+        );
+
+        let bias = layer.edge_first.bias.as_slice();
+        for e in 0..n_edges {
+            let ps = &p_send[senders[e] * h..(senders[e] + 1) * h];
+            let pr = &p_recv[receivers[e] * h..(receivers[e] + 1) * h];
+            let dst = &mut scratch.a[e * h..(e + 1) * h];
+            for j in 0..h {
+                dst[j] += bias[j] + ps[j] + pr[j];
+            }
+        }
+
+        let pre0_opt = if save_cache {
+            resize_uninit_zero(&mut cache.pre0, n_edges * h);
+            Some(cache.pre0.as_mut_slice())
+        } else {
+            None
+        };
+        silu_inplace_with_save(backend, threads, &mut scratch.a, pre0_opt);
+
+        let n_tail = layer.edge_tail.len();
+        assert!(n_tail >= 1);
+        if save_cache && cache.tail_pre.len() < n_tail - 1 {
+            cache.tail_pre.resize_with(n_tail - 1, Vec::new);
+        }
+
+        let mut cur_is_a = true;
+        for (idx, lin) in layer.edge_tail.iter().enumerate() {
+            let is_last = idx + 1 == n_tail;
+            if is_last {
+                resize_uninit_zero(&mut cache.norm_in, n_edges * lin.out_dim);
+                let src = if cur_is_a { &scratch.a } else { &scratch.b };
+                sgemm_nt(
+                    backend,
+                    threads,
+                    n_edges,
+                    lin.out_dim,
+                    lin.in_dim,
+                    src,
+                    lin.weight.as_slice(),
+                    &mut cache.norm_in,
+                );
+                add_bias_inplace(backend, threads, &mut cache.norm_in, lin.bias.as_slice());
+            } else if cur_is_a {
+                resize_uninit_zero(&mut scratch.b, n_edges * lin.out_dim);
+                sgemm_nt(
+                    backend,
+                    threads,
+                    n_edges,
+                    lin.out_dim,
+                    lin.in_dim,
+                    &scratch.a,
+                    lin.weight.as_slice(),
+                    &mut scratch.b,
+                );
+                let pre = if save_cache {
+                    resize_uninit_zero(&mut cache.tail_pre[idx], n_edges * lin.out_dim);
+                    Some(cache.tail_pre[idx].as_mut_slice())
+                } else {
+                    None
+                };
+                bias_and_silu_inplace(backend, threads, &mut scratch.b, lin.bias.as_slice(), pre);
+                cur_is_a = false;
+            } else {
+                resize_uninit_zero(&mut scratch.a, n_edges * lin.out_dim);
+                sgemm_nt(
+                    backend,
+                    threads,
+                    n_edges,
+                    lin.out_dim,
+                    lin.in_dim,
+                    &scratch.b,
+                    lin.weight.as_slice(),
+                    &mut scratch.a,
+                );
+                let pre = if save_cache {
+                    resize_uninit_zero(&mut cache.tail_pre[idx], n_edges * lin.out_dim);
+                    Some(cache.tail_pre[idx].as_mut_slice())
+                } else {
+                    None
+                };
+                bias_and_silu_inplace(backend, threads, &mut scratch.a, lin.bias.as_slice(), pre);
+                cur_is_a = true;
+            }
+        }
+
+        rms_norm_fwd_into(
+            backend,
+            &layer.edge_norm,
+            &cache.norm_in,
+            n_edges,
+            threads,
+            out,
+            &mut cache.inv_rms,
+        );
+    }
+
+    /// Run split `edge_mlp` backward, accumulating directly into `d_edges` and `d_nodes`
+    /// while reusing `scratch.a/b` (eliminating any separate `d_h0` buffer).
+    #[allow(clippy::too_many_arguments)]
+    fn run_edge_mlp_bwd(
+        backend: Backend,
+        threads: usize,
+        layer: &InteractionWeights,
+        cache: &EdgeMlpCache,
+        d_updated_edges: &[f32],
+        senders: &[usize],
+        receivers: &[usize],
+        n: usize,
+        n_edges: usize,
+        d_norm_tmp: &mut Vec<f32>,
+        scratch: &mut MlpScratch,
+        d_hs: &mut Vec<f32>,
+        d_hr: &mut Vec<f32>,
+        d_edges: &mut [f32],
+        d_nodes: &mut [f32],
+    ) {
+        if n_edges == 0 {
+            return;
+        }
+        let d = layer.edge_first.latent_dim;
+        let h = layer.edge_first.out_dim;
+
+        rms_norm_bwd_into(
+            backend,
+            &layer.edge_norm,
+            &cache.norm_in,
+            &cache.inv_rms,
+            d_updated_edges,
+            n_edges,
+            threads,
+            d_norm_tmp,
+        );
+
+        let n_tail = layer.edge_tail.len();
+        let dh0_is_a: bool = if n_tail == 1 {
+            let lin = &layer.edge_tail[0];
+            resize_uninit_zero(&mut scratch.a, n_edges * h);
+            sgemm_nn(
+                backend,
+                threads,
+                n_edges,
+                lin.in_dim,
+                lin.out_dim,
+                d_norm_tmp,
+                lin.weight.as_slice(),
+                &mut scratch.a,
+            );
+            true
+        } else {
+            let last = &layer.edge_tail[n_tail - 1];
+            resize_uninit_zero(&mut scratch.a, n_edges * last.in_dim);
+            sgemm_nn(
+                backend,
+                threads,
+                n_edges,
+                last.in_dim,
+                last.out_dim,
+                d_norm_tmp,
+                last.weight.as_slice(),
+                &mut scratch.a,
+            );
+            silu_bwd_inplace(
+                backend,
+                threads,
+                &mut scratch.a,
+                &cache.tail_pre[n_tail - 2],
+            );
+
+            let mut cur_is_a = true;
+            for idx in (0..(n_tail - 1)).rev() {
+                let lin = &layer.edge_tail[idx];
+                if cur_is_a {
+                    resize_uninit_zero(&mut scratch.b, n_edges * lin.in_dim);
+                    sgemm_nn(
+                        backend,
+                        threads,
+                        n_edges,
+                        lin.in_dim,
+                        lin.out_dim,
+                        &scratch.a,
+                        lin.weight.as_slice(),
+                        &mut scratch.b,
+                    );
+                    if idx > 0 {
+                        silu_bwd_inplace(
+                            backend,
+                            threads,
+                            &mut scratch.b,
+                            &cache.tail_pre[idx - 1],
+                        );
+                    }
+                    cur_is_a = false;
+                } else {
+                    resize_uninit_zero(&mut scratch.a, n_edges * lin.in_dim);
+                    sgemm_nn(
+                        backend,
+                        threads,
+                        n_edges,
+                        lin.in_dim,
+                        lin.out_dim,
+                        &scratch.b,
+                        lin.weight.as_slice(),
+                        &mut scratch.a,
+                    );
+                    if idx > 0 {
+                        silu_bwd_inplace(
+                            backend,
+                            threads,
+                            &mut scratch.a,
+                            &cache.tail_pre[idx - 1],
+                        );
+                    }
+                    cur_is_a = true;
+                }
+            }
+            cur_is_a
+        };
+
+        let d_h0: &mut Vec<f32> = if dh0_is_a {
+            &mut scratch.a
+        } else {
+            &mut scratch.b
+        };
+        silu_bwd_inplace(backend, threads, d_h0, &cache.pre0);
+
+        sgemm_nn_beta(
+            backend,
+            threads,
+            n_edges,
+            d,
+            h,
+            d_h0,
+            &layer.edge_first.w_edge,
+            d_edges,
+            1.0,
+        );
+
+        resize_uninit_zero(d_hs, n * h);
+        resize_uninit_zero(d_hr, n * h);
+        d_hs.fill(0.0);
+        d_hr.fill(0.0);
+        for e in 0..n_edges {
+            let s = senders[e];
+            let r = receivers[e];
+            let src = &d_h0[e * h..(e + 1) * h];
+            let ds = &mut d_hs[s * h..(s + 1) * h];
+            let dr = &mut d_hr[r * h..(r + 1) * h];
+            for j in 0..h {
+                let v = src[j];
+                ds[j] += v;
+                dr[j] += v;
+            }
+        }
+        sgemm_nn_beta(
+            backend,
+            threads,
+            n,
+            d,
+            h,
+            d_hs,
+            &layer.edge_first.w_send,
+            d_nodes,
+            1.0,
+        );
+        sgemm_nn_beta(
+            backend,
+            threads,
+            n,
+            d,
+            h,
+            d_hr,
+            &layer.edge_first.w_recv,
+            d_nodes,
+            1.0,
+        );
+    }
+
+    /// Evaluate energy and forces (and optional latent charges) for a single non-periodic molecule.
+    pub fn evaluate(
+        &self,
+        atomic_numbers: &[u8],
+        positions_ang: &[[f64; 3]],
+        total_charge: f32,
+        spin_multiplicity: f32,
+    ) -> Result<EvalOutput, OrbError> {
+        let item = BatchItem {
+            atomic_numbers,
+            positions_ang,
+            total_charge,
+            spin_multiplicity,
+        };
+        let mut res = self.evaluate_batch_impl(&[item], true)?;
+        Ok(res.pop().unwrap())
+    }
+
+    /// Energy-only fast path (skips backward pass & activation caches; ~2x faster for single-point
+    /// energy screening and conformer ranking).
+    pub fn evaluate_energy_only(
+        &self,
+        atomic_numbers: &[u8],
+        positions_ang: &[[f64; 3]],
+        total_charge: f32,
+        spin_multiplicity: f32,
+    ) -> Result<EvalOutput, OrbError> {
+        let item = BatchItem {
+            atomic_numbers,
+            positions_ang,
+            total_charge,
+            spin_multiplicity,
+        };
+        let mut res = self.evaluate_batch_impl(&[item], false)?;
+        Ok(res.pop().unwrap())
+    }
+
+    /// Batched energy + forces evaluation across multiple geometries packed into one disjoint supergraph.
+    pub fn evaluate_batch(&self, items: &[BatchItem<'_>]) -> Result<Vec<EvalOutput>, OrbError> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.evaluate_batch_impl(items, true)
+    }
+
+    /// Batched energy-only evaluation across multiple geometries (ideal for `Task::Conformers`).
+    pub fn evaluate_energy_batch(
+        &self,
+        items: &[BatchItem<'_>],
+    ) -> Result<Vec<EvalOutput>, OrbError> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.evaluate_batch_impl(items, false)
+    }
+
+    /// Streaming batched central-difference Cartesian Hessian (`3N x 3N` row-major, in `eV/Å²`).
+    /// Generates and evaluates displaced `+/-` pairs chunk-by-chunk (`O(batch_size * N)` staging RAM)
+    /// and rejects FP16 activation backends (which introduce ~0.5 eV/Å² FD noise).
+    pub fn hessian_batched(
+        &self,
+        atomic_numbers: &[u8],
+        positions_ang: &[[f64; 3]],
+        total_charge: f32,
+        spin_multiplicity: f32,
+        step_ang: f64,
+        batch_size: usize,
+    ) -> Result<Vec<f64>, OrbError> {
+        if self.backend.is_metal_fp16() {
+            return Err(OrbError::UnsupportedPrecisionForHessian);
+        }
+        Self::validate_inputs(
+            atomic_numbers,
+            positions_ang,
+            total_charge,
+            spin_multiplicity,
+        )?;
+        let n = atomic_numbers.len();
+        let dim = 3 * n;
+        // Ensure chunk_pairs >= 1 so each chunk contains complete (+/-) column pairs.
+        let pairs_per_chunk = (batch_size / 2).max(1);
+        let mut hess = vec![0.0_f64; dim * dim];
+        let inv_2h = 1.0 / (2.0 * step_ang);
+
+        let mut chunk_pos: Vec<Vec<[f64; 3]>> = Vec::with_capacity(pairs_per_chunk * 2);
+        let mut col = 0usize;
+        while col < dim {
+            let end_col = (col + pairs_per_chunk).min(dim);
+            chunk_pos.clear();
+            for j in col..end_col {
+                let atom = j / 3;
+                let coord = j % 3;
+                let mut p_plus = positions_ang.to_vec();
+                p_plus[atom][coord] += step_ang;
+                let mut p_minus = positions_ang.to_vec();
+                p_minus[atom][coord] -= step_ang;
+                chunk_pos.push(p_plus);
+                chunk_pos.push(p_minus);
+            }
+            let batch_items: Vec<BatchItem<'_>> = chunk_pos
+                .iter()
+                .map(|pos| BatchItem {
+                    atomic_numbers,
+                    positions_ang: pos.as_slice(),
+                    total_charge,
+                    spin_multiplicity,
+                })
+                .collect();
+            let outs = self.evaluate_batch(&batch_items)?;
+            for (k, j) in (col..end_col).enumerate() {
+                let f_plus = &outs[2 * k].forces_ev_per_ang;
+                let f_minus = &outs[2 * k + 1].forces_ev_per_ang;
+                for a in 0..n {
+                    for c in 0..3 {
+                        let i = 3 * a + c;
+                        let val = -(f_plus[a][c] - f_minus[a][c]) * inv_2h;
+                        if !val.is_finite() {
+                            return Err(OrbError::NonFiniteInput("non-finite Hessian entry"));
+                        }
+                        hess[i * dim + j] = val;
+                    }
+                }
+            }
+            col = end_col;
+        }
+
+        // Symmetrize
+        for i in 0..dim {
+            for j in (i + 1)..dim {
+                let avg = 0.5 * (hess[i * dim + j] + hess[j * dim + i]);
+                hess[i * dim + j] = avg;
+                hess[j * dim + i] = avg;
+            }
+        }
+        Ok(hess)
+    }
+
+    fn evaluate_batch_impl(
+        &self,
+        items: &[BatchItem<'_>],
+        compute_forces: bool,
+    ) -> Result<Vec<EvalOutput>, OrbError> {
+        match self.evaluate_batch_with_mode(items, compute_forces, false) {
+            Ok(out) => Ok(out),
+            Err(OrbError::Gpu(_) | OrbError::Metal(_)) if self.auto_route_small_cpu => {
+                self.evaluate_batch_with_mode(items, compute_forces, true)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn evaluate_batch_with_mode(
+        &self,
+        items: &[BatchItem<'_>],
+        compute_forces: bool,
+        force_cpu: bool,
+    ) -> Result<Vec<EvalOutput>, OrbError> {
+        for item in items {
+            Self::validate_inputs(
+                item.atomic_numbers,
+                item.positions_ang,
+                item.total_charge,
+                item.spin_multiplicity,
+            )?;
+            if item.spin_multiplicity < 1.0 {
+                return Err(OrbError::UnsupportedDomain(
+                    "spin multiplicity must be at least 1".into(),
+                ));
+            }
+            if !self.weights.config.has_charge_spin_cond
+                && (item.total_charge.abs() > 1e-4 || (item.spin_multiplicity - 1.0).abs() > 1e-4)
+            {
+                return Err(OrbError::UnsupportedDomain(format!(
+                    "model `{}` supports only neutral closed-shell states (charge 0, multiplicity 1); got charge {}, multiplicity {}",
+                    self.weights.config.kind, item.total_charge, item.spin_multiplicity
+                )));
+            }
+        }
+
+        let b_len = items.len();
+        let d = self.weights.config.latent_dim;
+        let is_conservative = self.weights.config.conservative;
+        let need_bwd = compute_forces && is_conservative;
+
+        let mut ws_guard = self.workspace.lock().unwrap();
+        let ws = &mut *ws_guard;
+
+        self.build_graph_batch(items, ws)?;
+        let n_tot = *ws.node_offsets.last().unwrap();
+        let n_edges = ws.senders.len();
+
+        // Automatically switch to Checkpoint mode above 6,000 edges (~300 MiB Fast cache budget)
+        // so large batched workloads stay within bounded memory.
+        const AUTO_CHECKPOINT_EDGE_LIMIT: usize = 6_000;
+        let effective_memory_mode = if need_bwd && n_edges > AUTO_CHECKPOINT_EDGE_LIMIT {
+            MemoryMode::Checkpoint
+        } else {
+            self.memory_mode
+        };
+        let use_checkpoint = need_bwd && effective_memory_mode == MemoryMode::Checkpoint;
+
+        // 1. Edge featurization
+        let r_max = self.weights.config.rbf_r_max;
+        let prefactor = self.weights.config.rbf_prefactor;
+        resize_uninit_zero(&mut ws.edge_in, n_edges * 128);
+        resize_uninit_zero(&mut ws.cutoffs, n_edges);
+        if need_bwd {
+            resize_uninit_zero(&mut ws.d_cutoffs_dr, n_edges);
+            ws.saved_bessel.resize(n_edges, [0.0; 8]);
+            ws.saved_dbessel.resize(n_edges, [0.0; 8]);
+            ws.saved_sh.resize(n_edges, [0.0; 16]);
+            ws.unit_vecs.resize(n_edges, [0.0; 3]);
+        }
+
+        for e in 0..n_edges {
+            let dist = ws.lengths[e];
+            let inv_d = 1.0 / dist;
+            let v = ws.vectors[e];
+            let ux = v[0] * inv_d;
+            let uy = v[1] * inv_d;
+            let uz = v[2] * inv_d;
+
+            let (c, dc) = poly_cutoff_with_deriv(dist, r_max);
+            let (b, db) = bessel_with_deriv(dist, &self.weights.bessel_weights, prefactor);
+            let sh = spherical_harmonics_l3(ux, uy, uz);
+
+            ws.cutoffs[e] = c;
+            let dst = &mut ws.edge_in[e * 128..(e + 1) * 128];
+            for k in 0..8 {
+                let cb = c * b[k];
+                for m in 0..16 {
+                    dst[k * 16 + m] = cb * sh[m];
+                }
+            }
+
+            if need_bwd {
+                ws.d_cutoffs_dr[e] = dc;
+                ws.saved_bessel[e] = b;
+                ws.saved_dbessel[e] = db;
+                ws.saved_sh[e] = sh;
+                ws.unit_vecs[e] = [ux, uy, uz];
+            }
+        }
+
+        // 2. Node initial embedding
+        resize_uninit_zero(&mut ws.node_in, n_tot * d);
+        let atom_emb = self.weights.atom_emb.as_slice();
+        let mut cursor = 0usize;
+        for item in items {
+            for &z in item.atomic_numbers {
+                let zu = z as usize;
+                ws.node_in[cursor * d..(cursor + 1) * d]
+                    .copy_from_slice(&atom_emb[zu * d..(zu + 1) * d]);
+                cursor += 1;
+            }
+        }
+
+        // 3. Charge/spin conditioning biases
+        let (cond_biases, cond_per_node) = self.build_cond_biases(items, &ws.node_offsets);
+
+        // 4. Encoder + 5x AttentionInteractionNetwork (Metal GPU, wgpu GPU, OR CPU)
+        const AUTO_CPU_EDGE_THRESHOLD: usize = 100;
+        let prefer_cpu_small =
+            force_cpu || (self.auto_route_small_cpu && n_edges < AUTO_CPU_EDGE_THRESHOLD);
+        let use_metal = !prefer_cpu_small && self.backend.is_metal();
+        let use_wgpu = !prefer_cpu_small && !use_metal && self.backend.is_wgpu();
+        let use_gpu = use_metal || use_wgpu;
+        #[cfg(all(target_os = "macos", feature = "metal"))]
+        if use_metal {
+            self.init_backend()?;
+            let mut metal_slot = self.metal.lock().unwrap();
+            let runner = metal_slot.as_mut().unwrap();
+            let nodes_slice = runner.run_gnn_forward(
+                &ws.node_in,
+                &ws.edge_in,
+                &ws.cutoffs,
+                &ws.senders,
+                &ws.receivers,
+                &cond_biases,
+                cond_per_node,
+                n_tot,
+                n_edges,
+                d,
+                need_bwd,
+                effective_memory_mode,
+            )?;
+            resize_uninit_zero(&mut ws.nodes, n_tot * d);
+            ws.nodes.copy_from_slice(nodes_slice);
+        }
+        #[cfg(feature = "wgpu")]
+        if use_wgpu {
+            self.init_backend()?;
+            let mut wgpu_slot = self.wgpu.lock().unwrap();
+            let runner = wgpu_slot.as_mut().unwrap();
+            let nodes_slice = runner.run_gnn_forward(
+                &ws.node_in,
+                &ws.edge_in,
+                &ws.cutoffs,
+                &ws.senders,
+                &ws.receivers,
+                &cond_biases,
+                cond_per_node,
+                n_tot,
+                n_edges,
+                d,
+                need_bwd,
+                effective_memory_mode,
+            )?;
+            resize_uninit_zero(&mut ws.nodes, n_tot * d);
+            ws.nodes.copy_from_slice(nodes_slice);
+        }
+
+        if !use_gpu {
+            mlp_norm_fwd_into(
+                self.backend,
+                self.threads,
+                &self.weights.encoder_node,
+                &ws.node_in,
+                n_tot,
+                &mut ws.nodes,
+                &mut ws.mlp_scratch,
+                &mut ws.enc_node_cache,
+                false,
+            );
+            if n_edges > 0 {
+                // In Checkpoint mode, skip saving encoder_edge pre-acts (~28 MiB saved on Ritonavir)
+                // and recompute encoder_edge right before its backward pass!
+                mlp_norm_fwd_into(
+                    self.backend,
+                    self.threads,
+                    &self.weights.encoder_edge,
+                    &ws.edge_in,
+                    n_edges,
+                    &mut ws.edges,
+                    &mut ws.mlp_scratch,
+                    &mut ws.enc_edge_cache,
+                    need_bwd && !use_checkpoint,
+                );
+            } else {
+                ws.edges.clear();
+            }
+
+            let n_layers = self.weights.gnn_stacks.len();
+            if need_bwd {
+                if use_checkpoint {
+                    if ws.checkpoints.len() < n_layers {
+                        ws.checkpoints
+                            .resize_with(n_layers, LayerCheckpoint::default);
+                    }
+                } else if ws.fast_caches.len() < n_layers {
+                    ws.fast_caches
+                        .resize_with(n_layers, LayerFastCache::default);
+                }
+            }
+
+            for (layer_idx, layer) in self.weights.gnn_stacks.iter().enumerate() {
+                if let Some(ref bias) = cond_biases[layer_idx] {
+                    if cond_per_node {
+                        for (a, &b) in ws.nodes.iter_mut().zip(bias.iter()) {
+                            *a += b;
+                        }
+                    } else {
+                        for row in ws.nodes.chunks_exact_mut(d) {
+                            for j in 0..d {
+                                row[j] += bias[j];
+                            }
+                        }
+                    }
+                }
+
+                if use_checkpoint {
+                    let ckpt = &mut ws.checkpoints[layer_idx];
+                    resize_uninit_zero(&mut ckpt.nodes_c, n_tot * d);
+                    ckpt.nodes_c.copy_from_slice(&ws.nodes);
+                    resize_uninit_zero(&mut ckpt.edges_in, n_edges * d);
+                    ckpt.edges_in.copy_from_slice(&ws.edges);
+                }
+
+                resize_uninit_zero(&mut ws.attn_logits, n_edges * 2);
+                if n_edges > 0 {
+                    sgemm_nt(
+                        self.backend,
+                        self.threads,
+                        n_edges,
+                        2,
+                        d,
+                        &ws.edges,
+                        &layer.attn_weight,
+                        &mut ws.attn_logits,
+                    );
+                }
+
+                if need_bwd && !use_checkpoint {
+                    let fc = &mut ws.fast_caches[layer_idx];
+                    resize_uninit_zero(&mut fc.sig_recv, n_edges);
+                    resize_uninit_zero(&mut fc.sig_send, n_edges);
+                    for e in 0..n_edges {
+                        fc.sig_recv[e] = sigmoid(ws.attn_logits[2 * e] + layer.attn_bias[0]);
+                        fc.sig_send[e] = sigmoid(ws.attn_logits[2 * e + 1] + layer.attn_bias[1]);
+                    }
+                    Self::run_edge_mlp_fwd(
+                        self.backend,
+                        self.threads,
+                        layer,
+                        &ws.nodes,
+                        &ws.edges,
+                        &ws.senders,
+                        &ws.receivers,
+                        n_tot,
+                        n_edges,
+                        &mut ws.p_send,
+                        &mut ws.p_recv,
+                        &mut ws.mlp_scratch,
+                        &mut fc.updated_edges,
+                        &mut fc.edge_mlp,
+                        true,
+                    );
+
+                    resize_uninit_zero(&mut ws.sent_agg, n_tot * d);
+                    resize_uninit_zero(&mut ws.recv_agg, n_tot * d);
+                    ws.sent_agg.fill(0.0);
+                    ws.recv_agg.fill(0.0);
+                    for e in 0..n_edges {
+                        let s = ws.senders[e];
+                        let r = ws.receivers[e];
+                        let c = ws.cutoffs[e];
+                        let sa = fc.sig_send[e] * c;
+                        let ra = fc.sig_recv[e] * c;
+                        let ue = &fc.updated_edges[e * d..(e + 1) * d];
+                        let s_dst = &mut ws.sent_agg[s * d..(s + 1) * d];
+                        let r_dst = &mut ws.recv_agg[r * d..(r + 1) * d];
+                        for j in 0..d {
+                            let v = ue[j];
+                            s_dst[j] += v * sa;
+                            r_dst[j] += v * ra;
+                        }
+                    }
+
+                    resize_uninit_zero(&mut ws.node_mlp_in, n_tot * 3 * d);
+                    for i in 0..n_tot {
+                        let dst = &mut ws.node_mlp_in[i * 3 * d..(i + 1) * 3 * d];
+                        dst[0..d].copy_from_slice(&ws.nodes[i * d..(i + 1) * d]);
+                        dst[d..2 * d].copy_from_slice(&ws.recv_agg[i * d..(i + 1) * d]);
+                        dst[2 * d..3 * d].copy_from_slice(&ws.sent_agg[i * d..(i + 1) * d]);
+                    }
+
+                    mlp_norm_fwd_into(
+                        self.backend,
+                        self.threads,
+                        &layer.node_mlp,
+                        &ws.node_mlp_in,
+                        n_tot,
+                        &mut ws.updated_nodes,
+                        &mut ws.mlp_scratch,
+                        &mut fc.node_mlp,
+                        true,
+                    );
+
+                    for (a, &b) in ws.nodes.iter_mut().zip(&ws.updated_nodes) {
+                        *a += b;
+                    }
+                    for (a, &b) in ws.edges.iter_mut().zip(&fc.updated_edges) {
+                        *a += b;
+                    }
+                } else {
+                    Self::run_edge_mlp_fwd(
+                        self.backend,
+                        self.threads,
+                        layer,
+                        &ws.nodes,
+                        &ws.edges,
+                        &ws.senders,
+                        &ws.receivers,
+                        n_tot,
+                        n_edges,
+                        &mut ws.p_send,
+                        &mut ws.p_recv,
+                        &mut ws.mlp_scratch,
+                        &mut ws.updated_edges,
+                        &mut ws.recompute_edge_cache,
+                        false,
+                    );
+
+                    resize_uninit_zero(&mut ws.sent_agg, n_tot * d);
+                    resize_uninit_zero(&mut ws.recv_agg, n_tot * d);
+                    ws.sent_agg.fill(0.0);
+                    ws.recv_agg.fill(0.0);
+
+                    if use_checkpoint {
+                        let ckpt = &mut ws.checkpoints[layer_idx];
+                        resize_uninit_zero(&mut ckpt.sig_recv, n_edges);
+                        resize_uninit_zero(&mut ckpt.sig_send, n_edges);
+                        for e in 0..n_edges {
+                            let sr = sigmoid(ws.attn_logits[2 * e] + layer.attn_bias[0]);
+                            let ss = sigmoid(ws.attn_logits[2 * e + 1] + layer.attn_bias[1]);
+                            ckpt.sig_recv[e] = sr;
+                            ckpt.sig_send[e] = ss;
+                            let c = ws.cutoffs[e];
+                            let ra = sr * c;
+                            let sa = ss * c;
+                            let s = ws.senders[e];
+                            let r = ws.receivers[e];
+                            let ue = &ws.updated_edges[e * d..(e + 1) * d];
+                            let s_dst = &mut ws.sent_agg[s * d..(s + 1) * d];
+                            let r_dst = &mut ws.recv_agg[r * d..(r + 1) * d];
+                            for j in 0..d {
+                                let v = ue[j];
+                                s_dst[j] += v * sa;
+                                r_dst[j] += v * ra;
+                            }
+                        }
+                    } else {
+                        for e in 0..n_edges {
+                            let sr = sigmoid(ws.attn_logits[2 * e] + layer.attn_bias[0]);
+                            let ss = sigmoid(ws.attn_logits[2 * e + 1] + layer.attn_bias[1]);
+                            let c = ws.cutoffs[e];
+                            let ra = sr * c;
+                            let sa = ss * c;
+                            let s = ws.senders[e];
+                            let r = ws.receivers[e];
+                            let ue = &ws.updated_edges[e * d..(e + 1) * d];
+                            let s_dst = &mut ws.sent_agg[s * d..(s + 1) * d];
+                            let r_dst = &mut ws.recv_agg[r * d..(r + 1) * d];
+                            for j in 0..d {
+                                let v = ue[j];
+                                s_dst[j] += v * sa;
+                                r_dst[j] += v * ra;
+                            }
+                        }
+                    }
+
+                    resize_uninit_zero(&mut ws.node_mlp_in, n_tot * 3 * d);
+                    for i in 0..n_tot {
+                        let dst = &mut ws.node_mlp_in[i * 3 * d..(i + 1) * 3 * d];
+                        dst[0..d].copy_from_slice(&ws.nodes[i * d..(i + 1) * d]);
+                        dst[d..2 * d].copy_from_slice(&ws.recv_agg[i * d..(i + 1) * d]);
+                        dst[2 * d..3 * d].copy_from_slice(&ws.sent_agg[i * d..(i + 1) * d]);
+                    }
+
+                    if use_checkpoint {
+                        let ckpt = &mut ws.checkpoints[layer_idx];
+                        mlp_norm_fwd_into(
+                            self.backend,
+                            self.threads,
+                            &layer.node_mlp,
+                            &ws.node_mlp_in,
+                            n_tot,
+                            &mut ws.updated_nodes,
+                            &mut ws.mlp_scratch,
+                            &mut ckpt.node_mlp,
+                            true,
+                        );
+                    } else {
+                        mlp_norm_fwd_into(
+                            self.backend,
+                            self.threads,
+                            &layer.node_mlp,
+                            &ws.node_mlp_in,
+                            n_tot,
+                            &mut ws.updated_nodes,
+                            &mut ws.mlp_scratch,
+                            &mut ws.enc_node_cache,
+                            false,
+                        );
+                    }
+
+                    for (a, &b) in ws.nodes.iter_mut().zip(&ws.updated_nodes) {
+                        *a += b;
+                    }
+                    for (a, &b) in ws.edges.iter_mut().zip(&ws.updated_edges) {
+                        *a += b;
+                    }
+                }
+            }
+        }
+
+        // 5. Per-molecule reference energy and ZBL pair repulsion in f64
+        let mut ref_energies = Vec::with_capacity(b_len);
+        let mut zbl_energies = Vec::with_capacity(b_len);
+        let mut zbl_forces_all = Vec::with_capacity(b_len);
+
+        for (m, item) in items.iter().enumerate() {
+            let n0 = ws.node_offsets[m];
+            let e0 = ws.edge_offsets[m];
+            let e1 = ws.edge_offsets[m + 1];
+
+            let mut ref_e = 0.0_f64;
+            for &z in item.atomic_numbers {
+                ref_e += self.weights.energy_head.reference_energies[z as usize];
+            }
+            ref_energies.push(ref_e);
+
+            let (ze, zf) = zbl_energy_and_forces_offset(
+                &self.weights.config,
+                &self.weights.zbl_covalent_radii,
+                item.atomic_numbers,
+                &ws.senders[e0..e1],
+                &ws.receivers[e0..e1],
+                &ws.vectors[e0..e1],
+                &ws.lengths[e0..e1],
+                n0,
+                compute_forces,
+            );
+            zbl_energies.push(ze);
+            zbl_forces_all.push(zf);
+        }
+
+        // 6. Direct model (orbmol-v1-direct)
+        if !is_conservative {
+            let mut mean_nodes = vec![0.0_f32; b_len * d];
+            for m in 0..b_len {
+                let n0 = ws.node_offsets[m];
+                let n1 = ws.node_offsets[m + 1];
+                let inv_n = 1.0_f32 / ((n1 - n0) as f32);
+                let dst = &mut mean_nodes[m * d..(m + 1) * d];
+                for i in n0..n1 {
+                    let row = &ws.nodes[i * d..(i + 1) * d];
+                    for (dst_v, &src_v) in dst.iter_mut().zip(row) {
+                        *dst_v += src_v;
+                    }
+                }
+                for v in dst.iter_mut() {
+                    *v *= inv_n;
+                }
+            }
+            mlp_fwd_into(
+                self.backend,
+                self.threads,
+                &self.weights.energy_head.mlp,
+                &mean_nodes,
+                b_len,
+                &mut ws.e_raw,
+                &mut ws.mlp_scratch,
+                None,
+            );
+            let e_norm = &self.weights.energy_head.normalizer;
+
+            let f_head = self.weights.force_head.as_ref().unwrap();
+            if compute_forces {
+                mlp_fwd_into(
+                    self.backend,
+                    self.threads,
+                    &f_head.mlp,
+                    &ws.nodes,
+                    n_tot,
+                    &mut ws.f_raw,
+                    &mut ws.mlp_scratch,
+                    None,
+                );
+            }
+
+            let mut results = Vec::with_capacity(b_len);
+            for (m, item) in items.iter().enumerate() {
+                let n0 = ws.node_offsets[m];
+                let n1 = ws.node_offsets[m + 1];
+                let nm = n1 - n0;
+                let e_nn = ((ws.e_raw[m] as f64) * (e_norm.std as f64) + (e_norm.mean as f64))
+                    * (nm as f64);
+                let interaction_energy = e_nn + zbl_energies[m];
+                let total_energy = interaction_energy + ref_energies[m];
+                let forces = if compute_forces {
+                    let mut f_pred = vec![[0.0_f64; 3]; nm];
+                    for (local_i, slot) in f_pred.iter_mut().enumerate() {
+                        let gi = n0 + local_i;
+                        *slot = [
+                            (ws.f_raw[gi * 3] * f_head.normalizer.std + f_head.normalizer.mean)
+                                as f64,
+                            (ws.f_raw[gi * 3 + 1] * f_head.normalizer.std + f_head.normalizer.mean)
+                                as f64,
+                            (ws.f_raw[gi * 3 + 2] * f_head.normalizer.std + f_head.normalizer.mean)
+                                as f64,
+                        ];
+                    }
+                    remove_net_force_and_torque(item.positions_ang, &mut f_pred);
+                    for (slot, zf) in f_pred.iter_mut().zip(&zbl_forces_all[m]) {
+                        slot[0] += zf[0];
+                        slot[1] += zf[1];
+                        slot[2] += zf[2];
+                    }
+                    f_pred
+                } else {
+                    Vec::new()
+                };
+                results.push(EvalOutput {
+                    energy_ev: total_energy,
+                    interaction_energy_ev: interaction_energy,
+                    forces_ev_per_ang: forces,
+                    latent_charges: None,
+                    n_edges: ws.edge_offsets[m + 1] - ws.edge_offsets[m],
+                });
+            }
+            return Ok(results);
+        }
+
+        // 7. Conservative models (orbmol-v2 or orb-v3-conservative-*)
+        let mut interaction_energies = vec![0.0_f64; b_len];
+        let mut latent_charges_all: Vec<Option<Vec<f32>>> = vec![None; b_len];
+        let mut coulomb_d_pos_all: Vec<Option<Vec<[f64; 3]>>> = vec![None; b_len];
+
+        if self.weights.energy_head.charge_conditioned {
+            let q_head = self.weights.latent_charge_head.as_ref().unwrap();
+            mlp_fwd_into(
+                self.backend,
+                self.threads,
+                &q_head.mlp,
+                &ws.nodes,
+                n_tot,
+                &mut ws.q_raw,
+                &mut ws.mlp_scratch,
+                if compute_forces {
+                    Some(&mut ws.q_cache)
+                } else {
+                    None
+                },
+            );
+
+            let mut charges_all = vec![0.0_f32; n_tot];
+            for (m, item) in items.iter().enumerate() {
+                let n0 = ws.node_offsets[m];
+                let n1 = ws.node_offsets[m + 1];
+                let inv_n = 1.0_f32 / ((n1 - n0) as f32);
+                let mean_q: f32 = ws.q_raw[n0..n1].iter().sum::<f32>() * inv_n;
+                let shift = item.total_charge * inv_n;
+                for (dst_q, &raw_q) in charges_all[n0..n1].iter_mut().zip(&ws.q_raw[n0..n1]) {
+                    *dst_q = raw_q - mean_q + shift;
+                }
+                latent_charges_all[m] = Some(charges_all[n0..n1].to_vec());
+            }
+
+            let in_dim = d + 1;
+            resize_uninit_zero(&mut ws.e_in, n_tot * in_dim);
+            for (i, &q) in charges_all.iter().enumerate() {
+                ws.e_in[i * in_dim..i * in_dim + d].copy_from_slice(&ws.nodes[i * d..(i + 1) * d]);
+                ws.e_in[i * in_dim + d] = q;
+            }
+            mlp_fwd_into(
+                self.backend,
+                self.threads,
+                &self.weights.energy_head.mlp,
+                &ws.e_in,
+                n_tot,
+                &mut ws.e_raw,
+                &mut ws.mlp_scratch,
+                if compute_forces {
+                    Some(&mut ws.e_cache)
+                } else {
+                    None
+                },
+            );
+
+            let e_norm = &self.weights.energy_head.normalizer;
+            let k_coul = self.weights.config.coulomb_constant.unwrap_or(14.3996);
+            let mut d_q_coul_all = if compute_forces {
+                vec![0.0_f32; n_tot]
+            } else {
+                Vec::new()
+            };
+
+            for (m, item) in items.iter().enumerate() {
+                let n0 = ws.node_offsets[m];
+                let n1 = ws.node_offsets[m + 1];
+                let mut e_nn = 0.0_f64;
+                for &v in &ws.e_raw[n0..n1] {
+                    e_nn += (v as f64) * (e_norm.std as f64) + (e_norm.mean as f64);
+                }
+                let (e_coul, d_q_coul, d_pos_coul) = direct_coulomb_fwd_bwd(
+                    k_coul,
+                    &charges_all[n0..n1],
+                    item.positions_ang,
+                    compute_forces,
+                );
+                interaction_energies[m] = e_nn + e_coul + zbl_energies[m];
+                if compute_forces {
+                    d_q_coul_all[n0..n1].copy_from_slice(&d_q_coul);
+                    coulomb_d_pos_all[m] = Some(d_pos_coul);
+                }
+            }
+
+            if compute_forces {
+                let d_e_raw = vec![e_norm.std; n_tot];
+                mlp_bwd_into(
+                    self.backend,
+                    self.threads,
+                    &self.weights.energy_head.mlp,
+                    &ws.e_cache,
+                    &d_e_raw,
+                    n_tot,
+                    &mut ws.d_e_in,
+                    &mut ws.mlp_scratch,
+                );
+                resize_uninit_zero(&mut ws.d_nodes, n_tot * d);
+                let mut d_q = vec![0.0_f32; n_tot];
+                for i in 0..n_tot {
+                    ws.d_nodes[i * d..(i + 1) * d]
+                        .copy_from_slice(&ws.d_e_in[i * in_dim..i * in_dim + d]);
+                    d_q[i] = ws.d_e_in[i * in_dim + d] + d_q_coul_all[i];
+                }
+                let mut d_q_raw = vec![0.0_f32; n_tot];
+                for m in 0..b_len {
+                    let n0 = ws.node_offsets[m];
+                    let n1 = ws.node_offsets[m + 1];
+                    let inv_n = 1.0_f32 / ((n1 - n0) as f32);
+                    let mean_dq: f32 = d_q[n0..n1].iter().sum::<f32>() * inv_n;
+                    for i in n0..n1 {
+                        d_q_raw[i] = d_q[i] - mean_dq;
+                    }
+                }
+                mlp_bwd_into(
+                    self.backend,
+                    self.threads,
+                    &q_head.mlp,
+                    &ws.q_cache,
+                    &d_q_raw,
+                    n_tot,
+                    &mut ws.d_nodes_from_q,
+                    &mut ws.mlp_scratch,
+                );
+                for (a, &b) in ws.d_nodes.iter_mut().zip(&ws.d_nodes_from_q) {
+                    *a += b;
+                }
+            }
+        } else {
+            let mut mean_nodes = vec![0.0_f32; b_len * d];
+            for m in 0..b_len {
+                let n0 = ws.node_offsets[m];
+                let n1 = ws.node_offsets[m + 1];
+                let inv_n = 1.0_f32 / ((n1 - n0) as f32);
+                let dst = &mut mean_nodes[m * d..(m + 1) * d];
+                for i in n0..n1 {
+                    let row = &ws.nodes[i * d..(i + 1) * d];
+                    for (dst_v, &src_v) in dst.iter_mut().zip(row) {
+                        *dst_v += src_v;
+                    }
+                }
+                for v in dst.iter_mut() {
+                    *v *= inv_n;
+                }
+            }
+            mlp_fwd_into(
+                self.backend,
+                self.threads,
+                &self.weights.energy_head.mlp,
+                &mean_nodes,
+                b_len,
+                &mut ws.e_raw,
+                &mut ws.mlp_scratch,
+                if compute_forces {
+                    Some(&mut ws.e_cache)
+                } else {
+                    None
+                },
+            );
+            let e_norm = &self.weights.energy_head.normalizer;
+            for m in 0..b_len {
+                let nm = (ws.node_offsets[m + 1] - ws.node_offsets[m]) as f64;
+                let e_nn = ((ws.e_raw[m] as f64) * (e_norm.std as f64) + (e_norm.mean as f64)) * nm;
+                interaction_energies[m] = e_nn + zbl_energies[m];
+            }
+
+            if compute_forces {
+                let d_e_raw: Vec<f32> = (0..b_len)
+                    .map(|m| e_norm.std * ((ws.node_offsets[m + 1] - ws.node_offsets[m]) as f32))
+                    .collect();
+                mlp_bwd_into(
+                    self.backend,
+                    self.threads,
+                    &self.weights.energy_head.mlp,
+                    &ws.e_cache,
+                    &d_e_raw,
+                    b_len,
+                    &mut ws.d_e_in,
+                    &mut ws.mlp_scratch,
+                );
+                resize_uninit_zero(&mut ws.d_nodes, n_tot * d);
+                for m in 0..b_len {
+                    let n0 = ws.node_offsets[m];
+                    let n1 = ws.node_offsets[m + 1];
+                    let inv_n = 1.0_f32 / ((n1 - n0) as f32);
+                    for i in n0..n1 {
+                        for j in 0..d {
+                            ws.d_nodes[i * d + j] = ws.d_e_in[m * d + j] * inv_n;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Early return for energy-only conservative evaluation!
+        if !compute_forces {
+            let mut results = Vec::with_capacity(b_len);
+            for m in 0..b_len {
+                results.push(EvalOutput {
+                    energy_ev: interaction_energies[m] + ref_energies[m],
+                    interaction_energy_ev: interaction_energies[m],
+                    forces_ev_per_ang: Vec::new(),
+                    latent_charges: latent_charges_all[m].take(),
+                    n_edges: ws.edge_offsets[m + 1] - ws.edge_offsets[m],
+                });
+            }
+            return Ok(results);
+        }
+
+        // 8. Backward through 5x AttentionInteractionNetwork + encoder_edge (GPU OR CPU)
+        if n_edges > 0 {
+            #[cfg(all(target_os = "macos", feature = "metal"))]
+            if use_metal {
+                let mut metal_slot = self.metal.lock().unwrap();
+                let runner = metal_slot.as_mut().unwrap();
+                let (d_edge_in_s, d_cutoffs_s) = runner.run_gnn_backward(
+                    &ws.d_nodes,
+                    n_tot,
+                    n_edges,
+                    d,
+                    effective_memory_mode,
+                )?;
+                resize_uninit_zero(&mut ws.d_edge_in, n_edges * 128);
+                ws.d_edge_in.copy_from_slice(d_edge_in_s);
+                resize_uninit_zero(&mut ws.d_cutoffs, n_edges);
+                ws.d_cutoffs.copy_from_slice(d_cutoffs_s);
+            }
+            #[cfg(feature = "wgpu")]
+            if use_wgpu {
+                let mut wgpu_slot = self.wgpu.lock().unwrap();
+                let runner = wgpu_slot.as_mut().unwrap();
+                let (d_edge_in_s, d_cutoffs_s) = runner.run_gnn_backward(
+                    &ws.d_nodes,
+                    n_tot,
+                    n_edges,
+                    d,
+                    effective_memory_mode,
+                )?;
+                resize_uninit_zero(&mut ws.d_edge_in, n_edges * 128);
+                ws.d_edge_in.copy_from_slice(d_edge_in_s);
+                resize_uninit_zero(&mut ws.d_cutoffs, n_edges);
+                ws.d_cutoffs.copy_from_slice(d_cutoffs_s);
+            }
+
+            if !use_gpu {
+                resize_uninit_zero(&mut ws.d_edges, n_edges * d);
+                ws.d_edges.fill(0.0);
+                resize_uninit_zero(&mut ws.d_cutoffs, n_edges);
+                ws.d_cutoffs.fill(0.0);
+                resize_uninit_zero(&mut ws.d_recv_agg, n_tot * d);
+                resize_uninit_zero(&mut ws.d_sent_agg, n_tot * d);
+                resize_uninit_zero(&mut ws.d_updated_edges, n_edges * d);
+                resize_uninit_zero(&mut ws.d_attn_logits, n_edges * 2);
+
+                for (layer_idx, layer) in self.weights.gnn_stacks.iter().enumerate().rev() {
+                    if use_checkpoint {
+                        let ckpt = &ws.checkpoints[layer_idx];
+                        mlp_norm_bwd_into(
+                            self.backend,
+                            self.threads,
+                            &layer.node_mlp,
+                            &ckpt.node_mlp,
+                            &ws.d_nodes,
+                            n_tot,
+                            &mut ws.d_node_mlp_in,
+                            &mut ws.d_norm_tmp,
+                            &mut ws.mlp_scratch,
+                        );
+                        Self::run_edge_mlp_fwd(
+                            self.backend,
+                            self.threads,
+                            layer,
+                            &ckpt.nodes_c,
+                            &ckpt.edges_in,
+                            &ws.senders,
+                            &ws.receivers,
+                            n_tot,
+                            n_edges,
+                            &mut ws.p_send,
+                            &mut ws.p_recv,
+                            &mut ws.mlp_scratch,
+                            &mut ws.updated_edges,
+                            &mut ws.recompute_edge_cache,
+                            true,
+                        );
+                    } else {
+                        let fc = &ws.fast_caches[layer_idx];
+                        mlp_norm_bwd_into(
+                            self.backend,
+                            self.threads,
+                            &layer.node_mlp,
+                            &fc.node_mlp,
+                            &ws.d_nodes,
+                            n_tot,
+                            &mut ws.d_node_mlp_in,
+                            &mut ws.d_norm_tmp,
+                            &mut ws.mlp_scratch,
+                        );
+                    }
+
+                    for i in 0..n_tot {
+                        let src = &ws.d_node_mlp_in[i * 3 * d..(i + 1) * 3 * d];
+                        let dn = &mut ws.d_nodes[i * d..(i + 1) * d];
+                        for j in 0..d {
+                            dn[j] += src[j];
+                        }
+                        ws.d_recv_agg[i * d..(i + 1) * d].copy_from_slice(&src[d..2 * d]);
+                        ws.d_sent_agg[i * d..(i + 1) * d].copy_from_slice(&src[2 * d..3 * d]);
+                    }
+
+                    ws.d_updated_edges.copy_from_slice(&ws.d_edges);
+                    let (updated_edges_ref, sig_recv_ref, sig_send_ref) = if use_checkpoint {
+                        let ckpt = &ws.checkpoints[layer_idx];
+                        (
+                            ws.updated_edges.as_slice(),
+                            ckpt.sig_recv.as_slice(),
+                            ckpt.sig_send.as_slice(),
+                        )
+                    } else {
+                        let fc = &ws.fast_caches[layer_idx];
+                        (
+                            fc.updated_edges.as_slice(),
+                            fc.sig_recv.as_slice(),
+                            fc.sig_send.as_slice(),
+                        )
+                    };
+
+                    for e in 0..n_edges {
+                        let s = ws.senders[e];
+                        let r = ws.receivers[e];
+                        let c = ws.cutoffs[e];
+                        let sr = sig_recv_ref[e];
+                        let ss = sig_send_ref[e];
+                        let ra = sr * c;
+                        let sa = ss * c;
+                        let ue = &updated_edges_ref[e * d..(e + 1) * d];
+                        let due = &mut ws.d_updated_edges[e * d..(e + 1) * d];
+                        let dra = &ws.d_recv_agg[r * d..(r + 1) * d];
+                        let dsa = &ws.d_sent_agg[s * d..(s + 1) * d];
+
+                        let mut gr = 0.0_f32;
+                        let mut gs = 0.0_f32;
+                        for j in 0..d {
+                            let drj = dra[j];
+                            let dsj = dsa[j];
+                            let uej = ue[j];
+                            due[j] += drj * ra + dsj * sa;
+                            gr += drj * uej;
+                            gs += dsj * uej;
+                        }
+                        ws.d_cutoffs[e] += gr * sr + gs * ss;
+                        ws.d_attn_logits[2 * e] = gr * c * sr * (1.0 - sr);
+                        ws.d_attn_logits[2 * e + 1] = gs * c * ss * (1.0 - ss);
+                    }
+
+                    sgemm_nn_beta(
+                        self.backend,
+                        self.threads,
+                        n_edges,
+                        d,
+                        2,
+                        &ws.d_attn_logits,
+                        &layer.attn_weight,
+                        &mut ws.d_edges,
+                        1.0,
+                    );
+
+                    let edge_cache_ref = if use_checkpoint {
+                        &ws.recompute_edge_cache
+                    } else {
+                        &ws.fast_caches[layer_idx].edge_mlp
+                    };
+                    Self::run_edge_mlp_bwd(
+                        self.backend,
+                        self.threads,
+                        layer,
+                        edge_cache_ref,
+                        &ws.d_updated_edges,
+                        &ws.senders,
+                        &ws.receivers,
+                        n_tot,
+                        n_edges,
+                        &mut ws.d_norm_tmp,
+                        &mut ws.mlp_scratch,
+                        &mut ws.d_hs,
+                        &mut ws.d_hr,
+                        &mut ws.d_edges,
+                        &mut ws.d_nodes,
+                    );
+                }
+
+                // Recompute encoder_edge right before its backward in Checkpoint mode!
+                if use_checkpoint {
+                    mlp_norm_fwd_into(
+                        self.backend,
+                        self.threads,
+                        &self.weights.encoder_edge,
+                        &ws.edge_in,
+                        n_edges,
+                        &mut ws.updated_edges,
+                        &mut ws.mlp_scratch,
+                        &mut ws.enc_edge_cache,
+                        true,
+                    );
+                }
+                mlp_norm_bwd_into(
+                    self.backend,
+                    self.threads,
+                    &self.weights.encoder_edge,
+                    &ws.enc_edge_cache,
+                    &ws.d_edges,
+                    n_edges,
+                    &mut ws.d_edge_in,
+                    &mut ws.d_norm_tmp,
+                    &mut ws.mlp_scratch,
+                );
+            }
+        }
+
+        // 9. Backward through edge featurization
+        let mut d_pos = vec![[0.0_f64; 3]; n_tot];
+        for e in 0..n_edges {
+            let dist = ws.lengths[e];
+            let c = ws.cutoffs[e];
+            let dc_dr = ws.d_cutoffs_dr[e];
+            let b = &ws.saved_bessel[e];
+            let db = &ws.saved_dbessel[e];
+            let sh = &ws.saved_sh[e];
+            let u = ws.unit_vecs[e];
+            let df = &ws.d_edge_in[e * 128..(e + 1) * 128];
+
+            let mut d_c = ws.d_cutoffs[e];
+            let mut d_b = [0.0_f32; 8];
+            let mut d_sh = [0.0_f32; 16];
+
+            for k in 0..8 {
+                let bk = b[k];
+                let mut sum_m = 0.0_f32;
+                for m in 0..16 {
+                    let df_km = df[k * 16 + m];
+                    sum_m += df_km * sh[m];
+                    d_sh[m] += df_km * (c * bk);
+                }
+                d_c += sum_m * bk;
+                d_b[k] = c * sum_m;
+            }
+
+            let mut d_dist = d_c * dc_dr;
+            for k in 0..8 {
+                d_dist += d_b[k] * db[k];
+            }
+
+            let d_u = spherical_harmonics_l3_bwd(u[0], u[1], u[2], &d_sh);
+            let dot_du_u = d_u[0] * u[0] + d_u[1] * u[1] + d_u[2] * u[2];
+            let inv_d = 1.0 / dist;
+            let dvx = (d_dist * u[0] + (d_u[0] - dot_du_u * u[0]) * inv_d) as f64;
+            let dvy = (d_dist * u[1] + (d_u[1] - dot_du_u * u[1]) * inv_d) as f64;
+            let dvz = (d_dist * u[2] + (d_u[2] - dot_du_u * u[2]) * inv_d) as f64;
+
+            let s = ws.senders[e];
+            let r = ws.receivers[e];
+            d_pos[r][0] += dvx;
+            d_pos[r][1] += dvy;
+            d_pos[r][2] += dvz;
+            d_pos[s][0] -= dvx;
+            d_pos[s][1] -= dvy;
+            d_pos[s][2] -= dvz;
+        }
+
+        let mut results = Vec::with_capacity(b_len);
+        for m in 0..b_len {
+            let n0 = ws.node_offsets[m];
+            let n1 = ws.node_offsets[m + 1];
+            let nm = n1 - n0;
+            let mut forces = vec![[0.0_f64; 3]; nm];
+            for local_i in 0..nm {
+                let gi = n0 + local_i;
+                let c_grad = coulomb_d_pos_all[m]
+                    .as_ref()
+                    .map(|g| g[local_i])
+                    .unwrap_or([0.0; 3]);
+                forces[local_i] = [
+                    -d_pos[gi][0] - c_grad[0] + zbl_forces_all[m][local_i][0],
+                    -d_pos[gi][1] - c_grad[1] + zbl_forces_all[m][local_i][1],
+                    -d_pos[gi][2] - c_grad[2] + zbl_forces_all[m][local_i][2],
+                ];
+            }
+            results.push(EvalOutput {
+                energy_ev: interaction_energies[m] + ref_energies[m],
+                interaction_energy_ev: interaction_energies[m],
+                forces_ev_per_ang: forces,
+                latent_charges: latent_charges_all[m].take(),
+                n_edges: ws.edge_offsets[m + 1] - ws.edge_offsets[m],
+            });
+        }
+        Ok(results)
+    }
+}

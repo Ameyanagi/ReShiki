@@ -24,6 +24,9 @@ pub(crate) const R_REF: [[f64; 3]; 3] =
 pub(crate) const STRETCH: f64 = 0.45;
 pub(crate) const BEND: f64 = 0.15;
 pub(crate) const TORSION: f64 = 0.005;
+/// Coordination bonds to d- and f-block metals are systematically softer than
+/// covalent period 1–3 single bonds (k_M-L ~ 0.15–0.25 vs 0.45 Eh/bohr²).
+const METAL_COORD_SCALE: f64 = 0.5;
 
 // Numerical pruning choices, rather than fitted parameters. Discard bends and
 // torsions within one degree of collinearity, where their coordinates become
@@ -181,14 +184,62 @@ pub(crate) fn period(number: u8) -> usize {
     }
 }
 
+/// Transition metals (3d, 4d, 5d, 6d), lanthanides, and actinides.
+pub(crate) fn is_d_or_f_metal(number: u8) -> bool {
+    matches!(number, 21..=30 | 39..=48 | 57..=80 | 89..=112)
+}
+
+/// Lindh pair weight `ρ(Z_a, Z_b, r²)`.
+///
+/// Periods 1–3 (`Z ≤ 18`) use the exact published Lindh (1995) parameters.
+/// Pairs containing a period 4–7 element (`Z > 18`) use Pyykkö–Atsumi single-bond
+/// covalent radii as the reference length with dimensionless width scaling so
+/// 4d/5d metal–ligand bonds (e.g. Pd–P, Pt–Cl, Ti–Cp) retain physical curvature
+/// instead of collapsing under the period-3 3.40 bohr reference, and d/f-block
+/// coordination bonds receive a softer coordination scale.
+pub(crate) fn lindh_rho(a: u8, b: u8, distance_squared: f64) -> f64 {
+    let (pa, pb) = (period(a), period(b));
+    if a <= 18 && b <= 18 {
+        return (ALPHA[pa][pb] * (R_REF[pa][pb].powi(2) - distance_squared)).exp();
+    }
+    let r_ref_base = R_REF[pa][pb];
+    let r_ref = (covalent_radius(a) + covalent_radius(b)).max(r_ref_base);
+    let ratio = r_ref_base / r_ref;
+    let alpha = ALPHA[pa][pb] * ratio * ratio;
+    let rho = (alpha * (r_ref * r_ref - distance_squared)).exp();
+    if is_d_or_f_metal(a) || is_d_or_f_metal(b) {
+        METAL_COORD_SCALE * rho
+    } else {
+        rho
+    }
+}
+
 fn neighbor_list(numbers: &[u8], positions: &[f64]) -> Result<Vec<Vec<Neighbor>>, String> {
-    // The largest distance at which any row-pair rho can exceed its floor.
+    // The largest distance at which any present pair's rho can exceed its floor.
     // A cell width equal to that distance requires only the 27 adjacent cells.
     let mut cutoff_squared: f64 = 0.0;
     for a in 0..3 {
         for b in 0..3 {
             cutoff_squared = cutoff_squared.max(R_REF[a][b].powi(2) - MIN_RHO.ln() / ALPHA[a][b]);
         }
+    }
+    if let Some(max_r_cov) = numbers
+        .iter()
+        .copied()
+        .filter(|&z| z > 18)
+        .map(covalent_radius)
+        .reduce(f64::max)
+    {
+        let max_other = numbers
+            .iter()
+            .copied()
+            .map(covalent_radius)
+            .reduce(f64::max)
+            .unwrap_or(0.0);
+        let r_ref = (max_r_cov + max_other).max(R_REF[2][2]);
+        let ratio = R_REF[2][2] / r_ref;
+        let alpha = ALPHA[2][2] * ratio * ratio;
+        cutoff_squared = cutoff_squared.max(r_ref * r_ref - MIN_RHO.ln() / alpha);
     }
     let cell_width = cutoff_squared.sqrt();
     let mut cells: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
@@ -221,9 +272,7 @@ fn neighbor_list(numbers: &[u8], positions: &[f64]) -> Result<Vec<Vec<Neighbor>>
                         if distance_squared > cutoff_squared {
                             continue;
                         }
-                        let a = period(numbers[i]);
-                        let b = period(numbers[j]);
-                        let rho = (ALPHA[a][b] * (R_REF[a][b].powi(2) - distance_squared)).exp();
+                        let rho = lindh_rho(numbers[i], numbers[j], distance_squared);
                         if rho <= MIN_RHO {
                             continue;
                         }
@@ -612,5 +661,46 @@ mod tests {
         let (eigenvalues, _) = crate::linalg::symmetric_eigen(augmented, 6).unwrap();
         assert!(eigenvalues[..5].iter().all(|v| v.abs() < 1e-15));
         assert!((eigenvalues[5] - 0.002).abs() < 1e-15);
+    }
+
+    #[test]
+    fn heavy_metal_lindh_preserves_period3_exactness_and_gives_physical_coordination_curvature() {
+        // Period 1–3 pairs keep the exact published Lindh 1995 pair weight.
+        let r2 = 2.9_f64.powi(2);
+        let expected_cc = (ALPHA[1][1] * (R_REF[1][1].powi(2) - r2)).exp();
+        assert_eq!(lindh_rho(6, 6, r2), expected_cc);
+        let expected_ps = (ALPHA[2][2] * (R_REF[2][2].powi(2) - 3.9_f64.powi(2))).exp();
+        assert_eq!(lindh_rho(15, 16, 3.9_f64.powi(2)), expected_ps);
+
+        // 4d/5d transition-metal pairs at equilibrium retain physical curvature
+        // instead of collapsing to ~0.1 under the 3.40 bohr period-3 reference,
+        // and heavy main-group halides (C–Br, C–I) scale smoothly without the
+        // d/f-block metal softening factor.
+        let rho_pd_p = lindh_rho(46, 15, 4.40_f64.powi(2));
+        let rho_pt_cl = lindh_rho(78, 17, 4.38_f64.powi(2));
+        let rho_c_br = lindh_rho(6, 35, 3.67_f64.powi(2));
+        let rho_c_i = lindh_rho(6, 53, 4.04_f64.powi(2));
+        assert!(rho_pd_p > 0.40 && rho_pd_p < 0.60, "rho_pd_p={rho_pd_p}");
+        assert!(
+            rho_pt_cl > 0.35 && rho_pt_cl < 0.55,
+            "rho_pt_cl={rho_pt_cl}"
+        );
+        assert!(rho_c_br > 0.75 && rho_c_br < 1.0, "rho_c_br={rho_c_br}");
+        assert!(rho_c_i > 0.75 && rho_c_i < 1.0, "rho_c_i={rho_c_i}");
+
+        // Tetrahedral PdP2Cl2 Cartesian model Hessian stays positive semidefinite
+        // with 6 exact rigid-body null modes and 9 positive internal modes.
+        let numbers = [46, 15, 15, 17, 17];
+        let p = 4.40 / 3_f64.sqrt();
+        let c = 4.35 / 3_f64.sqrt();
+        let positions = [0.0, 0.0, 0.0, p, p, p, p, -p, -p, -c, c, -c, -c, -c, c];
+        let hessian = model_hessian(&numbers, &positions, false).unwrap();
+        let (eigenvalues, _) = crate::linalg::symmetric_eigen(hessian, 15).unwrap();
+        assert!(eigenvalues[0] > -1e-10, "{eigenvalues:?}");
+        assert_eq!(
+            eigenvalues.iter().filter(|&&v| v.abs() < 1e-9).count(),
+            6,
+            "{eigenvalues:?}"
+        );
     }
 }

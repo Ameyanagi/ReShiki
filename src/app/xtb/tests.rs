@@ -6,8 +6,9 @@ use reshiki::science::isotope_masses;
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn native_calculation_availability_follows_the_bundled_engine() {
-    assert_eq!(available(), reshiki_xtb_worker::INCLUDED);
-    assert_eq!(unavailable().is_none(), reshiki_xtb_worker::INCLUDED);
+    let included = reshiki_xtb_worker::INCLUDED || reshiki_xtb_worker::MLIP_INCLUDED;
+    assert_eq!(available(), included);
+    assert_eq!(unavailable().is_none(), included);
 }
 use reshiki::document::Point;
 use reshiki::geometry::Point3;

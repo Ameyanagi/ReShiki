@@ -630,6 +630,7 @@ fn xtb_esp_fixtures() {
                     solvent: None,
                     scf: Default::default(),
                     gfnff: None,
+                    mlip: None,
                     threads: 1,
                     heap_bytes: limits.heap_bytes,
                 },

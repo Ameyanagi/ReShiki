@@ -111,6 +111,7 @@ fn run(
             XtbMethod::Gfn2Xtb => Method::Gfn2,
             XtbMethod::GXtb => Method::Gxtb,
             XtbMethod::GfnFf => Method::Gfnff,
+            XtbMethod::Mlip => Method::Mlip,
         },
         conventions: settings.conventions,
         solvent: settings.solvent,
@@ -121,6 +122,7 @@ fn run(
             retries: settings.scf_retries,
         },
         gfnff: None,
+        mlip: None,
         threads: settings.threads.unwrap_or_else(|| {
             thread::available_parallelism().map_or(1, |n| n.get().min(8) as u32)
         }),

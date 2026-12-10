@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 
 use crate::ANGSTROM_PER_BOHR;
 use crate::model_hessian::{
-    ALPHA, BEND, BOND_FACTOR, R_REF, STRETCH, TORSION, covalent_radius, period,
+    BEND, BOND_FACTOR, STRETCH, TORSION, covalent_radius, is_d_or_f_metal, lindh_rho,
 };
 
 use super::geometry::{Vector, cross, dot, length, subtract};
@@ -43,6 +43,11 @@ const MIN_DISTANCE: f64 = 1e-8;
 const MAX_LOCAL_PRIMITIVES_PER_ATOM: usize = 128;
 // Weak initial curvature for an auxiliary H···acceptor distance (Eh/bohr²).
 const HBOND_STIFFNESS: f64 = 1e-3;
+// Hysteresis window for d/f-block metal–ligand edges during chart reuse so
+// soft coordination bonds fluctuating near 1.3 × (r_cov(A) + r_cov(B)) do not
+// trigger repeated chart rebuilds and history resets.
+const METAL_BOND_MAKE_FACTOR: f64 = 1.25;
+const METAL_BOND_BREAK_FACTOR: f64 = 1.35;
 
 #[derive(Clone, Copy)]
 struct Neighbor {
@@ -66,6 +71,15 @@ impl Topology {
     /// Generate a deterministic local chart from Cartesian positions in bohr.
     /// Covalent bonds use `r <= 1.3 (r_cov(A) + r_cov(B))`.
     pub(super) fn generate(numbers: &[u8], x: &[f64], hbonds: bool) -> Result<Self, String> {
+        Self::generate_with_hysteresis(numbers, x, hbonds, None)
+    }
+
+    fn generate_with_hysteresis(
+        numbers: &[u8],
+        x: &[f64],
+        hbonds: bool,
+        previous_covalent: Option<&[(usize, usize)]>,
+    ) -> Result<Self, String> {
         profile_phase!("topology");
         if numbers.is_empty() {
             return Err("internal topology needs at least one atom".into());
@@ -85,6 +99,7 @@ impl Topology {
         let mut locals = Vec::new();
         let primitive_limit = numbers.len().saturating_mul(MAX_LOCAL_PRIMITIVES_PER_ATOM);
         let mut linear_lines = Vec::new();
+        let mut prev_cursor = 0usize;
         for a in 0..numbers.len() {
             for b in a + 1..numbers.len() {
                 let r = length(subtract(point(x, a), point(x, b)));
@@ -94,8 +109,25 @@ impl Topology {
                 if r < MIN_DISTANCE {
                     return Err(format!("internal topology atoms {a} and {b} coincide"));
                 }
-                if r <= BOND_FACTOR * (covalent_radius(numbers[a]) + covalent_radius(numbers[b])) {
-                    let rho = lindh_rho(numbers[a], numbers[b], r);
+                let was_bonded = previous_covalent.is_some_and(|prev| {
+                    while prev_cursor < prev.len() && prev[prev_cursor] < (a, b) {
+                        prev_cursor += 1;
+                    }
+                    prev.get(prev_cursor) == Some(&(a, b))
+                });
+                let factor = if previous_covalent.is_some()
+                    && (is_d_or_f_metal(numbers[a]) || is_d_or_f_metal(numbers[b]))
+                {
+                    if was_bonded {
+                        METAL_BOND_BREAK_FACTOR
+                    } else {
+                        METAL_BOND_MAKE_FACTOR
+                    }
+                } else {
+                    BOND_FACTOR
+                };
+                if r <= factor * (covalent_radius(numbers[a]) + covalent_radius(numbers[b])) {
+                    let rho = lindh_rho(numbers[a], numbers[b], r * r);
                     covalent.push((a, b));
                     graph[a].push(Neighbor { atom: b, rho });
                     graph[b].push(Neighbor { atom: a, rho });
@@ -107,10 +139,18 @@ impl Topology {
         // Pair enumeration above leaves every adjacency list in atom order.
         let fragments = components(&graph);
         for (b, adjacent) in graph.iter().enumerate() {
+            // Normalize redundant L–M–L bend multiplicity at high-coordination
+            // d/f-block metal centers (octahedral deg=6, η²/η⁵ haptic complexes
+            // deg=8..12) so Uᵀ diag(k) U does not over-stiffen ligand/ring bends.
+            let bend_scale = if is_d_or_f_metal(numbers[b]) && adjacent.len() > 4 {
+                3.0 / (adjacent.len() - 1) as f64
+            } else {
+                1.0
+            };
             for (index, left) in adjacent.iter().enumerate() {
                 for right in &adjacent[index + 1..] {
                     let (a, c) = (left.atom, right.atom);
-                    let force = BEND * left.rho * right.rho;
+                    let force = BEND * bend_scale * left.rho * right.rho;
                     if linear(x, a, b, c) {
                         let axes = bend_axes(x, a, b, c)
                             .ok_or("cannot construct internal linear-bend axes")?;
@@ -190,7 +230,8 @@ impl Topology {
         {
             return result;
         }
-        Self::generate(numbers, x, hbonds).is_ok_and(|new| self.same_chart(&new))
+        Self::generate_with_hysteresis(numbers, x, hbonds, Some(&self.covalent))
+            .is_ok_and(|new| self.same_chart(&new))
     }
 
     /// Whether the same coordinates are present and their retained linear-bend
@@ -223,11 +264,6 @@ fn check_primitive_limit(count: usize, limit: usize) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn lindh_rho(a: u8, b: u8, distance: f64) -> f64 {
-    let (a, b) = (period(a), period(b));
-    (ALPHA[a][b] * (R_REF[a][b].powi(2) - distance.powi(2))).exp()
 }
 
 fn components(graph: &[Vec<Neighbor>]) -> Vec<Vec<usize>> {

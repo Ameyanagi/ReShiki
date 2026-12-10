@@ -12,8 +12,10 @@ use reshiki::document::Document;
 use reshiki::qcdata::CalcResult;
 pub(super) use reshiki::reaction_energy::EndpointResult;
 pub(super) use reshiki::reaction_energy::saved_separated_barrier;
+#[cfg(test)]
+pub(in crate::app::xtb) use reshiki::reaction_energy::scheme_reusable;
 use reshiki::reaction_energy::{Batch, StartError, Step, StopReason, Totals};
-pub(in crate::app::xtb) use reshiki::reaction_energy::{Input, scheme_reusable};
+pub(in crate::app::xtb) use reshiki::reaction_energy::{Input, scheme_reusable_with_mlip};
 use reshiki::reaction_energy::{saved_reactants, separated_barrier};
 use reshiki::science;
 pub(in crate::app::xtb) use reshiki::xtb_data::species::Species;
@@ -245,6 +247,28 @@ impl App {
             }
             Err(StartError::MissingReaction) => return Task::none(),
         };
+        let mlip = (level.method == reshiki::qcdata::XtbMethod::Mlip)
+            .then(|| {
+                let model = self.appearance.mlip.active_model(None)?;
+                #[cfg(not(target_arch = "wasm32"))]
+                let sha = model
+                    .sha256
+                    .clone()
+                    .or_else(|| reshiki_mlip::file_sha256(&model.path).ok())?;
+                #[cfg(target_arch = "wasm32")]
+                let sha = model.sha256.clone()?;
+                Some(reshiki::reaction_energy::MlipIdentity {
+                    model_id: model.id.clone(),
+                    weights_sha256: Some(sha),
+                })
+            })
+            .flatten();
+        if level.method == reshiki::qcdata::XtbMethod::Mlip && mlip.is_none() {
+            self.status = "Install an ML model in Settings → Calculations first.".into();
+            self.error = true;
+            return Task::none();
+        }
+        let terms = terms.with_mlip_identity(mlip);
         self.tab.xtb.energy_state.stopped = None;
         self.tab.xtb.energy_state.batch = Some(ActiveBatch {
             terms,

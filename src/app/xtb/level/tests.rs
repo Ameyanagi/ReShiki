@@ -37,7 +37,13 @@ fn methods_that_cannot_do_a_task_are_refused_with_a_reason() {
     );
     assert_eq!(
         Use::Scheme.refusal(XtbMethod::GfnFf),
-        Some("schemes run GFN2-xTB or g-xTB")
+        Some("schemes run GFN2-xTB, g-xTB or ML potential")
+    );
+    assert_eq!(Use::Barrier.refusal(XtbMethod::Mlip), None);
+    assert_eq!(Use::Scheme.refusal(XtbMethod::Mlip), None);
+    assert_eq!(
+        Use::Scan.refusal(XtbMethod::Mlip),
+        Some("this scan runs GFN2-xTB only")
     );
     for method in METHODS {
         assert_eq!(Use::Energy.refusal(method), None, "{method:?}");
@@ -148,6 +154,7 @@ fn stored_results_match_only_their_own_level() {
         max_iterations: None,
         scf_retries: vec![],
         gfnff: None,
+        mlip: None,
         threads: None,
         convergence: None,
         fixed_atoms: vec![],

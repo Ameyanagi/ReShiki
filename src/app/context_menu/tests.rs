@@ -100,7 +100,7 @@ fn reaction_calculate_command_uses_the_clicked_arrow_and_respects_xtb_availabili
         .into_iter()
         .filter_map(|entry| match entry {
             Entry::Item {
-                label: "Calculate (xTB)",
+                label: "Calculate",
                 action: Action::Run(message),
                 enabled,
                 ..
@@ -128,12 +128,12 @@ fn reaction_calculate_command_uses_the_clicked_arrow_and_respects_xtb_availabili
     }
     app.tab.busy = true;
     assert_eq!(
-        enabled(&app, Page::Main, "Calculate (xTB)"),
+        enabled(&app, Page::Main, "Calculate"),
         xtb::available().then_some(false)
     );
     app.tab.busy = false;
     app.tab.doc.arrows[1].purpose = Purpose::Illustration;
-    assert!(!labels(&app, Page::Main).contains(&"Calculate (xTB)"));
+    assert!(!labels(&app, Page::Main).contains(&"Calculate"));
 }
 
 #[test]
@@ -464,7 +464,7 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
             "Join selected atoms or bonds",
             "Merge selected atoms",
             "Show as",
-            "Calculate (xTB)",
+            "Calculate",
             "Arrange & transform",
             "Add callout",
             "—",
@@ -485,7 +485,7 @@ fn atom_menu_groups_editing_naming_connecting_and_clipboard_commands() -> Result
         .filter(|label| *label != "Copy image on" || reshiki::clipboard::available())
         // Calculate needs a build with xTB, as Run does.
         .filter(
-            |label| !matches!(*label, "Calculate (xTB)" | "Mark as resting state")
+            |label| !matches!(*label, "Calculate" | "Mark as resting state")
                 || super::super::xtb::available()
         )
         .collect::<Vec<_>>()
@@ -1352,10 +1352,10 @@ fn row_menus_toggle_and_explain_unavailable_arrange_commands() -> Result<(), Str
     assert!(run_item(&mut app, Page::Arrange, "Align needs 2 objects").is_err());
     let model = if super::super::xtb::available() {
         vec![
-            "Optimize with xTB (quantum, GFN2)",
-            "Opt + freq (xTB)",
+            "Optimize with GFN2-xTB",
+            "Opt + freq",
             "Force-field 3D model (MMFF94s)…",
-            "More xTB settings…",
+            "Calculation settings…",
         ]
     } else {
         vec!["3D optimize…"]

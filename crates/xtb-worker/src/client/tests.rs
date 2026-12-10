@@ -117,6 +117,7 @@ fn manual_profile_warm_gradient_roundtrips() -> std::result::Result<(), Box<dyn 
         solvent: None,
         scf: Default::default(),
         gfnff: None,
+        mlip: None,
         threads: 1,
         heap_bytes: limits.heap_bytes,
     };
@@ -212,7 +213,7 @@ fn diagnostics_keep_the_last_four_kibibytes() {
 #[test]
 fn hello_metadata_requires_exact_v2_capabilities_and_limits() {
     let mut hello: Hello = serde_json::from_value(json!({
-        "protocol": 2, "engine": null, "methods": [], "max_atoms": 500, "max_hessian_atoms": 200
+        "protocol": protocol::VERSION, "engine": null, "methods": [], "max_atoms": 500, "max_hessian_atoms": 200
     }))
     .unwrap();
     assert!(validate_hello(&hello).is_ok());
@@ -894,4 +895,56 @@ fn gfnff_topology_is_fixed_after_the_first_validated_result() {
         .unwrap()
         .reference_positions_bohr[1][2] = 3.0;
     assert!(remember_gfnff_topology(&mut previous, &result).is_err());
+}
+
+#[test]
+fn mlip_failed_hybrid_fallback_is_accepted_while_unexpected_method_is_rejected() {
+    let mut input = open();
+    input.method = Method::Mlip;
+    input.mlip = Some(protocol::MlipOpen {
+        model_id: "orb-v3-conservative-omol".into(),
+        model_name: "Orb-v3".into(),
+        weights_path: "/tmp/orb.safetensors".into(),
+        weights_sha256: Some("abc123".into()),
+        device: protocol::MlipDevice::Cpu,
+        low_memory: false,
+        electronic_properties: Some(reshiki_qcdata::XtbMethod::Gfn2Xtb),
+    });
+    let mut result = computed(None);
+    result.method = Method::Mlip;
+    result.orbitals = None;
+    result.bond_orders = None;
+    result.settings.mlip = Some(reshiki_qcdata::MlipSettings {
+        model_id: "orb-v3-conservative-omol".into(),
+        model_name: "Orb-v3".into(),
+        backend: Some("cpu".into()),
+        weights_sha256: Some("abc123".into()),
+        electronic_properties: Some(reshiki_qcdata::XtbMethod::Gfn2Xtb),
+    });
+    // Exact match passes.
+    assert!(validate_settings(&result, &opened(), &input).is_ok());
+
+    // Optional xTB pass failed: worker clears electronic_properties and returns no orbitals/bonds.
+    result.settings.mlip.as_mut().unwrap().electronic_properties = None;
+    assert!(validate_settings(&result, &opened(), &input).is_ok());
+
+    // Cleared electronic_properties with bond orders still populated is rejected.
+    result.bond_orders = Some(vec![reshiki_qcdata::BondOrder {
+        a: 0,
+        b: 1,
+        order: 1.0,
+    }]);
+    assert!(validate_settings(&result, &opened(), &input).is_err());
+    result.bond_orders = None;
+
+    // A different electronic-properties method than requested is rejected.
+    result.settings.mlip.as_mut().unwrap().electronic_properties =
+        Some(reshiki_qcdata::XtbMethod::GXtb);
+    assert!(validate_settings(&result, &opened(), &input).is_err());
+
+    // An unrequested electronic-properties method when none was opened is rejected.
+    input.mlip.as_mut().unwrap().electronic_properties = None;
+    result.settings.mlip.as_mut().unwrap().electronic_properties =
+        Some(reshiki_qcdata::XtbMethod::Gfn2Xtb);
+    assert!(validate_settings(&result, &opened(), &input).is_err());
 }

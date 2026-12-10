@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::xtb;
 use crate::app::xtb::level::Level;
 use reshiki::document::{Arrow, Point};
 use reshiki::models3d::{self, Hydrogen, Model3d, Placed};
@@ -76,6 +77,7 @@ fn request() -> Request {
         retry: None,
         cache: Vec::new(),
         serial: 1,
+        mlip: None,
     }
 }
 
@@ -114,6 +116,15 @@ fn species_value(index: usize, level: Level) -> SpeciesValue {
     });
     let mut computed = xtb::run::example_computed(-1., 1.);
     computed.method = driver::worker_method(level.method);
+    if level.method == XtbMethod::Mlip {
+        computed.settings.mlip = Some(qcdata::MlipSettings {
+            model_id: "orbmol-v2-fp16".into(),
+            model_name: "OrbMol-v2".into(),
+            weights_sha256: Some("aaaa".into()),
+            backend: Some("metal-fp32".into()),
+            electronic_properties: None,
+        });
+    }
     let mut result = computed
         .to_calc_result(
             &frame,
@@ -214,6 +225,7 @@ impl Backend for Fake {
             let native = Native {
                 executable: PathBuf::from("/this/path/must/not/be/executed"),
                 threads: 1,
+                mlip: None,
             };
             return native.compute_species(job, cancel, minimum, |input| {
                 let mut frame = input.clone();
@@ -606,12 +618,13 @@ fn seeded_stereo_uses_the_original_drawn_copy_before_reusing_its_energy() {
             &doc,
             &plan,
             Level::gas(XtbMethod::Gfn2Xtb),
+            None,
             &[StepOptions::default(); 2],
         );
         assert_eq!(state.cache.len(), usize::from(!inverted));
         let mut request = request();
         request.plan = plan;
-        request.cache = state.request_cache(&request.plan, request.level, false);
+        request.cache = state.request_cache(&request.plan, request.level, None, false);
         let mut fake = Fake {
             mock_optimization: Some((0, MockOptimization::Unchanged)),
             ..Default::default()
@@ -648,12 +661,13 @@ fn rejected_seed_cannot_supply_energy_when_the_fresh_optimization_also_changes_s
         &doc,
         &plan,
         Level::gas(XtbMethod::Gfn2Xtb),
+        None,
         &[StepOptions::default(); 2],
     );
     assert!(state.cache.is_empty());
     let mut request = request();
     request.plan = plan;
-    request.cache = state.request_cache(&request.plan, request.level, false);
+    request.cache = state.request_cache(&request.plan, request.level, None, false);
     let mut fake = Fake {
         mock_optimization: Some((0, MockOptimization::InvertedCentre)),
         ..Default::default()
@@ -792,6 +806,7 @@ fn retry_only_runs_the_requested_ts_and_reuses_shared_species() {
     request.cache.push(Cached {
         key: request.plan.species[0].key.clone(),
         level: request.level,
+        mlip: None,
         frame: value.frame,
         result: value.result,
         launch: value.launch,
@@ -840,7 +855,7 @@ fn retry_keeps_the_exact_minima_used_by_retained_rows() {
         None,
     );
     request.retry = Some(1);
-    request.cache = state.request_cache(&request.plan, request.level, true);
+    request.cache = state.request_cache(&request.plan, request.level, None, true);
     assert!(
         request
             .cache
@@ -895,6 +910,7 @@ fn cache_seeding_finds_an_eligible_result_on_a_later_drawn_copy() {
         &doc,
         &plan,
         Level::gas(XtbMethod::Gfn2Xtb),
+        None,
         &[StepOptions::default(); 2],
     );
     assert_eq!(state.cache.len(), 1);
@@ -1038,6 +1054,7 @@ fn cache_entries_never_cross_electronic_methods() {
     request.cache.push(Cached {
         key: request.plan.species[0].key.clone(),
         level: request.level,
+        mlip: None,
         frame: value.frame,
         result: value.result,
         launch: value.launch,
@@ -1055,6 +1072,81 @@ fn cache_entries_never_cross_electronic_methods() {
             .iter()
             .all(|(_, value)| value.level.method == XtbMethod::GXtb)
     );
+}
+
+#[test]
+fn mlip_scheme_cache_never_mixes_models_or_weights_digests() {
+    use reshiki_xtb_worker::protocol::MlipOpen;
+
+    let level = Level::gas(XtbMethod::Mlip);
+    let make_open = |model_id: &str, sha: &str| MlipOpen {
+        weights_path: format!("/tmp/{model_id}.safetensors"),
+        model_id: model_id.into(),
+        model_name: model_id.into(),
+        weights_sha256: Some(sha.into()),
+        device: reshiki_xtb_worker::protocol::MlipDevice::Auto,
+        low_memory: false,
+        electronic_properties: None,
+    };
+    let open_a = make_open("orbmol-v2-fp16", "aaaa");
+    let open_b_model = make_open("orb-v3-conservative-20-omat", "aaaa");
+    let open_b_sha = make_open("orbmol-v2-fp16", "bbbb");
+
+    let mut request = request();
+    request.level = level;
+    let mut cached_value = species_value(0, level);
+    if let qcdata::Settings::Xtb(settings) = &mut Arc::make_mut(&mut cached_value.result).settings {
+        settings.mlip = Some(Box::new(qcdata::MlipSettings {
+            model_id: "orbmol-v2-fp16".into(),
+            model_name: "OrbMol-v2".into(),
+            weights_sha256: Some("aaaa".into()),
+            backend: Some("metal-fp32".into()),
+            electronic_properties: None,
+        }));
+    }
+
+    let mut state = State::default();
+    state.report.species.push(cached_value.clone());
+    state.cache_value(
+        request.plan.species[0].key.clone(),
+        level,
+        cached_value.frame,
+        cached_value.result,
+        None,
+    );
+
+    // Exact match (same model_id + same weights_sha256) hits the cache.
+    let hit = state.request_cache(
+        &request.plan,
+        level,
+        Some(&MlipIdentity::from_open(&open_a)),
+        true,
+    );
+    assert_eq!(hit.len(), 1);
+
+    // Changing starred model_id OR replacing weights digest must never reuse old minima.
+    let miss_model = state.request_cache(
+        &request.plan,
+        level,
+        Some(&MlipIdentity::from_open(&open_b_model)),
+        true,
+    );
+    assert!(miss_model.is_empty());
+
+    let miss_sha = state.request_cache(
+        &request.plan,
+        level,
+        Some(&MlipIdentity::from_open(&open_b_sha)),
+        true,
+    );
+    assert!(miss_sha.is_empty());
+
+    // Worker-side cache check also rejects mismatched MLIP identities directly.
+    request.cache = hit;
+    request.mlip = Some(open_b_model);
+    let mut fake = Fake::default();
+    calculate(&request, &mut fake, &Cancel::default(), |_| {}).unwrap();
+    assert_eq!(fake.species.len(), 1);
 }
 
 #[test]
@@ -1081,6 +1173,7 @@ fn a_proven_frame_correspondence_reuses_the_shared_optimized_ts_start() {
     request.cache.push(Cached {
         key: species.key.clone(),
         level: request.level,
+        mlip: None,
         frame: value.frame,
         result: value.result,
         launch: value.launch,
@@ -1209,6 +1302,7 @@ fn native_jobs_check_cancellation_before_any_worker_can_be_spawned() {
     let native = Native {
         executable: PathBuf::from("/this/path/must/not/be/executed"),
         threads: 1,
+        mlip: None,
     };
     let cancel = Cancel::default();
     cancel.cancel();
@@ -1541,7 +1635,7 @@ fn calculate_cycle_uses_the_resting_intermediate_and_tracks_the_authored_cycle()
     let entry = app
         .context_commands()
         .into_iter()
-        .find(|entry| entry.menu == "Calculate (xTB)")
+        .find(|entry| entry.menu == "Calculate cycle…")
         .unwrap();
     assert!(entry.enabled);
     let _ = app.update(entry.message);

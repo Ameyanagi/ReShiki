@@ -334,6 +334,8 @@ pub fn job_config(species: &Species, task: CalcTask, level: Level, threads: u32)
         threads,
         tight: false,
         fixed: vec![],
+        mlip_model: None,
+        mlip_electronic: None,
     }
 }
 
@@ -424,6 +426,15 @@ pub fn matching_thermo(result: &CalcResult, frame: &Frame) -> bool {
         && thermo.gibbs_correction_hartree.is_finite()
 }
 
+/// Identity of an MLIP checkpoint (`model_id` plus its pinned SHA-256 weights
+/// digest) so reaction energies and schemes never mix endpoints calculated
+/// with different weights that share a model ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MlipIdentity {
+    pub model_id: String,
+    pub weights_sha256: Option<String>,
+}
+
 /// Keep the entire reaction on the selected level (method and solvent), with
 /// unconstrained optimized minima. Threads do not change result eligibility.
 pub fn matches_minimum(
@@ -433,10 +444,21 @@ pub fn matches_minimum(
     task: CalcTask,
     level: Level,
 ) -> bool {
+    matches_minimum_with_mlip(result, frame, species, task, level, None)
+}
+
+pub fn matches_minimum_with_mlip(
+    result: &CalcResult,
+    frame: &Frame,
+    species: &Species,
+    task: CalcTask,
+    level: Level,
+    mlip: Option<&MlipIdentity>,
+) -> bool {
     let qcdata::Settings::Xtb(settings) = &result.settings else {
         return false;
     };
-    optimized_at_level(result, frame, species, level)
+    optimized_at_level(result, frame, species, level, mlip)
         && settings.convergence
             == Some(if task == CalcTask::OptFreq {
                 qcdata::Convergence::Tight
@@ -448,14 +470,29 @@ pub fn matches_minimum(
 
 /// Common chemistry and Hamiltonian checks. A scheme may reuse a Tight
 /// electronic optimization even when no frequencies were requested with it.
-fn optimized_at_level(result: &CalcResult, frame: &Frame, species: &Species, level: Level) -> bool {
+fn optimized_at_level(
+    result: &CalcResult,
+    frame: &Frame,
+    species: &Species,
+    level: Level,
+    mlip: Option<&MlipIdentity>,
+) -> bool {
     let qcdata::Settings::Xtb(settings) = &result.settings else {
         return false;
     };
     let optimized = result.task == qcdata::Task::Optimize
         && result.status == qcdata::Status::Converged
         && result.energy_hartree.is_some_and(f64::is_finite);
+    let mlip_matches = level.method != qcdata::XtbMethod::Mlip
+        || mlip.is_some_and(|expected| {
+            settings.mlip.as_ref().is_some_and(|m| {
+                m.model_id == expected.model_id
+                    && expected.weights_sha256.is_some()
+                    && m.weights_sha256 == expected.weights_sha256
+            })
+        });
     let settings_match = level.matches(settings)
+        && mlip_matches
         && settings.conventions == qcdata::XtbConventions::Axtb
         && settings.electronic_temperature_k.is_none()
         && settings.accuracy.is_none()
@@ -473,6 +510,7 @@ fn eligible(
     species: &Species,
     task: CalcTask,
     level: Level,
+    mlip: Option<&MlipIdentity>,
 ) -> bool {
     view.freshness == Freshness::Current
         && view.attachment.atoms.iter().flatten().count() == species.atoms.len()
@@ -480,7 +518,7 @@ fn eligible(
             .atoms
             .iter()
             .all(|id| view.attachment.atoms.contains(&Some(*id)))
-        && matches_minimum(&view.stored.result, view.frame, species, task, level)
+        && matches_minimum_with_mlip(&view.stored.result, view.frame, species, task, level, mlip)
 }
 
 /// The newest eligible stored minimum for this species and calculation level.
@@ -490,11 +528,21 @@ pub fn reusable<'a>(
     task: CalcTask,
     level: Level,
 ) -> Option<science::ResultView<'a>> {
+    reusable_with_mlip(doc, species, task, level, None)
+}
+
+pub fn reusable_with_mlip<'a>(
+    doc: &'a Document,
+    species: &Species,
+    task: CalcTask,
+    level: Level,
+    mlip: Option<&MlipIdentity>,
+) -> Option<science::ResultView<'a>> {
     let &atom = species.atoms.first()?;
     science::results_for(doc, atom)
         .into_iter()
         .rev()
-        .find(|view| eligible(view, species, task, level))
+        .find(|view| eligible(view, species, task, level, mlip))
 }
 
 /// The scheme uses the same conservative eligibility rules as a single arrow.
@@ -508,6 +556,18 @@ pub fn scheme_reusable(
     level: Level,
     frequencies: bool,
 ) -> Option<(Arc<Frame>, Arc<CalcResult>, science::Launch)> {
+    scheme_reusable_with_mlip(doc, atoms, charge, multiplicity, level, None, frequencies)
+}
+
+pub fn scheme_reusable_with_mlip(
+    doc: &Document,
+    atoms: &[u64],
+    charge: i32,
+    multiplicity: u32,
+    level: Level,
+    mlip: Option<&MlipIdentity>,
+    frequencies: bool,
+) -> Option<(Arc<Frame>, Arc<CalcResult>, science::Launch)> {
     let species = Species {
         atoms: atoms.to_vec(),
         coefficient: 1,
@@ -519,13 +579,13 @@ pub fn scheme_reusable(
         .into_iter()
         .rev()
         .find(|view| {
-            eligible(view, &species, CalcTask::OptFreq, level)
+            eligible(view, &species, CalcTask::OptFreq, level, mlip)
                 && view.stored.result.vibrations.as_ref().is_some_and(|v| {
                     v.frequencies_cm1
                         .iter()
                         .all(|frequency| frequency.is_finite() && *frequency >= -20.)
                 })
-                || !frequencies && eligible(view, &species, CalcTask::Optimize, level)
+                || !frequencies && eligible(view, &species, CalcTask::Optimize, level, mlip)
                 || !frequencies
                     && view.freshness == Freshness::Current
                     && view.attachment.atoms.iter().flatten().count() == species.atoms.len()
@@ -535,7 +595,7 @@ pub fn scheme_reusable(
                         .all(|id| view.attachment.atoms.contains(&Some(*id)))
                     && matches!(&view.stored.result.settings, qcdata::Settings::Xtb(settings)
                         if settings.convergence == Some(qcdata::Convergence::Tight))
-                    && optimized_at_level(&view.stored.result, view.frame, &species, level)
+                    && optimized_at_level(&view.stored.result, view.frame, &species, level, mlip)
         })
         .and_then(|view| {
             Some((
@@ -558,10 +618,20 @@ pub fn newly_stored<'a>(
     task: CalcTask,
     level: Level,
 ) -> Option<science::ResultView<'a>> {
+    newly_stored_with_mlip(doc, species, task, level, None)
+}
+
+pub fn newly_stored_with_mlip<'a>(
+    doc: &'a Document,
+    species: &Species,
+    task: CalcTask,
+    level: Level,
+    mlip: Option<&MlipIdentity>,
+) -> Option<science::ResultView<'a>> {
     let index = doc.science.results.len().checked_sub(1)?;
     science::results_for(doc, *species.atoms.first()?)
         .into_iter()
-        .find(|view| view.index == index && eligible(view, species, task, level))
+        .find(|view| view.index == index && eligible(view, species, task, level, mlip))
 }
 
 /// Weighted products minus reactants, in kcal/mol, at one calculation level.
