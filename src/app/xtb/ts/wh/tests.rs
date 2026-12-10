@@ -375,7 +375,11 @@ fn a_line_label_keeps_off_the_gap_marker() {
     let (x, y) = (gap.x + gap.width / 2., gap.y + gap.height);
     let tips: Vec<_> = (-24..=24)
         .flat_map(|dx| (-30..=30).map(move |dy| Point::new(x + dx as f32 * 2., y + dy as f32)))
-        .filter_map(|point| chart.hover_tip(bounds, point).map(|tip| (point, tip.0)))
+        .filter_map(|point| {
+            chart
+                .hover_tip(bounds, point, Some(gap))
+                .map(|tip| (point, tip.0))
+        })
         .collect();
     assert!(!tips.is_empty(), "the lines near the gap are hovered");
     for (point, tip) in tips {
@@ -1575,7 +1579,13 @@ fn a_selected_line_on_a_flat_drawing_opens_the_3d_box() {
         TsAction::OrbitalDiagram(DiagramAction::Select(Some(homo))),
     );
     assert!(!app.error, "{}", app.status);
-    assert!(app.xtb_irc_viewer().is_some(), "{}", app.status);
+    assert!(app.xtb_irc_preview().is_some(), "{}", app.status);
+    assert!(
+        app.xtb_irc_model()
+            .and_then(|m| m.surface.as_ref())
+            .is_some(),
+        "the selected orbital is on the preview"
+    );
     assert!(app.tab.doc.models.is_empty(), "the drawing gains no model");
 }
 
@@ -1624,8 +1634,12 @@ fn the_full_model_wins_over_a_partial_one() {
             .any(|m| m.frame_sources() == atoms),
         "the example has the full model"
     );
+    let stick = reshiki::models3d::Style::Stick;
+    for model in &mut app.tab.doc.models {
+        model.style = stick;
+    }
     let first = atoms.iter().flatten().copied().next().unwrap();
-    let part = reshiki::models3d::Model3d::new(
+    let mut part = reshiki::models3d::Model3d::new(
         &app.tab.doc,
         vec![reshiki::models3d::Placed {
             id: first,
@@ -1634,6 +1648,7 @@ fn the_full_model_wins_over_a_partial_one() {
         vec![],
         Default::default(),
     );
+    part.style = reshiki::models3d::Style::Wireframe;
     app.tab.doc.models.insert(0, part);
     send(
         &mut app,
@@ -1641,12 +1656,51 @@ fn the_full_model_wins_over_a_partial_one() {
     );
     assert!(!app.error, "{}", app.status);
     assert_previews_in_3d(&mut app, &atoms);
+    // The drawn full model plays, in its own style; the box opens with it.
+    assert_eq!(app.xtb_irc_model().map(|m| m.style), Some(stick));
+    assert_eq!(app.xtb_irc_view().map(|v| v.style), Some(stick));
+}
+
+#[test]
+fn a_two_to_two_scan_previews_in_3d() {
+    let (mut app, atoms) = two_to_two_scan();
+    assert_previews_in_3d(&mut app, &atoms);
+}
+
+/// Seeking a 2 → 2 preview shows that frame's elements and coordinates in
+/// scan order, and leaves the drawing, its Undo and its saved state alone.
+#[test]
+fn seeking_a_two_to_two_preview_shows_the_frame_and_leaves_the_drawing() {
+    let (mut app, _) = two_to_two_scan();
+    let doc = app.tab.doc.clone();
+    let (undo, dirty) = (app.tab.history.undo_frames().len(), app.tab.dirty());
+    send(&mut app, TsAction::IrcSeek(2));
+    assert!(!app.error, "{}", app.status);
+    let result = app.xtb_scan_for(doc.reactions[0].arrow).unwrap();
+    let frame = super::super::irc::saved(&result).unwrap().frame(2).unwrap();
+    let model = app.xtb_irc_model().expect("the preview model");
+    assert_eq!(
+        model.generated.as_ref().map(|g| g.elements.clone()),
+        Some(["C", "Cl", "H", "H", "H", "Br"].map(String::from).to_vec())
+    );
+    let shown = model.frame_positions();
+    assert_eq!(shown.len(), frame.positions_angstrom.len());
+    for (a, b) in shown.iter().zip(&frame.positions_angstrom) {
+        assert!(
+            a.iter()
+                .zip(b)
+                .all(|(a, b)| (f64::from(*a) - b).abs() < 1e-4),
+            "{a:?} != {b:?}"
+        );
+    }
+    assert!(app.tab.doc == doc, "the drawing is unchanged");
+    assert_eq!(app.tab.history.undo_frames().len(), undo);
+    assert_eq!(app.tab.dirty(), dirty);
 }
 
 /// Cl⁻ + CH₃Br → CH₃Cl + Br⁻ scanned on a flat drawing. The scan runs on both
 /// products, CH₃Cl's implicit hydrogens between its atoms and Br⁻.
-#[test]
-fn a_two_to_two_scan_previews_in_3d() {
+fn two_to_two_scan() -> (App, Vec<Option<u64>>) {
     let (doc, arrow, _) = super::super::tests::sn2();
     let products: Vec<u64> = doc.reactions[0]
         .products
@@ -1792,5 +1846,5 @@ fn a_two_to_two_scan_previews_in_3d() {
     assert!(identity.is_some());
     app.xtb_scan_store(&scan, identity);
     assert!(!app.error, "{}", app.status);
-    assert_previews_in_3d(&mut app, &atoms);
+    (app, atoms)
 }

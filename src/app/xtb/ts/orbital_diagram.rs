@@ -462,6 +462,8 @@ pub(crate) struct ChartState {
     modifiers: iced::keyboard::Modifiers,
     cache: canvas::Cache,
     key: std::cell::Cell<Option<Key>>,
+    /// The gap marker's box for the drawn key, read once rather than per hover.
+    gap: std::cell::Cell<Option<Option<Rectangle>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -885,17 +887,20 @@ impl Chart {
     }
 
     /// The hovered line's label box and lines, kept off the gap marker.
-    pub(crate) fn hover_tip(&self, bounds: Size, point: Point) -> Option<(Rectangle, Vec<String>)> {
-        let axes = self.axes(bounds);
-        let content = self.hover_text(&axes, point)?;
+    pub(crate) fn hover_tip(
+        &self,
+        bounds: Size,
+        point: Point,
+        gap: Option<Rectangle>,
+    ) -> Option<(Rectangle, Vec<String>)> {
+        let content = self.hover_text(&self.axes(bounds), point)?;
         let (size, lines) = tooltip_layout(&content, bounds.width);
-        let gap = self.plot.is_scan().then(|| self.gap_box(&axes)).flatten();
         let origin = tooltip_origin(point, size, bounds, gap);
         Some((Rectangle::new(origin, size), lines))
     }
 
-    fn draw_hover(&self, frame: &mut Frame, theme: &Theme, point: Point) {
-        let Some((tip, lines)) = self.hover_tip(frame.size(), point) else {
+    fn draw_hover(&self, frame: &mut Frame, theme: &Theme, point: Point, gap: Option<Rectangle>) {
+        let Some((tip, lines)) = self.hover_tip(frame.size(), point, gap) else {
             return;
         };
         let (origin, size) = (tip.position(), tip.size());
@@ -1034,6 +1039,7 @@ impl canvas::Program<Message> for Chart {
         let key = self.key(bounds.size(), theme);
         if state.key.get() != Some(key) {
             state.cache.clear();
+            state.gap.set(None);
             state.key.set(Some(key));
         }
         let fixed = state.cache.draw(renderer, bounds.size(), |frame| {
@@ -1045,7 +1051,12 @@ impl canvas::Program<Message> for Chart {
         if !self.correlation {
             self.draw_cursor(&mut hover, theme);
             if let Some(at) = cursor.position_in(bounds).filter(|_| state.drag.is_none()) {
-                self.draw_hover(&mut hover, theme, at);
+                let gap = state.gap.get().unwrap_or_else(|| {
+                    let gap = self.gap_box(&self.axes(bounds.size()));
+                    state.gap.set(Some(gap));
+                    gap
+                });
+                self.draw_hover(&mut hover, theme, at, gap);
             }
         }
         vec![fixed, hover.into_geometry()]

@@ -193,9 +193,10 @@ impl Chart {
     }
 
     /// The box the gap marker and its value cover, stroke and a label's
-    /// border included, for labels to keep off. Only the ground state marks it.
+    /// border included, for labels to keep off. Only a scan's ground state
+    /// marks it.
     pub(crate) fn gap_box(&self, axes: &Axes) -> Option<Rectangle> {
-        if self.light {
+        if self.light || !self.plot.is_scan() {
             return None;
         }
         let Some(Mark::Gap { sample, ev }) = self.plot.mark(&self.plot.verdict(false), false)
