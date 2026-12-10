@@ -672,7 +672,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
         &self,
         _state: &Self::State,
         renderer: &Renderer,
-        _theme: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
@@ -1207,11 +1207,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
             za.total_cmp(&zb)
         });
 
-        let accent = if dark {
-            Color::from_rgb8(82, 193, 163)
-        } else {
-            Color::from_rgb8(17, 126, 108)
-        };
+        let accent = theme.palette().primary;
         let frozen_color = if dark {
             Color::from_rgb8(116, 186, 245)
         } else {

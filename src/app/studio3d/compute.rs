@@ -987,6 +987,7 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
         let dark = crate::appearance::is_dark(theme);
+        let palette = theme.palette();
         let bg = if dark {
             Color::from_rgb8(17, 20, 25)
         } else {
@@ -997,16 +998,8 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
         } else {
             Color::from_rgba(0.10, 0.14, 0.20, 0.09)
         };
-        let teal = if dark {
-            Color::from_rgb8(82, 193, 163)
-        } else {
-            Color::from_rgb8(17, 126, 108)
-        };
-        let amber = if dark {
-            Color::from_rgb8(232, 180, 82)
-        } else {
-            Color::from_rgb8(194, 124, 24)
-        };
+        let teal = palette.primary;
+        let amber = palette.warning;
         let muted = crate::appearance::muted(theme);
 
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), bg);

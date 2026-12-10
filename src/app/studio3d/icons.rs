@@ -2,7 +2,7 @@
 //! native `src/app/icons.rs` line weight and visual grammar.
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke};
-use iced::{Color, Point, Rectangle, Renderer, Theme, Vector};
+use iced::{Point, Rectangle, Renderer, Theme, Vector};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StudioIcon {
@@ -35,15 +35,11 @@ impl<Message> canvas::Program<Message> for StudioGlyph {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = Frame::new(renderer, bounds.size());
-        let dark = crate::appearance::is_dark(theme);
+        let palette = theme.palette();
         let color = if self.active {
-            if dark {
-                Color::from_rgb8(162, 230, 207)
-            } else {
-                Color::from_rgb8(15, 103, 85)
-            }
+            palette.primary
         } else {
-            theme.palette().text
+            palette.text
         };
         let stroke = Stroke::default()
             .with_color(color)

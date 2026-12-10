@@ -107,6 +107,8 @@ pub enum Action {
     TogglePolyhedra,
     ToggleFigureLook,
     ToggleShowCell,
+    ToggleCanvasTheme,
+    SetColorTheme(reshiki::canvas_theme::ColorTheme),
     TogglePerspective,
     LookAlong(ViewDirection),
     FitCamera,
@@ -627,6 +629,33 @@ impl App {
             }
             Action::OpenHelp => {
                 self.help_open = !self.help_open;
+                Task::none()
+            }
+            Action::ToggleCanvasTheme => {
+                let next = self.tab.doc.canvas_theme.toggled();
+                self.set_canvas_theme(next);
+                let ct = self.tab.doc.canvas_theme;
+                if let Some(studio) = &mut self.tab.studio3d {
+                    if studio.figure_look {
+                        studio.refresh_figure_preview(ct);
+                    }
+                    studio.status = if ct.is_dark() {
+                        "Switched 3D canvas to Dark theme".into()
+                    } else {
+                        "Switched 3D canvas to Light theme".into()
+                    };
+                }
+                Task::none()
+            }
+            Action::SetColorTheme(color_theme) => {
+                self.tab.doc.color_theme = color_theme;
+                let ct = self.tab.doc.canvas_theme;
+                if let Some(studio) = &mut self.tab.studio3d {
+                    if studio.figure_look {
+                        studio.refresh_figure_preview(ct);
+                    }
+                    studio.status = format!("3D element palette: {color_theme}");
+                }
                 Task::none()
             }
             Action::ImportFile => self.pick_studio3d_import(),
@@ -2086,6 +2115,8 @@ fn handle_studio_local_action(
         | Action::OpenLinkedFromSelection
         | Action::SendTo2d
         | Action::OpenHelp
+        | Action::ToggleCanvasTheme
+        | Action::SetColorTheme(_)
         | Action::ImportFile
         | Action::ImportedFile(_)
         | Action::CopyActiveInput

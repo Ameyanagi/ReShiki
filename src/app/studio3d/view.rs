@@ -36,7 +36,7 @@ pub(super) fn view(
     let ctx_bar = context_bar(studio);
     let left_rail = tool_rail(studio);
     let center = viewport_area(studio, canvas_theme, color_theme);
-    let status = status_bar(studio);
+    let status = status_bar(studio, canvas_theme, color_theme);
 
     let mut body = row![left_rail, center]
         .height(Length::Fill)
@@ -2142,8 +2142,12 @@ fn input_page(studio: &Studio) -> Element<'_, Action> {
     col.into()
 }
 
-fn status_bar(studio: &Studio) -> Element<'_, Action> {
-    let right_widget: Element<'_, Action> = if let Some(geom) = studio.geometry_readout() {
+fn status_bar(
+    studio: &Studio,
+    canvas_theme: CanvasTheme,
+    color_theme: ColorTheme,
+) -> Element<'_, Action> {
+    let readout_widget: Element<'_, Action> = if let Some(geom) = studio.geometry_readout() {
         text(geom)
             .size(11.5)
             .font(Font::MONOSPACE)
@@ -2156,17 +2160,57 @@ fn status_bar(studio: &Studio) -> Element<'_, Action> {
             .into()
     };
 
+    let color_picker = studio_hint(
+        crate::appearance::pick_list(
+            ColorTheme::ALL.as_slice(),
+            Some(color_theme),
+            Action::SetColorTheme,
+        )
+        .text_size(11.0)
+        .padding([3, 7]),
+        "3D element color theme (Publication / Presentation / Pastel / Jmol / VESTA)",
+        tooltip::Position::Top,
+    );
+
+    let dark = canvas_theme.is_dark();
+    let theme_btn = studio_hint(
+        button(
+            canvas(crate::app::icons::Glyph(
+                if dark {
+                    crate::app::icons::Icon::Moon
+                } else {
+                    crate::app::icons::Icon::Sun
+                },
+                true,
+            ))
+            .width(18)
+            .height(18),
+        )
+        .padding([3, 5])
+        .style(control(false))
+        .on_press(Action::ToggleCanvasTheme),
+        if dark {
+            "Dark canvas · Switch to light"
+        } else {
+            "Light canvas · Switch to dark"
+        },
+        tooltip::Position::Top,
+    );
+
     let bar = row![
         text(&studio.status).size(11.5),
         Space::new().width(Length::Fill),
-        right_widget,
+        readout_widget,
+        v_divider(),
+        color_picker,
+        theme_btn,
     ]
-    .spacing(12)
+    .spacing(10)
     .align_y(Alignment::Center);
 
     container(bar)
         .width(Length::Fill)
-        .padding([6, 14])
+        .padding([5, 14])
         .style(panel)
         .into()
 }
@@ -2409,30 +2453,30 @@ fn h_divider(width: f32) -> Element<'static, Action> {
         .into()
 }
 
+fn mix_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
 fn destructive_button(theme: &Theme, status: button::Status) -> button::Style {
     let dark = crate::appearance::is_dark(theme);
+    let p = theme.palette();
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+    let surface = if dark { p.background } else { Color::WHITE };
     let bg = if dark {
-        if hovered {
-            Color::from_rgb8(76, 32, 36)
-        } else {
-            Color::from_rgb8(48, 26, 30)
-        }
+        mix_color(surface, p.danger, if hovered { 0.28 } else { 0.14 })
     } else if hovered {
-        Color::from_rgb8(252, 232, 232)
+        mix_color(surface, p.danger, 0.12)
     } else {
-        Color::WHITE
+        surface
     };
-    let fg = if dark {
-        Color::from_rgb8(245, 146, 146)
-    } else {
-        Color::from_rgb8(178, 38, 38)
-    };
-    let border_c = if dark {
-        Color::from_rgb8(116, 52, 56)
-    } else {
-        Color::from_rgb8(232, 190, 190)
-    };
+    let fg = p.danger;
+    let border_c = mix_color(surface, p.danger, if dark { 0.45 } else { 0.34 });
     button::Style {
         background: Some(bg.into()),
         text_color: fg,
@@ -2632,21 +2676,12 @@ fn blue_pill_surface(theme: &Theme) -> container::Style {
 
 fn amber_pill_surface(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
+    let p = theme.palette();
+    let surface = if dark { p.background } else { Color::WHITE };
     container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(62, 46, 22)
-            } else {
-                Color::from_rgb8(254, 243, 199)
-            }
-            .into(),
-        ),
+        background: Some(mix_color(surface, p.warning, if dark { 0.22 } else { 0.16 }).into()),
         border: Border {
-            color: if dark {
-                Color::from_rgb8(180, 128, 44)
-            } else {
-                Color::from_rgb8(232, 184, 92)
-            },
+            color: mix_color(surface, p.warning, if dark { 0.65 } else { 0.55 }),
             width: 1.0,
             radius: 12.0.into(),
         },
@@ -2656,21 +2691,12 @@ fn amber_pill_surface(theme: &Theme) -> container::Style {
 
 fn amber_notice_surface(theme: &Theme) -> container::Style {
     let dark = crate::appearance::is_dark(theme);
+    let p = theme.palette();
+    let surface = if dark { p.background } else { Color::WHITE };
     container::Style {
-        background: Some(
-            if dark {
-                Color::from_rgb8(54, 42, 22)
-            } else {
-                Color::from_rgb8(255, 248, 232)
-            }
-            .into(),
-        ),
+        background: Some(mix_color(surface, p.warning, if dark { 0.18 } else { 0.11 }).into()),
         border: Border {
-            color: if dark {
-                Color::from_rgb8(168, 120, 44)
-            } else {
-                Color::from_rgb8(234, 190, 108)
-            },
+            color: mix_color(surface, p.warning, if dark { 0.58 } else { 0.48 }),
             width: 1.0,
             radius: 6.0.into(),
         },
