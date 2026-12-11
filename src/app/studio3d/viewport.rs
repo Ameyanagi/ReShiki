@@ -401,6 +401,7 @@ pub enum ViewportEvent {
         snap_anchor: Option<usize>,
         additive: bool,
     },
+    ClickAdsorptionSite(usize),
     ContextMenu {
         pos: Point,
         atom: Option<usize>,
@@ -583,6 +584,7 @@ pub(super) struct Viewport<'a> {
     pub show_cell: bool,
     pub show_hydrogens: bool,
     pub show_polyhedra: bool,
+    pub adsorption_sites: Vec<reshiki::materials3d::SurfaceSite>,
     pub miller_preview: Option<(i32, i32, i32)>,
     pub adsorbate_preview: Option<([f64; 3], [f64; 3], String)>,
     pub suppress_placement_ghost: bool,
@@ -1547,6 +1549,38 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                                 )
                             } else {
                                 state.last_click = None;
+                                if !self.adsorption_sites.is_empty()
+                                    && let Some(scene) = self.ensure_scene(state, false)
+                                {
+                                    let (origin, px_per_unit) =
+                                        scene.screen_transform(bounds, &self.camera);
+                                    let mut best_site: Option<(usize, f32)> = None;
+                                    for (si, site) in self.adsorption_sites.iter().enumerate() {
+                                        if site.occupied {
+                                            continue;
+                                        }
+                                        let (sp, _) = scene.project_world(
+                                            site.position,
+                                            &self.camera,
+                                            origin,
+                                            px_per_unit,
+                                        );
+                                        let d2 = (sp.x - pos.x).powi(2) + (sp.y - pos.y).powi(2);
+                                        if d2 <= 11.0 * 11.0
+                                            && best_site.is_none_or(|(_, bd2)| d2 < bd2)
+                                        {
+                                            best_site = Some((si, d2));
+                                        }
+                                    }
+                                    if let Some((site_idx, _)) = best_site {
+                                        return Some(
+                                            CanvasAction::publish(
+                                                ViewportEvent::ClickAdsorptionSite(site_idx),
+                                            )
+                                            .and_capture(),
+                                        );
+                                    }
+                                }
                                 let placement = self.compute_empty_placement(state, pos, bounds);
                                 Some(
                                     CanvasAction::publish(ViewportEvent::ClickEmpty {
@@ -1830,6 +1864,10 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
 
             if (2..=4).contains(&self.selection.len()) {
                 self.draw_pick_order(&mut frame, &scene, origin, px_per_unit, accent);
+            }
+
+            if !self.adsorption_sites.is_empty() {
+                draw_adsorption_sites(&mut frame, self, &scene, origin, px_per_unit);
             }
 
             // Bond rubber-band line from bond anchor to cursor.
@@ -2823,5 +2861,56 @@ fn draw_steric_clashes(
                 Stroke::default().with_color(warn).with_width(1.6),
             );
         }
+    }
+}
+
+fn draw_adsorption_sites(
+    frame: &mut Frame,
+    vp: &Viewport<'_>,
+    scene: &CachedNativeScene,
+    origin: Point,
+    px_per_unit: f32,
+) {
+    use reshiki::materials3d::SurfaceSiteKind;
+
+    for site in &vp.adsorption_sites {
+        let (p, _) = scene.project_world(site.position, &vp.camera, origin, px_per_unit);
+        let (fill, stroke) = match site.kind {
+            SurfaceSiteKind::Top => (
+                Color::from_rgba8(13, 148, 136, if site.occupied { 0.14 } else { 0.45 }),
+                Color::from_rgba8(13, 148, 136, if site.occupied { 0.40 } else { 0.95 }),
+            ),
+            SurfaceSiteKind::Bridge => (
+                Color::from_rgba8(217, 119, 6, if site.occupied { 0.14 } else { 0.42 }),
+                Color::from_rgba8(217, 119, 6, if site.occupied { 0.40 } else { 0.95 }),
+            ),
+            SurfaceSiteKind::HollowFcc
+            | SurfaceSiteKind::HollowHcp
+            | SurfaceSiteKind::Hollow4Fold => (
+                Color::from_rgba8(79, 70, 229, if site.occupied { 0.14 } else { 0.42 }),
+                Color::from_rgba8(79, 70, 229, if site.occupied { 0.40 } else { 0.95 }),
+            ),
+        };
+        let r = if site.occupied { 4.2 } else { 5.8 };
+        let path = match site.kind {
+            SurfaceSiteKind::Top => Path::circle(p, r),
+            SurfaceSiteKind::Bridge => Path::new(|b| {
+                b.move_to(Point::new(p.x, p.y - r));
+                b.line_to(Point::new(p.x + r, p.y));
+                b.line_to(Point::new(p.x, p.y + r));
+                b.line_to(Point::new(p.x - r, p.y));
+                b.close();
+            }),
+            SurfaceSiteKind::HollowFcc
+            | SurfaceSiteKind::HollowHcp
+            | SurfaceSiteKind::Hollow4Fold => Path::new(|b| {
+                b.move_to(Point::new(p.x, p.y - r));
+                b.line_to(Point::new(p.x + r * 0.92, p.y + r * 0.72));
+                b.line_to(Point::new(p.x - r * 0.92, p.y + r * 0.72));
+                b.close();
+            }),
+        };
+        frame.fill(&path, fill);
+        frame.stroke(&path, Stroke::default().with_color(stroke).with_width(1.5));
     }
 }

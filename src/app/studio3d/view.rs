@@ -368,6 +368,17 @@ fn viewport_area(
             ))
         })
         .flatten();
+    let adsorption_sites =
+        if studio.show_adsorption_sites && studio.structure.is_slab() && preview_coords.is_none() {
+            let h = studio
+                .adsorbate_height_input
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(1.95);
+            studio.structure.enumerated_adsorption_sites(h)
+        } else {
+            Vec::new()
+        };
     let vp: Element<'_, Action> = Element::from(
         canvas(Viewport {
             structure: &studio.structure,
@@ -399,6 +410,7 @@ fn viewport_area(
             show_cell: studio.show_cell,
             show_hydrogens: studio.show_hydrogens,
             show_polyhedra: studio.show_polyhedra && studio.structure.has_polyhedra(),
+            adsorption_sites,
             miller_preview,
             adsorbate_preview,
             suppress_placement_ghost: studio.context_menu.is_some()
@@ -2147,10 +2159,16 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 .map_or_else(|| "—".into(), |d| format!("{d:.2} g/cm³"))
         };
         let sg = studio.structure.space_group.as_deref().unwrap_or("P1");
+        let sys = studio.structure.crystal_system().unwrap_or("Triclinic");
+        let sym_text = if sg == sys || sg.contains("slab") || sg == "Interface" {
+            format!("{sg} · {sys}")
+        } else {
+            format!("{sg} ({sys})")
+        };
 
         let stat_strip = container(
             row![
-                stat_cell("Symmetry", sg.to_owned()),
+                stat_cell("System", sym_text),
                 stat_cell("Volume", format!("{:.1} Å³", cell.volume())),
                 stat_cell("Density", density),
             ]
@@ -2186,22 +2204,25 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
             ]
             .spacing(6),
             row![
-                button(
-                    text("Apply cell parameters")
-                        .size(12)
-                        .width(Length::Fill)
-                        .center(),
-                )
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(secondary)
-                .on_press(Action::ApplyCellParameters),
-                button(text("Cell & repeats").size(12))
-                    .padding([6, 10])
+                button(text("Apply cell").size(12).width(Length::Fill).center(),)
+                    .width(Length::Fill)
+                    .padding([6, 8])
+                    .style(secondary)
+                    .on_press(Action::ApplyCellParameters),
+                studio_hint(
+                    button(text("Reduce").size(12))
+                        .padding([6, 9])
+                        .style(secondary)
+                        .on_press(Action::ReduceCellMinkowski),
+                    "Minkowski lattice reduction (det = +1) and wrap atoms into reduced cell",
+                    tooltip::Position::Top,
+                ),
+                button(text("Cell").size(12))
+                    .padding([6, 9])
                     .style(control(studio.show_cell))
                     .on_press(Action::ToggleShowCell),
             ]
-            .spacing(6),
+            .spacing(5),
             stat_strip,
         ]
         .spacing(8);
@@ -2415,23 +2436,81 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 ]
                 .spacing(5)
                 .align_y(Alignment::End),
-                button(
-                    text(format!(
-                        "Place {} on {} site",
-                        studio.adsorbate_kind.label(),
-                        studio.adsorbate_site.label()
-                    ))
-                    .size(12)
+                row![
+                    button(
+                        text(format!(
+                            "Place {} ({})",
+                            studio.adsorbate_kind.label(),
+                            studio.adsorbate_site.label()
+                        ))
+                        .size(12)
+                        .width(Length::Fill)
+                        .center(),
+                    )
                     .width(Length::Fill)
-                    .center(),
+                    .padding([6, 8])
+                    .style(secondary)
+                    .on_press(Action::PlaceAdsorbate),
+                    studio_hint(
+                        button(text(if studio.show_adsorption_sites {
+                            "Sites: On"
+                        } else {
+                            "Show sites"
+                        }).size(11.5))
+                            .padding([6, 9])
+                            .style(control(studio.show_adsorption_sites))
+                            .on_press(Action::ToggleAdsorptionSites),
+                        "Enumerate Top / Bridge / Hollow sites on the 3D surface; click any free marker to place adsorbate",
+                        tooltip::Position::Top,
+                    ),
+                ]
+                .spacing(5),
+            ]
+            .spacing(7);
+            col = col.push(section_card("Surface Adsorbate Placer", ads_card.into()));
+
+            const INTERFACE_PRESETS: [Preset; 5] = [
+                Preset::TiO2Rutile,
+                Preset::Silicon,
+                Preset::NaCl,
+                Preset::CsPbI3Perovskite,
+                Preset::Pt111Slab,
+            ];
+            let iface_card = column![
+                row![
+                    column![
+                        text("Top layer").size(10.5).style(muted_text),
+                        crate::appearance::pick_list(
+                            INTERFACE_PRESETS.as_slice(),
+                            Some(studio.interface_top_preset),
+                            Action::SetInterfaceTopPreset,
+                        )
+                        .width(Length::Fill)
+                        .text_size(11.5),
+                    ]
+                    .spacing(3)
+                    .width(Length::FillPortion(3)),
+                    labeled_input(
+                        "Gap (Å)",
+                        &studio.interface_gap_input,
+                        Action::SetInterfaceGap,
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::End),
+                button(
+                    text("Stack strain-matched interface")
+                        .size(12)
+                        .width(Length::Fill)
+                        .center(),
                 )
                 .width(Length::Fill)
                 .padding([6, 10])
                 .style(secondary)
-                .on_press(Action::PlaceAdsorbate),
+                .on_press(Action::BuildInterfaceSlab),
             ]
             .spacing(7);
-            col = col.push(section_card("Surface Adsorbate Placer", ads_card.into()));
+            col = col.push(section_card("Heterojunction Interface", iface_card.into()));
         }
 
         // Materials Studio-style Defects, Substitutional Doping & Solvation Box Packer.
@@ -3098,6 +3177,23 @@ fn compute_page<'a>(
         ]
         .spacing(5);
 
+        if res.frames.len() >= 2
+            && res.active_frame > 0
+            && let Some(first) = res.frames.first()
+            && let Some(aligned) = reshiki::materials3d::kabsch_align(&frame.coords, &first.coords)
+        {
+            res_col = res_col.push(row![
+                text("RMSD vs start").size(11.5).style(muted_text),
+                Space::new().width(Length::Fill),
+                text(format!(
+                    "{:.3} Å (max {:.2} Å)",
+                    aligned.rmsd_ang, aligned.max_deviation_ang
+                ))
+                .size(11.5)
+                .font(Font::MONOSPACE),
+            ]);
+        }
+
         if let (Some(value), Some(unit)) = (frame.scan_value, frame.scan_unit.as_deref()) {
             res_col = res_col.push(row![
                 text("Scan coordinate").size(11.5).style(muted_text),
@@ -3183,6 +3279,16 @@ fn compute_page<'a>(
             ]
             .spacing(5)
             .align_y(Alignment::Center);
+            if !is_periodic && res.active_frame > 0 {
+                action_row = action_row.push(studio_hint(
+                    button(text("Align").size(11).wrapping(text::Wrapping::None))
+                        .padding([4, 8])
+                        .style(secondary)
+                        .on_press(Action::AlignFrameToStart),
+                    "Kabsch-align this frame onto starting geometry orientation",
+                    tooltip::Position::Top,
+                ));
+            }
             if studio.pre_apply_structure.is_some() {
                 action_row = action_row.push(
                     button(text("Revert").size(11).wrapping(text::Wrapping::None))

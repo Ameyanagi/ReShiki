@@ -4739,6 +4739,182 @@ impl Structure {
         Ok(added)
     }
 
+    /// Place an adsorbate directly at a specific enumerated surface site position & normal.
+    pub(super) fn place_adsorbate_at_position(
+        &mut self,
+        base: [f64; 3],
+        normal: [f64; 3],
+        adsorbate: AdsorbateKind,
+        tilt_deg: f64,
+    ) -> Result<Vec<usize>, String> {
+        let Some(cell) = self.cell else {
+            return Err("Enable a periodic slab before placing surface adsorbates.".into());
+        };
+        let n_len = len3(normal);
+        let n_hat = if n_len > 1e-8 {
+            scale3(normal, 1.0 / n_len)
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let mut t1 = sub3(cell.vectors[0], scale3(n_hat, dot3(cell.vectors[0], n_hat)));
+        let t1_len = len3(t1);
+        t1 = if t1_len > 1e-8 {
+            scale3(t1, 1.0 / t1_len)
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let t2 = cross3(n_hat, t1);
+        let (local_atoms, local_bonds) = adsorbate_template(adsorbate);
+        let proposed = propose_adsorbate_atoms(base, [t1, t2, n_hat], &local_atoms, tilt_deg);
+
+        let start_idx = self.atoms.len();
+        let mut added = Vec::with_capacity(proposed.len());
+        for (el, pos) in proposed {
+            added.push(self.add_atom(el, pos, None));
+        }
+        for (a, b, order) in local_bonds {
+            self.set_bond_order(start_idx + a, start_idx + b, order);
+        }
+        for &new_i in &added {
+            let Some(ai) = self.atoms.get(new_i).cloned() else {
+                continue;
+            };
+            for old_j in 0..start_idx {
+                let Some(aj) = self.atoms.get(old_j) else {
+                    continue;
+                };
+                if should_skip_ionic_pair(&ai.element, &aj.element) {
+                    continue;
+                }
+                let d = len3(cell.minimum_image(ai.xyz, aj.xyz));
+                let cutoff = pair_bond_cutoff(&ai.element, &aj.element);
+                if d > 0.4 && d <= cutoff {
+                    self.set_bond_order(old_j, new_i, 1);
+                }
+            }
+        }
+        Ok(added)
+    }
+
+    /// Enumerate surface Top / Bridge / Hollow adsorption sites on a periodic slab.
+    pub(super) fn enumerated_adsorption_sites(
+        &self,
+        height_ang: f64,
+    ) -> Vec<reshiki::materials3d::SurfaceSite> {
+        let Some(cell) = self.cell else {
+            return Vec::new();
+        };
+        if !self.is_slab() || self.atoms.len() > 260 {
+            return Vec::new();
+        }
+        let elements: Vec<&str> = self.atoms.iter().map(|a| a.element.as_str()).collect();
+        let positions: Vec<[f64; 3]> = self.atoms.iter().map(|a| a.xyz).collect();
+        reshiki::materials3d::enumerate_adsorption_sites(
+            &elements,
+            &positions,
+            cell.vectors,
+            height_ang.clamp(0.8, 4.5),
+        )
+    }
+
+    /// Detected crystal system (`Cubic`, `Hexagonal`, etc.) from lattice metric symmetry.
+    pub(super) fn crystal_system(&self) -> Option<&'static str> {
+        let cell = self.cell?;
+        Some(reshiki::materials3d::detect_crystal_system(
+            cell.vectors,
+            0.05,
+            0.5,
+        ))
+    }
+
+    /// Apply Minkowski lattice reduction (`det(U) = +1`) and wrap atoms into the reduced cell.
+    pub(super) fn reduce_cell_minkowski(&mut self) -> Result<&'static str, String> {
+        let Some(cell) = self.cell else {
+            return Err("Enable a periodic unit cell before reducing.".into());
+        };
+        let (reduced, _) = reshiki::materials3d::reduce_cell_minkowski(cell.vectors);
+        self.cell = Some(Lattice { vectors: reduced });
+        self.wrap_into_cell();
+        self.detect_bonds();
+        Ok(reshiki::materials3d::detect_crystal_system(
+            reduced, 0.05, 0.5,
+        ))
+    }
+
+    /// Stack a strain-matched top slab onto this periodic slab to create a heterojunction interface.
+    pub(super) fn build_interface_with(
+        &self,
+        top_preset: Preset,
+        gap_ang: f64,
+    ) -> Result<(Structure, f64, [u8; 2], [u8; 2]), String> {
+        let Some(bottom_cell) = self.cell else {
+            return Err("Interface stacking requires an active periodic slab.".into());
+        };
+        let mut top = Structure::preset(top_preset);
+        if top.cell.is_none() {
+            return Err("Select a periodic crystal or slab as the top layer.".into());
+        }
+        // If top preset is a bulk crystal (not yet a slab), cleave a 2-layer (111) or (001) slab first.
+        if !top.is_slab() {
+            let _ = top.cleave_miller_slab(0, 0, 1, 2, 10.0);
+        }
+        let Some(top_cell) = top.cell else {
+            return Err("Top structure has no periodic cell.".into());
+        };
+        let bottom_atoms: Vec<(&str, [f64; 3])> = self
+            .atoms
+            .iter()
+            .map(|a| (a.element.as_str(), a.xyz))
+            .collect();
+        let top_atoms: Vec<(&str, [f64; 3])> = top
+            .atoms
+            .iter()
+            .map(|a| (a.element.as_str(), a.xyz))
+            .collect();
+        let iface = reshiki::materials3d::build_interface_slab(
+            bottom_cell.vectors,
+            &bottom_atoms,
+            top_cell.vectors,
+            &top_atoms,
+            gap_ang.clamp(1.2, 6.0),
+            12.0,
+            3,
+            8.0,
+        )?;
+        let mut atoms = Vec::with_capacity(iface.atoms.len());
+        for a in iface.atoms {
+            let mut a3 = atom(&a.element, a.xyz);
+            a3.frozen = !a.from_top;
+            atoms.push(a3);
+        }
+        let mut out = Structure {
+            name: format!("{} / {}", self.name, top.name),
+            display_formula: None,
+            space_group: Some("Interface".into()),
+            atoms,
+            bonds: Vec::new(),
+            cell: Some(Lattice {
+                vectors: iface.cell,
+            }),
+            notes: vec![format!(
+                "Heterojunction interface ({}×{} bottom / {}×{} top · strain {:.2}%)",
+                iface.bottom_repeat[0],
+                iface.bottom_repeat[1],
+                iface.top_repeat[0],
+                iface.top_repeat[1],
+                iface.strain_percent
+            )],
+            constraints: Vec::new(),
+        };
+        out.detect_bonds();
+        Ok((
+            out,
+            iface.strain_percent,
+            iface.bottom_repeat,
+            iface.top_repeat,
+        ))
+    }
+
     /// Substitutional doping: replace `count` maximally-spaced atoms of `from_el` with `to_el`.
     pub(super) fn substitute_doping(
         &mut self,

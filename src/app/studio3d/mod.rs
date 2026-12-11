@@ -206,6 +206,12 @@ pub enum Action {
     SetAdsorbateHeight(String),
     SetAdsorbateTilt(String),
     PlaceAdsorbate,
+    ToggleAdsorptionSites,
+    ReduceCellMinkowski,
+    SetInterfaceTopPreset(Preset),
+    SetInterfaceGap(String),
+    BuildInterfaceSlab,
+    AlignFrameToStart,
     SetDopeFrom(String),
     SetDopeTo(String),
     SetDopeCount(String),
@@ -388,6 +394,9 @@ pub(super) struct Studio {
     adsorbate_kind: AdsorbateKind,
     adsorbate_height_input: String,
     adsorbate_tilt_input: String,
+    show_adsorption_sites: bool,
+    interface_top_preset: Preset,
+    interface_gap_input: String,
     dope_from_input: String,
     dope_to_input: String,
     dope_count_input: String,
@@ -544,6 +553,9 @@ impl Studio {
             adsorbate_kind: AdsorbateKind::Co,
             adsorbate_height_input: "1.95".into(),
             adsorbate_tilt_input: "0".into(),
+            show_adsorption_sites: false,
+            interface_top_preset: Preset::TiO2Rutile,
+            interface_gap_input: "2.6".into(),
             dope_from_input: first_el,
             dope_to_input: "Sn".into(),
             dope_count_input: "1".into(),
@@ -3659,6 +3671,99 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 }
             }
         }
+        Action::ToggleAdsorptionSites => {
+            studio.show_adsorption_sites = !studio.show_adsorption_sites;
+            if studio.show_adsorption_sites {
+                let h = studio
+                    .adsorbate_height_input
+                    .trim()
+                    .parse::<f64>()
+                    .unwrap_or(1.95);
+                let sites = studio.structure.enumerated_adsorption_sites(h);
+                let free = sites.iter().filter(|s| !s.occupied).count();
+                studio.status = format!(
+                    "Showing {} surface sites ({free} free) — click any free marker to place {}",
+                    sites.len(),
+                    studio.adsorbate_kind.label()
+                );
+            } else {
+                studio.status = "Hidden surface site markers".into();
+            }
+        }
+        Action::ReduceCellMinkowski => {
+            let mut next = studio.structure.clone();
+            match next.reduce_cell_minkowski() {
+                Ok(system) => {
+                    studio.push_undo();
+                    studio.structure = next;
+                    studio.cell_inputs = format_cell_inputs(studio.structure.cell.as_ref());
+                    studio.sync_selection_inputs();
+                    studio.status = format!("Reduced unit cell (Minkowski) · {system}");
+                }
+                Err(err) => {
+                    studio.status = err;
+                }
+            }
+        }
+        Action::SetInterfaceTopPreset(preset) => studio.interface_top_preset = preset,
+        Action::SetInterfaceGap(v) => studio.interface_gap_input = v,
+        Action::BuildInterfaceSlab => {
+            let gap = studio
+                .interface_gap_input
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(2.6);
+            match studio
+                .structure
+                .build_interface_with(studio.interface_top_preset, gap)
+            {
+                Ok((iface, strain, bot_rep, top_rep)) => {
+                    studio.push_undo();
+                    studio.structure = iface;
+                    studio.repeat = [1, 1, 1];
+                    studio.selection.clear();
+                    studio.show_adsorption_sites = false;
+                    studio.cell_inputs = format_cell_inputs(studio.structure.cell.as_ref());
+                    studio.compute.sync_for_structure(&studio.structure);
+                    studio.input.sync_from_structure(&studio.structure);
+                    studio
+                        .camera
+                        .fit(&studio.structure, studio.repeat, studio.viewport_size);
+                    studio.status = format!(
+                        "Stacked interface ({}×{} / {}×{} · strain {:.2}%)",
+                        bot_rep[0], bot_rep[1], top_rep[0], top_rep[1], strain
+                    );
+                }
+                Err(err) => {
+                    studio.status = err;
+                }
+            }
+        }
+        Action::AlignFrameToStart => {
+            let aligned_info = if let Some(res) = &mut studio.compute_result
+                && res.frames.len() >= 2
+                && let (Some(first), Some(active)) = (
+                    res.frames.first().cloned(),
+                    res.frames.get(res.active_frame).cloned(),
+                )
+                && let Some(aligned) =
+                    reshiki::materials3d::kabsch_align(&active.coords, &first.coords)
+            {
+                let frame_idx = res.active_frame;
+                if let Some(frame_mut) = res.frames.get_mut(frame_idx) {
+                    frame_mut.coords = aligned.aligned;
+                }
+                Some((frame_idx, aligned.rmsd_ang, aligned.max_deviation_ang))
+            } else {
+                None
+            };
+            if let Some((frame_idx, rmsd, max_dev)) = aligned_info {
+                studio.bump_compute_rev();
+                studio.status = format!(
+                    "Aligned frame {frame_idx} to start (RMSD {rmsd:.3} Å · max {max_dev:.3} Å)"
+                );
+            }
+        }
         Action::SetDopeFrom(v) => studio.dope_from_input = v,
         Action::SetDopeTo(v) => studio.dope_to_input = v,
         Action::SetDopeCount(v) => studio.dope_count_input = v,
@@ -4214,6 +4319,51 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                 studio.status = format!("Deleted atom #{}", index + 1);
             }
         },
+        ViewportEvent::ClickAdsorptionSite(site_idx) => {
+            let h = studio
+                .adsorbate_height_input
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(1.95);
+            let tilt = studio
+                .adsorbate_tilt_input
+                .trim()
+                .parse::<f64>()
+                .unwrap_or(0.0);
+            let sites = studio.structure.enumerated_adsorption_sites(h);
+            if let Some(site) = sites.get(site_idx)
+                && !site.occupied
+            {
+                let mut next = studio.structure.clone();
+                match next.place_adsorbate_at_position(
+                    site.position,
+                    site.normal,
+                    studio.adsorbate_kind,
+                    tilt,
+                ) {
+                    Ok(added) => {
+                        studio.push_undo();
+                        studio.structure = next;
+                        studio.selection = added;
+                        studio.sync_selection_inputs();
+                        let kind_lbl = match site.kind {
+                            reshiki::materials3d::SurfaceSiteKind::Top => "Top",
+                            reshiki::materials3d::SurfaceSiteKind::Bridge => "Bridge",
+                            reshiki::materials3d::SurfaceSiteKind::HollowFcc => "FCC hollow",
+                            reshiki::materials3d::SurfaceSiteKind::HollowHcp => "HCP hollow",
+                            reshiki::materials3d::SurfaceSiteKind::Hollow4Fold => "4-fold hollow",
+                        };
+                        studio.status = format!(
+                            "Placed {} on {kind_lbl} site ({h:.2} Å)",
+                            studio.adsorbate_kind.label()
+                        );
+                    }
+                    Err(err) => {
+                        studio.status = err;
+                    }
+                }
+            }
+        }
         ViewportEvent::ClickEmpty {
             world,
             snap_anchor,
