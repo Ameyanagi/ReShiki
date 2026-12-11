@@ -882,15 +882,11 @@ impl App {
             .style(crate::appearance::primary)
             .on_press(Message::GifExport(Action::Replace))
         });
-        content = content.push(
-            row![
-                iced::widget::space::horizontal(),
-                cancel_button,
-                save,
-                replace
-            ]
-            .spacing(6),
-        );
+        content = content.push(super::widgets::dialog_actions(
+            [],
+            cancel_button,
+            save.or(replace),
+        ));
         modal(
             base,
             content.into(),

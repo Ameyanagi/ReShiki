@@ -4,10 +4,11 @@ use super::{Action, ENDPOINT_WARNING, Mapping, Mode, NO_CHANGE_NOTE, Notice, Ton
 /// Beside an enabled scan button.
 const SCAN_HINT: &str = "Orbital symmetry along a rigid approach · no barrier";
 use crate::app::help::{Placement, modal, no_modal};
+use crate::app::widgets::dialog_actions;
 use crate::app::workspace::accessible_command;
 use crate::app::xtb::level::{self, Use};
 use crate::app::{App, Message};
-use iced::widget::{Space, column, container, row, text};
+use iced::widget::{column, container, row, text};
 use iced::{Alignment, Element, Length};
 use reshiki::qcdata::{MAX_TS_IMAGES, XtbMethod};
 use reshiki::reactions::review::{DEFAULT_PATH_POINTS, MIN_PATH_POINTS};
@@ -29,15 +30,14 @@ impl App {
             let content = column![
                 text(warning.title).size(21),
                 line(ENDPOINT_WARNING, Tone::Warning),
-                row![
+                dialog_actions(
+                    [],
                     accessible_command("ts.review.cancel", "Cancel", "Cancel")
                         .on_press(Action::Cancel.into()),
-                    Space::new().width(Length::Fill),
                     accessible_command("ts.review.accept", "Continue", "Continue")
                         .style(crate::appearance::primary)
                         .on_press(Action::Accept.into()),
-                ]
-                .spacing(8),
+                ),
             ]
             .spacing(12);
             return modal(
@@ -400,17 +400,14 @@ impl App {
         };
         // The actions stay below the scrolling review, so Run is always
         // in view however long the review grows.
-        let edit_row = row![
-            edit,
-            Space::new().width(Length::Fill),
+        let footer = dialog_actions(
+            [edit.into()],
             accessible_command("ts.review.cancel", "Cancel", "Cancel")
                 .on_press(Action::Cancel.into()),
-        ]
-        .spacing(8);
-        let accept = accessible_command("ts.review.accept", run.clone(), run)
-            .width(Length::Fill)
-            .style(crate::appearance::primary)
-            .on_press_maybe(valid.is_ok().then(|| Action::Accept.into()));
+            accessible_command("ts.review.accept", run.clone(), run)
+                .style(crate::appearance::primary)
+                .on_press_maybe(valid.is_ok().then(|| Action::Accept.into())),
+        );
         // The second action: an orbital-symmetry scan of the same map.
         let scan = dialog.scan_ready().map(|ready| {
             let level = self.xtb_level();
@@ -447,22 +444,27 @@ impl App {
         let mut actions = column![
             heading,
             crate::app::widgets::padded_scrollable(content).height(Length::Fill),
-            edit_row
         ]
         .spacing(12);
+        // The level was chosen in Setup: named here, with its menus only
+        // when it cannot run this task.
         if let Some(level) = level {
-            let mut block = column![level::block(
-                level,
-                task,
-                self.tab.xtb.run.is_none() && !self.tab.busy,
-                Some(self.mlip_level_summary()),
-            )]
-            .spacing(4);
-            // The card's own estimate, for the default method only.
-            if task == Use::Barrier && level.method == XtbMethod::Gfn2Xtb {
-                block = block.push(line("About 5–10 s for small molecules", Tone::Muted));
-            }
-            actions = actions.push(block);
+            actions = actions.push(if task.refusal(level.method).is_some() {
+                level::block(
+                    level,
+                    task,
+                    self.tab.xtb.run.is_none() && !self.tab.busy,
+                    Some(self.mlip_level_summary()),
+                )
+            } else {
+                // The card's own estimate, for the default method only.
+                let estimate = if task == Use::Barrier && level.method == XtbMethod::Gfn2Xtb {
+                    " · about 5–10 s for small molecules"
+                } else {
+                    ""
+                };
+                line(format!("Level: {}{estimate}", level.label()), Tone::Muted)
+            });
         }
         if let Some(scan) = scan {
             actions = actions.push(scan);
@@ -472,7 +474,7 @@ impl App {
             // A fixed height, at most the window's, leaves the review the
             // space the actions do not use. A sheet that fits its content
             // would let the review take that space first.
-            actions.push(accept).into(),
+            actions.push(footer).into(),
             720.,
             700.,
             Placement::Center,

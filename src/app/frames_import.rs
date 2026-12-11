@@ -769,19 +769,18 @@ impl App {
                 }
             )
         };
-        let footer = row![
-            rich_text(super::shortcuts::spans(&message))
+        let footer = super::widgets::dialog_actions(
+            [rich_text(super::shortcuts::spans(&message))
                 .size(12)
                 .style(muted_text)
-                .width(Length::Fill),
+                .width(Length::Fill)
+                .into()],
             accessible_command("frames-cancel", "Cancel", "Cancel").on_press(send(Action::Close)),
             reshiki::accessibility::button("frames-import", "Import", text("Import").size(12))
                 .padding([7, 18])
                 .style(crate::appearance::primary)
                 .on_press(send(Action::Import)),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+        );
         // Right: the chosen frame in 3D, then the energy diagram.
         let preview: Element<'_, Message> = match &dialog.preview {
             Some(doc) => iced::widget::canvas(FramePreview(doc))
@@ -873,7 +872,7 @@ impl App {
         }
         modal(
             base,
-            sheet_content(content.into(), footer.into()),
+            sheet_content(content.into(), footer),
             SHEET_WIDTH,
             SHEET_HEIGHT,
             Placement::Fit,

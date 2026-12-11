@@ -10,7 +10,7 @@ use crate::app::xtb::tone::{Tone, line};
 use crate::app::xtb::{self, EnergyUnit};
 use crate::app::{App, Message};
 use iced::widget::{Space, canvas, column, container, progress_bar, row, text};
-use iced::{Alignment, Element, Length, Rectangle, Renderer, Theme, mouse};
+use iced::{Element, Length, Rectangle, Renderer, Theme, mouse};
 use reshiki::graphics::{EnergyProfile, EnergyProfileSample, EnergyProfileStateKind};
 
 const CYCLE_SESSION_NOTE: &str =
@@ -306,27 +306,23 @@ impl App {
         } else {
             level.button(title)
         };
-        content = content.push(
-            row![
-                accessible_command("xtb-scheme-cancel-setup", "Cancel scheme setup", "Cancel")
-                    .on_press(Action::Close.into()),
-                Space::new().width(Length::Fill),
-                accessible_command("xtb-scheme-calculate", run.clone(), run)
-                    .style(crate::appearance::primary)
-                    .on_press_maybe(
-                        (idle
-                            && current
-                            && xtb::available()
-                            && any_quantity(&state.options)
-                            && level::Use::Scheme.refusal(level.method).is_none()
-                            && (level.method != reshiki::qcdata::XtbMethod::Mlip
-                                || mlip_model.is_some()))
-                        .then(|| Action::Run.into())
-                    ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
+        content = content.push(crate::app::widgets::dialog_actions(
+            [],
+            accessible_command("xtb-scheme-cancel-setup", "Cancel scheme setup", "Cancel")
+                .on_press(Action::Close.into()),
+            accessible_command("xtb-scheme-calculate", run.clone(), run)
+                .style(crate::appearance::primary)
+                .on_press_maybe(
+                    (idle
+                        && current
+                        && xtb::available()
+                        && any_quantity(&state.options)
+                        && level::Use::Scheme.refusal(level.method).is_none()
+                        && (level.method != reshiki::qcdata::XtbMethod::Mlip
+                            || mlip_model.is_some()))
+                    .then(|| Action::Run.into()),
+                ),
+        ));
         modal(
             base,
             crate::app::widgets::padded_scrollable(content).into(),

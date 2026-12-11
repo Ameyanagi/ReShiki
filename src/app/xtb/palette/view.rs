@@ -9,7 +9,7 @@ use super::{Action, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::inspector::card;
 use crate::app::popover::popover;
-use crate::app::widgets::{Fit, Segment, track};
+use crate::app::widgets::{Fit, Segment, back_link, segmented, track};
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, panel};
 use crate::app::{App, Message};
 use iced::widget::{
@@ -49,37 +49,28 @@ impl App {
         let arrow = shown.arrow?;
         let search = self.xtb_ts_preferred(&self.xtb_arrow_pick(arrow, super::PathKind::Search)?);
         let scan = self.xtb_arrow_pick(arrow, super::PathKind::Scan)?;
-        let choice = |id: &'static str,
-                      name: &'static str,
-                      label: &'static str,
-                      target: std::sync::Arc<reshiki::qcdata::CalcResult>,
-                      active: bool| {
-            accessible_command(id, name, label)
-                .padding([2, 6])
-                .checked(active)
-                .style(control(active))
-                .on_press_maybe((!active).then(|| Action::Path(target).into()))
+        let path = |key, name, label, target, active| {
+            Segment::new(key, label, active, Some(Action::Path(target).into())).name(name)
         };
-        Some(
-            row![
-                choice(
+        Some(segmented(
+            [
+                path(
                     "xtb-path-switch-scan",
                     "Show the orbitals along the path",
                     "Orbitals along the path",
                     scan,
-                    scan_shown
+                    scan_shown,
                 ),
-                choice(
+                path(
                     "xtb-path-switch-ts",
                     "Show the transition-state path",
                     "TS path",
                     search,
-                    !scan_shown
+                    !scan_shown,
                 ),
-            ]
-            .spacing(1)
-            .into(),
-        )
+            ],
+            Fit::Compact,
+        ))
     }
 }
 
@@ -1239,12 +1230,8 @@ impl App {
         .align_y(Alignment::Center);
         if selected.is_some() {
             actions = actions.push(
-                accessible_command(
-                    format!("xtb-{key}-back"),
-                    "Show the 3D model's geometry again",
-                    "Back to model",
-                )
-                .on_press(Action::StepBack.into()),
+                back_link(format!("xtb-{key}-back"), "Back to model")
+                    .on_press(Action::StepBack.into()),
             );
         }
         actions.wrap().vertical_spacing(4).into()

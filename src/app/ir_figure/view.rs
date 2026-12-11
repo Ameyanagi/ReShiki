@@ -1,6 +1,6 @@
 //! Properties for a placed IR figure; every edit applies as it is made.
 use super::*;
-use crate::app::widgets::{Fit, NumberField, Segment, SpectrumEditor, segmented};
+use crate::app::widgets::{BandWidth, Fit, NumberField, Segment, SpectrumEditor, segmented};
 use crate::app::workspace::{accessible_checkbox, accessible_command, muted_text, section};
 use crate::app::xtb::vibrations::{FWHM_SLIDER, band_shape};
 use iced::widget::{column, row, text, toggler};
@@ -163,20 +163,26 @@ impl App {
             name,
             value: state.fields.get(field.index()).cloned().unwrap_or_default(),
             placeholder: String::new(),
-            on: Box::new(move |value| Message::IrFigure(Action::Draft(target, field, value))),
+            on: Rc::new(move |value| Message::IrFigure(Action::Draft(target, field, value))),
         };
         let edit = move |edit| Message::IrFigure(Action::Edit(target, edit));
         let fwhm = figure.fwhm as f32;
         SpectrumEditor {
             id: "ir-figure",
             lorentzian: figure.shape == BandShape::Lorentzian,
-            shape: Box::new(move |lorentzian| edit(Edit::Shape(band_shape(lorentzian)))),
+            shape: Rc::new(move |lorentzian| edit(Edit::Shape(band_shape(lorentzian)))),
             range: [
                 field(Field::From, "From wavenumber (cm⁻¹)"),
                 field(Field::To, "To wavenumber (cm⁻¹)"),
             ],
             unit: "cm⁻¹",
-            width: ("FWHM", fwhm, FWHM_SLIDER, 1., format!("{fwhm:.0} cm⁻¹")),
+            width: BandWidth {
+                name: "FWHM",
+                value: fwhm,
+                range: FWHM_SLIDER,
+                step: 1.,
+                shown: format!("{fwhm:.0} cm⁻¹"),
+            },
             on_width: Rc::new(move |v| edit(Edit::Fwhm(v))),
             scale: Some(field(Field::Scale, "Frequency scale factor")),
             errors: state

@@ -4066,12 +4066,12 @@ async fn a_route_button_pins_its_h_from_the_keyboard() {
     );
 }
 
-/// Level sits above Run at the smallest window, Run names it, and what a
-/// method cannot do is greyed with its reason.
+/// The review names Setup's level above Run at the smallest window, Run
+/// names it too, and a level that cannot run brings back its menus and why.
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[tokio::test]
 #[ignore = "Opt-in renderer check: needs a graphics adapter"]
-async fn the_level_names_the_run_and_greys_methods_that_cannot() {
+async fn the_review_names_the_level_and_offers_menus_only_when_refused() {
     use crate::app::xtb::Action as XtbAction;
     use crate::app::xtb::level::Level;
     use crate::app::xtb::ts::card::tests::ViewHarness;
@@ -4118,26 +4118,21 @@ async fn the_level_names_the_run_and_greys_methods_that_cannot() {
             .iter()
             .any(|text| text == "Orbitals along the path · GFN2-xTB · water")
     );
+    // The level chosen in Setup is named, not offered again.
     assert!(
         shown
             .texts
             .iter()
-            .any(|text| text == "GFN-FF: no transition-state search")
+            .any(|text| text == "Level: GFN2-xTB · water · about 5–10 s for small molecules")
     );
     assert!(
-        shown
-            .texts
+        !shown
+            .semantics
+            .nodes
             .iter()
-            .any(|text| text == "About 5–10 s for small molecules")
+            .any(|node| node.id.starts_with("xtb-level-"))
     );
-    // Every Level control and Run fit fully in view, above Run.
-    for id in [
-        "xtb-level-gfn2-xtb",
-        "xtb-level-g-xtb",
-        "xtb-level-gfn-ff",
-        "ts.review.scan",
-        "ts.review.accept",
-    ] {
+    for id in ["ts.review.scan", "ts.review.accept"] {
         let control = node(&shown, id);
         let visible = control.visible_bounds.expect(id);
         assert!(
@@ -4146,22 +4141,12 @@ async fn the_level_names_the_run_and_greys_methods_that_cannot() {
             "{id}: {visible:?} of {:?}",
             control.bounds
         );
-        assert!(
-            control.bounds.y < run.bounds.y || id == "ts.review.accept",
-            "{id}"
-        );
     }
-    assert!(node(&shown, "xtb-level-gfn2-xtb").enabled);
-    assert!(!node(&shown, "xtb-level-gfn-ff").enabled);
     // The barrier search refines with g-xTB, so it is offered here; the scan is not.
-    let action = ui
-        .activate(
-            app.with_ts_review(iced::widget::text("").into()),
-            "xtb-level-g-xtb",
-        )
-        .unwrap();
-    let _ = app.update(action);
-    assert_eq!(app.xtb_level().method, XtbMethod::GXtb);
+    app.xtb_set_level(Level {
+        method: XtbMethod::GXtb,
+        solvent: Some("water"),
+    });
     let shown = snapshot(&app);
     assert!(node(&shown, "ts.review.accept").enabled);
     assert!(!node(&shown, "ts.review.scan").enabled);
@@ -4171,17 +4156,19 @@ async fn the_level_names_the_run_and_greys_methods_that_cannot() {
             .iter()
             .any(|text| text == "g-xTB: this scan runs GFN2-xTB only")
     );
-    // A drawing left at GFN-FF by a molecule run: no barrier and no scan, each with why.
+    // A drawing left at GFN-FF by a molecule run: no barrier and no scan,
+    // each with why, and the Level menus to change it here.
     app.xtb_set_level(Level::gas(XtbMethod::GfnFf));
     let shown = snapshot(&app);
     assert!(!node(&shown, "ts.review.accept").enabled);
     assert!(!node(&shown, "ts.review.scan").enabled);
+    assert!(node(&shown, "xtb-level-method").enabled);
     assert!(shown.texts.iter().any(|text| text == "GFN-FF: no orbitals"));
     assert!(
         shown
             .texts
             .iter()
-            .any(|text| text == "Gas phase (GFN-FF has no solvent)")
+            .any(|text| text == "GFN-FF: no transition-state search")
     );
 }
 

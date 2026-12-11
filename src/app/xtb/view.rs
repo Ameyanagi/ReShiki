@@ -5,7 +5,7 @@ use super::state::{self, Settings};
 use super::tone::{Tone, line};
 use super::{Action, CalcTask, Outcome, Page};
 use crate::app::inspector::Section;
-use crate::app::widgets::{Fit, Segment, segmented, track};
+use crate::app::widgets::{Fit, Segment, back_link, segmented, track};
 use crate::app::workspace::{accessible_checkbox, accessible_command, control, hover_hint};
 use crate::app::{App, InspectorTab, Message};
 use crate::appearance::MlipLocalModel;
@@ -153,13 +153,8 @@ impl App {
             }
         };
         let back = self.xtb_results_available().then(|| {
-            accessible_command(
-                "xtb-show-results",
-                "Back to the results",
-                "← Back to results",
-            )
-            .style(iced::widget::button::text)
-            .on_press(Message::Xtb(Action::Setup(false)))
+            back_link("xtb-show-results", "Back to results")
+                .on_press(Message::Xtb(Action::Setup(false)))
         });
         (content.push(back).push(setup).into(), None)
     }

@@ -1884,23 +1884,27 @@ impl App {
             n => format!("Save .{extension} + {n} files…"),
         };
         let cancel = if dialog.saved { "Close" } else { "Cancel" };
-        let footer = row![
-            text(dialog.message.clone())
-                .size(12)
-                .style(muted_text)
-                .width(Length::Fill),
+        let footer = super::widgets::dialog_actions(
+            [
+                reshiki::accessibility::button(
+                    "qc-export-copy",
+                    "Copy the file text",
+                    text("Copy").size(12),
+                )
+                .padding([7, 12])
+                .style(control(false))
+                .on_press_maybe(ready.then(|| send(Action::Copy)))
+                .into(),
+                text(dialog.message.clone())
+                    .size(12)
+                    .style(muted_text)
+                    .width(Length::Fill)
+                    .into(),
+            ],
             reshiki::accessibility::button("qc-export-cancel", cancel, text(cancel).size(12))
                 .padding([7, 12])
                 .style(control(false))
                 .on_press(send(Action::Close)),
-            reshiki::accessibility::button(
-                "qc-export-copy",
-                "Copy the file text",
-                text("Copy").size(12)
-            )
-            .padding([7, 12])
-            .style(control(false))
-            .on_press_maybe(ready.then(|| send(Action::Copy))),
             super::workspace::hover_hint(
                 reshiki::accessibility::button(
                     "qc-export-save",
@@ -1913,9 +1917,7 @@ impl App {
                 format!("Save {file_name}…"),
                 tooltip::Position::Top,
             ),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
+        );
 
         let content = column![
             column![

@@ -7,7 +7,8 @@ use super::super::{Action as XtbAction, unavailable};
 use super::mode_list::mode_list;
 use super::{Action, State, thermo_at};
 use crate::app::widgets::{
-    Fit, NumberField, Segment, SpectrumEditor, Transport, labelled_slider, place_button, segmented,
+    BandWidth, Fit, NumberField, Segment, SpectrumEditor, Transport, labelled_slider, place_button,
+    segmented,
 };
 use crate::app::workspace::{accessible_checkbox, accessible_command, hover_hint, muted_text};
 use crate::app::{App, Message};
@@ -476,7 +477,7 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
         name,
         value: value.into(),
         placeholder: placeholder.into(),
-        on: Box::new(move |value| on(value).into()),
+        on: Rc::new(move |value| on(value).into()),
     };
     let errors = [
         settings.range().is_none().then_some(RANGE_ERROR),
@@ -485,7 +486,7 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
     let editor = SpectrumEditor {
         id: "xtb-ir",
         lorentzian: settings.shape == BandShape::Lorentzian,
-        shape: Box::new(|lorentzian| Action::Shape(band_shape(lorentzian)).into()),
+        shape: Rc::new(|lorentzian| Action::Shape(band_shape(lorentzian)).into()),
         range: [
             field(
                 "From wavenumber (cm⁻¹)",
@@ -496,13 +497,13 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
             field("To wavenumber (cm⁻¹)", &settings.to, "400", Action::To),
         ],
         unit: "cm⁻¹",
-        width: (
-            "FWHM",
-            settings.fwhm,
-            FWHM_SLIDER,
-            1.,
-            format!("{:.0} cm⁻¹", settings.fwhm),
-        ),
+        width: BandWidth {
+            name: "FWHM",
+            value: settings.fwhm,
+            range: FWHM_SLIDER,
+            step: 1.,
+            shown: format!("{:.0} cm⁻¹", settings.fwhm),
+        },
         on_width: Rc::new(|v| Action::Fwhm(v).into()),
         scale: Some(field(
             "Scale factor",

@@ -224,7 +224,7 @@ async fn the_card_level_names_gxtb_and_its_note_at_narrow_width() {
     let ui = ViewHarness::new().await.at_width(330.);
     let initial = ui.inspect(app.xtb_reaction_card(arrow));
     assert!(initial.semantics.duplicate_ids.is_empty());
-    for id in ["xtb-level-gfn2-xtb", "xtb-level-g-xtb", "xtb-level-gfn-ff"] {
+    for id in ["xtb-level-method", "xtb-level-solvent"] {
         assert_eq!(
             initial.semantics.nodes.iter().any(|node| node.id == id),
             xtb::available()
@@ -236,7 +236,7 @@ async fn the_card_level_names_gxtb_and_its_note_at_narrow_width() {
     let _ = app.xtb_ts_card_action(Action::Barrier);
     assert!(!app.tab.xtb.ts_card.barrier);
     let action = ui
-        .activate(app.xtb_reaction_card(arrow), "xtb-level-g-xtb")
+        .choose(app.xtb_reaction_card(arrow), "xtb-level-method", "g-xTB")
         .unwrap();
     let _ = app.update(action);
     assert_eq!(app.xtb_level().method, XtbMethod::GXtb);
@@ -660,10 +660,7 @@ async fn the_level_fits_the_inspector_width() {
         return;
     }
     let card = ui.inspect(app.xtb_reaction_card(arrow));
-    fits(
-        &card,
-        &["xtb-level-gfn2-xtb", "xtb-level-g-xtb", "xtb-level-gfn-ff"],
-    );
+    fits(&card, &["xtb-level-method", "xtb-level-solvent"]);
     let footer = ui.inspect(app.xtb_reaction_run_footer(arrow));
     fits(&footer, &["xtb-ts-calculate"]);
     assert!(footer.texts.iter().any(|text| text == "Run"));

@@ -1,6 +1,6 @@
-//! The panels' shared controls: one segmented choice, the Place command, a
-//! scroll area clear of its scrollbar, a slider with its name and value, the
-//! playback transport and the standard dialog keys.
+//! The panels' shared controls: one segmented choice, the Place and Back
+//! commands, a scroll area clear of its scrollbar, a slider with its name and
+//! value, the playback transport, and the standard dialog footer and keys.
 use super::Message;
 use super::animation::{PlaybackMode, PlaybackSpeed};
 use super::workspace::{accessible_command, hover_hint, muted_text, segment, segment_track};
@@ -10,6 +10,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Padding};
 use std::borrow::Cow;
+use std::ops::RangeInclusive;
+use std::rc::Rc;
 
 /// Room on the right of scrolled content, so the scrollbar covers nothing.
 pub(in crate::app) const SCROLLBAR_GUTTER: f32 = 12.;
@@ -148,6 +150,34 @@ pub(in crate::app) fn place_button<'a>(
         .style(crate::appearance::outline)
 }
 
+/// A quiet "← {label}" command back to where the panel came from.
+pub(in crate::app) fn back_link<'a>(
+    id: impl Into<String>,
+    label: &str,
+) -> reshiki::accessibility::Button<'a, Message> {
+    accessible_command(id, label, format!("← {label}")).style(iced::widget::button::text)
+}
+
+/// A dialog's footer: `secondary` commands or notes on the left, Cancel and
+/// the confirming command on the right.
+pub(in crate::app) fn dialog_actions<'a>(
+    secondary: impl IntoIterator<Item = Element<'a, Message>>,
+    cancel: impl Into<Element<'a, Message>>,
+    confirm: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    row![
+        Row::with_children(secondary)
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        cancel.into(),
+        confirm.into()
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .into()
+}
+
 /// A vertical scroll area whose content keeps clear of the scrollbar.
 pub(in crate::app) fn padded_scrollable<'a>(
     content: impl Into<Element<'a, Message>>,
@@ -280,13 +310,26 @@ impl<'a> Transport<'a> {
     }
 }
 
+/// How a [`SpectrumEditor`] reports an edit.
+pub(in crate::app) type OnEdit<'a, T> = Rc<dyn Fn(T) -> Message + 'a>;
+
 /// A typed number of a [`SpectrumEditor`].
 pub(in crate::app) struct NumberField<'a> {
     pub name: &'static str,
     pub value: String,
     /// Shown while empty, such as the fitted end of a range.
     pub placeholder: String,
-    pub on: Box<dyn Fn(String) -> Message + 'a>,
+    pub on: OnEdit<'a, String>,
+}
+
+/// A [`SpectrumEditor`]'s band width slider.
+pub(in crate::app) struct BandWidth {
+    pub name: &'static str,
+    pub value: f32,
+    pub range: RangeInclusive<f32>,
+    pub step: f32,
+    /// The value as printed beside the slider.
+    pub shown: String,
 }
 
 /// The band settings every spectrum shares, in a calculation's preview and
@@ -295,19 +338,12 @@ pub(in crate::app) struct SpectrumEditor<'a> {
     /// The controls' id prefix.
     pub id: &'static str,
     pub lorentzian: bool,
-    pub shape: Box<dyn Fn(bool) -> Message + 'a>,
+    pub shape: OnEdit<'a, bool>,
     /// From, To and their unit.
     pub range: [NumberField<'a>; 2],
     pub unit: &'static str,
-    /// The band width's name, value, slider range and printed value.
-    pub width: (
-        &'static str,
-        f32,
-        std::ops::RangeInclusive<f32>,
-        f32,
-        String,
-    ),
-    pub on_width: std::rc::Rc<dyn Fn(f32) -> Message + 'a>,
+    pub width: BandWidth,
+    pub on_width: OnEdit<'a, f32>,
     pub scale: Option<NumberField<'a>>,
     /// Why the typed values are not used.
     pub errors: Vec<String>,
@@ -337,7 +373,7 @@ impl<'a> SpectrumEditor<'a> {
                 &field.placeholder,
                 &field.value,
             )
-            .on_input(on)
+            .on_input(move |v| on(v))
             .size(12)
             .padding(3)
             .width(60)
@@ -352,7 +388,13 @@ impl<'a> SpectrumEditor<'a> {
         ]
         .spacing(6)
         .align_y(Alignment::Center);
-        let (name, value, bounds, step, shown) = self.width;
+        let BandWidth {
+            name,
+            value,
+            range: bounds,
+            step,
+            shown,
+        } = self.width;
         let on_width = self.on_width;
         let width = labelled_slider(
             format!("{id}-{}-track", name.to_lowercase()),

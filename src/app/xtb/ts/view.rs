@@ -1,6 +1,7 @@
 //! Transition-state path profile and the saved saddle's details.
 use super::irc::Profile;
 use super::{Action, Session, irc};
+use crate::app::widgets::{Fit, Segment, back_link, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, panel};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line};
@@ -675,13 +676,14 @@ impl App {
         let path = irc::saved(result);
         let refinement =
             super::saved_search(result).is_some_and(|search| search.refined_from.is_some());
-        let tab = |id, label, choice, enabled: bool| {
-            accessible_command(id, label, label)
-                .checked(profile == choice)
-                .style(control(profile == choice))
-                .on_press_maybe(enabled.then(|| Action::Profile(choice).into()))
+        let tab = |id: &'static str, label: &'static str, choice, enabled: bool| {
+            Segment::new(
+                id,
+                label,
+                profile == choice,
+                enabled.then(|| Action::Profile(choice).into()),
+            )
         };
-        let irc_tab = tab("xtb-path-irc", "IRC", Profile::Irc, path.is_some());
         let hint = match path {
             None => "No IRC energies were saved with this result",
             Some(path) if !path.has_frames() => "Open the full file to animate the IRC",
@@ -692,9 +694,9 @@ impl App {
                 "ΔE is relative to the optimized reactant. Gray dots show NEB images matched by mass-weighted arc length on each side of the saddle."
             }
         };
-        let mut tabs = row![hover_hint(irc_tab, hint, tooltip::Position::Top)].spacing(1);
+        let mut tabs = vec![tab("xtb-path-irc", "IRC", Profile::Irc, path.is_some()).hint(hint)];
         if !refinement {
-            tabs = tabs.push(tab(
+            tabs.push(tab(
                 "xtb-path-neb",
                 "NEB band",
                 Profile::Neb,
@@ -704,30 +706,25 @@ impl App {
         // The path switch shares this row, so Path stacks no extra switch row.
         let mut controls = row![].spacing(6).extend(self.xtb_path_switch(shown));
         if let Some(pair) = self.xtb_ts_linked_pair(result) {
-            controls =
-                controls.push(
-                    row(pair.into_iter().map(|saved| {
-                        let active = std::sync::Arc::ptr_eq(saved, result);
-                        accessible_command(
-                            if is_gfn2(saved) {
-                                "xtb-path-method-gfn2"
-                            } else {
-                                "xtb-path-method-gxtb"
-                            },
-                            method_name(saved).to_owned(),
-                            method_name(saved).to_owned(),
-                        )
-                        .checked(active)
-                        .style(control(active))
-                        .on_press_maybe((!self.xtb_running()).then(|| {
+            controls = controls.push(segmented(
+                pair.into_iter().map(|saved| {
+                    Segment::new(
+                        if is_gfn2(saved) {
+                            "xtb-path-method-gfn2"
+                        } else {
+                            "xtb-path-method-gxtb"
+                        },
+                        method_name(saved).to_owned(),
+                        std::sync::Arc::ptr_eq(saved, result),
+                        (!self.xtb_running()).then(|| {
                             Action::Card(super::card::Action::Result(saved.clone())).into()
-                        }))
-                        .into()
-                    }))
-                    .spacing(1),
-                );
+                        }),
+                    )
+                }),
+                Fit::Compact,
+            ));
         }
-        controls = controls.push(tabs);
+        controls = controls.push(segmented(tabs, Fit::Compact));
         if profile == Profile::Irc && path.is_some_and(|p| p.has_frames()) {
             controls = controls.push(
                 accessible_command("xtb-export-irc", "Export IRC (XYZ)", "Export IRC (XYZ)…")
@@ -973,12 +970,8 @@ impl App {
         }
         if (!is_irc && selected.is_some()) || reached {
             profile = profile.push(
-                accessible_command(
-                    "xtb-ts-back",
-                    "Return to the transition state result",
-                    "Back to result",
-                )
-                .on_press(Message::Xtb(XtbAction::Palette(PaletteAction::StepBack))),
+                back_link("xtb-ts-back", "Back to result")
+                    .on_press(Message::Xtb(XtbAction::Palette(PaletteAction::StepBack))),
             );
         }
         if !is_irc

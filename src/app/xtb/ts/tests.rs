@@ -748,8 +748,9 @@ async fn narrow_reaction_card_shows_endpoint_energies_in_the_selected_unit() {
                 .position(|text| text == value)
                 .unwrap_or_else(|| panic!("missing {value:?} in {:?}", card.texts))
         };
-        // The energies lead; the Setup's level follows them.
-        let level = displayed("GFN2-xTB");
+        // The energies lead; the Setup's level follows them. Its menu draws
+        // the method without a text operation, so find the caption.
+        let level = displayed("Level");
         for value in ["GFN2-xTB Barrier ΔE‡", barrier, reaction, unit.label()] {
             assert!(displayed(value) < level);
         }

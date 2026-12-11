@@ -682,13 +682,9 @@ impl App {
     pub(in crate::app) fn xtb_back_to_results(&self) -> Option<iced::Element<'_, Message>> {
         self.xtb_back_target()?;
         Some(
-            crate::app::workspace::accessible_command(
-                "xtb-back-to-results",
-                "Back to calculation results",
-                "← Back to calculation results",
-            )
-            .on_press(Action::BackToResults.into())
-            .into(),
+            crate::app::widgets::back_link("xtb-back-to-results", "Back to calculation results")
+                .on_press(Action::BackToResults.into())
+                .into(),
         )
     }
 

@@ -3,16 +3,14 @@
 use super::Action;
 use super::state::{METHODS, SOLVENTS};
 use super::tone::{Tone, line};
-use crate::app::workspace::{control, hover_hint};
 use crate::app::{App, Message};
-use iced::widget::{column, container, responsive, row, text, tooltip};
+use iced::widget::{column, container, responsive, row, text};
 use iced::{Alignment, Element, Length};
 use reshiki::qcdata::XtbMethod;
 
 pub(crate) use reshiki::xtb_data::Level;
 use reshiki_xtb_jobs::method::supports_solvent;
 
-const METHOD_WIDTH: f32 = 90.;
 /// Below this width the molecule line stacks Method over Solvent, so neither
 /// menu clips its choice ("GFN2-xTB", "ML potential", "Gas phase").
 const LINE_ROW_MIN_WIDTH: f32 = 280.;
@@ -122,42 +120,17 @@ impl std::fmt::Display for Solvent {
     }
 }
 
-/// Method buttons and the solvent menu, for a sheet above its Calculate
-/// button. Reaction runs use each method's default SCF settings.
-/// `idle` is false while a calculation runs.
+/// A sheet's [`molecule_line`], with what the chosen method is for and why
+/// the methods that cannot do `task` are refused. Reaction runs use each
+/// method's default SCF settings. `idle` is false while a calculation runs.
 pub(crate) fn block<'a>(
     level: Level,
     task: Use,
     idle: bool,
     mlip_summary: Option<String>,
 ) -> Element<'a, Message> {
-    let set = |level: Level| idle.then_some(Message::Xtb(Action::Level(level)));
-    let methods = row(METHODS.map(|method| {
-        let refusal = task.refusal(method);
-        let active = level.method == method;
-        let button = reshiki::accessibility::button(
-            format!("xtb-level-{}", method.slug()),
-            match refusal {
-                Some(reason) => format!("{}: {reason}", method.label()),
-                None => method.label().into(),
-            },
-            text(method.label()).size(12).center().width(Length::Fill),
-        )
-        .padding([6, 4])
-        .checked(active)
-        .style(control(active))
-        .width(METHOD_WIDTH)
-        .on_press_maybe(set(Level { method, ..level }).filter(|_| refusal.is_none()));
-        match refusal {
-            Some(reason) => hover_hint(button, reason, tooltip::Position::Top).into(),
-            None => button.into(),
-        }
-    }))
-    .spacing(4)
-    .wrap()
-    .vertical_spacing(4);
-    // What the chosen method is for, then why the greyed ones are.
-    let purpose: Option<String> = match level.method {
+    let refused = task.refusal(level.method).is_some();
+    let purpose = match level.method {
         XtbMethod::GXtb => Some("More accurate, slower".into()),
         XtbMethod::GfnFf => Some("Fast, geometry only".into()),
         XtbMethod::Mlip => {
@@ -165,31 +138,15 @@ pub(crate) fn block<'a>(
         }
         XtbMethod::Gfn2Xtb => None,
     }
-    .filter(|_| task.refusal(level.method).is_none());
-    let refused = task.refusal(level.method).is_some();
-    let notes: Vec<_> =
+    .filter(|_| !refused);
+    let notes: Vec<String> =
         purpose
             .into_iter()
             .chain(METHODS.into_iter().filter_map(|method| {
                 Some(format!("{}: {}", method.label(), task.refusal(method)?))
             }))
             .collect();
-    // One wrapping row keeps the sheet's review in view above it.
-    let menus = row![
-        text("Level").size(13),
-        methods,
-        row![
-            text("Solvent").size(12),
-            solvent(level, idle, Length::Shrink)
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center)
-    .wrap()
-    .vertical_spacing(5);
-    let mut block = column![menus].spacing(4);
+    let mut block = column![molecule_line(level, None, idle)].spacing(4);
     if !notes.is_empty() {
         let tone = if refused { Tone::Warning } else { Tone::Muted };
         block = block.push(line(notes.join(" · "), tone));
@@ -265,7 +222,8 @@ impl std::fmt::Display for Method {
     }
 }
 
-/// The level and solvent controls below Run. `locked` explains a fixed method.
+/// The Level and Solvent menus, in Setup above the pinned Run. `locked`
+/// explains a fixed method.
 /// Method and Solvent share one row when there is room, and stack in a narrow
 /// inspector so each keeps its full name.
 pub(crate) fn molecule_line<'a>(

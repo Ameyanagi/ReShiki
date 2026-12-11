@@ -3,7 +3,7 @@
 //! orbital pairs; and the Properties card of a placed figure.
 use super::plot::tick_text;
 use super::{Action, Chart, FigureEdit, Link};
-use crate::app::widgets::{Fit, NumberField, Segment, SpectrumEditor, segmented};
+use crate::app::widgets::{BandWidth, Fit, NumberField, Segment, SpectrumEditor, segmented};
 use crate::app::workspace::{accessible_command, hover_hint, section};
 use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
@@ -136,12 +136,12 @@ impl App {
             name,
             value: value.into(),
             placeholder: format!("{fitted:.0}"),
-            on: Box::new(move |value| on(value).into()),
+            on: Rc::new(move |value| on(value).into()),
         };
         let editor = SpectrumEditor {
             id: "xtb-uv",
             lorentzian: settings.shape == LineShape::Lorentzian,
-            shape: Box::new(|lorentzian| Action::Shape(line_shape(lorentzian)).into()),
+            shape: Rc::new(|lorentzian| Action::Shape(line_shape(lorentzian)).into()),
             range: [
                 field(
                     "From wavelength (nm), blank fits the transitions",
@@ -262,12 +262,12 @@ impl App {
             name,
             value,
             placeholder: String::new(),
-            on: Box::new(move |v| edit(make(v))),
+            on: Rc::new(move |v| edit(make(v))),
         };
         let editor = SpectrumEditor {
             id: "uv-figure",
             lorentzian: figure.shape == LineShape::Lorentzian,
-            shape: Box::new(move |lorentzian| edit(FigureEdit::Shape(line_shape(lorentzian)))),
+            shape: Rc::new(move |lorentzian| edit(FigureEdit::Shape(line_shape(lorentzian)))),
             range: [
                 field("From wavelength (nm)", from, FigureEdit::From),
                 field("To wavelength (nm)", to, FigureEdit::To),
@@ -333,16 +333,14 @@ fn line_shape(lorentzian: bool) -> LineShape {
 }
 
 /// The half-width slider, in eV, in the tab and a placed figure alike.
-fn width(
-    ev: f32,
-) -> (
-    &'static str,
-    f32,
-    std::ops::RangeInclusive<f32>,
-    f32,
-    String,
-) {
-    ("Width", ev, 0.1..=1.0, 0.05, format!("{ev:.2} eV"))
+fn width(ev: f32) -> BandWidth {
+    BandWidth {
+        name: "Width",
+        value: ev,
+        range: 0.1..=1.0,
+        step: 0.05,
+        shown: format!("{ev:.2} eV"),
+    }
 }
 
 /// One line naming the file that adds orbital shapes for this program.
