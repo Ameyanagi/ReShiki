@@ -54,6 +54,10 @@ pub(crate) struct Worker {
     lapack_error: Option<String>,
     #[cfg(any(feature = "engine", feature = "mlip"))]
     opened: bool,
+    /// Set once the first open was an ML Potential: later MLIP opens replace the
+    /// molecule and reuse the loaded model.
+    #[cfg(any(feature = "engine", feature = "mlip"))]
+    mlip_reopen: bool,
     #[cfg(any(feature = "engine", feature = "mlip"))]
     session: Option<ActiveSession>,
 }
@@ -100,18 +104,29 @@ impl Worker {
             }
             RequestOp::Open(open) => {
                 let result = (|| {
+                    let is_mlip = open.method == protocol::Method::Mlip;
                     if std::mem::replace(&mut self.opened, true) {
-                        return Err(ResponseError::new(
-                            ErrorKind::State,
-                            "open is allowed once per worker",
-                        ));
+                        if !(is_mlip && self.mlip_reopen) {
+                            return Err(ResponseError::new(
+                                ErrorKind::State,
+                                "open is allowed once per worker",
+                            ));
+                        }
+                    } else {
+                        self.mlip_reopen = is_mlip;
                     }
                     let heap_bytes = open.heap_budget()?;
-                    if open.method == protocol::Method::Mlip {
+                    if is_mlip {
                         #[cfg(feature = "mlip")]
                         {
+                            // Retire the previous molecule first; its model is reused
+                            // when the new open asks for the same checkpoint and device.
+                            let previous = match self.session.take() {
+                                Some(ActiveSession::Mlip(session)) => Some(*session),
+                                _ => None,
+                            };
                             let (session, opened) =
-                                crate::mlip_engine::MlipSession::open(open, heap_bytes)?;
+                                crate::mlip_engine::MlipSession::open(open, heap_bytes, previous)?;
                             self.session = Some(ActiveSession::Mlip(Box::new(session)));
                             return Ok(opened);
                         }

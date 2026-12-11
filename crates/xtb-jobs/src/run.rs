@@ -10,8 +10,8 @@ use reshiki_qcdata::{XtbMethod, vibrational::rotational_symmetry_number};
 use reshiki_xtb_worker::{
     client::{Cancel, Error, Limits, Session},
     protocol::{
-        self, Compute, Computed, Conventions, Engine, ErrorKind, HessianRequest, Method, Open,
-        OrbitalOutput, ScfSettings, Solvent, Units,
+        self, Compute, Computed, Conventions, Engine, ErrorKind, Hello, HessianRequest, Method,
+        Open, OrbitalOutput, ScfSettings, Solvent, Units,
     },
 };
 use std::{
@@ -164,17 +164,54 @@ pub fn run(
 }
 
 /// [`run`], with [`crate::method::valence_spin_warning`] for the spin the worker ran at.
+///
+/// ML Potential jobs run on a process-wide warm worker when it is free, so the
+/// second and later jobs skip the worker start and the checkpoint load.
 pub fn run_with_spin(
     executable: &Path,
     job: Job,
     cancel: &Cancel,
     mut on_event: impl FnMut(Event),
 ) -> Result<(Report, Option<String>), Failure> {
+    let job = if job.method == Method::Mlip {
+        match crate::warm::run_hosted(executable, job, cancel, &mut on_event) {
+            Ok(outcome) => return outcome,
+            Err(job) => *job,
+        }
+    } else {
+        job
+    };
     let limits = Limits::default();
     let (mut session, hello) =
         Session::start(executable, limits, cancel).map_err(worker_failure)?;
+    let outcome = run_on(
+        executable,
+        limits,
+        &mut session,
+        &hello,
+        job,
+        cancel,
+        &mut on_event,
+    )?;
+    // The result is complete; a worker that fails to exit cleanly is reaped.
+    let _ = session.close(cancel);
+    Ok(outcome)
+}
+
+/// Runs `job` on an started worker `session`, opening the job's molecule. The
+/// session stays open for the caller to close or reuse.
+pub(crate) fn run_on(
+    executable: &Path,
+    limits: Limits,
+    session: &mut Session,
+    hello: &Hello,
+    job: Job,
+    cancel: &Cancel,
+    on_event: &mut impl FnMut(Event),
+) -> Result<(Report, Option<String>), Failure> {
     let engine = hello
         .engine
+        .clone()
         .ok_or_else(|| worker_failure(Error::Unavailable))?;
     let solvent = job.solvent.clone().map(|mut solvent| {
         solvent.correction = crate::method::solvent_correction(job.method.xtb_method());
@@ -199,8 +236,8 @@ pub fn run_with_spin(
         heap_bytes: limits.heap_bytes,
     };
     let mut open = open;
-    let opened = open_valence(executable, limits, &mut session, &mut open, cancel)
-        .map_err(worker_failure)?;
+    let opened =
+        open_valence(executable, limits, session, &mut open, cancel).map_err(worker_failure)?;
     let spin_warning = crate::method::valence_spin_warning(
         job.method.xtb_method(),
         &open.numbers,
@@ -215,7 +252,7 @@ pub fn run_with_spin(
         let positions: Vec<_> = xyz.iter().map(|x| x / ANGSTROM_PER_BOHR).collect();
         let options = options(&job);
         let mut xtb = Xtb {
-            session: &mut session,
+            session,
             cancel,
             evaluations: &mut evaluations,
             failure: None,
@@ -262,8 +299,6 @@ pub fn run_with_spin(
     let computed = session
         .compute(&final_request, cancel)
         .map_err(worker_failure)?;
-    // The result is complete; a worker that fails to exit cleanly is reaped.
-    let _ = session.close(cancel);
     evaluations.push(Evaluation::from(&computed));
     let energy = computed.energy;
     let positions = final_xyz.map_or_else(|| open.positions, angstroms);
@@ -449,7 +484,7 @@ fn with_worker_error(error: Error, reason: Failure) -> Failure {
     }
 }
 
-fn worker_failure(error: Error) -> Failure {
+pub(crate) fn worker_failure(error: Error) -> Failure {
     let reason = worker_failure_reason(&error);
     with_worker_error(error, reason)
 }

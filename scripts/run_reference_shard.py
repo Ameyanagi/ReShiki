@@ -104,12 +104,14 @@ WORKSPACE_TARGET_SHARDS = {
     ("reshiki-qcdata", "json_round_trip"): 0,
     ("reshiki-qcdata", "uv_vis"): 0,
     ("reshiki-xtb-worker", "mlip_hybrid"): 0,
+    ("reshiki-xtb-worker", "mlip_reopen"): 0,
 }
 
 
 WORKSPACE_TARGET_FEATURES: dict[tuple[str, str], tuple[str, ...]] = {
     ("reshiki-mlip", "backend_parity"): ("engine",),
     ("reshiki-xtb-worker", "mlip_hybrid"): ("engine", "mlip"),
+    ("reshiki-xtb-worker", "mlip_reopen"): ("engine", "mlip"),
 }
 
 

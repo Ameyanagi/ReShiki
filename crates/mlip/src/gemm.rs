@@ -159,11 +159,28 @@ pub struct WgpuAdapterSummary {
     pub is_software: bool,
 }
 
+/// `wgpu` graphics APIs to enumerate: every primary backend (Vulkan, DX12, Metal) by
+/// default, or the one named by `RESHIKI_MLIP_WGPU_BACKEND` (`vulkan`, `dx12`, `metal`,
+/// `gl`) so Windows Vulkan and DX12 can be compared on the same adapter.
+#[cfg(feature = "wgpu")]
+pub fn wgpu_backends() -> wgpu::Backends {
+    match std::env::var("RESHIKI_MLIP_WGPU_BACKEND")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Ok("vulkan") => wgpu::Backends::VULKAN,
+        Ok("dx12" | "d3d12") => wgpu::Backends::DX12,
+        Ok("metal") => wgpu::Backends::METAL,
+        Ok("gl" | "opengl") => wgpu::Backends::GL,
+        _ => wgpu::Backends::PRIMARY,
+    }
+}
+
 /// Probe the best available `wgpu` GPU adapter without allocating model weights.
 #[cfg(feature = "wgpu")]
 pub fn probe_wgpu_adapter() -> Option<WgpuAdapterSummary> {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
+        backends: wgpu_backends(),
         ..Default::default()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -207,7 +224,7 @@ pub fn detect_hardware() -> HardwareInfo {
     #[cfg(feature = "wgpu")]
     {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY,
+            backends: wgpu_backends(),
             ..Default::default()
         });
         if let Ok(adapter) =
@@ -525,3 +542,89 @@ mod engine_gemm {
 
 #[cfg(feature = "engine")]
 pub use engine_gemm::{sgemm_nn, sgemm_nn_beta, sgemm_nt, sgemm_nt_beta};
+
+/// `C (m x n) = A (m x k) @ W^T (+ C when `accumulate`)` for a frozen row-major `(n, k)`
+/// weight. Few-row products stream the weight (binary16 when exact) across the pool.
+#[cfg(feature = "engine")]
+#[allow(clippy::too_many_arguments)]
+pub fn linear_nt(
+    backend: Backend,
+    threads: usize,
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    w: crate::weights::WeightRef<'_>,
+    c: &mut [f32],
+    accumulate: bool,
+) {
+    if m > 0
+        && n > 0
+        && k > 0
+        && matches!(backend.cpu_fallback(), Backend::Faer)
+        && crate::small_gemm::supported(m)
+    {
+        crate::small_gemm::small_nt(threads, m, n, k, a, w, c, accumulate);
+    } else {
+        let beta = if accumulate { 1.0 } else { 0.0 };
+        sgemm_nt_beta(backend, threads, m, n, k, a, w.f32, c, beta);
+    }
+}
+
+/// `C (m x n) = A (m x k) @ W (+ C when `accumulate`)` for a frozen row-major `(k, n)`
+/// weight (the input-gradient product of a linear layer).
+#[cfg(feature = "engine")]
+#[allow(clippy::too_many_arguments)]
+pub fn linear_nn(
+    backend: Backend,
+    threads: usize,
+    m: usize,
+    n: usize,
+    k: usize,
+    a: &[f32],
+    w: crate::weights::WeightRef<'_>,
+    c: &mut [f32],
+    accumulate: bool,
+) {
+    if m > 0
+        && n > 0
+        && k > 0
+        && matches!(backend.cpu_fallback(), Backend::Faer)
+        && crate::small_gemm::supported(m)
+    {
+        crate::small_gemm::small_nn(threads, m, n, k, a, w, c, accumulate);
+    } else {
+        let beta = if accumulate { 1.0 } else { 0.0 };
+        sgemm_nn_beta(backend, threads, m, n, k, a, w.f32, c, beta);
+    }
+}
+
+/// Dedicated Rayon pool for MLIP evaluations with `threads` workers (shared per size),
+/// so faer and the elementwise kernels never oversubscribe the global pool.
+#[cfg(feature = "engine")]
+pub fn mlip_pool(threads: usize) -> std::sync::Arc<rayon::ThreadPool> {
+    use std::sync::{Arc, Mutex};
+    static POOLS: Mutex<Vec<(usize, Arc<rayon::ThreadPool>)>> = Mutex::new(Vec::new());
+    let threads = threads.max(1);
+    let mut pools = POOLS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((_, pool)) = pools.iter().find(|(n, _)| *n == threads) {
+        return Arc::clone(pool);
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("mlip-{i}"))
+        .build()
+        .map(Arc::new)
+        .unwrap_or_else(|_| {
+            Arc::new(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(1)
+                    .build()
+                    .expect("single-thread rayon pool"),
+            )
+        });
+    pools.push((threads, Arc::clone(&pool)));
+    pool
+}
