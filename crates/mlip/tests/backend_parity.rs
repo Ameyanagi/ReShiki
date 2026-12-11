@@ -124,6 +124,27 @@ fn wgpu_matches_cpu_and_metal_fp32() {
         );
     }
 
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    for (backend, mode) in [
+        (Backend::MetalFp32, MemoryMode::Fast),
+        (Backend::MetalFp32, MemoryMode::Checkpoint),
+        (Backend::MetalFp16, MemoryMode::Fast),
+    ] {
+        let metal = OrbModel::with_memory_mode(weights.clone(), backend, 4, mode);
+        metal.init_backend().expect("metal init");
+        let out = metal.evaluate(&z, &pos, 0.0, 1.0).expect("metal eval");
+        let de = (out.energy_ev - out_cpu.energy_ev).abs();
+        let df = out
+            .forces_ev_per_ang
+            .iter()
+            .zip(&out_cpu.forces_ev_per_ang)
+            .flat_map(|(a, b)| [0, 1, 2].map(|k| (a[k] - b[k]).abs()))
+            .fold(0.0_f64, f64::max);
+        eprintln!("{backend:?} {mode:?} vs CPU: |dE|={de:.2e} eV, |dF|_max={df:.2e} eV/A");
+        assert!(de < 2e-5, "{backend:?} {mode:?} energy mismatch: {de}");
+        assert!(df < 5e-5, "{backend:?} {mode:?} force mismatch: {df}");
+    }
+
     // Verify ComputeDevice::Auto works cleanly
     let auto_model =
         OrbModel::from_device(weights.clone(), ComputeDevice::Auto, 4, MemoryMode::Fast);

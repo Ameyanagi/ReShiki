@@ -1,5 +1,5 @@
 //! High-speed, low-memory native Rust OrbMol GNS engine with:
-//! - Apple Metal + MPS GPU acceleration (FP32 & FP16 tensor cores, 2 command buffers per eval)
+//! - Apple Metal GPU acceleration (custom simdgroup-matrix GEMMs with fused epilogues, FP16 weight storage)
 //! - Apple Accelerate (AMX) and pure-Rust `faer` CPU backends
 //! - Exact algebraic split of `edge_mlp` first layer (25% fewer FLOPs, zero E x 3D concat)
 //! - Disjoint-supergraph multi-geometry batching (`evaluate_batch`, `evaluate_energy_batch`, `hessian_batched`)
@@ -299,7 +299,7 @@ impl OrbModel {
             return Self::with_memory_mode(weights, Backend::default_cpu(), threads, memory_mode);
         }
 
-        // Prefer native Metal (MPS) on macOS for maximum AMX/MPS throughput.
+        // Prefer native Metal on macOS.
         #[cfg(all(target_os = "macos", feature = "metal"))]
         {
             if let Ok(runner) = MetalRunner::new(&weights, false) {

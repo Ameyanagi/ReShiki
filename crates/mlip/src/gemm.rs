@@ -227,7 +227,7 @@ pub fn detect_hardware() -> HardwareInfo {
 
                 #[cfg(all(target_os = "macos", feature = "metal"))]
                 {
-                    let api = "Metal (MPS)".to_owned();
+                    let api = "Metal".to_owned();
                     let summary = format!("{} · {api}{kind}", info.name);
                     return HardwareInfo {
                         summary,
@@ -299,11 +299,11 @@ pub fn detect_hardware() -> HardwareInfo {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     {
         HardwareInfo {
-            summary: format!("Apple GPU · Metal (MPS) · {cpu_label}"),
+            summary: format!("Apple GPU · Metal · {cpu_label}"),
             gpu_available: true,
             auto_prefers_gpu: true,
             gpu_name: Some("Apple GPU".into()),
-            gpu_api: Some("Metal (MPS)".into()),
+            gpu_api: Some("Metal".into()),
             cpu_label,
         }
     }
