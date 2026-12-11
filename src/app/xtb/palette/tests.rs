@@ -498,7 +498,7 @@ async fn docking_keeps_labeled_commands_together_above_the_tabs() {
             dock.name
                 .contains(if inspector { "bottom" } else { "right" })
         );
-        assert_eq!(close.name, "Close the xTB results");
+        assert_eq!(close.name, "Close the calculation results");
         for button in [dock, close] {
             let visible = button.visible_bounds.unwrap();
             assert!((visible.width - button.bounds.width).abs() < 0.01);

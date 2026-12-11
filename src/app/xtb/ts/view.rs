@@ -699,7 +699,8 @@ impl App {
                 !super::path_energies(result).is_empty(),
             ));
         }
-        let mut controls = row![].spacing(6);
+        // The path switch shares this row, so Path stacks no extra switch row.
+        let mut controls = row![].spacing(6).extend(self.xtb_path_switch(shown));
         if let Some(pair) = self.xtb_ts_linked_pair(result) {
             controls =
                 controls.push(
@@ -879,6 +880,7 @@ impl App {
         }
         if !is_irc && !deltas.is_empty() {
             // The buttons also make every canvas point keyboard accessible.
+            // They share one line, so P never wraps alone.
             let images = row(deltas.iter().enumerate().map(|(index, &delta)| {
                 reshiki::accessibility::button(
                     format!("xtb-ts-image-{index}"),
@@ -890,17 +892,20 @@ impl App {
                     } else {
                         "•"
                     })
-                    .size(11),
+                    .size(11)
+                    .width(Length::Fill)
+                    .center(),
                 )
-                .padding([3, 6])
+                .padding([3, 0])
+                .width(Length::Fill)
                 .checked(selected == Some(index))
                 .style(control(selected == Some(index)))
                 .on_press_maybe(interactive.then(|| Action::Image(index).into()))
                 .into()
             }))
-            .spacing(2)
-            .wrap();
-            profile = profile.push(images);
+            .spacing(2);
+            // At most 30 pt per image, so a wide dock keeps them small.
+            profile = profile.push(container(images).max_width(deltas.len() as f32 * 30.));
         } else if deltas.is_empty() {
             profile = profile.push(line("No path energy profile was saved.", Tone::Muted));
         }

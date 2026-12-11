@@ -1,4 +1,4 @@
-//! The xTB results palette: docked in the inspector or above the status
+//! The calculation results palette: docked in the inspector or above the status
 //! bar, with result tabs, the stale banner, energy labels,
 //! "Saved in file" and the large-results question on Save.
 use super::level::Level;

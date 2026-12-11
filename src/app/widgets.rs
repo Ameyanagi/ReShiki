@@ -24,6 +24,9 @@ pub(in crate::app) const SLIDER_ROW_MIN_WIDTH: f32 =
 pub(in crate::app) enum Fit {
     /// Each segment as wide as its label.
     Compact,
+    /// [`Fit::Compact`] with tighter padding, for many options in a narrow
+    /// panel.
+    Dense,
     /// The track fills the width and its segments share it equally.
     Fill,
 }
@@ -83,7 +86,10 @@ impl<'a> Segment<'a> {
             },
         )
         .checked(self.selected)
-        .padding(if fill { [4, 6] } else { [4, 10] })
+        .padding(match fit {
+            Fit::Compact => [4, 10],
+            Fit::Fill | Fit::Dense => [4, 6],
+        })
         .width(if fill { Length::Fill } else { Length::Shrink })
         .style(segment(self.selected))
         .on_press_maybe(self.message);
@@ -113,9 +119,10 @@ pub(in crate::app) fn track<'a>(
 ) -> Element<'a, Message> {
     container(options)
         .padding(2)
-        .width(match fit {
-            Fit::Compact => Length::Shrink,
-            Fit::Fill => Length::Fill,
+        .width(if fit == Fit::Fill {
+            Length::Fill
+        } else {
+            Length::Shrink
         })
         .style(segment_track)
         .into()

@@ -352,10 +352,16 @@ impl App {
         if stacked_stereo {
             headers.pop();
         }
+        // Every fixed column is a number, right-aligned; Stereo fills the rest.
         let cell = |content: String, width: Length| {
             text(content)
                 .size(12)
                 .width(width)
+                .align_x(if width == Length::Fill {
+                    Alignment::Start
+                } else {
+                    Alignment::End
+                })
                 .wrapping(text::Wrapping::None)
         };
         let header = row(headers

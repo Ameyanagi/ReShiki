@@ -82,8 +82,12 @@ pub(super) fn mode_list<'a>(
     let header = |label| text(label).size(11).style(muted_text);
     list = list.push(
         row![
-            header("cm⁻¹").width(FREQUENCY_WIDTH),
-            header("IR (km/mol)").width(INTENSITY_WIDTH),
+            header("cm⁻¹")
+                .width(FREQUENCY_WIDTH)
+                .align_x(Alignment::End),
+            header("IR (km/mol)")
+                .width(INTENSITY_WIDTH)
+                .align_x(Alignment::End),
             header("Motion"),
         ]
         .spacing(6)
@@ -134,9 +138,10 @@ pub(super) fn mode_list<'a>(
                         mode_id(index),
                         label,
                         row![
-                            cell(band).width(FREQUENCY_WIDTH),
+                            cell(band).width(FREQUENCY_WIDTH).align_x(Alignment::End),
                             cell(ir.map_or_else(|| "—".into(), |ir| format!("{ir:.0}")))
-                                .width(INTENSITY_WIDTH),
+                                .width(INTENSITY_WIDTH)
+                                .align_x(Alignment::End),
                             cell(if recomputing { "…" } else { motion }.into()),
                         ]
                         .spacing(6)

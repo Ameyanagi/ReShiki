@@ -1,5 +1,5 @@
-//! The results palette's widgets: headline, key numbers, the stale banner,
-//! the result tabs, and the footer with file sizes.
+//! The calculation results palette's widgets: the header with its tabs, the
+//! Summary's key numbers, the stale banner, and the footer with file sizes.
 use super::super::level::Level;
 use super::super::results::{self, View};
 use super::super::tone::{Tone, line};
@@ -9,11 +9,12 @@ use super::{Action, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::inspector::card;
 use crate::app::popover::popover;
+use crate::app::widgets::{Fit, Segment, track};
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, panel};
 use crate::app::{App, Message};
 use iced::widget::{
-    Column, Space, button, canvas, checkbox, column, container, responsive, row, scrollable, text,
-    tooltip,
+    Column, Row, Space, button, canvas, checkbox, column, container, responsive, row, scrollable,
+    text, tooltip,
 };
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 
@@ -22,6 +23,8 @@ const CONFORMER_FOOTER_WRAP_WIDTH: f32 = 900.;
 /// Failure details and the previous result scroll within this height.
 const DETAILS_HEIGHT: f32 = 150.;
 const LABEL_WIDTH: f32 = 130.;
+/// Room for a right-aligned key number such as "-5.070544 Eh".
+const METRIC_WIDTH: f32 = 104.;
 
 /// The selected tab can be absent from another molecule's result.
 pub(super) fn effective_view(selected: View, available: &[View]) -> View {
@@ -84,27 +87,62 @@ impl App {
 
 message_from!(Action, |action| Message::Xtb(XtbAction::Palette(action)));
 
+/// An icon-only dock command: `label` is its tooltip, `name` its accessible name.
 fn header_command(
     id: &'static str,
-    (icon, label, hint): (Icon, &'static str, &'static str),
+    (icon, label, name): (Icon, &'static str, &'static str),
     action: Action,
     expanded: Option<bool>,
-    compact: bool,
 ) -> Element<'static, Message> {
-    let content = row![
-        canvas(Glyph(icon, true)).width(24).height(24),
-        (!compact).then(|| text(label).size(12)),
-    ]
-    .spacing(2)
-    .align_y(Alignment::Center);
-    let mut button = reshiki::accessibility::button(id, hint, content)
-        .padding([2, 5])
-        .style(crate::appearance::secondary)
-        .on_press(action.into());
+    let mut button =
+        reshiki::accessibility::button(id, name, canvas(Glyph(icon, true)).width(24).height(24))
+            .padding([2, 5])
+            .style(crate::appearance::secondary)
+            .on_press(action.into());
     if let Some(expanded) = expanded {
         button = button.expanded(expanded);
     }
-    hover_hint(button, hint, tooltip::Position::Bottom).into()
+    hover_hint(button, label, tooltip::Position::Bottom).into()
+}
+
+/// The result tabs in one recessed track, wrapping inside it when narrow.
+fn result_tabs(views: Vec<View>, view: View) -> Element<'static, Message> {
+    track(
+        Row::with_children(views.into_iter().map(|choice| {
+            Segment::new(
+                format!("xtb-results-{}", choice.name().to_lowercase()),
+                choice.name(),
+                choice == view,
+                Some(Action::View(choice).into()),
+            )
+            .name(format!("{} tab", choice.name()))
+            .view(Fit::Dense)
+        }))
+        .spacing(2)
+        .wrap()
+        .vertical_spacing(2),
+        Fit::Compact,
+    )
+}
+
+/// The outcome and method under the title; the semi-empirical caveat waits
+/// behind ℹ.
+fn subtitle<'a>(shown: &Shown<'_>, caveat: Option<String>) -> Element<'a, Message> {
+    let headline = text(results::headline(&shown.stored.result, shown.frame))
+        .size(12)
+        .style(muted_text)
+        .wrapping(text::Wrapping::WordOrGlyph);
+    row![headline]
+        .push(caveat.map(|caveat| {
+            hover_hint(
+                text("ℹ").size(12).style(muted_text),
+                caveat,
+                tooltip::Position::Bottom,
+            )
+        }))
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into()
 }
 
 /// A checkbox whose label can change, such as "Keep full results (+84 KB)".
@@ -236,53 +274,93 @@ impl App {
         if !self.tab.xtb.palette.open {
             return None;
         }
-        let collapsed = self.tab.xtb.palette.collapsed && !inspector;
-        if self.xtb_scheme_palette_visible() {
-            let header = self.xtb_palette_header(
-                "Reaction scheme".into(),
-                vec![View::Path],
-                View::Path,
-                inspector,
-            );
+        if let Some(content) = self.xtb_palette_progress(inspector) {
+            return Some((content, None));
+        }
+        let shown = self.xtb_shown();
+        let arrow = self.xtb_palette_arrow(shown.as_ref());
+        let failed = self.xtb_palette_failure(arrow);
+        let title = results::title(self.xtb_palette_name(shown.as_ref(), arrow).as_deref());
+        if let Some(failed) = failed.filter(|failed| failed.ts().is_none() || shown.is_none()) {
+            let views = self
+                .tab
+                .xtb
+                .palette
+                .reaction_energy
+                .map_or_else(Vec::new, |_| vec![View::Reaction, View::Summary]);
+            let header = self.xtb_palette_header(title, None, views, View::Summary, inspector);
             return Some((
-                if collapsed {
-                    header
-                } else {
-                    let path = self.xtb_discovered_path(PathSource::Scheme, inspector);
-                    let body = if inspector {
-                        path
-                    } else {
-                        scrollable(path).height(Length::Fill).into()
-                    };
-                    column![header, body].spacing(8).into()
-                },
+                self.xtb_palette_shell(header, inspector, true, || {
+                    column![self.xtb_failure_card(failed, inspector)]
+                        .extend(self.xtb_previous_result(failed, inspector))
+                        .spacing(8)
+                        .into()
+                }),
                 None,
+            ));
+        }
+        let Some(shown) = shown else {
+            if arrow.is_some() {
+                return None;
+            }
+            let header = self.xtb_palette_header(title, None, vec![], View::Summary, inspector);
+            return Some((
+                self.xtb_palette_shell(header, inspector, false, || {
+                    line(
+                        "No calculation result for the selected molecule yet.",
+                        Tone::Muted,
+                    )
+                }),
+                None,
+            ));
+        };
+        self.xtb_result_palette(shown, failed, title, inspector)
+    }
+
+    /// The header alone while the bottom dock is collapsed; otherwise `body`
+    /// under it, scrolling in the bottom dock when `scrolls`.
+    fn xtb_palette_shell<'a>(
+        &'a self,
+        header: Element<'a, Message>,
+        inspector: bool,
+        scrolls: bool,
+        body: impl FnOnce() -> Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        if !inspector && self.tab.xtb.palette.collapsed {
+            return header;
+        }
+        let body = body();
+        let body = if scrolls && !inspector {
+            scrollable(body).height(Length::Fill).into()
+        } else {
+            body
+        };
+        column![header, body].spacing(8).into()
+    }
+
+    /// What the palette shows before a result: a reaction scheme, a scan or
+    /// search in progress, or a reaction's energy.
+    fn xtb_palette_progress(&self, inspector: bool) -> Option<Element<'_, Message>> {
+        let path_header = |title: String| {
+            self.xtb_palette_header(title, None, vec![View::Path], View::Path, inspector)
+        };
+        if self.xtb_scheme_palette_visible() {
+            return Some(self.xtb_palette_shell(
+                path_header("Reaction scheme".into()),
+                inspector,
+                true,
+                || self.xtb_discovered_path(PathSource::Scheme, inspector),
             ));
         }
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         if let Some(progress) = self.xtb_scan_progress() {
-            let header = self.xtb_palette_header(
-                "Orbitals along the path".into(),
-                vec![View::Path],
-                View::Path,
+            return Some(self.xtb_palette_shell(
+                path_header("Orbitals along the path".into()),
                 inspector,
-            );
-            return Some((
-                if collapsed {
-                    header
-                } else {
-                    column![header, progress].spacing(8).into()
-                },
-                None,
+                false,
+                || progress,
             ));
         }
-        let drawing_name = || {
-            self.tab
-                .path
-                .as_deref()?
-                .file_stem()
-                .map(|name| name.to_string_lossy().into_owned())
-        };
         if let Some(live) = self.xtb_palette_live_ts() {
             let saved = live
                 .request
@@ -290,71 +368,52 @@ impl App {
                 .as_deref()
                 .unwrap_or(&live.request.context.title);
             let title = results::title(Some(results::single_reaction_title(saved)));
-            let header = self.xtb_palette_header(title, vec![View::Path], View::Path, inspector);
-            let progress = row![
-                container(line(live.line(), Tone::Muted)).width(Length::Fill),
-                accessible_command(
-                    "xtb-path-cancel",
-                    "Cancel transition-state search",
-                    "Cancel"
-                )
-                .on_press(Message::Xtb(XtbAction::Cancel)),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-            return Some((
-                if collapsed {
-                    header
-                } else {
+            return Some(
+                self.xtb_palette_shell(path_header(title), inspector, false, || {
+                    let progress = row![
+                        container(line(live.line(), Tone::Muted)).width(Length::Fill),
+                        accessible_command(
+                            "xtb-path-cancel",
+                            "Cancel transition-state search",
+                            "Cancel"
+                        )
+                        .on_press(Message::Xtb(XtbAction::Cancel)),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center);
                     let path = if live.energies.is_empty() {
                         line("Path appears after the first iteration", Tone::Muted)
+                    } else if inspector {
+                        self.xtb_ts_live_path(live)
                     } else {
-                        let chart = self.xtb_ts_live_path(live);
-                        if inspector {
-                            chart
-                        } else {
-                            scrollable(chart).height(Length::Fill).into()
-                        }
+                        scrollable(self.xtb_ts_live_path(live))
+                            .height(Length::Fill)
+                            .into()
                     };
-                    column![header, progress, path].spacing(8).into()
-                },
-                None,
-            ));
+                    column![progress, path].spacing(8).into()
+                }),
+            );
         }
-        if self.tab.xtb.palette.view == View::Reaction
-            && let Some((arrow, level)) = self.tab.xtb.palette.reaction_energy
-        {
-            let mut views = vec![View::Reaction];
-            if let Some((_, shown)) = self.xtb_palette_result() {
-                views.extend(View::available(&shown.result));
-            }
-            let title = self.xtb_reaction_label(arrow).title();
-            let header = self.xtb_palette_header(title, views, View::Reaction, inspector);
-            return Some((
-                if collapsed {
-                    header
-                } else {
-                    let body = self.xtb_reaction_energy_results(arrow, level);
-                    let body = if inspector {
-                        body
-                    } else {
-                        scrollable(body).height(Length::Fill).into()
-                    };
-                    column![header, body].spacing(8).into()
-                },
-                None,
-            ));
+        let palette = &self.tab.xtb.palette;
+        let (arrow, level) = palette
+            .reaction_energy
+            .filter(|_| palette.view == View::Reaction)?;
+        let mut views = vec![View::Reaction];
+        if let Some((_, shown)) = self.xtb_palette_result() {
+            views.extend(View::available(&shown.result));
         }
-        let shown = self.xtb_shown();
-        let arrow = self.xtb_palette_arrow(shown.as_ref());
-        let failed = self.xtb_palette_failure(arrow);
-        let result_formula = || {
-            shown
-                .as_ref()
-                .map(|shown| state::display_formula(&shown.frame.numbers))
-        };
-        let name = if let Some(shown) = shown.as_ref().filter(|shown| shown.stale) {
-            super::ts::saved_search(&shown.stored.result)
+        let title = self.xtb_reaction_label(arrow).title();
+        let header = self.xtb_palette_header(title, None, views, View::Reaction, inspector);
+        Some(self.xtb_palette_shell(header, inspector, true, || {
+            self.xtb_reaction_energy_results(arrow, level)
+        }))
+    }
+
+    /// The name after "Results ·": the reaction, molecule, drawing or formula.
+    fn xtb_palette_name(&self, shown: Option<&Shown<'_>>, arrow: Option<u64>) -> Option<String> {
+        let formula = || shown.map(|shown| state::display_formula(&shown.frame.numbers));
+        if let Some(shown) = shown.filter(|shown| shown.stale) {
+            return super::ts::saved_search(&shown.stored.result)
                 .and_then(|search| search.context.as_ref())
                 .map(|context| {
                     let ends = shown.stored.result.endpoints.map_or([None; 2], |ends| {
@@ -363,89 +422,70 @@ impl App {
                     });
                     results::display_saved_reaction_title(&context.title, ends)
                 })
-                .or_else(result_formula)
-        } else {
-            arrow
-                .and_then(|arrow| self.xtb_reaction_label(arrow).distinct_title())
-                .or_else(|| {
-                    let shown = shown.as_ref()?;
-                    let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
-                    super::ts::card::molecule_name(&self.tab.doc, &atoms)
-                        .or_else(|| self.xtb_existing_molecule_name(&atoms))
-                        .map(str::to_owned)
-                })
-                .or_else(drawing_name)
-                .or_else(result_formula)
-        };
-        let title = results::title(name.as_deref());
-        if let Some(failed) = failed.filter(|failed| failed.ts().is_none() || shown.is_none()) {
-            let views = self
-                .tab
-                .xtb
-                .palette
-                .reaction_energy
-                .map_or_else(Vec::new, |_| vec![View::Reaction, View::Summary]);
-            let header = self.xtb_palette_header(title, views, View::Summary, inspector);
-            return Some((
-                if collapsed {
-                    header
-                } else {
-                    {
-                        let card = column![self.xtb_failure_card(failed, inspector)]
-                            .extend(self.xtb_previous_result(failed, inspector))
-                            .spacing(8);
-                        let card: Element<'_, Message> = if inspector {
-                            card.into()
-                        } else {
-                            scrollable(card).height(Length::Fill).into()
-                        };
-                        column![header, card].spacing(8).into()
-                    }
-                },
-                None,
-            ));
+                .or_else(formula);
         }
-        let Some(shown) = shown else {
-            if arrow.is_some() {
-                return None;
-            }
-            let header = self.xtb_palette_header(title, vec![], View::Summary, inspector);
-            return Some((
-                if collapsed {
-                    header
-                } else {
-                    column![
-                        header,
-                        line("No xTB result for the selected molecule yet.", Tone::Muted),
-                    ]
-                    .spacing(8)
-                    .into()
-                },
-                None,
-            ));
-        };
+        arrow
+            .and_then(|arrow| self.xtb_reaction_label(arrow).distinct_title())
+            .or_else(|| {
+                let atoms: Vec<_> = shown?.atoms.iter().flatten().copied().collect();
+                super::ts::card::molecule_name(&self.tab.doc, &atoms)
+                    .or_else(|| self.xtb_existing_molecule_name(&atoms))
+                    .map(str::to_owned)
+            })
+            .or_else(|| {
+                self.tab
+                    .path
+                    .as_deref()?
+                    .file_stem()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .or_else(formula)
+    }
+
+    /// A result with its tabs: the fixed header, the scrolling tab body and
+    /// the footer.
+    fn xtb_result_palette<'a>(
+        &'a self,
+        shown: Shown<'a>,
+        failed: Option<&'a Failed>,
+        title: String,
+        inspector: bool,
+    ) -> Option<(Element<'a, Message>, Option<Element<'a, Message>>)> {
         let palette = &self.tab.xtb.palette;
-        let mut views = View::available(&shown.stored.result);
+        let result = &shown.stored.result;
+        let mut views = View::available(result);
         if palette.reaction_energy.is_some() {
             views.insert(0, View::Reaction);
         }
         let view = effective_view(palette.view, &views);
-        let header = self.xtb_palette_header(title, views, view, inspector);
-        if collapsed {
+        // xTB's caveat waits behind ℹ; an ML potential says where each
+        // property came from, so that stays in view.
+        let caveat = matches!(result.settings, reshiki::qcdata::Settings::Xtb(_))
+            .then(|| results::limitations(result));
+        let (hint, provenance) = match caveat {
+            Some(caveat) if caveat == results::LIMITATIONS => (Some(caveat), None),
+            caveat => (None, caveat),
+        };
+        // The Path tab draws its own outcome.
+        let subtitle = (view != View::Path).then(|| subtitle(&shown, hint));
+        let header = self.xtb_palette_header(title, subtitle, views, view, inspector);
+        if !inspector && palette.collapsed {
             return Some((header, None));
         }
 
         // A failed rerun stays above the scrolling body, before its previous result.
         let mut dock = column![header].spacing(4);
-        if let Some(switch) = self.xtb_path_switch(&shown) {
-            dock = dock.push(switch);
+        let scan = super::ts::wh::is_scan(result);
+        // The Path tab's profile controls carry the path switch in their row.
+        let profile_controls =
+            view == View::Path && !scan && !(inspector && self.xtb_single_path_for(result));
+        if !profile_controls {
+            dock = dock.extend(self.xtb_path_switch(&shown));
         }
         if let Some(failed) = failed.filter(|failed| failed.ts().is_some()) {
-            dock = dock.push(self.xtb_failure_card(failed, inspector));
-            dock = dock.push(line(
-                results::previous_result(&shown.stored.result),
-                Tone::Muted,
-            ));
+            dock = dock
+                .push(self.xtb_failure_card(failed, inspector))
+                .push(line(results::previous_result(result), Tone::Muted));
         }
         let mut esp_model = None;
         if view == View::Summary {
@@ -459,36 +499,18 @@ impl App {
                 .extend(progress);
         }
         let mut content = column![].spacing(4);
-        if view != View::Path {
-            content =
-                content.push(text(results::headline(&shown.stored.result, shown.frame)).size(12));
-        }
-        // The Conformers table lists every energy; its rows need the room, as
-        // the docked UV-Vis chart needs it for its axes.
-        if !matches!(view, View::Conformers | View::Path) && (inspector || view != View::UvVis) {
-            content = content.extend(key_tiles(&shown, inspector, false));
-        }
-        // Method caveat applies to xTB and ML potential results, not imported files.
         if view != View::Path
-            && matches!(
-                shown.stored.result.settings,
-                reshiki::qcdata::Settings::Xtb(_)
-            )
+            && let Some(provenance) = provenance
         {
-            content = content.push(line(
-                results::limitations(&shown.stored.result),
-                Tone::Muted,
-            ));
+            content = content.push(line(provenance, Tone::Muted));
         }
         if shown.stale {
             content = content.push(self.xtb_stale_banner(&shown));
         }
-        if let Some(warning) = results::warning(&shown.stored.result, shown.info) {
+        if let Some(warning) = results::warning(result, shown.info) {
             content = content.push(alert(true, warning.into(), String::new(), vec![]));
         }
-        if let Some(warning) =
-            results::structure_warning(&shown.stored.result, shown.input, shown.frame)
-        {
+        if let Some(warning) = results::structure_warning(result, shown.input, shown.frame) {
             content = content.push(alert(true, warning, String::new(), vec![]));
         }
         // Play and the slider never scroll away.
@@ -500,12 +522,10 @@ impl App {
             View::Steps => self.xtb_steps(&shown, inspector),
             View::Orbitals => self.xtb_orbitals_tab(inspector),
             View::Conformers => self.xtb_conformers_tab(&shown, inspector),
-            View::Path if self.xtb_single_path_for(&shown.stored.result) => {
+            View::Path if self.xtb_single_path_for(result) => {
                 self.xtb_discovered_path(PathSource::Single, inspector)
             }
-            View::Path if super::ts::wh::is_scan(&shown.stored.result) => {
-                self.xtb_scan_path(&shown, inspector)
-            }
+            View::Path if scan => self.xtb_scan_path(&shown, inspector),
             View::Path => {
                 transport = self.xtb_irc_transport(&shown);
                 self.xtb_ts_path(&shown, inspector)
@@ -513,125 +533,93 @@ impl App {
             View::Log => log(&shown, &shown.method(), self.appearance.energy_unit),
         };
         content = content.push(container(body).padding([6, 0]));
-        let middle: Element<'_, Message> = if inspector {
-            content.into()
-        } else {
-            crate::app::widgets::padded_scrollable(content)
-                .id("xtb-results-body")
-                .height(Length::Fill)
-                .into()
-        };
-        let footer = if inspector {
-            self.xtb_footer(&shown, view, None, esp_model)
-        } else {
-            responsive(move |size| self.xtb_footer(&shown, view, Some(size.width), esp_model))
-                .height(Length::Shrink)
-                .into()
-        };
         if inspector {
-            return Some((dock.push(middle).push(footer).into(), transport));
+            let footer = self.xtb_footer(&shown, view, None, esp_model);
+            return Some((dock.push(content).push(footer).into(), transport));
         }
+        let middle = crate::app::widgets::padded_scrollable(content)
+            .id("xtb-results-body")
+            .height(Length::Fill);
+        let footer =
+            responsive(move |size| self.xtb_footer(&shown, view, Some(size.width), esp_model))
+                .height(Length::Shrink);
         Some((
             dock.push(middle).extend(transport).push(footer).into(),
             None,
         ))
     }
 
-    /// The result title, tabs with `view` chosen, and dock commands.
-    pub(in crate::app::xtb) fn xtb_palette_header(
+    /// The result title with icon-only dock commands on its row, an optional
+    /// subtitle, then the tabs with `view` chosen. Collapsed, all on one row.
+    pub(in crate::app::xtb) fn xtb_palette_header<'a>(
         &self,
         title: String,
+        subtitle: Option<Element<'a, Message>>,
         views: Vec<View>,
         view: View,
         inspector: bool,
-    ) -> Element<'_, Message> {
-        let compact = !inspector && self.tab.xtb.palette.collapsed;
-        let has_tabs = !views.is_empty();
-        let tabs = row(views.into_iter().map(|choice| {
-            let active = choice == view;
-            reshiki::accessibility::button(
-                format!("xtb-results-{}", choice.name().to_lowercase()),
-                format!("{} tab", choice.name()),
-                text(choice.name()).size(12),
-            )
-            .padding([5, 10])
-            .checked(active)
-            .style(control(active))
-            .on_press(Action::View(choice).into())
-            .into()
-        }))
-        .spacing(4);
-        let dock = header_command(
+    ) -> Element<'a, Message> {
+        let collapsed = !inspector && self.tab.xtb.palette.collapsed;
+        let tabs = (!views.is_empty()).then(|| result_tabs(views, view));
+        let mut commands = row![header_command(
             "xtb-results-dock",
             if inspector {
                 (
                     Icon::DockBottom,
                     "Dock bottom",
-                    "Dock the xTB results at the bottom",
+                    "Dock the calculation results at the bottom",
                 )
             } else {
                 (
                     Icon::DockRight,
                     "Dock right",
-                    "Dock the xTB results in the right inspector",
+                    "Dock the calculation results in the right inspector",
                 )
             },
             Action::Dock,
             None,
-            compact,
-        );
-        let mut actions = row([dock]).spacing(4);
+        )]
+        .spacing(2);
         if !inspector {
-            actions = actions.push(header_command(
+            commands = commands.push(header_command(
                 "xtb-results-collapse",
-                if compact {
-                    (Icon::ChevronUp, "Expand", "Expand the xTB results")
+                if collapsed {
+                    (Icon::ChevronUp, "Expand", "Expand the calculation results")
                 } else {
-                    (Icon::ChevronDown, "Collapse", "Collapse the xTB results")
+                    (
+                        Icon::ChevronDown,
+                        "Collapse",
+                        "Collapse the calculation results",
+                    )
                 },
                 Action::Collapse,
-                Some(!compact),
-                compact,
+                Some(!collapsed),
             ));
         }
-        actions = actions.push(header_command(
+        commands = commands.push(header_command(
             "xtb-results-close",
-            (Icon::Close, "Close", "Close the xTB results"),
+            (Icon::Close, "Close", "Close the calculation results"),
             Action::Close,
             None,
-            compact,
         ));
-        if compact {
+        if collapsed {
             let title = container(text(title).size(13).wrapping(text::Wrapping::None))
                 .width(Length::Fill)
                 .clip(true);
-            return row![title, has_tabs.then_some(tabs), actions]
+            return row![title, tabs, commands]
                 .spacing(6)
                 .align_y(Alignment::Center)
                 .into();
         }
-        // The narrow inspector gives a long title, such as two IUPAC names, its own
-        // full-width line below the commands, where it can wrap without overlap.
+        // A long title, such as two IUPAC names, wraps beside the commands.
         let title = text(title)
             .size(13)
             .width(Length::Fill)
             .wrapping(text::Wrapping::WordOrGlyph);
-        let heading: Element<'_, Message> = if inspector {
-            column![
-                row![Space::new().width(Length::Fill), actions].align_y(Alignment::Center),
-                title
-            ]
-            .spacing(4)
-            .into()
-        } else {
-            row![title, actions]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .into()
-        };
-        column![heading]
-            .extend(has_tabs.then(|| tabs.wrap().vertical_spacing(4).into()))
-            .spacing(6)
+        column![row![title, commands].spacing(6).align_y(Alignment::Center)]
+            .push(subtitle)
+            .push(tabs.map(|tabs| container(tabs).padding(iced::Padding::ZERO.top(4))))
+            .spacing(2)
             .into()
     }
 
@@ -828,10 +816,9 @@ impl App {
             let body = column![
                 text(results::headline(&shown.stored.result, shown.frame))
                     .size(12)
-                    .style(greyed(true))
+                    .style(greyed(true)),
+                summary(&shown, inspector, true),
             ]
-            .extend(key_tiles(&shown, inspector, true))
-            .push(summary(&shown, inspector, true))
             .spacing(6);
             previous = if inspector {
                 previous.push(body)
@@ -1331,54 +1318,47 @@ pub(in crate::app::xtb) fn alert<'a>(
     card.into()
 }
 
-/// Small tiles for the numbers available in this result.
-fn key_tiles<'a>(
-    shown: &Shown<'a>,
-    inspector: bool,
-    previous: bool,
-) -> Option<Element<'a, Message>> {
-    let numbers = results::key_numbers(&shown.stored.result, shown.info);
-    if numbers.is_empty() {
-        return None;
-    }
-    let stale = shown.stale || previous;
-    let tiles = row(numbers.into_iter().map(|(label, value)| {
-        container(
-            text(format!("{label} {value}"))
-                .size(12)
-                .style(greyed(stale)),
-        )
-        .padding([4, 8])
-        .style(panel)
-        .into()
-    }))
-    .spacing(6);
-    Some(if inspector {
-        tiles.wrap().vertical_spacing(4).into()
-    } else {
-        tiles.into()
-    })
-}
-
-/// Label and value rows: two columns at the bottom, one in the inspector.
+/// Label and value rows, the key numbers first with their values
+/// right-aligned: two columns at the bottom, one in the inspector.
 fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a, Message> {
-    let rows = results::summary_grid_rows(&shown.stored.result, shown.input, shown.frame);
+    let result = &shown.stored.result;
+    let stale = shown.stale || previous;
     let label_width = if inspector { 104. } else { LABEL_WIDTH };
-    let column_of = |rows: &[(String, String)]| {
-        Column::with_children(rows.iter().map(|(label, content)| {
+    let label = move |label: String| {
+        text(label)
+            .size(12)
+            .style(move |theme| {
+                if previous {
+                    greyed(true)(theme)
+                } else {
+                    muted_text(theme)
+                }
+            })
+            .width(label_width)
+    };
+    let metrics = Column::with_children(results::key_numbers(result, shown.info).into_iter().map(
+        |(name, value)| {
             row![
-                text(label.clone())
+                label(name.into()),
+                text(value)
                     .size(12)
-                    .style(move |theme| if previous {
-                        greyed(true)(theme)
-                    } else {
-                        muted_text(theme)
-                    })
-                    .width(label_width),
+                    .width(METRIC_WIDTH)
+                    .align_x(Alignment::End)
+                    .style(greyed(stale)),
+            ]
+            .spacing(8)
+            .into()
+        },
+    ))
+    .spacing(6);
+    let column_of = |rows: &[(String, String)]| {
+        Column::with_children(rows.iter().map(|(name, content)| {
+            row![
+                label(name.clone()),
                 text(content.clone())
                     .size(12)
                     .width(Length::Fill)
-                    .style(greyed(shown.stale || previous)),
+                    .style(greyed(stale)),
             ]
             .spacing(8)
             .into()
@@ -1386,20 +1366,19 @@ fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a
         .spacing(6)
         .width(Length::Fill)
     };
+    let rows = results::summary_grid_rows(result, shown.input, shown.frame);
     let tables = (!previous).then(|| tables(shown, inspector)).flatten();
     if inspector {
-        let mut body = column![column_of(&rows)].spacing(12);
-        if let Some(tables) = tables {
-            body = body.push(tables);
-        }
-        return body.into();
+        return column![metrics, column_of(&rows)]
+            .extend(tables)
+            .spacing(12)
+            .into();
     }
     let (left, right) = rows.split_at(rows.len().div_ceil(2));
-    let mut body = row![column_of(left), column_of(right)].spacing(24);
-    if let Some(tables) = tables {
-        body = body.push(tables);
-    }
-    body.into()
+    row![metrics, column_of(left), column_of(right)]
+        .extend(tables)
+        .spacing(24)
+        .into()
 }
 
 /// Bond orders and orbital levels as small two-column tables.
@@ -1413,7 +1392,11 @@ fn tables<'a>(shown: &Shown<'a>, inspector: bool) -> Option<Element<'a, Message>
         for (index, (name, value)) in rows.into_iter().enumerate() {
             let line = row![
                 text(name).size(12).width(72).style(greyed(shown.stale)),
-                text(value).size(12).style(greyed(shown.stale)),
+                text(value)
+                    .size(12)
+                    .width(72)
+                    .align_x(Alignment::End)
+                    .style(greyed(shown.stale)),
             ]
             .spacing(8);
             let line: Element<'a, Message> = match bonds.get(index) {
