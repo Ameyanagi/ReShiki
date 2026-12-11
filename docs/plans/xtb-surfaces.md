@@ -841,9 +841,11 @@ A computed (xTB) ESP's legend is **Auto**, each surface's own range shown
 read-only, or **Fixed**: ± a typed kcal/mol or 25 / 50 / 75. The scale lives
 only in the document, as the `esp.limit` of every shown computed ESP, so
 molecules compare on one scale: Auto ↔ Fixed and a new Fixed value edit all
-of them as one Undo step (typing continues one step), a surface placed later
-joins the Fixed range the others share, and Undo and Redo keep every legend
-and the inspector's mode and value in agreement. A standalone `.cube` ESP in
+of them, and their placed ESP panels (captioned "ESP"), as one Undo step
+(typing continues one step; Fixed while Fixed is no edit), a surface placed
+later joins the Fixed range the others share, and Undo and Redo keep every
+legend and the inspector's mode and value in agreement. The field's
+unfinished text belongs to its drawing's tab. A standalone `.cube` ESP in
 atomic units keeps its own range slider and **Auto range**.
 
 The inspector's Summary sets its numbers (Energy, Gap, Dipole) in one aligned

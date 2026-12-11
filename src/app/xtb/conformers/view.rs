@@ -266,7 +266,10 @@ impl App {
                         on(Action::Window)
                     ))
                     .width(70),
-                    line("kcal/\u{2060}mol above the lowest start", Tone::Muted),
+                    line(
+                        format!("{} above the lowest start", state::unit("kcal/mol")),
+                        Tone::Muted
+                    ),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),

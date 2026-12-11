@@ -1170,28 +1170,17 @@ impl App {
         preview: Option<&Reaction>,
     ) -> Column<'a, Message> {
         let doc = &self.tab.doc;
-        let &Card {
-            arrow,
-            ref label,
-            ref answer,
-            ref barrier_refusal,
-            search,
-            live,
-            idle,
-            barrier,
-            unreliable,
-            ..
-        } = card;
+        let (arrow, search, idle) = (card.arrow, card.search, card.idle);
         let ReactionAnswer {
             result,
             stale,
             ref batch,
             ref other_levels,
             ..
-        } = *answer;
+        } = card.answer;
         if let Some(result) = result {
             let mut actions = row![].spacing(5);
-            if !unreliable {
+            if !card.unreliable {
                 actions = actions
                     .push(
                         accessible_command(
@@ -1232,8 +1221,7 @@ impl App {
             if xtb::available()
                 && view::is_gfn2(result)
                 && search.is_some()
-                && answer
-                    .presentation
+                && (card.answer.presentation)
                     .as_ref()
                     .is_some_and(|view| view.reliable())
             {
@@ -1256,7 +1244,7 @@ impl App {
             );
         }
 
-        if barrier.is_some()
+        if card.barrier.is_some()
             && search.is_some_and(|search| search.free_energy)
             && let Some(reason) = result.and_then(|result| view::barrier_gibbs_unavailable(result))
         {
@@ -1288,10 +1276,10 @@ impl App {
         }
 
         let dock_controls = self.xtb_live_path_controls_visible();
-        content = content.push(self.xtb_reaction_progress(arrow, live, dock_controls));
+        content = content.push(self.xtb_reaction_progress(arrow, card.live, dock_controls));
         let supports_barrier = self.xtb_reaction_supports_barrier(arrow);
         if supports_barrier && let Some(reaction) = preview {
-            let note = self.xtb_target_stereo_note(reaction, label.shape());
+            let note = self.xtb_target_stereo_note(reaction, card.label.shape());
             content = content.push(note.map(|note| line(note, Tone::Muted)));
         }
         content
@@ -1300,9 +1288,9 @@ impl App {
             .push(horizontal_line())
             .push(self.xtb_reaction_setup(
                 idle,
-                live.is_some(),
+                card.live.is_some(),
                 supports_barrier,
-                barrier_refusal.is_some(),
+                card.barrier_refusal.is_some(),
             ))
     }
 

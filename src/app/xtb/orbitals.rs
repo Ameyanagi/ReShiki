@@ -1353,8 +1353,9 @@ impl App {
         self.error = false;
     }
 
-    /// Place what waited for `key`'s rows and has them, each as its own
-    /// Undo step. Picks the reply was asked for and lacks report; picks
+    /// Place what waited for `key`'s rows and has them: the panels as one
+    /// Undo step, a waiting MO diagram as another. Picks the reply was asked
+    /// for and lacks report; picks
     /// ticked since, or left out by another recomputation, wait for the next.
     fn xtb_orbital_finish_queued(&mut self, key: &str) {
         let Some(mut queued) = self.tab.xtb.orbitals.queued.take_if(|q| q.key == key) else {

@@ -3,7 +3,7 @@
 use super::super::{Action, Details, PathKind, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::popover::popover;
-use crate::app::widgets::{Fit, Reach, Segment, dense_segmented, segmented};
+use crate::app::widgets::{Fit, Segment, dense_segmented, segmented};
 use crate::app::workspace::{hover_hint, muted_text};
 use crate::app::xtb::results::{self, View};
 use crate::app::xtb::ts;
@@ -29,13 +29,10 @@ fn header_command(
     hover_hint(button, label, tooltip::Position::Bottom).into()
 }
 
-/// The result tabs' sideways scroller.
-pub(in crate::app::xtb::palette) const TABS: &str = "xtb-results-tabs";
-
-/// The result tabs in one recessed track, scrolled sideways when narrow.
-fn result_tabs(views: Vec<View>, view: View, reach: Reach) -> Element<'static, Message> {
+/// The result tabs in one recessed track, paged from `first` when narrow.
+fn result_tabs(views: Vec<View>, view: View, first: usize) -> Element<'static, Message> {
     dense_segmented(
-        TABS,
+        "xtb-results-tabs",
         views
             .into_iter()
             .map(|choice| {
@@ -48,9 +45,8 @@ fn result_tabs(views: Vec<View>, view: View, reach: Reach) -> Element<'static, M
                 .name(format!("{} tab", choice.name()))
             })
             .collect(),
-        reach,
-        |step| Action::ScrollTabs(step).into(),
-        |reach| Action::TabsScrolled(reach).into(),
+        first,
+        |first| Action::TabsPage(first).into(),
     )
 }
 

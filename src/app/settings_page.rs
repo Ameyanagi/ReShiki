@@ -1679,12 +1679,7 @@ pub(super) fn background_choices<'a>(
         };
         let paper = background.paper(custom);
         let content: Element<'a, Message> = if tiles {
-            // A short caption under each swatch says what it does.
-            let caption = match background {
-                Background::Transparent => "None",
-                _ => label,
-            };
-            column![swatch(paper, 26., 18.), text(caption).size(10)]
+            column![swatch(paper, 26., 18.), text(label).size(10)]
                 .spacing(2)
                 .align_x(Alignment::Center)
                 .width(Length::Fill)

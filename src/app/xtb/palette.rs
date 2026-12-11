@@ -57,10 +57,8 @@ pub(crate) enum Action {
     Details(Option<Details>),
     /// Unfold (true) or fold Summary's ESP controls.
     EspControls(bool),
-    /// Step the result tabs sideways by this many points.
-    ScrollTabs(f32),
-    /// The result tabs scrolled; how much further they go each way.
-    TabsScrolled(crate::app::widgets::Reach),
+    /// Show the narrow result tabs from this one.
+    TabsPage(usize),
     /// Save as `name` after the large-results question.
     SaveNamed(String),
     /// From a placed figure's Properties back to the result tab it came from.
@@ -144,8 +142,8 @@ pub(crate) struct Palette {
     details: Option<Details>,
     /// Summary's ESP controls are folded away.
     pub(super) esp_folded: bool,
-    /// How far the result tabs can scroll each way.
-    pub(super) tabs: crate::app::widgets::Reach,
+    /// The first result tab a narrow tab track shows.
+    pub(super) tabs: usize,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     /// The path headline this palette last wrote to the status line: the tag that
@@ -258,6 +256,7 @@ impl Palette {
         }
         if !same {
             self.clear_result();
+            self.tabs = 0;
             if let Some(index) = self
                 .ts_views
                 .iter()
@@ -954,16 +953,15 @@ impl App {
             let line = presentation.status_line(self.appearance.energy_unit);
             // A search without a barrier keeps the separated-species
             // reaction energy beside its outcome.
+            // The method leads the line once.
             let energy = match self.tab.xtb.palette.reaction_energy {
-                Some((arrow, Some(_))) if !presentation.reliable() => self.xtb_energy_status(arrow),
+                Some((arrow, Some(level))) if !presentation.reliable() => {
+                    self.xtb_energy_status(arrow, level.method.label() != presentation.method)
+                }
                 _ => None,
             };
-            // The method leads the line once.
             Some(match energy {
-                Some(energy) => format!(
-                    "{line} · {}",
-                    energy.replacen(&format!(" · {}", presentation.method), "", 1)
-                ),
+                Some(energy) => format!("{line} · {energy}"),
                 None => line,
             })
         } else {
@@ -1546,13 +1544,7 @@ impl App {
             }
             Action::Details(open) => self.tab.xtb.palette.details = open,
             Action::EspControls(open) => self.tab.xtb.palette.esp_folded = !open,
-            Action::TabsScrolled(reach) => self.tab.xtb.palette.tabs = reach,
-            Action::ScrollTabs(step) => {
-                return iced::widget::operation::scroll_by(
-                    view::header::TABS,
-                    iced::widget::scrollable::AbsoluteOffset { x: step, y: 0. },
-                );
-            }
+            Action::TabsPage(first) => self.tab.xtb.palette.tabs = first,
             Action::BackToResults => {
                 if let Some((result, view)) = self.xtb_back_target() {
                     self.xtb_open_view(&result, view);

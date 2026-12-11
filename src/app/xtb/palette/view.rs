@@ -58,16 +58,20 @@ impl App {
         let view = self.tab.xtb.palette.view;
         // The Path figure needs a taller budget for molecular thumbnails;
         // the middle still scrolls between the pinned header and footer.
+        // The budget follows the result's tabs, not the selected one, so the
+        // tab row stays put while switching tabs.
         let height = if collapsed {
             Length::Shrink
         } else {
-            let tall_uv_vis = view == View::UvVis
-                && !self.compact_inspector()
-                && self.xtb_uv_vis_stacks_in_dock();
+            let views = self
+                .xtb_shown()
+                .map_or_else(Vec::new, |shown| View::available(&shown.stored.result));
+            let has = |tab| view == tab || views.contains(&tab);
+            let tall_uv_vis =
+                has(View::UvVis) && !self.compact_inspector() && self.xtb_uv_vis_stacks_in_dock();
             Length::Fixed(if tall_uv_vis {
                 super::sizing::stacked_spectrum_dock_height(self.window_size.height)
-            } else if matches!(view, View::Path | View::Vibrations)
-                || self.xtb_scheme_palette_visible()
+            } else if has(View::Path) || has(View::Vibrations) || self.xtb_scheme_palette_visible()
             {
                 // A pinned transport sits under these bodies.
                 super::sizing::path_dock_height(self.window_size.height)
@@ -364,9 +368,10 @@ impl App {
         }
         // Play and the slider never scroll away.
         let mut transport = None;
+        let width = inspector.then(|| self.inspector_width());
         let body = match view {
-            View::Reaction => summary(&shown, inspector, false, None),
-            View::Summary => summary(&shown, inspector, false, Some(self.xtb_surfaces(&shown))),
+            View::Reaction => summary(&shown, width, false, None),
+            View::Summary => summary(&shown, width, false, Some(self.xtb_surfaces(&shown))),
             View::Vibrations => {
                 let (pinned, motion) = self.xtb_vibration_transport(&shown, inspector);
                 transport = Some(pinned);

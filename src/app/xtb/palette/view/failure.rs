@@ -122,7 +122,12 @@ impl App {
                 text(results::headline(&shown.stored.result, shown.frame))
                     .size(12)
                     .style(greyed(true)),
-                summary(&shown, inspector, true, None),
+                summary(
+                    &shown,
+                    inspector.then(|| self.inspector_width()),
+                    true,
+                    None
+                ),
             ]
             .spacing(6);
             previous = if inspector {

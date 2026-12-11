@@ -170,9 +170,6 @@ pub(crate) struct Window {
     pub(super) dock: palette::Dock,
     /// The tab whose path orbital surface is being built: one at a time.
     path_build: Option<crate::app::document_tab::TabId>,
-    /// The Fixed ESP range field's text, with the shared range it was typed
-    /// at: shown only while the document still holds that range.
-    pub(super) esp_range_draft: Option<(String, Option<f32>)>,
 }
 
 /// One document's run and the last outcome the card shows.
@@ -187,6 +184,9 @@ pub(crate) struct State {
     pub(super) palette: palette::Palette,
     pub(super) esp: Option<esp::Active>,
     pub(super) esp_notes: Vec<(esp::Rebuild, String)>,
+    /// The Fixed ESP range field's text, with the shared range it was typed
+    /// at: shown only while the document still holds that range.
+    pub(super) esp_range_draft: Option<(String, Option<f32>)>,
     conformer_stereo: std::cell::RefCell<conformers::CardStereo>,
     ts_card: ts::card::State,
     scheme: Option<ts::scheme::State>,

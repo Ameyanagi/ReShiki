@@ -62,7 +62,11 @@ impl App {
         };
         let mut rows = column![
             numbers(totals.energy, totals.gibbs, false),
-            line(totals.level.label(), Tone::Muted),
+            // Its own basis: the path's endpoints can be complexed.
+            line(
+                format!("{} · separated species", totals.level.label()),
+                Tone::Muted
+            ),
             self.xtb_place_profile_button(arrow, idle),
         ]
         .spacing(6);
@@ -171,17 +175,23 @@ impl App {
 }
 
 /// Label and value rows: at the bottom the key numbers, `surfaces` and two
-/// columns; in the inspector one column of numbers, then prose, `surfaces`
-/// and the tables.
+/// columns; in the inspector, of `inspector` width, one column of numbers,
+/// then prose, `surfaces` and the tables.
 pub(super) fn summary<'a>(
     shown: &Shown<'a>,
-    inspector: bool,
+    inspector: Option<f32>,
     previous: bool,
     surfaces: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let result = &shown.stored.result;
     let stale = shown.stale || previous;
-    let label_width = if inspector { 104. } else { LABEL_WIDTH };
+    // A narrow inspector gives its values the room to stay on two lines.
+    let label_width = match inspector {
+        Some(width) if width < 280. => 88.,
+        Some(_) => 104.,
+        None => LABEL_WIDTH,
+    };
+    let inspector = inspector.is_some();
     // One value column: numbers end at its right edge, prose reads from the
     // left, and a conversion such as ZPVE's kcal/mol sits quietly below.
     let column_of = move |rows: Vec<results::SummaryRow>| {

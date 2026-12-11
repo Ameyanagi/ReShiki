@@ -492,7 +492,7 @@ async fn reopens_the_surface_and_panel_pictures_before_rebuilding_the_same_field
         .count();
     assert_eq!(pictures, 2);
     let svg = reshiki::scene::svg(doc);
-    assert!(svg.contains(" kcal/mol") && svg.contains("Electron density"));
+    assert!(svg.contains(" kcal/mol") && svg.contains(">ESP</text>"));
     assert!(!reopened.dirty());
     let saved_before_rebuild = doc.current();
     let mut earlier = doc.clone();
@@ -1037,6 +1037,39 @@ async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
     edit(&mut app, index, cube::Edit::Scale(None));
     assert_eq!(limits(&app), auto);
     assert_eq!(inspector(&app), (Some(false), None));
+
+    // Fixed while Fixed keeps a typed range as it is: no edit, no Undo step.
+    edit(&mut app, index, cube::Edit::Scale(Some(50. / KCAL)));
+    let _ = app.update(Message::Cube(cube::Action::RangeText(index, "53.3".into())));
+    let (typed, revision) = (limits(&app), app.tab.revision);
+    ui.activate(&mut app, "xtb-cube.esp.range.fixed");
+    assert_eq!((limits(&app), app.tab.revision), (typed, revision));
+
+    // A placed ESP panel follows the shared scale, captioned for its colours.
+    edit(&mut app, index, cube::Edit::Panel);
+    edit(&mut app, index, cube::Edit::Scale(Some(25. / KCAL)));
+    let model = &app.tab.doc.models[index];
+    let panel = &model.volume.as_ref().unwrap().panels[0];
+    assert_eq!(panel.placement.esp.unwrap().limit, Some(25. / KCAL));
+    let captions: Vec<_> = models3d::panels(&app.tab.doc, model)
+        .into_iter()
+        .filter_map(|(_, caption)| match caption {
+            reshiki::scene::Primitive::Text { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(captions, ["ESP"]);
+
+    // Unfinished range text stays with its own drawing's tab.
+    let _ = app.update(Message::Cube(cube::Action::RangeText(index, "4x".into())));
+    let doc = app.tab.doc.clone();
+    app.add_tab();
+    app.tab.doc = doc;
+    assert!(app.tab.xtb.esp_range_draft.is_none());
+    let first = app.tabs.background[0].id;
+    let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(first)));
+    let draft = app.tab.xtb.esp_range_draft.as_ref();
+    assert_eq!(draft.map(|(text, _)| text.as_str()), Some("4x"));
 }
 
 /// The inspector's Summary keeps its numbers in one right-aligned block and

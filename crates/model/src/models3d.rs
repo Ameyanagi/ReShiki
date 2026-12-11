@@ -3333,6 +3333,12 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     let cubes = model.volume.iter().flat_map(|volume| {
         volume.panels.iter().filter_map(|panel| {
             let label = volume.field_label(panel.placement.field)?;
+            // An ESP-mapped density is named for what its colours show.
+            let label = if panel.placement.esp.is_some() {
+                "ESP"
+            } else {
+                label
+            };
             Some((cube_panel_model(model, panel), label))
         })
     });

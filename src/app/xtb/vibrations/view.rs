@@ -10,9 +10,9 @@ use crate::app::widgets::{
     BandWidth, Fit, NumberField, Segment, SpectrumEditor, Transport, labelled_slider, place_button,
     segmented,
 };
-use crate::app::workspace::{accessible_checkbox, accessible_command, hover_hint, muted_text};
+use crate::app::workspace::{accessible_checkbox, accessible_command, muted_text};
 use crate::app::{App, Message};
-use iced::widget::{canvas, column, container, row, slider, text, tooltip};
+use iced::widget::{canvas, column, container, row, slider, text};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 use reshiki::graphics::YAxis;
 use reshiki::qcdata::vibrational::{self, BandShape};
@@ -231,15 +231,10 @@ impl App {
             "Add the displacement arrows to the drawing",
             "Place arrows view",
         )
+        // Placing computes its own arrows, so Show arrows need not be on.
         .on_press_maybe(
-            (live && settings.arrows && self.xtb_model_at_result(shown))
-                .then(|| Action::PlaceArrows.into()),
+            (live && self.xtb_model_at_result(shown)).then(|| Action::PlaceArrows.into()),
         );
-        let place: Element<'_, Message> = if settings.arrows {
-            place.into()
-        } else {
-            hover_hint(place, "Turn on Show arrows first", tooltip::Position::Top).into()
-        };
         let xyz = accessible_command(
             "xtb-vibration-export-xyz",
             "Export the selected mode as a multi-frame XYZ movie",
@@ -315,7 +310,7 @@ impl App {
             step: None,
             repeat: None,
             speed: (settings.speed, |speed| Action::Speed(speed).into()),
-            place: Some(place),
+            place: Some(place.into()),
             export: Some(export),
             more: None,
         };

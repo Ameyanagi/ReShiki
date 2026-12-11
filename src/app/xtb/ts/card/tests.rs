@@ -248,7 +248,11 @@ async fn the_card_level_names_gxtb_and_its_note_at_narrow_width() {
             .any(|text| text == "More accurate, slower")
     );
     let footer = ui.inspect(app.xtb_reaction_run_footer(arrow));
-    assert!(footer.texts.iter().any(|text| text == "Run"));
+    assert!(
+        footer.texts.iter().any(|text| text == "Run · ΔE + barrier"),
+        "{:?}",
+        footer.texts
+    );
     assert!(
         !selected
             .texts
@@ -663,7 +667,11 @@ async fn the_level_fits_the_inspector_width() {
     fits(&card, &["xtb-level-method", "xtb-level-solvent"]);
     let footer = ui.inspect(app.xtb_reaction_run_footer(arrow));
     fits(&footer, &["xtb-ts-calculate"]);
-    assert!(footer.texts.iter().any(|text| text == "Run"));
+    assert!(
+        footer.texts.iter().any(|text| text == "Run · ΔE + barrier"),
+        "{:?}",
+        footer.texts
+    );
     // One molecule: the Level line inside Setup, Run pinned below.
     let (mut app, _) = App::new();
     app.tab.busy = false;

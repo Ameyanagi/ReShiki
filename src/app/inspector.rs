@@ -3040,10 +3040,11 @@ impl App {
             )
             .size(11)
             .style(muted_text),
-            // Without a choice of its own, picture files' default shows active.
+            // Only the document's own choice is ringed: picking the files'
+            // default would set Copy's background too.
             super::settings_page::background_choices(
                 "export-background",
-                background.unwrap_or(self.appearance.export_background),
+                background,
                 self.appearance.custom_background,
                 |background| Message::InspectorAction(Action::ExportBackground(Some(background))),
                 true

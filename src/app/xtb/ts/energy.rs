@@ -51,22 +51,30 @@ struct Summary {
     preceding_ts: Vec<Weak<CalcResult>>,
 }
 
+/// The reaction energy line; without `method` it leaves the method to a
+/// line that already names it, keeping any solvent.
 trait TotalsText {
-    fn line(&self, unit: EnergyUnit) -> String;
-    fn line_with_species(&self, unit: EnergyUnit, species: &[Species]) -> String;
+    fn line(&self, unit: EnergyUnit, method: bool) -> String;
+    fn line_with_species(&self, unit: EnergyUnit, species: &[Species], method: bool) -> String;
 }
 
 impl TotalsText for Totals {
-    fn line(&self, unit: EnergyUnit) -> String {
-        format!(
-            "Reaction energy · ΔE {} (separated species) · {}",
-            unit.format(self.energy),
-            self.level.label()
-        )
+    fn line(&self, unit: EnergyUnit, method: bool) -> String {
+        let energy = unit.format(self.energy);
+        let mut line = format!("Reaction energy · ΔE {energy} (separated species)");
+        let level = if method {
+            Some(self.level.label())
+        } else {
+            self.level.solvent().map(str::to_owned)
+        };
+        if let Some(level) = level {
+            line.push_str(&format!(" · {level}"));
+        }
+        line
     }
 
-    fn line_with_species(&self, unit: EnergyUnit, species: &[Species]) -> String {
-        let mut line = self.line(unit);
+    fn line_with_species(&self, unit: EnergyUnit, species: &[Species], method: bool) -> String {
+        let mut line = self.line(unit, method);
         if let Some(note) = added_hydrogen_note(species) {
             line.push_str(&format!(" · {note}"));
         }
@@ -336,7 +344,8 @@ impl App {
     fn xtb_finish_reaction_energy_batch(&mut self, batch: ActiveBatch, totals: Totals) {
         let arrow = batch.terms.arrow();
         let level = batch.terms.level();
-        self.status = totals.line_with_species(self.appearance.energy_unit, batch.terms.species());
+        let species = batch.terms.species();
+        self.status = totals.line_with_species(self.appearance.energy_unit, species, true);
         if self.xtb_selected_reaction() == Some(arrow) {
             self.tab.xtb.ts_card.status = Some((
                 arrow,
@@ -622,16 +631,20 @@ impl App {
         (result, refusal, others)
     }
 
-    pub(in crate::app::xtb) fn xtb_energy_status(&self, arrow: u64) -> Option<String> {
+    pub(in crate::app::xtb) fn xtb_energy_status(
+        &self,
+        arrow: u64,
+        include_method: bool,
+    ) -> Option<String> {
         let (summary, result) = self
             .xtb_energy_candidates(&self.tab.doc, arrow, None)
             .into_iter()
             .next()?;
-        Some(
-            result
-                .totals
-                .line_with_species(self.appearance.energy_unit, summary.terms.species()),
-        )
+        Some(result.totals.line_with_species(
+            self.appearance.energy_unit,
+            summary.terms.species(),
+            include_method,
+        ))
     }
 
     pub(in crate::app::xtb) fn xtb_reaction_species_result(

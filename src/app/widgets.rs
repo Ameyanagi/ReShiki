@@ -27,25 +27,6 @@ pub(in crate::app) const SLIDER_ROW_MIN_WIDTH: f32 =
 /// A [`Fit::Dense`] segment's padding left and right: five result tabs
 /// fit one row of a 320 pt inspector.
 const DENSE_PADDING: f32 = 4.;
-/// How far one [`dense_segmented`] chevron scrolls its options.
-const DENSE_STEP: f32 = 96.;
-
-/// Whether a [`dense_segmented`] track can scroll further back and forward;
-/// a new track starts at its left edge.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Reach {
-    back: bool,
-    forward: bool,
-}
-
-impl Default for Reach {
-    fn default() -> Self {
-        Self {
-            back: false,
-            forward: true,
-        }
-    }
-}
 
 /// How a [`segmented`] control uses its width.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,66 +123,61 @@ pub(in crate::app) fn segmented<'a>(
     )
 }
 
-/// [`Fit::Dense`] options in one row scrolled sideways under `id`. When they
-/// overflow the width, ‹ and › on either side, the only scroll affordance,
-/// step them by [`DENSE_STEP`] while `reach` has further to go: `scroll`
-/// makes that message from the signed step, and `scrolled` reports the
-/// track's new [`Reach`].
+/// [`Fit::Dense`] options in one row. When they overflow the width, it shows
+/// the whole options from `first` that fit, between ‹ and › under `id` that
+/// `page` to the previous or next options, so no option peeks out clipped.
 pub(in crate::app) fn dense_segmented<'a>(
     id: &'static str,
     segments: Vec<Segment<'a>>,
-    reach: Reach,
-    scroll: fn(f32) -> Message,
-    scrolled: fn(Reach) -> Message,
+    first: usize,
+    page: fn(usize) -> Message,
 ) -> Element<'a, Message> {
-    // The track's padding and the gaps between segments, as laid out.
-    let natural = segments
+    let widths: Vec<f32> = segments
         .iter()
         .map(|segment| super::workspace::text_width(&segment.label, 12.) + 2. * DENSE_PADDING)
-        .sum::<f32>()
-        + 2. * segments.len().saturating_sub(1) as f32
-        + 4.;
+        .collect();
+    // The track's padding and the gaps between segments, as laid out.
+    let natural = widths.iter().map(|width| width + 2.).sum::<f32>() + 2.;
     iced::widget::responsive(move |size| {
-        let options = scrollable(
-            Row::with_children(segments.iter().cloned().map(|s| s.view(Fit::Dense))).spacing(2),
-        )
-        .id(id)
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::hidden(),
-        ))
-        .on_scroll(move |viewport| {
-            let x = viewport.absolute_offset().x;
-            let end = viewport.content_bounds().width - viewport.bounds().width;
-            scrolled(Reach {
-                back: x > 0.5,
-                forward: x < end - 0.5,
-            })
-        });
-        if size.width >= natural {
-            return track(options, Fit::Dense);
+        let row = |skip, take| {
+            let shown = segments.iter().skip(skip).take(take).cloned();
+            Row::with_children(shown.map(|s| s.view(Fit::Dense))).spacing(2)
+        };
+        if size.width >= natural || segments.is_empty() {
+            return track(row(0, segments.len()), Fit::Dense);
         }
-        let chevron = |key: &str, glyph, name: &str, step, more: bool| {
+        let chevron = super::workspace::text_width("›", 12.) + 2. * DENSE_PADDING;
+        let room = size.width - 4. - 2. * (chevron + 2.);
+        // How many whole options from `start` fit; always at least one.
+        let fit = |start: usize| {
+            let mut used = -2.;
+            (widths.iter().skip(start))
+                .take_while(|&width| {
+                    used += width + 2.;
+                    used <= room
+                })
+                .count()
+                .max(1)
+        };
+        let first = first.min(segments.len() - 1);
+        let next = first + fit(first);
+        // The page before ends at the option before `first`.
+        let previous = (0..first).find(|&start| start + fit(start) >= first);
+        let chevron = |key: &str, glyph, name: &str, to: Option<usize>| {
             reshiki::accessibility::button(format!("{id}-{key}"), name, text(glyph).size(12))
                 .padding([4., DENSE_PADDING])
                 .style(segment(false))
-                .on_press_maybe(more.then(|| scroll(step)))
+                .on_press_maybe(to.map(page))
         };
         track(
             row![
-                chevron(
-                    "previous",
-                    "‹",
-                    "Scroll the tabs back",
-                    -DENSE_STEP,
-                    reach.back
-                ),
-                options.width(Length::Fill),
+                chevron("previous", "‹", "Show the previous tabs", previous),
+                container(row(first, next - first)).width(Length::Fill),
                 chevron(
                     "next",
                     "›",
-                    "Scroll to more tabs",
-                    DENSE_STEP,
-                    reach.forward
+                    "Show more tabs",
+                    (next < segments.len()).then_some(next)
                 ),
             ]
             .spacing(2),
@@ -616,14 +592,13 @@ mod tests {
         nodes.iter().find(|n| n.id == id).expect(id).bounds
     }
 
-    fn result_tabs<'a>() -> Element<'a, Message> {
+    fn result_tabs<'a>(first: usize) -> Element<'a, Message> {
         dense_segmented(
             "tabs",
             RESULT_TABS
                 .map(|label| Segment::new(label.to_lowercase(), label, label == "Summary", None))
                 .into(),
-            Reach::default(),
-            |_| Message::Escape,
+            first,
             |_| Message::Escape,
         )
     }
@@ -642,41 +617,46 @@ mod tests {
     }
 
     /// Dense tabs keep one row at every width: whole at 320 pt with no
-    /// chevrons, and at the 260 pt resize floor scrolled sideways between ‹
-    /// and › that reach the clipped tabs, rather than wrapped. A new track
-    /// starts at its left edge: ‹ disabled, › enabled.
+    /// chevrons, and at the 260 pt resize floor paged between ‹ and ›, each
+    /// page whole tabs only, so none peeks out clipped. A new track starts at
+    /// its first page: ‹ disabled, › enabled.
     #[tokio::test]
-    async fn dense_tabs_keep_one_row_and_scroll_in_a_260_pt_inspector() {
+    async fn dense_tabs_keep_one_row_and_page_whole_tabs_in_a_260_pt_inspector() {
         let mut renderer = renderer().await;
-        for (width, overflows) in [(TABS_320, false), (TABS_260, true)] {
-            let nodes = controls(&mut renderer, result_tabs(), width);
-            let tabs = RESULT_TABS.map(|label| bounds(&nodes, &label.to_lowercase()));
-            assert!(
-                tabs.iter().all(|tab| tab.y == tabs[0].y),
-                "{width}: {tabs:?}"
-            );
-            assert!(tabs.windows(2).all(|pair| pair[1].x > pair[0].x));
-            let log = nodes.iter().find(|n| n.id == "log").unwrap();
-            let clipped = log
-                .visible_bounds
-                .is_none_or(|v| v.width + 0.5 < log.bounds.width);
-            assert_eq!(clipped, overflows, "{width}: {log:?}");
-            let chevrons: Vec<_> = ["tabs-previous", "tabs-next"]
+        let mut page = |width, first| {
+            let nodes = controls(&mut renderer, result_tabs(first), width);
+            let find = |id: &str| nodes.iter().find(|n| n.id == id).cloned();
+            let tabs: Vec<_> = RESULT_TABS
                 .iter()
-                .filter_map(|id| nodes.iter().find(|n| n.id == *id))
+                .filter_map(|label| find(&label.to_lowercase()))
                 .collect();
-            if overflows {
-                assert_eq!(chevrons.len(), 2, "{width}");
-                let [previous, next] = [chevrons[0], chevrons[1]];
-                assert!(!previous.enabled && next.enabled);
-                assert!(previous.bounds.x + previous.bounds.width <= tabs[0].x);
-                assert!(next.bounds.x + next.bounds.width <= width + 0.5);
-                assert!(next.visible_bounds.is_some(), "{next:?}");
-                assert_eq!((previous.bounds.y, next.bounds.y), (tabs[0].y, tabs[0].y));
-            } else {
-                assert!(chevrons.is_empty(), "{width}: {chevrons:?}");
+            for tab in &tabs {
+                let visible = tab.visible_bounds.expect("a shown tab is visible");
+                assert!(visible.width + 0.5 >= tab.bounds.width, "{width}: {tab:?}");
+                assert_eq!(tab.bounds.y, tabs[0].bounds.y, "{width}: one row");
             }
-        }
+            let chevrons: Vec<_> = ["tabs-previous", "tabs-next"]
+                .into_iter()
+                .filter_map(find)
+                .collect();
+            (tabs, chevrons)
+        };
+        let (tabs, chevrons) = page(TABS_320, 0);
+        assert_eq!(tabs.len(), RESULT_TABS.len());
+        assert!(chevrons.is_empty(), "{chevrons:?}");
+
+        let (front, chevrons) = page(TABS_260, 0);
+        assert!(front.len() < RESULT_TABS.len() && front[0].id == "summary");
+        let [previous, next] = [&chevrons[0], &chevrons[1]];
+        assert!(!previous.enabled && next.enabled);
+        let last = front.last().unwrap().bounds;
+        assert!(previous.bounds.x + previous.bounds.width <= front[0].bounds.x);
+        assert!(last.x + last.width <= next.bounds.x);
+        assert!(next.bounds.x + next.bounds.width <= TABS_260 + 0.5);
+        assert_eq!((previous.bounds.y, next.bounds.y), (last.y, last.y));
+        let (rest, chevrons) = page(TABS_260, front.len());
+        assert_eq!(front.len() + rest.len(), RESULT_TABS.len());
+        assert!(chevrons[0].enabled && !chevrons[1].enabled);
     }
 
     /// Each panel's transport at its widest: the first-time IRC label, the

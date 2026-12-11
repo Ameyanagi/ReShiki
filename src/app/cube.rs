@@ -317,7 +317,7 @@ impl App {
             }
             Action::Edit(index, edit) => {
                 if matches!(edit, Edit::Scale(_)) {
-                    self.xtb.esp_range_draft = None;
+                    self.tab.xtb.esp_range_draft = None;
                 }
                 self.edit_cube(index, edit, false);
             }
@@ -328,7 +328,7 @@ impl App {
                 {
                     self.edit_cube(index, Edit::Scale(Some(kcal / KCAL_PER_HARTREE)), true);
                 }
-                self.xtb.esp_range_draft = Some((typed, computed_limit(&self.tab.doc)));
+                self.tab.xtb.esp_range_draft = Some((typed, computed_limit(&self.tab.doc)));
             }
         }
         Task::none()
@@ -682,7 +682,8 @@ impl App {
                             "cube.esp.range.fixed",
                             "Fixed",
                             fixed,
-                            Some(kcal.round().max(1.) / KCAL_PER_HARTREE),
+                            // Already Fixed keeps the typed range as it is.
+                            esp.limit.or(Some(kcal.round().max(1.) / KCAL_PER_HARTREE)),
                         ),
                     ],
                     Fit::Compact,
@@ -704,7 +705,7 @@ impl App {
                 )
                 .into();
         }
-        let value = match &self.xtb.esp_range_draft {
+        let value = match &self.tab.xtb.esp_range_draft {
             Some((typed, at)) if *at == esp.limit => typed.clone(),
             _ if (kcal - kcal.round()).abs() < 0.05 => format!("{kcal:.0}"),
             _ => format!("{kcal:.1}"),
@@ -830,15 +831,24 @@ pub(super) fn computed_limit(doc: &Document) -> Option<f32> {
         })
 }
 
-/// Give a shown computed ESP the shared range, or its own with `None`.
+/// Give a computed ESP, shown or in a placed panel, the shared range, or its
+/// own with `None`; a panel whose range changes redraws.
 pub(super) fn set_computed_limit(volume: &mut Volume, limit: Option<f32>) {
-    if let Some(esp) = volume.placed.as_mut().and_then(|p| p.esp.as_mut())
-        && volume
-            .computed
-            .as_ref()
-            .is_some_and(|c| c.potential == esp.field)
-    {
-        esp.limit = limit;
+    let Some(potential) = volume.computed.as_ref().map(|c| c.potential) else {
+        return;
+    };
+    let set = |esp: Option<&mut Esp>| match esp {
+        Some(esp) if esp.field == potential && esp.limit != limit => {
+            esp.limit = limit;
+            true
+        }
+        _ => false,
+    };
+    set(volume.placed.as_mut().and_then(|p| p.esp.as_mut()));
+    for panel in &mut volume.panels {
+        if set(panel.placement.esp.as_mut()) {
+            panel.snapshot = None;
+        }
     }
 }
 

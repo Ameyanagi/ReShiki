@@ -745,8 +745,11 @@ impl App {
             (graphic.energy_profile.as_deref())
                 .is_some_and(|profile| profile.linked && profile.source == Some(arrow))
         });
+        // Without a found path the profile has the endpoints alone.
         let label = if placed {
             "Show energy profile"
+        } else if self.xtb_ts_card_result(arrow).found().is_none() {
+            "Place endpoint energies"
         } else {
             "Place energy profile"
         };

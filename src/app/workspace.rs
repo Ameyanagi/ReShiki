@@ -1581,9 +1581,10 @@ impl App {
                     context_width
                 };
                 let style_width = (size.width - context_width).clamp(0., 590.);
+                // Scrolls sideways when narrow, without a bar under the fields.
                 let typography = scrollable(self.style_bar())
                     .direction(scrollable::Direction::Horizontal(
-                        scrollable::Scrollbar::new().width(3).scroller_width(3),
+                        scrollable::Scrollbar::hidden(),
                     ))
                     .width(Length::Fill);
                 row![
@@ -4446,8 +4447,9 @@ pub(in crate::app) fn segment(selected: bool) -> impl Fn(&Theme, button::Status)
         };
         button::Style {
             background: background.map(Into::into),
+            // An unchosen disabled option fades below the muted enabled ones.
             text_color: if status == button::Status::Disabled {
-                background.map_or(colors.disabled, |surface| {
+                background.map_or(colors.disabled.scale_alpha(0.55), |surface| {
                     crate::appearance::readable(colors.disabled, &[surface], 3.)
                 })
             } else if selected {

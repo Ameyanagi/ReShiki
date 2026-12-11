@@ -360,14 +360,13 @@ impl App {
     fn xtb_task_section(&self, task: CalcTask, idle: bool) -> Element<'_, Message> {
         let tasks = track(
             column(CalcTask::ALL.chunks(3).map(|three| {
-                row(three.iter().map(|&(choice, name)| {
+                row(three.iter().map(|&choice| {
                     Segment::new(
-                        format!("xtb-task-{}", name.to_lowercase()),
-                        choice.short_label(),
+                        format!("xtb-task-{}", choice.label().to_lowercase()),
+                        choice.label(),
                         task == choice,
                         idle.then_some(Message::Xtb(Action::Task(choice))),
                     )
-                    .name(name)
                     .view(Fit::Fill)
                 }))
                 .spacing(2)
@@ -628,14 +627,10 @@ impl App {
         }
         let setup = self.xtb_setup();
         let task = setup.settings.task;
-        let name = CalcTask::ALL
-            .iter()
-            .find(|(choice, _)| *choice == task)
-            .map_or("", |(_, name)| name);
         Some(run_footer(
             "xtb-run",
-            format!("Run calculation: {name}"),
-            format!("Run · {}", task.short_label()),
+            format!("Run calculation: {}", task.label()),
+            format!("Run · {}", task.label()),
             (!self.xtb_running() && !self.tab.busy).then_some(Message::Xtb(Action::Run)),
             setup.blocked,
         ))

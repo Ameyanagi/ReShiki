@@ -528,6 +528,7 @@ impl SummaryRow {
         }
         .replace('\u{a0}', " ")
         .replace('\u{2060}', "")
+        .replace('\u{2011}', "-")
     }
 }
 

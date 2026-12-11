@@ -138,7 +138,7 @@ fn totals_use_products_minus_reactants_and_each_coefficient() {
     assert_eq!(total.gibbs, None);
     assert_eq!(total.level.method, qcdata::XtbMethod::Gfn2Xtb);
     assert_eq!(
-        total.line(EnergyUnit::default()),
+        total.line(EnergyUnit::default(), true),
         "Reaction energy · ΔE −31.4 kcal/mol (separated species) · GFN2-xTB"
     );
 }
@@ -190,7 +190,7 @@ fn selected_method_is_required_for_reuse_and_all_total_terms() {
     )
     .unwrap();
     assert_eq!(total.level.method, qcdata::XtbMethod::GXtb);
-    assert!(total.line(EnergyUnit::default()).contains("g-xTB"));
+    assert!(total.line(EnergyUnit::default(), true).contains("g-xTB"));
     assert_eq!(total.energy, 0.);
 }
 
@@ -904,7 +904,7 @@ mod execution {
         let (mut app, arrow, _, gas, _) = energies_at_two_levels();
         let _ = app.update(Message::Undo);
         let status = app
-            .xtb_energy_status(arrow)
+            .xtb_energy_status(arrow, true)
             .expect("the gas energy still shows");
         assert!(status.ends_with("· GFN2-xTB"), "{status}");
         let _ = app.update(Message::Xtb(xtb::Action::Level(gas)));
@@ -1197,7 +1197,7 @@ mod execution {
         let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
         assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
         assert_eq!(app.tab.xtb.energy_state.summaries.len(), 1);
-        let status = app.xtb_energy_status(arrow).unwrap();
+        let status = app.xtb_energy_status(arrow, true).unwrap();
         assert!(status.ends_with("· GFN-FF"), "{status}");
         assert_eq!(app.tab.xtb.palette.view, xtb::results::View::Reaction);
         assert!(app.xtb_shown().is_none());
@@ -1231,7 +1231,7 @@ mod execution {
     #[test]
     fn the_shown_energy_follows_the_level_and_names_the_others() {
         let (mut app, arrow, _, gas, water) = energies_at_two_levels();
-        let status = |app: &App| app.xtb_energy_status(arrow).unwrap();
+        let status = |app: &App| app.xtb_energy_status(arrow, true).unwrap();
         assert!(
             status(&app).ends_with("GFN2-xTB · water"),
             "{}",
@@ -1269,15 +1269,16 @@ mod execution {
         );
         assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
 
+        let basis = |level: Level| format!("{} · separated species", level.label());
         let inspect = |app: &App, ui: &crate::app::xtb::ts::card::tests::ViewHarness| {
             let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
             assert!(
-                snapshot.texts.iter().any(|text| text == &gas.label()),
+                snapshot.texts.iter().any(|text| text == &basis(gas)),
                 "{:?}",
                 snapshot.texts
             );
             assert!(
-                !snapshot.texts.iter().any(|text| text == &water.label()),
+                !snapshot.texts.iter().any(|text| text == &basis(water)),
                 "{:?}",
                 snapshot.texts
             );
@@ -1325,7 +1326,7 @@ mod execution {
             .unwrap();
         let _ = app.update(action);
         assert_eq!(app.xtb_level(), water);
-        let status = app.xtb_energy_status(arrow).unwrap();
+        let status = app.xtb_energy_status(arrow, true).unwrap();
         assert!(status.ends_with("GFN2-xTB · water"), "{status}");
         // Now the gas-phase energy is the other one.
         let card = ui.inspect(app.xtb_reaction_card(arrow));
@@ -1400,7 +1401,7 @@ mod execution {
             .map(|summary| summary.terms.level())
             .collect();
         assert_eq!(summaries, [gas, water]);
-        let status = app.xtb_energy_status(arrow).unwrap();
+        let status = app.xtb_energy_status(arrow, true).unwrap();
         assert!(status.ends_with("GFN2-xTB · water"), "{status}");
         // Both levels' species results stay in the drawing and list their medium.
         let media: Vec<_> = app
@@ -1996,7 +1997,7 @@ mod execution {
         let original_total = summary_totals(&app).unwrap();
         assert!(
             app.status
-                .contains(&original_total.line(EnergyUnit::default())),
+                .contains(&original_total.line(EnergyUnit::default(), true)),
             "{}",
             app.status
         );
