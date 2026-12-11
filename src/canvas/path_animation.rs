@@ -388,16 +388,22 @@ impl MoleculeCanvas<'_> {
         &self,
         p: World,
     ) -> Option<(&Graphic, &reshiki::graphics::MoDiagram)> {
-        let mut diagrams: Vec<_> = self
+        // Hover asks on every move. Only pick the drawing near a diagram,
+        // then lay out pictures only if the diagram owns the hit.
+        let reach = self.camera.world_len(super::pick::PICK_RADIUS_PX);
+        if !self
             .doc
             .graphics
             .iter()
-            .filter_map(|g| Some((g, g.mo.as_deref()?)))
-            .collect();
-        diagrams.sort_by_key(|(g, _)| g.layer);
-        diagrams
-            .into_iter()
-            .rfind(|(g, mo)| mo.picture_hit(g, &self.doc.drawing_style, p).is_some())
+            .any(|g| g.mo.as_ref().is_some_and(|mo| !mo.pictures.is_empty()) && g.hit(p, reach))
+        {
+            return None;
+        }
+        let hit = super::hit::hit_selection(self.doc, p, reach);
+        let g = self.doc.graphics.iter().find(|g| hit.contains(&g.id))?;
+        let mo = g.mo.as_deref()?;
+        mo.picture_hit(g, &self.doc.drawing_style, p)?;
+        Some((g, mo))
     }
 
     pub(super) fn release_mo_turn(
@@ -685,6 +691,57 @@ mod tests {
         let canvas = super::super::tests::chain_canvas(&doc, reshiki::chains::ChainMode::Straight);
         let (hit, _) = canvas.path_object_at(World::new(0., 0.)).unwrap();
         assert_eq!(hit.id, top_id);
+    }
+
+    #[test]
+    fn a_covered_mo_picture_yields_hover_and_drag_to_the_top_graphic() {
+        use crate::canvas::tests::{chain_canvas, pointer_gesture};
+        use iced::mouse;
+        use iced::widget::canvas::Program;
+
+        let mut doc = super::super::performance::placed_figures();
+        let scene = reshiki::scene::primitives(&doc);
+        let surface = scene
+            .iter()
+            .find(|p| matches!(p, Primitive::Surface { .. }))
+            .unwrap();
+        let (lo, hi) = reshiki::scene::bounds(std::slice::from_ref(surface));
+        let picture = World::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+        let drag = |doc: &reshiki::document::Document| {
+            let mut canvas = chain_canvas(doc, reshiki::chains::ChainMode::Straight);
+            canvas.tool = crate::canvas::Tool::Select;
+            canvas.camera.center = picture;
+            let bounds = Rectangle::with_size(Size::new(400., 300.));
+            let at = bounds.center();
+            let hover =
+                canvas.mouse_interaction(&State::default(), bounds, mouse::Cursor::Available(at));
+            (
+                hover,
+                pointer_gesture(&canvas, at, at + iced::Vector::new(24., 0.)),
+            )
+        };
+        let (hover, edit) = drag(&doc);
+        assert_eq!(hover, mouse::Interaction::Grab);
+        assert!(matches!(edit, Edit::MoDiagramView(_, Some(_))), "{edit:?}");
+
+        let over = doc.next_id();
+        let mut rectangle = Graphic::dragged(
+            over,
+            GraphicKind::Rectangle,
+            picture.offset(-20., 0.),
+            picture.offset(20., 40.),
+            Default::default(),
+            Default::default(),
+            false,
+        );
+        rectangle.layer = 1;
+        doc.graphics.push(rectangle);
+        let (hover, edit) = drag(&doc);
+        assert_ne!(hover, mouse::Interaction::Grab);
+        assert!(
+            matches!(&edit, Edit::Move(ids, _, _) if ids == &[over]),
+            "{edit:?}"
+        );
     }
 
     /// A click on a grouped animation selects its group, as for any grouped

@@ -185,6 +185,46 @@ fn spun(rotation: [f32; 4], degrees: f32) -> [f32; 4] {
     reshiki::models3d::turn(rotation, degrees.to_radians() * 100., 0., false)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct MeshSource {
+    result: Arc<CalcResult>,
+    plot: super::orbital_diagram::Plot,
+    orbitals: Vec<PathOrbital>,
+    iso: f32,
+    still: usize,
+    /// Nearest first. Empty for objects without a playback session.
+    nearby: Vec<usize>,
+}
+
+/// Count hits and misses alike. Otherwise a full cache would keep evicting
+/// an earlier request on every completion, even with playback paused.
+#[cfg(not(target_arch = "wasm32"))]
+fn mesh_window(
+    sources: &[MeshSource],
+    capacity: usize,
+) -> impl Iterator<Item = (&MeshSource, usize, PathOrbital)> {
+    let active = sources.iter().find(|source| !source.nearby.is_empty());
+    let current = active.and_then(|s| Some((s, *s.nearby.first()?)));
+    let stills = sources
+        .iter()
+        .filter(|s| s.nearby.first() != Some(&s.still))
+        .map(|s| (s, s.still));
+    let neighbors = active.into_iter().flat_map(|s| {
+        s.nearby
+            .iter()
+            .skip(1)
+            .copied()
+            .filter(|&k| k != s.still)
+            .map(move |k| (s, k))
+    });
+    current
+        .into_iter()
+        .chain(stills)
+        .chain(neighbors)
+        .flat_map(|(source, sample)| source.orbitals.iter().map(move |&o| (source, sample, o)))
+        .take(capacity)
+}
+
 impl App {
     fn path_animation_of(&self, id: u64) -> Option<(&Graphic, &PathAnimation)> {
         let g = self.tab.doc.graphics.iter().find(|g| g.id == id)?;
@@ -1090,68 +1130,80 @@ impl App {
         }
     }
 
-    /// After every message: build the next orbital mesh a placed object needs,
-    /// its still frame's first, then the playing object's frames outward.
-    /// Rechecked only when the drawing, the mesh registry or the session changes.
+    /// Fill the displayed frame across all panels first, then the drawing's
+    /// stills, then nearby samples. Stop at the shared registry's capacity.
     pub(in crate::app) fn path_animation_meshes(&mut self) -> Task<Message> {
         #[cfg(not(target_arch = "wasm32"))]
         {
+            use super::orbital_diagram::{Plot, surfaces::Placed};
+            use reshiki::graphics::path_animation::nearest_sample;
+
+            if !self.xtb_path_build_free() {
+                return Task::none();
+            }
             let session = self
                 .path_animation
                 .as_ref()
                 .map(|s| (s.id, s.position.frame));
-            let check = (
-                self.tab.revision,
-                reshiki::models3d::surface::draw::generation(),
-                session.map(|(id, _)| id),
-            );
-            if self.tab.xtb.path_surfaces.placed == Some(check) {
+            let check = Placed {
+                revision: self.tab.revision,
+                generation: reshiki::models3d::surface::draw::generation(),
+                session,
+                capacity: self.placed_mesh_capacity(),
+            };
+            if self.tab.xtb.path_surfaces.placed.as_ref() == Some(&check) {
                 return Task::none();
             }
-            let mut wanted: Vec<_> = self
-                .tab
-                .doc
-                .graphics
-                .iter()
-                .flat_map(|g| {
-                    let Some(a) = g.path_animation.as_deref().filter(|a| !a.still_only) else {
-                        return vec![];
-                    };
-                    let orbitals = a.all_orbitals();
-                    if orbitals.is_empty() {
-                        return vec![];
-                    }
-                    let mut frames = vec![a.still_index()];
-                    if let Some((_, frame)) = session.filter(|(id, _)| *id == g.id) {
-                        let mut rest: Vec<_> = (0..a.frames()).collect();
-                        rest.sort_by_key(|&k| k.abs_diff(frame));
-                        frames.extend(rest);
-                    }
-                    let iso = self.path_animation_look(a).0;
-                    orbitals
-                        .into_iter()
-                        .map(|orbital| (a.link.clone(), orbital, iso, frames.clone()))
-                        .collect()
-                })
-                .collect();
-            // The playing object's frames come before other objects' stills.
-            wanted.sort_by_key(|(_, _, _, frames)| std::cmp::Reverse(frames.len()));
-            for (link, orbital, iso, frames) in wanted {
-                let Some(result) = self.path_animation_result(&link) else {
+            let mut wanted = Vec::new();
+            for g in &self.tab.doc.graphics {
+                let Some(a) = g.path_animation.as_deref().filter(|a| !a.still_only) else {
+                    continue;
+                };
+                let orbitals = a.all_orbitals();
+                if orbitals.is_empty() {
+                    continue;
+                }
+                let Some(result) = self.path_animation_result(&a.link) else {
                     continue;
                 };
                 let Some(path) = irc::saved(&result) else {
                     continue;
                 };
-                if let Some(task) = self.xtb_build_path_mesh(path, orbital, iso, &frames) {
+                let Some(plot) = Plot::new(path) else {
+                    continue;
+                };
+                let coordinates = path.orbital_coordinates();
+                let Some(&still) = coordinates.get(a.still_index()) else {
+                    continue;
+                };
+                let current = session
+                    .filter(|(id, _)| *id == g.id)
+                    .and_then(|(_, frame)| coordinates.get(frame).copied());
+                let iso = self.path_animation_look(a).0;
+                let Some(still) = nearest_sample(&plot.diagram, still, |_| true) else {
+                    continue;
+                };
+                let nearby = current
+                    .map(|cursor| Self::nearby_samples(&plot, cursor))
+                    .unwrap_or_default();
+                wanted.push(MeshSource {
+                    result,
+                    plot,
+                    orbitals,
+                    iso,
+                    still,
+                    nearby,
+                });
+            }
+            for (source, sample, orbital) in mesh_window(&wanted, check.capacity) {
+                if let Some(path) = irc::saved(&source.result)
+                    && let Some(task) =
+                        self.xtb_build_path_mesh(path, &source.plot, orbital, source.iso, sample)
+                {
                     return task;
                 }
             }
-            // Nothing left to start: rest until something changes. A build in
-            // flight changes the registry when it lands.
-            if self.xtb.path_build.is_none() {
-                self.tab.xtb.path_surfaces.placed = Some(check);
-            }
+            self.tab.xtb.path_surfaces.placed = Some(check);
         }
         Task::none()
     }

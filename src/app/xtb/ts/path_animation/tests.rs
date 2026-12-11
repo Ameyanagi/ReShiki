@@ -719,3 +719,73 @@ fn multi_orbital_view_modes_include_structure_labels_and_export_parity() {
     assert!(plain.orbital.is_none());
     assert!(!plain.include_structure);
 }
+
+#[test]
+fn multi_orbital_prefetch_settles_and_follows_the_scrubbed_frame() {
+    use reshiki::models3d::surface::draw::PATH_LIMIT;
+    use reshiki::qcdata::walsh::MAX_SAMPLES;
+    use std::collections::HashSet;
+
+    let (app, result) = app_with_diagram();
+    let path = irc::saved(&result).unwrap();
+    let plot = super::super::orbital_diagram::Plot::new(path).unwrap();
+    let orbitals = [HOMO - 1, HOMO, HOMO + 1].map(PathOrbital::Canonical);
+    let mut sources = [
+        MeshSource {
+            result: result.clone(),
+            plot: plot.clone(),
+            orbitals: vec![PathOrbital::Localized(0)],
+            iso: 0.05,
+            still: 2,
+            nearby: vec![],
+        },
+        MeshSource {
+            result,
+            plot,
+            orbitals: orbitals.to_vec(),
+            iso: 0.05,
+            still: MAX_SAMPLES / 2,
+            nearby: (0..MAX_SAMPLES).collect(),
+        },
+    ];
+    assert!(MAX_SAMPLES * orbitals.len() > PATH_LIMIT);
+    let window = |sources: &[MeshSource], capacity| {
+        mesh_window(sources, capacity)
+            .map(|(_, k, orbital)| (k, orbital))
+            .collect::<Vec<_>>()
+    };
+    for capacity in [PATH_LIMIT, PATH_LIMIT - MAX_SAMPLES] {
+        let wanted = window(&sources, capacity);
+        assert_eq!(wanted.len(), capacity);
+        assert_eq!(&wanted[..3], &orbitals.map(|o| (0, o)));
+        assert_eq!(wanted[3], (2, PathOrbital::Localized(0)));
+        assert_eq!(&wanted[4..7], &orbitals.map(|o| (MAX_SAMPLES / 2, o)));
+        let cached: HashSet<_> = wanted.into_iter().collect();
+        assert_eq!(cached.len(), capacity);
+        assert!(
+            window(&sources, capacity)
+                .iter()
+                .all(|key| cached.contains(key))
+        );
+        assert!(!cached.contains(&(MAX_SAMPLES - 1, orbitals[0])));
+    }
+    sources[1].nearby.reverse();
+    assert_eq!(
+        &window(&sources, PATH_LIMIT)[..3],
+        &orbitals.map(|o| (MAX_SAMPLES - 1, o))
+    );
+
+    // A paused session settles, but seeking again must invalidate the idle check.
+    let mut app = app;
+    let id = place(&mut app);
+    let _ = app.update(Action::Seek(id, 0).into());
+    assert_eq!(
+        app.tab.xtb.path_surfaces.placed.as_ref().unwrap().session,
+        Some((id, 0))
+    );
+    let _ = app.update(Action::Seek(id, 2).into());
+    assert_eq!(
+        app.tab.xtb.path_surfaces.placed.as_ref().unwrap().session,
+        Some((id, 2))
+    );
+}

@@ -234,6 +234,21 @@ impl App {
         (stamp.revision == (self.tab.file_epoch, self.tab.revision)).then_some(doc.as_ref())
     }
 
+    /// UV-Vis pictures use the same mesh registry as placed path orbitals.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::xtb) fn xtb_uv_mesh_count(&self) -> usize {
+        if !self.xtb_uv_visible() {
+            return 0;
+        }
+        self.tab
+            .xtb
+            .uv_vis
+            .pictures
+            .wanted
+            .as_ref()
+            .map_or(0, |(_, keys)| keys.len())
+    }
+
     /// The pictures the chosen state needs, worked out again only when the
     /// result, the state or the isovalue changes.
     fn xtb_uv_wanted(&mut self) -> Option<Rc<[Wanted]>> {

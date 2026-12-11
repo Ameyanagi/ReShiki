@@ -52,6 +52,15 @@ impl std::fmt::Debug for Built {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(PartialEq)]
+pub(in crate::app::xtb) struct Placed {
+    pub revision: u64,
+    pub generation: u64,
+    pub session: Option<(u64, usize)>,
+    pub capacity: usize,
+}
+
 /// Mesh keys of every sample for one track, and the work in flight.
 #[derive(Default)]
 pub(in crate::app::xtb) struct Surfaces {
@@ -69,9 +78,9 @@ pub(in crate::app::xtb) struct Surfaces {
     thumbnails: Option<(Identity, [String; 3], Rc<[Thumbnail; 3]>)>,
     /// The thumbnail scenes being drawn, by their end keys.
     picturing: Option<[String; 3]>,
-    /// Drawing revision, mesh generation and playing object when placed path
-    /// animations last had no mesh left to start.
-    pub(in crate::app::xtb) placed: Option<(u64, u64, Option<u64>)>,
+    /// Last settled window of placed orbital meshes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::xtb) placed: Option<Placed>,
     /// Fingerprints of results' IRC frames, for placed path animations.
     pub(in crate::app::xtb) fingerprints:
         std::cell::RefCell<Vec<(std::sync::Weak<reshiki::qcdata::CalcResult>, String)>>,
@@ -260,6 +269,7 @@ impl App {
                 model.surface = None;
                 model.turning = false;
             }
+            self.tab.xtb.path_surfaces.keys = None;
             self.tab.xtb.path_surfaces.coarse = false;
             return Task::none();
         };
@@ -438,18 +448,9 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Samples of `path` from nearest to farthest from frame `frame`, with
-    /// their mesh keys for `orbital` at `iso`. Empty without coefficients.
-    fn xtb_path_keys(
-        path: &reshiki::qcdata::IrcPath,
-        plot: &Plot,
-        orbital: Orbital,
-        iso: f32,
-        frame: usize,
-    ) -> Vec<(usize, String)> {
-        let Some(cursor) = path.orbital_coordinates().get(frame).copied() else {
-            return vec![];
-        };
+    /// The same ordering for playback, stills and prefetch, including scans
+    /// where the horizontal coordinate is a forming distance.
+    pub(in crate::app::xtb) fn nearby_samples(plot: &Plot, cursor: f64) -> Vec<usize> {
         let mut samples: Vec<_> = (0..plot.samples()).collect();
         samples.sort_by(|&a, &b| {
             (plot.coordinate(a) - cursor)
@@ -457,12 +458,6 @@ impl App {
                 .total_cmp(&(plot.coordinate(b) - cursor).abs())
         });
         samples
-            .into_iter()
-            .filter_map(|k| {
-                let sample = path.orbital_frame(plot.diagram.frames.get(k)?.path_index)?;
-                Some((k, key(&plot.diagram, orbital, k, iso, &sample)?))
-            })
-            .collect()
     }
 
     /// `orbital` on frame `frame` of a placed path animation's `path`, drawn
@@ -476,44 +471,51 @@ impl App {
         built_only: bool,
     ) -> Option<Figure> {
         let plot = Plot::new(path)?;
-        let keys = Self::xtb_path_keys(path, &plot, orbital, look.0, frame);
-        if !built_only {
-            return keys.first().map(|(_, key)| figure(key, look));
-        }
-        keys.iter()
+        let cursor = *path.orbital_coordinates().get(frame)?;
+        Self::nearby_samples(&plot, cursor)
+            .into_iter()
+            .filter_map(|k| {
+                let sample = path.orbital_frame(plot.diagram.frames.get(k)?.path_index)?;
+                key(&plot.diagram, orbital, k, look.0, &sample)
+            })
             .take(4)
-            .find(|(_, key)| draw::path_registered(key).is_some())
-            .map(|(_, key)| figure(key, look))
+            .find(|key| !built_only || draw::path_registered(key).is_some())
+            .map(|key| figure(&key, look))
     }
 
-    /// Start building the next missing mesh a placed path animation needs:
-    /// the sample nearest each of `frames`, in order. One build runs at a time.
+    /// Leave room for the Inspector's orbital preview in the shared registry.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app::xtb) fn placed_mesh_capacity(&self) -> usize {
+        let preview = self
+            .tab
+            .xtb
+            .path_surfaces
+            .keys
+            .as_ref()
+            .map_or(0, |(_, keys)| keys.len());
+        draw::PATH_LIMIT.saturating_sub(preview + self.xtb_uv_mesh_count())
+    }
+
+    /// Start one missing mesh from the bounded playback window.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app::xtb) fn xtb_build_path_mesh(
         &mut self,
         path: &reshiki::qcdata::IrcPath,
+        plot: &Plot,
         orbital: Orbital,
         iso: f32,
-        frames: &[usize],
+        sample: usize,
     ) -> Option<Task<Message>> {
-        if !self.xtb_path_build_free() {
+        let frame = path.orbital_frame(plot.diagram.frames.get(sample)?.path_index)?;
+        let key = key(&plot.diagram, orbital, sample, iso, &frame)?;
+        if draw::path_registered(&key).is_some() || self.tab.xtb.path_surfaces.failed.contains(&key)
+        {
             return None;
         }
-        let plot = Plot::new(path)?;
-        let (sample, key) = frames.iter().find_map(|&frame| {
-            Self::xtb_path_keys(path, &plot, orbital, iso, frame)
-                .into_iter()
-                .next()
-                .filter(|(_, key)| {
-                    draw::path_registered(key).is_none()
-                        && !self.tab.xtb.path_surfaces.failed.contains(key)
-                })
-        })?;
         let (row, basis) = row(&plot.diagram, orbital, sample)?;
         let row: Vec<f64> = row.iter().copied().map(f64::from).collect();
         let basis = basis.clone();
-        let points: Vec<_> = path
-            .orbital_frame(plot.diagram.frames.get(sample)?.path_index)?
+        let points: Vec<_> = frame
             .positions_angstrom
             .iter()
             .map(|p| p.map(|x| x as f32))
@@ -558,7 +560,7 @@ impl App {
 
     /// One path-surface build runs at a time in the whole app. A closed tab's
     /// build no longer counts once its answer has nowhere to go.
-    fn xtb_path_build_free(&self) -> bool {
+    pub(in crate::app::xtb) fn xtb_path_build_free(&self) -> bool {
         self.xtb.path_build.is_none_or(|tab| {
             tab != self.tab.id && !self.tabs.background.iter().any(|t| t.id == tab)
         })
