@@ -11,7 +11,6 @@ use reshiki::document::Document;
 use reshiki::qcdata::{CalcResult, Frame, IrcEndpoint, IrcPath, KCAL_PER_HARTREE};
 use std::sync::{Arc, Weak};
 
-pub(crate) mod focus;
 pub(crate) mod viewer;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

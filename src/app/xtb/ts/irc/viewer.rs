@@ -794,7 +794,7 @@ pub(crate) fn element(
     )
     .style(frame);
     // Focused, the box takes its own keys; screen readers hear what it shows.
-    let model = super::focus::keys(
+    let model = crate::app::animation::focus::keys(
         "xtb-irc-viewer",
         name,
         owner,

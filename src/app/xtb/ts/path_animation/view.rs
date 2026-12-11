@@ -133,7 +133,8 @@ impl App {
             speed: (self.appearance.playback_speed, |speed| {
                 Action::Speed(speed).into()
             }),
-            actions: vec![
+            place: None,
+            export: Some(
                 accessible_command(
                     "path-animation-export",
                     unavailable.map_or_else(
@@ -147,7 +148,8 @@ impl App {
                         .then(|| Action::Export(id).into()),
                 )
                 .into(),
-            ],
+            ),
+            more: None,
         };
         let turn = checkbox(animation.turn)
             .label("Turn while playing")

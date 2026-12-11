@@ -27,6 +27,9 @@ pub(in crate::app) const SLIDER_ROW_MIN_WIDTH: f32 =
 /// A [`Fit::Dense`] segment's padding left and right: five result tabs
 /// fit one row of a 320 pt inspector.
 const DENSE_PADDING: f32 = 4.;
+/// A [`Fit::Dense`] track's scrollbar, under its segments only while they
+/// overflow it.
+const DENSE_SCROLLBAR: f32 = 2.;
 
 /// How a [`segmented`] control uses its width.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,7 +37,7 @@ pub(in crate::app) enum Fit {
     /// Each segment as wide as its label.
     Compact,
     /// [`Fit::Compact`] with tighter padding, for many options in a narrow
-    /// panel.
+    /// panel: always one row, scrolled sideways when the panel is narrower.
     Dense,
     /// The track fills the width and its segments share it equally.
     Fill,
@@ -115,8 +118,18 @@ pub(in crate::app) fn segmented<'a>(
     segments: impl IntoIterator<Item = Segment<'a>>,
     fit: Fit,
 ) -> Element<'a, Message> {
+    let options =
+        Row::with_children(segments.into_iter().map(|segment| segment.view(fit))).spacing(2);
+    if fit != Fit::Dense {
+        return track(options, fit);
+    }
     track(
-        Row::with_children(segments.into_iter().map(|segment| segment.view(fit))).spacing(2),
+        scrollable(options).direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new()
+                .width(DENSE_SCROLLBAR)
+                .scroller_width(DENSE_SCROLLBAR)
+                .spacing(DENSE_SCROLLBAR),
+        )),
         fit,
     )
 }
@@ -226,7 +239,7 @@ pub(in crate::app) fn labelled_slider<'a>(
 pub(in crate::app) type Choice<T> = (T, fn(T) -> Message);
 
 /// One playback transport for every animation: the readout and frame
-/// scrubber, then Play, the commands for what plays, Repeat and Speed.
+/// scrubber; Play, Repeat and Speed on one row; then Place and Export.
 pub(in crate::app) struct Transport<'a> {
     /// The controls' id prefix: `{id}-play`, `{id}-timeline`, `{id}-mode`
     /// and `{id}-speed`.
@@ -249,8 +262,13 @@ pub(in crate::app) struct Transport<'a> {
     /// A periodic motion has no Repeat.
     pub repeat: Option<Choice<PlaybackMode>>,
     pub speed: Choice<PlaybackSpeed>,
-    /// Commands for what plays, such as Place or Export animation…
-    pub actions: Vec<Element<'a, Message>>,
+    /// Adds what plays to the drawing, such as "Place path animation".
+    pub place: Option<Element<'a, Message>>,
+    /// "Export animation…", or the file a build without video export writes.
+    pub export: Option<Element<'a, Message>>,
+    /// One more setting for what plays, after Export, such as the energy
+    /// profile's Motion.
+    pub more: Option<Element<'a, Message>>,
 }
 
 impl<'a> Transport<'a> {
@@ -261,9 +279,9 @@ impl<'a> Transport<'a> {
             || self.readout.clone(),
             |d| format!("{}. {d}", self.readout),
         );
+        // Secondary, so the panel's Run stays the one primary command.
         let play = accessible_command(format!("{id}-play"), self.label, self.label)
             .value(value)
-            .style(crate::appearance::primary)
             .on_press_maybe(self.toggle);
         let readout = text(self.readout).size(12);
         let mut timeline = column![match self.detail {
@@ -281,7 +299,7 @@ impl<'a> Transport<'a> {
             );
         }
         let timeline = match self.step {
-            Some(step) => crate::app::xtb::ts::irc::focus::scope(
+            Some(step) => super::animation::focus::scope(
                 format!("{id}-timeline"),
                 enabled && !self.playing,
                 step,
@@ -289,24 +307,40 @@ impl<'a> Transport<'a> {
             ),
             None => timeline.into(),
         };
-        let mut controls = row![play].extend(self.actions);
-        if let Some((mode, send)) = self.repeat {
-            let choices = PlaybackMode::ALL.to_vec();
-            controls = controls.push(select(format!("{id}-mode"), "Repeat", choices, mode, send));
-        }
+        let repeat = self.repeat.map(|(mode, send)| {
+            select(
+                format!("{id}-mode"),
+                "Repeat",
+                PlaybackMode::ALL.to_vec(),
+                mode,
+                send,
+            )
+        });
         let (speed, send) = self.speed;
-        let choices = PlaybackSpeed::ALL.to_vec();
-        controls = controls.push(select(format!("{id}-speed"), "Speed", choices, speed, send));
-        column![
-            timeline,
-            controls
+        let speed = select(
+            format!("{id}-speed"),
+            "Speed",
+            PlaybackSpeed::ALL.to_vec(),
+            speed,
+            send,
+        );
+        let playback = row![play]
+            .push(repeat)
+            .push(speed)
+            .spacing(6)
+            .align_y(Alignment::Center);
+        let commands = [self.place, self.export, self.more]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        let commands = (!commands.is_empty()).then(|| {
+            Row::with_children(commands)
                 .spacing(6)
                 .align_y(Alignment::Center)
                 .wrap()
                 .vertical_spacing(4)
-        ]
-        .spacing(6)
-        .into()
+        });
+        column![timeline, playback].push(commands).spacing(6).into()
     }
 }
 
@@ -463,18 +497,201 @@ pub(in crate::app) fn standard_modal_key(
 mod tests {
     use super::*;
 
+    use crate::app::workspace::{accessible_command, text_width};
+    use iced::advanced::{renderer::Headless, widget::operation};
+    use iced::{Rectangle, Size};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    use reshiki::accessibility::{Collect, Node};
+
+    const RESULT_TABS: [&str; 5] = ["Summary", "Vibrations", "Steps", "Orbitals", "Log"];
+    /// The result tab track's width in a 320 pt and a 260 pt inspector.
+    const TABS_320: f32 = 264.;
+    const TABS_260: f32 = 204.;
+    /// The inspector content column in a 320 pt and a 260 pt inspector.
+    const CONTENT_320: f32 = 288.;
+    const CONTENT_260: f32 = 228.;
+
+    async fn renderer() -> iced::Renderer {
+        <iced::Renderer as Headless>::new(
+            iced::Font::with_name(reshiki::style::ui_font_family()),
+            iced::Pixels(16.),
+            Some("tiny-skia"),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// `view`'s accessible controls laid out `width` wide.
+    fn controls(
+        renderer: &mut iced::Renderer,
+        view: Element<'_, Message>,
+        width: f32,
+    ) -> Vec<Node> {
+        let size = Size::new(width, 400.);
+        let mut ui = UserInterface::build(view, size, Cache::new(), renderer);
+        let mut collect = Collect::new(Rectangle::with_size(size));
+        ui.operate(renderer, &mut operation::black_box(&mut collect));
+        collect.snapshot().nodes.clone()
+    }
+
+    fn bounds(nodes: &[Node], id: &str) -> Rectangle {
+        nodes.iter().find(|n| n.id == id).expect(id).bounds
+    }
+
+    fn result_tabs<'a>() -> Element<'a, Message> {
+        segmented(
+            RESULT_TABS
+                .map(|label| Segment::new(label.to_lowercase(), label, label == "Summary", None)),
+            Fit::Dense,
+        )
+    }
+
     /// Summary, Vibrations, Steps, Orbitals and Log in one row of the
     /// 320 pt inspector, whose results leave the tab track 264 px.
     #[test]
-    fn five_dense_result_tabs_fit_one_row_of_the_narrowest_inspector() {
-        let labels = ["Summary", "Vibrations", "Steps", "Orbitals", "Log"];
-        let segments: f32 = labels
+    fn five_dense_result_tabs_fit_one_row_of_a_320_pt_inspector() {
+        let segments: f32 = RESULT_TABS
             .iter()
-            .map(|label| crate::app::workspace::text_width(label, 12.) + 2. * DENSE_PADDING)
+            .map(|label| text_width(label, 12.) + 2. * DENSE_PADDING)
             .sum();
         // The track's padding and the gaps between segments.
-        let width = segments + 2. * 2. + 2. * (labels.len() - 1) as f32;
-        assert!(width <= 264., "{width} px");
+        let width = segments + 2. * 2. + 2. * (RESULT_TABS.len() - 1) as f32;
+        assert!(width <= TABS_320, "{width} px");
+    }
+
+    /// Dense tabs keep one row at every width: whole at 320 pt, and at the
+    /// 260 pt resize floor scrolled sideways rather than wrapped.
+    #[tokio::test]
+    async fn dense_tabs_keep_one_row_and_scroll_in_a_260_pt_inspector() {
+        let mut renderer = renderer().await;
+        for (width, overflows) in [(TABS_320, false), (TABS_260, true)] {
+            let nodes = controls(&mut renderer, result_tabs(), width);
+            let tabs = RESULT_TABS.map(|label| bounds(&nodes, &label.to_lowercase()));
+            assert!(
+                tabs.iter().all(|tab| tab.y == tabs[0].y),
+                "{width}: {tabs:?}"
+            );
+            assert!(tabs.windows(2).all(|pair| pair[1].x > pair[0].x));
+            let log = nodes.iter().find(|n| n.id == "log").unwrap();
+            let clipped = log
+                .visible_bounds
+                .is_none_or(|v| v.width + 0.5 < log.bounds.width);
+            assert_eq!(clipped, overflows, "{width}: {log:?}");
+        }
+    }
+
+    /// Each panel's transport at its widest: the first-time IRC label, the
+    /// longest Repeat, and every command each one carries.
+    fn transports<'a>() -> [(&'static str, Transport<'a>); 4] {
+        let command = |id: &str, label: &'static str| -> Option<Element<'a, Message>> {
+            Some(
+                accessible_command(id, label, label)
+                    .on_press(Message::Escape)
+                    .into(),
+            )
+        };
+        let place = |label: &'static str| -> Option<Element<'a, Message>> {
+            Some(place_button("t-place", label, label).into())
+        };
+        let transport = |label, repeat: bool, place, export, more| Transport {
+            id: "t",
+            label,
+            toggle: Some(Message::Escape),
+            playing: false,
+            readout: "Frame 12 of 40".into(),
+            detail: None,
+            frame: 12,
+            len: 40,
+            seek: Some(Box::new(|_| Message::Escape)),
+            step: None,
+            repeat: repeat.then_some((PlaybackMode::BackAndForth, |_| Message::Escape)),
+            speed: (PlaybackSpeed::OneAndHalf, |_| Message::Escape),
+            place,
+            export,
+            more,
+        };
+        let export = || command("t-export", "Export animation…");
+        let motion = Some(select(
+            "t-more",
+            "Motion",
+            vec![
+                crate::app::profile_animation::Motion::Steps,
+                crate::app::profile_animation::Motion::Smooth,
+            ],
+            crate::app::profile_animation::Motion::Smooth,
+            |_| Message::Escape,
+        ));
+        [
+            (
+                "vibrations",
+                transport("Pause", false, place("Place arrows view"), export(), None),
+            ),
+            (
+                "irc",
+                transport(
+                    "Animate IRC",
+                    true,
+                    place("Place path animation"),
+                    export(),
+                    None,
+                ),
+            ),
+            (
+                "placed path",
+                transport("Pause", true, None, export(), None),
+            ),
+            ("profile", transport("Pause", true, None, export(), motion)),
+        ]
+    }
+
+    /// Play, Repeat and Speed share the first row and the commands the
+    /// second: no transport takes a third row in a 320 pt inspector, and
+    /// playback stays whole at the 260 pt floor.
+    #[tokio::test]
+    async fn every_transport_keeps_playback_on_one_row_and_commands_on_the_next() {
+        let mut renderer = renderer().await;
+        for width in [CONTENT_320, CONTENT_260] {
+            for (name, transport) in transports() {
+                let commands = ["t-place", "t-export", "t-more"]
+                    .into_iter()
+                    .filter(|id| match *id {
+                        "t-place" => transport.place.is_some(),
+                        "t-export" => transport.export.is_some(),
+                        _ => transport.more.is_some(),
+                    })
+                    .collect::<Vec<_>>();
+                let nodes = controls(&mut renderer, transport.view(), width);
+                let play = bounds(&nodes, "t-play");
+                let speed = bounds(&nodes, "t-speed");
+                let row = play.center_y();
+                assert_eq!(
+                    speed.center_y(),
+                    row,
+                    "{name} at {width}: Speed left Play's row"
+                );
+                if let Some(mode) = nodes.iter().find(|n| n.id == "t-mode") {
+                    assert_eq!(mode.bounds.center_y(), row, "{name} at {width}: {mode:?}");
+                }
+                assert!(
+                    speed.x + speed.width <= width,
+                    "{name} at {width}: {speed:?}"
+                );
+                let rows = commands
+                    .iter()
+                    .map(|id| bounds(&nodes, id))
+                    .inspect(|command| assert!(command.y > play.y + play.height))
+                    .map(|command| command.center_y())
+                    .fold(Vec::<f32>::new(), |mut rows, y| {
+                        if !rows.contains(&y) {
+                            rows.push(y);
+                        }
+                        rows
+                    });
+                if width == CONTENT_320 {
+                    assert_eq!(rows.len(), 1, "{name} at {width}: {nodes:?}");
+                }
+            }
+        }
     }
 
     #[test]

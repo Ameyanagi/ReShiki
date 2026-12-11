@@ -226,18 +226,33 @@ impl App {
         } else {
             hover_hint(place, "Turn on Show arrows first", tooltip::Position::Top).into()
         };
+        let xyz = accessible_command(
+            "xtb-vibration-export-xyz",
+            "Export the selected mode as a multi-frame XYZ movie",
+            "Export XYZ movie…",
+        )
+        .on_press_maybe(modes.then(|| Action::ExportXyz.into()));
         let amplitude = settings.amplitude;
-        let arrows = row![
-            accessible_checkbox(
-                "xtb-vibration-arrows",
-                "Show arrows",
-                settings.arrows,
-                live.then(|| Action::Arrows(!settings.arrows).into()),
+        let arrows = accessible_checkbox(
+            "xtb-vibration-arrows",
+            "Show arrows",
+            settings.arrows,
+            live.then(|| Action::Arrows(!settings.arrows).into()),
+        );
+        // The movie is the export a build without video export has; with
+        // video, it stays beside Show arrows so the transport keeps two rows.
+        #[cfg(not(target_arch = "wasm32"))]
+        let (arrows, export) = (
+            row![arrows, xyz],
+            crate::app::gif_export::button(
+                "xtb-vibration-export-gif",
+                crate::app::gif_export::Action::OpenMode,
+                live,
             ),
-            place,
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
+        );
+        #[cfg(target_arch = "wasm32")]
+        let (arrows, export) = (row![arrows], xyz.into());
+        let arrows = arrows.spacing(10).align_y(Alignment::Center);
         let amplitude = labelled_slider(
             "xtb-vibration-amplitude-track",
             "Amplitude",
@@ -270,21 +285,6 @@ impl App {
             readout.push_str(name);
         }
         let animation = self.xtb_current_animation();
-        let mut actions = vec![
-            accessible_command(
-                "xtb-vibration-export-xyz",
-                "Export the selected mode as a multi-frame XYZ movie",
-                "Export XYZ movie…",
-            )
-            .on_press_maybe(modes.then(|| Action::ExportXyz.into()))
-            .into(),
-        ];
-        #[cfg(not(target_arch = "wasm32"))]
-        actions.push(crate::app::gif_export::button(
-            "xtb-vibration-export-gif",
-            crate::app::gif_export::Action::OpenMode,
-            live,
-        ));
         let transport = Transport {
             id: "xtb-vibration",
             label: if settings.playing { "Pause" } else { "Play" },
@@ -298,7 +298,9 @@ impl App {
             step: None,
             repeat: None,
             speed: (settings.speed, |speed| Action::Speed(speed).into()),
-            actions,
+            place: Some(place),
+            export: Some(export),
+            more: None,
         };
         pinned.push(transport.view()).into()
     }

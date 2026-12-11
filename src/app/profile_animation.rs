@@ -4,7 +4,6 @@ use super::{
     animation::{PATH_FRAME_SECONDS, Playback, PlaybackMode, PlaybackSpeed},
     document_tab::TabId,
     widgets::{Transport, select},
-    workspace::accessible_command,
     xtb::{
         self,
         ts::{self, profile::ProfileIrc},
@@ -436,17 +435,9 @@ impl App {
                 || timeline::readout(profile, 0, None, None),
                 |frame| frame.readout(profile),
             );
-        let mut actions = vec![select(
-            "energy-profile-motion",
-            "Motion",
-            motions.to_vec(),
-            motion,
-            |motion| Message::ProfileAnimation(Action::Motion(motion)),
-        )];
         #[cfg(not(target_arch = "wasm32"))]
-        actions.insert(
-            0,
-            accessible_command(
+        let export = Some(
+            super::workspace::accessible_command(
                 "energy-profile-export",
                 "Export energy profile animation",
                 "Export animation…",
@@ -456,6 +447,8 @@ impl App {
             )
             .into(),
         );
+        #[cfg(target_arch = "wasm32")]
+        let export = None;
         let transport = Transport {
             id: "energy-profile",
             label: if playing { "Pause" } else { "Play" },
@@ -475,7 +468,15 @@ impl App {
             speed: (self.appearance.playback_speed, |speed| {
                 Message::Xtb(xtb::Action::Ts(ts::Action::IrcSpeed(speed)))
             }),
-            actions,
+            place: None,
+            export,
+            more: Some(select(
+                "energy-profile-motion",
+                "Motion",
+                motions.to_vec(),
+                motion,
+                |motion| Message::ProfileAnimation(Action::Motion(motion)),
+            )),
         };
         column![
             transport.view(),

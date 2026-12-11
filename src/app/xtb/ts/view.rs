@@ -777,14 +777,14 @@ impl App {
         .on_press_maybe(
             enabled.then(|| Action::Animation(super::path_animation::Action::Place).into()),
         );
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-        let mut actions = vec![place.into()];
         #[cfg(not(target_arch = "wasm32"))]
-        actions.push(crate::app::gif_export::button(
+        let export = Some(crate::app::gif_export::button(
             "xtb-irc-export-animation",
             crate::app::gif_export::Action::OpenIrc,
             enabled,
         ));
+        #[cfg(target_arch = "wasm32")]
+        let export = None;
         Some(
             crate::app::widgets::Transport {
                 id: "xtb-animate-irc",
@@ -809,7 +809,9 @@ impl App {
                 speed: (self.appearance.playback_speed, |speed| {
                     Action::IrcSpeed(speed).into()
                 }),
-                actions,
+                place: Some(place.into()),
+                export,
+                more: None,
             }
             .view(),
         )
@@ -877,7 +879,7 @@ impl App {
         // Clicking the plots focuses them: then Left and Right step the paused
         // path. The box beside them is outside this scope, with its own keys.
         if is_irc {
-            chart = irc::focus::scope(
+            chart = crate::app::animation::focus::scope(
                 "xtb-animate-irc-plots",
                 !self.xtb_irc_playing() && interactive && !shown.stale,
                 |direction| Action::IrcStep(direction).into(),

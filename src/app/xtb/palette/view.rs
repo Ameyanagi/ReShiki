@@ -9,12 +9,12 @@ use super::{Action, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::inspector::card;
 use crate::app::popover::popover;
-use crate::app::widgets::{Fit, Segment, back_link, segmented, track};
+use crate::app::widgets::{Fit, Segment, back_link, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, panel};
 use crate::app::{App, Message};
 use iced::widget::{
-    Column, Row, Space, button, canvas, checkbox, column, container, responsive, row, scrollable,
-    text, tooltip,
+    Column, Space, button, canvas, checkbox, column, container, responsive, row, scrollable, text,
+    tooltip,
 };
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 
@@ -94,10 +94,10 @@ fn header_command(
     hover_hint(button, label, tooltip::Position::Bottom).into()
 }
 
-/// The result tabs in one recessed track, wrapping inside it when narrow.
+/// The result tabs in one recessed track, scrolled sideways when narrow.
 fn result_tabs(views: Vec<View>, view: View) -> Element<'static, Message> {
-    track(
-        Row::with_children(views.into_iter().map(|choice| {
+    segmented(
+        views.into_iter().map(|choice| {
             Segment::new(
                 format!("xtb-results-{}", choice.name().to_lowercase()),
                 choice.name(),
@@ -105,12 +105,8 @@ fn result_tabs(views: Vec<View>, view: View) -> Element<'static, Message> {
                 Some(Action::View(choice).into()),
             )
             .name(format!("{} tab", choice.name()))
-            .view(Fit::Dense)
-        }))
-        .spacing(2)
-        .wrap()
-        .vertical_spacing(2),
-        Fit::Compact,
+        }),
+        Fit::Dense,
     )
 }
 
