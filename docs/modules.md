@@ -909,15 +909,18 @@ explains how the crates and modules fit together.
 - `crates/mlip/src/catalog.rs`: Curated MLIP model catalog, local app-data storage paths, and SHA-256 verification.
 - `crates/mlip/src/gemm.rs`: Dense SGEMM and compute-backend selection across macOS Metal/Accelerate, cross-platform wgpu (DX12 / Vulkan / Metal) GPUs, and multi-threaded faer CPU.
 - `crates/mlip/src/gpu_probe.rs`: Cached one-shot SGEMM micro-probe for `ComputeDevice::Auto` on `wgpu` adapters.
+- `crates/mlip/src/graph_ops.rs`: Parallel, vectorized message-passing kernels over the molecular graph.
 - `crates/mlip/src/lib.rs`: Native Rust OrbMol / Orb-v3 machine learning interatomic potential engine.
 - `crates/mlip/src/metal_backend.rs`: Native Apple Metal GNN backend for `orb-rs`.
 - `crates/mlip/src/model.rs`: High-speed, low-memory native Rust OrbMol GNS engine with
 - `crates/mlip/src/ops.rs`: Forward and analytical reverse-mode primitives with zero-allocation buffer reuse, fused bias + SiLU + pre-activation save, and runtime-checked vForce / Rayon dispatch.
 - `crates/mlip/src/physics.rs`: Analytical physics terms
 - `crates/mlip/src/potential.rs`: Bridge connecting `OrbModel` to ReShiki's `reshiki_optimize::Potential` trait, including batched central-difference Cartesian Hessians for `Task::Hessian` and `Task::TransitionState` (`reshiki_optimize::ts`).
+- `crates/mlip/src/simd.rs`: Runtime CPU feature dispatch.
+- `crates/mlip/src/small_gemm.rs`: Weight-streaming SGEMM for few-row activations (`m <= SMALL_M_MAX`).
 - `crates/mlip/src/vibrational.rs`: Harmonic vibrational analysis (Eckart projection + mass-weighted Hessian diagonalization) and RRHO thermochemistry for MLIP Hessians.
 - `crates/mlip/src/weights.rs`: Safe safetensors loader with fail-closed config & layer-shape validation, cryptographic SHA-256 hashing of loaded bytes, and pre-split edge-MLP first-layer weights for exact algebraic acceleration.
-- `crates/mlip/src/wgpu_backend.rs`: Cross-platform `wgpu` FP32 GPU compute backend for OrbMol / Orb-v3 MLIPs.
+- `crates/mlip/src/wgpu_backend.rs`: Cross-platform `wgpu` GPU compute backend for OrbMol / Orb-v3 MLIPs.
 
 ## reshiki-model
 
@@ -1317,6 +1320,7 @@ explains how the crates and modules fit together.
 - `crates/xtb-jobs/src/run.rs`: One xTB worker session driven by the optimizer.
 - `crates/xtb-jobs/src/scf.rs`: SCF settings for xTB jobs.
 - `crates/xtb-jobs/src/walsh.rs`: Single points for a Walsh diagram.
+- `crates/xtb-jobs/src/warm.rs`: Warm ML Potential workers reused across consecutive jobs.
 - `crates/xtb-jobs/src/wh.rs`: Rigid Woodward–Hoffmann teaching scans from a mapped drawing.
 - `crates/xtb-jobs/src/wh/endpoints.rs`: Retain the drawing-to-geometry correspondence while generating and optimizing each species.
 - `crates/xtb-jobs/src/wh/geometry.rs`: Mapped least-squares rigid fits, face selection and Cartesian endpoint placement.

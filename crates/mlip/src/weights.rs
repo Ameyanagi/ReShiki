@@ -320,8 +320,36 @@ pub struct LinearLayer {
     pub out_dim: usize,
     /// Row-major `(out_dim, in_dim)`.
     pub weight: FloatStorage,
+    /// Exact binary16 bits of `weight` when the checkpoint stores it as FP16, so few-row
+    /// GEMMs stream half the bytes.
+    pub weight_f16: Option<Vec<u16>>,
     /// Length `out_dim`.
     pub bias: FloatStorage,
+}
+
+/// A frozen row-major weight matrix with its optional exact binary16 copy.
+#[derive(Debug, Clone, Copy)]
+pub struct WeightRef<'a> {
+    pub f32: &'a [f32],
+    pub f16: Option<&'a [u16]>,
+}
+
+impl<'a> WeightRef<'a> {
+    pub fn new(f32: &'a [f32], f16: Option<&'a [u16]>) -> Self {
+        // Opt-out for A/B timing and parity checks of the FP16 weight stream.
+        static NO_F16: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let no_f16 = *NO_F16.get_or_init(|| std::env::var_os("RESHIKI_MLIP_NO_F16").is_some());
+        Self {
+            f32,
+            f16: f16.filter(|_| !no_f16),
+        }
+    }
+}
+
+impl LinearLayer {
+    pub fn weight_ref(&self) -> WeightRef<'_> {
+        WeightRef::new(self.weight.as_slice(), self.weight_f16.as_deref())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -354,8 +382,22 @@ pub struct SplitEdgeFirstLayer {
     pub w_send: Vec<f32>,
     /// `(out_dim, latent_dim)` for receiver node features
     pub w_recv: Vec<f32>,
+    /// Exact binary16 copies of `w_edge`, `w_send` and `w_recv` for FP16 checkpoints.
+    pub w_f16: Option<[Vec<u16>; 3]>,
     /// Length `out_dim`
     pub bias: FloatStorage,
+}
+
+impl SplitEdgeFirstLayer {
+    pub fn edge_ref(&self) -> WeightRef<'_> {
+        WeightRef::new(&self.w_edge, self.w_f16.as_ref().map(|w| w[0].as_slice()))
+    }
+    pub fn send_ref(&self) -> WeightRef<'_> {
+        WeightRef::new(&self.w_send, self.w_f16.as_ref().map(|w| w[1].as_slice()))
+    }
+    pub fn recv_ref(&self) -> WeightRef<'_> {
+        WeightRef::new(&self.w_recv, self.w_f16.as_ref().map(|w| w[2].as_slice()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -477,31 +519,6 @@ fn validate_config(cfg: &ModelConfig) -> Result<(), LoadError> {
 
 /// Exact IEEE-754 binary16 (`u16`) to `f32` conversion (zero external dependencies).
 #[inline]
-fn f16_to_f32(bits: u16) -> f32 {
-    let sign = ((bits >> 15) as u32) << 31;
-    let exp = ((bits >> 10) & 0x1f) as u32;
-    let frac = (bits & 0x03ff) as u32;
-    let out_bits = if exp == 0 {
-        if frac == 0 {
-            sign
-        } else {
-            // Subnormal binary16 -> normal binary32
-            let mut f = frac;
-            let mut e = 127 - 14;
-            while (f & 0x0400) == 0 {
-                f <<= 1;
-                e -= 1;
-            }
-            sign | (e << 23) | ((f & 0x03ff) << 13)
-        }
-    } else if exp == 0x1f {
-        sign | (0xff << 23) | (frac << 13)
-    } else {
-        sign | ((exp + (127 - 15)) << 23) | (frac << 13)
-    };
-    f32::from_bits(out_bits)
-}
-
 fn read_f32_storage(
     file_buf: &Arc<Vec<u8>>,
     st: &ParsedSafeTensors<'_>,
@@ -547,15 +564,10 @@ fn read_f32_storage(
                 Ok((shape, FloatStorage::Owned(values)))
             }
         }
-        TensorDtype::F16 => {
-            let values = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
-                .collect();
-            Ok((shape, FloatStorage::Owned(values)))
-        }
+        TensorDtype::F16 => Ok((
+            shape,
+            FloatStorage::Owned(crate::simd::f16_bytes_to_f32(bytes)),
+        )),
         TensorDtype::F64 => {
             let values = bytes
                 .as_chunks::<8>()
@@ -611,10 +623,20 @@ fn load_linear(
     let out_dim = w_shape[0];
     let in_dim = w_shape[1];
     let (_, bias) = read_f32_storage(file_buf, st, &format!("{prefix}.bias"), Some(&[out_dim]))?;
+    let (entry, bytes) = st.tensor(&format!("{prefix}.weight"))?;
+    let weight_f16 = (entry.dtype == TensorDtype::F16).then(|| {
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect()
+    });
     Ok(LinearLayer {
         in_dim,
         out_dim,
         weight,
+        weight_f16,
         bias,
     })
 }
@@ -705,22 +727,28 @@ fn split_edge_first(layer: LinearLayer, d: usize) -> Result<SplitEdgeFirstLayer,
             actual: vec![layer.out_dim, layer.in_dim],
         });
     }
-    let h = layer.out_dim;
-    let w = layer.weight.as_slice();
-    let mut w_edge = Vec::with_capacity(h * d);
-    let mut w_send = Vec::with_capacity(h * d);
-    let mut w_recv = Vec::with_capacity(h * d);
-    for row in w.chunks_exact(3 * d) {
-        w_edge.extend_from_slice(&row[0..d]);
-        w_send.extend_from_slice(&row[d..2 * d]);
-        w_recv.extend_from_slice(&row[2 * d..3 * d]);
+    fn split<T: Copy>(w: &[T], d: usize) -> [Vec<T>; 3] {
+        let rows = w.len() / (3 * d);
+        let mut parts = [
+            Vec::with_capacity(rows * d),
+            Vec::with_capacity(rows * d),
+            Vec::with_capacity(rows * d),
+        ];
+        for row in w.chunks_exact(3 * d) {
+            for (p, part) in parts.iter_mut().enumerate() {
+                part.extend_from_slice(&row[p * d..(p + 1) * d]);
+            }
+        }
+        parts
     }
+    let [w_edge, w_send, w_recv] = split(layer.weight.as_slice(), d);
     Ok(SplitEdgeFirstLayer {
-        out_dim: h,
+        out_dim: layer.out_dim,
         latent_dim: d,
         w_edge,
         w_send,
         w_recv,
+        w_f16: layer.weight_f16.as_deref().map(|h| split(h, d)),
         bias: layer.bias,
     })
 }
@@ -808,20 +836,39 @@ fn validate_shapes(w: &OrbWeights) -> Result<(), LoadError> {
     Ok(())
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 impl OrbWeights {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, LoadError> {
         // Read the full checkpoint into an immutable memory buffer so concurrent edits,
         // truncation, or cloud-drive syncing can never cause SIGBUS/UB, and hash the
         // exact loaded bytes for provenance verification.
-        let raw = std::fs::read(path)?;
-        let digest = Sha256::digest(&raw);
-        let mut sha256 = String::with_capacity(64);
-        for byte in digest {
-            use std::fmt::Write as _;
-            let _ = write!(&mut sha256, "{byte:02x}");
-        }
-        let mmap = Arc::new(raw);
+        let mmap = Arc::new(std::fs::read(path)?);
+        // Hash on a second thread while the header is parsed and the FP16 tensors are
+        // widened, so provenance verification adds no latency to opening a session.
+        std::thread::scope(|scope| {
+            let hasher = scope.spawn(|| sha256_hex(&mmap));
+            let weights = Self::from_buffer(&mmap);
+            let sha256 = hasher
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            weights.map(|mut w| {
+                w.sha256 = sha256;
+                w
+            })
+        })
+    }
 
+    fn from_buffer(mmap: &Arc<Vec<u8>>) -> Result<Self, LoadError> {
+        let mmap = Arc::clone(mmap);
         let st = ParsedSafeTensors::deserialize(&mmap)?;
         let config_json = st
             .metadata
@@ -981,7 +1028,7 @@ impl OrbWeights {
 
         let weights = Self {
             config,
-            sha256,
+            sha256: String::new(),
             atom_emb,
             charge_w,
             spin_w,
