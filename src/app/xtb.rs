@@ -80,6 +80,8 @@ pub(crate) enum Action {
     Tight(bool),
     Threads(u32),
     Advanced,
+    /// Setup over this target's Results (true), or back to them.
+    Setup(bool),
     Accuracy(String),
     Temperature(String),
     Iterations(String),
@@ -175,6 +177,8 @@ pub(crate) struct Window {
 pub(crate) struct State {
     pub(super) run: Option<Run>,
     pub(super) outcome: Option<Outcome>,
+    /// The target whose Setup shows over its Results, after Edit setup.
+    editing_setup: Option<SetupKey>,
     selection_hint: Option<String>,
     serial: u64,
     pub(super) palette: palette::Palette,
@@ -225,6 +229,9 @@ impl State {
         self.infos.push((Arc::downgrade(result), info));
     }
 }
+
+/// What Edit setup applies to: the card's molecule and the selected reaction.
+pub(super) type SetupKey = (Option<[u64; 3]>, Option<u64>);
 
 /// Whether `weak` is the live allocation `result`: a live weak at the same
 /// address is the same allocation.
@@ -513,7 +520,28 @@ pub(super) fn unavailable() -> Option<&'static str> {
 }
 
 impl App {
+    /// Setup and Results each open at their top, whatever moved between them:
+    /// a finished run, Edit setup or Back to results.
     pub(super) fn xtb_action(&mut self, action: Action) -> Task<Message> {
+        let results = self.xtb_results_mode();
+        let task = self.xtb_update(action);
+        if results != self.xtb_results_mode()
+            && self.inspector_open
+            && self.inspector_tab == super::InspectorTab::Predict
+            && self.xtb.page == Page::Xtb
+        {
+            return Task::batch([
+                task,
+                iced::widget::operation::snap_to(
+                    "inspector-content",
+                    iced::widget::operation::RelativeOffset::START,
+                ),
+            ]);
+        }
+        task
+    }
+
+    fn xtb_update(&mut self, action: Action) -> Task<Message> {
         match action {
             Action::Run => return self.xtb_run(),
             Action::Entry(entry) => return self.xtb_entry(entry),
@@ -596,6 +624,12 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             Action::Event(serial, event) => return self.xtb_event(serial, event),
             Action::Page(page) => self.xtb.page = page,
+            Action::Setup(editing) => {
+                self.tab.xtb.editing_setup = editing.then(|| self.xtb_setup_key());
+                if !editing && !self.xtb_results_mode() && self.xtb_can_show() {
+                    return self.xtb_action(Action::Palette(palette::Action::Show));
+                }
+            }
             Action::Palette(action) => {
                 let opened = matches!(action, palette::Action::View(results::View::Vibrations));
                 let was_visible = self.xtb_vibrations_visible();
@@ -650,12 +684,7 @@ impl App {
                     Action::HoldFixed(hold) => settings.hold_fixed = hold,
                     Action::Tight(tight) => settings.tight = tight,
                     Action::Threads(threads) => settings.threads = threads,
-                    Action::Advanced => {
-                        settings.advanced = !settings.advanced;
-                        if settings.advanced {
-                            return iced::widget::operation::snap_to_end("inspector-content");
-                        }
-                    }
+                    Action::Advanced => settings.advanced = !settings.advanced,
                     Action::MlipModel(model) => settings.mlip_model = model,
                     Action::Accuracy(value) => settings.accuracy = value,
                     Action::Temperature(value) => settings.temperature = value,
@@ -976,6 +1005,7 @@ impl App {
     }
 
     fn xtb_begin_from(&mut self, request: Request, launch: Option<Launch>) -> Task<Message> {
+        self.tab.xtb.editing_setup = None;
         let outcome = self.tab.xtb.outcome.take();
         match (request.reaction.filter(|_| request.ts.is_none()), outcome) {
             (Some(arrow), Some(Outcome::Failed(failed)))
@@ -1477,6 +1507,7 @@ impl App {
         atoms: Vec<u64>,
         numbers: Vec<u8>,
     ) {
+        self.tab.xtb.editing_setup = None;
         let mut failed = Failed {
             failure,
             atoms,

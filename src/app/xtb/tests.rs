@@ -2248,3 +2248,16 @@ fn mlip_electronic_toggle_stays_in_sync_between_predict_and_settings() {
     )));
     assert!(app.appearance.mlip.electronic_properties);
 }
+
+/// Before the 3D model adds hydrogens, Setup counts the drawn heavy atoms,
+/// so ethanol never reads "3 atoms" beside its 9-atom result.
+#[test]
+fn setup_counts_drawn_heavy_atoms_before_the_model() {
+    let (mut app, _) = App::new();
+    let [c1, c2, o] = [("C", 0.), ("C", 30.), ("O", 60.)]
+        .map(|(element, x)| app.tab.doc.add_atom(element, Point::new(x, 0.)));
+    app.tab.doc.add_bond(c1, c2, 1, "plain");
+    app.tab.doc.add_bond(c2, o, 1, "plain");
+    let setup = app.xtb_setup();
+    assert_eq!(app.xtb_setup_subtitle(&setup), "GFN2-xTB · 3 heavy atoms");
+}

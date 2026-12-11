@@ -247,12 +247,8 @@ async fn the_card_level_names_gxtb_and_its_note_at_narrow_width() {
             .iter()
             .any(|text| text == "More accurate, slower")
     );
-    assert!(
-        selected
-            .texts
-            .iter()
-            .any(|text| text == "Calculate · g-xTB")
-    );
+    let footer = ui.inspect(app.xtb_reaction_run_footer(arrow));
+    assert!(footer.texts.iter().any(|text| text == "Run"));
     assert!(
         !selected
             .texts
@@ -575,13 +571,24 @@ async fn predict_view_switches_reaction_controls_with_the_selected_chemistry_arr
     let ui = ViewHarness::new().await.at_width(330.);
     let reaction = ui.inspect(app.predict_inspector());
     assert!(reaction.semantics.duplicate_ids.is_empty());
-    for id in ["xtb-ts-review", "xtb-ts-calculate", "xtb-ts-barrier"] {
+    for id in ["xtb-ts-review", "xtb-ts-barrier"] {
         assert_eq!(
             reaction.semantics.nodes.iter().any(|node| node.id == id),
             xtb::available(),
             "{id} must follow xTB availability"
         );
     }
+    // Run is pinned below the reaction's Setup.
+    app.inspector_tab = crate::app::InspectorTab::Predict;
+    let footer = app.xtb_run_footer().map(|footer| ui.inspect(footer));
+    assert_eq!(
+        footer.is_some_and(|footer| footer
+            .semantics
+            .nodes
+            .iter()
+            .any(|node| node.id == "xtb-ts-calculate")),
+        xtb::available()
+    );
     assert!(reaction.texts.iter().any(|text| text == "C₅H₈O → C₅H₈O"));
     for selection in [vec![atom], vec![arrow, atom], vec![]] {
         app.tab.selected = selection;
@@ -602,7 +609,7 @@ async fn predict_view_switches_reaction_controls_with_the_selected_chemistry_arr
             .semantics
             .nodes
             .iter()
-            .any(|node| node.id == "xtb-ts-calculate"),
+            .any(|node| node.id == "xtb-ts-barrier"),
         xtb::available(),
         "returning to the arrow restores the reaction controls"
     );
@@ -655,19 +662,12 @@ async fn the_level_fits_the_inspector_width() {
     let card = ui.inspect(app.xtb_reaction_card(arrow));
     fits(
         &card,
-        &[
-            "xtb-level-gfn2-xtb",
-            "xtb-level-g-xtb",
-            "xtb-level-gfn-ff",
-            "xtb-ts-calculate",
-        ],
+        &["xtb-level-gfn2-xtb", "xtb-level-g-xtb", "xtb-level-gfn-ff"],
     );
-    assert!(
-        card.texts
-            .iter()
-            .any(|text| text == "Calculate · g-xTB · acetonitrile")
-    );
-    // One molecule: the Level line under Run.
+    let footer = ui.inspect(app.xtb_reaction_run_footer(arrow));
+    fits(&footer, &["xtb-ts-calculate"]);
+    assert!(footer.texts.iter().any(|text| text == "Run"));
+    // One molecule: the Level line inside Setup, Run pinned below.
     let (mut app, _) = App::new();
     app.tab.busy = false;
     let oxygen = app.tab.doc.add_atom("O", Point::default());
@@ -679,18 +679,20 @@ async fn the_level_fits_the_inspector_width() {
         solvent: Some("acetonitrile"),
     });
     let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
-    fits(&footer, &["xtb-run", "xtb-level-more"]);
+    fits(&footer, &["xtb-run"]);
+    let setup = ui.inspect(app.predict_inspector());
+    fits(&setup, &["xtb-level-more"]);
     // Pick lists draw their choice without a text operation.
     for text in ["Level", "Advanced"] {
         assert!(
-            footer.texts.iter().any(|t| t == text),
+            setup.texts.iter().any(|t| t == text),
             "{text}: {:?}",
-            footer.texts
+            setup.texts
         );
     }
 }
 
-/// An xTB conformer minimizer sets the method: the Level line under Run shows
+/// An xTB conformer minimizer sets the method: the Setup Level line shows
 /// it fixed, with the reason, and leaves the solvent free.
 #[cfg(not(target_arch = "wasm32"))]
 #[tokio::test]
@@ -712,13 +714,13 @@ async fn a_conformer_minimizer_fixes_the_level_lines_method() {
     if !xtb::available() {
         return;
     }
-    let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
+    let setup = ui.inspect(app.predict_inspector());
     // A fixed method is plain text, not a menu.
     for text in ["GFN2-xTB", "Set by the GFN2-xTB minimizer"] {
         assert!(
-            footer.texts.iter().any(|t| t == text),
+            setup.texts.iter().any(|t| t == text),
             "{text}: {:?}",
-            footer.texts
+            setup.texts
         );
     }
 }
@@ -746,7 +748,7 @@ async fn the_level_lines_solvent_keeps_the_saved_method() {
         return;
     }
     let message = ui
-        .choose(app.xtb_run_footer().unwrap(), "xtb-level-solvent", "Water")
+        .choose(app.predict_inspector(), "xtb-level-solvent", "Water")
         .expect("the Level line's Solvent menu");
     let _ = app.update(message);
     assert_eq!(

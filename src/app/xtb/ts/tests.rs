@@ -748,9 +748,10 @@ async fn narrow_reaction_card_shows_endpoint_energies_in_the_selected_unit() {
                 .position(|text| text == value)
                 .unwrap_or_else(|| panic!("missing {value:?} in {:?}", card.texts))
         };
-        let recalculate = displayed("Recalculate · GFN2-xTB");
+        // The energies lead; the Setup's level follows them.
+        let level = displayed("GFN2-xTB");
         for value in ["GFN2-xTB Barrier ΔE‡", barrier, reaction, unit.label()] {
-            assert!(displayed(value) < recalculate);
+            assert!(displayed(value) < level);
         }
         assert!(card.semantics.duplicate_ids.is_empty());
     }
@@ -974,16 +975,12 @@ async fn worker_and_storage_failures_show_before_the_previous_reaction_result() 
         assert!(position(&failure) < earlier);
         assert!(palette[earlier].contains("Nov 2026"));
         app.xtb.page = super::super::Page::Xtb;
-        let card = ui.inspect(app.predict_inspector()).texts;
-        assert!(
-            card.iter()
-                .position(|text| text == "No reliable transition state found.")
-                .unwrap()
-                < card
-                    .iter()
-                    .position(|text| text == &palette[earlier])
-                    .unwrap()
-        );
+        // Results lead with the failure and its recovery, Setup hidden.
+        let shown = ui.inspect(app.predict_inspector()).texts;
+        let at = |wanted: &str| shown.iter().position(|text| text == wanted).unwrap();
+        assert!(at("Show what was found") < at(&palette[earlier]));
+        assert!(at(&failure) < at(&palette[earlier]));
+        assert!(!shown.iter().any(|text| text == "Reaction energy ΔE"));
         select(&mut app, other);
         assert!(app.xtb_inspector_palette().is_none());
         assert!(!ui.inspect(app.predict_inspector()).texts.contains(&failure));

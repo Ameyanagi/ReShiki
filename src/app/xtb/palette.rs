@@ -617,6 +617,7 @@ impl App {
 
     /// Every change of the dock's shown result passes here, and so does its headline.
     fn xtb_follow_result(&mut self, result: &Arc<CalcResult>) {
+        self.tab.xtb.editing_setup = None;
         self.xtb_follow_result_inner(result);
         self.xtb_path_headline(false);
     }

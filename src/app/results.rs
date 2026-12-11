@@ -863,6 +863,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Tight(..)
                 | Action::Threads(..)
                 | Action::Advanced
+                | Action::Setup(..)
                 | Action::Method(..)
                 | Action::Accuracy(..)
                 | Action::Temperature(..)

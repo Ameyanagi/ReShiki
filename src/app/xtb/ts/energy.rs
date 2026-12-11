@@ -614,15 +614,6 @@ impl App {
         (result, refusal, others)
     }
 
-    pub(super) fn xtb_energy_has_summary(&self, arrow: u64) -> bool {
-        self.tab
-            .xtb
-            .energy_state
-            .summaries
-            .iter()
-            .any(|summary| summary.terms.arrow() == arrow)
-    }
-
     pub(in crate::app::xtb) fn xtb_energy_status(&self, arrow: u64) -> Option<String> {
         let (summary, result) = self
             .xtb_energy_candidates(&self.tab.doc, arrow, None)

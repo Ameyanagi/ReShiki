@@ -452,18 +452,6 @@ impl App {
             .on_press_maybe(self.xtb_scheme_open_action()),
         );
         if let Some(state) = state {
-            if !self.tab.xtb.palette.open && !state.work.steps.is_empty() {
-                content = content.push(
-                    accessible_command(
-                        "xtb-scheme-show-results",
-                        "Show the reaction scheme results",
-                        "Show results",
-                    )
-                    .on_press(Message::Xtb(xtb::Action::Palette(
-                        xtb::palette::Action::Show,
-                    ))),
-                );
-            }
             if state.busy() {
                 content = content.push(
                     accessible_command(
