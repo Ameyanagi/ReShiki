@@ -307,6 +307,12 @@ pub struct Model3d {
     /// Small copies of the model under it, each with one captioned orbital.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub panels: Vec<surface::Panel>,
+    /// Whether orbital/cube panel captions under the model are shown.
+    #[serde(
+        default = "default_panel_labels",
+        skip_serializing_if = "is_panel_labels"
+    )]
+    pub show_panel_labels: bool,
     pub force_field: ForceField,
     #[serde(default, skip_serializing_if = "is_original")]
     pub layout: Layout,
@@ -332,6 +338,12 @@ pub struct Model3d {
 }
 fn one_cell() -> [u8; 3] {
     [1; 3]
+}
+fn default_panel_labels() -> bool {
+    true
+}
+fn is_panel_labels(v: &bool) -> bool {
+    *v
 }
 fn is_fifty(probability: &Probability) -> bool {
     *probability == Probability::default()
@@ -730,6 +742,7 @@ impl Model3d {
             surface: None,
             volume: None,
             panels: vec![],
+            show_panel_labels: true,
             force_field,
             layout: Layout::Original,
             drawn: None,
@@ -1582,7 +1595,9 @@ pub fn frame_with_panels(doc: &Document, model: &Model3d) -> Option<(Point, Poin
     for (small, caption) in panels(doc, model) {
         let boxes = [
             frame(doc, &small),
-            Some(crate::scene::bounds(std::slice::from_ref(&caption))),
+            model
+                .show_panel_labels
+                .then(|| crate::scene::bounds(std::slice::from_ref(&caption))),
         ];
         for (a, b) in boxes.into_iter().flatten() {
             lo = Point::new(lo.x.min(a.x), lo.y.min(a.y));
@@ -3293,7 +3308,9 @@ pub fn primitives(doc: &Document) -> Vec<Primitive> {
         push_model(doc, model, &mut out);
         for (panel, caption) in panels(doc, model) {
             push_model(doc, &panel, &mut out);
-            out.push(caption);
+            if model.show_panel_labels {
+                out.push(caption);
+            }
         }
     }
     out
@@ -3363,12 +3380,19 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     let side = (hi.x - lo.x) * PANEL_SCALE;
     let gap = side * 0.15;
     let size = (model.size / 22.).clamp(7., 14.);
-    // Captions wider than a small model still keep clear space between them.
-    let between = gap.max(size * 1.5);
+    let between = if model.show_panel_labels {
+        gap.max(size * 1.5)
+    } else {
+        gap
+    };
     let style = crate::typography::TextStyle::default();
     let mut items = items
         .map(|(small, caption)| {
-            let width = crate::style::styled_text_width(caption, size, &style);
+            let width = if model.show_panel_labels {
+                crate::style::styled_text_width(caption, size, &style)
+            } else {
+                0.
+            };
             (small, caption, width)
         })
         .peekable();
@@ -3423,7 +3447,11 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
             out.push((small, caption));
         }
         // Clear of this row's captions.
-        top = row_bottom + size * 1.6 + gap;
+        top = if model.show_panel_labels {
+            row_bottom + size * 1.6 + gap
+        } else {
+            row_bottom + gap
+        };
     }
     out
 }

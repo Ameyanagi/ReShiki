@@ -474,7 +474,11 @@ async fn manual_path_animation_evidence() {
         still_geometry: still,
         style: Style::default(),
         orbital: None,
+        orbital_label: String::new(),
         surface: None,
+        panels: vec![],
+        include_structure: false,
+        show_labels: true,
         card: true,
         turn: false,
         still_only: false,
@@ -553,6 +557,7 @@ async fn manual_path_animation_evidence() {
             ink: &ink,
             geometry: &frames[frame],
             surface: None,
+            panel_surfaces: &[],
             frame,
             playing: true,
         }),
@@ -648,4 +653,69 @@ async fn placed_path_play_exposes_the_frame_details_to_assistive_technology() {
         play.value.as_deref(),
         Some(format!("{summary}. {}", detail.unwrap()).as_str())
     );
+}
+
+#[test]
+fn multi_orbital_view_modes_include_structure_labels_and_export_parity() {
+    use crate::app::gif_export::Motion;
+    let (mut app, result) = app_with_diagram();
+    let path = irc::saved(&result).unwrap();
+    let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);
+    with_coefficients(&mut d);
+    path.orbitals.publish(Arc::new(d));
+    let id = place(&mut app);
+    let initial = animation(&app, id);
+    assert!(!initial.is_multi_orbital());
+    assert!(initial.show_labels);
+
+    // Switch to Multi MO: seeds HOMO + LUMO synced panels.
+    let _ = app.update(Action::Edit(id, Edit::ViewMode(ViewMode::Multi)).into());
+    let multi = animation(&app, id);
+    assert!(multi.is_multi_orbital());
+    assert!(multi.panels.len() >= 2, "expected frontier orbitals seeded");
+    assert!(multi.orbital.is_none());
+    assert!(!multi.include_structure);
+    let panel_count = multi.panels.len();
+
+    // Include structure alongside the orbitals.
+    let _ = app.update(Action::Edit(id, Edit::IncludeStructure(true)).into());
+    let with_struct = animation(&app, id);
+    assert!(with_struct.include_structure);
+    assert_eq!(with_struct.cell_count(), panel_count + 1);
+
+    // Export of a placed multi-orbital animation preserves Structure + orbitals + labels.
+    let source = app.placed_export_source(id).expect("multi export source");
+    match &source.motion {
+        Motion::Orbitals(panels) => {
+            assert_eq!(panels.len(), panel_count + 1);
+            assert_eq!(panels[0].label, "Structure");
+            assert!(panels[0].path.animation.orbital.is_none());
+            assert!(panels[1].path.animation.orbital.is_some());
+            assert!(!panels[1].label.is_empty());
+        }
+        _ => panic!("expected Motion::Orbitals for multi-orbital path animation"),
+    }
+
+    // Hide labels and verify export reflects show_labels = false.
+    let _ = app.update(Action::Edit(id, Edit::ShowLabels(false)).into());
+    assert!(!animation(&app, id).show_labels);
+    let source_hidden = app.placed_export_source(id).expect("hidden labels export");
+    if let Motion::Orbitals(panels) = &source_hidden.motion {
+        assert!(panels.iter().all(|p| p.label.is_empty()));
+    } else {
+        panic!("expected Motion::Orbitals");
+    }
+
+    // Switch back to Single MO and then Structure-only.
+    let _ = app.update(Action::Edit(id, Edit::ViewMode(ViewMode::Single)).into());
+    let single = animation(&app, id);
+    assert!(!single.is_multi_orbital());
+    assert!(single.orbital.is_some());
+    assert!(!single.orbital_label.is_empty());
+
+    let _ = app.update(Action::Edit(id, Edit::ViewMode(ViewMode::Structure)).into());
+    let plain = animation(&app, id);
+    assert!(!plain.is_multi_orbital());
+    assert!(plain.orbital.is_none());
+    assert!(!plain.include_structure);
 }

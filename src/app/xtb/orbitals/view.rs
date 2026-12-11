@@ -439,16 +439,26 @@ impl App {
         model: usize,
         enabled: bool,
     ) -> Option<Element<'_, Message>> {
-        let panels = &self.tab.doc.models.get(model)?.panels;
+        let model_ref = self.tab.doc.models.get(model)?;
+        let panels = &model_ref.panels;
         if panels.is_empty() {
             return None;
         }
         let on = |action: Action| enabled.then(|| action.into());
-        let mut body = column![panels_status(
-            "model-orbital-panels-clear",
-            panels.len(),
-            enabled.then_some(Action::RemovePanels(model, None)),
-        )]
+        let labels = accessible_checkbox(
+            "model-orbital-panels-labels",
+            "Show labels",
+            model_ref.show_panel_labels,
+            enabled.then(|| Action::PanelLabels(model, !model_ref.show_panel_labels).into()),
+        );
+        let mut body = column![
+            panels_status(
+                "model-orbital-panels-clear",
+                panels.len(),
+                enabled.then_some(Action::RemovePanels(model, None)),
+            ),
+            labels,
+        ]
         .spacing(4);
         for (at, panel) in panels.iter().enumerate() {
             body = body.push(

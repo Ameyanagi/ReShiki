@@ -369,44 +369,31 @@ fn assert_crowded_degenerate_arrows(mode: MoLayout) {
         let (parts, _) = layout.ink(&graphic, &mo);
         for c in &layout.columns {
             let group = c.groups.iter().find(|g| g.levels == (1..=2)).unwrap();
-            assert!(group.above.min(group.below) * 0.35 < em * 0.12);
-            let label_right = layout
-                .labels
-                .iter()
-                .filter(|l| {
-                    l.orbital
-                        .is_some_and(|(col, i)| col == c.index && group.levels.contains(&i))
-                })
-                .map(|label| layout.world(&graphic, label.left).x + label.width)
-                .max_by(f32::total_cmp)
-                .unwrap();
-            let row = layout.world(&graphic, Point::new(c.left, group.label_y));
-            let column_right = layout
-                .world(
-                    &graphic,
-                    Point::new(c.left + c.bar_space + c.label_space + em * 2.4, 0.),
-                )
-                .x;
-            let mut shafts: Vec<_> = parts
-                .iter()
-                .map(|(_, part)| part)
-                .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
-                .filter_map(|p| match p.commands.as_slice() {
-                    [PathCommand::Move(tail), PathCommand::Line(tip)]
-                        if tail.x == tip.x
-                            && label_right < tail.x
-                            && tail.x < column_right
-                            && ((tail.y + tip.y) / 2. - row.y).abs() < 0.001 =>
-                    {
-                        assert!(((tail.y - tip.y).abs() - em * 0.44).abs() < 0.001);
-                        Some((tail.x, tip.y > tail.y))
-                    }
-                    _ => None,
-                })
-                .collect();
-            shafts.sort_by(|a, b| a.0.total_cmp(&b.0));
-            assert!(shafts.windows(2).all(|s| s[1].0 - s[0].0 > em * 0.25));
-            let directions: Vec<_> = shafts.into_iter().map(|(_, down)| down).collect();
+            let mut directions = vec![];
+            for (index, left, right) in c.bars(group, em) {
+                let bar_lo = layout.world(&graphic, Point::new(left, group.bar_y(index)));
+                let bar_hi = layout.world(&graphic, Point::new(right, group.bar_y(index)));
+                let mut shafts: Vec<_> = parts
+                    .iter()
+                    .filter(|(level, _)| *level == Some((c.index, index)))
+                    .map(|(_, part)| part)
+                    .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
+                    .filter_map(|p| match p.commands.as_slice() {
+                        [PathCommand::Move(tail), PathCommand::Line(tip)]
+                            if tail.x == tip.x
+                                && bar_lo.x < tail.x
+                                && tail.x < bar_hi.x
+                                && ((tail.y + tip.y) / 2. - bar_lo.y).abs() < 0.001 =>
+                        {
+                            assert!((tail.y - tip.y).abs() >= em * 0.25);
+                            Some((tail.x, tip.y > tail.y))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                shafts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                directions.extend(shafts.into_iter().map(|(_, down)| down));
+            }
             let expected = if layout.closed {
                 vec![false, true, false, true]
             } else {
@@ -513,7 +500,7 @@ fn aligned_gap_label_uses_the_open_space_between_frontier_bars() {
 }
 
 #[test]
-fn grouped_arrows_stay_full_height_at_the_edge_of_a_cluster() {
+fn grouped_arrows_stay_above_bar_in_a_cluster() {
     let mut mo = MoDiagram::new(
         1,
         "crowded-cluster".into(),
@@ -530,19 +517,13 @@ fn grouped_arrows_stay_full_height_at_the_edge_of_a_cluster() {
     let em = layout.font.size();
     let column = &layout.columns[0];
     let group = column.groups.iter().find(|g| g.levels == (2..=2)).unwrap();
-    let row = group.cluster_label_y.unwrap();
-    assert!(group.arrow_half(em) < em * 0.12);
-    let label = layout
-        .labels
-        .iter()
-        .find(|label| label.orbital == Some((0, 2)))
-        .unwrap();
+    assert!(group.cluster_label_y.is_some());
+    let (_, left, right) = column.bars(group, em).next().unwrap();
     let graphic = placed(mo.clone(), &style::DEFAULT);
     let (parts, _) = layout.ink(&graphic, &mo);
-    let left = layout.world(&graphic, label.left).x + label.width;
-    let right = left + em;
-    let y = layout.world(&graphic, Point::new(0., row)).y;
-    let shafts: Vec<_> = parts
+    let bar_lo = layout.world(&graphic, Point::new(left, group.bar_y(2)));
+    let bar_hi = layout.world(&graphic, Point::new(right, group.bar_y(2)));
+    let mut shafts: Vec<_> = parts
         .iter()
         .filter(|(level, _)| *level == Some((0, 2)))
         .map(|(_, part)| part)
@@ -550,21 +531,23 @@ fn grouped_arrows_stay_full_height_at_the_edge_of_a_cluster() {
         .filter_map(|p| match p.commands.as_slice() {
             [PathCommand::Move(tail), PathCommand::Line(tip)]
                 if tail.x == tip.x
-                    && left < tail.x
-                    && tail.x < right
-                    && ((tail.y + tip.y) / 2. - y).abs() < 0.001 =>
+                    && bar_lo.x < tail.x
+                    && tail.x < bar_hi.x
+                    && ((tail.y + tip.y) / 2. - bar_lo.y).abs() < 0.001 =>
             {
-                assert!(((tail.y - tip.y).abs() - em * 0.44).abs() < 0.001);
-                Some(tip.y > tail.y)
+                assert!((tail.y - tip.y).abs() >= em * 0.25);
+                Some((tail.x, tip.y > tail.y))
             }
             _ => None,
         })
         .collect();
-    assert_eq!(shafts, [false, true]);
+    shafts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let directions: Vec<_> = shafts.into_iter().map(|(_, down)| down).collect();
+    assert_eq!(directions, [false, true]);
 }
 
 #[test]
-fn frontier_labels_keep_arrows_and_a_short_leader_for_a_hidden_group() {
+fn frontier_labels_keep_arrows_above_bars_for_a_hidden_group() {
     let mut mo = MoDiagram::new(
         1,
         "hidden-degenerate".into(),
@@ -582,43 +565,35 @@ fn frontier_labels_keep_arrows_and_a_short_leader_for_a_hidden_group() {
     let c = &layout.columns[0];
     let group = c.groups.iter().find(|g| g.levels == (1..=2)).unwrap();
     assert!(group.labels.is_empty());
-    assert!(group.arrow_half(em) < em * 0.12);
-    let (_, _, anchor) = layout
-        .side_electrons
-        .iter()
-        .find(|&&(column, index, _)| (column, index) == (0, 1))
-        .copied()
-        .unwrap();
-    assert!(
-        layout
-            .label_leaders
-            .iter()
-            .zip(&layout.leader_levels)
-            .any(|(leader, &level)| level == (0, 2)
-                && leader.last().is_some_and(|end| {
-                    end.y == anchor.y && ((anchor.x - end.x) / em - 0.30).abs() < 0.001
-                }))
-    );
     let graphic = placed(mo.clone(), &style::DEFAULT);
     let (parts, _) = layout.ink(&graphic, &mo);
-    let anchor = layout.world(&graphic, anchor);
-    let shafts: Vec<_> = parts
-        .iter()
-        .filter(|(_, p)| p.style.width_pt == graphic.style.width_pt * 0.75)
-        .filter_map(|(level, p)| match p.commands.as_slice() {
-            [PathCommand::Move(tail), PathCommand::Line(tip)]
-                if tail.x == tip.x
-                    && (anchor.x - em * 0.2..anchor.x + em * 0.82).contains(&tail.x)
-                    && ((tail.y + tip.y) / 2. - anchor.y).abs() < 0.001 =>
-            {
-                assert!(((tail.y - tip.y).abs() - em * 0.44).abs() < 0.001);
-                Some((level.unwrap(), tip.y > tail.y))
-            }
-            _ => None,
-        })
-        .collect();
+    let mut found = vec![];
+    for (index, left, right) in c.bars(group, em) {
+        let bar_lo = layout.world(&graphic, Point::new(left, group.bar_y(index)));
+        let bar_hi = layout.world(&graphic, Point::new(right, group.bar_y(index)));
+        let mut shafts: Vec<_> = parts
+            .iter()
+            .filter(|(level, _)| *level == Some((0, index)))
+            .map(|(_, part)| part)
+            .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
+            .filter_map(|p| match p.commands.as_slice() {
+                [PathCommand::Move(tail), PathCommand::Line(tip)]
+                    if tail.x == tip.x
+                        && bar_lo.x < tail.x
+                        && tail.x < bar_hi.x
+                        && ((tail.y + tip.y) / 2. - bar_lo.y).abs() < 0.001 =>
+                {
+                    assert!((tail.y - tip.y).abs() >= em * 0.25);
+                    Some((tail.x, (0_u8, index), tip.y > tail.y))
+                }
+                _ => None,
+            })
+            .collect();
+        shafts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.extend(shafts.into_iter().map(|(_, lvl, down)| (lvl, down)));
+    }
     assert_eq!(
-        shafts,
+        found,
         [
             ((0, 1), false),
             ((0, 1), true),
@@ -2398,4 +2373,63 @@ fn svg_marks_each_level_with_the_orbital_a_viewer_shows() {
     );
     assert!(svg.contains("aria-label=\"α HOMO, \u{2212}9.01 eV\""));
     assert!(svg.contains("data-label=\"α HOMO\" data-energy-ev=\"-9.01\" data-occupation=\"1\""));
+}
+
+#[test]
+fn mo_diagram_rotation_overrides_model_rotation_and_hits_pictures() {
+    let mut doc = Document::default();
+    let a = doc.add_atom("C", Point::new(0., 0.));
+    let b = doc.add_atom("C", Point::new(30., 0.));
+    doc.add_bond(a, b, 1, "plain");
+    let model = models3d::Model3d::new(
+        &doc,
+        vec![
+            models3d::Placed {
+                id: a,
+                xyz: [-0.7, 0., 0.],
+            },
+            models3d::Placed {
+                id: b,
+                xyz: [0.7, 0., 0.],
+            },
+        ],
+        vec![],
+        models3d::ForceField::Mmff94s,
+    );
+    doc.models.push(model);
+    let mut mo = benzene();
+    mo.molecule = Some(a);
+    mo.pictures.push(MoPicture {
+        column: 0,
+        figure: Figure {
+            orbital: crate::models3d::surface::OrbitalRef {
+                result: "old".into(),
+                spin: Spin::Alpha,
+                index: 2,
+                localized: false,
+            },
+            iso: 0.04,
+            look: Default::default(),
+            snapshot: None,
+        },
+    });
+    let g = placed(mo.clone(), &style::DEFAULT);
+    assert!(mo.validate(&g).is_ok());
+    assert_eq!(mo.effective_rotation(&doc), Some(doc.models[0].rotation));
+    let turned = [0.70710677, 0.70710677, 0., 0.];
+    mo.rotation = Some(turned);
+    assert!(mo.validate(&g).is_ok());
+    assert_eq!(mo.effective_rotation(&doc), Some(turned));
+    let pic_model = mo.picture_model(&doc, 0).unwrap();
+    assert_eq!(pic_model.rotation, turned);
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    let centre = layout.world(&g, layout.pictures[0].centre);
+    assert_eq!(mo.picture_hit(&g, &style::DEFAULT, centre), Some(0));
+    assert_eq!(
+        mo.picture_hit(&g, &style::DEFAULT, Point::new(-500., -500.)),
+        None
+    );
+    // Reject non-unit quaternion.
+    mo.rotation = Some([2., 0., 0., 0.]);
+    assert!(mo.validate(&g).is_err());
 }

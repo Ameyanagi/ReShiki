@@ -23,7 +23,7 @@ pub(crate) mod correlation;
 #[cfg(all(test, not(target_arch = "wasm32"), feature = "xtb"))]
 pub(in crate::app) mod evidence;
 pub(crate) use reshiki::path_orbitals::figure;
-mod localized;
+pub(super) mod localized;
 pub(in crate::app::xtb) mod surfaces;
 pub(crate) mod symmetry;
 // Uses the xTB path fixtures.
@@ -248,7 +248,7 @@ fn export_checkbox(
 #[cfg(not(target_arch = "wasm32"))]
 fn export_heading(ready: bool) -> Element<'static, Message> {
     text(if ready {
-        "Select orbitals to export"
+        "Select orbitals to place or export"
     } else {
         FULL_EXPORT_HINT
     })
@@ -261,14 +261,26 @@ fn export_animation_button(view: &View, enabled: bool) -> Option<Element<'static
     #[cfg(not(target_arch = "wasm32"))]
     {
         (!view.exports.is_empty()).then(|| {
-            accessible_command(
-                "xtb-orbitals-export-animation",
-                "Export the selected orbital animations",
-                "Export animation…",
-            )
-            .on_press_maybe(enabled.then_some(Message::GifExport(
-                crate::app::gif_export::Action::OpenOrbitals,
-            )))
+            row![
+                crate::app::widgets::place_button(
+                    "xtb-orbitals-place-animation",
+                    "Place the selected orbitals as a synced path animation on the canvas",
+                    "Place on canvas",
+                )
+                .on_press_maybe(
+                    enabled.then(|| { super::path_animation::Action::PlaceOrbitals.into() })
+                ),
+                accessible_command(
+                    "xtb-orbitals-export-animation",
+                    "Export the selected orbital animations",
+                    "Export animation…",
+                )
+                .on_press_maybe(enabled.then_some(Message::GifExport(
+                    crate::app::gif_export::Action::OpenOrbitals,
+                ))),
+            ]
+            .spacing(6)
+            .wrap()
             .into()
         })
     }

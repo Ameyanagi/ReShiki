@@ -2166,3 +2166,69 @@ fn add_offers_orbital_figures_only_while_they_can_be_placed() {
     assert_eq!(offered(&app, "add-calc-mo-diagram"), Some(false));
     assert_eq!(offered(&app, "add-calc-frontier"), Some(false));
 }
+
+#[test]
+fn panel_labels_and_mo_diagram_rotation_toggle_with_undo() {
+    let mut app = tab();
+    computed(&mut app);
+    act(&mut app, Action::PlaceFrontier);
+    assert!(app.tab.doc.models[0].show_panel_labels);
+    act(&mut app, Action::PanelLabels(0, false));
+    assert!(!app.tab.doc.models[0].show_panel_labels);
+    let _ = app.update(Message::Undo);
+    assert!(app.tab.doc.models[0].show_panel_labels);
+
+    act(
+        &mut app,
+        Action::PlaceDiagram {
+            for_selection: false,
+        },
+    );
+    let id = app
+        .tab
+        .doc
+        .graphics
+        .iter()
+        .find(|g| g.mo.is_some())
+        .unwrap()
+        .id;
+    let turned = [0.70710677, 0.70710677, 0., 0.];
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::MoDiagramView(
+        id,
+        Some(turned),
+    )));
+    assert_eq!(
+        app.tab
+            .doc
+            .graphics
+            .iter()
+            .find(|g| g.id == id)
+            .and_then(|g| g.mo.as_deref())
+            .and_then(|m| m.rotation),
+        Some(turned)
+    );
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::MoDiagramView(
+        id, None,
+    )));
+    assert_eq!(
+        app.tab
+            .doc
+            .graphics
+            .iter()
+            .find(|g| g.id == id)
+            .and_then(|g| g.mo.as_deref())
+            .and_then(|m| m.rotation),
+        None
+    );
+    let _ = app.update(Message::Undo);
+    assert_eq!(
+        app.tab
+            .doc
+            .graphics
+            .iter()
+            .find(|g| g.id == id)
+            .and_then(|g| g.mo.as_deref())
+            .and_then(|m| m.rotation),
+        Some(turned)
+    );
+}

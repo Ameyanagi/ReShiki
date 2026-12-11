@@ -79,6 +79,8 @@ pub(crate) enum Action {
     PlaceFrontier,
     /// Remove panel `.1` (None: every panel) of model `.0`.
     RemovePanels(usize, Option<usize>),
+    /// Show or hide orbital/cube panel captions under model `.0`.
+    PanelLabels(usize, bool),
     /// Open the Orbitals tab on the result of model `.0`'s panels.
     ShowPanels(usize),
     PlaceDiagram {
@@ -1101,6 +1103,22 @@ impl App {
                 }
             }
             Action::RemovePanels(model, panel) => self.xtb_orbital_remove_panels(model, panel),
+            Action::PanelLabels(model, show) => {
+                if self
+                    .tab
+                    .doc
+                    .models
+                    .get(model)
+                    .is_some_and(|m| m.show_panel_labels != show)
+                {
+                    let before = self.tab.doc.clone();
+                    if let Some(m) = self.tab.doc.models.get_mut(model) {
+                        m.show_panel_labels = show;
+                    }
+                    self.error = false;
+                    self.changed(before);
+                }
+            }
             Action::ShowPanels(model) => {
                 let doc = &self.tab.doc;
                 let result = (doc.models.get(model))

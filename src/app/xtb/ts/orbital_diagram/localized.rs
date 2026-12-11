@@ -160,7 +160,7 @@ impl App {
     /// index marked "#", which cannot be mistaken for a map number elsewhere in
     /// the drawing. A repeated map number marks every atom. Cached per result
     /// and drawing revision.
-    pub(super) fn xtb_ibo_names(&self, result: &Arc<CalcResult>) -> Names {
+    pub(in crate::app::xtb::ts) fn xtb_ibo_names(&self, result: &Arc<CalcResult>) -> Names {
         let revision = (self.tab.file_epoch, self.tab.revision);
         let cache = &self.tab.xtb.orbital_diagram.names;
         if let Some((shown, at, names)) = &*cache.borrow()

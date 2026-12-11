@@ -69,6 +69,13 @@ pub struct MoDiagram {
     pub alpha_gap: bool,
     #[serde(default, skip_serializing_if = "MoLayout::is_legacy")]
     pub layout: MoLayout,
+    /// Shared view rotation `[w, x, y, z]` for the diagram's orbital pictures;
+    /// `None` follows the linked molecule's 3D rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<[f32; 4]>,
+    /// Set on the canvas's preview copy while an orbital picture is turned; never saved.
+    #[serde(skip)]
+    pub turning: bool,
 }
 
 /// One level of a drawn diagram, as vector export marks it: `index` is the
@@ -112,6 +119,8 @@ impl MoDiagram {
             pictures: vec![],
             alpha_gap: false,
             layout: MoLayout::Aligned,
+            rotation: None,
+            turning: false,
         }
     }
 
@@ -135,6 +144,12 @@ impl MoDiagram {
         }
         if self.below > 8 || self.above > 8 || self.result.chars().count() > 64 {
             return Err("Invalid MO diagram range or result key".into());
+        }
+        if let Some(q) = self.rotation {
+            let norm = q.iter().map(|v| v * v).sum::<f32>();
+            if !norm.is_finite() || (norm - 1.).abs() > 1e-3 {
+                return Err("Invalid MO diagram orbital rotation".into());
+            }
         }
         if self.pictures.len() > 16
             || self.pictures.iter().any(|p| {
@@ -337,7 +352,36 @@ impl MoDiagram {
 
     /// The model that draws a picture of this orbital in the diagram.
     pub fn orbital_model(&self, doc: &Document, figure: &Figure) -> Option<Model3d> {
-        Some(Self::orbital_view(self.model(doc)?, figure))
+        let mut small = Self::orbital_view(self.model(doc)?, figure);
+        if let Some(rotation) = self.rotation {
+            small.rotation = rotation;
+        }
+        small.turning = self.turning;
+        Some(small)
+    }
+
+    /// The view rotation currently applied to the diagram's orbital pictures.
+    pub fn effective_rotation(&self, doc: &Document) -> Option<[f32; 4]> {
+        self.rotation
+            .or_else(|| self.model(doc).map(|m| m.rotation))
+    }
+
+    /// Picture index under world point `p`, if `p` hits one of the diagram's
+    /// orbital pictures.
+    pub fn picture_hit(&self, g: &Graphic, style: &DrawingStyle, p: Point) -> Option<usize> {
+        if self.pictures.is_empty() {
+            return None;
+        }
+        let layout = Layout::new(self, style);
+        let side = layout.picture_world_side(g);
+        if !side.is_finite() || side <= 0. {
+            return None;
+        }
+        let half = side / 2.;
+        layout.pictures.iter().find_map(|slot| {
+            let centre = layout.world(g, slot.centre);
+            ((p.x - centre.x).abs() <= half && (p.y - centre.y).abs() <= half).then_some(slot.index)
+        })
     }
 
     pub(crate) fn orbital_view(model: &Model3d, figure: &Figure) -> Model3d {
@@ -611,16 +655,9 @@ impl Group {
         self.bar_ys[index - self.levels.start()]
     }
 
+    /// Half-height of an electron arrow overlayed across this group's bar.
     fn arrow_half(&self, em: f32) -> f32 {
-        (em * 0.23).min(self.above.min(self.below) * 0.35)
-    }
-
-    fn has_side_electrons(&self, column: &Column, em: f32) -> bool {
-        self.arrow_half(em) < em * 0.12
-            && self
-                .levels
-                .clone()
-                .any(|i| column.drawn_occupation(i).is_some())
+        (em * 0.25).min((self.above.min(self.below) * 0.42).max(em * 0.13))
     }
 
     fn hit_padding(&self, em: f32) -> (f32, f32) {
@@ -640,7 +677,6 @@ impl Group {
     }
 }
 
-const SIDE_ELECTRON_STEP_EM: f32 = 0.62;
 const LEGACY_SLOT_CLEARANCE_EM: f32 = 0.85;
 
 struct PlacedColumn {
@@ -779,7 +815,6 @@ struct Layout {
     labels: Vec<Label>,
     lines: Vec<Vec<Point>>,
     label_leaders: Vec<Vec<Point>>,
-    side_electrons: Vec<(u8, usize, Point)>,
     /// The level each leader leads from, as `(column, index)`.
     leader_levels: Vec<(u8, usize)>,
     pictures: Vec<PictureSlot>,
@@ -1063,16 +1098,6 @@ impl Layout {
                     **row = y;
                 }
             }
-            if aligned {
-                let extra = c
-                    .groups
-                    .iter()
-                    .filter(|group| group.has_side_electrons(source, em))
-                    .map(|group| level_count(&group.levels) - 1)
-                    .max()
-                    .unwrap_or(0);
-                c.label_space += extra as f32 * em * SIDE_ELECTRON_STEP_EM;
-            }
             c.left = width;
             width += c.bar_space + c.label_space + em * if aligned { 2.4 } else { 1.9 };
             if picture_count > 0 {
@@ -1176,7 +1201,6 @@ impl Layout {
 
         let mut pictures = vec![];
         let mut label_leaders = vec![];
-        let mut side_electrons = vec![];
         let mut leader_levels = vec![];
         let step = picture_side + em * 0.25;
         for (c, source) in columns.iter().zip(&mo.columns) {
@@ -1200,10 +1224,6 @@ impl Layout {
                         .fold(0., f32::max);
                     let x = (left + right - width) / 2.;
                     label(text, x, y, size, Some((c.index, index)), false);
-                    if g.has_side_electrons(source, em) {
-                        let anchor = Point::new(x + width + em * 0.45, y);
-                        side_electrons.push((c.index, index, anchor));
-                    }
                     continue;
                 }
                 let label_x = if g.labels.is_empty() {
@@ -1241,38 +1261,12 @@ impl Layout {
                     ));
                     label_end += width_of(text, em) + em * if aligned { 0.99 } else { 0.35 };
                 }
-                // A shared label can represent several bars. Place the whole
-                // set's electrons together and keep one position per bar.
-                let side = aligned && g.has_side_electrons(source, em);
-                let unlabeled_side = side && first_label.is_none();
-                if side {
-                    if unlabeled_side {
-                        label_end += em * 0.99;
-                    }
-                    let anchor = Point::new(label_end - em * 0.44, g.label_y);
-                    side_electrons.push((c.index, *g.levels.start(), anchor));
-                    label_end += (level_count(&g.levels) - 1) as f32 * em * SIDE_ELECTRON_STEP_EM;
-                }
-                if let Some(index) = g
-                    .labels
-                    .first()
-                    .map(|&(index, _)| index)
-                    .or_else(|| unlabeled_side.then_some(*g.levels.end()))
-                {
+                if let Some(index) = g.labels.first().map(|&(index, _)| index) {
                     let bar_y = g.bar_y(index);
                     let nearby = aligned && label_x - right <= em * 0.85;
-                    if unlabeled_side
-                        || (bar_y - g.label_y).abs() > 0.5
-                        || (!nearby && label_x - right > em * 0.7)
-                    {
+                    if (bar_y - g.label_y).abs() > 0.5 || (!nearby && label_x - right > em * 0.7) {
                         let from = Point::new(right + em * 0.12, bar_y);
-                        let to_x = if unlabeled_side {
-                            // End just before the electron marks for a hidden label.
-                            label_x + em * 0.25
-                        } else {
-                            label_x - em * 0.22
-                        };
-                        let to = Point::new(to_x, g.label_y);
+                        let to = Point::new(label_x - em * 0.22, g.label_y);
                         let leader = if nearby {
                             vec![from, to]
                         } else {
@@ -1294,7 +1288,7 @@ impl Layout {
                             centre: Point::new(c.picture_x, g.bar_y(orbital)),
                             connector: Point::new(
                                 label_end + em * 0.28,
-                                if first_label.is_some() || unlabeled_side {
+                                if first_label.is_some() {
                                     g.label_y
                                 } else {
                                     g.bar_y(orbital)
@@ -1328,7 +1322,6 @@ impl Layout {
             labels,
             lines,
             label_leaders,
-            side_electrons,
             leader_levels,
             pictures,
             picture_side,
@@ -1555,9 +1548,6 @@ impl Layout {
                 .collect();
         for (c, column) in self.columns.iter().zip(&mo.columns) {
             for group in &c.groups {
-                let side = self.side_electrons.iter().find_map(|&(column, index, at)| {
-                    (column == c.index && index == *group.levels.start()).then_some(at)
-                });
                 for (i, left, right) in c.bars(group, em) {
                     let y = group.bar_y(i);
                     let frontier = column.homo() == Some(i) || column.lumo() == Some(i);
@@ -1571,28 +1561,23 @@ impl Layout {
                     let level = Some((c.index, i));
                     parts.push((level, bar));
                     if let Some(n) = column.drawn_occupation(i) {
-                        // Electrons cross the bar, centred on it: a pair as ↑ in
-                        // the left half and ↓ in the right, one electron at the
-                        // centre with its column's spin.
+                        // Electrons overlay their energy bar, centred on it:
+                        // a pair as ↑ on the left and ↓ on the right, one
+                        // electron at the centre with its column's spin.
                         let pair = self.closed && n >= 1.5;
                         let width = right - left;
-                        let mut centre = (left + right) / 2.;
-                        let mut arrow_y = y;
-                        let mut half = em * 0.38;
-                        let mut apart = width * 0.2;
-                        let mut head = (width * 0.09).min(em * 0.2);
-                        if self.aligned {
-                            if let Some(at) = side {
-                                let member = i - group.levels.start();
-                                centre = at.x + member as f32 * em * SIDE_ELECTRON_STEP_EM;
-                                arrow_y = at.y;
-                                half = em * 0.22;
-                            } else {
-                                half = group.arrow_half(em);
-                            }
-                            apart = em * 0.15;
-                            head = (em * 0.075).min(half * 0.5);
-                        }
+                        let centre = (left + right) / 2.;
+                        let half = if self.aligned {
+                            group.arrow_half(em)
+                        } else {
+                            em * 0.38
+                        };
+                        let apart = if self.aligned { em * 0.15 } else { width * 0.2 };
+                        let head = if self.aligned {
+                            (em * 0.075).min(half * 0.5)
+                        } else {
+                            (width * 0.09).min(em * 0.2)
+                        };
                         let arrows = if pair {
                             vec![(centre - apart, false), (centre + apart, true)]
                         } else {
@@ -1600,9 +1585,9 @@ impl Layout {
                         };
                         for (x, down) in arrows {
                             let (tail, tip) = if down {
-                                (arrow_y - half, arrow_y + half)
+                                (y - half, y + half)
                             } else {
-                                (arrow_y + half, arrow_y - half)
+                                (y + half, y - half)
                             };
                             let back = tip + head * 1.4 * if down { -1. } else { 1. };
                             for points in [

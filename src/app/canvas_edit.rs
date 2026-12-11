@@ -130,6 +130,16 @@ impl App {
                 self.xtb_mo_level_click(id, column, index);
                 return;
             }
+            Edit::MoDiagramView(id, rotation) => {
+                self.xtb_mo_edit(
+                    id,
+                    match rotation {
+                        Some(q) => crate::app::xtb::orbitals::DiagramEdit::View(q),
+                        None => crate::app::xtb::orbitals::DiagramEdit::ResetView,
+                    },
+                );
+                return;
+            }
             Edit::ContextMenu {
                 position,
                 at,
@@ -259,7 +269,8 @@ impl App {
             Edit::ContextMenu { .. }
             | Edit::ArrowTarget(..)
             | Edit::CancelArrowSource
-            | Edit::MoLevelClick(..) => return,
+            | Edit::MoLevelClick(..)
+            | Edit::MoDiagramView(..) => return,
             Edit::Touch(_)
             | Edit::Release(..)
             | Edit::Hover(_)

@@ -9,9 +9,12 @@ use crate::app::document_tab::TabId;
 use crate::app::{App, Message};
 use iced::{Subscription, Task};
 use reshiki::document::Point;
-use reshiki::graphics::path_animation::{PathFrames, frame_primitives};
+use reshiki::graphics::path_animation::{
+    PathFrames, frame_primitives, frame_primitives_multi, panel_grid,
+};
 use reshiki::graphics::{
-    EnergyProfileGeometry, Graphic, OrbitalPathLink, PathAnimation, PathOrbital, StillFrame,
+    EnergyProfileGeometry, Graphic, OrbitalPathLink, PathAnimation, PathOrbital, PathOrbitalPanel,
+    StillFrame,
 };
 use reshiki::models3d::Style;
 use reshiki::models3d::surface::{Figure, Look};
@@ -30,6 +33,7 @@ pub(in crate::app) mod view;
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
     Place,
+    PlaceOrbitals,
     Toggle(u64),
     Export(u64),
     Seek(u64, usize),
@@ -47,6 +51,14 @@ pub(crate) enum Action {
     Hidden(bool),
 }
 
+/// Display mode of a placed path animation on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ViewMode {
+    Structure,
+    Single,
+    Multi,
+}
+
 /// Saved changes to one object; each is one undo step.
 #[derive(Clone, Debug)]
 pub(crate) enum Edit {
@@ -54,7 +66,11 @@ pub(crate) enum Edit {
     Style(Style),
     Card(bool),
     Turn(bool),
+    ViewMode(ViewMode),
     Orbital(Option<PathOrbital>),
+    TogglePanel(PathOrbital),
+    IncludeStructure(bool),
+    ShowLabels(bool),
     View([f32; 4]),
     ResetView,
 }
@@ -65,6 +81,20 @@ message_from!(Action, |action| Message::Xtb(crate::app::xtb::Action::Ts(
 
 /// The object's width and height in bond lengths, as in the approved mock (36:28).
 const SIZE: (f32, f32) = (9., 7.);
+
+/// Default canvas frame size in drawing units for `cells` synced views.
+fn placed_size(cells: usize, bond: f32) -> (f32, f32) {
+    if cells <= 1 {
+        return (SIZE.0 * bond, SIZE.1 * bond);
+    }
+    let (cols, rows) = panel_grid(cells);
+    let cell_w = 6.5 * bond;
+    let cell_h = 6.8 * bond;
+    (
+        (cols as f32 * cell_w + 1.2 * bond).max(SIZE.0 * bond),
+        (rows as f32 * cell_h + 1.0 * bond).max(SIZE.1 * bond),
+    )
+}
 /// Degrees turned per frame while "Turn while playing" is on: one turn in 120 frames.
 const SPIN_DEGREES: f32 = 3.;
 pub(in crate::app) const OUTDATED: &str = "Outdated · recalculate the path to play it";
@@ -91,6 +121,7 @@ pub(in crate::app) struct Session {
     drawn: Option<(Graphic, u64)>,
     pub(in crate::app) ink: Vec<Primitive>,
     figure: Option<Figure>,
+    panel_figures: Vec<Option<Figure>>,
 }
 
 /// One frame with the bonds its geometry makes, as IRC playback perceives them.
@@ -243,10 +274,15 @@ impl App {
             .map_or_else(|| self.tab.xtb.orbitals.appearance(), |f| (f.iso, f.look))
     }
 
-    /// The still frame's orbital surface, named even before its mesh is
-    /// built; `None` when the path has no orbital coefficients (a light save).
-    fn path_animation_still_figure(&self, animation: &PathAnimation) -> Option<Figure> {
-        let orbital = animation.orbital.filter(|_| !animation.still_only)?;
+    /// The still frame's orbital surface for a specific `orbital`.
+    fn path_animation_still_figure_for(
+        &self,
+        animation: &PathAnimation,
+        orbital: PathOrbital,
+    ) -> Option<Figure> {
+        if animation.still_only {
+            return None;
+        }
         let result = self.path_animation_result(&animation.link)?;
         App::xtb_path_figure(
             irc::saved(&result)?,
@@ -257,17 +293,131 @@ impl App {
         )
     }
 
+    /// The still frame's orbital surface, named even before its mesh is
+    /// built; `None` when the path has no orbital coefficients (a light save).
+    fn path_animation_still_figure(&self, animation: &PathAnimation) -> Option<Figure> {
+        let orbital = animation.orbital?;
+        self.path_animation_still_figure_for(animation, orbital)
+    }
+
+    /// Clean caption for `orbital` on `animation`'s linked path result.
+    pub(super) fn path_animation_orbital_label(
+        &self,
+        animation: &PathAnimation,
+        orbital: PathOrbital,
+    ) -> String {
+        let Some(result) = self.path_animation_result(&animation.link) else {
+            return match orbital {
+                PathOrbital::Canonical(track) => format!("Track {}", track + 1),
+                PathOrbital::Localized(rank) => format!("Localized {}", rank + 1),
+            };
+        };
+        let Some(path) = irc::saved(&result) else {
+            return String::new();
+        };
+        let Some(plot) = super::orbital_diagram::Plot::new(path) else {
+            return String::new();
+        };
+        match orbital {
+            PathOrbital::Canonical(track) => {
+                if let Some((_, t)) = plot.tracks().find(|&(id, _)| id == track) {
+                    let level = plot.level(t, plot.ts);
+                    plot.spin_label(plot.frontier_name(plot.ts, level))
+                } else {
+                    plot.spin_label(plot.track_name(track))
+                }
+            }
+            PathOrbital::Localized(rank) => {
+                let names = self.xtb_ibo_names(&result);
+                plot.diagram
+                    .ibos
+                    .get(rank)
+                    .map(|t| reshiki::path_orbitals::localized::label(t, &names))
+                    .unwrap_or_else(|| format!("Localized {}", rank + 1))
+            }
+        }
+    }
+
+    /// Default HOMO / LUMO tracks for seeding a multi-orbital view when
+    /// switching from Structure-only.
+    fn path_animation_default_orbitals(&self, animation: &PathAnimation) -> Vec<PathOrbital> {
+        let Some(result) = self.path_animation_result(&animation.link) else {
+            return vec![];
+        };
+        let Some(path) = irc::saved(&result) else {
+            return vec![];
+        };
+        let Some(plot) = super::orbital_diagram::Plot::new(path) else {
+            return vec![];
+        };
+        let Some(homo) = plot.homo(plot.ts) else {
+            return plot
+                .tracks()
+                .take(2)
+                .map(|(id, _)| PathOrbital::Canonical(id))
+                .collect();
+        };
+        let mut tracks: Vec<_> = plot
+            .tracks()
+            .map(|(id, track)| (plot.level(track, plot.ts), id))
+            .filter(|&(level, _)| level == homo || level == homo + 1)
+            .collect();
+        tracks.sort_unstable();
+        tracks
+            .into_iter()
+            .map(|(_, id)| PathOrbital::Canonical(id))
+            .collect()
+    }
+
     /// Why an object's chosen orbital cannot show, if it cannot.
     pub(in crate::app) fn path_animation_orbital_note(
         &self,
         animation: &PathAnimation,
     ) -> Option<&'static str> {
+        if animation.is_multi_orbital() {
+            return animation
+                .panels
+                .iter()
+                .any(|p| {
+                    self.path_animation_still_figure_for(animation, p.orbital)
+                        .is_none()
+                })
+                .then_some("Orbitals need full results");
+        }
         (animation.orbital.is_some() && self.path_animation_still_figure(animation).is_none())
             .then_some("Orbital needs full results")
     }
 
     /// "Place animation" in the Path tab: one object linked to the shown path.
     pub(super) fn xtb_place_path_animation(&mut self) {
+        self.xtb_place_path_animation_with(None);
+    }
+
+    /// "Place on canvas" in the Path tab's Orbitals section: place the checked
+    /// orbital tracks as a synced multi-orbital (or single-orbital) animation.
+    pub(super) fn xtb_place_orbital_animation(&mut self) {
+        let Some(shown) = self.xtb_shown().filter(|s| !s.stale) else {
+            return;
+        };
+        let result = shown.stored.result.clone();
+        let Some(path) = irc::saved(&result) else {
+            return;
+        };
+        let Some(plot) = super::orbital_diagram::Plot::new(path) else {
+            return;
+        };
+        let selected = self.xtb_orbital_export_selection(&result, path, &plot);
+        if selected.is_empty() {
+            self.status = "Select one or more orbitals to place on the canvas".into();
+            return;
+        }
+        self.xtb_place_path_animation_with(Some(selected));
+    }
+
+    fn xtb_place_path_animation_with(
+        &mut self,
+        checked_orbitals: Option<Vec<(PathOrbital, String)>>,
+    ) {
         let Some(shown) = self.xtb_shown() else {
             return;
         };
@@ -324,13 +474,12 @@ impl App {
             rotation: opening_view(&still),
             still_geometry: still,
             style: Style::default(),
-            orbital: self
-                .tab
-                .xtb
-                .orbital_diagram
-                .shown_on(path)
-                .filter(|_| ORBITALS),
+            orbital: None,
+            orbital_label: String::new(),
             surface: None,
+            panels: vec![],
+            include_structure: false,
+            show_labels: true,
             card: true,
             turn: false,
             still_only: false,
@@ -345,15 +494,48 @@ impl App {
             // keeps its fit, so nothing paints past its frame.
             animation.reach /= view.zoom.min(1.);
         }
-        animation.surface = self.path_animation_still_figure(&animation);
+        match checked_orbitals {
+            Some(selected) if ORBITALS && selected.len() == 1 => {
+                if let Some((orbital, label)) = selected.into_iter().next() {
+                    animation.orbital = Some(orbital);
+                    animation.orbital_label = label;
+                    animation.surface = self.path_animation_still_figure(&animation);
+                }
+            }
+            Some(selected) if ORBITALS && selected.len() > 1 => {
+                animation.panels = selected
+                    .into_iter()
+                    .take(PathAnimation::MAX_PANELS)
+                    .map(|(orbital, label)| PathOrbitalPanel {
+                        orbital,
+                        label,
+                        surface: self.path_animation_still_figure_for(&animation, orbital),
+                    })
+                    .collect();
+            }
+            _ => {
+                animation.orbital = self
+                    .tab
+                    .xtb
+                    .orbital_diagram
+                    .shown_on(path)
+                    .filter(|_| ORBITALS);
+                if let Some(orbital) = animation.orbital {
+                    animation.orbital_label =
+                        self.path_animation_orbital_label(&animation, orbital);
+                }
+                animation.surface = self.path_animation_still_figure(&animation);
+            }
+        }
         let doc = &self.tab.doc;
         let bond = doc.drawing_style.bond_length_world;
-        let (width, height) = (SIZE.0 * bond, SIZE.1 * bond);
+        let (width, height) = placed_size(animation.cell_count(), bond);
         // Below everything already drawn, aligned with its left edge.
         let center = reshiki::scene::selection_bounds(doc, &doc.all_ids())
             .map_or(Point::new(width / 2., height / 2.), |(lo, hi)| {
                 Point::new(lo.x + width / 2., hi.y + bond + height / 2.)
             });
+        let count = animation.panels.len();
         let id = doc.next_id();
         let before = doc.clone();
         self.tab.doc.graphics.push(Graphic::path_animation(
@@ -365,10 +547,17 @@ impl App {
             return;
         }
         self.select_placed_figure(vec![id]);
-        self.status = format!(
-            "Placed the path animation · {} undoes",
-            crate::app::shortcuts::undo_key()
-        );
+        self.status = if count > 1 {
+            format!(
+                "Placed {count} synced orbitals on the canvas · {} undoes",
+                crate::app::shortcuts::undo_key()
+            )
+        } else {
+            format!(
+                "Placed the path animation · {} undoes",
+                crate::app::shortcuts::undo_key()
+            )
+        };
     }
 
     /// The object's bar and turn drag on the canvas.
@@ -388,6 +577,10 @@ impl App {
         match action {
             Action::Place => {
                 self.xtb_place_path_animation();
+                return crate::app::focus_drawing();
+            }
+            Action::PlaceOrbitals => {
+                self.xtb_place_orbital_animation();
                 return crate::app::focus_drawing();
             }
             Action::Export(id) => {
@@ -486,6 +679,7 @@ impl App {
                 drawn: None,
                 ink: vec![],
                 figure: None,
+                panel_figures: vec![],
             });
         }
         // The canvas has one live slot: a path that plays or scrubs ends a
@@ -527,32 +721,55 @@ impl App {
             return;
         };
         let frame = session.position.frame;
-        let figure = animation.orbital.and_then(|orbital| {
-            let result = self.path_animation_result(&animation.link)?;
-            App::xtb_path_figure(
-                irc::saved(&result)?,
-                orbital,
-                frame,
-                self.path_animation_look(animation),
-                true,
-            )
-        });
+        let look = self.path_animation_look(animation);
+        let result = self.path_animation_result(&animation.link);
+        let path = result.as_deref().and_then(irc::saved);
+        let figure = if animation.is_multi_orbital() {
+            None
+        } else {
+            animation
+                .orbital
+                .and_then(|orbital| App::xtb_path_figure(path?, orbital, frame, look, true))
+        };
+        let panel_figures: Vec<Option<Figure>> = if animation.is_multi_orbital() {
+            animation
+                .panels
+                .iter()
+                .map(|p| App::xtb_path_figure(path?, p.orbital, frame, look, true))
+                .collect()
+        } else {
+            vec![]
+        };
         let Some(geometry) = session.geometries.get(frame) else {
             return;
         };
-        let ink = frame_primitives(
-            g,
-            animation,
-            geometry,
-            spun(animation.rotation, session.spin),
-            figure.as_ref(),
-            session.position.playing,
-            &self.tab.doc,
-        );
+        let rotation = spun(animation.rotation, session.spin);
+        let ink = if animation.is_multi_orbital() {
+            frame_primitives_multi(
+                g,
+                animation,
+                geometry,
+                rotation,
+                &panel_figures,
+                session.position.playing,
+                &self.tab.doc,
+            )
+        } else {
+            frame_primitives(
+                g,
+                animation,
+                geometry,
+                rotation,
+                figure.as_ref(),
+                session.position.playing,
+                &self.tab.doc,
+            )
+        };
         let drawn = (g.clone(), reshiki::models3d::surface::draw::generation());
         if let Some(session) = self.path_animation.as_mut() {
             session.ink = ink;
             session.figure = figure;
+            session.panel_figures = panel_figures;
             session.drawn = Some(drawn);
         }
     }
@@ -639,6 +856,7 @@ impl App {
             ink: &session.ink,
             geometry: session.geometries.get(session.position.frame)?,
             surface: session.figure.as_ref(),
+            panel_surfaces: &session.panel_figures,
             frame: session.position.frame,
             playing: session.position.playing,
         })
@@ -683,6 +901,7 @@ impl App {
             return;
         };
         let mut next = animation.clone();
+        let old_cells = animation.cell_count();
         match edit {
             Edit::Still(still) => {
                 let still = match still {
@@ -701,23 +920,132 @@ impl App {
                 next.still = still;
                 next.still_geometry = geometry;
                 next.surface = self.path_animation_still_figure(&next);
+                let panel_surfaces: Vec<_> = next
+                    .panels
+                    .iter()
+                    .map(|p| self.path_animation_still_figure_for(&next, p.orbital))
+                    .collect();
+                for (panel, surface) in next.panels.iter_mut().zip(panel_surfaces) {
+                    panel.surface = surface;
+                }
             }
             Edit::Style(style) => next.style = style,
             Edit::Card(card) => next.card = card,
             Edit::Turn(turn) => next.turn = turn,
+            Edit::ViewMode(mode) => match mode {
+                ViewMode::Structure => {
+                    next.orbital = None;
+                    next.orbital_label.clear();
+                    next.surface = None;
+                    next.panels.clear();
+                    next.include_structure = false;
+                }
+                ViewMode::Single => {
+                    if !ORBITALS || next.still_only {
+                        return;
+                    }
+                    let chosen = next
+                        .orbital
+                        .or_else(|| next.panels.first().map(|p| p.orbital))
+                        .or_else(|| {
+                            self.path_animation_default_orbitals(&next)
+                                .into_iter()
+                                .next()
+                        });
+                    next.panels.clear();
+                    next.include_structure = false;
+                    next.orbital = chosen;
+                    next.orbital_label = chosen
+                        .map(|o| self.path_animation_orbital_label(&next, o))
+                        .unwrap_or_default();
+                    next.surface = self.path_animation_still_figure(&next);
+                }
+                ViewMode::Multi => {
+                    if !ORBITALS || next.still_only {
+                        return;
+                    }
+                    if next.panels.is_empty() {
+                        let mut seed = Vec::new();
+                        if let Some(o) = next.orbital {
+                            seed.push(o);
+                        }
+                        for o in self.path_animation_default_orbitals(&next) {
+                            if !seed.contains(&o) {
+                                seed.push(o);
+                            }
+                        }
+                        if seed.is_empty() {
+                            return;
+                        }
+                        next.panels = seed
+                            .into_iter()
+                            .take(PathAnimation::MAX_PANELS)
+                            .map(|orbital| PathOrbitalPanel {
+                                orbital,
+                                label: self.path_animation_orbital_label(&next, orbital),
+                                surface: self.path_animation_still_figure_for(&next, orbital),
+                            })
+                            .collect();
+                    }
+                    next.orbital = None;
+                    next.orbital_label.clear();
+                    next.surface = None;
+                }
+            },
             Edit::Orbital(orbital) => {
+                next.panels.clear();
+                next.include_structure = false;
                 next.orbital = orbital.filter(|_| ORBITALS && !next.still_only);
+                next.orbital_label = next
+                    .orbital
+                    .map(|o| self.path_animation_orbital_label(&next, o))
+                    .unwrap_or_default();
                 next.surface = None;
                 next.surface = self.path_animation_still_figure(&next);
             }
+            Edit::TogglePanel(orbital) => {
+                if !ORBITALS || next.still_only {
+                    return;
+                }
+                if let Some(pos) = next.panels.iter().position(|p| p.orbital == orbital) {
+                    if next.panels.len() > 1 {
+                        next.panels.remove(pos);
+                    }
+                } else if next.panels.len() < PathAnimation::MAX_PANELS {
+                    next.orbital = None;
+                    next.orbital_label.clear();
+                    next.surface = None;
+                    next.panels.push(PathOrbitalPanel {
+                        orbital,
+                        label: self.path_animation_orbital_label(&next, orbital),
+                        surface: self.path_animation_still_figure_for(&next, orbital),
+                    });
+                }
+            }
+            Edit::IncludeStructure(on) => {
+                if next.is_multi_orbital() {
+                    next.include_structure = on;
+                }
+            }
+            Edit::ShowLabels(on) => next.show_labels = on,
             Edit::View(rotation) => next.rotation = rotation,
             Edit::ResetView => next.rotation = opening_view(&next.still_geometry),
         }
         if *animation == next {
             return;
         }
+        let new_cells = next.cell_count();
+        let bond = self.tab.doc.drawing_style.bond_length_world;
         let before = self.tab.doc.clone();
         if let Some(g) = self.tab.doc.graphics.iter_mut().find(|g| g.id == id) {
+            if old_cells != new_cells {
+                let (old_w, old_h) = placed_size(old_cells, bond);
+                let (new_w, new_h) = placed_size(new_cells, bond);
+                if (g.axis_x.x - old_w).abs() < 1. && (g.axis_y.y - old_h).abs() < 1. {
+                    g.axis_x = Point::new(new_w, 0.);
+                    g.axis_y = Point::new(0., new_h);
+                }
+            }
             g.path_animation = Some(Box::new(next));
         }
         self.error = false;
@@ -740,7 +1068,11 @@ impl App {
             .doc
             .graphics
             .iter()
-            .filter(|g| g.path_animation.as_deref().is_some_and(|a| a.link == *link))
+            .filter(|g| {
+                g.path_animation
+                    .as_deref()
+                    .is_some_and(|a| a.link == *link && !a.is_multi_orbital())
+            })
             .map(|g| g.id)
             .collect();
         let selected: Vec<u64> = linked
@@ -781,20 +1113,25 @@ impl App {
                 .doc
                 .graphics
                 .iter()
-                .filter_map(|g| {
-                    let a = g.path_animation.as_deref().filter(|a| !a.still_only)?;
+                .flat_map(|g| {
+                    let Some(a) = g.path_animation.as_deref().filter(|a| !a.still_only) else {
+                        return vec![];
+                    };
+                    let orbitals = a.all_orbitals();
+                    if orbitals.is_empty() {
+                        return vec![];
+                    }
                     let mut frames = vec![a.still_index()];
                     if let Some((_, frame)) = session.filter(|(id, _)| *id == g.id) {
                         let mut rest: Vec<_> = (0..a.frames()).collect();
                         rest.sort_by_key(|&k| k.abs_diff(frame));
                         frames.extend(rest);
                     }
-                    Some((
-                        a.link.clone(),
-                        a.orbital?,
-                        self.path_animation_look(a).0,
-                        frames,
-                    ))
+                    let iso = self.path_animation_look(a).0;
+                    orbitals
+                        .into_iter()
+                        .map(|orbital| (a.link.clone(), orbital, iso, frames.clone()))
+                        .collect()
                 })
                 .collect();
             // The playing object's frames come before other objects' stills.

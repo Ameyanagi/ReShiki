@@ -77,7 +77,7 @@ pub(super) struct PathTurn {
 }
 
 impl PathTurn {
-    fn rotation_at(&self, point: Point, roll: bool) -> [f32; 4] {
+    pub(super) fn rotation_at(&self, point: Point, roll: bool) -> [f32; 4] {
         if !self.moved && point.distance(self.press) < DRAG_SLOP_PX {
             return self.rotation;
         }
@@ -214,15 +214,29 @@ impl MoleculeCanvas<'_> {
             let point = state
                 .cursor
                 .map(|p| Point::new(p.x - bounds.x, p.y - bounds.y))?;
-            let ink = reshiki::graphics::path_animation::frame_primitives(
-                g,
-                animation,
-                view.map_or(&animation.still_geometry, |v| v.geometry),
-                turn.rotation_at(point, state.modifiers.shift()),
-                view.map_or(animation.surface.as_ref(), |v| v.surface),
-                true,
-                self.doc,
-            );
+            let rotation = turn.rotation_at(point, state.modifiers.shift());
+            let geometry = view.map_or(&animation.still_geometry, |v| v.geometry);
+            let ink = if animation.is_multi_orbital() {
+                let still_surfaces: Vec<_> = if view.is_none() {
+                    animation.panels.iter().map(|p| p.surface.clone()).collect()
+                } else {
+                    vec![]
+                };
+                let surfaces = view.map_or(still_surfaces.as_slice(), |v| v.panel_surfaces);
+                reshiki::graphics::path_animation::frame_primitives_multi(
+                    g, animation, geometry, rotation, surfaces, true, self.doc,
+                )
+            } else {
+                reshiki::graphics::path_animation::frame_primitives(
+                    g,
+                    animation,
+                    geometry,
+                    rotation,
+                    view.map_or(animation.surface.as_ref(), |v| v.surface),
+                    true,
+                    self.doc,
+                )
+            };
             return Some((turn.id, Cow::Owned(ink), true));
         }
         // A table cell clips what it holds: there the cached still frame
@@ -328,6 +342,84 @@ impl MoleculeCanvas<'_> {
         }
         // A click picks as for any object: a grouped animation selects its
         // group first, then itself.
+        let clicked = if state.modifiers.shift() || state.modifiers.alt() {
+            vec![turn.id]
+        } else {
+            self.doc
+                .click_selection(self.drawing_selected(), &[turn.id])
+        };
+        let result = self.release_move(
+            state,
+            turn.start,
+            clicked.clone(),
+            clicked,
+            turn.start,
+            bounds,
+        );
+        state.last_click = Some((now, turn.id));
+        result
+    }
+
+    /// A press on an orbital picture inside a placed MO diagram turns every
+    /// orbital picture in that diagram together; double-click resets them.
+    pub(super) fn press_mo_picture(
+        &self,
+        state: &mut State,
+        p: World,
+        point: Point,
+    ) -> Option<Action<Edit>> {
+        if !self.tool.selects() || state.modifiers.alt() || command_held(state.modifiers) {
+            return None;
+        }
+        let (g, mo) = self.mo_picture_at(p)?;
+        let rotation = mo.effective_rotation(self.doc)?;
+        state.gesture = Some(Gesture::TurnMo(PathTurn {
+            id: g.id,
+            start: p,
+            press: point,
+            last: point,
+            rotation,
+            moved: false,
+        }));
+        Some(Action::publish(Edit::Hover(None)).and_capture())
+    }
+
+    pub(super) fn mo_picture_at(
+        &self,
+        p: World,
+    ) -> Option<(&Graphic, &reshiki::graphics::MoDiagram)> {
+        let mut diagrams: Vec<_> = self
+            .doc
+            .graphics
+            .iter()
+            .filter_map(|g| Some((g, g.mo.as_deref()?)))
+            .collect();
+        diagrams.sort_by_key(|(g, _)| g.layer);
+        diagrams
+            .into_iter()
+            .rfind(|(g, mo)| mo.picture_hit(g, &self.doc.drawing_style, p).is_some())
+    }
+
+    pub(super) fn release_mo_turn(
+        &self,
+        state: &mut State,
+        turn: PathTurn,
+        position: Point,
+        bounds: Rectangle,
+    ) -> std::ops::ControlFlow<Action<Edit>, Edit> {
+        use std::ops::ControlFlow;
+        if turn.moved || position.distance(turn.press) >= DRAG_SLOP_PX {
+            state.last_click = None;
+            let rotation = turn.rotation_at(position, state.modifiers.shift());
+            return ControlFlow::Continue(Edit::MoDiagramView(turn.id, Some(rotation)));
+        }
+        let now = Instant::now();
+        if state.last_click.is_some_and(|(time, id)| {
+            id == turn.id && now.duration_since(time) < DOUBLE_CLICK_INTERVAL
+        }) {
+            state.last_click = None;
+            return ControlFlow::Continue(Edit::MoDiagramView(turn.id, None));
+        }
         let clicked = if state.modifiers.shift() || state.modifiers.alt() {
             vec![turn.id]
         } else {
@@ -501,6 +593,7 @@ mod tests {
             ink: &ink,
             geometry: &frames[3],
             surface: None,
+            panel_surfaces: &[],
             frame: 3,
             playing: false,
         });
@@ -546,6 +639,7 @@ mod tests {
             ink: &ink,
             geometry: &frames[3],
             surface: None,
+            panel_surfaces: &[],
             frame: 3,
             playing: true,
         });

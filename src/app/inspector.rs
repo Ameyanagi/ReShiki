@@ -3248,6 +3248,16 @@ impl App {
             )
             .on_press_maybe((!mo.pictures.is_empty()).then(|| send(DiagramEdit::RemovePictures))),
         ];
+        if mo.rotation.is_some() && !mo.pictures.is_empty() {
+            body = body.push(
+                accessible_command(
+                    "mo-diagram-reset-view",
+                    "Reset orbital picture rotation to match the molecule",
+                    "Reset orbital view",
+                )
+                .on_press(send(DiagramEdit::ResetView)),
+            );
+        }
         if mo.layout == reshiki::graphics::MoLayout::Legacy {
             body = body.push(
                 accessible_command("mo-diagram-restyle", "Restyle MO diagram", "Restyle").on_press(

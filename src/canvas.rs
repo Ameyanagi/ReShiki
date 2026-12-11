@@ -209,6 +209,8 @@ pub enum Edit {
     Orbital(World, World, bool, bool),
     GraphicPoint(u64, usize, World),
     MoLevelClick(u64, u8, usize),
+    /// Turn or reset the orbital pictures inside a placed MO diagram.
+    MoDiagramView(u64, Option<[f32; 4]>),
     /// Move a connected path handle, optionally breaking its node's tangency.
     PathPoint {
         id: u64,
@@ -674,6 +676,8 @@ enum Gesture {
     Turn(models3d::Turn),
     /// Turning a placed path animation's own view.
     TurnPath(path_animation::PathTurn),
+    /// Turning the orbital pictures inside a placed MO diagram.
+    TurnMo(path_animation::PathTurn),
     /// Dragging along a path animation's bar.
     ScrubPath {
         id: u64,
@@ -795,6 +799,8 @@ pub(crate) struct PathAnimationView<'a> {
     /// The frame shown, so a turn drag draws it at the dragged view.
     pub geometry: &'a reshiki::graphics::EnergyProfileGeometry,
     pub surface: Option<&'a reshiki::models3d::surface::Figure>,
+    /// Live surfaces for synced multi-orbital panels (aligned with `animation.panels`).
+    pub panel_surfaces: &'a [Option<reshiki::models3d::surface::Figure>],
     pub frame: usize,
     pub playing: bool,
 }

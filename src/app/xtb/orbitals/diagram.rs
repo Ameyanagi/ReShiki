@@ -13,6 +13,8 @@ pub(crate) enum DiagramEdit {
     Restyle(MoLayout),
     Unlink,
     RemovePictures,
+    View([f32; 4]),
+    ResetView,
     Remove,
 }
 
@@ -426,7 +428,7 @@ impl App {
         self.tab.xtb.orbitals.pending_pictures.clear();
     }
 
-    pub(super) fn xtb_mo_edit(&mut self, id: u64, edit: DiagramEdit) {
+    pub(in crate::app) fn xtb_mo_edit(&mut self, id: u64, edit: DiagramEdit) {
         if diagram(&self.tab.doc, id).is_none() {
             return;
         }
@@ -443,8 +445,31 @@ impl App {
                 edit_layout(&mut self.tab.doc, id, |mo| mo.layout = layout)
             }
             DiagramEdit::Unlink => edit_layout(&mut self.tab.doc, id, |mo| mo.linked = false),
-            DiagramEdit::RemovePictures => {
-                edit_layout(&mut self.tab.doc, id, |mo| mo.pictures.clear())
+            DiagramEdit::RemovePictures => edit_layout(&mut self.tab.doc, id, |mo| {
+                mo.pictures.clear();
+                mo.rotation = None;
+            }),
+            DiagramEdit::View(rotation) => {
+                if let Some(g) = self.tab.doc.graphics.iter_mut().find(|g| g.id == id)
+                    && let Some(mo) = g.mo.as_deref_mut()
+                {
+                    if mo.rotation == Some(rotation) {
+                        return;
+                    }
+                    mo.rotation = Some(rotation);
+                    mo.turning = false;
+                }
+            }
+            DiagramEdit::ResetView => {
+                if let Some(g) = self.tab.doc.graphics.iter_mut().find(|g| g.id == id)
+                    && let Some(mo) = g.mo.as_deref_mut()
+                {
+                    if mo.rotation.is_none() {
+                        return;
+                    }
+                    mo.rotation = None;
+                    mo.turning = false;
+                }
             }
         }
         if matches!(edit, DiagramEdit::Remove | DiagramEdit::RemovePictures) {
