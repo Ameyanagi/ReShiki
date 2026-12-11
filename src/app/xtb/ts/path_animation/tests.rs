@@ -721,6 +721,43 @@ fn multi_orbital_view_modes_include_structure_labels_and_export_parity() {
 }
 
 #[test]
+fn copied_stills_share_one_slot_per_mesh_before_the_window_is_capped() {
+    let (_, result) = app_with_diagram();
+    let path = irc::saved(&result).unwrap();
+    let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);
+    with_coefficients(&mut d);
+    path.orbitals.publish(Arc::new(d));
+    let plot = super::super::orbital_diagram::Plot::new(path).unwrap();
+    let still = |track, iso| MeshSource {
+        result: result.clone(),
+        plot: plot.clone(),
+        orbitals: vec![PathOrbital::Canonical(track)],
+        iso,
+        still: 1,
+        nearby: vec![],
+    };
+    let sources = [
+        still(HOMO, 0.05),
+        still(HOMO, 0.05),
+        still(HOMO, 0.05),
+        still(HOMO + 1, 0.05),
+        still(HOMO, 0.08),
+        still(HOMO - 1, 0.05),
+    ];
+    let wanted: Vec<_> = mesh_window(&sources, 3)
+        .map(|request| (request.orbital, request.iso))
+        .collect();
+    assert_eq!(
+        wanted,
+        [
+            (PathOrbital::Canonical(HOMO), 0.05),
+            (PathOrbital::Canonical(HOMO + 1), 0.05),
+            (PathOrbital::Canonical(HOMO), 0.08),
+        ]
+    );
+}
+
+#[test]
 fn multi_orbital_prefetch_settles_and_follows_the_scrubbed_frame() {
     use reshiki::models3d::surface::draw::PATH_LIMIT;
     use reshiki::qcdata::walsh::MAX_SAMPLES;
@@ -728,13 +765,24 @@ fn multi_orbital_prefetch_settles_and_follows_the_scrubbed_frame() {
 
     let (app, result) = app_with_diagram();
     let path = irc::saved(&result).unwrap();
-    let plot = super::super::orbital_diagram::Plot::new(path).unwrap();
+    let mut plot = super::super::orbital_diagram::Plot::new(path).unwrap();
+    // Give every sample a distinct mesh key using the same three test geometries.
+    let mut d = diagram(&path.arc_lengths_sqrt_amu_bohr);
+    with_coefficients(&mut d);
+    d.frames = d.frames.iter().cycle().take(MAX_SAMPLES).cloned().collect();
+    for (k, frame) in d.frames.iter_mut().enumerate() {
+        frame.basis.as_mut().unwrap().shells[0].exponents_per_bohr2[0] += k as f64;
+    }
+    for track in &mut d.tracks {
+        track.levels.resize(MAX_SAMPLES, track.levels[0]);
+    }
+    plot.diagram = Arc::new(d);
     let orbitals = [HOMO - 1, HOMO, HOMO + 1].map(PathOrbital::Canonical);
     let mut sources = [
         MeshSource {
             result: result.clone(),
             plot: plot.clone(),
-            orbitals: vec![PathOrbital::Localized(0)],
+            orbitals: vec![PathOrbital::Canonical(0)],
             iso: 0.05,
             still: 2,
             nearby: vec![],
@@ -751,14 +799,14 @@ fn multi_orbital_prefetch_settles_and_follows_the_scrubbed_frame() {
     assert!(MAX_SAMPLES * orbitals.len() > PATH_LIMIT);
     let window = |sources: &[MeshSource], capacity| {
         mesh_window(sources, capacity)
-            .map(|(_, k, orbital)| (k, orbital))
+            .map(|request| (request.sample, request.orbital))
             .collect::<Vec<_>>()
     };
     for capacity in [PATH_LIMIT, PATH_LIMIT - MAX_SAMPLES] {
         let wanted = window(&sources, capacity);
         assert_eq!(wanted.len(), capacity);
         assert_eq!(&wanted[..3], &orbitals.map(|o| (0, o)));
-        assert_eq!(wanted[3], (2, PathOrbital::Localized(0)));
+        assert_eq!(wanted[3], (2, PathOrbital::Canonical(0)));
         assert_eq!(&wanted[4..7], &orbitals.map(|o| (MAX_SAMPLES / 2, o)));
         let cached: HashSet<_> = wanted.into_iter().collect();
         assert_eq!(cached.len(), capacity);

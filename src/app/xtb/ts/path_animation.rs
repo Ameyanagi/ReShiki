@@ -1,6 +1,8 @@
 //! A placed reaction-path animation: its own object on the canvas that plays
 //! its saved IRC frames, turns by dragging and keeps a still frame for print.
 //! Playback replaces only the object's own ink; the scene stays cached.
+#[cfg(not(target_arch = "wasm32"))]
+use super::orbital_diagram::surfaces::{self, MeshRequest};
 use super::{irc, thumbnails};
 use crate::app::animation::{
     PATH_FRAME_SECONDS, PathSample, Playback, PlaybackMode, PlaybackSpeed,
@@ -196,13 +198,11 @@ struct MeshSource {
     nearby: Vec<usize>,
 }
 
-/// Count hits and misses alike. Otherwise a full cache would keep evicting
-/// an earlier request on every completion, even with playback paused.
+/// Count each distinct mesh once, including cache hits so a full cache
+/// doesn't keep evicting earlier requests while playback is paused.
 #[cfg(not(target_arch = "wasm32"))]
-fn mesh_window(
-    sources: &[MeshSource],
-    capacity: usize,
-) -> impl Iterator<Item = (&MeshSource, usize, PathOrbital)> {
+fn mesh_window(sources: &[MeshSource], capacity: usize) -> impl Iterator<Item = MeshRequest<'_>> {
+    let mut seen = std::collections::HashSet::new();
     let active = sources.iter().find(|source| !source.nearby.is_empty());
     let current = active.and_then(|s| Some((s, *s.nearby.first()?)));
     let stills = sources
@@ -222,6 +222,20 @@ fn mesh_window(
         .chain(stills)
         .chain(neighbors)
         .flat_map(|(source, sample)| source.orbitals.iter().map(move |&o| (source, sample, o)))
+        .filter_map(move |(source, sample, orbital)| {
+            let diagram = &source.plot.diagram;
+            let path = irc::saved(&source.result)?;
+            let frame = path.orbital_frame(diagram.frames.get(sample)?.path_index)?;
+            let key = surfaces::key(diagram, orbital, sample, source.iso, &frame)?;
+            seen.insert(key.clone()).then_some(MeshRequest {
+                plot: &source.plot,
+                iso: source.iso,
+                sample,
+                orbital,
+                frame,
+                key,
+            })
+        })
         .take(capacity)
 }
 
@@ -1195,11 +1209,8 @@ impl App {
                     nearby,
                 });
             }
-            for (source, sample, orbital) in mesh_window(&wanted, check.capacity) {
-                if let Some(path) = irc::saved(&source.result)
-                    && let Some(task) =
-                        self.xtb_build_path_mesh(path, &source.plot, orbital, source.iso, sample)
-                {
+            for request in mesh_window(&wanted, check.capacity) {
+                if let Some(task) = self.xtb_build_path_mesh(request) {
                     return task;
                 }
             }

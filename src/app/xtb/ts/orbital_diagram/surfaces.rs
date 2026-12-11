@@ -52,6 +52,17 @@ impl std::fmt::Debug for Built {
     }
 }
 
+/// A placed mesh with its cache key and the geometry used to compute it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::app::xtb::ts) struct MeshRequest<'a> {
+    pub key: String,
+    pub frame: Frame,
+    pub plot: &'a Plot,
+    pub orbital: Orbital,
+    pub iso: f32,
+    pub sample: usize,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(PartialEq)]
 pub(in crate::app::xtb) struct Placed {
@@ -118,7 +129,7 @@ pub(in crate::app::xtb) fn row(
 /// One sample's mesh key: its phase-aligned row, geometry, basis and isovalue.
 /// The registry is shared by every path, so two paths only share a mesh when
 /// they would build the same one.
-pub(super) fn key(
+pub(in crate::app::xtb::ts) fn key(
     diagram: &WalshDiagram,
     orbital: Orbital,
     sample: usize,
@@ -498,16 +509,18 @@ impl App {
 
     /// Start one missing mesh from the bounded playback window.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(in crate::app::xtb) fn xtb_build_path_mesh(
+    pub(in crate::app::xtb::ts) fn xtb_build_path_mesh(
         &mut self,
-        path: &reshiki::qcdata::IrcPath,
-        plot: &Plot,
-        orbital: Orbital,
-        iso: f32,
-        sample: usize,
+        request: MeshRequest<'_>,
     ) -> Option<Task<Message>> {
-        let frame = path.orbital_frame(plot.diagram.frames.get(sample)?.path_index)?;
-        let key = key(&plot.diagram, orbital, sample, iso, &frame)?;
+        let MeshRequest {
+            key,
+            frame,
+            plot,
+            orbital,
+            iso,
+            sample,
+        } = request;
         if draw::path_registered(&key).is_some() || self.tab.xtb.path_surfaces.failed.contains(&key)
         {
             return None;
