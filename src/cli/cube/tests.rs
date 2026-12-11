@@ -491,7 +491,7 @@ fn check_band(name: &str, spacing: f64) {
     let dense = |[x, y, z]: [usize; 3]| f64::from(density[x + nx * (y + ny * z)]) >= EXACT_DENSITY;
     let near = |i: usize| {
         let [x, y, z] = node(i);
-        let span = |c: usize, n: usize| c.saturating_sub(1)..=(c + 1).min(n - 1);
+        let span = |c: usize, n: usize| c.saturating_sub(2)..=(c + 2).min(n - 1);
         span(x, nx).any(|x| span(y, ny).any(|y| span(z, nz).any(|z| dense([x, y, z]))))
     };
     let (mut exact, mut worst) = (0, 0_f64);
