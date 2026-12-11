@@ -1510,9 +1510,11 @@ fn setup_and_results_take_turns_and_each_opens_at_its_top() {
     app.xtb.page = super::super::Page::Xtb;
     // A molecule run's progress and Cancel stay in Setup.
     assert!(!app.xtb_results_mode());
-    assert!(
+    let can_run = super::super::available();
+    assert_eq!(
         app.predict_inspector_parts().1.is_some(),
-        "Cancel in Run's place"
+        can_run,
+        "Cancel replaces Run when the calculation engine is available"
     );
     let serial = app.tab.xtb.run.as_ref().expect("a run").serial;
     let finished = app.xtb_action(XtbAction::Event(serial, optimized(&START, &MOVED)));
@@ -1529,7 +1531,7 @@ fn setup_and_results_take_turns_and_each_opens_at_its_top() {
         app.xtb_palette_visible(),
         "Edit setup keeps the results open"
     );
-    assert!(app.predict_inspector_parts().1.is_some());
+    assert_eq!(app.predict_inspector_parts().1.is_some(), can_run);
     // Advanced opens in place inside Setup, with no jump to the end.
     assert_eq!(app.xtb_action(XtbAction::Advanced).units(), 0);
     assert!(app.xtb.settings.advanced);

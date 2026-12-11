@@ -1493,7 +1493,14 @@ impl Layout {
                     if !same_y || (!nearby && label_x - right > em * 0.7) {
                         let to = Point::new(label_x - em * 0.22, g.label_y);
                         let dotted = aligned && same_y && !nearby;
-                        let from = Point::new(right + em * if dotted { 0.38 } else { 0.14 }, bar_y);
+                        let gap = if dotted {
+                            0.38
+                        } else if aligned {
+                            0.14
+                        } else {
+                            0.12 // Preserve the leader origin in saved legacy diagrams.
+                        };
+                        let from = Point::new(right + em * gap, bar_y);
                         let leader = if nearby {
                             vec![from, to]
                         } else {

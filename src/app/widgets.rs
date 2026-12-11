@@ -3,6 +3,7 @@
 //! value, the playback transport, and the standard dialog footer and keys.
 use super::Message;
 use super::animation::{PlaybackMode, PlaybackSpeed};
+use super::icons::{Glyph, Icon};
 use super::workspace::{accessible_command, hover_hint, muted_text, segment, segment_track};
 use iced::keyboard::{Key, Modifiers, key::Named};
 use iced::widget::{
@@ -26,7 +27,7 @@ pub(in crate::app) const SLIDER_ROW_MIN_WIDTH: f32 =
 
 /// A [`Fit::Dense`] segment's padding left and right: five result tabs
 /// fit one row of a 320 pt inspector.
-const DENSE_PADDING: f32 = 4.;
+const DENSE_PADDING: f32 = 3.;
 
 /// How a [`segmented`] control uses its width.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -350,10 +351,6 @@ impl<'a> Transport<'a> {
             || self.readout.clone(),
             |d| format!("{}. {d}", self.readout),
         );
-        // Secondary, so the panel's Run stays the one primary command.
-        let play = accessible_command(format!("{id}-play"), self.label, self.label)
-            .value(value)
-            .on_press_maybe(self.toggle);
         let readout = text(self.readout).size(12);
         let mut timeline = column![match self.detail {
             Some(detail) => hover_hint(readout, detail, tooltip::Position::Top).into(),
@@ -378,35 +375,62 @@ impl<'a> Transport<'a> {
             ),
             None => timeline.into(),
         };
-        let repeat = self.repeat.map(|(mode, send)| {
-            select(
-                format!("{id}-mode"),
-                "Repeat",
-                PlaybackMode::ALL.to_vec(),
-                mode,
+        // Reserve room for both pick lists at the narrow inspector width.
+        let playback = iced::widget::responsive(move |size| {
+            let play_id = format!("{id}-play");
+            let play: Element<'_, Message> = if self.repeat.is_some() && size.width < 288. {
+                let icon = if self.playing {
+                    Icon::Pause
+                } else {
+                    Icon::Play
+                };
+                let glyph = iced::widget::canvas(Glyph(icon, enabled))
+                    .width(24)
+                    .height(24);
+                let button = reshiki::accessibility::button(play_id, self.label, glyph)
+                    .padding([3, 4])
+                    .style(crate::appearance::secondary)
+                    .value(value.clone())
+                    .on_press_maybe(self.toggle.clone());
+                hover_hint(button, self.label, tooltip::Position::Top).into()
+            } else {
+                accessible_command(play_id, self.label, self.label)
+                    .value(value.clone())
+                    .on_press_maybe(self.toggle.clone())
+                    .into()
+            };
+            let repeat = self.repeat.map(|(mode, send)| {
+                select(
+                    format!("{id}-mode"),
+                    "Repeat",
+                    PlaybackMode::ALL.to_vec(),
+                    mode,
+                    send,
+                )
+            });
+            let (speed, send) = self.speed;
+            let speed = select(
+                format!("{id}-speed"),
+                "Speed",
+                PlaybackSpeed::ALL.to_vec(),
+                speed,
                 send,
-            )
-        });
-        let (speed, send) = self.speed;
-        let speed = select(
-            format!("{id}-speed"),
-            "Speed",
-            PlaybackSpeed::ALL.to_vec(),
-            speed,
-            send,
-        );
-        let playback = row![play]
-            .push(repeat)
-            .push(speed)
-            .spacing(6)
-            .align_y(Alignment::Center);
+            );
+            row![play]
+                .push(repeat)
+                .push(speed)
+                .spacing(4)
+                .align_y(Alignment::Center)
+                .into()
+        })
+        .height(Length::Shrink);
         let commands = [self.place, self.export, self.more]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>();
         let commands = (!commands.is_empty()).then(|| {
             Row::with_children(commands)
-                .spacing(6)
+                .spacing(4)
                 .align_y(Alignment::Center)
                 .wrap()
                 .vertical_spacing(4)
@@ -697,7 +721,7 @@ mod tests {
             id: "t",
             label,
             toggle: Some(Message::Escape),
-            playing: false,
+            playing: label == "Pause",
             readout: "Frame 12 of 40".into(),
             detail: None,
             frame: 12,
@@ -760,7 +784,9 @@ mod tests {
                         _ => transport.more.is_some(),
                     })
                     .collect::<Vec<_>>();
+                let label = transport.label;
                 let nodes = controls(&mut renderer, transport.view(), width);
+                assert!(nodes.iter().any(|n| n.id == "t-play" && n.name == label));
                 let play = bounds(&nodes, "t-play");
                 let speed = bounds(&nodes, "t-speed");
                 let row = play.center_y();
@@ -773,7 +799,7 @@ mod tests {
                     assert_eq!(mode.bounds.center_y(), row, "{name} at {width}: {mode:?}");
                 }
                 assert!(
-                    speed.x + speed.width <= width,
+                    speed.width >= text_width("0.25×", 12.) + 12. && speed.x + speed.width <= width,
                     "{name} at {width}: {speed:?}"
                 );
                 let rows = commands

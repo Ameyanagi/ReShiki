@@ -40,6 +40,8 @@ pub(super) enum Icon {
     Inspector,
     DockBottom,
     DockRight,
+    Play,
+    Pause,
     ChevronUp,
     ChevronDown,
     Close,
@@ -172,6 +174,12 @@ impl Glyph {
             Icon::Import | Icon::Export => commands::import_export(f, ink, self.0),
             Icon::Inspector => commands::inspector(f, ink),
             Icon::DockBottom | Icon::DockRight => commands::dock(f, ink, self.0),
+            Icon::Play => polygon(f, ink, &[(7., 5.), (19., 12.), (7., 19.)]),
+            Icon::Pause => {
+                for x in [6., 14.] {
+                    polygon(f, ink, &[(x, 5.), (x + 4., 5.), (x + 4., 19.), (x, 19.)]);
+                }
+            }
             Icon::ChevronUp => line(f, ink, &[(6., 15.), (12., 9.), (18., 15.)]),
             Icon::ChevronDown => line(f, ink, &[(6., 9.), (12., 15.), (18., 9.)]),
             Icon::Close => {
