@@ -345,7 +345,8 @@ impl MlipSession {
                     .map(|&z| standard_atomic_mass(z))
                     .collect(),
             };
-            let batch_size = hessian_batch_size(self.model.backend, self.open.numbers.len());
+            let batch_size =
+                hessian_batch_size(self.model.active_backend(), self.open.numbers.len());
             let hess_out = self
                 .model
                 .hessian_with_dipole_derivatives_batched(

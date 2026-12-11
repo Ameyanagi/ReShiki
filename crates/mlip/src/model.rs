@@ -364,6 +364,15 @@ impl OrbModel {
         Ok(())
     }
 
+    /// Backend currently used for evaluations, accounting for sticky runtime CPU fallback.
+    pub fn active_backend(&self) -> Backend {
+        if self.runtime_force_cpu.load(Ordering::Relaxed) {
+            self.backend.cpu_fallback()
+        } else {
+            self.backend
+        }
+    }
+
     pub fn device_description(&self) -> String {
         if self.runtime_force_cpu.load(Ordering::Relaxed) {
             return self.backend.cpu_fallback().display_label().to_owned();

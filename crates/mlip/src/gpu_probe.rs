@@ -115,13 +115,10 @@ fn load_cache_from(path: &Path) -> Vec<GpuProbeVerdict> {
 }
 
 #[cfg(any(test, all(feature = "engine", feature = "wgpu")))]
-fn save_cache_to(path: &Path, entries: &[GpuProbeVerdict]) {
+fn save_cache_atomic(path: &Path, entries: &[GpuProbeVerdict]) {
     let Some(parent) = path.parent() else {
         return;
     };
-    if fs::create_dir_all(parent).is_err() {
-        return;
-    }
     let Ok(json) = serde_json::to_vec_pretty(entries) else {
         return;
     };
@@ -131,10 +128,21 @@ fn save_cache_to(path: &Path, entries: &[GpuProbeVerdict]) {
         std::thread::current().id()
     );
     let tmp = parent.join(tmp_name);
-    if fs::write(&tmp, &json).is_ok() && fs::rename(&tmp, path).is_err() {
-        let _ = fs::write(path, &json);
+    if fs::write(&tmp, &json).is_err() {
         let _ = fs::remove_file(&tmp);
+        return;
     }
+    // Keep replacement strictly atomic; on Windows a concurrent reader can briefly
+    // block rename, so retry a few times rather than truncating the live file.
+    for attempt in 0..4 {
+        if fs::rename(&tmp, path).is_ok() {
+            return;
+        }
+        if attempt < 3 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let _ = fs::remove_file(&tmp);
 }
 
 /// Look up a cached verdict matching `key` from disk.
@@ -151,11 +159,39 @@ fn lookup_cached_verdict_at(path: &Path, key: &ProbeKey) -> Option<GpuProbeVerdi
 
 #[cfg(any(test, all(feature = "engine", feature = "wgpu")))]
 fn store_cached_verdict_at(path: &Path, verdict: &GpuProbeVerdict) {
+    // Only persist measured probe results; keep transient GPU/device failures session-only
+    // so a recovered GPU is retried in future sessions.
+    if !verdict.gpu_ms.is_finite()
+        || verdict.gpu_ms <= 0.0
+        || !verdict.cpu_ms.is_finite()
+        || verdict.cpu_ms <= 0.0
+    {
+        return;
+    }
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let lock_path = parent.join(".mlip-gpu-probe.lock");
+    let Ok(lock_file) = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+    else {
+        return;
+    };
+    if lock_file.lock().is_err() {
+        return;
+    }
     let mut entries = load_cache_from(path);
     entries.retain(|e| e.key != verdict.key);
     entries.insert(0, verdict.clone());
     entries.truncate(MAX_CACHE_ENTRIES);
-    save_cache_to(path, &entries);
+    save_cache_atomic(path, &entries);
+    let _ = lock_file.unlock();
 }
 
 #[cfg(feature = "wgpu")]
@@ -595,17 +631,24 @@ fn k_sgemm_nt(
             .collect();
 
         let cpu_ms = time_cpu_sgemm(threads, &a, &b);
-        let gpu_ms = time_gpu_sgemm(adapter, &a, &b).unwrap_or(f64::INFINITY);
-        let prefer_gpu = should_prefer_gpu(&key.device_type, gpu_ms, cpu_ms);
+        let gpu_measured = time_gpu_sgemm(adapter, &a, &b);
+        let (prefer_gpu, gpu_ms) = match gpu_measured {
+            Some(ms) if ms.is_finite() && ms > 0.0 => {
+                (should_prefer_gpu(&key.device_type, ms, cpu_ms), ms)
+            }
+            _ => (false, 0.0),
+        };
 
         let verdict = GpuProbeVerdict {
             key,
             prefer_gpu,
-            gpu_ms: if gpu_ms.is_finite() { gpu_ms } else { 0.0 },
+            gpu_ms,
             cpu_ms,
             required_speedup,
         };
-        if let Some(ref path) = cache_path {
+        if gpu_ms > 0.0
+            && let Some(ref path) = cache_path
+        {
             store_cached_verdict_at(path, &verdict);
         }
         verdict
@@ -701,6 +744,18 @@ mod tests {
                 .unwrap()
                 .prefer_gpu
         );
+
+        // Failed probes (gpu_ms == 0.0) stay session-only and are never persisted.
+        let key_failed = sample_key("discrete", "transient-error", 8);
+        let verdict_failed = GpuProbeVerdict {
+            key: key_failed.clone(),
+            prefer_gpu: false,
+            gpu_ms: 0.0,
+            cpu_ms: 8.0,
+            required_speedup: DISCRETE_REQUIRED_SPEEDUP,
+        };
+        store_cached_verdict_at(&path, &verdict_failed);
+        assert!(lookup_cached_verdict_at(&path, &key_failed).is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }
