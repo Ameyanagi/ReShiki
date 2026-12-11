@@ -119,7 +119,7 @@ async fn cube_opening_merges_fields_and_exports_the_esp_colours() {
             .snapshot
             .is_some()
     );
-    let _ = app.update(Message::Cube(Action::Edit(0, Edit::Range(0.03))));
+    let _ = app.update(Message::Cube(Action::Edit(0, Edit::Range(Some(0.03)))));
     assert_eq!(draw::key(&app.tab.doc, &app.tab.doc.models[0]), Some(key));
     assert!(app.inspector_width() > 0.);
     app.guides.rulers = true;

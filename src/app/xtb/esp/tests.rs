@@ -942,63 +942,101 @@ fn caffeine_from_real_xtb_levels() {
     );
 }
 
-#[test]
-fn a_fixed_esp_range_carries_to_new_surfaces_and_auto_restores_each() {
+/// Fixed is one document edit over every computed ESP, so Undo and Redo
+/// keep each canvas legend and the inspector's mode and value in agreement;
+/// Auto returns each surface to its own range, and new surfaces join.
+#[tokio::test]
+async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
     const KCAL: f32 = reshiki::qcdata::KCAL_PER_HARTREE as f32;
-    let place = |app: &mut App| {
+    let size = Size::new(1280., 820.);
+    // Placed with its mesh, which gives Auto its range.
+    async fn place(app: &mut App) -> usize {
         let volume = sample(app);
         let serial = stage(app);
-        let _ = app.update(Action::Done(serial, completion(volume)).into());
+        let task = app.update(Action::Done(serial, completion(volume)).into());
+        let mut meshes = into_stream(task).unwrap();
+        while let Some(action) = meshes.next().await {
+            if let RuntimeAction::Output(message @ Message::Cube(cube::Action::Built(..))) = action
+            {
+                drop(app.update(message));
+                break;
+            }
+        }
         app.xtb_esp_controls_index().expect("a placed ESP")
-    };
-    let limit = |app: &App, index: usize| {
-        app.tab.doc.models[index]
-            .volume
-            .as_ref()
-            .unwrap()
-            .placed
-            .unwrap()
-            .esp
-            .unwrap()
-            .limit
-    };
+    }
     let edit = |app: &mut App, index, edit| {
         let _ = app.update(Message::Cube(cube::Action::Edit(index, edit)));
     };
     let mut app = summary();
-    let index = place(&mut app);
-    assert_eq!(limit(&app, index), None);
+    let _ = app.update(Message::WindowSize(size));
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    let index = place(&mut app).await;
+    // A second molecule's computed ESP on the same canvas.
+    let other = app.tab.doc.models[index].clone();
+    app.tab.doc.models.push(other);
+    let surfaces = [index, app.tab.doc.models.len() - 1];
+    let limits = |app: &App| {
+        surfaces.map(|i| {
+            let model = &app.tab.doc.models[i];
+            let own = model
+                .volume
+                .as_ref()
+                .unwrap()
+                .placed
+                .unwrap()
+                .esp
+                .unwrap()
+                .limit;
+            (own, models3d::surface::draw::esp_limit(&app.tab.doc, model))
+        })
+    };
+    let auto = limits(&app);
+    assert!(auto.iter().all(|(own, _)| own.is_none()));
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let mut inspector = |app: &App| {
+        let snapshot = ui.semantics(app);
+        let node = |id: &str| snapshot.nodes.iter().find(|node| node.id == id).cloned();
+        let fixed = node("xtb-cube.esp.range.fixed").unwrap().checked;
+        (
+            fixed,
+            node("xtb-cube.esp.range.value").and_then(|node| node.value),
+        )
+    };
+    assert_eq!(inspector(&app), (Some(false), None));
 
-    edit(&mut app, index, cube::Edit::Fixed(Some(40.)));
-    assert_eq!(app.xtb.fixed_esp_limit_kcal, Some(40.));
-    assert_eq!(limit(&app, index), Some(40. / KCAL));
-    let shown =
-        reshiki::models3d::surface::draw::esp_limit(&app.tab.doc, &app.tab.doc.models[index])
-            .unwrap();
-    assert_eq!(EspUnits::KcalPerMol.amount(shown), "40.0");
+    edit(&mut app, index, cube::Edit::Scale(Some(50. / KCAL)));
+    let fixed = [(Some(50. / KCAL), Some(50. / KCAL)); 2];
+    assert_eq!(limits(&app), fixed);
+    assert_eq!(inspector(&app), (Some(true), Some("50".into())));
 
-    // Typing applies as it goes and keeps the text until Enter or a preset.
-    let _ = app.update(Message::Cube(cube::Action::RangeText(index, "35.".into())));
-    assert_eq!(limit(&app, index), Some(35. / KCAL));
-    assert_eq!(app.xtb.esp_range_draft.as_deref(), Some("35."));
-    let _ = app.update(Message::Cube(cube::Action::RangeText(index, String::new())));
-    assert_eq!(limit(&app, index), Some(35. / KCAL));
-    edit(&mut app, index, cube::Edit::Fixed(Some(50.)));
-    assert_eq!(app.xtb.esp_range_draft, None);
+    let _ = app.update(Message::Undo);
+    assert_eq!(limits(&app), auto);
+    assert_eq!(inspector(&app), (Some(false), None));
+    let _ = app.update(Message::Redo);
+    assert_eq!(limits(&app), fixed);
+    assert_eq!(inspector(&app), (Some(true), Some("50".into())));
 
-    // A newly computed surface adopts the same scale.
+    // Typing applies to both as it goes, in one Undo step, and keeps its
+    // text only while the document holds what it typed.
+    for typed in ["3", "35."] {
+        let _ = app.update(Message::Cube(cube::Action::RangeText(index, typed.into())));
+    }
+    assert_eq!(limits(&app), [(Some(35. / KCAL), Some(35. / KCAL)); 2]);
+    assert_eq!(inspector(&app).1.as_deref(), Some("35."));
+    let _ = app.update(Message::Undo);
+    assert_eq!(limits(&app), fixed);
+    assert_eq!(inspector(&app), (Some(true), Some("50".into())));
+
+    // A newly computed surface joins the scale the others share.
     let _ = app.update(Action::Toggle.into());
     assert!(app.tab.doc.models[index].volume.is_none());
-    let index = place(&mut app);
-    assert_eq!(limit(&app, index), Some(50. / KCAL));
+    assert_eq!(place(&mut app).await, index);
+    assert_eq!(limits(&app), fixed);
 
-    // Auto restores the surface's own range, and new surfaces keep theirs.
-    edit(&mut app, index, cube::Edit::Fixed(None));
-    assert_eq!(app.xtb.fixed_esp_limit_kcal, None);
-    assert_eq!(limit(&app, index), None);
-    let _ = app.update(Action::Toggle.into());
-    let index = place(&mut app);
-    assert_eq!(limit(&app, index), None);
+    edit(&mut app, index, cube::Edit::Scale(None));
+    assert_eq!(limits(&app), auto);
+    assert_eq!(inspector(&app), (Some(false), None));
 }
 
 /// The inspector's Summary keeps its numbers in one right-aligned block and

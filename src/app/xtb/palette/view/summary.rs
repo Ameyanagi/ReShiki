@@ -86,7 +86,7 @@ impl App {
             };
             let energy = input.result().energy_hartree.map_or_else(
                 || "Energy unavailable".into(),
-                |energy| format!("{energy:.6} Eh"),
+                |energy| format!("{} Eh", state::signed(energy, 6)),
             );
             let values = row![
                 text(name.clone()).size(13).width(Length::Fill),

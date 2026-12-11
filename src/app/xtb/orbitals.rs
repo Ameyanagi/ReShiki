@@ -119,9 +119,9 @@ struct Queued {
     key: String,
     panels: Vec<Pick>,
     diagram: bool,
-    /// A recomputation asked for these rows; one already running may not
-    /// have.
-    asked: bool,
+    /// The picks whose rows the running recomputation asked for; `None`
+    /// while none asked. Picks ticked since wait for the next one.
+    asked: Option<Vec<Pick>>,
 }
 
 /// Built meshes in a message; debug output shows their size only.
@@ -702,7 +702,7 @@ impl App {
             .collect();
         let state = &self.tab.xtb.orbitals;
         let mut recompute = self.xtb_mo_recompute();
-        let mut asked = false;
+        let mut asked = None;
         // Placements queued for rows of the shown result; the recomputation
         // always brings the frontier a diagram needs.
         if recompute.is_none()
@@ -719,7 +719,7 @@ impl App {
                 })
                 .collect();
             recompute = Some((stored.result.clone(), frame.clone(), rows));
-            asked = true;
+            asked = Some(queued.panels.clone());
         }
         let mut build = None;
         let mut failed = vec![];
@@ -844,8 +844,10 @@ impl App {
         }
         if let Some((result, frame, rows)) = recompute {
             tasks.push(self.xtb_orbitals_recompute(result, frame, rows));
-            if let Some(queued) = self.tab.xtb.orbitals.queued.as_mut().filter(|_| asked) {
-                queued.asked = true;
+            if let Some(queued) = self.tab.xtb.orbitals.queued.as_mut()
+                && asked.is_some()
+            {
+                queued.asked = asked;
             }
         }
         Task::batch(tasks)
@@ -1338,7 +1340,7 @@ impl App {
                 key: target.key.clone(),
                 panels: vec![],
                 diagram: false,
-                asked: false,
+                asked: None,
             }),
         };
         for &pick in panels {
@@ -1351,32 +1353,40 @@ impl App {
         self.error = false;
     }
 
-    /// Place what waited for `key`'s rows, each as its own Undo step. Rows
-    /// another recomputation left out wait for their own; rows missing
-    /// after it report instead.
+    /// Place what waited for `key`'s rows and has them, each as its own
+    /// Undo step. Picks the reply was asked for and lacks report; picks
+    /// ticked since, or left out by another recomputation, wait for the next.
     fn xtb_orbital_finish_queued(&mut self, key: &str) {
-        let Some(queued) = self.tab.xtb.orbitals.queued.take_if(|q| q.key == key) else {
+        let Some(mut queued) = self.tab.xtb.orbitals.queued.take_if(|q| q.key == key) else {
             return;
         };
         let Some(target) = self.xtb_orbital_target().filter(|t| t.key == key) else {
             return;
         };
-        let ready = (queued.panels.iter()).all(|&pick| self.xtb_pick_ready(&target, pick))
-            && (!queued.diagram || self.xtb_orbital_frontier(&target).is_some());
-        if !ready {
-            if queued.asked {
-                self.status = "Could not compute the orbital".into();
-                self.error = true;
-            } else {
-                self.tab.xtb.orbitals.queued = Some(queued);
-            }
-            return;
-        }
-        if queued.diagram {
+        let asked = queued.asked.take();
+        let was_asked = |pick: &Pick| asked.as_ref().is_some_and(|asked| asked.contains(pick));
+        let (ready, waiting): (Vec<_>, Vec<_>) =
+            (queued.panels.iter()).partition(|&&pick| self.xtb_pick_ready(&target, pick));
+        let lost = waiting.iter().any(was_asked);
+        queued.panels = waiting
+            .into_iter()
+            .filter(|pick| !was_asked(pick))
+            .collect();
+        let diagram = queued.diagram && self.xtb_orbital_frontier(&target).is_some();
+        let lost = lost || (queued.diagram && !diagram && asked.is_some());
+        queued.diagram &= !diagram && asked.is_none();
+        if diagram {
             self.xtb_mo_place(false);
         }
-        if !queued.panels.is_empty() {
-            self.xtb_orbital_add_panels(&queued.panels);
+        if !ready.is_empty() {
+            self.xtb_orbital_add_panels(&ready);
+        }
+        if lost {
+            self.status = "Could not compute the orbital".into();
+            self.error = true;
+        }
+        if !queued.panels.is_empty() || queued.diagram {
+            self.tab.xtb.orbitals.queued = Some(queued);
         }
     }
 

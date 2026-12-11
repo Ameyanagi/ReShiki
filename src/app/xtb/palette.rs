@@ -954,8 +954,12 @@ impl App {
                 Some((arrow, Some(_))) if !presentation.reliable() => self.xtb_energy_status(arrow),
                 _ => None,
             };
+            // The method leads the line once.
             Some(match energy {
-                Some(energy) => format!("{line} · {energy}"),
+                Some(energy) => format!(
+                    "{line} · {}",
+                    energy.replacen(&format!(" · {}", presentation.method), "", 1)
+                ),
                 None => line,
             })
         } else {

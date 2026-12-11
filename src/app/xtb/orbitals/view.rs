@@ -153,13 +153,14 @@ impl App {
             .checked(on)
             .style(row_style(on))
             .on_press_maybe(live.then(|| Action::Choose(choice.column, index).into()));
-            list = list.push(self.xtb_tickable(
-                target,
-                (format!("xtb-orbital-tick-{}-{index}", choice.column), &name),
-                Pick::Level(choice.column, index),
-                (live, on),
-                button,
-            ));
+            let tick = Tickable {
+                id: format!("xtb-orbital-tick-{}-{index}", choice.column),
+                name: &name,
+                pick: Pick::Level(choice.column, index),
+                live,
+                on,
+            };
+            list = list.push(self.xtb_tickable(target, tick, button));
         }
         list = list.push(line(
             "Click a level to preview it, then ↑/↓ move through the levels. A ticked level is on the canvas.",
@@ -504,9 +505,13 @@ impl App {
     pub(super) fn xtb_tickable<'a>(
         &self,
         target: &super::Target,
-        (id, name): (String, &str),
-        pick: Pick,
-        (live, on): (bool, bool),
+        Tickable {
+            id,
+            name,
+            pick,
+            live,
+            on,
+        }: Tickable<'_>,
         row_button: impl Into<Element<'a, Message>>,
     ) -> Element<'a, Message> {
         let placed = (self.xtb_pick_panel(target, pick))
@@ -537,6 +542,16 @@ impl App {
         })
         .into()
     }
+}
+
+/// An orbital list row's tick: its id and name, what it places, whether
+/// the list is live and the row chosen.
+pub(super) struct Tickable<'a> {
+    pub(super) id: String,
+    pub(super) name: &'a str,
+    pub(super) pick: Pick,
+    pub(super) live: bool,
+    pub(super) on: bool,
 }
 
 /// A row button inside [`App::xtb_tickable`]'s highlight: the row draws

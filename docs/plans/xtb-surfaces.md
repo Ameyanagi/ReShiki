@@ -730,14 +730,19 @@ draws calculated orbitals, chosen in the results palette's Orbitals tab.
   clearing it removes the panel; "Place HOMO + LUMO" is the same placement
   for the frontier pair. Each placement is one
   Undo step that keeps the panels already there; panels wrap four to a row,
-  and the model with its panels and captions scrolls into view at the
-  current zoom. A canonical orbital whose coefficient row is neither kept
+  and the model with its panels and captions scrolls into view, keeping the
+  zoom when it fits and zooming out only when it does not. A canonical
+  orbital whose coefficient row is neither kept
   with the result nor recomputed this session (a light reopened xTB result,
   or a level outside the recomputed window) can still be ticked: the tick
   shows, the row is recomputed, and the panel is placed when it arrives, in
   one Undo step that leaves the preview alone. "Place HOMO + LUMO" and
-  "Place MO diagram" (in Orbitals and in Add) wait the same way. Clearing a
-  waiting tick cancels it; a failed recomputation reports in the status line.
+  "Place MO diagram" (in Orbitals and in Add) wait the same way. The queue
+  records which ticks the running recomputation asked for: its reply places
+  every queued orbital whose row arrived, reports only an asked one still
+  missing, and a tick made while it ran waits for the next request, sent at
+  once. Clearing a waiting tick cancels it; a failed recomputation reports in
+  the status line.
   A localized orbital waits for localizing instead and cannot be ticked
   before.
   Properties lists a model's panels to remove one, clear them, or open their
@@ -829,6 +834,23 @@ same signs even where recomputing could rotate a degenerate pair.
 Positive lobes blue, negative orange (the mock's phase colours), each with a
 light- and a dark-canvas variant; the swatches in the tab show them. The
 analytic demo keeps its own colours.
+
+### ESP colour scale
+
+A computed (xTB) ESP's legend is **Auto**, each surface's own range shown
+read-only, or **Fixed**: ± a typed kcal/mol or 25 / 50 / 75. The scale lives
+only in the document, as the `esp.limit` of every shown computed ESP, so
+molecules compare on one scale: Auto ↔ Fixed and a new Fixed value edit all
+of them as one Undo step (typing continues one step), a surface placed later
+joins the Fixed range the others share, and Undo and Redo keep every legend
+and the inspector's mode and value in agreement. A standalone `.cube` ESP in
+atomic units keeps its own range slider and **Auto range**.
+
+The inspector's Summary sets its numbers (Energy, Gap, Dipole) in one aligned
+block, then its notes, then **Surfaces** with the ESP controls. Results reach
+Setup through **Edit setup** and come back with **Back to results**; the Path
+tab's **Place energy profile** is not offered for a failed NEB search, whose
+band never becomes a profile.
 
 ### Developer switch
 

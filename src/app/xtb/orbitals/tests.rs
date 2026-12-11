@@ -854,6 +854,48 @@ fn mo_diagram_places_and_selects_beta_when_alpha_levels_are_missing() {
     assert_eq!(mo.pictures.len(), 1);
 }
 
+/// A level ticked while another's rows compute is not part of that request:
+/// its reply places the first, and the second asks again instead of failing.
+#[cfg(feature = "xtb")]
+#[test]
+fn a_level_ticked_mid_request_waits_for_its_own_rows() {
+    let mut app = tab();
+    computed(&mut app);
+    app.tab.xtb.orbitals.computed.clear();
+    let frames = app.tab.history.frames();
+    let (first, second) = (Pick::Level(0, 1), Pick::Level(0, 3));
+    act(&mut app, Action::Panel(first, true));
+    let queued = |app: &App| app.tab.xtb.orbitals.queued.clone().unwrap();
+    assert_eq!(queued(&app).asked, Some(vec![first]));
+    act(&mut app, Action::Panel(second, true));
+    assert_eq!(queued(&app).panels, [first, second]);
+    assert_eq!(queued(&app).asked, Some(vec![first]));
+
+    let key = key(&app);
+    act(
+        &mut app,
+        Action::Computed(key.clone(), Ok(Arc::new(worker_rows(&[1])))),
+    );
+    assert_eq!(panel_orbitals(&app.tab.doc), [(1, false)]);
+    assert_eq!(app.tab.history.frames(), frames + 1);
+    assert!(!app.error, "{}", app.status);
+    assert_eq!(queued(&app).panels, [second]);
+    assert_eq!(
+        queued(&app).asked,
+        Some(vec![second]),
+        "a follow-up request"
+    );
+    assert!(app.tab.xtb.orbitals.computing.is_some());
+
+    act(
+        &mut app,
+        Action::Computed(key, Ok(Arc::new(worker_rows(&[3])))),
+    );
+    assert_eq!(panel_orbitals(&app.tab.doc), [(1, false), (3, false)]);
+    assert_eq!(app.tab.history.frames(), frames + 2);
+    assert!(app.tab.xtb.orbitals.queued.is_none());
+}
+
 #[cfg(feature = "xtb")]
 #[test]
 fn an_empty_mo_diagram_waits_for_multiple_requested_rows_and_pins_each_on_arrival() {

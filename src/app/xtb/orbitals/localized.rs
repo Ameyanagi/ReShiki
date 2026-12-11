@@ -319,9 +319,13 @@ impl App {
                 list = list.push(
                     self.xtb_tickable(
                         target,
-                        (format!("xtb-ibo-tick-{rank}"), &label),
-                        Pick::Ibo(rank),
-                        (live, on),
+                        super::view::Tickable {
+                            id: format!("xtb-ibo-tick-{rank}"),
+                            name: &label,
+                            pick: Pick::Ibo(rank),
+                            live,
+                            on,
+                        },
                         mouse_area(button)
                             .on_enter(Action::HoverIbo(rank, true).into())
                             .on_exit(Action::HoverIbo(rank, false).into()),

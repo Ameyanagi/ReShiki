@@ -386,6 +386,8 @@ impl App {
         (volume, orbitals): (Volume, Option<Orbitals>),
     ) {
         let before = self.tab.doc.clone();
+        // A new surface joins the Fixed scale the others share.
+        let scale = crate::app::cube::computed_limit(&before);
         if self.attach_volume(index, volume) {
             if let Some(volume) = self
                 .tab
@@ -394,7 +396,7 @@ impl App {
                 .get_mut(index)
                 .and_then(|model| model.volume.as_mut())
             {
-                crate::app::cube::adopt_fixed_range(volume, self.xtb.fixed_esp_limit_kcal);
+                crate::app::cube::set_computed_limit(volume, scale);
             }
             if let Some(orbitals) = orbitals
                 && let Some(stored) = self.tab.doc.science.results.get_mut(result)

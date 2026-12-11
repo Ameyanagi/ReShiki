@@ -104,11 +104,14 @@ impl State {
         member_count: usize,
         mut peaks: Vec<(u32, u32)>,
     ) -> Self {
+        // Hidden labels outside the plotted range stay saved for a wider
+        // range, but neither list nor count here.
+        let (low, high) = (figure.from.min(figure.to), figure.from.max(figure.to));
         peaks.extend(
-            figure
-                .hidden_labels
-                .iter()
-                .map(|&key| (key, (f64::from(key) * figure.scale).round() as u32)),
+            (figure.hidden_labels.iter())
+                .map(|&key| (key, f64::from(key) * figure.scale))
+                .filter(|(_, printed)| (low..=high).contains(printed))
+                .map(|(key, printed)| (key, printed.round() as u32)),
         );
         peaks.sort_by_key(|&(key, _)| Reverse(key));
         peaks.dedup_by_key(|(key, _)| *key);

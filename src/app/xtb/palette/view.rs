@@ -250,7 +250,8 @@ impl App {
         if let Some((_, shown)) = self.xtb_palette_result() {
             views.extend(View::available(&shown.result));
         }
-        let title = self.xtb_reaction_label(arrow).title();
+        // Titled as the result's own tabs are.
+        let title = results::title(self.xtb_palette_name(None, Some(arrow)).as_deref());
         let header = self.xtb_palette_header(title, None, views, View::Reaction, inspector);
         Some(self.xtb_palette_shell(header, inspector, true, || {
             self.xtb_reaction_energy_results(arrow, level)

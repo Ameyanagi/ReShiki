@@ -203,6 +203,41 @@ fn label_note_counts_rendered_labels_and_hidden_ones_apart() {
     );
 }
 
+/// The note counts the plotted range only; a hidden label beyond it stays
+/// saved and counts again once the range widens.
+#[test]
+fn label_note_counts_hidden_labels_in_the_plotted_range_only() {
+    let mut figure = sample();
+    figure.bands[0][0] = 3542.;
+    let mut app = placed(&figure);
+    let note = |app: &App| {
+        let (figure, ..) = app.selected_ir_figure().unwrap();
+        (
+            app.tab.ir_figure.label_note(figure),
+            figure.hidden_labels.clone(),
+        )
+    };
+    let key = target(&app);
+    send(&mut app, Action::Edit(key, Edit::Peak(3542, false)));
+    let (shown, hidden) = note(&app);
+    assert!(shown.unwrap().contains("(1 hidden"));
+    assert_eq!(hidden, [3542]);
+
+    draft(&mut app, Field::From, "2000");
+    let (shown, hidden) = note(&app);
+    assert!(
+        shown.as_ref().is_none_or(|shown| !shown.contains("hidden")),
+        "{shown:?}"
+    );
+    assert!(app.tab.ir_figure.peaks.iter().all(|&(key, _)| key != 3542));
+    assert_eq!(hidden, [3542]);
+
+    draft(&mut app, Field::From, "4000");
+    let (shown, hidden) = note(&app);
+    assert!(shown.unwrap().contains("(1 hidden"));
+    assert_eq!(hidden, [3542]);
+}
+
 #[test]
 fn hiding_a_peak_removes_only_its_label_even_after_a_scale_change() {
     let figure = IrFigure {
