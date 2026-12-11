@@ -855,7 +855,7 @@ fn panel_commands_and_disclosures_use_shared_roles() {
         ("Name import", include_str!("../naming/import_dock.rs")),
         (
             "Previous calculation",
-            include_str!("../xtb/palette/view.rs"),
+            include_str!("../xtb/palette/view/failure.rs"),
         ),
         (
             "Transform controls",

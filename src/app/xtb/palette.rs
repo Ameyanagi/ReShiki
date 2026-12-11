@@ -57,6 +57,8 @@ pub(crate) enum Action {
     Details(Option<Details>),
     /// Unfold (true) or fold Summary's ESP controls.
     EspControls(bool),
+    /// Step the result tabs sideways by this many points.
+    ScrollTabs(f32),
     /// Save as `name` after the large-results question.
     SaveNamed(String),
     /// From a placed figure's Properties back to the result tab it came from.
@@ -1529,6 +1531,12 @@ impl App {
             }
             Action::Details(open) => self.tab.xtb.palette.details = open,
             Action::EspControls(open) => self.tab.xtb.palette.esp_folded = !open,
+            Action::ScrollTabs(step) => {
+                return iced::widget::operation::scroll_by(
+                    view::header::TABS,
+                    iced::widget::scrollable::AbsoluteOffset { x: step, y: 0. },
+                );
+            }
             Action::BackToResults => {
                 if let Some((result, view)) = self.xtb_back_target() {
                     self.xtb_open_view(&result, view);

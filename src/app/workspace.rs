@@ -2489,9 +2489,12 @@ impl App {
             // The 3D preview is modal: Tab cycles its controls, Cancel and Apply last.
             return self.inspector_frame(reshiki::accessibility::focus_scope(content));
         }
-        // The xTB Path tab's Play and slider stay in view however far it scrolls.
+        // The xTB Path tab's Play and slider stay in view however far it
+        // scrolls; a hairline ends the scrolled content above them.
         if let Some(transport) = pinned {
-            content = content.push(container(transport).padding([8, 16]));
+            content = content
+                .push(hairline())
+                .push(container(transport).padding([8, 16]));
         }
         if let Some(footer) = self.xtb_run_footer() {
             content = content.push(container(footer).padding([10, 16]));
@@ -4321,14 +4324,16 @@ pub(super) fn divider() -> Element<'static, Message> {
     .into()
 }
 pub(super) fn horizontal_line() -> Element<'static, Message> {
-    container(
-        container(Space::new().height(1).width(Length::Fill)).style(|theme| container::Style {
+    container(hairline()).padding([7, 0]).into()
+}
+/// A 1 px rule across the panel in its border color.
+pub(super) fn hairline() -> Element<'static, Message> {
+    container(Space::new().height(1).width(Length::Fill))
+        .style(|theme| container::Style {
             background: Some(crate::appearance::panel_colors(theme).border.into()),
             ..Default::default()
-        }),
-    )
-    .padding([7, 0])
-    .into()
+        })
+        .into()
 }
 /// Theme colors belong on the tile; symbols retain strong interface contrast.
 /// Use the interface's palette lightness when canvas and chrome modes differ.

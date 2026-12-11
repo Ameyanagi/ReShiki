@@ -167,8 +167,9 @@ impl App {
     }
 }
 
-/// Label and value rows, the key numbers first with `surfaces` next: two
-/// columns at the bottom, one in the inspector.
+/// Label and value rows: at the bottom the key numbers, `surfaces` and two
+/// columns; in the inspector one column of numbers, then prose, `surfaces`
+/// and the tables.
 pub(super) fn summary<'a>(
     shown: &Shown<'a>,
     inspector: bool,
@@ -217,19 +218,25 @@ pub(super) fn summary<'a>(
         .spacing(6)
         .width(Length::Fill)
     };
-    let metrics = column_of(results::key_numbers(result, shown.info));
+    let mut metrics = results::key_numbers(result, shown.info);
     let mut rows = results::summary_grid_rows(result, shown.input, shown.frame);
     let tables = (!previous)
         .then(|| tables(shown, inspector, label_width))
         .flatten();
     if inspector {
-        return column![metrics]
+        // One right-aligned block of numbers, a hairline, then the prose read
+        // from the left; Surfaces opens below both, before the tables.
+        let (numbers, prose): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| row.numeric);
+        metrics.extend(numbers);
+        return column![column_of(metrics)]
+            .push((!prose.is_empty()).then(crate::app::workspace::hairline))
+            .push(column_of(prose))
             .extend(surfaces)
-            .push(column_of(rows))
             .extend(tables)
             .spacing(12)
             .into();
     }
+    let metrics = column_of(metrics);
     let right = rows.split_off(rows.len().div_ceil(2));
     // The dock is short: Surfaces sits beside the key numbers, not under them.
     row![metrics]

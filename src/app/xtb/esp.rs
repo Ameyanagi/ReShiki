@@ -387,6 +387,15 @@ impl App {
     ) {
         let before = self.tab.doc.clone();
         if self.attach_volume(index, volume) {
+            if let Some(volume) = self
+                .tab
+                .doc
+                .models
+                .get_mut(index)
+                .and_then(|model| model.volume.as_mut())
+            {
+                crate::app::cube::adopt_fixed_range(volume, self.xtb.fixed_esp_limit_kcal);
+            }
             if let Some(orbitals) = orbitals
                 && let Some(stored) = self.tab.doc.science.results.get_mut(result)
             {

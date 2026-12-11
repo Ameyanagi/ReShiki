@@ -30,6 +30,8 @@ const DENSE_PADDING: f32 = 4.;
 /// A [`Fit::Dense`] track's scrollbar, under its segments only while they
 /// overflow it.
 const DENSE_SCROLLBAR: f32 = 2.;
+/// How far one [`dense_segmented`] chevron scrolls its options.
+pub(in crate::app) const DENSE_STEP: f32 = 96.;
 
 /// How a [`segmented`] control uses its width.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,7 @@ pub(in crate::app) enum Fit {
 }
 
 /// One option of a [`segmented`] control.
+#[derive(Clone)]
 pub(in crate::app) struct Segment<'a> {
     id: String,
     label: Cow<'a, str>,
@@ -114,24 +117,64 @@ impl<'a> Segment<'a> {
 }
 
 /// Options in a recessed track; the chosen one has its own raised surface.
+/// [`Fit::Dense`] options go through [`dense_segmented`].
 pub(in crate::app) fn segmented<'a>(
     segments: impl IntoIterator<Item = Segment<'a>>,
     fit: Fit,
 ) -> Element<'a, Message> {
-    let options =
-        Row::with_children(segments.into_iter().map(|segment| segment.view(fit))).spacing(2);
-    if fit != Fit::Dense {
-        return track(options, fit);
-    }
     track(
-        scrollable(options).direction(scrollable::Direction::Horizontal(
+        Row::with_children(segments.into_iter().map(|segment| segment.view(fit))).spacing(2),
+        fit,
+    )
+}
+
+/// [`Fit::Dense`] options in one row scrolled sideways under `id`. When they
+/// overflow the width, ‹ and › on either side step them by
+/// [`DENSE_STEP`]: `scroll` makes that message from the signed step.
+pub(in crate::app) fn dense_segmented<'a>(
+    id: &'static str,
+    segments: Vec<Segment<'a>>,
+    scroll: fn(f32) -> Message,
+) -> Element<'a, Message> {
+    // The track's padding and the gaps between segments, as laid out.
+    let natural = segments
+        .iter()
+        .map(|segment| super::workspace::text_width(&segment.label, 12.) + 2. * DENSE_PADDING)
+        .sum::<f32>()
+        + 2. * segments.len().saturating_sub(1) as f32
+        + 4.;
+    iced::widget::responsive(move |size| {
+        let options = scrollable(
+            Row::with_children(segments.iter().cloned().map(|s| s.view(Fit::Dense))).spacing(2),
+        )
+        .id(id)
+        .direction(scrollable::Direction::Horizontal(
             scrollable::Scrollbar::new()
                 .width(DENSE_SCROLLBAR)
                 .scroller_width(DENSE_SCROLLBAR)
                 .spacing(DENSE_SCROLLBAR),
-        )),
-        fit,
-    )
+        ));
+        if size.width >= natural {
+            return track(options, Fit::Dense);
+        }
+        let chevron = |key: &str, glyph, name: &str, step| {
+            reshiki::accessibility::button(format!("{id}-{key}"), name, text(glyph).size(12))
+                .padding([4., DENSE_PADDING])
+                .style(segment(false))
+                .on_press(scroll(step))
+        };
+        track(
+            row![
+                chevron("previous", "‹", "Scroll the tabs back", -DENSE_STEP),
+                options.width(Length::Fill),
+                chevron("next", "›", "Scroll to more tabs", DENSE_STEP),
+            ]
+            .spacing(2),
+            Fit::Fill,
+        )
+    })
+    .height(Length::Shrink)
+    .into()
 }
 
 /// The recessed track behind segments, for options with their own content
@@ -539,10 +582,12 @@ mod tests {
     }
 
     fn result_tabs<'a>() -> Element<'a, Message> {
-        segmented(
+        dense_segmented(
+            "tabs",
             RESULT_TABS
-                .map(|label| Segment::new(label.to_lowercase(), label, label == "Summary", None)),
-            Fit::Dense,
+                .map(|label| Segment::new(label.to_lowercase(), label, label == "Summary", None))
+                .into(),
+            |_| Message::Escape,
         )
     }
 
@@ -560,7 +605,8 @@ mod tests {
     }
 
     /// Dense tabs keep one row at every width: whole at 320 pt, and at the
-    /// 260 pt resize floor scrolled sideways rather than wrapped.
+    /// 260 pt resize floor scrolled sideways between ‹ and › that reach the
+    /// clipped tabs, rather than wrapped.
     #[tokio::test]
     async fn dense_tabs_keep_one_row_and_scroll_in_a_260_pt_inspector() {
         let mut renderer = renderer().await;
@@ -577,6 +623,21 @@ mod tests {
                 .visible_bounds
                 .is_none_or(|v| v.width + 0.5 < log.bounds.width);
             assert_eq!(clipped, overflows, "{width}: {log:?}");
+            let chevrons: Vec<_> = ["tabs-previous", "tabs-next"]
+                .iter()
+                .filter_map(|id| nodes.iter().find(|n| n.id == *id))
+                .collect();
+            if overflows {
+                assert_eq!(chevrons.len(), 2, "{width}");
+                let [previous, next] = [chevrons[0], chevrons[1]];
+                assert!(previous.enabled && next.enabled);
+                assert!(previous.bounds.x + previous.bounds.width <= tabs[0].x);
+                assert!(next.bounds.x + next.bounds.width <= width + 0.5);
+                assert!(next.visible_bounds.is_some(), "{next:?}");
+                assert_eq!((previous.bounds.y, next.bounds.y), (tabs[0].y, tabs[0].y));
+            } else {
+                assert!(chevrons.is_empty(), "{width}: {chevrons:?}");
+            }
         }
     }
 

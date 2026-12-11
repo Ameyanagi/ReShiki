@@ -3,7 +3,7 @@
 use super::super::{Action, Details, PathKind, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::popover::popover;
-use crate::app::widgets::{Fit, Segment, segmented};
+use crate::app::widgets::{Fit, Segment, dense_segmented, segmented};
 use crate::app::workspace::{hover_hint, muted_text};
 use crate::app::xtb::results::{self, View};
 use crate::app::xtb::ts;
@@ -29,19 +29,26 @@ fn header_command(
     hover_hint(button, label, tooltip::Position::Bottom).into()
 }
 
+/// The result tabs' sideways scroller.
+pub(in crate::app::xtb::palette) const TABS: &str = "xtb-results-tabs";
+
 /// The result tabs in one recessed track, scrolled sideways when narrow.
 fn result_tabs(views: Vec<View>, view: View) -> Element<'static, Message> {
-    segmented(
-        views.into_iter().map(|choice| {
-            Segment::new(
-                format!("xtb-results-{}", choice.name().to_lowercase()),
-                choice.name(),
-                choice == view,
-                Some(Action::View(choice).into()),
-            )
-            .name(format!("{} tab", choice.name()))
-        }),
-        Fit::Dense,
+    dense_segmented(
+        TABS,
+        views
+            .into_iter()
+            .map(|choice| {
+                Segment::new(
+                    format!("xtb-results-{}", choice.name().to_lowercase()),
+                    choice.name(),
+                    choice == view,
+                    Some(Action::View(choice).into()),
+                )
+                .name(format!("{} tab", choice.name()))
+            })
+            .collect(),
+        |step| Action::ScrollTabs(step).into(),
     )
 }
 

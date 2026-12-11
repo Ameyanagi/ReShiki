@@ -13,7 +13,7 @@ use iced::{Alignment, Color, Element, Length, Theme};
 
 mod failure;
 mod footer;
-mod header;
+pub(super) mod header;
 mod shortcuts;
 mod steps;
 mod summary;

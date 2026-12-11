@@ -941,3 +941,138 @@ fn caffeine_from_real_xtb_levels() {
         start.elapsed()
     );
 }
+
+#[test]
+fn a_fixed_esp_range_carries_to_new_surfaces_and_auto_restores_each() {
+    const KCAL: f32 = reshiki::qcdata::KCAL_PER_HARTREE as f32;
+    let place = |app: &mut App| {
+        let volume = sample(app);
+        let serial = stage(app);
+        let _ = app.update(Action::Done(serial, completion(volume)).into());
+        app.xtb_esp_controls_index().expect("a placed ESP")
+    };
+    let limit = |app: &App, index: usize| {
+        app.tab.doc.models[index]
+            .volume
+            .as_ref()
+            .unwrap()
+            .placed
+            .unwrap()
+            .esp
+            .unwrap()
+            .limit
+    };
+    let edit = |app: &mut App, index, edit| {
+        let _ = app.update(Message::Cube(cube::Action::Edit(index, edit)));
+    };
+    let mut app = summary();
+    let index = place(&mut app);
+    assert_eq!(limit(&app, index), None);
+
+    edit(&mut app, index, cube::Edit::Fixed(Some(40.)));
+    assert_eq!(app.xtb.fixed_esp_limit_kcal, Some(40.));
+    assert_eq!(limit(&app, index), Some(40. / KCAL));
+    let shown =
+        reshiki::models3d::surface::draw::esp_limit(&app.tab.doc, &app.tab.doc.models[index])
+            .unwrap();
+    assert_eq!(EspUnits::KcalPerMol.amount(shown), "40.0");
+
+    // Typing applies as it goes and keeps the text until Enter or a preset.
+    let _ = app.update(Message::Cube(cube::Action::RangeText(index, "35.".into())));
+    assert_eq!(limit(&app, index), Some(35. / KCAL));
+    assert_eq!(app.xtb.esp_range_draft.as_deref(), Some("35."));
+    let _ = app.update(Message::Cube(cube::Action::RangeText(index, String::new())));
+    assert_eq!(limit(&app, index), Some(35. / KCAL));
+    edit(&mut app, index, cube::Edit::Fixed(Some(50.)));
+    assert_eq!(app.xtb.esp_range_draft, None);
+
+    // A newly computed surface adopts the same scale.
+    let _ = app.update(Action::Toggle.into());
+    assert!(app.tab.doc.models[index].volume.is_none());
+    let index = place(&mut app);
+    assert_eq!(limit(&app, index), Some(50. / KCAL));
+
+    // Auto restores the surface's own range, and new surfaces keep theirs.
+    edit(&mut app, index, cube::Edit::Fixed(None));
+    assert_eq!(app.xtb.fixed_esp_limit_kcal, None);
+    assert_eq!(limit(&app, index), None);
+    let _ = app.update(Action::Toggle.into());
+    let index = place(&mut app);
+    assert_eq!(limit(&app, index), None);
+}
+
+/// The inspector's Summary keeps its numbers in one right-aligned block and
+/// its prose under a hairline, and opens Surfaces with the ESP controls only
+/// below both, so the controls never split the table.
+#[tokio::test]
+async fn inspector_summary_opens_surfaces_below_its_whole_table() {
+    use iced::advanced::widget::{Id, Operation};
+    #[derive(Default)]
+    struct Texts(Vec<(String, Rectangle)>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.0.push((text.to_owned(), bounds));
+        }
+    }
+    let size = Size::new(1280., 852.);
+    let mut app = summary();
+    let _ = app.update(Message::WindowSize(size));
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    let volume = sample(&app);
+    let serial = stage(&mut app);
+    let _ = app.update(Action::Done(serial, completion(volume)).into());
+    assert!(app.xtb_esp_controls_index().is_some(), "{}", app.status);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    let mut texts = Texts::default();
+    ui.operate(&renderer, &mut operation::black_box(&mut texts));
+    let at = |label: &str| {
+        texts
+            .0
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label} in {:?}", texts.0))
+            .1
+    };
+    let (energy, molecule, surfaces) = (at("Energy"), at("Molecule"), at("Surfaces"));
+    assert!(energy.y < molecule.y && molecule.y < surfaces.y);
+    // The numbers end on one edge, and the prose starts on another.
+    let value = |label: Rectangle| {
+        texts
+            .0
+            .iter()
+            .filter(|(_, b)| (b.y - label.y).abs() < 0.5 && b.x > label.x + label.width)
+            .map(|(_, b)| *b)
+            .next()
+            .unwrap()
+    };
+    let numbers: Vec<_> = ["Energy", "Gap"].map(|l| value(at(l))).into();
+    assert!((numbers[0].x + numbers[0].width - numbers[1].x - numbers[1].width).abs() < 0.5);
+    let snapshot = {
+        let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        collect.snapshot().clone()
+    };
+    for control in snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.id.starts_with("xtb-cube."))
+    {
+        assert!(
+            control.bounds.y > molecule.y,
+            "{} under the table",
+            control.id
+        );
+    }
+}

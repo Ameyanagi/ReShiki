@@ -752,7 +752,7 @@ fn completion(message: &Message) -> Option<Completion> {
         #[cfg(not(target_arch = "wasm32"))]
         Message::Orca(super::files::orca::Action::Cancel(..)) => None,
         Message::Cube(super::cube::Action::Built(..)) => Some(Completion::CubeMesh),
-        Message::Cube(super::cube::Action::Edit(..)) => None,
+        Message::Cube(super::cube::Action::Edit(..) | super::cube::Action::RangeText(..)) => None,
         Message::OfficePrepared(..) => Some(Completion::OfficePrepared),
         #[cfg(any(windows, target_os = "linux"))]
         Message::Desktop(action) => {

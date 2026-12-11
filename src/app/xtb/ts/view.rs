@@ -851,13 +851,17 @@ impl App {
                 .extend(place_profile.take());
         }
         let has_models = !chart.thumbnails.is_empty();
-        // Narrow figures place TS above R/P. The extra model row is 76 px.
-        // Below about 780 px window width the dock's 3:2 columns also need it.
+        // Narrow dock figures place TS above R/P. The extra model row is
+        // 76 px. Below about 780 px window width the dock's 3:2 columns need it.
         let narrow_models = has_models
             && chart.refined_delta.is_some()
-            && (inspector || self.canvas_column_width() < 780.);
+            && !inspector
+            && self.canvas_column_width() < 780.;
         let height = if inspector && has_models {
-            320.
+            // Under the profile's 316 px stacking height R, TS and P share
+            // one row, so the whole curve and its axis stay above the
+            // pinned transport of a 320 × 852 pt window.
+            312.
         } else if inspector {
             232.
         } else if has_models {

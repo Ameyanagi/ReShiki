@@ -1,5 +1,6 @@
 //! Open and place sampled surfaces on the models they describe.
 
+use super::widgets::{Fit, Segment, segmented};
 use super::{
     App, InspectorTab, Message,
     document_tab::{DocumentTab, TabId},
@@ -64,6 +65,8 @@ struct PanelReveal {
 pub enum Action {
     Built(u64, Result<Meshes, String>),
     Edit(usize, Edit),
+    /// Text typed in the Fixed ESP range field, applied once it is a range.
+    RangeText(usize, String),
 }
 
 #[derive(Clone)]
@@ -89,8 +92,17 @@ pub enum Edit {
     Unmap,
     Range(f32),
     AutoRange,
+    /// Fix the symmetric range of every computed ESP at ± this many kcal/mol;
+    /// `None` returns to each surface's automatic range.
+    Fixed(Option<f32>),
+    /// A Fixed range typed so far, one Undo step with the rest of the typing.
+    TypedRange(f32),
     Release,
 }
+
+const KCAL_PER_HARTREE: f32 = reshiki::qcdata::KCAL_PER_HARTREE as f32;
+/// Quick Fixed ESP ranges, ± kcal/mol.
+const ESP_PRESETS: [f32; 3] = [25., 50., 75.];
 
 fn matching(
     tab: &DocumentTab,
@@ -306,6 +318,15 @@ impl App {
                 }
             }
             Action::Edit(index, edit) => self.edit_cube(index, edit),
+            Action::RangeText(index, typed) => {
+                if let Ok(kcal) = typed.trim().trim_start_matches('±').parse::<f32>()
+                    && kcal.is_finite()
+                    && kcal > 0.
+                {
+                    self.edit_cube(index, Edit::TypedRange(kcal));
+                }
+                self.xtb.esp_range_draft = Some(typed);
+            }
         }
         Task::none()
     }
@@ -313,7 +334,7 @@ impl App {
     fn edit_cube(&mut self, index: usize, edit: Edit) {
         let slider = match edit {
             Edit::Iso(_) => Some(false),
-            Edit::Range(_) => Some(true),
+            Edit::Range(_) | Edit::TypedRange(_) => Some(true),
             _ => None,
         };
         let continuing = slider.is_some_and(|range| {
@@ -343,7 +364,10 @@ impl App {
             return;
         };
         match edit {
-            Edit::Field(field) => volume.placed = volume.placement(field),
+            Edit::Field(field) => {
+                volume.placed = volume.placement(field);
+                adopt_fixed_range(volume, self.xtb.fixed_esp_limit_kcal);
+            }
             Edit::Hide => volume.placed = None,
             Edit::Panel => {
                 if let Some(placement) = volume.placed
@@ -387,7 +411,29 @@ impl App {
             Edit::Range(limit) if limit.is_finite() && limit > 0. => {
                 if let Some(esp) = volume.placed.as_mut().and_then(|p| p.esp.as_mut()) {
                     esp.limit = Some(limit);
+                    if self.xtb.fixed_esp_limit_kcal.is_some()
+                        && volume
+                            .computed
+                            .as_ref()
+                            .is_some_and(|c| c.potential == esp.field)
+                    {
+                        self.xtb.fixed_esp_limit_kcal = Some(limit * KCAL_PER_HARTREE);
+                    }
                 }
+            }
+            Edit::Fixed(kcal) => {
+                self.xtb.fixed_esp_limit_kcal = kcal;
+                self.xtb.esp_range_draft = None;
+                adopt_fixed_range(volume, kcal);
+                if kcal.is_none()
+                    && let Some(esp) = volume.placed.as_mut().and_then(|p| p.esp.as_mut())
+                {
+                    esp.limit = None;
+                }
+            }
+            Edit::TypedRange(kcal) => {
+                self.xtb.fixed_esp_limit_kcal = Some(kcal);
+                adopt_fixed_range(volume, Some(kcal));
             }
             Edit::AutoRange => {
                 if let Some(esp) = volume.placed.as_mut().and_then(|p| p.esp.as_mut()) {
@@ -581,7 +627,42 @@ impl App {
                 && let Some(limit) = draw::esp_limit(&self.tab.doc, model)
             {
                 let units = volume.esp_units(esp);
-                controls = controls.push(esp_bar(limit, units)).push(value_slider(
+                let fixed = self
+                    .xtb
+                    .fixed_esp_limit_kcal
+                    .filter(|_| units == EspUnits::KcalPerMol);
+                controls = controls.push(esp_bar(limit, units));
+                if units == EspUnits::KcalPerMol {
+                    let mode = |key: &str, label, chosen, kcal| {
+                        Segment::new(
+                            id(key),
+                            label,
+                            chosen,
+                            enabled.then(|| edit(Edit::Fixed(kcal))),
+                        )
+                        .name(format!("{label} ESP range"))
+                    };
+                    controls = controls.push(
+                        row![
+                            text("Color scale").size(12),
+                            Space::new().width(Length::Fill),
+                            segmented(
+                                [
+                                    mode("cube.esp.range.auto", "Auto", fixed.is_none(), None),
+                                    mode(
+                                        "cube.esp.range.fixed",
+                                        "Fixed",
+                                        fixed.is_some(),
+                                        Some((limit * KCAL_PER_HARTREE).round().max(1.)),
+                                    ),
+                                ],
+                                Fit::Compact,
+                            ),
+                        ]
+                        .align_y(Alignment::Center),
+                    );
+                }
+                controls = controls.push(value_slider(
                     if units == EspUnits::KcalPerMol {
                         "ESP range (± kcal/mol)"
                     } else {
@@ -597,7 +678,51 @@ impl App {
                     move |v| edit(Edit::Range(v)),
                     edit(Edit::Release),
                 ));
-                if esp.limit.is_some() {
+                if let Some(kcal) = fixed {
+                    let value = self.xtb.esp_range_draft.clone().unwrap_or_else(|| {
+                        if (kcal - kcal.round()).abs() < 0.05 {
+                            format!("{kcal:.0}")
+                        } else {
+                            format!("{kcal:.1}")
+                        }
+                    });
+                    let mut input = reshiki::accessibility::text_input(
+                        id("cube.esp.range.value"),
+                        "Fixed ESP range in kcal/mol",
+                        "40",
+                        &value,
+                    )
+                    .size(12)
+                    .padding(3)
+                    .width(48);
+                    if enabled {
+                        input = input
+                            .on_input(move |typed| Message::Cube(Action::RangeText(index, typed)))
+                            .on_submit(edit(Edit::Fixed(Some(kcal))));
+                    }
+                    let presets = segmented(
+                        ESP_PRESETS.map(|preset| {
+                            Segment::new(
+                                id(&format!("cube.esp.range.{preset}")),
+                                format!("{preset}"),
+                                kcal == preset,
+                                enabled.then(|| edit(Edit::Fixed(Some(preset)))),
+                            )
+                            .name(format!("± {preset} kcal/mol"))
+                        }),
+                        Fit::Compact,
+                    );
+                    controls = controls.push(
+                        row![
+                            text("±").size(12),
+                            input,
+                            Space::new().width(Length::Fill),
+                            presets
+                        ]
+                        .spacing(4)
+                        .align_y(Alignment::Center),
+                    );
+                } else if esp.limit.is_some() {
                     controls =
                         controls.push(button("cube.esp.auto", "Auto range", Edit::AutoRange));
                 }
@@ -760,6 +885,19 @@ fn esp_bar(limit: f32, units: EspUnits) -> Element<'static, Message> {
     ]
     .spacing(3)
     .into()
+}
+
+/// While Fixed is chosen, a newly shown computed ESP takes its range.
+pub(super) fn adopt_fixed_range(volume: &mut Volume, kcal: Option<f32>) {
+    if let Some(kcal) = kcal
+        && let Some(esp) = volume.placed.as_mut().and_then(|p| p.esp.as_mut())
+        && volume
+            .computed
+            .as_ref()
+            .is_some_and(|c| c.potential == esp.field)
+    {
+        esp.limit = Some(kcal / KCAL_PER_HARTREE);
+    }
 }
 
 #[cfg(test)]

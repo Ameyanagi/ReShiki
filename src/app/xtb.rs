@@ -170,6 +170,11 @@ pub(crate) struct Window {
     pub(super) dock: palette::Dock,
     /// The tab whose path orbital surface is being built: one at a time.
     path_build: Option<crate::app::document_tab::TabId>,
+    /// The symmetric ESP range (± kcal/mol) every computed ESP surface takes
+    /// while Fixed is chosen, so molecules compare on one scale; `None` is Auto.
+    pub(super) fixed_esp_limit_kcal: Option<f32>,
+    /// The Fixed range field's text while it does not hold a range.
+    pub(super) esp_range_draft: Option<String>,
 }
 
 /// One document's run and the last outcome the card shows.

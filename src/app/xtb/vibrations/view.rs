@@ -1083,9 +1083,9 @@ impl canvas::Program<Message> for Spectrum {
         if let Some(frequency) = self.outside {
             let below = frequency < self.data.low;
             let label = if below {
-                format!("{frequency:.0} cm⁻¹ ▸")
+                format!("{frequency:.0} cm⁻¹ →")
             } else {
-                format!("◂ {frequency:.0} cm⁻¹")
+                format!("← {frequency:.0} cm⁻¹")
             };
             let left = if below {
                 plot.x + width - extent(&label)
