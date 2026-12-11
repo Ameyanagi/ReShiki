@@ -4,7 +4,7 @@ use super::energy_plot::{EnergyPlot, Layout};
 use super::{
     App, Message,
     files::Prepared,
-    help::{Placement, modal},
+    help::{Placement, modal, no_modal},
     workspace::{accessible_checkbox, accessible_command, control, muted_text},
 };
 use iced::keyboard::{Key, Modifiers, key::Named};
@@ -608,7 +608,7 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let Some(dialog) = &self.frames_import else {
-            return base;
+            return no_modal(base);
         };
         let send = Message::FramesImport;
         let file = &dialog.file;

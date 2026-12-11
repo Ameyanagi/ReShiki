@@ -3,7 +3,7 @@ use super::{
     App, Message,
     animation::{PATH_FRAME_SECONDS, PathSample, PlaybackMode},
     gates::Gate,
-    help::{Placement, modal},
+    help::{Placement, modal, no_modal},
     models3d::thumbnail::{AnimationPlot, AnimationRenderer},
     profile_animation::{self, FrameRenderer, Timeline},
     workspace::muted_text,
@@ -693,7 +693,7 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let Some(dialog) = &self.gif_export else {
-            return base;
+            return no_modal(base);
         };
         let cancel = Message::GifExport(Action::Cancel);
         let profile = matches!(dialog.source.motion, Motion::Profile { .. });

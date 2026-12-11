@@ -1,5 +1,5 @@
 use crate::canvas::{self, Camera, Edit, Tool};
-use iced::{Color, Element, Subscription, Task, Theme};
+use iced::{Element, Subscription, Task, Theme};
 use reshiki::{
     document::{Arrow, Document, History, Point},
     editing::{self, Arrange, Transform},
@@ -868,30 +868,7 @@ impl App {
         Some(stem.to_string_lossy().into_owned())
     }
     pub fn theme(&self) -> Theme {
-        if self.appearance.mode.is_dark(self.tab.doc.canvas_theme) {
-            return Theme::custom(
-                "ReShiki Dark",
-                iced::theme::Palette {
-                    background: Color::from_rgb8(20, 23, 28),
-                    text: Color::from_rgb8(231, 236, 241),
-                    primary: Color::from_rgb8(82, 193, 163),
-                    success: Color::from_rgb8(82, 193, 163),
-                    danger: Color::from_rgb8(239, 119, 111),
-                    warning: Color::from_rgb8(225, 176, 86),
-                },
-            );
-        }
-        Theme::custom(
-            "ReShiki",
-            iced::theme::Palette {
-                background: Color::from_rgb8(239, 241, 244),
-                text: Color::from_rgb8(37, 43, 51),
-                primary: Color::from_rgb8(17, 126, 108),
-                success: Color::from_rgb8(17, 126, 108),
-                danger: Color::from_rgb8(182, 66, 61),
-                warning: Color::from_rgb8(174, 120, 42),
-            },
-        )
+        crate::appearance::theme(self.appearance.mode.is_dark(self.tab.doc.canvas_theme))
     }
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([

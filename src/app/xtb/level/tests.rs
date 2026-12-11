@@ -170,3 +170,50 @@ fn stored_results_match_only_their_own_level() {
     assert!(!dmso.matches(&settings(XtbMethod::GXtb, Some("DMSO"))));
     assert!(Level::gas(XtbMethod::Gfn2Xtb).matches(&settings(XtbMethod::Gfn2Xtb, None)));
 }
+
+/// At a 260 pt inspector the line stacks, so "GFN2-xTB" keeps a full-width
+/// menu; wide, Method and Solvent share a row with Method the wider.
+#[tokio::test]
+async fn the_molecule_line_stacks_in_a_narrow_inspector() {
+    use iced::advanced::{renderer::Headless, widget::operation};
+    use iced::{Rectangle, Size};
+    use iced_runtime::{UserInterface, user_interface::Cache};
+    use reshiki::accessibility::Collect;
+
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let level = Level::gas(XtbMethod::Gfn2Xtb);
+    let mut bounds = |width: f32| {
+        let size = Size::new(width, 200.);
+        let mut ui = UserInterface::build(
+            molecule_line(level, None, true),
+            size,
+            Cache::new(),
+            &mut renderer,
+        );
+        let mut collect = Collect::new(Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        let snapshot = collect.snapshot();
+        let control = |id: &str| snapshot.nodes.iter().find(|n| n.id == id).expect(id).bounds;
+        (control("xtb-level-method"), control("xtb-level-solvent"))
+    };
+    // The 260 pt inspector's content column, inside its padding and gutter.
+    let (method, solvent) = bounds(228.);
+    assert!(
+        solvent.y >= method.y + method.height,
+        "{method:?} {solvent:?}"
+    );
+    assert!(method.width >= 150., "GFN2-xTB needs room: {method:?}");
+    assert_eq!(method.x, solvent.x);
+    let (method, solvent) = bounds(360.);
+    assert_eq!(method.y, solvent.y);
+    assert!(
+        method.width > solvent.width && solvent.width >= 90.,
+        "{method:?} {solvent:?}"
+    );
+}

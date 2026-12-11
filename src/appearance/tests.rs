@@ -411,3 +411,21 @@ fn japanese_han_locale_sets_han_only_interface_text_in_japanese_forms() {
     let locale = han_locale(["en-JP", "ja-JP"]).unwrap();
     assert!(face(locale).contains(&japanese), "{:?}", face(locale));
 }
+
+#[test]
+fn primary_buttons_keep_aa_text_contrast_in_both_themes() {
+    use iced::widget::button::Status;
+    use reshiki::color_contrast::{TEXT_MIN, contrast};
+    for dark in [false, true] {
+        let theme = theme(dark);
+        assert_eq!(is_dark(&theme), dark);
+        for status in [Status::Active, Status::Hovered, Status::Pressed] {
+            let style = primary(&theme, status);
+            let Some(iced::Background::Color(fill)) = style.background else {
+                panic!("solid fill")
+            };
+            let ratio = contrast(rgb(style.text_color), rgb(fill));
+            assert!(ratio >= TEXT_MIN, "dark={dark} {status:?}: {ratio:.2}");
+        }
+    }
+}

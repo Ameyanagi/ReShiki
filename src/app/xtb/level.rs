@@ -5,7 +5,7 @@ use super::state::{METHODS, SOLVENTS};
 use super::tone::{Tone, line};
 use crate::app::workspace::{control, hover_hint};
 use crate::app::{App, Message};
-use iced::widget::{column, row, text, tooltip};
+use iced::widget::{column, container, responsive, row, text, tooltip};
 use iced::{Alignment, Element, Length};
 use reshiki::qcdata::XtbMethod;
 
@@ -13,7 +13,11 @@ pub(crate) use reshiki::xtb_data::Level;
 use reshiki_xtb_jobs::method::supports_solvent;
 
 const METHOD_WIDTH: f32 = 90.;
-const SOLVENT_WIDTH: f32 = 140.;
+/// Below this width the molecule line stacks Method over Solvent, so neither
+/// menu clips its choice ("GFN2-xTB", "ML potential", "Gas phase").
+const LINE_ROW_MIN_WIDTH: f32 = 280.;
+/// The captions' column when the line stacks, so both menus start together.
+const CAPTION_WIDTH: f32 = 44.;
 
 /// What a Calculate button runs, for the methods that cannot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,9 +178,12 @@ pub(crate) fn block<'a>(
     let menus = row![
         text("Level").size(13),
         methods,
-        row![text("Solvent").size(12), solvent(level, idle)]
-            .spacing(6)
-            .align_y(Alignment::Center),
+        row![
+            text("Solvent").size(12),
+            solvent(level, idle, Length::Shrink)
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     ]
     .spacing(12)
     .align_y(Alignment::Center)
@@ -219,7 +226,7 @@ pub(crate) fn mlip_missing_notice<'a>(id: &'static str) -> Element<'a, Message> 
 }
 
 /// The solvent menu, or the fixed medium while a run goes or for GFN-FF.
-fn solvent<'a>(level: Level, idle: bool) -> Element<'a, Message> {
+fn solvent<'a>(level: Level, idle: bool, width: Length) -> Element<'a, Message> {
     if !supports_solvent(level.method) {
         return line(
             format!("Gas phase ({} has no solvent)", level.method.label()),
@@ -243,7 +250,7 @@ fn solvent<'a>(level: Level, idle: bool) -> Element<'a, Message> {
         choose,
         crate::appearance::pick_list(options, Some(Solvent(level.solvent)), choose)
             .text_size(12)
-            .width(SOLVENT_WIDTH),
+            .width(width),
     )
     .into()
 }
@@ -259,39 +266,60 @@ impl std::fmt::Display for Method {
 }
 
 /// The level and solvent controls below Run. `locked` explains a fixed method.
+/// Method and Solvent share one row when there is room, and stack in a narrow
+/// inspector so each keeps its full name.
 pub(crate) fn molecule_line<'a>(
     level: Level,
     locked: Option<String>,
     idle: bool,
 ) -> Element<'a, Message> {
-    let method: Element<'a, Message> = if idle && locked.is_none() {
-        let choose = |m: Method| Message::Xtb(Action::Method(m.0));
-        reshiki::accessibility::select(
-            "xtb-level-method",
-            "Method",
-            METHODS.map(Method).to_vec(),
-            level.method.label(),
-            choose,
-            crate::appearance::pick_list(
+    let fixed = locked.is_some();
+    let menus = responsive(move |size| {
+        let method: Element<'a, Message> = if idle && !fixed {
+            let choose = |m: Method| Message::Xtb(Action::Method(m.0));
+            reshiki::accessibility::select(
+                "xtb-level-method",
+                "Method",
                 METHODS.map(Method).to_vec(),
-                Some(Method(level.method)),
+                level.method.label(),
                 choose,
+                crate::appearance::pick_list(
+                    METHODS.map(Method).to_vec(),
+                    Some(Method(level.method)),
+                    choose,
+                )
+                .text_size(12)
+                .width(Length::Fill),
             )
-            .text_size(12)
-            .width(Length::Fill),
-        )
-        .into()
-    } else {
-        line(level.method.label(), Tone::Muted)
-    };
-    let solvent_view = if !supports_solvent(level.method) {
-        line("Gas phase", Tone::Muted)
-    } else {
-        solvent(level, idle)
-    };
-    let menus = row![text("Level").size(12), method, solvent_view]
-        .spacing(6)
-        .align_y(Alignment::Center);
+            .into()
+        } else {
+            line(level.method.label(), Tone::Muted)
+        };
+        let solvent_view = if supports_solvent(level.method) {
+            solvent(level, idle, Length::Fill)
+        } else {
+            line("Gas phase", Tone::Muted)
+        };
+        if size.width >= LINE_ROW_MIN_WIDTH {
+            row![
+                text("Level").size(12),
+                container(method).width(Length::FillPortion(3)),
+                container(solvent_view).width(Length::FillPortion(2)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            let caption = |name| text(name).size(12).width(CAPTION_WIDTH);
+            column![
+                row![caption("Level"), method].align_y(Alignment::Center),
+                row![caption("Solvent"), solvent_view].align_y(Alignment::Center),
+            ]
+            .spacing(4)
+            .into()
+        }
+    })
+    .height(Length::Shrink);
     let mut column = column![menus].spacing(2);
     if let Some(reason) = locked {
         column = column.push(line(reason, Tone::Muted));

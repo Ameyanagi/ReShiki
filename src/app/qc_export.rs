@@ -4,7 +4,7 @@
 use super::{
     App, Message,
     document_tab::TabId,
-    help::{Placement, modal},
+    help::{Placement, modal, no_modal},
     widgets::{Fit, Segment, segmented},
     workspace::{accessible_command, control, muted_text},
     xtb::Source,
@@ -1287,7 +1287,7 @@ impl App {
 
     pub(super) fn with_qc_export<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         let Some(dialog) = &self.qc_export else {
-            return base;
+            return no_modal(base);
         };
         let send = |action: Action| Message::QcExport(action);
         let input =

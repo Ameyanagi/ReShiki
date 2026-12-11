@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::{
-    help::{Placement, modal},
+    help::{Placement, modal, no_modal},
     workspace::{control, muted_text},
 };
 use crate::appearance::{outline, primary};
@@ -148,7 +148,7 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let Some(dialog) = self.recovery_manager.dialog else {
-            return iced::widget::stack![base].into();
+            return no_modal(base);
         };
         let busy = self.recovery_manager.pending.is_some();
         let count = self.recovered.len();

@@ -530,7 +530,7 @@ impl App {
         content: Element<'a, Message>,
     ) -> Element<'a, Message> {
         if !self.updates.open {
-            return content;
+            return super::help::no_modal(content);
         }
         let content = reshiki::accessibility::inert(content);
         let state = &self.updates;

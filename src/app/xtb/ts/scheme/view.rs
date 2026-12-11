@@ -2,7 +2,7 @@
 use super::run::{StepOptions, StepStatus, StepValue, minimum_label};
 use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State};
 use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style, relaxation_stroke};
-use crate::app::help::{Placement, modal};
+use crate::app::help::{Placement, modal, no_modal};
 use crate::app::models3d::thumbnail::Thumbnail;
 use crate::app::workspace::{accessible_command, named_checkbox};
 use crate::app::xtb::level::{self, Level};
@@ -219,7 +219,7 @@ impl App {
         base: Element<'a, Message>,
     ) -> Element<'a, Message> {
         let Some(state) = self.tab.xtb.scheme.as_ref().filter(|state| state.sheet) else {
-            return base;
+            return no_modal(base);
         };
         let current = self.xtb_scheme_current();
         let idle = !self.xtb_running() && !self.tab.busy;

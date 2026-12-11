@@ -2,7 +2,7 @@
 //! preference as its control elsewhere in the app, and saves at once.
 use super::{
     App, Message,
-    help::{Placement, modal},
+    help::{Placement, modal, no_modal},
     widgets::{Fit, Segment, segmented, track},
     workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment},
 };
@@ -663,8 +663,7 @@ impl App {
 
     pub(super) fn with_settings<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         if !self.settings.open {
-            // The workspace keeps its child position, as with Help.
-            return stack![base].into();
+            return no_modal(base);
         }
         let state = &self.settings;
         let words: Vec<String> = state

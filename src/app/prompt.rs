@@ -4,11 +4,11 @@
 //! confirm() has only OK and Cancel, so the browser build asks here instead.
 use super::{
     App, Message,
-    help::{Placement, modal},
+    help::{Placement, modal, no_modal},
     workspace::muted_text,
 };
 use iced::keyboard::{Key, Modifiers, key::Named};
-use iced::widget::{column, container, row, scrollable, stack, text};
+use iced::widget::{column, container, row, scrollable, text};
 use iced::{Alignment, Element, Length};
 
 #[derive(Debug, Clone)]
@@ -128,8 +128,7 @@ pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
 impl App {
     pub(super) fn with_prompt<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         let Some(prompt) = &self.prompt else {
-            // Keep the workspace at the same child position, as Help does.
-            return stack![base].into();
+            return no_modal(base);
         };
         let button = |id: &str, label: &str, answer, primary| {
             reshiki::accessibility::button(id.to_owned(), label, text(label.to_owned()).size(13))

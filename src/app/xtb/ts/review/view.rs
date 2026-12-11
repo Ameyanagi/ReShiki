@@ -3,7 +3,7 @@ use super::{Action, ENDPOINT_WARNING, Mapping, Mode, NO_CHANGE_NOTE, Notice, Ton
 
 /// Beside an enabled scan button.
 const SCAN_HINT: &str = "Orbital symmetry along a rigid approach · no barrier";
-use crate::app::help::{Placement, modal};
+use crate::app::help::{Placement, modal, no_modal};
 use crate::app::workspace::accessible_command;
 use crate::app::xtb::level::{self, Use};
 use crate::app::{App, Message};
@@ -50,10 +50,10 @@ impl App {
             );
         }
         let Some(dialog) = &self.tab.xtb.ts_review else {
-            return base;
+            return no_modal(base);
         };
         if !dialog.visible() {
-            return base;
+            return no_modal(base);
         }
         let current = dialog.at == self.review_stamp();
         let mut content = column![
