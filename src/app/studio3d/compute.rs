@@ -3,6 +3,14 @@
 //! line-search Local Preview relaxer, read-only trajectory frames (with per-frame
 //! coordinates, cells, forces), auto-selected UMA task (OMol / OMat / OC20),
 //! and a dual-axis Energy/Fmax vector convergence chart.
+mod constrained;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use constrained::run_relax_after_edit as run_relax_after_edit_cancellable;
+#[cfg(target_arch = "wasm32")]
+pub(super) use constrained::run_relax_after_edit as run_relax_after_edit_wasm;
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use constrained::run_relaxed_scan_cancellable;
+
 use super::structure::{Lattice, Structure, add3, element_info, len3, scale3, sub3};
 use iced::mouse;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text};
@@ -192,6 +200,7 @@ pub enum ComputeTask {
     GeometryOpt,
     CellOpt,
     MolecularDynamics,
+    Frequencies,
 }
 
 impl ComputeTask {
@@ -201,6 +210,7 @@ impl ComputeTask {
             Self::GeometryOpt => "Optimize atoms",
             Self::CellOpt => "Cell + ions",
             Self::MolecularDynamics => "MD (NVT)",
+            Self::Frequencies => "Freq / IR",
         }
     }
 
@@ -210,6 +220,7 @@ impl ComputeTask {
             Self::GeometryOpt => "opt",
             Self::CellOpt => "cell_opt",
             Self::MolecularDynamics => "md_nvt",
+            Self::Frequencies => "frequencies",
         }
     }
 }
@@ -432,10 +443,7 @@ impl ComputeConfig {
                             self.device.label()
                         ))
                     } else {
-                        Some(format!(
-                            "Weights not installed — download {} in Settings → Calculations.",
-                            self.mlip_model.short_id()
-                        ))
+                        Some("Model weights required.".into())
                     }
                 }
                 #[cfg(target_arch = "wasm32")]
@@ -491,6 +499,22 @@ impl ComputeConfig {
         is_periodic: bool,
         force_local: bool,
     ) -> Option<&'static str> {
+        if self.task == ComputeTask::Frequencies
+            && (is_periodic
+                || force_local
+                || !match self.family {
+                    BackendFamily::Xtb => self.native_engine_ready(false),
+                    BackendFamily::Mlip => matches!(
+                        self.mlip_model,
+                        MlipModel::OrbMolV2Fp16 | MlipModel::OrbMolV2Fp32
+                    ),
+                    BackendFamily::ForceField => false,
+                })
+        {
+            return Some(
+                "Freq / IR requires a molecule and native OrbMol-v2, GFN2-xTB, or GFN-FF.",
+            );
+        }
         if self.task == ComputeTask::CellOpt && !is_periodic {
             return Some("Cell + ion relaxation requires an active periodic unit cell.");
         }
@@ -523,9 +547,7 @@ impl ComputeConfig {
                     );
                 }
                 if self.mlip_model.installed_checkpoint().is_none() {
-                    return Some(
-                        "Model weights not installed — download in Settings → Calculations.",
-                    );
+                    return Some("Model weights required.");
                 }
             }
             #[cfg(target_arch = "wasm32")]
@@ -571,9 +593,18 @@ pub(super) struct TrajectoryFrame {
     /// Measured maximum Cartesian force component `max_{i,α} |F_{i,α}|` (eV/Å), matching `reshiki-optimize`.
     pub fmax_comp_ev_a: Option<f64>,
     pub pressure_gpa: Option<f64>,
+    pub scan_value: Option<f64>,
+    pub scan_unit: Option<String>,
     pub coords: Vec<[f64; 3]>,
     pub cell: Option<Lattice>,
     pub forces: Vec<[f64; 3]>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct VibrationalMode {
+    pub freq_cm1: f64,
+    pub ir_intensity_km_mol: Option<f64>,
+    pub displacements: Vec<[f64; 3]>,
 }
 
 #[derive(Debug, Clone)]
@@ -587,6 +618,10 @@ pub(crate) struct ComputeResult {
     pub(super) fmax_is_component: bool,
     pub(super) converged: bool,
     pub(super) frames: Vec<TrajectoryFrame>,
+    pub(super) modes: Vec<VibrationalMode>,
+    pub(super) zpe_ev: Option<f64>,
+    pub(super) enthalpy_correction_ev: Option<f64>,
+    pub(super) gibbs_correction_ev: Option<f64>,
     /// Currently inspected frame in the trajectory scrubber (read-only until Apply).
     pub(super) active_frame: usize,
     /// Whether the user has applied a frame back onto the working structure.
@@ -865,6 +900,8 @@ pub(super) fn try_run_stdio_worker_cancellable(
             fmax_ev_a: Some(fmax),
             fmax_comp_ev_a: None,
             pressure_gpa: wf.pressure_gpa.filter(|p| p.is_finite()),
+            scan_value: None,
+            scan_unit: None,
             coords,
             cell,
             forces,
@@ -875,7 +912,9 @@ pub(super) fn try_run_stdio_worker_cancellable(
         ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
             last_converged.unwrap_or(true) && final_fmax <= fmax_target
         }
-        ComputeTask::SinglePoint | ComputeTask::MolecularDynamics => last_converged.unwrap_or(true),
+        ComputeTask::SinglePoint | ComputeTask::MolecularDynamics | ComputeTask::Frequencies => {
+            last_converged.unwrap_or(true)
+        }
     };
     let active_frame = frames.len().saturating_sub(1);
     let target_engine = config.target_engine_label(original);
@@ -890,9 +929,16 @@ pub(super) fn try_run_stdio_worker_cancellable(
         frames,
         active_frame,
         applied_frame: None,
+        modes: Vec::new(),
+        zpe_ev: None,
+        enthalpy_correction_ev: None,
+        gibbs_correction_ev: None,
     })
 }
 
+const ANGSTROM_PER_BOHR: f64 = reshiki_optimize::ANGSTROM_PER_BOHR;
+const HARTREE_TO_EV: f64 = 27.211_386_245_988;
+const EV_PER_ANG_PER_HA_BOHR: f64 = HARTREE_TO_EV / ANGSTROM_PER_BOHR;
 const EV_PER_KCAL: f64 = 1.0 / 23.060_547_830_619_03;
 
 /// Run ReShiki's built-in COSMolKit MMFF94s / UFF force field on a molecular structure.
@@ -908,69 +954,10 @@ pub(super) fn run_native_forcefield(
     if n_atoms == 0 {
         return Err("Structure has no atoms.".into());
     }
-    let field = match config.force_field {
-        ForceFieldKind::Mmff94s => reshiki_geometry::ForceField::MMFF94s,
-        ForceFieldKind::Uff => reshiki_geometry::ForceField::UFF,
-    };
-    let is_opt = config.task == ComputeTask::GeometryOpt;
-    let fixed_atoms: Vec<usize> = if is_opt {
-        original
-            .atoms
-            .iter()
-            .enumerate()
-            .filter_map(|(i, a)| a.frozen.then_some(i))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let atoms_in: Vec<reshiki_geometry::AtomInput> = original
-        .atoms
-        .iter()
-        .map(|a| reshiki_geometry::AtomInput {
-            atomic_number: u32::from(element_info(&a.element).0),
-            isotope: u32::from(a.isotope.unwrap_or(0)),
-            charge: i32::from(a.charge),
-            explicit_h: 0,
-            no_implicit: true,
-            aromatic: false,
-            radical: 0,
-            chiral_tag: 0,
-        })
-        .collect();
-    let bonds_in: Vec<reshiki_geometry::BondInput> = original
-        .bonds
-        .iter()
-        .filter(|b| b.a < n_atoms && b.b < n_atoms && b.a != b.b)
-        .map(|b| reshiki_geometry::BondInput {
-            a: b.a,
-            b: b.b,
-            order: u32::from(b.order.clamp(1, 3)),
-            aromatic: false,
-            stereo: 0,
-            stereo_atoms: None,
-        })
-        .collect();
-    let coords0: Vec<[f64; 3]> = original.atoms.iter().map(|a| a.xyz).collect();
-    let req = reshiki_geometry::Request {
-        relaxed: true,
-        rough: false,
-        atoms: atoms_in,
-        bonds: bonds_in,
-        field,
-        operation: if is_opt {
-            reshiki_geometry::Operation::Relax
-        } else {
-            reshiki_geometry::Operation::Evaluate
-        },
-        ensemble: None,
-        coordinates: coords0.clone(),
-        fixed_atoms,
-        conformers: 1,
-        seed: 1,
-        max_iterations: (config.max_steps() as u32)
-            .saturating_mul(8)
-            .clamp(40, 2000),
-    };
+    let req = forcefield_request(original, config);
+    let is_opt = req.operation == reshiki_geometry::Operation::Relax;
+    let coords0 = req.coordinates.clone();
+    let field = req.field;
     let resp = reshiki_geometry::solve(&req)?;
     let e0 = resp.initial_energy * EV_PER_KCAL;
     let e_end = resp.energy * EV_PER_KCAL;
@@ -1047,6 +1034,8 @@ pub(super) fn run_native_forcefield(
             fmax_ev_a: fmax0,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            scan_value: None,
+            scan_unit: None,
             coords: coords0,
             cell: None,
             forces: if fmax0.is_some() { f0 } else { Vec::new() },
@@ -1057,6 +1046,8 @@ pub(super) fn run_native_forcefield(
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            scan_value: None,
+            scan_unit: None,
             coords: final_coords,
             cell: None,
             forces: if fmax_end.is_some() {
@@ -1072,6 +1063,8 @@ pub(super) fn run_native_forcefield(
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            scan_value: None,
+            scan_unit: None,
             coords: final_coords,
             cell: None,
             forces: if fmax_end.is_some() {
@@ -1093,7 +1086,72 @@ pub(super) fn run_native_forcefield(
         frames,
         active_frame,
         applied_frame: None,
+        modes: Vec::new(),
+        zpe_ev: None,
+        enthalpy_correction_ev: None,
+        gibbs_correction_ev: None,
     })
+}
+
+fn forcefield_request(original: &Structure, config: &ComputeConfig) -> reshiki_geometry::Request {
+    let n_atoms = original.atoms.len();
+    let field = match config.force_field {
+        ForceFieldKind::Mmff94s => reshiki_geometry::ForceField::MMFF94s,
+        ForceFieldKind::Uff => reshiki_geometry::ForceField::UFF,
+    };
+    let is_opt = config.task == ComputeTask::GeometryOpt;
+    let atoms_in: Vec<reshiki_geometry::AtomInput> = original
+        .atoms
+        .iter()
+        .map(|a| reshiki_geometry::AtomInput {
+            atomic_number: u32::from(element_info(&a.element).0),
+            isotope: u32::from(a.isotope.unwrap_or(0)),
+            charge: i32::from(a.charge),
+            explicit_h: 0,
+            no_implicit: true,
+            aromatic: false,
+            radical: 0,
+            chiral_tag: 0,
+        })
+        .collect();
+    let bonds_in: Vec<reshiki_geometry::BondInput> = original
+        .bonds
+        .iter()
+        .filter(|b| b.a < n_atoms && b.b < n_atoms && b.a != b.b)
+        .map(|b| reshiki_geometry::BondInput {
+            a: b.a,
+            b: b.b,
+            order: u32::from(b.order.clamp(1, 3)),
+            aromatic: false,
+            stereo: 0,
+            stereo_atoms: None,
+        })
+        .collect();
+    reshiki_geometry::Request {
+        relaxed: true,
+        rough: false,
+        atoms: atoms_in,
+        bonds: bonds_in,
+        field,
+        operation: if is_opt {
+            reshiki_geometry::Operation::Relax
+        } else {
+            reshiki_geometry::Operation::Evaluate
+        },
+        ensemble: None,
+        coordinates: original.atoms.iter().map(|a| a.xyz).collect(),
+        fixed_atoms: original
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| (is_opt && a.frozen).then_some(i))
+            .collect(),
+        conformers: 1,
+        seed: 1,
+        max_iterations: (config.max_steps() as u32)
+            .saturating_mul(8)
+            .clamp(40, 2000),
+    }
 }
 
 /// Outcome of an async MLIP-first geometry cleanup or post-edit relaxation.
@@ -1103,7 +1161,7 @@ pub struct CleanOutcome {
     pub engine_label: String,
     pub delta_e_ev: f64,
     pub fallback_note: Option<String>,
-    pub held_defining: usize,
+    pub internal_constraint_count: usize,
     pub held_frozen: usize,
 }
 
@@ -1128,14 +1186,6 @@ pub(super) enum InternalConstraint {
 }
 
 impl InternalConstraint {
-    pub(super) fn defining_atoms(self) -> Vec<usize> {
-        match self {
-            Self::Bond { a, b } => vec![a, b],
-            Self::Angle { a, b, c } => vec![a, b, c],
-            Self::Dihedral { a, b, c, d } => vec![a, b, c, d],
-        }
-    }
-
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Bond { .. } => "bond",
@@ -1153,6 +1203,14 @@ fn validate_clean_result(
     let Some(final_f) = res.final_frame() else {
         return Err("engine returned no trajectory frames".into());
     };
+    validate_clean_frame(original, final_f, max_jump_ang)
+}
+
+fn validate_clean_frame(
+    original: &Structure,
+    final_f: &TrajectoryFrame,
+    max_jump_ang: f64,
+) -> Result<(Vec<[f64; 3]>, f64), String> {
     if final_f.coords.len() != original.atoms.len() {
         return Err("engine returned mismatched atom count".into());
     }
@@ -1257,7 +1315,7 @@ pub(super) fn run_clean_cascade_cancellable(
                         engine_label: res.executed_backend,
                         delta_e_ev,
                         fallback_note: None,
-                        held_defining: 0,
+                        internal_constraint_count: 0,
                         held_frozen,
                     });
                 }
@@ -1289,7 +1347,7 @@ pub(super) fn run_clean_cascade_cancellable(
                         delta_e_ev,
                         fallback_note: (!fallback_reasons.is_empty())
                             .then(|| fallback_reasons.join("; ")),
-                        held_defining: 0,
+                        internal_constraint_count: 0,
                         held_frozen,
                     });
                 }
@@ -1323,7 +1381,7 @@ pub(super) fn run_clean_cascade_cancellable(
                             delta_e_ev,
                             fallback_note: (!fallback_reasons.is_empty())
                                 .then(|| fallback_reasons.join("; ")),
-                            held_defining: 0,
+                            internal_constraint_count: 0,
                             held_frozen,
                         });
                     }
@@ -1357,7 +1415,7 @@ pub(super) fn run_clean_cascade_cancellable(
                             delta_e_ev,
                             fallback_note: (!fallback_reasons.is_empty())
                                 .then(|| fallback_reasons.join("; ")),
-                            held_defining: 0,
+                            internal_constraint_count: 0,
                             held_frozen,
                         });
                     }
@@ -1383,7 +1441,7 @@ pub(super) fn run_clean_cascade_cancellable(
         engine_label: "Local Preview (Harmonic+LJ)".into(),
         delta_e_ev,
         fallback_note: (!fallback_reasons.is_empty()).then(|| fallback_reasons.join("; ")),
-        held_defining: 0,
+        internal_constraint_count: 0,
         held_frozen,
     })
 }
@@ -1422,7 +1480,7 @@ pub(super) fn run_clean_cascade_wasm(
                     engine_label: ff.label().to_owned(),
                     delta_e_ev,
                     fallback_note: None,
-                    held_defining: 0,
+                    internal_constraint_count: 0,
                     held_frozen,
                 });
             }
@@ -1442,72 +1500,9 @@ pub(super) fn run_clean_cascade_wasm(
         engine_label: "Local Preview (Harmonic+LJ)".into(),
         delta_e_ev,
         fallback_note: None,
-        held_defining: 0,
+        internal_constraint_count: 0,
         held_frozen,
     })
-}
-
-/// Relax surrounding unfrozen atoms after a Bond / Angle / Dihedral edit while holding
-/// the defining atoms of the edited coordinate AND all user-frozen atoms bit-identically.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn run_relax_after_edit_cancellable(
-    structure: &Structure,
-    constraint: Option<InternalConstraint>,
-    config: &ComputeConfig,
-    cancel: &reshiki_xtb_worker::client::Cancel,
-    cancel_flag: &std::sync::atomic::AtomicBool,
-) -> Result<CleanOutcome, String> {
-    let mut constrained = structure.clone();
-    let user_frozen = constrained.atoms.iter().filter(|a| a.frozen).count();
-    let mut held_defining = 0usize;
-    if let Some(c) = constraint {
-        for idx in c.defining_atoms() {
-            if let Some(atom) = constrained.atoms.get_mut(idx)
-                && !atom.frozen
-            {
-                atom.frozen = true;
-                held_defining += 1;
-            }
-        }
-    }
-    let total_held = constrained.atoms.iter().filter(|a| a.frozen).count();
-    if total_held >= constrained.atoms.len() {
-        return Err("All atoms are defining or frozen — nothing left to relax".into());
-    }
-    let mut outcome =
-        run_clean_cascade_cancellable(&constrained, config, 30, 2.5, cancel, cancel_flag)?;
-    outcome.held_defining = held_defining;
-    outcome.held_frozen = user_frozen;
-    Ok(outcome)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn run_relax_after_edit_wasm(
-    structure: &Structure,
-    constraint: Option<InternalConstraint>,
-    config: &ComputeConfig,
-) -> Result<CleanOutcome, String> {
-    let mut constrained = structure.clone();
-    let user_frozen = constrained.atoms.iter().filter(|a| a.frozen).count();
-    let mut held_defining = 0usize;
-    if let Some(c) = constraint {
-        for idx in c.defining_atoms() {
-            if let Some(atom) = constrained.atoms.get_mut(idx)
-                && !atom.frozen
-            {
-                atom.frozen = true;
-                held_defining += 1;
-            }
-        }
-    }
-    let total_held = constrained.atoms.iter().filter(|a| a.frozen).count();
-    if total_held >= constrained.atoms.len() {
-        return Err("All atoms are defining or frozen — nothing left to relax".into());
-    }
-    let mut outcome = run_clean_cascade_wasm(&constrained, config, 30, 2.5)?;
-    outcome.held_defining = held_defining;
-    outcome.held_frozen = user_frozen;
-    Ok(outcome)
 }
 
 /// Synchronous geometry cleanup helper (used in unit tests).
@@ -1574,123 +1569,22 @@ pub(super) fn run_native_xtb_or_mlip(
     config: &ComputeConfig,
     cancel: &reshiki_xtb_worker::client::Cancel,
 ) -> Result<ComputeResult, String> {
-    use reshiki_xtb_worker::protocol::{
-        Conventions, Method, MlipDevice, MlipOpen, ScfSettings, ThermoRequest,
-    };
-
-    if original.cell.is_some()
-        && !(config.family == BackendFamily::Mlip && config.mlip_model.supports_periodic())
-    {
-        return Err(
-            "Periodic boundary conditions require a periodic MLIP (select Orb-v3 OMat).".into(),
-        );
+    if config.family == BackendFamily::ForceField {
+        return run_native_forcefield(original, config);
     }
-    original.validate_elements()?;
-    let n_atoms = original.atoms.len();
-    if n_atoms == 0 {
-        return Err("Structure has no atoms.".into());
-    }
+    let (job, backend_tag, target_engine) = native_job(original, config)?;
+    let n_atoms = job.numbers.len();
+    let positions = job.positions.clone();
+    let optimize = job.optimize;
+    let tight = job.tight;
+    let frequencies = job.frequencies;
     let exe =
         std::env::current_exe().map_err(|e| format!("Could not locate ReShiki binary: {e}"))?;
-
-    let (method, mlip, backend_tag, target_engine) = match config.family {
-        BackendFamily::Mlip => {
-            if !reshiki_xtb_worker::MLIP_INCLUDED {
-                return Err("Native MLIP engine requires a build with --features xtb.".into());
-            }
-            let Some((path, entry)) = config.mlip_model.installed_checkpoint() else {
-                return Err(format!(
-                    "Weights for {} not installed — download in Settings → Calculations.",
-                    config.mlip_model.short_id()
-                ));
-            };
-            let device = match config.device {
-                Device::Auto => MlipDevice::Auto,
-                Device::Metal | Device::Cuda => MlipDevice::Gpu,
-                Device::Cpu => MlipDevice::Cpu,
-            };
-            let open = MlipOpen {
-                weights_path: path.to_string_lossy().into_owned(),
-                model_id: entry.id.to_owned(),
-                model_name: entry.name.to_owned(),
-                weights_sha256: Some(entry.sha256.to_owned()),
-                device,
-                low_memory: false,
-                electronic_properties: None,
-                cell_ang: original.cell.map(|c| c.vectors),
-            };
-            (
-                Method::Mlip,
-                Some(open),
-                format!("Native {} ({})", entry.short_label, config.device.label()),
-                entry.name.to_owned(),
-            )
-        }
-        BackendFamily::Xtb => {
-            if !reshiki_xtb_worker::INCLUDED {
-                return Err("Native xTB engine requires a build with --features xtb.".into());
-            }
-            let (m, lbl) = match config.xtb_method {
-                XtbMethod::Gfn2Xtb => (Method::Gfn2, "GFN2-xTB"),
-                XtbMethod::GfnFf => (Method::Gfnff, "GFN-FF"),
-            };
-            (m, None, format!("Native {lbl} (axtb)"), lbl.to_owned())
-        }
-        BackendFamily::ForceField => {
-            return run_native_forcefield(original, config);
-        }
-    };
-
-    let numbers: Vec<u8> = original
-        .atoms
-        .iter()
-        .map(|a| element_info(&a.element).0)
-        .collect();
-    let positions: Vec<[f64; 3]> = original.atoms.iter().map(|a| a.xyz).collect();
-    let fixed: Vec<usize> = original
-        .atoms
-        .iter()
-        .enumerate()
-        .filter_map(|(i, a)| a.frozen.then_some(i))
-        .collect();
-    let charge = original.total_charge();
-    let uhf = original.recommended_multiplicity().saturating_sub(1);
-    let optimize = config.task == ComputeTask::GeometryOpt;
-
-    let tight = config.native_tight;
-    let job = reshiki_xtb_jobs::run::Job {
-        optimize,
-        frequencies: false,
-        masses: None,
-        isotope_labels: Vec::new(),
-        numbers,
-        positions: positions.clone(),
-        charge,
-        uhf,
-        method,
-        conventions: Conventions::Axtb,
-        scf: ScfSettings::default(),
-        solvent: None,
-        threads: reshiki_xtb_jobs::threads(0),
-        fixed,
-        tight,
-        topology: None,
-        mlip,
-        max_steps: Some(config.max_steps()),
-        properties: Some(reshiki_xtb_jobs::run::Properties {
-            gradient: true,
-            bond_orders: false,
-            orbitals: reshiki_xtb_worker::protocol::OrbitalOutput::None,
-        }),
-        thermo: ThermoRequest::default(),
-    };
 
     let (report, step_gradients) =
         reshiki_xtb_jobs::run::run_with_step_gradients(&exe, job, cancel, |_| {})
             .map_err(|f| f.to_string())?;
 
-    const HARTREE_TO_EV: f64 = 27.211_386_245_988;
-    const EV_PER_ANG_PER_HA_BOHR: f64 = HARTREE_TO_EV / 0.529_177_210_903;
     // Actual reshiki-optimize max-gradient criterion (Level::Normal = 4.5e-4, Level::Tight = 1.5e-5 Ha/Bohr).
     let actual_fmax_target = if tight {
         1.5e-5 * EV_PER_ANG_PER_HA_BOHR
@@ -1806,6 +1700,8 @@ pub(super) fn run_native_xtb_or_mlip(
                 fmax_ev_a: fmax,
                 fmax_comp_ev_a: opt_proj_comp,
                 pressure_gpa: None,
+                scan_value: None,
+                scan_unit: None,
                 coords,
                 cell: original.cell,
                 forces,
@@ -1824,12 +1720,44 @@ pub(super) fn run_native_xtb_or_mlip(
             fmax_ev_a: final_fmax,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            scan_value: None,
+            scan_unit: None,
             coords,
             cell: original.cell,
             forces: final_forces,
         });
     }
 
+    let modes = if let Some(vibrations) = &report.computed.vibrations {
+        vibrations
+            .frequencies_cm1
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, freq_cm1)| {
+                let start = i * n_atoms * 3;
+                let displacements = report
+                    .computed
+                    .normal_modes
+                    .get(start..start + n_atoms * 3)
+                    .map_or_else(Vec::new, |mode| mode.as_chunks::<3>().0.to_vec());
+                let ir_intensity_km_mol = vibrations
+                    .ir_intensities_km_mol
+                    .as_ref()
+                    .and_then(|intensities| intensities.get(i).copied());
+                VibrationalMode {
+                    freq_cm1,
+                    ir_intensity_km_mol,
+                    displacements,
+                }
+            })
+            .collect()
+    } else if frequencies {
+        return Err("Native engine returned no vibrational analysis.".into());
+    } else {
+        Vec::new()
+    };
+    let thermo = report.computed.thermo.as_ref();
     let active_frame = frames.len().saturating_sub(1);
     Ok(ComputeResult {
         executed_backend: resolved_backend_tag,
@@ -1839,9 +1767,153 @@ pub(super) fn run_native_xtb_or_mlip(
         fmax_is_component: has_projected_criterion,
         converged: report.converged,
         frames,
+        modes,
+        zpe_ev: thermo.map(|t| t.zero_point_energy_hartree * HARTREE_TO_EV),
+        enthalpy_correction_ev: thermo.map(|t| t.enthalpy_correction_hartree * HARTREE_TO_EV),
+        gibbs_correction_ev: thermo.map(|t| t.gibbs_correction_hartree * HARTREE_TO_EV),
         active_frame,
         applied_frame: None,
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_job(
+    original: &Structure,
+    config: &ComputeConfig,
+) -> Result<(reshiki_xtb_jobs::run::Job, String, String), String> {
+    use reshiki_xtb_worker::protocol::{
+        Conventions, Method, MlipDevice, MlipOpen, ScfSettings, ThermoRequest,
+    };
+
+    if original.cell.is_some()
+        && !(config.family == BackendFamily::Mlip && config.mlip_model.supports_periodic())
+    {
+        return Err(
+            "Periodic boundary conditions require a periodic MLIP (select Orb-v3 OMat).".into(),
+        );
+    }
+    original.validate_elements()?;
+    if original.atoms.is_empty() {
+        return Err("Structure has no atoms.".into());
+    }
+    let (method, mlip, backend_tag, target_engine) = match config.family {
+        BackendFamily::Mlip => {
+            if !reshiki_xtb_worker::MLIP_INCLUDED {
+                return Err("Native MLIP engine requires a build with --features xtb.".into());
+            }
+            let Some((path, entry)) = config.mlip_model.installed_checkpoint() else {
+                return Err(format!(
+                    "Download weights for {} in the Compute card.",
+                    config.mlip_model.short_id()
+                ));
+            };
+            let device = match config.device {
+                Device::Auto => MlipDevice::Auto,
+                Device::Metal | Device::Cuda => MlipDevice::Gpu,
+                Device::Cpu => MlipDevice::Cpu,
+            };
+            let open = MlipOpen {
+                weights_path: path.to_string_lossy().into_owned(),
+                model_id: entry.id.to_owned(),
+                model_name: entry.name.to_owned(),
+                weights_sha256: Some(entry.sha256.to_owned()),
+                device,
+                low_memory: false,
+                electronic_properties: None,
+                cell_ang: original.cell.map(|c| c.vectors),
+            };
+            (
+                Method::Mlip,
+                Some(open),
+                format!("Native {} ({})", entry.short_label, config.device.label()),
+                entry.name.to_owned(),
+            )
+        }
+        BackendFamily::Xtb => {
+            if !reshiki_xtb_worker::INCLUDED {
+                return Err("Native xTB engine requires a build with --features xtb.".into());
+            }
+            let (m, lbl) = match config.xtb_method {
+                XtbMethod::Gfn2Xtb => (Method::Gfn2, "GFN2-xTB"),
+                XtbMethod::GfnFf => (Method::Gfnff, "GFN-FF"),
+            };
+            (m, None, format!("Native {lbl} (axtb)"), lbl.to_owned())
+        }
+        BackendFamily::ForceField => {
+            return Err("Expected a native MLIP or xTB backend.".into());
+        }
+    };
+
+    let numbers: Vec<u8> = original
+        .atoms
+        .iter()
+        .map(|a| element_info(&a.element).0)
+        .collect();
+    let positions: Vec<[f64; 3]> = original.atoms.iter().map(|a| a.xyz).collect();
+    let fixed: Vec<usize> = original
+        .atoms
+        .iter()
+        .enumerate()
+        .filter_map(|(i, a)| a.frozen.then_some(i))
+        .collect();
+    let charge = original.total_charge();
+    let uhf = original.recommended_multiplicity().saturating_sub(1);
+    let optimize = config.task == ComputeTask::GeometryOpt;
+
+    let tight = config.native_tight;
+    let frequencies = config.task == ComputeTask::Frequencies;
+    let (masses, isotope_labels) =
+        if frequencies && let Some(mut frame) = original.to_qc_frame(charge, uhf + 1) {
+            frame.isotopes = original
+                .atoms
+                .iter()
+                .map(|atom| atom.isotope.unwrap_or(0))
+                .collect();
+            let masses = reshiki::science::isotope_masses(&frame);
+            let labels = if masses.is_some() {
+                numbers
+                    .iter()
+                    .zip(frame.isotopes)
+                    .map(|(&z, mass)| u32::from(z) * 1000 + u32::from(mass))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (masses, labels)
+        } else {
+            (None, Vec::new())
+        };
+    let job = reshiki_xtb_jobs::run::Job {
+        optimize,
+        frequencies,
+        masses,
+        isotope_labels,
+        numbers,
+        positions,
+        charge,
+        uhf,
+        method,
+        conventions: Conventions::Axtb,
+        scf: ScfSettings::default(),
+        solvent: None,
+        threads: reshiki_xtb_jobs::threads(0),
+        fixed,
+        tight,
+        topology: None,
+        mlip,
+        max_steps: Some(config.max_steps()),
+        properties: Some(reshiki_xtb_jobs::run::Properties {
+            gradient: true,
+            bond_orders: false,
+            orbitals: reshiki_xtb_worker::protocol::OrbitalOutput::None,
+        }),
+        thermo: ThermoRequest {
+            temperature_k: frequencies.then(|| config.temp_k()),
+            ..ThermoRequest::default()
+        },
+    };
+
+    Ok((job, backend_tag, target_engine))
 }
 
 fn build_protocol_request<'a>(
@@ -2261,6 +2333,8 @@ pub(super) fn run_local_calculation_cancellable(
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
         pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+        scan_value: None,
+        scan_unit: None,
         coords: work.atoms.iter().map(|a| a.xyz).collect(),
         cell: work.cell,
         forces: forces.clone(),
@@ -2320,6 +2394,8 @@ pub(super) fn run_local_calculation_cancellable(
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
                 pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+                scan_value: None,
+                scan_unit: None,
                 coords: wrap_frame_coords(&work),
                 cell: work.cell,
                 forces: forces.clone(),
@@ -2343,6 +2419,10 @@ pub(super) fn run_local_calculation_cancellable(
         frames,
         active_frame,
         applied_frame: None,
+        modes: Vec::new(),
+        zpe_ev: None,
+        enthalpy_correction_ev: None,
+        gibbs_correction_ev: None,
     })
 }
 
@@ -2379,6 +2459,8 @@ pub(super) async fn run_local_calculation_async(
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
         pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+        scan_value: None,
+        scan_unit: None,
         coords: work.atoms.iter().map(|a| a.xyz).collect(),
         cell: work.cell,
         forces: forces.clone(),
@@ -2435,6 +2517,8 @@ pub(super) async fn run_local_calculation_async(
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
                 pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+                scan_value: None,
+                scan_unit: None,
                 coords: wrap_frame_coords(&work),
                 cell: work.cell,
                 forces: forces.clone(),
@@ -2459,6 +2543,10 @@ pub(super) async fn run_local_calculation_async(
         frames,
         active_frame,
         applied_frame: None,
+        modes: Vec::new(),
+        zpe_ev: None,
+        enthalpy_correction_ev: None,
+        gibbs_correction_ev: None,
     })
 }
 
@@ -2701,15 +2789,28 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             }
         }
 
+        let scan_label = |frame: &TrajectoryFrame| {
+            Some(format!(
+                "{:.3} {}",
+                frame.scan_value?,
+                frame.scan_unit.as_deref()?
+            ))
+        };
         frame.fill_text(Text {
-            content: "Step 0".into(),
+            content: steps
+                .first()
+                .and_then(scan_label)
+                .unwrap_or_else(|| "Step 0".into()),
             position: Point::new(pad_l, bounds.height - 13.0),
             color: muted,
             size: iced::Pixels(9.0),
             ..Text::default()
         });
         frame.fill_text(Text {
-            content: format!("Step {}", steps.len().saturating_sub(1)),
+            content: steps
+                .last()
+                .and_then(scan_label)
+                .unwrap_or_else(|| format!("Step {}", steps.len().saturating_sub(1))),
             position: Point::new(pad_l + pw, bounds.height - 13.0),
             color: muted,
             size: iced::Pixels(9.0),

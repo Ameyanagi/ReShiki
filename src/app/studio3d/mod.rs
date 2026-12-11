@@ -14,7 +14,7 @@ use compute::{
     BackendFamily, CleanOutcome, ComputeConfig, ComputeResult, ComputeTask, Device, ForceFieldKind,
     InternalConstraint, MlipModel, XtbMethod,
 };
-use iced::{Element, Size, Task};
+use iced::{Element, Size, Subscription, Task, time::Instant};
 use input::{InputConfig, InputFormat, generate_files};
 use reshiki::document::Point as World;
 use reshiki::models3d::{self, Display, Hydrogen, Look, Model3d, Placed};
@@ -238,6 +238,14 @@ pub enum Action {
     ApplyTrajectoryFrame,
     RevertTrajectory,
     RunCompute,
+    #[cfg(not(target_arch = "wasm32"))]
+    RunScan(usize),
+    #[cfg(not(target_arch = "wasm32"))]
+    DownloadMlip(String),
+    SelectMode(usize),
+    ToggleModeAnimation,
+    SetModeAmplitude(f32),
+    ModeTick(TabId, Instant),
     RunLocalPreview,
     CancelCompute,
     ComputeFinished(TabId, u64, u64, bool, Result<ComputeResult, String>),
@@ -406,6 +414,12 @@ pub(super) struct Studio {
     compute_result: Option<ComputeResult>,
     compute_result_rev: u64,
     compute_running: bool,
+    compute_is_scan: bool,
+    active_mode: usize,
+    mode_animating: bool,
+    mode_amplitude: f32,
+    mode_phase: f64,
+    mode_last_tick: Option<Instant>,
     compute_is_worker: bool,
     compute_job_id: u64,
     compute_source_state_id: Option<u64>,
@@ -556,6 +570,12 @@ impl Studio {
             compute_result: None,
             compute_result_rev: 0,
             compute_running: false,
+            compute_is_scan: false,
+            active_mode: 0,
+            mode_animating: false,
+            mode_amplitude: 0.6,
+            mode_phase: 0.0,
+            mode_last_tick: None,
             compute_is_worker: false,
             compute_job_id: 0,
             compute_source_state_id: None,
@@ -621,6 +641,7 @@ impl Studio {
             }
             self.compute_job_id = self.compute_job_id.wrapping_add(1);
             self.compute_running = false;
+            self.compute_is_scan = false;
             if self.compute_is_worker {
                 self.compute.worker_status = reason.into();
             }
@@ -655,7 +676,15 @@ impl Studio {
         self.compute_result_rev = self.compute_result_rev.wrapping_add(1);
     }
 
+    fn reset_mode_animation(&mut self) {
+        self.active_mode = 0;
+        self.mode_animating = false;
+        self.mode_phase = 0.0;
+        self.mode_last_tick = None;
+    }
+
     fn invalidate_compute(&mut self) {
+        self.reset_mode_animation();
         self.cancel_compute_if_running("Canceled (structure edited)");
         self.cancel_clean_if_running();
         self.compute_result = None;
@@ -863,9 +892,25 @@ impl App {
                 self.tab.doc.canvas_theme,
                 self.tab.doc.color_theme,
                 self.inspector_open,
+                &self.settings.mlip,
             )
             .map(Message::Studio3d),
         )
+    }
+
+    pub(super) fn studio3d_animation_subscription(&self) -> Subscription<Message> {
+        if self
+            .tab
+            .studio3d
+            .as_ref()
+            .is_some_and(|studio| studio.mode_animating && studio.page == InspectorPage::Compute)
+        {
+            iced::time::every(std::time::Duration::from_millis(33))
+                .with(self.tab.id)
+                .map(|(tab, _)| Message::Studio3d(Action::ModeTick(tab, Instant::now())))
+        } else {
+            Subscription::none()
+        }
     }
 
     /// Gate 2D canvas messages while a 3D tab is active while letting the
@@ -1066,8 +1111,32 @@ impl App {
             Action::SavedStudioDoc(tab_id, saved_state_id, result) => {
                 self.finish_studio3d_save(tab_id, saved_state_id, result)
             }
-            Action::RunCompute => self.run_studio3d_compute(false),
-            Action::RunLocalPreview => self.run_studio3d_compute(true),
+            Action::RunCompute => self.run_studio3d_compute(false, None),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::RunScan(index) => self.run_studio3d_compute(false, Some(index)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::DownloadMlip(id) => {
+                self.mlip_settings_action(super::mlip::Action::Download(id))
+            }
+            Action::ModeTick(tab, now) => {
+                if self.tab.id == tab
+                    && let Some(studio) = &mut self.tab.studio3d
+                    && studio.mode_animating
+                {
+                    let previous = studio.mode_last_tick.replace(now);
+                    if let Some(previous) = previous {
+                        let elapsed = now
+                            .saturating_duration_since(previous)
+                            .as_secs_f64()
+                            .min(0.1);
+                        studio.mode_phase = (studio.mode_phase + elapsed * std::f64::consts::TAU)
+                            .rem_euclid(std::f64::consts::TAU);
+                        studio.bump_compute_rev();
+                    }
+                }
+                Task::none()
+            }
+            Action::RunLocalPreview => self.run_studio3d_compute(true, None),
             Action::QuickCleanGeometry => self.run_studio3d_clean(None, false),
             Action::RelaxNow => {
                 let constraint = self
@@ -1116,12 +1185,15 @@ impl App {
                                 if is_post_edit_relax {
                                     studio.allocate_state_id(true);
                                     studio.compute_result = None;
+                                    studio.reset_mode_animation();
                                     studio.bump_compute_rev();
                                     studio.pre_apply_structure = None;
                                     studio.compute_source_state_id = None;
                                 }
                                 studio.sync_selection_inputs();
-                                let verb = if is_post_edit_relax || outcome.held_defining > 0 {
+                                let verb = if is_post_edit_relax
+                                    || outcome.internal_constraint_count > 0
+                                {
                                     "Relaxed"
                                 } else {
                                     "Cleaned"
@@ -1130,10 +1202,10 @@ impl App {
                                     "{verb} · {} (ΔE {:+.2} eV)",
                                     outcome.engine_label, outcome.delta_e_ev
                                 );
-                                if outcome.held_defining > 0 {
+                                if outcome.internal_constraint_count > 0 {
                                     details.push_str(&format!(
-                                        " · held {} defining",
-                                        outcome.held_defining
+                                        " · {} internal coordinates held by Wilson-B / SHAKE",
+                                        outcome.internal_constraint_count
                                     ));
                                 }
                                 if outcome.held_frozen > 0 {
@@ -1218,8 +1290,12 @@ impl App {
                     && studio.compute_running
                 {
                     let was_worker = studio.compute_is_worker;
-                    let label = if was_worker {
+                    let label = if studio.compute_is_scan {
+                        "Relaxed scan canceled"
+                    } else if was_worker {
                         "Worker run canceled"
+                    } else if studio.compute.task == ComputeTask::Frequencies {
+                        "Frequency calculation canceled"
                     } else {
                         "Local preview canceled"
                     };
@@ -1234,8 +1310,13 @@ impl App {
                     && studio.compute_job_id == job_id
                 {
                     studio.compute_running = false;
+                    studio.compute_is_scan = false;
                     studio.compute_is_worker = false;
                     studio.compute_cancel = None;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        studio.compute_xtb_cancel = None;
+                    }
                     if studio.geometry_state_id != source_geom_id {
                         studio.compute_source_state_id = None;
                         if is_worker {
@@ -1256,18 +1337,38 @@ impl App {
                             if is_worker {
                                 studio.compute.worker_status = "Completed via JSONL worker".into();
                             }
-                            studio.status = match (res.converged, final_crit) {
-                                (true, Some(fm)) => {
+                            studio.status = if res.task == ComputeTask::Frequencies {
+                                format!("Frequency analysis complete · {} modes", res.modes.len())
+                            } else if res
+                                .frames
+                                .first()
+                                .is_some_and(|frame| frame.scan_value.is_some())
+                            {
+                                let count = res.frames.len();
+                                if res.converged {
+                                    format!("Relaxed scan complete · {count} points")
+                                } else {
                                     format!(
-                                        "Converged in {final_idx} steps ({crit_lbl} {fm:.3} eV/Å)"
+                                        "Relaxed scan complete · {count} points (some did not converge)"
                                     )
                                 }
-                                (true, None) => format!("Converged in {final_idx} steps"),
-                                (false, Some(fm)) => {
-                                    format!("Stopped at step {final_idx} ({crit_lbl} {fm:.3} eV/Å)")
+                            } else {
+                                match (res.converged, final_crit) {
+                                    (true, Some(fm)) => {
+                                        format!(
+                                            "Converged in {final_idx} steps ({crit_lbl} {fm:.3} eV/Å)"
+                                        )
+                                    }
+                                    (true, None) => format!("Converged in {final_idx} steps"),
+                                    (false, Some(fm)) => {
+                                        format!(
+                                            "Stopped at step {final_idx} ({crit_lbl} {fm:.3} eV/Å)"
+                                        )
+                                    }
+                                    (false, None) => format!("Stopped at step {final_idx}"),
                                 }
-                                (false, None) => format!("Stopped at step {final_idx}"),
                             };
+                            studio.reset_mode_animation();
                             studio.compute_source_state_id = Some(source_geom_id);
                             studio.compute_result = Some(res);
                             studio.bump_compute_rev();
@@ -2036,6 +2137,10 @@ impl App {
                             frames,
                             active_frame: 0,
                             applied_frame: None,
+                            modes: Vec::new(),
+                            zpe_ev: None,
+                            enthalpy_correction_ev: None,
+                            gibbs_correction_ev: None,
                         });
                         studio.compute_source_state_id = Some(studio.geometry_state_id);
                         studio.bump_compute_rev();
@@ -2287,7 +2392,8 @@ impl App {
 
     fn run_studio3d_compute(
         &mut self,
-        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] force_local: bool,
+        force_local: bool,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] scan_index: Option<usize>,
     ) -> Task<Message> {
         let Some(studio) = &mut self.tab.studio3d else {
             return Task::none();
@@ -2296,9 +2402,29 @@ impl App {
             studio.status = err;
             return Task::none();
         }
-        if let Some(reason) = studio
-            .compute
-            .unavailability_reason(studio.structure.cell.is_some(), force_local)
+        #[cfg(not(target_arch = "wasm32"))]
+        let scan = if let Some(index) = scan_index {
+            let Some(scan) = studio
+                .structure
+                .constraints
+                .get(index)
+                .filter(|c| c.scan.is_some())
+            else {
+                studio.status = "Select an active scan constraint.".into();
+                return Task::none();
+            };
+            Some(scan.clone())
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let is_scan = scan.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let is_scan = false;
+        if !is_scan
+            && let Some(reason) = studio
+                .compute
+                .unavailability_reason(studio.structure.cell.is_some(), force_local)
         {
             studio.status = reason.into();
             return Task::none();
@@ -2308,8 +2434,10 @@ impl App {
         let source_geom_id = studio.geometry_state_id;
 
         let is_periodic = studio.structure.cell.is_some();
-        let use_native = !force_local && studio.compute.native_engine_ready(is_periodic);
-        let use_worker = !force_local && !use_native && studio.compute.worker_is_available();
+        let use_native =
+            !is_scan && !force_local && studio.compute.native_engine_ready(is_periodic);
+        let use_worker =
+            !is_scan && !force_local && !use_native && studio.compute.worker_is_available();
         let tab_id = self.tab.id;
         studio.cancel_compute_if_running("Replaced by newer run");
         studio.compute_job_id = studio.compute_job_id.wrapping_add(1);
@@ -2323,9 +2451,15 @@ impl App {
             studio.compute_xtb_cancel = Some(xtb_cancel.clone());
         }
         studio.compute_running = true;
+        studio.compute_is_scan = is_scan;
         studio.compute_is_worker = use_worker;
         studio.compute_source_state_id = Some(source_geom_id);
-        if use_native {
+        studio.mode_animating = false;
+        studio.mode_last_tick = None;
+        if is_scan {
+            studio.page = InspectorPage::Compute;
+            studio.status = "Running relaxed scan…".into();
+        } else if use_native {
             studio.status = format!(
                 "Running native {}…",
                 studio.compute.target_engine_label(&studio.structure)
@@ -2346,7 +2480,15 @@ impl App {
         let future = async move {
             let (tx, rx) = iced::futures::channel::oneshot::channel();
             std::thread::spawn(move || {
-                let res = if use_native {
+                let res = if let Some(scan) = scan {
+                    compute::run_relaxed_scan_cancellable(
+                        &structure,
+                        &scan,
+                        &config,
+                        &xtb_cancel,
+                        &cancel_flag,
+                    )
+                } else if use_native {
                     match config.family {
                         BackendFamily::ForceField => {
                             compute::run_native_forcefield(&structure, &config)
@@ -2445,7 +2587,7 @@ impl App {
                 let res = if let Some(c) = constraint {
                     compute::run_relax_after_edit_cancellable(
                         &structure,
-                        Some(c),
+                        c,
                         &config,
                         &xtb_cancel,
                         &cancel_flag,
@@ -2469,7 +2611,7 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         let future = async move {
             if let Some(c) = constraint {
-                compute::run_relax_after_edit_wasm(&structure, Some(c), &config)
+                compute::run_relax_after_edit_wasm(&structure, c, &config)
             } else {
                 compute::run_clean_cascade_wasm(&structure, &config, 40, 3.5)
             }
@@ -2524,6 +2666,10 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SelectPage(page) => {
+            if page != InspectorPage::Compute {
+                studio.mode_animating = false;
+                studio.mode_last_tick = None;
+            }
             studio.page = page;
             studio.status = format!("{} · {}", studio.structure.name, page.label());
         }
@@ -3725,7 +3871,40 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Previewing initial frame 0 (working structure unchanged)".into();
             }
         }
-        Action::RunCompute
+        Action::SelectMode(index) => {
+            if let Some(mode) = studio
+                .compute_result
+                .as_ref()
+                .and_then(|r| r.modes.get(index))
+            {
+                studio.active_mode = index;
+                studio.mode_phase = 0.0;
+                studio.mode_last_tick = None;
+                if mode.displacements.is_empty() {
+                    studio.mode_animating = false;
+                }
+                studio.bump_compute_rev();
+            }
+        }
+        Action::ToggleModeAnimation => {
+            if studio
+                .compute_result
+                .as_ref()
+                .and_then(|r| r.modes.get(studio.active_mode))
+                .is_some_and(|mode| !mode.displacements.is_empty())
+            {
+                studio.mode_animating = !studio.mode_animating;
+                studio.mode_last_tick = None;
+            }
+        }
+        Action::SetModeAmplitude(amplitude) => {
+            studio.mode_amplitude = amplitude;
+            studio.bump_compute_rev();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Action::RunScan(_) | Action::DownloadMlip(_) => {}
+        Action::ModeTick(..)
+        | Action::RunCompute
         | Action::RunLocalPreview
         | Action::CancelCompute
         | Action::ComputeFinished(..) => {}
@@ -4822,11 +5001,13 @@ mod tests {
         res.active_frame = 0;
         studio.compute_result = Some(res);
         // Building the iced view tree at frame 0 must not underflow/panic in debug builds.
+        let mlip = crate::app::mlip::State::default();
         let _tree = super::view::view(
             &studio,
             reshiki::canvas_theme::CanvasTheme::Light,
             reshiki::canvas_theme::ColorTheme::default(),
             true,
+            &mlip,
         );
     }
 
@@ -6099,7 +6280,7 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
     }
 
     #[test]
-    fn relax_after_edit_holds_defining_and_frozen_atoms_bit_identically() {
+    fn relax_after_edit_holds_the_bond_and_moves_its_defining_atoms() {
         let mut caf = Structure::preset(Preset::Caffeine);
         // Stretch a C-N bond slightly and freeze an unrelated atom
         let bond = caf.bonds[0];
@@ -6128,16 +6309,114 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
         };
         let outcome = super::compute::run_relax_after_edit_cancellable(
             &caf,
-            Some(super::compute::InternalConstraint::Bond { a, b }),
+            super::compute::InternalConstraint::Bond { a, b },
             &cfg,
             &cancel,
             &cancel_flag,
         )
         .expect("constrained relax should succeed");
-        assert_eq!(outcome.coords[a], target_a);
-        assert_eq!(outcome.coords[b], target_b);
+        let movement = caf.distance_between(outcome.coords[a], target_a)
+            + caf.distance_between(outcome.coords[b], target_b);
+        assert!(movement > 1e-4);
+        let distance = caf.distance_between(outcome.coords[a], outcome.coords[b]);
+        assert!((distance - 1.75).abs() < 1e-6);
         assert_eq!(outcome.coords[frozen_idx], target_frozen);
-        assert_eq!(outcome.held_defining, 2);
+        assert_eq!(outcome.internal_constraint_count, 1);
         assert_eq!(outcome.held_frozen, 1);
+    }
+    #[test]
+    fn normal_mode_playback_pauses_without_editing_structure() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Ethanol));
+        let tab = app.tab.id;
+        let original = {
+            let studio = app.tab.studio3d.as_mut().unwrap();
+            studio.page = super::InspectorPage::Compute;
+            let mut result = run_local_calculation(
+                &studio.structure,
+                &ComputeConfig {
+                    task: ComputeTask::SinglePoint,
+                    ..ComputeConfig::default()
+                },
+            );
+            result.task = ComputeTask::Frequencies;
+            result.modes.push(super::compute::VibrationalMode {
+                freq_cm1: -25.0,
+                ir_intensity_km_mol: Some(12.0),
+                displacements: vec![[0.1, 0.0, 0.0]; studio.structure.atoms.len()],
+            });
+            studio.compute_result = Some(result);
+            studio.structure.atoms.clone()
+        };
+        let _ = app.studio3d_action(super::Action::ToggleModeAnimation);
+        let start = iced::time::Instant::now();
+        let _ = app.studio3d_action(super::Action::ModeTick(tab, start));
+        let later = start + std::time::Duration::from_millis(50);
+        let _ = app.studio3d_action(super::Action::ModeTick(tab, later));
+        let phase = app.tab.studio3d.as_ref().unwrap().mode_phase;
+        assert!(phase > 0.0);
+        let _ = app.studio3d_action(super::Action::ToggleModeAnimation);
+        let _ = app.studio3d_action(super::Action::ModeTick(tab, later));
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert!((studio.mode_phase - phase).abs() < f64::EPSILON);
+        assert_eq!(studio.structure.atoms, original);
+        let _view = app.studio3d_body().expect("vibrational modes card");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn relaxed_scan_records_each_increment_and_holds_other_constraints() {
+        let mut structure = Structure::empty();
+        structure.add_atom("O", [0.0, 0.0, 0.0], None);
+        structure.add_atom("H", [0.96, 0.0, 0.0], None);
+        structure.add_atom("H", [-0.24, 0.93, 0.0], None);
+        structure.detect_bonds();
+        structure.atoms[0].frozen = true;
+        let original = structure.clone();
+        let held_length = structure.measure_distance(0, 2).unwrap();
+        structure
+            .constraints
+            .push(super::structure::InternalConstraint {
+                atoms: vec![0, 2],
+                scan: None,
+            });
+        let scan = super::structure::InternalConstraint {
+            atoms: vec![0, 1],
+            scan: Some((2, 0.05)),
+        };
+        let cancel = reshiki_xtb_worker::client::Cancel::default();
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let config = ComputeConfig::default();
+        let result = super::compute::run_relaxed_scan_cancellable(
+            &structure, &scan, &config, &cancel, &flag,
+        )
+        .unwrap();
+        assert_eq!(result.frames.len(), 3);
+        for (i, frame) in result.frames.iter().enumerate() {
+            let target = 0.96 + 0.05 * i as f64;
+            assert_eq!(frame.scan_value, Some(target));
+            assert_eq!(frame.scan_unit.as_deref(), Some("Å"));
+            assert_eq!(frame.coords[0], original.atoms[0].xyz);
+            assert!(
+                (structure.distance_between(frame.coords[0], frame.coords[1]) - target).abs()
+                    < 1e-6
+            );
+            assert!(
+                (structure.distance_between(frame.coords[0], frame.coords[2]) - held_length).abs()
+                    < 1e-6
+            );
+            assert!(
+                (frame.delta_e_ev - (frame.energy_ev - result.frames[0].energy_ev)).abs() < 1e-12
+            );
+        }
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            super::compute::run_relaxed_scan_cancellable(
+                &structure, &scan, &config, &cancel, &flag
+            )
+            .unwrap_err(),
+            "Canceled"
+        );
     }
 }

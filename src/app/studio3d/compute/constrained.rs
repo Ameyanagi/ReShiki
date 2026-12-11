@@ -1,0 +1,617 @@
+//! Studio adapter for Wilson-B/SHAKE relaxations on atomic-unit potentials.
+
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::structure::{self, CoordMoveMode};
+use super::{
+    ANGSTROM_PER_BOHR, CleanOutcome, ComputeConfig, ComputeTask, EV_PER_ANG_PER_HA_BOHR,
+    EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint, Structure, TrajectoryFrame,
+    element_info, evaluate_potential_cancellable, forcefield_request, is_canceled, len3, scale3,
+    validate_clean_frame,
+};
+#[cfg(not(target_arch = "wasm32"))]
+use super::{BackendFamily, MlipModel, XtbMethod, native_job};
+use reshiki_optimize::{Accuracy, EvalError, Level, Options, Potential, Status};
+use std::{ops::ControlFlow, sync::atomic::AtomicBool};
+
+type Target = reshiki_optimize::InternalConstraint;
+
+impl InternalConstraint {
+    fn from_atoms(atoms: &[usize]) -> Result<Self, String> {
+        match *atoms {
+            [a, b] => Ok(Self::Bond { a, b }),
+            [a, b, c] => Ok(Self::Angle { a, b, c }),
+            [a, b, c, d] => Ok(Self::Dihedral { a, b, c, d }),
+            _ => Err("Select two, three, or four atoms for an internal coordinate.".into()),
+        }
+    }
+
+    fn value(self, structure: &Structure) -> Result<f64, String> {
+        if let Some(cell) = structure.cell {
+            let path = match self {
+                Self::Bond { a, b } => vec![a, b],
+                Self::Angle { a, b, c } => vec![a, b, c],
+                Self::Dihedral { a, b, c, d } => vec![a, b, c, d],
+            };
+            for (a, b) in path.iter().zip(path.iter().skip(1)) {
+                if let (Some(a), Some(b)) = (structure.atoms.get(*a), structure.atoms.get(*b)) {
+                    let raw = super::sub3(b.xyz, a.xyz);
+                    let nearest = cell.minimum_image(a.xyz, b.xyz);
+                    if len3(super::sub3(raw, nearest)) > 1e-6 {
+                        return Err(
+                            "Internal constraints require their atoms in the same periodic image."
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+        match self {
+            Self::Bond { a, b } => structure.measure_distance(a, b),
+            Self::Angle { a, b, c } => structure.measure_angle_deg(a, b, c),
+            Self::Dihedral { a, b, c, d } => structure.measure_dihedral_deg(a, b, c, d),
+        }
+        .ok_or_else(|| format!("Could not measure the {} constraint.", self.label()))
+    }
+
+    fn at(self, value: f64) -> Target {
+        match self {
+            Self::Bond { a, b } => Target::Bond {
+                a,
+                b,
+                target_bohr: value / ANGSTROM_PER_BOHR,
+            },
+            Self::Angle { a, b, c } => Target::Angle {
+                a,
+                b,
+                c,
+                target_rad: value.to_radians(),
+            },
+            Self::Dihedral { a, b, c, d } => Target::Dihedral {
+                a,
+                b,
+                c,
+                d,
+                target_rad: value.to_radians(),
+            },
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn seed(self, structure: &mut Structure, value: f64, mode: CoordMoveMode) -> bool {
+        match self {
+            Self::Bond { a, b } => structure.set_bond_length_with_modes(a, b, value, mode, mode),
+            Self::Angle { a, b, c } => {
+                structure.set_bond_angle_deg_with_modes(a, b, c, value, mode, mode)
+            }
+            Self::Dihedral { a, b, c, d } => {
+                structure.set_dihedral_deg_with_modes([a, b, c, d], value, mode, mode)
+            }
+        }
+    }
+}
+
+fn frozen_targets(structure: &Structure, scan_atoms: &[usize]) -> Result<Vec<Target>, String> {
+    structure
+        .constraints
+        .iter()
+        .filter(|c| {
+            c.scan.is_none()
+                && c.atoms.as_slice() != scan_atoms
+                && !c.atoms.iter().rev().copied().eq(scan_atoms.iter().copied())
+        })
+        .map(|c| {
+            let coordinate = InternalConstraint::from_atoms(&c.atoms)?;
+            Ok(coordinate.at(coordinate.value(structure)?))
+        })
+        .collect()
+}
+
+struct LocalPotential<'a> {
+    structure: Structure,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl Potential for LocalPotential<'_> {
+    fn evaluate(
+        &mut self,
+        positions: &[f64],
+        gradient: &mut [f64],
+        _: Accuracy,
+    ) -> Result<f64, EvalError> {
+        if is_canceled(self.cancel) {
+            return Err(EvalError::Cancelled);
+        }
+        for (atom, xyz) in self
+            .structure
+            .atoms
+            .iter_mut()
+            .zip(positions.as_chunks::<3>().0)
+        {
+            atom.xyz = scale3(*xyz, ANGSTROM_PER_BOHR);
+        }
+        let (energy, forces, _) = evaluate_potential_cancellable(&self.structure, self.cancel)
+            .map_err(|_| EvalError::Cancelled)?;
+        for (g, &force) in gradient.as_chunks_mut::<3>().0.iter_mut().zip(&forces) {
+            *g = scale3(force, -1.0 / EV_PER_ANG_PER_HA_BOHR);
+        }
+        Ok(energy / HARTREE_TO_EV)
+    }
+}
+
+struct ForceFieldPotential<'a> {
+    request: reshiki_geometry::Request,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl Potential for ForceFieldPotential<'_> {
+    fn evaluate(
+        &mut self,
+        positions: &[f64],
+        gradient: &mut [f64],
+        _: Accuracy,
+    ) -> Result<f64, EvalError> {
+        if is_canceled(self.cancel) {
+            return Err(EvalError::Cancelled);
+        }
+        for (xyz, x) in self
+            .request
+            .coordinates
+            .iter_mut()
+            .zip(positions.as_chunks::<3>().0)
+        {
+            *xyz = scale3(*x, ANGSTROM_PER_BOHR);
+        }
+        let response = reshiki_geometry::solve(&self.request).map_err(EvalError::Failed)?;
+        let rows = response
+            .gradient
+            .ok_or_else(|| EvalError::Failed("Force field returned no gradient.".into()))?;
+        if rows.len() * 3 != gradient.len() {
+            return Err(EvalError::Failed(
+                "Force field returned a mismatched gradient.".into(),
+            ));
+        }
+        for (g, row) in gradient.as_chunks_mut::<3>().0.iter_mut().zip(rows) {
+            *g = scale3(row, EV_PER_KCAL / EV_PER_ANG_PER_HA_BOHR);
+        }
+        Ok(response.energy * EV_PER_KCAL / HARTREE_TO_EV)
+    }
+}
+
+fn relax_point(
+    potential: &mut dyn Potential,
+    structure: &Structure,
+    options: &Options,
+    canceled: impl Fn() -> bool,
+) -> Result<(TrajectoryFrame, bool), String> {
+    if canceled() {
+        return Err("Canceled".into());
+    }
+    let numbers: Vec<_> = structure
+        .atoms
+        .iter()
+        .map(|a| element_info(&a.element).0)
+        .collect();
+    let xyz: Vec<_> = structure
+        .atoms
+        .iter()
+        .flat_map(|a| a.xyz.map(|x| x / ANGSTROM_PER_BOHR))
+        .collect();
+    let mut projected = 0.0;
+    let out = reshiki_optimize::optimize(potential, &numbers, &xyz, options, |step| {
+        projected = step.max_gradient * EV_PER_ANG_PER_HA_BOHR;
+        if canceled() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    match &out.status {
+        Status::Converged | Status::MaxSteps => {}
+        Status::Cancelled => return Err("Canceled".into()),
+        Status::Failed(message) | Status::ScfFailure(message) => return Err(message.clone()),
+    }
+    let coords = out
+        .positions
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(&structure.atoms)
+        .map(|(&xyz, atom)| {
+            if atom.frozen {
+                atom.xyz
+            } else {
+                scale3(xyz, ANGSTROM_PER_BOHR)
+            }
+        })
+        .collect();
+    let forces: Vec<_> = out
+        .gradient
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(&structure.atoms)
+        .map(|(&g, atom)| {
+            if atom.frozen {
+                [0.0; 3]
+            } else {
+                scale3(g, -EV_PER_ANG_PER_HA_BOHR)
+            }
+        })
+        .collect();
+    let fmax = forces.iter().copied().map(len3).fold(0.0, f64::max);
+    let e0 = out.energies.first().copied().unwrap_or(out.energy);
+    Ok((
+        TrajectoryFrame {
+            energy_ev: out.energy * HARTREE_TO_EV,
+            delta_e_ev: (out.energy - e0) * HARTREE_TO_EV,
+            fmax_ev_a: Some(fmax),
+            fmax_comp_ev_a: Some(projected),
+            pressure_gpa: None,
+            scan_value: None,
+            scan_unit: None,
+            coords,
+            cell: structure.cell,
+            forces,
+        },
+        out.status == Status::Converged,
+    ))
+}
+
+fn options_for(structure: &Structure, config: &ComputeConfig) -> Options {
+    Options {
+        internal_constraints: Vec::new(),
+        fixed_atoms: structure
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, atom)| atom.frozen.then_some(i))
+            .collect(),
+        periodic: structure.cell.is_some(),
+        max_steps: config.max_steps(),
+        level: if config.native_tight {
+            Level::Tight
+        } else {
+            Level::Normal
+        },
+        ..Options::default()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct WorkerPotential<'a> {
+    session: reshiki_xtb_worker::client::Session,
+    cancel: &'a reshiki_xtb_worker::client::Cancel,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Potential for WorkerPotential<'_> {
+    fn evaluate(
+        &mut self,
+        positions: &[f64],
+        gradient: &mut [f64],
+        _: Accuracy,
+    ) -> Result<f64, EvalError> {
+        use reshiki_xtb_worker::{
+            client::Error,
+            protocol::{Compute, Units},
+        };
+        let request = Compute {
+            positions: Some(positions.as_chunks::<3>().0.to_vec()),
+            units: Units::Bohr,
+            gradient: true,
+            ..Compute::default()
+        };
+        let answer = self
+            .session
+            .compute(&request, self.cancel)
+            .map_err(|error| match error {
+                Error::Cancelled => EvalError::Cancelled,
+                error => EvalError::Failed(error.to_string()),
+            })?;
+        let rows = answer
+            .gradient
+            .filter(|rows| rows.len() * 3 == gradient.len())
+            .ok_or_else(|| {
+                EvalError::Failed("Native worker returned a mismatched gradient.".into())
+            })?;
+        gradient.copy_from_slice(rows.as_flattened());
+        Ok(answer.energy)
+    }
+}
+
+/// Open a persistent gradient session for a constrained optimization or full scan.
+/// The job runner's optimizer doesn't take internal constraints, so the Studio
+/// owns the optimizer and supplies gradients from the same worker protocol.
+#[cfg(not(target_arch = "wasm32"))]
+fn open_worker<'a>(
+    structure: &Structure,
+    config: &ComputeConfig,
+    cancel: &'a reshiki_xtb_worker::client::Cancel,
+) -> Result<(WorkerPotential<'a>, String), String> {
+    use reshiki_xtb_worker::{
+        client::{Limits, Session},
+        protocol::{Open, Units},
+    };
+    let (job, label, _) = native_job(structure, config)?;
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    let limits = Limits::default();
+    let (mut session, _) =
+        Session::start(&executable, limits, cancel).map_err(|e| e.to_string())?;
+    let mut open = Open {
+        numbers: job.numbers,
+        positions: job.positions,
+        units: Units::Angstrom,
+        charge: job.charge,
+        uhf: Some(job.uhf),
+        method: job.method,
+        conventions: job.conventions,
+        solvent: None,
+        scf: job.scf,
+        gfnff: None,
+        mlip: job.mlip,
+        threads: job.threads,
+        heap_bytes: limits.heap_bytes,
+    };
+    reshiki_xtb_jobs::run::open_valence(&executable, limits, &mut session, &mut open, cancel)
+        .map_err(|e| e.to_string())?;
+    Ok((WorkerPotential { session, cancel }, label))
+}
+
+fn with_classical_or_local<T>(
+    structure: &Structure,
+    config: &ComputeConfig,
+    cancel: Option<&AtomicBool>,
+    mut operation: impl FnMut(&mut dyn Potential) -> Result<T, String>,
+) -> Result<(T, String), String> {
+    if structure.cell.is_none() {
+        let first = config.force_field;
+        let other = match first {
+            ForceFieldKind::Mmff94s => ForceFieldKind::Uff,
+            ForceFieldKind::Uff => ForceFieldKind::Mmff94s,
+        };
+        for force_field in [first, other] {
+            if is_canceled(cancel) {
+                return Err("Canceled".into());
+            }
+            let req = forcefield_request(
+                structure,
+                &ComputeConfig {
+                    force_field,
+                    task: ComputeTask::SinglePoint,
+                    ..config.clone()
+                },
+            );
+            match operation(&mut ForceFieldPotential {
+                request: req,
+                cancel,
+            }) {
+                Ok(result) => {
+                    return Ok((
+                        result,
+                        format!("Native {} (COSMolKit)", force_field.label()),
+                    ));
+                }
+                Err(error) if error == "Canceled" => return Err(error),
+                Err(_) => {}
+            }
+        }
+    }
+    let mut local = LocalPotential {
+        structure: structure.clone(),
+        cancel,
+    };
+    operation(&mut local).map(|result| (result, "Local Preview (Harmonic+LJ)".into()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_best_potential<T>(
+    structure: &Structure,
+    config: &ComputeConfig,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel_flag: &AtomicBool,
+    mut operation: impl FnMut(&mut dyn Potential) -> Result<T, String>,
+) -> Result<(T, String, Option<String>), String> {
+    let periodic = structure.cell.is_some();
+    let preferred = if periodic {
+        config.periodic_mlip_model
+    } else {
+        config.molecular_mlip_model
+    };
+    let model = (reshiki_xtb_worker::MLIP_INCLUDED
+        && (!periodic || preferred.supports_periodic())
+        && preferred.installed_checkpoint().is_some())
+    .then_some(preferred)
+    .or_else(|| MlipModel::preferred_installed_native_for(periodic));
+    let mut engines = Vec::new();
+    if let Some(mlip_model) = model {
+        engines.push(ComputeConfig {
+            family: BackendFamily::Mlip,
+            mlip_model,
+            ..config.clone()
+        });
+    }
+    if !periodic && reshiki_xtb_worker::INCLUDED {
+        engines.extend(
+            [XtbMethod::Gfn2Xtb, XtbMethod::GfnFf].map(|xtb_method| ComputeConfig {
+                family: BackendFamily::Xtb,
+                xtb_method,
+                ..config.clone()
+            }),
+        );
+    }
+    let mut reasons = Vec::new();
+    for mut engine in engines {
+        if cancel.is_cancelled() || is_canceled(Some(cancel_flag)) {
+            return Err("Canceled".into());
+        }
+        engine.task = ComputeTask::GeometryOpt;
+        match open_worker(structure, &engine, cancel).and_then(|(mut potential, label)| {
+            operation(&mut potential).map(|result| (result, label))
+        }) {
+            Ok((result, label)) => {
+                return Ok((
+                    result,
+                    label,
+                    (!reasons.is_empty()).then(|| reasons.join(" · ")),
+                ));
+            }
+            Err(error) => reasons.push(format!(
+                "{}: {error}",
+                engine.target_engine_label(structure)
+            )),
+        }
+    }
+    if cancel.is_cancelled() || is_canceled(Some(cancel_flag)) {
+        return Err("Canceled".into());
+    }
+    let (result, label) = with_classical_or_local(structure, config, Some(cancel_flag), operation)?;
+    Ok((
+        result,
+        label,
+        (!reasons.is_empty()).then(|| reasons.join(" · ")),
+    ))
+}
+
+pub(in super::super) fn run_relax_after_edit(
+    structure: &Structure,
+    constraint: InternalConstraint,
+    config: &ComputeConfig,
+    #[cfg(not(target_arch = "wasm32"))] cancel: &reshiki_xtb_worker::client::Cancel,
+    #[cfg(not(target_arch = "wasm32"))] cancel_flag: &AtomicBool,
+) -> Result<CleanOutcome, String> {
+    let mut options = options_for(structure, config);
+    options.max_steps = 30;
+    options.internal_constraints = frozen_targets(structure, &[])?;
+    options
+        .internal_constraints
+        .push(constraint.at(constraint.value(structure)?));
+    let operation = |potential: &mut dyn Potential| {
+        let (frame, _) = relax_point(potential, structure, &options, || {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                cancel.is_cancelled() || is_canceled(Some(cancel_flag))
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                false
+            }
+        })?;
+        validate_clean_frame(structure, &frame, 2.5)
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let ((coords, delta_e_ev), engine_label, fallback_note) =
+        with_best_potential(structure, config, cancel, cancel_flag, operation)?;
+    #[cfg(target_arch = "wasm32")]
+    let ((coords, delta_e_ev), engine_label) =
+        with_classical_or_local(structure, config, None, operation)?;
+    #[cfg(target_arch = "wasm32")]
+    let fallback_note = None;
+
+    Ok(CleanOutcome {
+        coords,
+        engine_label,
+        delta_e_ev,
+        fallback_note,
+        internal_constraint_count: options.internal_constraints.len(),
+        held_frozen: options.fixed_atoms.len(),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(in super::super) fn run_relaxed_scan_cancellable(
+    structure: &Structure,
+    scan: &structure::InternalConstraint,
+    config: &ComputeConfig,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel_flag: &AtomicBool,
+) -> Result<super::ComputeResult, String> {
+    let (steps, increment) = scan.scan.ok_or("Select a scan constraint.")?;
+    if steps == 0 || !increment.is_finite() || increment == 0.0 {
+        return Err("A scan needs a nonzero step size and at least one increment.".into());
+    }
+    let coordinate = InternalConstraint::from_atoms(&scan.atoms)?;
+    let start = coordinate.value(structure)?;
+    let end = start + f64::from(steps) * increment;
+    let unit = match coordinate {
+        InternalConstraint::Bond { .. } => "Å",
+        _ => "°",
+    };
+    let valid = |value| match coordinate {
+        InternalConstraint::Bond { .. } => (0.4..=12.0).contains(&value),
+        InternalConstraint::Angle { .. } => (15.0..=179.5).contains(&value),
+        InternalConstraint::Dihedral { .. } => f64::is_finite(value),
+    };
+    if !(valid(start) && valid(end)) {
+        return Err(format!(
+            "Scan endpoint {end:.3} {unit} is outside the {} editing range.",
+            coordinate.label()
+        ));
+    }
+    let mut options = options_for(structure, config);
+    options.internal_constraints = frozen_targets(structure, &scan.atoms)?;
+    let canceled = || cancel.is_cancelled() || is_canceled(Some(cancel_flag));
+
+    let ((frames, converged), engine, _) =
+        with_best_potential(structure, config, cancel, cancel_flag, |potential| {
+            // Restart at the original structure if an engine fails so energies in
+            // a single profile always come from the same potential.
+            let mut work = structure.clone();
+            let mut options = options.clone();
+            let mut e0 = None;
+            let mut converged = true;
+            let mut frames = Vec::with_capacity(usize::from(steps) + 1);
+            for i in 0..=steps {
+                let value = start + f64::from(i) * increment;
+                if i > 0 && !coordinate.seed(&mut work, value, CoordMoveMode::Group) {
+                    coordinate.seed(&mut work, value, CoordMoveMode::Atom);
+                }
+                options.internal_constraints.push(coordinate.at(value));
+                let (mut frame, point_converged) =
+                    relax_point(potential, &work, &options, canceled).map_err(|err| {
+                        if err == "Canceled" {
+                            err
+                        } else {
+                            format!("Scan point {} ({value:.3} {unit}): {err}", i + 1)
+                        }
+                    })?;
+                options.internal_constraints.pop();
+                for (atom, &xyz) in work.atoms.iter_mut().zip(&frame.coords) {
+                    atom.xyz = xyz;
+                }
+                let error = coordinate.value(&work)? - value;
+                let error = if matches!(coordinate, InternalConstraint::Dihedral { .. }) {
+                    (error + 180.0).rem_euclid(360.0) - 180.0
+                } else {
+                    error
+                };
+                if error.abs() > 1e-6 {
+                    return Err(format!(
+                        "Scan point {} left the target {}. Check periodic images.",
+                        i + 1,
+                        coordinate.label()
+                    ));
+                }
+                converged &= point_converged;
+                frame.delta_e_ev = frame.energy_ev - *e0.get_or_insert(frame.energy_ev);
+                frame.scan_value = Some(value);
+                frame.scan_unit = Some(unit.into());
+                frames.push(frame);
+            }
+            Ok((frames, converged))
+        })?;
+    Ok(super::ComputeResult {
+        executed_backend: format!("{engine} · Wilson-B / SHAKE"),
+        target_engine: engine,
+        task: ComputeTask::GeometryOpt,
+        fmax_target: options.level.criteria().max_gradient * EV_PER_ANG_PER_HA_BOHR,
+        fmax_is_component: true,
+        converged,
+        active_frame: 0,
+        applied_frame: None,
+        frames,
+        modes: Vec::new(),
+        zpe_ev: None,
+        enthalpy_correction_ev: None,
+        gibbs_correction_ev: None,
+    })
+}

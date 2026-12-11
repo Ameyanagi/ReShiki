@@ -565,6 +565,7 @@ pub(super) struct Viewport<'a> {
     pub compute_result_rev: u64,
     pub preview_frame_id: Option<usize>,
     pub preview_coords: Option<&'a [[f64; 3]]>,
+    pub mode_displacement: Option<(&'a [[f64; 3]], f64)>,
     pub preview_cell: Option<Lattice>,
     pub camera: Camera3d,
     pub selection: &'a [usize],
@@ -607,12 +608,142 @@ impl Viewport<'_> {
     }
 
     fn atom_xyz(&self, idx: usize) -> Option<[f64; 3]> {
-        if let Some(coords) = self.preview_coords
-            && let Some(&p) = coords.get(idx)
-        {
-            return Some(p);
+        let position = self
+            .preview_coords
+            .and_then(|coords| coords.get(idx).copied())
+            .or_else(|| self.structure.atoms.get(idx).map(|atom| atom.xyz))?;
+        Some(
+            self.mode_displacement
+                .and_then(|(vectors, amplitude)| {
+                    vectors
+                        .get(idx)
+                        .map(|&v| add3(position, scale3(v, amplitude)))
+                })
+                .unwrap_or(position),
+        )
+    }
+
+    fn draw_pick_order(
+        &self,
+        frame: &mut Frame,
+        scene: &CachedNativeScene,
+        origin: Point,
+        scale: f32,
+        accent: Color,
+    ) {
+        const RADIUS: f32 = 8.0;
+        let size = frame.size();
+        let show_h = self.effective_show_hydrogens();
+        let visible = self
+            .structure
+            .atoms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, atom)| {
+                if !show_h && atom.element == "H" {
+                    return None;
+                }
+                let (point, radius, _) = scene.atom_screen(i, origin, scale)?;
+                let label_width = match self.label_mode {
+                    LabelMode::Indices => {
+                        (atom.element.len() + (i + 1).ilog10() as usize + 1) as f32 * 5.0
+                    }
+                    LabelMode::Elements | LabelMode::Heteroatoms => 12.0,
+                    LabelMode::None => 0.0,
+                };
+                Some((point, radius.max(label_width)))
+            })
+            .collect::<Vec<_>>();
+        let mut badges: Vec<Point> = Vec::with_capacity(self.selection.len());
+        for (order, &index) in self.selection.iter().enumerate() {
+            if !show_h
+                && self
+                    .structure
+                    .atoms
+                    .get(index)
+                    .is_some_and(|atom| atom.element == "H")
+            {
+                continue;
+            }
+            let Some((center, radius, _)) = scene.atom_screen(index, origin, scale) else {
+                continue;
+            };
+            if center.x + radius < 0.0
+                || center.x - radius > size.width
+                || center.y + radius < 0.0
+                || center.y - radius > size.height
+            {
+                continue;
+            }
+
+            let mut best = None;
+            for distance in [radius.max(20.0) + 10.0, radius.max(20.0) + 25.0] {
+                for (x, y) in [
+                    (1., -1.),
+                    (-1., -1.),
+                    (1., 1.),
+                    (-1., 1.),
+                    (0., -1.),
+                    (0., 1.),
+                    (1., 0.),
+                    (-1., 0.),
+                ] {
+                    let diagonal = if x != 0. && y != 0. {
+                        std::f32::consts::FRAC_1_SQRT_2
+                    } else {
+                        1.0
+                    };
+                    let point = Point::new(
+                        center.x + x * diagonal * distance,
+                        center.y + y * diagonal * distance,
+                    );
+                    if point.x < RADIUS
+                        || point.x > size.width - RADIUS
+                        || point.y < RADIUS
+                        || point.y > size.height - RADIUS
+                    {
+                        continue;
+                    }
+                    let overlap = visible
+                        .iter()
+                        .map(|(atom, r)| (r + RADIUS + 2.0 - point.distance(*atom)).max(0.0))
+                        .chain(badges.iter().map(|badge| {
+                            4.0 * (2.0 * RADIUS + 3.0 - point.distance(*badge)).max(0.0)
+                        }))
+                        .sum::<f32>();
+                    if best.is_none_or(|(_, score)| overlap < score) {
+                        best = Some((point, overlap));
+                    }
+                }
+            }
+            let Some((point, _)) = best else { continue };
+            badges.push(point);
+            let ink = if accent.r * 0.21 + accent.g * 0.72 + accent.b * 0.07 > 0.55 {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            };
+            frame.fill(&Path::circle(point, RADIUS), accent);
+            frame.stroke(
+                &Path::circle(point, RADIUS),
+                Stroke::default()
+                    .with_width(1.0)
+                    .with_color(Color { a: 0.6, ..ink }),
+            );
+            frame.fill_text(Text {
+                content: (order + 1).to_string(),
+                position: point,
+                color: ink,
+                size: iced::Pixels(11.0),
+                font: iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..iced::Font::with_name(reshiki::style::ui_font_family())
+                },
+                align_x: iced::alignment::Horizontal::Center.into(),
+                align_y: iced::alignment::Vertical::Center,
+                ..Text::default()
+            });
         }
-        self.structure.atoms.get(idx).map(|a| a.xyz)
     }
 
     fn scene_key(&self, turning: bool) -> u64 {
@@ -623,6 +754,7 @@ impl Viewport<'_> {
         self.compute_result_rev.hash(&mut h);
         self.preview_frame_id.hash(&mut h);
         self.preview_coords.is_some().hash(&mut h);
+        self.mode_displacement.is_some().hash(&mut h);
         self.preview_cell.is_some().hash(&mut h);
         for v in self.camera.rotation {
             v.to_bits().hash(&mut h);
@@ -651,8 +783,16 @@ impl Viewport<'_> {
         {
             return Some(cached.clone());
         }
+        let displaced_coords = self.mode_displacement.map(|_| {
+            self.structure
+                .atoms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, _)| self.atom_xyz(i))
+                .collect::<Vec<_>>()
+        });
         let opts = RenderSceneOptions {
-            coords_override: self.preview_coords,
+            coords_override: displaced_coords.as_deref().or(self.preview_coords),
             cell_override: self.preview_cell,
             rotation: self.camera.rotation,
             repeat: self.repeat,
@@ -1686,6 +1826,10 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                     accent,
                     dark,
                 );
+            }
+
+            if (2..=4).contains(&self.selection.len()) {
+                self.draw_pick_order(&mut frame, &scene, origin, px_per_unit, accent);
             }
 
             // Bond rubber-band line from bond anchor to cursor.

@@ -1350,6 +1350,7 @@ fn rejected_short_diis_step_retries_rfo_at_the_radius_floor() {
     let mut eval = Evaluator {
         potential: &mut p,
         coords: Coordinates::new(&[1, 1], &[0.; 6], &[0]).unwrap(),
+        constraints: Constraints::new(&[], 2).unwrap(),
         accuracy: Accuracy::Normal,
         count: 0,
         hessian_count: 0,
