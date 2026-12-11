@@ -480,21 +480,57 @@ pub(crate) fn step_positions(
     }
 }
 
+/// A Summary row: numbers right-align under each other, prose reads from
+/// the left, and a conversion such as "49.02 kcal/mol" sits quietly below.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SummaryRow {
+    pub label: String,
+    pub value: String,
+    pub secondary: Option<String>,
+    pub numeric: bool,
+}
+
+impl SummaryRow {
+    fn number(label: impl Into<String>, value: String) -> Self {
+        Self {
+            label: label.into(),
+            value,
+            secondary: None,
+            numeric: true,
+        }
+    }
+
+    fn text(label: impl Into<String>, value: String) -> Self {
+        Self {
+            numeric: false,
+            ..Self::number(label, value)
+        }
+    }
+
+    /// "value (secondary)", for copying and saving.
+    pub(crate) fn joined(&self) -> String {
+        match &self.secondary {
+            Some(secondary) => format!("{} ({secondary})", self.value),
+            None => self.value.clone(),
+        }
+    }
+}
+
 /// Energy, gap and dipole, when reported.
-pub(super) fn key_numbers(
-    result: &CalcResult,
-    info: Option<&RunInfo>,
-) -> Vec<(&'static str, String)> {
+pub(super) fn key_numbers(result: &CalcResult, info: Option<&RunInfo>) -> Vec<SummaryRow> {
     let mut numbers = Vec::new();
     if let Some(energy) = result.energy_hartree {
-        numbers.push(("Energy", format!("{} Eh", signed(energy, 6))));
+        numbers.push(SummaryRow::number(
+            "Energy",
+            format!("{} Eh", signed(energy, 6)),
+        ));
     }
     if let Some(gap) = gap_ev(result, info) {
-        numbers.push(("Gap", format!("{gap:.2} eV")));
+        numbers.push(SummaryRow::number("Gap", format!("{gap:.2} eV")));
     }
     if let Some(dipole) = result.dipole_e_bohr {
         let debye = dipole.iter().map(|x| x * x).sum::<f64>().sqrt() * DEBYE_PER_E_BOHR;
-        numbers.push(("Dipole", format!("{debye:.2} D")));
+        numbers.push(SummaryRow::number("Dipole", format!("{debye:.2} D")));
     }
     numbers
 }
@@ -508,16 +544,16 @@ pub(crate) fn summary_rows(
 ) -> Vec<(String, String)> {
     let mut rows: Vec<_> = key_numbers(result, info)
         .into_iter()
-        .map(|(label, value)| {
-            let label = match label {
-                "Energy" => "Total energy",
-                "Gap" => "HOMO–LUMO gap",
-                _ => label,
+        .chain(summary_grid_rows(result, input, output))
+        .map(|row| {
+            let label = match row.label.as_str() {
+                "Energy" => "Total energy".into(),
+                "Gap" => "HOMO–LUMO gap".into(),
+                _ => row.label.clone(),
             };
-            (label.into(), value)
+            (label, row.joined())
         })
         .collect();
-    rows.extend(summary_grid_rows(result, input, output));
     if let Some(run) = result.run.as_ref().filter(|run| run.seconds > 0.) {
         rows.push((
             "Run time".into(),
@@ -541,7 +577,7 @@ pub(super) fn summary_grid_rows(
     result: &CalcResult,
     input: &Frame,
     output: &Frame,
-) -> Vec<(String, String)> {
+) -> Vec<SummaryRow> {
     let mut rows = Vec::new();
     if let Some(charges) = result.charges.first() {
         let scheme = format!("{:?}", charges.scheme);
@@ -561,8 +597,8 @@ pub(super) fn summary_grid_rows(
                 });
             format!("{} to {}", signed_charge(low, 3), signed_charge(high, 3))
         };
-        rows.push((
-            "Charges".into(),
+        rows.push(SummaryRow::text(
+            "Charges",
             format!("{text} ({})", scheme.to_lowercase()),
         ));
     }
@@ -574,9 +610,9 @@ pub(super) fn summary_grid_rows(
         if let Some(rmsd) = rmsd(&input.positions_angstrom, &output.positions_angstrom) {
             outcome.push_str(&format!(" · RMSD from start {rmsd:.2} Å"));
         }
-        rows.push(("Optimization".into(), outcome));
+        rows.push(SummaryRow::text("Optimization", outcome));
         if let Some(warning) = structure_warning(result, input, output) {
-            rows.push(("Connectivity".into(), warning));
+            rows.push(SummaryRow::text("Connectivity", warning));
         }
     }
     if result.task == Task::Conformers {
@@ -591,13 +627,13 @@ pub(super) fn summary_grid_rows(
         if kept > 1 {
             text.push_str(" · see the Conformers tab");
         }
-        rows.push(("Conformers".into(), text));
+        rows.push(SummaryRow::text("Conformers", text));
     }
     let gradient = &result.gradient_hartree_per_bohr;
     if !gradient.is_empty() {
         let rms = (gradient.iter().map(|g| g * g).sum::<f64>() / gradient.len() as f64).sqrt();
-        rows.push((
-            "RMS gradient".into(),
+        rows.push(SummaryRow::number(
+            "RMS gradient",
             format!("{} Eh/bohr", scientific(rms)),
         ));
     }
@@ -616,35 +652,31 @@ pub(super) fn summary_grid_rows(
         } else {
             "No vibrational modes".into()
         };
-        rows.push(("Frequencies".into(), summary));
+        rows.push(SummaryRow::text("Frequencies", summary));
     }
     if let Some(thermo) = &result.thermo {
         let zpve = thermo.zero_point_energy_hartree;
-        rows.push((
-            "ZPVE".into(),
-            format!(
-                "{} Eh ({} kcal/mol)",
-                signed(zpve, 6),
-                signed(zpve * KCAL_PER_HARTREE, 2)
-            ),
-        ));
+        rows.push(SummaryRow {
+            secondary: Some(format!("{} kcal/mol", signed(zpve * KCAL_PER_HARTREE, 2))),
+            ..SummaryRow::number("ZPVE", format!("{} Eh", signed(zpve, 6)))
+        });
         if let Some(energy) = result.energy_hartree {
             for (quantity, correction) in [
                 ("H", thermo.enthalpy_correction_hartree),
                 ("G", thermo.gibbs_correction_hartree),
             ] {
-                rows.push((
+                rows.push(SummaryRow::number(
                     format!("{quantity} ({:.2} K)", thermo.temperature_k),
                     format!("{} Eh", signed(energy + correction, 6)),
                 ));
             }
         }
         if let Some(group) = &thermo.point_group {
-            rows.push(("Point group".into(), point_group(group)));
+            rows.push(SummaryRow::text("Point group", point_group(group)));
         }
     }
-    rows.push((
-        "Molecule".into(),
+    rows.push(SummaryRow::text(
+        "Molecule",
         format!(
             "{} · {} atoms",
             super::state::display_formula(&output.numbers),

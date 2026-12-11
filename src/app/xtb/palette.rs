@@ -53,11 +53,25 @@ pub(crate) enum Action {
     Recalculate,
     RecalculateMolecule,
     KeepFull(bool),
-    StorageDetails(bool),
+    /// Open one of the small popups, or close it.
+    Details(Option<Details>),
     /// Save as `name` after the large-results question.
     SaveNamed(String),
     /// From a placed figure's Properties back to the result tab it came from.
     BackToResults,
+}
+
+/// The palette's small popups, one open at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Details {
+    Storage,
+    /// The semi-empirical caveat behind the headline's "i".
+    Limitations,
+}
+
+/// The same objects, in any order.
+fn same(members: &[u64], selected: &[u64]) -> bool {
+    members.len() == selected.len() && members.iter().all(|id| selected.contains(id))
 }
 
 /// Which reaction paths a pick considers.
@@ -121,7 +135,7 @@ pub(crate) struct Palette {
     status: Option<(StatusKind, String)>,
     /// Save already checked whether this document's large results can shrink.
     size_checked: bool,
-    storage_details: bool,
+    details: Option<Details>,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     /// The path headline this palette last wrote to the status line: the tag that
@@ -133,8 +147,16 @@ pub(crate) struct Palette {
     /// The reaction and its species calculation level, if the overview has one.
     pub(super) reaction_energy: Option<(u64, Option<Level>)>,
     /// A figure placed from the inspector's results took the selection, and
-    /// Properties with it: its IDs, and the result and tab it came from.
-    placed_from: Option<(Vec<u64>, Weak<CalcResult>, View)>,
+    /// Properties with it: the figure, and the result and tab it came from.
+    placed_from: Option<(Placed, Weak<CalcResult>, View)>,
+}
+
+/// A placed figure as the selection holds it. A spectrum's group keeps its
+/// ID when an edit rebuilds the members, and through Undo and Redo.
+#[derive(Debug)]
+enum Placed {
+    Group(u64),
+    Objects(Vec<u64>),
 }
 
 struct Step {
@@ -625,19 +647,35 @@ impl App {
     /// After a placed figure took the selection: Properties offers the way
     /// back while it stays selected.
     pub(in crate::app) fn xtb_placed_from(&mut self, from: Option<(Weak<CalcResult>, View)>) {
+        let selected = &self.tab.selected;
+        let placed = match self
+            .tab
+            .doc
+            .groups
+            .iter()
+            .find(|g| same(&g.members, selected))
+        {
+            Some(group) => Placed::Group(group.id),
+            None => Placed::Objects(selected.clone()),
+        };
         self.tab.xtb.palette.placed_from = from
             .filter(|_| self.inspector_tab == crate::app::InspectorTab::Properties)
-            .map(|(result, view)| (self.tab.selected.clone(), result, view));
+            .map(|(result, view)| (placed, result, view));
     }
 
     /// The result to go back to from the selected placed figure, while the
     /// drawing still holds it.
-    fn xtb_back_target(&self) -> Option<(Arc<CalcResult>, View)> {
-        let (ids, result, view) = self.tab.xtb.palette.placed_from.as_ref()?;
+    pub(in crate::app) fn xtb_back_target(&self) -> Option<(Arc<CalcResult>, View)> {
+        let (placed, result, view) = self.tab.xtb.palette.placed_from.as_ref()?;
+        let selected = &self.tab.selected;
+        let held = match placed {
+            Placed::Group(id) => (self.tab.doc.groups.iter())
+                .any(|group| group.id == *id && same(&group.members, selected)),
+            Placed::Objects(ids) => ids == selected,
+        };
         let result = result.upgrade()?;
-        (*ids == self.tab.selected
-            && (self.tab.doc.science.results.iter()).any(|s| Arc::ptr_eq(&s.result, &result)))
-        .then_some((result, *view))
+        (held && (self.tab.doc.science.results.iter()).any(|s| Arc::ptr_eq(&s.result, &result)))
+            .then_some((result, *view))
     }
 
     /// "← Back to calculation results", atop the placed figure's Properties.
@@ -1231,8 +1269,8 @@ impl App {
         if !matches!(action, Action::HoverBond(..)) {
             self.tab.xtb.palette.hovered_bond = None;
         }
-        if !matches!(action, Action::StorageDetails(_) | Action::HoverBond(..)) {
-            self.tab.xtb.palette.storage_details = false;
+        if !matches!(action, Action::Details(_) | Action::HoverBond(..)) {
+            self.tab.xtb.palette.details = None;
         }
         match action {
             Action::HoverBond(bond, entered) => self.xtb_hover_result_bond(bond, entered),
@@ -1477,7 +1515,7 @@ impl App {
                     return self.xtb_recalculate();
                 }
             }
-            Action::StorageDetails(open) => self.tab.xtb.palette.storage_details = open,
+            Action::Details(open) => self.tab.xtb.palette.details = open,
             Action::BackToResults => {
                 if let Some((result, view)) = self.xtb_back_target() {
                     self.xtb_open_view(&result, view);
@@ -1937,7 +1975,7 @@ impl App {
 mod hover;
 pub(crate) use hover::BondHover;
 mod sizing;
-pub(super) use sizing::{dock_height, path_dock_height};
+pub(in crate::app) use sizing::{dock_height, path_dock_height};
 mod status;
 mod view;
 

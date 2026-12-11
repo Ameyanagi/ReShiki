@@ -479,3 +479,42 @@ async fn caption_copy_reports_the_clipboard_result() {
     assert!(!app.error && !app.copy_as_busy);
     assert_eq!(app.tab.history.frames(), 0);
 }
+
+/// Edits rebuild a placed spectrum's members; the figure keeps its group,
+/// so "Back to calculation results" stays with it through Undo and Redo.
+#[test]
+fn a_spectrum_placed_from_vibrations_leads_back_through_edits_and_undo() {
+    use crate::app::xtb::{Action as XtbAction, View, vibrations};
+    let mut app = crate::app::xtb::vibrations::tests::opened();
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    let _ = app.update(Message::Xtb(XtbAction::Vibrations(
+        vibrations::Action::PlaceSpectrum,
+    )));
+    assert_eq!(app.inspector_tab, crate::app::InspectorTab::Properties);
+    let back = |app: &App| app.xtb_back_target().map(|(_, view)| view);
+    assert_eq!(back(&app), Some(View::Vibrations));
+    let placed = app.tab.selected.clone();
+    for edit in [Edit::Y(YAxis::Absorbance), Edit::Fwhm(32.)] {
+        let key = target(&app);
+        send(&mut app, Action::Edit(key, edit));
+        assert_ne!(app.tab.selected, placed, "{edit:?} rebuilt the members");
+        assert_eq!(back(&app), Some(View::Vibrations), "after {edit:?}");
+    }
+    let group = app.selected_ir_figure().unwrap().1.id;
+    let members = |app: &App| {
+        let group = app.tab.doc.groups.iter().find(|g| g.id == group);
+        group.expect("the figure's group").members.clone()
+    };
+    // Undo and Redo bring back other members; selecting the figure leads back.
+    for message in [Message::Undo, Message::Redo] {
+        let _ = app.update(message.clone());
+        let figure = members(&app);
+        app.set_selection(figure);
+        assert_eq!(back(&app), Some(View::Vibrations), "after {message:?}");
+    }
+    // Selecting something else hides the way back.
+    let atom = app.tab.doc.atoms[0].id;
+    app.set_selection(vec![atom]);
+    assert_eq!(back(&app), None);
+}

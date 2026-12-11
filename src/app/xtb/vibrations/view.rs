@@ -177,15 +177,18 @@ impl App {
 
     /// What the Vibrations tab pins below its scroll area: why nothing
     /// moves, when nothing can, the arrows and amplitude, then playback.
+    /// Arrows, amplitude and the transport, pinned under the tab's body; the
+    /// short, wide bottom dock keeps the settings on one row.
     pub(in crate::app::xtb) fn xtb_vibration_transport<'a>(
         &'a self,
         shown: &Shown<'a>,
+        inspector: bool,
     ) -> Element<'a, Message> {
         let settings = &self.tab.xtb.vibrations;
         let result = &shown.stored.result;
         let modes = self.xtb_modes(result).is_some();
         let model_matches = self.xtb_vibration_model_matches(shown);
-        let live = modes && !shown.stale && model_matches;
+        let live = self.xtb_vibrations_animatable(shown);
         let mut pinned = column![].spacing(6);
         // Why nothing moves, when nothing can.
         let note = if shown.stale {
@@ -223,30 +226,34 @@ impl App {
             hover_hint(place, "Turn on Show arrows first", tooltip::Position::Top).into()
         };
         let amplitude = settings.amplitude;
-        pinned = pinned
-            .push(
-                row![
-                    accessible_checkbox(
-                        "xtb-vibration-arrows",
-                        "Show arrows",
-                        settings.arrows,
-                        live.then(|| Action::Arrows(!settings.arrows).into()),
-                    ),
-                    place,
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center)
-                .wrap()
-                .vertical_spacing(4),
+        let arrows = row![
+            accessible_checkbox(
+                "xtb-vibration-arrows",
+                "Show arrows",
+                settings.arrows,
+                live.then(|| Action::Arrows(!settings.arrows).into()),
+            ),
+            place,
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+        let amplitude = labelled_slider(
+            "xtb-vibration-amplitude-track",
+            "Amplitude",
+            format!("{amplitude:.2} Å"),
+            move || slider(0.1..=0.6, amplitude, |v| Action::Amplitude(v).into()).step(0.05_f32),
+        );
+        pinned = if inspector {
+            pinned
+                .push(arrows.wrap().vertical_spacing(4))
+                .push(amplitude)
+        } else {
+            pinned.push(
+                row![arrows, amplitude]
+                    .spacing(16)
+                    .align_y(Alignment::Center),
             )
-            .push(labelled_slider(
-                "xtb-vibration-amplitude-track",
-                "Amplitude",
-                format!("{amplitude:.2} Å"),
-                move || {
-                    slider(0.1..=0.6, amplitude, |v| Action::Amplitude(v).into()).step(0.05_f32)
-                },
-            ));
+        };
         let vibrations = result.vibrations.as_ref();
         let count = vibrations.map_or(0, |v| v.frequencies_cm1.len());
         let mode = self.xtb_mode(count);
@@ -275,7 +282,7 @@ impl App {
         actions.push(crate::app::gif_export::button(
             "xtb-vibration-export-gif",
             crate::app::gif_export::Action::OpenMode,
-            live && animation.is_some(),
+            live,
         ));
         let transport = Transport {
             id: "xtb-vibration",

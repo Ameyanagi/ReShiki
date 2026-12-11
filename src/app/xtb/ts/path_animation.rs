@@ -268,13 +268,18 @@ impl App {
 
     /// "Place animation" in the Path tab: one object linked to the shown path.
     pub(super) fn xtb_place_path_animation(&mut self) {
-        let Some(shown) = self.xtb_shown().filter(|s| !s.stale) else {
+        let Some(shown) = self.xtb_shown() else {
             return;
         };
         let result = shown.stored.result.clone();
         let attachment = shown.stored.attachment;
-        let Some(path) = irc::saved(&result).filter(|p| p.has_frames() && p.steps() > 0) else {
-            self.status = "This path has no saved frames to animate".into();
+        let (ready, stale) = (irc::animatable(&shown).is_some(), shown.stale);
+        let Some(path) = irc::saved(&result).filter(|_| ready) else {
+            self.status = if stale {
+                "The drawing changed after this path was calculated".into()
+            } else {
+                "This path has no saved frames to animate".into()
+            };
             return;
         };
         let reference = super::optimized_reactant_energy(&result);

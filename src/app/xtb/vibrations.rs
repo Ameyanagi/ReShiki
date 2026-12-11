@@ -450,13 +450,37 @@ impl App {
             })
     }
 
+    /// The shown result's selected mode can move the 3D model: Play, Export's
+    /// "Export animation…" and the export itself all ask this.
+    pub(in crate::app::xtb) fn xtb_vibrations_animatable(&self, shown: &Shown<'_>) -> bool {
+        self.tab.xtb.run.is_none()
+            && self.xtb_step_preview().is_none()
+            && !shown.stale
+            && self.xtb_modes(&shown.stored.result).is_some()
+            && self.xtb_vibration_model_matches(shown)
+    }
+
+    /// The selected mode's frames, made for the export, so it opens from any
+    /// tab: the Vibrations tab need not be in view.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app) fn xtb_vibration_gif_source(
         &self,
     ) -> Option<crate::app::gif_export::Source> {
         use crate::app::gif_export::{Motion, Source};
-        let animation = self.xtb_current_animation()?;
-        let shown = self.xtb_shown()?;
+        let shown = self
+            .xtb_shown()
+            .filter(|shown| self.xtb_vibrations_animatable(shown))?;
+        let result = &shown.stored.result;
+        let count = result.vibrations.as_ref()?.frequencies_cm1.len();
+        let settings = &self.tab.xtb.vibrations;
+        let key = Key {
+            mode: self.xtb_mode(count),
+            amplitude: settings.amplitude,
+            arrows: settings.arrows,
+            revision: (self.tab.file_epoch, self.tab.revision),
+        };
+        let mode = vector(self.xtb_modes(result)?, shown.frame, key.mode)?;
+        let animation = self.xtb_mode_frames(&shown, mode, key, 0.)?;
         let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
         let name = reshiki::molecule_names::label(&self.tab.doc, &atoms)
             .map(|label| label.text.clone())
@@ -1243,7 +1267,7 @@ impl App {
         }
     }
 
-    fn xtb_ir_figure(&self) -> Option<(Shown<'_>, IrFigure)> {
+    pub(in crate::app::xtb) fn xtb_ir_figure(&self) -> Option<(Shown<'_>, IrFigure)> {
         let shown = self.xtb_shown()?;
         let result = &shown.stored.result;
         let settings = &self.tab.xtb.vibrations;

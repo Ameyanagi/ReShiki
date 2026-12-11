@@ -1,7 +1,7 @@
 //! Properties for a placed IR figure; every edit applies as it is made.
 use super::*;
 use crate::app::widgets::{Fit, NumberField, Segment, SpectrumEditor, segmented};
-use crate::app::workspace::{accessible_checkbox, accessible_command, section};
+use crate::app::workspace::{accessible_checkbox, accessible_command, muted_text, section};
 use crate::app::xtb::vibrations::{FWHM_SLIDER, band_shape};
 use iced::widget::{column, row, text, toggler};
 use iced::{Alignment, Element, Length};
@@ -44,8 +44,9 @@ impl App {
                 ],
                 Edit::Frame,
             ),
+            // A limit: weak or crowded peaks stay unlabeled.
             row![
-                text("Peak labels").size(11).width(Length::Fill),
+                text("Max peak labels").size(11).width(Length::Fill),
                 accessible_command("ir-figure-labels-less", "Fewer peak labels", "−")
                     .padding([3, 8])
                     .on_press_maybe((figure.labels > 0).then(|| {
@@ -72,6 +73,17 @@ impl App {
             ),
         ]
         .spacing(9);
+        let labeled = self.tab.ir_figure.peaks.len();
+        if labeled < usize::from(figure.labels) {
+            body = body.push(
+                text(format!(
+                    "{labeled} of up to {} labeled: the other peaks are too weak or crowded.",
+                    figure.labels
+                ))
+                .size(11)
+                .style(muted_text),
+            );
+        }
         for &(key, printed) in &self.tab.ir_figure.peaks {
             let visible = !figure.hidden_labels.contains(&key);
             let label = format!("{printed} cm⁻¹");

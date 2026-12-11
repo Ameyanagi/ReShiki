@@ -123,6 +123,8 @@ fn encode(
             let mut rgba = render(i, index)?;
             quantize(options, &mut rgba)
         })?;
+        // A reused geometry still takes this slot's own delay.
+        frame.delay = delay(i, options.fps);
         if work.state.load(Relaxed) == CANCELED {
             return Ok(None);
         }
@@ -145,12 +147,21 @@ fn quantize(options: Options, rgba: &mut [u8]) -> Result<gif::Frame<'static>, St
         }
     }
     let mut frame = gif::Frame::from_rgba_speed(side, side, rgba, 20);
-    // GIF delays are whole centiseconds.
-    frame.delay = (100. / options.fps as f32).round() as u16;
     if options.background == super::Background::Transparent {
         frame.dispose = gif::DisposalMethod::Background;
     }
     Ok(frame)
+}
+
+/// The playing time of `frames` at `fps`, in the whole centiseconds GIF
+/// delays use: the running time rounds, so 15 frames at 15 fps last 1.00 s.
+pub(super) fn centiseconds(frames: usize, fps: usize) -> usize {
+    (200 * frames + fps) / (2 * fps)
+}
+
+/// Output frame `i`'s delay: 7, 6, 7 … at 15 fps; 3, 4, 3 … at 30 fps.
+fn delay(i: usize, fps: usize) -> u16 {
+    (centiseconds(i + 1, fps) - centiseconds(i, fps)) as u16
 }
 
 fn encoding_error(error: gif::EncodingError) -> String {
@@ -247,16 +258,32 @@ mod tests {
     }
 
     #[test]
-    fn the_chosen_frame_rate_sets_the_gif_delay() {
-        for (fps, delay) in [(15, 7), (20, 5), (30, 3)] {
+    fn gif_delays_add_up_to_the_advertised_time_at_every_rate() {
+        for (fps, first) in [(15, [7, 6, 7]), (20, [5, 5, 5]), (30, [3, 4, 3])] {
             let options = Options { fps, ..SMALL };
-            let bytes = encode(options, PlaybackMode::Loop, &[0], &Work::default(), pixels)
-                .unwrap()
-                .unwrap();
+            // Two seconds over two geometries: reused frames get their own delays.
+            let sequence: Vec<_> = (0..2 * fps).map(|i| i % 2).collect();
+            let bytes = encode(
+                options,
+                PlaybackMode::Loop,
+                &sequence,
+                &Work::default(),
+                pixels,
+            )
+            .unwrap()
+            .unwrap();
             let mut decoded = gif::DecodeOptions::new()
                 .read_info(bytes.as_slice())
                 .unwrap();
-            assert_eq!(decoded.read_next_frame().unwrap().unwrap().delay, delay);
+            let mut delays = vec![];
+            while let Some(frame) = decoded.read_next_frame().unwrap() {
+                delays.push(frame.delay);
+            }
+            assert_eq!(delays.len(), sequence.len());
+            assert_eq!(delays[..3], first, "{fps} fps");
+            let total: u16 = delays.iter().sum();
+            assert_eq!(total, 200, "{fps} fps");
+            assert_eq!(centiseconds(sequence.len(), fps), 200);
         }
     }
 

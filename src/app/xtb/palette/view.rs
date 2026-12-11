@@ -23,8 +23,6 @@ const CONFORMER_FOOTER_WRAP_WIDTH: f32 = 900.;
 /// Failure details and the previous result scroll within this height.
 const DETAILS_HEIGHT: f32 = 150.;
 const LABEL_WIDTH: f32 = 130.;
-/// Room for a right-aligned key number such as "-5.070544 Eh".
-const METRIC_WIDTH: f32 = 104.;
 
 /// The selected tab can be absent from another molecule's result.
 pub(super) fn effective_view(selected: View, available: &[View]) -> View {
@@ -126,16 +124,18 @@ fn result_tabs(views: Vec<View>, view: View) -> Element<'static, Message> {
 }
 
 /// The outcome and method under the title; the semi-empirical caveat waits
-/// behind a small "i" badge.
-fn subtitle<'a>(shown: &Shown<'_>, caveat: Option<String>) -> Element<'a, Message> {
+/// behind a small "i" badge, which Tab reaches and Enter opens.
+fn subtitle<'a>(shown: &Shown<'_>, caveat: Option<String>, open: bool) -> Element<'a, Message> {
     let headline = text(results::headline(&shown.stored.result, shown.frame))
         .size(12)
         .style(muted_text)
+        .width(Length::Fill)
         .wrapping(text::Wrapping::WordOrGlyph);
     row![headline]
         .push(caveat.map(|caveat| {
-            // ASCII in a ring: every bundled interface font draws it.
-            let badge = container(text("i").size(10).style(muted_text))
+            // ASCII in a ring: every bundled interface font draws it. A fixed
+            // size, so a wrapping headline never squeezes the ring.
+            let ring = container(text("i").size(10).style(muted_text))
                 .center(14)
                 .style(|theme: &Theme| container::Style {
                     border: iced::Border {
@@ -145,10 +145,34 @@ fn subtitle<'a>(shown: &Shown<'_>, caveat: Option<String>) -> Element<'a, Messag
                     },
                     ..Default::default()
                 });
-            hover_hint(badge, caveat, tooltip::Position::Bottom)
+            let badge = reshiki::accessibility::button(
+                "xtb-method-limitations",
+                "Method limitations",
+                ring,
+            )
+            .width(16)
+            .height(16)
+            .padding(1)
+            .value(caveat.clone())
+            .expanded(open)
+            .style(|_, _| button::Style::default())
+            .on_press(Action::Details((!open).then_some(super::Details::Limitations)).into());
+            let popup = open.then(|| {
+                container(text(caveat.clone()).size(12))
+                    .width(260)
+                    .padding(10)
+                    .style(crate::app::color_popover::surface)
+                    .into()
+            });
+            let badge: Element<'a, Message> = if open {
+                badge.into()
+            } else {
+                hover_hint(badge, caveat, tooltip::Position::Bottom).into()
+            };
+            Element::new(popover(badge, popup, Action::Details(None).into()).align_end())
         }))
         .spacing(4)
-        .align_y(Alignment::Center)
+        .align_y(Alignment::Start)
         .into()
 }
 
@@ -228,7 +252,10 @@ impl App {
                 && self.xtb_uv_vis_stacks_in_dock();
             Length::Fixed(if tall_uv_vis {
                 super::sizing::stacked_spectrum_dock_height(self.window_size.height)
-            } else if view == View::Path || self.xtb_scheme_palette_visible() {
+            } else if matches!(view, View::Path | View::Vibrations)
+                || self.xtb_scheme_palette_visible()
+            {
+                // A pinned transport sits under these bodies.
                 super::sizing::path_dock_height(self.window_size.height)
             } else {
                 super::sizing::dock_height(self.window_size.height)
@@ -474,7 +501,8 @@ impl App {
             caveat => (None, caveat),
         };
         // The Path tab draws its own outcome.
-        let subtitle = (view != View::Path).then(|| subtitle(&shown, hint));
+        let limitations = palette.details == Some(super::Details::Limitations);
+        let subtitle = (view != View::Path).then(|| subtitle(&shown, hint, limitations));
         let header = self.xtb_palette_header(title, subtitle, views, view, inspector);
         if !inspector && palette.collapsed {
             return Some((header, None));
@@ -525,7 +553,7 @@ impl App {
         let body = match view {
             View::Reaction | View::Summary => summary(&shown, inspector, false),
             View::Vibrations => {
-                transport = Some(self.xtb_vibration_transport(&shown));
+                transport = Some(self.xtb_vibration_transport(&shown, inspector));
                 self.xtb_vibrations(&shown, inspector)
             }
             View::UvVis => self.xtb_uv_vis(&shown, inspector),
@@ -726,10 +754,11 @@ impl App {
     }
 
     /// The current result's figures for Add's "From calculations", placed
-    /// by the same messages as their Results tabs.
+    /// by the same messages as their Results tabs and ready by the same tests:
+    /// one that cannot act now has no message.
     pub(in crate::app) fn xtb_calculated_figures(
         &self,
-    ) -> Vec<(&'static str, &'static str, Message)> {
+    ) -> Vec<(&'static str, &'static str, Option<Message>)> {
         use super::super::{esp, orbitals, ts, uv_vis, vibrations};
         let Some(shown) = self.xtb_shown() else {
             return Vec::new();
@@ -737,81 +766,110 @@ impl App {
         let result = &shown.stored.result;
         let views = View::available(result);
         let mut figures = Vec::new();
+        let mut offer = |id, label, ready: bool, message: Message| {
+            figures.push((id, label, ready.then_some(message)));
+        };
         if let Some(arrow) = shown.arrow {
-            figures.push((
+            offer(
                 "add-calc-energy-profile",
                 "Energy profile",
+                !shown.stale,
                 ts::Action::PlaceEnergyProfile(Some(arrow)).into(),
-            ));
+            );
         }
         if views.contains(&View::Orbitals) {
-            figures.push((
+            let target = self.xtb_orbital_target();
+            let ready = |test: fn(&Self, &orbitals::Target) -> bool| {
+                target.as_ref().is_some_and(|target| test(self, target))
+            };
+            // A placed diagram is selected again.
+            let diagram = target.as_ref().is_some_and(|t| t.diagram.is_some());
+            offer(
                 "add-calc-mo-diagram",
                 "MO diagram",
+                diagram || ready(Self::xtb_orbital_frontier_ready),
                 orbitals::Action::PlaceDiagram {
                     for_selection: false,
                 }
                 .into(),
-            ));
-            figures.push((
+            );
+            offer(
                 "add-calc-frontier",
                 "HOMO + LUMO panels",
+                ready(Self::xtb_frontier_placeable),
                 orbitals::Action::PlaceFrontier.into(),
-            ));
+            );
         }
         if views.contains(&View::Vibrations) {
-            figures.push((
+            offer(
                 "add-calc-ir",
                 "IR spectrum",
+                self.xtb_ir_figure().is_some(),
                 vibrations::Action::PlaceSpectrum.into(),
-            ));
+            );
         }
         if views.contains(&View::UvVis) {
-            figures.push((
+            offer(
                 "add-calc-uv-vis",
                 "UV-Vis spectrum",
+                self.xtb_uv_figure().is_some(),
                 uv_vis::Action::Place.into(),
-            ));
+            );
         }
+        // Its target also says whether the result has an ESP at all.
         if self.xtb_esp_placed(&shown).is_none() && self.xtb_esp_target(&shown).is_ok() {
-            figures.push(("add-calc-esp", "ESP surface", esp::Action::Toggle.into()));
+            offer(
+                "add-calc-esp",
+                "ESP surface",
+                true,
+                esp::Action::Toggle.into(),
+            );
         }
         if ts::irc::saved(result).is_some_and(|path| path.has_frames()) {
-            figures.push((
+            offer(
                 "add-calc-path-animation",
                 "Path animation",
+                ts::irc::animatable(&shown).is_some(),
                 ts::Action::Animation(ts::path_animation::Action::Place).into(),
-            ));
+            );
         }
         figures
     }
 
     /// Export's "Calculation & animation" shortcuts, through the Results'
-    /// own messages: the animation in view, then the result's data file.
+    /// own messages: the animation that can play now, then the result's data
+    /// file. The Results tab in view need not be the one that animates.
     pub(in crate::app) fn xtb_export_shortcuts(&self) -> (Option<Message>, Option<Message>) {
         let shown = self.xtb_shown();
-        let result = shown.as_ref().map(|shown| &shown.stored.result);
         #[cfg(not(target_arch = "wasm32"))]
         let animation = {
             use crate::app::gif_export::Action as Gif;
-            let irc = result
-                .and_then(|result| super::super::ts::irc::saved(result))
-                .is_some_and(|path| path.has_frames());
+            let mode = shown
+                .as_ref()
+                .is_some_and(|shown| self.xtb_vibrations_animatable(shown))
+                .then_some(Gif::OpenMode);
+            let irc = (shown.as_ref())
+                .and_then(|shown| super::super::ts::irc::exportable(shown))
+                .map(|_| Gif::OpenIrc);
+            // A result with both offers the one its Results tab shows.
+            let (first, second) = if self.tab.xtb.palette.view == View::Path {
+                (irc, mode)
+            } else {
+                (mode, irc)
+            };
             if let Some((graphic, _)) = self.selected_path_animation() {
                 Some(Gif::OpenPath(graphic.id))
             } else if self.selected_energy_profile().is_some() {
                 Some(Gif::OpenProfile)
-            } else if self.xtb_vibration_preview().is_some() {
-                Some(Gif::OpenMode)
             } else {
-                irc.then_some(Gif::OpenIrc)
+                first.or(second)
             }
             .map(Message::GifExport)
         };
         #[cfg(target_arch = "wasm32")]
         let animation = None;
-        let data = result.map(|result| {
-            if result.task == reshiki::qcdata::Task::Conformers {
+        let data = shown.map(|shown| {
+            if shown.stored.result.task == reshiki::qcdata::Task::Conformers {
                 super::super::conformers::Action::Export(self.tab.xtb.palette.ensemble.export)
                     .into()
             } else {
@@ -1259,72 +1317,75 @@ impl App {
         bottom_width: Option<f32>,
     ) -> Element<'a, Message> {
         let inspector = bottom_width.is_none();
-        let mut actions = row![].spacing(10).align_y(Alignment::Center);
+        let mut actions: Vec<Element<'a, Message>> = vec![];
         match view {
-            View::Reaction => {}
             View::Summary => {
-                actions = actions
-                    .push(
-                        accessible_command(
-                            "xtb-copy-methods",
-                            "Copy methods text",
-                            "Copy methods text",
-                        )
-                        .on_press(Action::CopyMethods.into()),
+                let labels = self.tab.xtb.palette.labels;
+                actions.extend([
+                    accessible_command(
+                        "xtb-copy-methods",
+                        "Copy methods text",
+                        "Copy methods text",
                     )
-                    .push(
-                        accessible_command(
-                            "xtb-copy-table",
-                            "Copy the results table",
-                            "Copy table",
-                        )
-                        .on_press(Action::CopyTable.into()),
+                    .on_press(Action::CopyMethods.into())
+                    .into(),
+                    accessible_command("xtb-copy-table", "Copy the results table", "Copy table")
+                        .on_press(Action::CopyTable.into())
+                        .into(),
+                    accessible_command(
+                        "xtb-export-table",
+                        "Export the results table as TSV",
+                        "Export TSV…",
                     )
-                    .push(
-                        accessible_command(
-                            "xtb-export-table",
-                            "Export the results table as TSV",
-                            "Export TSV…",
-                        )
-                        .on_press(Action::Export.into()),
-                    )
-                    .push(toggle(
+                    .on_press(Action::Export.into())
+                    .into(),
+                    toggle(
                         "xtb-labels",
                         "Show charges (on screen only)".into(),
-                        self.tab.xtb.palette.labels,
-                        Action::Labels(!self.tab.xtb.palette.labels),
+                        labels,
+                        Action::Labels(!labels),
                         inspector,
-                    ))
-                    .push(
-                        crate::app::widgets::place_button(
-                            "xtb-place-charges",
-                            "Place the partial charges in the drawing as atom labels",
-                            "Place partial charges",
-                        )
-                        .on_press_maybe(
-                            (!shown.stale && !shown.stored.result.charges.is_empty())
-                                .then(|| Action::PlaceCharges.into()),
-                        ),
-                    );
+                    )
+                    .into(),
+                    crate::app::widgets::place_button(
+                        "xtb-place-charges",
+                        "Place the partial charges in the drawing as atom labels",
+                        "Place partial charges",
+                    )
+                    .on_press_maybe(
+                        (!shown.stale && !shown.stored.result.charges.is_empty())
+                            .then(|| Action::PlaceCharges.into()),
+                    )
+                    .into(),
+                ]);
             }
-            View::UvVis | View::Vibrations | View::Steps | View::Orbitals => {}
-            View::Conformers => {
-                actions = actions.push(super::super::conformers::footer(
-                    &shown.stored.result,
-                    self.tab.xtb.palette.ensemble.export,
-                ));
-            }
+            View::Conformers => actions.push(super::super::conformers::footer(
+                &shown.stored.result,
+                self.tab.xtb.palette.ensemble.export,
+            )),
             View::Path if !inspector && !super::ts::wh::is_scan(&shown.stored.result) => {
-                actions = actions.push(self.xtb_profile_controls(shown))
+                actions.push(self.xtb_profile_controls(shown));
             }
-            View::Path => {}
-            View::Log => {
-                actions = actions.push(
-                    accessible_command("xtb-copy-log", "Copy the log", "Copy")
-                        .on_press(Action::CopyLog.into()),
-                );
-            }
+            View::Log => actions.push(
+                accessible_command("xtb-copy-log", "Copy the log", "Copy")
+                    .on_press(Action::CopyLog.into())
+                    .into(),
+            ),
+            View::Reaction
+            | View::UvVis
+            | View::Vibrations
+            | View::Steps
+            | View::Orbitals
+            | View::Path => {}
         }
+        // A tab without commands gives their row to its body.
+        let actions = (!actions.is_empty()).then(|| {
+            row(actions)
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .wrap()
+                .vertical_spacing(4)
+        });
         let (saved, extra) = self.xtb_sizes(shown);
         let keep = shown.stored.keep_full;
         let storage = match view {
@@ -1362,11 +1423,11 @@ impl App {
             storage_details.clone(),
             tooltip::Position::Top,
         );
-        let expanded = self.tab.xtb.palette.storage_details;
+        let expanded = self.tab.xtb.palette.details == Some(super::Details::Storage);
         let details = accessible_command("xtb-storage-details", "Storage details", "Details")
             .padding([2, 6])
             .expanded(expanded)
-            .on_press(Action::StorageDetails(!expanded).into());
+            .on_press(Action::Details((!expanded).then_some(super::Details::Storage)).into());
         let popup = expanded.then(|| {
             container(text(storage_details).size(12))
                 .width(260)
@@ -1375,7 +1436,7 @@ impl App {
                 .into()
         });
         let details =
-            Element::new(popover(details, popup, Action::StorageDetails(false).into()).align_end());
+            Element::new(popover(details, popup, Action::Details(None).into()).align_end());
         let sizes = row![toggle, details].spacing(8).align_y(Alignment::Center);
         let note = shown.stored.result.omitted_bytes.map(|bytes| {
             // Imported results whose heavy data did not fit; the import lane
@@ -1383,13 +1444,14 @@ impl App {
             footer_note(format!("Not saved in the file ({}).", results::size(bytes)))
         });
         let Some(width) = bottom_width else {
-            return column![actions.wrap()]
-                .spacing(6)
+            return column![]
+                .push(actions)
                 .push(sizes)
                 .extend(note)
+                .spacing(6)
                 .into();
         };
-        // Reserve space for the wrapping Summary and Conformers commands on every tab.
+        // The wrapping Summary and Conformers commands keep one height as they wrap.
         let wraps = width < 760.
             || (shown.stored.result.task == reshiki::qcdata::Task::Conformers
                 && width < CONFORMER_FOOTER_WRAP_WIDTH);
@@ -1398,21 +1460,21 @@ impl App {
         } else {
             FOOTER_LINE_HEIGHT
         };
-        let main = column![
-            container(actions.wrap().vertical_spacing(4))
-                .width(Length::Fill)
-                .center_y(action_height)
-                .clip(true),
-        ]
-        .push(
-            container(sizes)
-                .width(Length::Fill)
-                .padding([2, 0])
-                .clip(true),
-        )
-        .spacing(4);
-        column![main]
+        column![]
+            .push(actions.map(|actions| {
+                container(actions)
+                    .width(Length::Fill)
+                    .center_y(action_height)
+                    .clip(true)
+            }))
+            .push(
+                container(sizes)
+                    .width(Length::Fill)
+                    .padding([2, 0])
+                    .clip(true),
+            )
             .extend(note.map(|note| container(note).clip(true).into()))
+            .spacing(4)
             .into()
     }
 }
@@ -1485,83 +1547,64 @@ pub(in crate::app::xtb) fn alert<'a>(
     card.into()
 }
 
-/// Label and value rows, the key numbers first with their values
-/// right-aligned: two columns at the bottom, one in the inspector.
+/// Label and value rows, the key numbers first: two columns at the bottom,
+/// one in the inspector.
 fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a, Message> {
     let result = &shown.stored.result;
     let stale = shown.stale || previous;
     let label_width = if inspector { 104. } else { LABEL_WIDTH };
-    let label = move |label: String| {
-        text(label)
-            .size(12)
-            .style(move |theme| {
-                if previous {
-                    greyed(true)(theme)
-                } else {
-                    muted_text(theme)
-                }
-            })
-            .width(label_width)
-    };
-    let metrics = Column::with_children(results::key_numbers(result, shown.info).into_iter().map(
-        |(name, value)| {
-            row![
-                label(name.into()),
-                text(value)
+    // One value column: numbers end at its right edge, prose reads from the
+    // left, and a conversion such as ZPVE's kcal/mol sits quietly below.
+    let column_of = move |rows: Vec<results::SummaryRow>| {
+        Column::with_children(rows.into_iter().map(|row| {
+            let align = if row.numeric {
+                Alignment::End
+            } else {
+                Alignment::Start
+            };
+            let value = column![
+                text(row.value)
                     .size(12)
-                    .width(METRIC_WIDTH)
-                    .align_x(Alignment::End)
-                    .style(greyed(stale)),
+                    .width(Length::Fill)
+                    .align_x(align)
+                    .style(greyed(stale))
             ]
-            .spacing(8)
-            .into()
-        },
-    ))
-    .spacing(6);
-    // An energy lines up with the key numbers; its bracketed rest follows.
-    let column_of = |rows: &[(String, String)]| {
-        Column::with_children(rows.iter().map(|(name, content)| {
-            let (value, rest) = content.split_once(" (").unwrap_or((content, ""));
-            let energy = value.ends_with(" Eh") || value.ends_with(" Eh/bohr");
-            let shown = if energy { value } else { content };
-            row![
-                label(name.clone()),
-                text(shown.to_owned())
-                    .size(12)
-                    .width(if energy {
-                        Length::Fixed(METRIC_WIDTH)
+            .push(row.secondary.map(|secondary| {
+                text(secondary)
+                    .size(11)
+                    .width(Length::Fill)
+                    .align_x(align)
+                    .style(muted_text)
+            }))
+            .width(Length::Fill);
+            let label = text(row.label)
+                .size(12)
+                .width(label_width)
+                .style(move |theme| {
+                    if previous {
+                        greyed(true)(theme)
                     } else {
-                        Length::Fill
-                    })
-                    .align_x(if energy {
-                        Alignment::End
-                    } else {
-                        Alignment::Start
-                    })
-                    .style(greyed(stale)),
-            ]
-            .push(
-                (energy && !rest.is_empty())
-                    .then(|| text(format!("({rest}")).size(12).style(muted_text)),
-            )
-            .spacing(8)
-            .into()
+                        muted_text(theme)
+                    }
+                });
+            row![label, value].spacing(8).into()
         }))
         .spacing(6)
         .width(Length::Fill)
     };
-    let rows = results::summary_grid_rows(result, shown.input, shown.frame);
+    let metrics = column_of(results::key_numbers(result, shown.info));
+    let mut rows = results::summary_grid_rows(result, shown.input, shown.frame);
     let tables = (!previous)
         .then(|| tables(shown, inspector, label_width))
         .flatten();
     if inspector {
-        return column![metrics, column_of(&rows)]
+        return column![metrics, column_of(rows)]
             .extend(tables)
             .spacing(12)
             .into();
     }
-    let (left, right) = rows.split_at(rows.len().div_ceil(2));
-    row![metrics, column_of(left), column_of(right)]
+    let right = rows.split_off(rows.len().div_ceil(2));
+    row![metrics, column_of(rows), column_of(right)]
         .extend(tables)
         .spacing(24)
         .into()
@@ -1574,11 +1617,11 @@ fn tables<'a>(
     label_width: f32,
 ) -> Option<Element<'a, Message>> {
     let result = &shown.stored.result;
-    // In the inspector's single column the values line up with Energy's.
+    // In the inspector's single column the values end with Energy's.
     let (name_width, value_width) = if inspector {
-        (label_width, METRIC_WIDTH)
+        (label_width, Length::Fill)
     } else {
-        (72., 72.)
+        (72., Length::Fixed(72.))
     };
     let table = |title: &'static str,
                  rows: Vec<(String, String)>,
@@ -1604,7 +1647,7 @@ fn tables<'a>(
             };
             table = table.push(line);
         }
-        table.width(Length::Shrink).into()
+        table.into()
     };
     let bonds = results::bond_orders(result, shown.frame);
     let levels: Vec<_> = results::levels(result)
@@ -1614,20 +1657,21 @@ fn tables<'a>(
     if bonds.is_empty() && levels.is_empty() {
         return None;
     }
-    let mut both = row![].spacing(24);
+    let mut both = vec![];
     if !bonds.is_empty() {
         let pairs = results::displayed_bond_orders(result)
             .map(|bond| [bond.a, bond.b])
             .collect();
-        both = both.push(table("Bond orders (≥ 0.1)", bonds, pairs));
+        both.push(table("Bond orders (≥ 0.1)", bonds, pairs));
     }
     if !levels.is_empty() {
-        both = both.push(table("Orbital levels", levels, vec![]));
+        both.push(table("Orbital levels", levels, vec![]));
     }
+    // The inspector stacks them, so each value ends at the card's edge.
     Some(if inspector {
-        both.wrap().vertical_spacing(10).into()
+        column(both).spacing(10).into()
     } else {
-        both.into()
+        row(both).spacing(24).into()
     })
 }
 

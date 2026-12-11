@@ -139,7 +139,7 @@ fn totals_use_products_minus_reactants_and_each_coefficient() {
     assert_eq!(total.level.method, qcdata::XtbMethod::Gfn2Xtb);
     assert_eq!(
         total.line(EnergyUnit::default()),
-        "Reaction energy · ΔE −31.4 kcal/mol · GFN2-xTB"
+        "Reaction energy · ΔE −31.4 kcal/mol (separated species) · GFN2-xTB"
     );
 }
 

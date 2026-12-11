@@ -58,7 +58,7 @@ trait TotalsText {
 impl TotalsText for Totals {
     fn line(&self, unit: EnergyUnit) -> String {
         format!(
-            "Reaction energy · ΔE {} · {}",
+            "Reaction energy · ΔE {} (separated species) · {}",
             unit.format(self.energy),
             self.level.label()
         )

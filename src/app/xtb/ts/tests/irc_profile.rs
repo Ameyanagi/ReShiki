@@ -702,3 +702,42 @@ fn undoing_a_rerun_restores_the_earlier_multistep_path() {
         "the earlier multistep chart and its verified steps come back"
     );
 }
+
+/// A path whose drawing changed is not offered as an animation by Export or
+/// Add, and placing it directly says why.
+#[test]
+fn a_stale_path_is_not_offered_for_animation() {
+    let (mut app, _) = finished();
+    let offered = |app: &App| {
+        (app.xtb_calculated_figures().into_iter())
+            .find(|(id, ..)| *id == "add-calc-path-animation")
+            .map(|(_, _, message)| message.is_some())
+    };
+    assert_eq!(offered(&app), Some(true));
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(app.xtb_irc_gif_source().is_some());
+
+    let before = app.tab.doc.clone();
+    let product = app.tab.doc.reactions[0].products[0].atoms[0];
+    app.tab.doc.atom_mut(product).unwrap().charge += 1;
+    app.changed(before);
+    assert!(app.xtb_shown().unwrap().stale);
+    assert_eq!(offered(&app), Some(false));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use crate::app::gif_export::Action as Gif;
+        let (animation, _) = app.xtb_export_shortcuts();
+        assert!(!matches!(animation, Some(Message::GifExport(Gif::OpenIrc))));
+        assert!(app.xtb_irc_gif_source().is_none());
+    }
+    let graphics = app.tab.doc.graphics.len();
+    send(
+        &mut app,
+        XtbAction::Ts(Action::Animation(super::path_animation::Action::Place)),
+    );
+    assert_eq!(app.tab.doc.graphics.len(), graphics);
+    assert_eq!(
+        app.status,
+        "The drawing changed after this path was calculated"
+    );
+}

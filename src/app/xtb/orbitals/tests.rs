@@ -2033,3 +2033,28 @@ async fn manual_placed_ibo_drag() {
         crate::canvas::performance::time_model_drag(&app.tab.doc, name).await;
     }
 }
+
+/// Add's orbital figures are ready by the Orbitals tab's own tests: once the
+/// HOMO and LUMO are placed, or the molecule changes, they cannot act.
+#[test]
+fn add_offers_orbital_figures_only_while_they_can_be_placed() {
+    let mut app = tab();
+    computed(&mut app);
+    let offered = |app: &App, id: &str| {
+        (app.xtb_calculated_figures().into_iter())
+            .find(|(figure, ..)| *figure == id)
+            .map(|(_, _, message)| message.is_some())
+    };
+    assert_eq!(offered(&app, "add-calc-frontier"), Some(true));
+    assert_eq!(offered(&app, "add-calc-mo-diagram"), Some(true));
+    act(&mut app, Action::PlaceFrontier);
+    assert_eq!(offered(&app, "add-calc-frontier"), Some(false));
+
+    let before = app.tab.doc.clone();
+    let atom = app.tab.doc.atoms[0].id;
+    app.tab.doc.atom_mut(atom).unwrap().charge += 1;
+    app.changed(before);
+    assert!(app.xtb_shown().unwrap().stale);
+    assert_eq!(offered(&app, "add-calc-mo-diagram"), Some(false));
+    assert_eq!(offered(&app, "add-calc-frontier"), Some(false));
+}

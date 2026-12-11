@@ -751,19 +751,22 @@ fn stored_properties_show_without_run_information() {
     let (input, output) = (frame(&START), frame(&END));
     let rows = summary_rows(&result, &input, &output, None);
     assert_eq!(
-        key_numbers(&result, None),
+        key_numbers(&result, None)
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.numeric))
+            .collect::<Vec<_>>(),
         [
-            ("Energy", "−5.070176 Eh".into()),
-            ("Gap", "14.01 eV".into()),
-            ("Dipole", "2.16 D".into()),
+            ("Energy", "−5.070176 Eh", true),
+            ("Gap", "14.01 eV", true),
+            ("Dipole", "2.16 D", true),
         ]
     );
     assert!(
         summary_grid_rows(&result, &input, &output)
             .iter()
-            .all(|(label, _)| {
+            .all(|row| {
                 !matches!(
-                    label.as_str(),
+                    row.label.as_str(),
                     "Total energy" | "HOMO–LUMO gap" | "Dipole" | "Run time"
                 )
             })
@@ -945,6 +948,23 @@ fn the_summary_and_log_show_imaginary_modes_and_stored_thermochemistry() {
     );
     assert_eq!(row("H (350.00 K)"), Some("−5.046946 Eh"));
     assert_eq!(row("Point group"), Some("D∞h"));
+    assert_eq!(row("ZPVE"), Some("0.019453 Eh (12.21 kcal/mol)"));
+    // The Summary shows the conversion on its own quiet line, not in the value.
+    let grid = summary_grid_rows(&result, &frame(&START), &output);
+    let zpve = grid.iter().find(|row| row.label == "ZPVE").unwrap();
+    assert_eq!(
+        (zpve.value.as_str(), zpve.secondary.as_deref(), zpve.numeric),
+        ("0.019453 Eh", Some("12.21 kcal/mol"), true)
+    );
+    let gradient = grid.iter().find(|row| row.label == "RMS gradient");
+    assert!(gradient.is_none_or(|row| row.numeric && row.secondary.is_none()));
+    assert!(
+        !grid
+            .iter()
+            .find(|row| row.label == "Frequencies")
+            .unwrap()
+            .numeric
+    );
     let status =
         super::super::state::summary(report.energy, None, None, result.vibrations.as_ref());
     assert!(status.ends_with(" · 1 imaginary frequency"));

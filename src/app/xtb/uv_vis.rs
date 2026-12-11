@@ -815,7 +815,9 @@ impl App {
     /// The tab's figure with the drawing's name and the result's method.
     /// The figure to place, export or copy as a picture, with at most
     /// [`UvFigure::MAX_BANDS`] of the transitions; the table keeps them all.
-    fn xtb_uv_figure(&self) -> Option<(Shown<'_>, UvFigure, Option<String>)> {
+    pub(in crate::app::xtb) fn xtb_uv_figure(
+        &self,
+    ) -> Option<(Shown<'_>, UvFigure, Option<String>)> {
         let shown = self.xtb_shown()?;
         let chart = self.xtb_uv_chart(&shown.stored.result);
         if chart.figure.bands.is_empty() || chart.range_error.is_some() {

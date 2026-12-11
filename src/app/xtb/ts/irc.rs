@@ -24,6 +24,21 @@ pub(in crate::app::xtb) fn saved(result: &CalcResult) -> Option<&IrcPath> {
     saved_search(result)?.irc.as_ref()
 }
 
+/// The shown path, when the canvas can animate it: current, with saved
+/// frames. Add's "Path animation" and its command both ask this.
+pub(in crate::app::xtb) fn animatable<'a>(shown: &Shown<'a>) -> Option<&'a IrcPath> {
+    let path = saved(&shown.stored.result).filter(|p| p.has_frames() && p.steps() > 0);
+    path.filter(|_| !shown.stale)
+}
+
+/// The animation export also plots energies against the optimized reactant.
+pub(in crate::app::xtb) fn exportable<'a>(shown: &Shown<'a>) -> Option<(&'a IrcPath, f64)> {
+    Some((
+        animatable(shown)?,
+        optimized_reactant_energy(&shown.stored.result)?,
+    ))
+}
+
 pub(in crate::app::xtb) struct Playback {
     result: Weak<CalcResult>,
     attachment: u64,
@@ -247,10 +262,9 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app) fn xtb_irc_gif_source(&self) -> Option<crate::app::gif_export::Source> {
         use crate::app::gif_export::{Motion, Source};
-        let shown = self.xtb_shown().filter(|shown| !shown.stale)?;
+        let shown = self.xtb_shown()?;
+        let (path, reference) = exportable(&shown)?;
         let result = &shown.stored.result;
-        let path = saved(result).filter(|path| path.has_frames())?;
-        let reference = optimized_reactant_energy(result)?;
         let source = self.xtb_ts_export_source(result, shown.arrow)?;
         let mut doc = self
             .xtb_irc_preview()

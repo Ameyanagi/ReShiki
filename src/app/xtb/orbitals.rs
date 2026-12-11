@@ -1414,8 +1414,22 @@ impl App {
             .ok()
     }
 
-    fn xtb_orbital_frontier_ready(&self, target: &Target) -> bool {
+    /// The MO diagram and the HOMO + LUMO panels can be made now; Results
+    /// and Add's "From calculations" both ask this.
+    pub(in crate::app::xtb) fn xtb_orbital_frontier_ready(&self, target: &Target) -> bool {
         target.problem.is_none() && self.xtb_orbital_frontier(target).is_some()
+    }
+
+    /// Place HOMO + LUMO would add a panel: ready, and not both on the model.
+    pub(in crate::app::xtb) fn xtb_frontier_placeable(&self, target: &Target) -> bool {
+        let column = &target.columns[self.xtb_orbital_choice(target).column];
+        let placed = [column.homo(), column.lumo()].iter().all(|index| {
+            index.is_some_and(|index| {
+                (target.panels.iter())
+                    .any(|o| !o.localized && o.spin == column.spin && o.index as usize == index)
+            })
+        });
+        !placed && self.xtb_orbital_frontier_ready(target)
     }
 
     /// The tab's isovalue and look: the placed figure's, else the preview's.

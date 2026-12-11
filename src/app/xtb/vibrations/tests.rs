@@ -2536,3 +2536,35 @@ async fn manual_vibration_dock_captures() {
         }
     }
 }
+
+/// Export's "Export animation…" follows the shown result, not the inspector
+/// tab: switching straight from Vibrations to Export keeps the selected mode.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn export_offers_the_selected_mode_after_the_inspector_switches_to_export() {
+    use crate::app::gif_export::Action as Gif;
+    let mut app = opened();
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    vibrations(&mut app, Action::Mode(1));
+    assert!(app.xtb_vibration_preview().is_some());
+    let _ = app.update(Message::Inspector(InspectorTab::Export));
+    assert!(
+        app.xtb_vibration_preview().is_none(),
+        "Vibrations is out of view"
+    );
+    let (animation, _) = app.xtb_export_shortcuts();
+    assert!(matches!(animation, Some(Message::GifExport(Gif::OpenMode))));
+    let source = app.xtb_vibration_gif_source().expect("the selected mode");
+    assert!(source.name.ends_with("-mode-2"), "{}", source.name);
+
+    // A changed molecule offers nothing to animate, here or in the command.
+    let before = app.tab.doc.clone();
+    let oxygen = app.tab.doc.atoms[0].id;
+    let carbon = app.tab.doc.add_atom("C", Point::new(1000., -200.));
+    app.tab.doc.add_bond(oxygen, carbon, 1, "plain");
+    app.changed(before);
+    assert!(app.xtb_shown().unwrap().stale);
+    assert!(app.xtb_export_shortcuts().0.is_none());
+    assert!(app.xtb_vibration_gif_source().is_none());
+}

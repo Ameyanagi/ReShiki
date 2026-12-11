@@ -306,7 +306,8 @@ impl Dialog {
     /// Frame count and playing time at the chosen rate.
     fn timing(&self) -> String {
         let frames = self.source.sequence(self.options).len();
-        let seconds = frames as f32 / self.options.fps as f32;
+        // The GIF's own rounding of its delays: the time the file plays.
+        let seconds = encode::centiseconds(frames, self.options.fps) as f32 / 100.;
         format!("{frames} frames · {seconds:.1} s")
     }
 }
@@ -789,15 +790,7 @@ impl App {
                 if let Some(note) = placed::mp4_availability_note(dialog.mp4_available) {
                     content = content.push(text(note).size(12).style(muted_text));
                 }
-                content = content.push(choice(
-                    "Size",
-                    &[
-                        (480, "480 px", "gif-480"),
-                        (720, "720 px", "gif-720"),
-                        (1080, "1080 px", "gif-1080"),
-                    ]
-                    .map(|(n, label, id)| (id, label, n == options.size, Action::Size(n))),
-                ));
+                content = content.push(size_choice(options.size));
                 if dialog.format == Format::Gif {
                     content = content.push(choice(
                         "Background",
@@ -924,6 +917,18 @@ fn choice(
     choices: &[(&'static str, &'static str, bool, Action)],
 ) -> Element<'static, Message> {
     choice_if(label, choices, |_| true)
+}
+
+fn size_choice(size: u16) -> Element<'static, Message> {
+    choice(
+        "Size",
+        &[
+            (480, "480 px", "gif-480"),
+            (720, "720 px", "gif-720"),
+            (1080, "1080 px", "gif-1080"),
+        ]
+        .map(|(n, label, id)| (id, label, n == size, Action::Size(n))),
+    )
 }
 
 fn fps_choice(fps: usize) -> Element<'static, Message> {

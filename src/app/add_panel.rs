@@ -141,10 +141,10 @@ impl App {
         if figures.is_empty() {
             return None;
         }
-        let enabled = self.xtb_drawing_idle();
+        let idle = self.xtb_drawing_idle();
         let buttons = figures.into_iter().map(|(id, label, message)| {
             super::widgets::place_button(id, format!("Place {label}"), label)
-                .on_press_maybe(enabled.then_some(message))
+                .on_press_maybe(message.filter(|_| idle))
                 .into()
         });
         Some(

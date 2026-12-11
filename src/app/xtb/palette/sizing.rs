@@ -5,16 +5,17 @@ pub(super) const MAX_HEIGHT_FRACTION: f32 = 0.4;
 const SHORT_WINDOW_HEIGHT: f32 = 800.;
 /// The expanded dock in a tall window: about a 150 pt body with its rows.
 const DOCK_HEIGHT: f32 = 360.;
-/// Molecular thumbnails and their annotation rows need a taller Path figure.
+/// Molecular thumbnails and their annotation rows need a taller Path figure,
+/// and Vibrations' mode list and IR chart sit above a pinned transport.
 const PATH_DOCK_HEIGHT: f32 = 480.;
 const PATH_MAX_HEIGHT_FRACTION: f32 = 0.55;
 
 /// The expanded bottom dock's height: at most 40 % of the window.
-pub(in crate::app::xtb) fn dock_height(window_height: f32) -> f32 {
+pub(in crate::app) fn dock_height(window_height: f32) -> f32 {
     DOCK_HEIGHT.min(window_height * MAX_HEIGHT_FRACTION)
 }
 
-pub(in crate::app::xtb) fn path_dock_height(window_height: f32) -> f32 {
+pub(in crate::app) fn path_dock_height(window_height: f32) -> f32 {
     PATH_DOCK_HEIGHT.min(window_height * PATH_MAX_HEIGHT_FRACTION)
 }
 

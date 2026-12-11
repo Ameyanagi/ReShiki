@@ -334,19 +334,13 @@ impl App {
         }
         controls = controls.push(primary.wrap().vertical_spacing(6));
 
-        let frontier_placed = [column.homo(), column.lumo()].iter().all(|index| {
-            index.is_some_and(|index| {
-                (target.panels.iter())
-                    .any(|o| !o.localized && o.spin == column.spin && o.index as usize == index)
-            })
-        });
         let frontier = place_button(
             "xtb-orbital-place-frontier",
             "Place the HOMO and LUMO as panels under the molecule",
             "Place HOMO + LUMO",
         )
         .on_press_maybe(
-            (live && !frontier_placed && self.xtb_orbital_frontier_ready(target))
+            self.xtb_frontier_placeable(target)
                 .then(|| Action::PlaceFrontier.into()),
         );
         let diagram = if let Some(id) = target.diagram {
@@ -362,14 +356,12 @@ impl App {
                 "Place MO diagram",
                 "Place MO diagram",
             )
-            .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(
-                || {
-                    Action::PlaceDiagram {
-                        for_selection: false,
-                    }
-                    .into()
-                },
-            ))
+            .on_press_maybe(self.xtb_orbital_frontier_ready(target).then(|| {
+                Action::PlaceDiagram {
+                    for_selection: false,
+                }
+                .into()
+            }))
         };
         let mut presets = row![frontier, diagram]
             .spacing(10)

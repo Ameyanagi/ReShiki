@@ -114,7 +114,7 @@ fn fixture(app: &mut App, renderer: &iced::Renderer, size: Size) {
 
 #[tokio::test]
 #[ignore = "Opt-in renderer bounds and snapshots; optional RESHIKI_XTB_PALETTE_QA_DIR"]
-async fn bottom_results_palette_stays_within_40_percent_of_the_window() {
+async fn bottom_results_palette_keeps_its_window_budget() {
     let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
     let mut renderer = <iced::Renderer as Headless>::new(
         iced::Font::with_name(reshiki::style::ui_font_family()),
@@ -160,17 +160,20 @@ async fn bottom_results_palette_stays_within_40_percent_of_the_window() {
                     let bounds = measure(&app, &renderer, size);
                     let dock = bounds.dock.expect("bottom palette");
                     let body = bounds.body.expect("expanded body");
+                    // Vibrations' pinned transport takes the Path budget.
+                    let budget = if view == View::Vibrations {
+                        palette::path_dock_height(size.height)
+                    } else {
+                        palette::dock_height(size.height)
+                    };
                     assert!(
-                        dock.height <= size.height * 0.4 + 0.1,
+                        (dock.height - budget).abs() < 0.1,
                         "{name} {size:?} {view:?} stale {stale}: {bounds:?}"
                     );
                     let status = bounds.status.expect("window status bar");
                     assert!((dock.y + dock.height - status.y).abs() < 1.);
                     assert!((status.y + status.height - size.height).abs() < 1.);
                     assert!(body.height >= 60.);
-                    if size.height == 900. {
-                        assert_eq!(dock.height, 360., "{view:?}: {bounds:?}");
-                    }
                     if let Some(output) = &output
                         && !stale
                         && matches!(view, View::Steps | View::Vibrations)
@@ -274,4 +277,29 @@ async fn docked_uv_vis_fits_without_scrolling() {
             &output.join("uv-vis-dock.png"),
         );
     }
+}
+
+/// In the default 1280 × 852 pt window the docked Vibrations tab leaves its
+/// mode list and IR chart a usable body above the pinned transport.
+#[tokio::test]
+#[ignore = "Opt-in renderer bounds; RESHIKI_PERF_RENDERER selects the backend"]
+async fn docked_vibrations_keeps_a_usable_body_at_852_pt() {
+    let backend = std::env::var("RESHIKI_PERF_RENDERER").ok();
+    let renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        backend.as_deref(),
+    )
+    .await
+    .expect("Headless renderer");
+    let size = Size::new(1280., 852.);
+    let (mut app, _) = App::new();
+    fixture(&mut app, &renderer, size);
+    act(&mut app, palette::Action::View(View::Vibrations));
+    let bounds = measure(&app, &renderer, size);
+    let (dock, body) = (bounds.dock.unwrap(), bounds.body.unwrap());
+    assert!(body.height >= 160., "{bounds:?}");
+    assert!(body.is_within(&dock), "{bounds:?}");
+    let status = bounds.status.expect("window status bar");
+    assert!((dock.y + dock.height - status.y).abs() < 1., "{bounds:?}");
 }

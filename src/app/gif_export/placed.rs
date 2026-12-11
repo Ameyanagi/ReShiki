@@ -173,15 +173,7 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         rows = rows.push(text(note).size(12).style(muted_text));
     }
     if raster {
-        rows = rows.push(choice(
-            "Size",
-            &[
-                (480, "480 px", "gif-480"),
-                (720, "720 px", "gif-720"),
-                (1080, "1080 px", "gif-1080"),
-            ]
-            .map(|(n, label, id)| (id, label, n == o.size, Action::Size(n))),
-        ));
+        rows = rows.push(size_choice(o.size));
         rows = rows.push(fps_choice(o.fps));
     }
     let summary = if o.turntable {

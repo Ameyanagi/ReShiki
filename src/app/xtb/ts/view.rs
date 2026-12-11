@@ -22,6 +22,8 @@ use reshiki::xtb_data::ts::{
 
 pub(super) const OPTIMIZED_COMPLEX: &str = "optimized complex";
 const RELOAD_NOTE: &str = "Run the search again to inspect structures along the saved path.";
+/// Why a path's end can differ from the reaction energy of separate molecules.
+const ENDPOINT_BASIS: &str = "the path's own end (the reaction energy uses separated species)";
 
 pub(super) fn is_gfn2(result: &CalcResult) -> bool {
     method_name(result) == XtbMethod::Gfn2Xtb.label()
@@ -1324,7 +1326,11 @@ impl PathChart {
                         note: None,
                         thumbnail: (self.thumbnails.len() > thumbnail).then_some(thumbnail),
                         connector_from: relaxed.map(|_| Sample { x, energy }),
-                        tooltip: relaxed.map(|_| "relaxed IRC end".into()),
+                        // The product end can differ from separated species.
+                        tooltip: match relaxed {
+                            Some(_) => Some("relaxed IRC end".into()),
+                            None => (index > 0).then(|| format!("{label}, {ENDPOINT_BASIS}")),
+                        },
                     });
                 }
             }
