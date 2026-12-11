@@ -415,6 +415,17 @@ impl OrbModel {
         self.backend.display_label().to_owned()
     }
 
+    /// Bind groups the `wgpu` runner has created so far (`None` before it exists).
+    /// Repeated evaluations of the same graph size reuse cached bind groups.
+    #[doc(hidden)]
+    pub fn wgpu_bind_groups_created(&self) -> Option<u64> {
+        #[cfg(feature = "wgpu")]
+        if let Some(ref runner) = *self.wgpu.lock().unwrap() {
+            return Some(runner.bind_groups_created());
+        }
+        None
+    }
+
     pub fn metal_device_name(&self) -> Option<String> {
         #[cfg(all(target_os = "macos", feature = "metal"))]
         {
@@ -1239,10 +1250,10 @@ impl OrbModel {
         let (cond_biases, cond_per_node) = self.build_cond_biases(items, &ws.node_offsets);
 
         // 4. Encoder + 5x AttentionInteractionNetwork (Metal GPU, wgpu GPU, OR CPU)
-        // Native Apple Metal unified memory has sub-millisecond dispatch overhead (~100 edges);
-        // cross-platform wgpu (DX12 / Vulkan) pays higher submit + readback latency, so route
-        // small molecules (<256 edges) to CPU in Auto mode.
-        let small_cpu_edge_threshold = if self.backend.is_wgpu() { 256 } else { 100 };
+        // In Auto mode, graphs too small to amortize one GPU submit + readback per pass stay
+        // on CPU: below ~100 edges for native Metal, ~64 edges for wgpu (DX12 / Vulkan),
+        // whose streamed-weight small-row GEMMs already win from ethanol-sized molecules.
+        let small_cpu_edge_threshold = if self.backend.is_wgpu() { 64 } else { 100 };
         let prefer_cpu_small =
             force_cpu || (self.auto_route_small_cpu && n_edges < small_cpu_edge_threshold);
         let use_metal = !prefer_cpu_small && self.backend.is_metal();

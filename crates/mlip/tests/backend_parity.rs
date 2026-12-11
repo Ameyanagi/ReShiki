@@ -84,6 +84,19 @@ fn wgpu_matches_cpu_and_metal_fp32() {
             .evaluate(&z, &pos, 0.0, 1.0)
             .expect("wgpu fast eval");
         let dt_fast = t0.elapsed();
+        // Steady state: re-evaluating the same graph creates no new bind groups.
+        let warm_bind_groups = wgpu_fast.wgpu_bind_groups_created();
+        for _ in 0..2 {
+            wgpu_fast
+                .evaluate(&z, &pos, 0.0, 1.0)
+                .expect("wgpu fast re-eval");
+        }
+        assert!(warm_bind_groups.is_some_and(|n| n > 0));
+        assert_eq!(
+            wgpu_fast.wgpu_bind_groups_created(),
+            warm_bind_groups,
+            "steady-state wgpu evaluations must reuse cached bind groups"
+        );
 
         let wgpu_ckpt = OrbModel::with_memory_mode(
             weights.clone(),

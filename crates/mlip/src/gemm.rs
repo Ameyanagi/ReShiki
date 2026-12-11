@@ -159,11 +159,28 @@ pub struct WgpuAdapterSummary {
     pub is_software: bool,
 }
 
+/// `wgpu` graphics APIs to enumerate: every primary backend (Vulkan, DX12, Metal) by
+/// default, or the one named by `RESHIKI_MLIP_WGPU_BACKEND` (`vulkan`, `dx12`, `metal`,
+/// `gl`) so Windows Vulkan and DX12 can be compared on the same adapter.
+#[cfg(feature = "wgpu")]
+pub fn wgpu_backends() -> wgpu::Backends {
+    match std::env::var("RESHIKI_MLIP_WGPU_BACKEND")
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Ok("vulkan") => wgpu::Backends::VULKAN,
+        Ok("dx12" | "d3d12") => wgpu::Backends::DX12,
+        Ok("metal") => wgpu::Backends::METAL,
+        Ok("gl" | "opengl") => wgpu::Backends::GL,
+        _ => wgpu::Backends::PRIMARY,
+    }
+}
+
 /// Probe the best available `wgpu` GPU adapter without allocating model weights.
 #[cfg(feature = "wgpu")]
 pub fn probe_wgpu_adapter() -> Option<WgpuAdapterSummary> {
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::PRIMARY,
+        backends: wgpu_backends(),
         ..Default::default()
     });
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -207,7 +224,7 @@ pub fn detect_hardware() -> HardwareInfo {
     #[cfg(feature = "wgpu")]
     {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::PRIMARY,
+            backends: wgpu_backends(),
             ..Default::default()
         });
         if let Ok(adapter) =
