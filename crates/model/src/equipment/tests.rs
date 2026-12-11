@@ -930,6 +930,111 @@ fn tube_ends_are_two_different_plugs() {
     );
 }
 
+fn condenser_interior(name: &str, card: bool) -> Vec<PlanPath> {
+    let def = super::builtin::find(&format!("reshiki/{name}")).unwrap();
+    let instance = Instance::new(&def, Affine::IDENTITY);
+    paint_plan(
+        &[instance],
+        Settings {
+            card,
+            ..Settings::default()
+        },
+    )
+    .unwrap()
+    .into_iter()
+    .filter(|p| p.pass == Pass::Inner)
+    .collect()
+}
+
+#[test]
+fn water_jackets_seal_both_shoulders_without_crossing_the_vapor_bore() {
+    use super::geometry::inside;
+
+    for (name, neck, bore, top, bottom) in [
+        ("liebig-15", 6.5, 5., -182., -16.),
+        ("liebig-29", 13., 7.2, -238., -18.),
+        ("allihn-15", 6.5, 4.6, -182., -16.),
+        ("allihn-29", 13., 6.8, -238., -18.),
+    ] {
+        for card in [false, true] {
+            let plan = condenser_interior(name, card);
+            let walls: Vec<_> = plan
+                .iter()
+                .filter(|p| matches!(p.ink, Ink::Stroke(_)))
+                .flat_map(|p| flatten(&p.path))
+                .collect();
+            assert_eq!(walls.len(), 2, "{name} card={card}");
+            let coolant = |at| {
+                plan.iter()
+                    .rev()
+                    .find(|p| p.ink == Ink::Fill && inside(at, &flatten(&p.path)))
+                    .and_then(|p| p.color)
+                    .is_some()
+            };
+            for side in [-1., 1.] {
+                let (points, closed) = walls.iter().find(|(pts, _)| pts[0][0] * side > 0.).unwrap();
+                assert!(
+                    !closed && points.iter().all(|p| p[0] * side >= bore - 1e-6),
+                    "{name} card={card}"
+                );
+                assert_eq!(
+                    points[..2],
+                    [[neck * side, top], [bore * side, top]],
+                    "{name} card={card}"
+                );
+                assert_eq!(
+                    points[points.len() - 2..],
+                    [[bore * side, bottom], [neck * side, bottom]],
+                    "{name} card={card}"
+                );
+                for y in [top + 1., bottom - 1.] {
+                    assert!(
+                        coolant([side * (neck + bore) / 2., y]) && !coolant([0., y]),
+                        "{name} card={card}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dimroth_coil_and_return_have_free_ends_only_at_the_two_barbs() {
+    for (name, x, top) in [("dimroth-15", 17., -168.), ("dimroth-29", 22., -216.)] {
+        for card in [false, true] {
+            let strokes: Vec<_> = condenser_interior(name, card)
+                .iter()
+                .filter(|p| matches!(p.ink, Ink::Stroke(_)))
+                .flat_map(|p| flatten(&p.path))
+                .collect();
+            // Rear sweeps meet vertices on the rounded front turns.
+            let mut free = Vec::new();
+            for (i, (points, closed)) in strokes.iter().enumerate() {
+                if !closed {
+                    for end in [points[0], *points.last().unwrap()] {
+                        if !strokes.iter().enumerate().any(|(j, (other, _))| {
+                            i != j && other.iter().any(|&p| len(sub(p, end)) < 0.001)
+                        }) {
+                            free.push(end);
+                        }
+                    }
+                }
+            }
+            // Two walls per mouth in a drawing, one centerline in the picker.
+            let offsets: &[f64] = if card { &[-0.728] } else { &[-3.92, 2.465] };
+            assert_eq!(free.len(), offsets.len() * 2, "{name} card={card} {free:?}");
+            for y in [top, top + 13.5] {
+                for offset in offsets {
+                    assert!(
+                        free.iter().any(|&p| len(sub(p, [x, y + offset])) < 0.001),
+                        "{name} card={card} missing barb connection at {y}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn card_mode_uses_flat_joints_and_icon_level_interiors() {
     let dimroth = super::builtin::find("reshiki/dimroth-15").unwrap();
