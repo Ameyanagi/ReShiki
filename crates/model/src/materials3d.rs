@@ -80,14 +80,20 @@ fn cartesian(cell: M3, f: V3) -> V3 {
     )
 }
 
-/// The shortest periodic image of `d`. Rounding the fractional coordinates
-/// then checking the 27 neighbors finds it in skewed cells too.
+/// The shortest periodic image of `d` in `cell`. Reduces the basis via
+/// Minkowski reduction before the 27-neighbor search so arbitrarily skewed
+/// cells return the exact Wigner–Seitz minimum image.
+pub fn minimum_image_delta(cell: [[f64; 3]; 3], d: [f64; 3]) -> [f64; 3] {
+    minimum_image(cell, d)
+}
+
 fn minimum_image(cell: M3, d: V3) -> V3 {
-    let Some(f) = fractional(cell, d) else {
+    let (basis, _) = reduce_cell_minkowski(cell);
+    let Some(f) = fractional(basis, d) else {
         return d;
     };
     let wrapped = cartesian(
-        cell,
+        basis,
         [
             f[0] - f[0].round(),
             f[1] - f[1].round(),
@@ -100,7 +106,7 @@ fn minimum_image(cell: M3, d: V3) -> V3 {
             for k in -1..=1 {
                 let image = add(
                     wrapped,
-                    cartesian(cell, [f64::from(i), f64::from(j), f64::from(k)]),
+                    cartesian(basis, [f64::from(i), f64::from(j), f64::from(k)]),
                 );
                 if dot(image, image) < dot(best, best) {
                     best = image;
@@ -425,10 +431,62 @@ pub fn enumerate_adsorption_sites(
         .filter(|(_, h)| **h <= median)
         .map(|(e, _)| *e)
         .collect();
-    let substrate: Vec<bool> = elements
+    let mut substrate: Vec<bool> = elements
         .iter()
         .map(|e| substrate_elements.contains(e))
         .collect();
+    // On oxide/compound slabs, an adsorbed *O or *OH shares an element with the
+    // bulk slab. Peel off sparse top layers that sit well above a denser terrace
+    // so adsorbates are never mistaken for the top substrate layer.
+    let mut sub_indices: Vec<usize> = (0..positions.len())
+        .filter(|&i| substrate.get(i) == Some(&true))
+        .collect();
+    sub_indices.sort_by(|&a, &b| {
+        heights
+            .get(a)
+            .copied()
+            .unwrap_or(0.)
+            .total_cmp(&heights.get(b).copied().unwrap_or(0.))
+    });
+    let mut layers: Vec<(f64, Vec<usize>)> = Vec::new();
+    for idx in sub_indices {
+        let h = heights.get(idx).copied().unwrap_or(0.);
+        if let Some((mean_h, members)) = layers.last_mut()
+            && (h - *mean_h).abs() < LAYER_TOLERANCE
+        {
+            let count = members.len() as f64;
+            *mean_h = (*mean_h * count + h) / (count + 1.);
+            members.push(idx);
+        } else {
+            layers.push((h, vec![idx]));
+        }
+    }
+    while layers.len() >= 2 {
+        let typical = layers
+            .iter()
+            .take(layers.len() - 1)
+            .map(|(_, m)| m.len())
+            .max()
+            .unwrap_or(1);
+        let Some((top_h, top_members)) = layers.last() else {
+            break;
+        };
+        let prev_h = layers
+            .get(layers.len() - 2)
+            .map(|(h, _)| *h)
+            .unwrap_or(*top_h);
+        if top_members.len() * 2 < typical && top_h - prev_h > 0.85 {
+            if let Some((_, removed)) = layers.pop() {
+                for idx in removed {
+                    if let Some(slot) = substrate.get_mut(idx) {
+                        *slot = false;
+                    }
+                }
+            }
+        } else {
+            break;
+        }
+    }
     let substrate_heights = || {
         heights
             .iter()
@@ -659,8 +717,9 @@ pub fn reduce_cell_minkowski(cell: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [[i32; 3]; 
         a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
     };
     if det(matrix) < 0 {
-        reduced = reduced.map(|v| scale(v, -1.));
-        matrix = matrix.map(|r| r.map(|x| -x));
+        // Flip only the shortest basis vector so `c` (longest vector) is never inverted.
+        reduced[0] = scale(reduced[0], -1.);
+        matrix[0] = matrix[0].map(|x| -x);
     }
     if matrix.iter().flatten().any(|x| i32::try_from(*x).is_err()) {
         return (cell, identity);
@@ -669,6 +728,79 @@ pub fn reduce_cell_minkowski(cell: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [[i32; 3]; 
         reduced,
         matrix.map(|r| r.map(|x| i32::try_from(x).unwrap_or(0))),
     )
+}
+
+/// 2D Gauss/Lagrange reduction of the in-plane slab vectors `(a, b)` while
+/// keeping the vacuum vector `c` untouched and preserving orientation (`det U = +1`).
+pub fn reduce_slab_in_plane(cell: [[f64; 3]; 3]) -> ([[f64; 3]; 3], [[i32; 3]; 3]) {
+    let identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    let area = norm(cross(cell[0], cell[1]));
+    if !area.is_finite() || area < 1e-9 || !finite(cell[2]) {
+        return (cell, identity);
+    }
+    let mut a = cell[0];
+    let mut b = cell[1];
+    let mut ua: [i64; 2] = [1, 0];
+    let mut ub: [i64; 2] = [0, 1];
+    for _ in 0..64 {
+        let mut changed = false;
+        let la2 = dot(a, a);
+        if la2 > 1e-18 {
+            let k = (dot(b, a) / la2).round() as i64;
+            if k != 0 {
+                let cand = sub(b, scale(a, k as f64));
+                if dot(cand, cand) < dot(b, b) - 1e-12 * dot(b, b).max(1.) {
+                    b = cand;
+                    ub = [ub[0] - k * ua[0], ub[1] - k * ua[1]];
+                    changed = true;
+                }
+            }
+        }
+        let lb2 = dot(b, b);
+        if lb2 > 1e-18 {
+            let k = (dot(a, b) / lb2).round() as i64;
+            if k != 0 {
+                let cand = sub(a, scale(b, k as f64));
+                if dot(cand, cand) < dot(a, a) - 1e-12 * dot(a, a).max(1.) {
+                    a = cand;
+                    ua = [ua[0] - k * ub[0], ua[1] - k * ub[1]];
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if dot(b, b) < dot(a, a) - 1e-12 {
+        // Swap (a, b) and negate the new `a` to keep det = +1 and `c` unchanged.
+        std::mem::swap(&mut a, &mut b);
+        std::mem::swap(&mut ua, &mut ub);
+        a = scale(a, -1.);
+        ua = [-ua[0], -ua[1]];
+    }
+    let det2 = ua[0] * ub[1] - ua[1] * ub[0];
+    if det2 < 0 {
+        a = scale(a, -1.);
+        ua = [-ua[0], -ua[1]];
+    }
+    let u = [
+        [
+            i32::try_from(ua[0]).unwrap_or(1),
+            i32::try_from(ua[1]).unwrap_or(0),
+            0,
+        ],
+        [
+            i32::try_from(ub[0]).unwrap_or(0),
+            i32::try_from(ub[1]).unwrap_or(1),
+            0,
+        ],
+        [0, 0, 1],
+    ];
+    if ua.iter().chain(&ub).any(|x| i32::try_from(*x).is_err()) {
+        return (cell, identity);
+    }
+    ([a, b, cell[2]], u)
 }
 
 /// The lattice system of `cell` from its metric symmetry, ignoring atoms:
@@ -760,6 +892,16 @@ pub struct InterfaceAtom {
     pub xyz: [f64; 3],
     /// From the top slab rather than the bottom one.
     pub from_top: bool,
+    /// Index of the originating atom in `top_atoms` (when `from_top`) or `bottom_atoms`.
+    pub source_index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InterfaceMatchPreview {
+    pub strain_percent: f64,
+    pub bottom_repeat: [u8; 2],
+    pub top_repeat: [u8; 2],
+    pub atom_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -768,9 +910,9 @@ pub struct InterfaceSlab {
     pub atoms: Vec<InterfaceAtom>,
     /// The largest principal stretch of the top slab, in percent.
     pub strain_percent: f64,
-    /// Repeats of the bottom slab along **a** and **b**.
+    /// Effective repeats / multiplicity of the bottom slab along **a** and **b**.
     pub bottom_repeat: [u8; 2],
-    /// Repeats of the top slab along **a** and **b**.
+    /// Effective repeats / multiplicity of the top slab along **a** and **b**.
     pub top_repeat: [u8; 2],
 }
 
@@ -807,13 +949,196 @@ impl Plane {
             dot(cross(self.a, lateral), self.normal) / area,
         )
     }
-    /// `a` and `b` scaled by repeats, in an orthonormal 2D frame along `a`.
-    fn metric(&self, ma: f64, mb: f64) -> [[f64; 2]; 2] {
-        let (a, b) = (scale(self.a, ma), scale(self.b, mb));
-        let x = scale(a, 1. / norm(a));
-        let y = cross(self.normal, x);
-        [[norm(a), 0.], [dot(b, x), dot(b, y)]]
+    /// `a` and `b` transformed by a 2×2 integer supercell matrix `m`, in an orthonormal 2D frame along `a'`.
+    fn supercell_vectors(&self, m: [[i32; 2]; 2]) -> (V3, V3) {
+        let a = add(
+            scale(self.a, f64::from(m[0][0])),
+            scale(self.b, f64::from(m[0][1])),
+        );
+        let b = add(
+            scale(self.a, f64::from(m[1][0])),
+            scale(self.b, f64::from(m[1][1])),
+        );
+        (a, b)
     }
+    fn supercell_metric(&self, m: [[i32; 2]; 2]) -> Option<[[f64; 2]; 2]> {
+        let (a, b) = self.supercell_vectors(m);
+        let la = norm(a);
+        let lb = norm(b);
+        if la < 1e-9 || lb < 1e-9 {
+            return None;
+        }
+        let x = scale(a, 1. / la);
+        let y = cross(self.normal, x);
+        let by = dot(b, y);
+        if by.abs() < 1e-9 {
+            return None;
+        }
+        Some([[la, 0.], [dot(b, x), by]])
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SupercellCand {
+    mat: [[i32; 2]; 2],
+    det: usize,
+    is_diagonal: bool,
+    display_repeat: [u8; 2],
+    metric: [[f64; 2]; 2],
+}
+
+fn generate_2d_supercells(plane: &Plane, max_repeat: u8) -> Vec<SupercellCand> {
+    let lim = i32::from(max_repeat);
+    let max_det = (lim * lim) as usize;
+    let mut cands = Vec::new();
+    // 1. Diagonal supercells first (cleanest representation when strain ties).
+    for ma in 1..=lim {
+        for mb in 1..=lim {
+            let mat = [[ma, 0], [0, mb]];
+            if let Some(metric) = plane.supercell_metric(mat) {
+                cands.push(SupercellCand {
+                    mat,
+                    det: (ma * mb) as usize,
+                    is_diagonal: true,
+                    display_repeat: [ma as u8, mb as u8],
+                    metric,
+                });
+            }
+        }
+    }
+    // 2. General Zur-McGill 2x2 integer supercells (handles hexagonal/rectangular matching).
+    let off = (lim - 1).max(1);
+    for m00 in 1..=lim {
+        for m01 in -off..=off {
+            for m10 in -off..=lim {
+                for m11 in 1..=lim {
+                    if m01 == 0 && m10 == 0 {
+                        continue;
+                    }
+                    let det = m00 * m11 - m01 * m10;
+                    if det <= 0 || det as usize > max_det {
+                        continue;
+                    }
+                    let mat = [[m00, m01], [m10, m11]];
+                    let Some(metric) = plane.supercell_metric(mat) else {
+                        continue;
+                    };
+                    // Reject severely skewed supercells (keep inter-vector angle within [45°, 135°]).
+                    let lb = (metric[1][0].powi(2) + metric[1][1].powi(2)).sqrt();
+                    let cos_g = (metric[1][0] / lb).abs();
+                    if cos_g > 0.72 {
+                        continue;
+                    }
+                    let d_u8 = (det as usize).min(255) as u8;
+                    cands.push(SupercellCand {
+                        mat,
+                        det: det as usize,
+                        is_diagonal: false,
+                        display_repeat: [d_u8, 1],
+                        metric,
+                    });
+                }
+            }
+        }
+    }
+    cands
+}
+
+/// Enumerate the exact `det(m)` integer lattice shifts `(i, j)` whose fractional
+/// supercell coordinates lie in `[0, 1) × [0, 1)`.
+fn supercell_lattice_shifts(m: [[i32; 2]; 2]) -> Vec<(i32, i32)> {
+    let [[m00, m01], [m10, m11]] = m;
+    let det = m00 * m11 - m01 * m10;
+    if det <= 0 {
+        return Vec::new();
+    }
+    let corners = [(0, 0), (m00, m01), (m10, m11), (m00 + m10, m01 + m11)];
+    let i_min = corners.iter().map(|c| c.0).min().unwrap_or(0) - 1;
+    let i_max = corners.iter().map(|c| c.0).max().unwrap_or(0) + 1;
+    let j_min = corners.iter().map(|c| c.1).min().unwrap_or(0) - 1;
+    let j_max = corners.iter().map(|c| c.1).max().unwrap_or(0) + 1;
+    let mut shifts = Vec::with_capacity(det as usize);
+    for i in i_min..=i_max {
+        for j in j_min..=j_max {
+            // (u, v) = (i, j) · m⁻¹ = ((i*m11 - j*m10)/det, (-i*m01 + j*m00)/det)
+            let num_u = i * m11 - j * m10;
+            let num_v = -i * m01 + j * m00;
+            if num_u >= 0 && num_u < det && num_v >= 0 && num_v < det {
+                shifts.push((i, j));
+            }
+        }
+    }
+    shifts
+}
+
+fn find_best_interface_match(
+    lower: &Plane,
+    bottom_atom_count: usize,
+    upper: &Plane,
+    top_atom_count: usize,
+    max_repeat: u8,
+    max_strain_pct: f64,
+) -> Option<(f64, usize, SupercellCand, SupercellCand)> {
+    let bottom_cands = generate_2d_supercells(lower, max_repeat);
+    let top_cands = generate_2d_supercells(upper, max_repeat);
+    let search = |diagonal_only: bool| -> Option<(f64, usize, SupercellCand, SupercellCand)> {
+        let mut best: Option<(f64, usize, SupercellCand, SupercellCand)> = None;
+        for bc in bottom_cands
+            .iter()
+            .filter(|c| !diagonal_only || c.is_diagonal)
+        {
+            for tc in top_cands.iter().filter(|c| !diagonal_only || c.is_diagonal) {
+                let count = bc.det * bottom_atom_count + tc.det * top_atom_count;
+                if count > MAX_INTERFACE_ATOMS {
+                    continue;
+                }
+                let strain = stretch(tc.metric, bc.metric) * 100.;
+                if strain > max_strain_pct {
+                    continue;
+                }
+                let better = best
+                    .is_none_or(|(s, n, ..)| strain < s - 1e-9 || (strain < s + 1e-9 && count < n));
+                if better {
+                    best = Some((strain, count, *bc, *tc));
+                }
+            }
+        }
+        best
+    };
+    // Prefer symmetry-preserving diagonal supercells when a match exists within max_strain_pct;
+    // fall back to general 2×2 Zur-McGill supercells for mismatched lattice symmetries (e.g. hex/rect).
+    search(true).or_else(|| search(false))
+}
+
+/// Preview whether two slabs admit a low-strain interface match (and the best strain %)
+/// without building the full atomic coordinates.
+pub fn preview_interface_match(
+    bottom_cell: [[f64; 3]; 3],
+    bottom_atom_count: usize,
+    top_cell: [[f64; 3]; 3],
+    top_atom_count: usize,
+    max_repeat: u8,
+    max_strain_pct: f64,
+) -> Option<InterfaceMatchPreview> {
+    if bottom_atom_count == 0 || top_atom_count == 0 || max_repeat == 0 {
+        return None;
+    }
+    let lower = Plane::new(bottom_cell)?;
+    let upper = Plane::new(top_cell)?;
+    let (strain_percent, atom_count, bc, tc) = find_best_interface_match(
+        &lower,
+        bottom_atom_count,
+        &upper,
+        top_atom_count,
+        max_repeat,
+        max_strain_pct,
+    )?;
+    Some(InterfaceMatchPreview {
+        strain_percent,
+        bottom_repeat: bc.display_repeat,
+        top_repeat: tc.display_repeat,
+        atom_count,
+    })
 }
 
 /// The largest principal stretch, minus one, that maps 2D basis `from`
@@ -844,8 +1169,8 @@ fn stretch(from: [[f64; 2]; 2], to: [[f64; 2]; 2]) -> f64 {
 }
 
 /// Stack `top` on `bottom`, both slabs with their surface in the **ab**
-/// plane. Searches in-plane supercells of 1 to `max_repeat` along each
-/// vector for the match with the least strain at most `max_strain_pct`
+/// plane. Searches general 2×2 in-plane Zur–McGill supercell matrices up to
+/// `max_repeat` for the match with the least strain at most `max_strain_pct`
 /// percent (and at most 400 atoms), strains the top slab onto the bottom
 /// lattice, places it `interface_gap_ang` above the bottom slab's highest
 /// atom and adds `vacuum_ang` along the new **c**.
@@ -883,51 +1208,31 @@ pub fn build_interface_slab(
         return Err("A slab cell has parallel or zero in-plane vectors".into());
     };
 
-    let mut best: Option<(f64, usize, [u8; 2], [u8; 2])> = None;
-    for ba in 1..=max_repeat {
-        for bb in 1..=max_repeat {
-            let to = lower.metric(f64::from(ba), f64::from(bb));
-            for ta in 1..=max_repeat {
-                for tb in 1..=max_repeat {
-                    let count = usize::from(ba) * usize::from(bb) * bottom_atoms.len()
-                        + usize::from(ta) * usize::from(tb) * top_atoms.len();
-                    if count > MAX_INTERFACE_ATOMS {
-                        continue;
-                    }
-                    let strain = stretch(upper.metric(f64::from(ta), f64::from(tb)), to) * 100.;
-                    if strain > max_strain_pct {
-                        continue;
-                    }
-                    let better = best.is_none_or(|(s, n, ..)| {
-                        strain < s - 1e-9 || (strain < s + 1e-9 && count < n)
-                    });
-                    if better {
-                        best = Some((strain, count, [ba, bb], [ta, tb]));
-                    }
-                }
-            }
-        }
-    }
-    let Some((strain_percent, count, bottom_repeat, top_repeat)) = best else {
+    let Some((strain_percent, count, bc, tc)) = find_best_interface_match(
+        &lower,
+        bottom_atoms.len(),
+        &upper,
+        top_atoms.len(),
+        max_repeat,
+        max_strain_pct,
+    ) else {
         return Err(format!(
             "No supercell up to {max_repeat}×{max_repeat} matches within {max_strain_pct}% strain and {MAX_INTERFACE_ATOMS} atoms"
         ));
     };
-    let [ba, bb] = bottom_repeat.map(f64::from);
-    let [ta, tb] = top_repeat.map(f64::from);
-    let (a, b, normal) = (scale(lower.a, ba), scale(lower.b, bb), lower.normal);
+    let (a, b) = lower.supercell_vectors(bc.mat);
+    let normal = lower.normal;
 
     let mut atoms = Vec::with_capacity(count);
-    for i in 0..bottom_repeat[0] {
-        for j in 0..bottom_repeat[1] {
-            let shift = add(scale(lower.a, f64::from(i)), scale(lower.b, f64::from(j)));
-            for (element, p) in bottom_atoms {
-                atoms.push(InterfaceAtom {
-                    element: (*element).into(),
-                    xyz: add(*p, shift),
-                    from_top: false,
-                });
-            }
+    for (i, j) in supercell_lattice_shifts(bc.mat) {
+        let shift = add(scale(lower.a, f64::from(i)), scale(lower.b, f64::from(j)));
+        for (source_index, (element, p)) in bottom_atoms.iter().enumerate() {
+            atoms.push(InterfaceAtom {
+                element: (*element).into(),
+                xyz: add(*p, shift),
+                from_top: false,
+                source_index,
+            });
         }
     }
     let bottom_high = atoms
@@ -938,19 +1243,23 @@ pub fn build_interface_slab(
         .iter()
         .map(|(_, p)| dot(*p, upper.normal))
         .fold(f64::INFINITY, f64::min);
-    // The bottom slab's lateral origin, so the top keeps registry with it.
-    for i in 0..top_repeat[0] {
-        for j in 0..top_repeat[1] {
-            for (element, p) in top_atoms {
-                let (u, v) = upper.in_plane(*p);
-                let (u, v) = ((u + f64::from(i)) / ta, (v + f64::from(j)) / tb);
-                let height = dot(*p, upper.normal) - top_low + bottom_high + interface_gap_ang;
-                atoms.push(InterfaceAtom {
-                    element: (*element).into(),
-                    xyz: add(add(scale(a, u), scale(b, v)), scale(normal, height)),
-                    from_top: true,
-                });
-            }
+    let [[t00, t01], [t10, t11]] = tc.mat;
+    let t_det = f64::from(t00 * t11 - t01 * t10);
+    // Map each top supercell lattice point through M_top⁻¹ into fractional (u, v) of the interface cell.
+    for (i, j) in supercell_lattice_shifts(tc.mat) {
+        for (source_index, (element, p)) in top_atoms.iter().enumerate() {
+            let (u0, v0) = upper.in_plane(*p);
+            let pu = u0 + f64::from(i);
+            let pv = v0 + f64::from(j);
+            let u = (pu * f64::from(t11) - pv * f64::from(t10)) / t_det;
+            let v = (-pu * f64::from(t01) + pv * f64::from(t00)) / t_det;
+            let height = dot(*p, upper.normal) - top_low + bottom_high + interface_gap_ang;
+            atoms.push(InterfaceAtom {
+                element: (*element).into(),
+                xyz: add(add(scale(a, u), scale(b, v)), scale(normal, height)),
+                from_top: true,
+                source_index,
+            });
         }
     }
     let heights = atoms.iter().map(|atom| dot(atom.xyz, normal));
@@ -966,8 +1275,8 @@ pub fn build_interface_slab(
         cell: [a, b, c],
         atoms,
         strain_percent,
-        bottom_repeat,
-        top_repeat,
+        bottom_repeat: bc.display_repeat,
+        top_repeat: tc.display_repeat,
     })
 }
 

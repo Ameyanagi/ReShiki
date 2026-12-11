@@ -425,3 +425,86 @@ fn interface_strains_the_top_slab_and_respects_limits() {
     let flat = [[3., 0., 0.], [6., 0., 0.], [0., 0., 10.]];
     assert!(build_interface_slab(flat, &bottom, square(3.), &top, 2., 12., 2, 2.).is_err());
 }
+
+#[test]
+fn minimum_image_handles_heavily_skewed_cells() {
+    // Lattice with rows (3,0,0), (30,3,0), (0,0,15) and fractional displacement (0, 0.49, 0):
+    // true shortest periodic image is (0.3, 1.47, 0) with length ~1.50 Å (not 11.79 Å).
+    let skewed = [[3., 0., 0.], [30., 3., 0.], [0., 0., 15.]];
+    let d = cartesian(skewed, [0., 0.49, 0.]);
+    let img = minimum_image_delta(skewed, d);
+    assert!(
+        (norm(img) - 1.5003).abs() < 0.01,
+        "Expected ~1.50 Å minimum image in skewed cell, got {:.3} Å ({img:?})",
+        norm(img)
+    );
+    let clashes = find_clashes(&["I", "I"], &[[0., 0., 0.], d], Some(skewed), 0.7);
+    assert_eq!(clashes.len(), 1);
+}
+
+#[test]
+fn slab_in_plane_reduction_keeps_c_and_oxide_adsorbate_is_not_top_layer() {
+    let c = [0., 0., 22.];
+    let slab_cell = [[5., 0., 0.], [10., 4., 0.], c];
+    let (red, u) = reduce_slab_in_plane(slab_cell);
+    assert_eq!(red[2], c);
+    assert_eq!(idet(u), 1);
+    assert!(norm(red[0]) <= 4.01 && norm(red[1]) <= 5.01);
+
+    let cell = [[6., 0., 0.], [0., 6., 0.], [0., 0., 18.]];
+    let elements = [
+        "Ti", "O", "Ti", "O", // lower layer z = 2.0
+        "Ti", "O", "Ti", "O", // top terrace z = 4.2
+        "O", // adsorbed *O at z = 6.0 above (0, 0)
+    ];
+    let positions = [
+        [0., 0., 2.0],
+        [3., 0., 2.0],
+        [0., 3., 2.0],
+        [3., 3., 2.0],
+        [0., 0., 4.2],
+        [3., 0., 4.2],
+        [0., 3., 4.2],
+        [3., 3., 4.2],
+        [0., 0., 6.0],
+    ];
+    let sites = enumerate_adsorption_sites(&elements, &positions, cell, 1.8);
+    assert!(
+        sites.iter().all(|s| (s.position[2] - 6.0).abs() < 0.15),
+        "Sites should sit 1.8 Å above the z=4.2 terrace, not above the adsorbed *O"
+    );
+    let top_sites: Vec<_> = sites
+        .iter()
+        .filter(|s| s.kind == SurfaceSiteKind::Top)
+        .collect();
+    assert_eq!(top_sites.len(), 4);
+    assert!(top_sites.iter().any(|s| s.occupied));
+    assert!(top_sites.iter().any(|s| !s.occupied));
+}
+
+#[test]
+fn interface_matches_hexagonal_pt111_with_rectangular_tio2_via_zur_mcgill() {
+    let a_pt = 5.55;
+    let pt_cell = [
+        [a_pt, 0., 0.],
+        [-0.5 * a_pt, 0.5 * 3_f64.sqrt() * a_pt, 0.],
+        [0., 0., 18.],
+    ];
+    let tio2_cell = [[4.59, 0., 0.], [0., 4.59, 0.], [0., 0., 15.]];
+    let pt_atoms = [("Pt", [0., 0., 2.]), ("Pt", [2.775, 0., 4.2])];
+    let tio2_atoms = [("Ti", [0., 0., 2.]), ("O", [2.3, 2.3, 3.0])];
+    let slab = build_interface_slab(
+        pt_cell,
+        &pt_atoms,
+        tio2_cell,
+        &tio2_atoms,
+        2.6,
+        12.0,
+        3,
+        8.0,
+    )
+    .expect("Zur-McGill 2D search should match hexagonal Pt(111) with rectangular TiO2(001)");
+    assert!(slab.strain_percent <= 8.0);
+    assert!(slab.atoms.iter().any(|a| !a.from_top && a.element == "Pt"));
+    assert!(slab.atoms.iter().any(|a| a.from_top && a.element == "Ti"));
+}

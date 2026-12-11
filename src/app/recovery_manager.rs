@@ -515,16 +515,32 @@ fn find(recovery: &Recovery) -> Found {
 }
 
 /// Whether a draft holds nothing a person drew: no 2D content at all, and
-/// no 3D studio structure with atoms. Drawing settings alone are not content.
+/// either no 3D studio document or a validated empty v1 3D studio document
+/// (no atoms, no custom lattice cell, no bonds, no internal constraints).
+/// Unrecognized or newer 3D schemas are conservatively kept.
 fn is_blank(snapshot: &Snapshot) -> bool {
     let doc = &snapshot.document;
     let studio_blank = snapshot.studio3d_json.as_deref().is_none_or(|json| {
         serde_json::from_str::<serde_json::Value>(json).is_ok_and(|value| {
-            value
-                .get("structure")
-                .and_then(|structure| structure.get("atoms"))
+            let format_ok = value
+                .get("format")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|f| f == "reshiki.studio3d.v1");
+            let Some(structure) = value.get("structure") else {
+                return false;
+            };
+            let atoms_empty = structure
+                .get("atoms")
                 .and_then(serde_json::Value::as_array)
-                .is_some_and(Vec::is_empty)
+                .is_some_and(Vec::is_empty);
+            let cell_none = structure.get("cell").is_none_or(serde_json::Value::is_null);
+            let bonds_empty = structure
+                .get("bonds")
+                .is_none_or(|b| b.as_array().is_some_and(Vec::is_empty));
+            let constraints_empty = structure
+                .get("constraints")
+                .is_none_or(|c| c.as_array().is_some_and(Vec::is_empty));
+            format_ok && atoms_empty && cell_none && bonds_empty && constraints_empty
         })
     });
     studio_blank

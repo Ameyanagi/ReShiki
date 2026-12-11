@@ -1508,6 +1508,43 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                                 state.last_click = None;
                                 return Some(CanvasAction::capture());
                             }
+                            // When surface adsorption site markers are displayed, hit-test free
+                            // sites BEFORE atoms so Top sites sitting directly above surface atoms
+                            // are always clickable even in top-down c-axis views.
+                            if !self.adsorption_sites.is_empty()
+                                && !mods.additive
+                                && let Some(scene) = self.ensure_scene(state, false)
+                            {
+                                let (origin, px_per_unit) =
+                                    scene.screen_transform(bounds, &self.camera);
+                                let mut best_site: Option<(usize, f32)> = None;
+                                for (si, site) in self.adsorption_sites.iter().enumerate() {
+                                    if site.occupied {
+                                        continue;
+                                    }
+                                    let (sp, _) = scene.project_world(
+                                        site.position,
+                                        &self.camera,
+                                        origin,
+                                        px_per_unit,
+                                    );
+                                    let d2 = (sp.x - pos.x).powi(2) + (sp.y - pos.y).powi(2);
+                                    if d2 <= 11.0 * 11.0
+                                        && best_site.is_none_or(|(_, bd2)| d2 < bd2)
+                                    {
+                                        best_site = Some((si, d2));
+                                    }
+                                }
+                                if let Some((site_idx, _)) = best_site {
+                                    state.last_click = None;
+                                    return Some(
+                                        CanvasAction::publish(ViewportEvent::ClickAdsorptionSite(
+                                            site_idx,
+                                        ))
+                                        .and_capture(),
+                                    );
+                                }
+                            }
                             if let Some(index) = self.pick_atom(state, pos, bounds) {
                                 if self.tool == Tool::Select && !mods.alt {
                                     let now = Instant::now();
@@ -1549,38 +1586,6 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
                                 )
                             } else {
                                 state.last_click = None;
-                                if !self.adsorption_sites.is_empty()
-                                    && let Some(scene) = self.ensure_scene(state, false)
-                                {
-                                    let (origin, px_per_unit) =
-                                        scene.screen_transform(bounds, &self.camera);
-                                    let mut best_site: Option<(usize, f32)> = None;
-                                    for (si, site) in self.adsorption_sites.iter().enumerate() {
-                                        if site.occupied {
-                                            continue;
-                                        }
-                                        let (sp, _) = scene.project_world(
-                                            site.position,
-                                            &self.camera,
-                                            origin,
-                                            px_per_unit,
-                                        );
-                                        let d2 = (sp.x - pos.x).powi(2) + (sp.y - pos.y).powi(2);
-                                        if d2 <= 11.0 * 11.0
-                                            && best_site.is_none_or(|(_, bd2)| d2 < bd2)
-                                        {
-                                            best_site = Some((si, d2));
-                                        }
-                                    }
-                                    if let Some((site_idx, _)) = best_site {
-                                        return Some(
-                                            CanvasAction::publish(
-                                                ViewportEvent::ClickAdsorptionSite(site_idx),
-                                            )
-                                            .and_capture(),
-                                        );
-                                    }
-                                }
                                 let placement = self.compute_empty_placement(state, pos, bounds);
                                 Some(
                                     CanvasAction::publish(ViewportEvent::ClickEmpty {

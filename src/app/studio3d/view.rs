@@ -2486,6 +2486,25 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 Preset::CsPbI3Perovskite,
                 Preset::Pt111Slab,
             ];
+            let iface_preview = studio
+                .structure
+                .preview_interface_with(studio.interface_top_preset);
+            let iface_match_note = match &iface_preview {
+                Some(m) => text(format!(
+                    "Match: {}×{} / {}×{} · {:.2}% strain · {} atoms (bottom substrate frozen)",
+                    m.bottom_repeat[0],
+                    m.bottom_repeat[1],
+                    m.top_repeat[0],
+                    m.top_repeat[1],
+                    m.strain_percent,
+                    m.atom_count
+                ))
+                .size(10.5)
+                .style(muted_text),
+                None => text("No supercell match within 8% strain for this pair.")
+                    .size(10.5)
+                    .style(error_text),
+            };
             let iface_card = column![
                 row![
                     column![
@@ -2508,6 +2527,7 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 ]
                 .spacing(6)
                 .align_y(Alignment::End),
+                iface_match_note,
                 button(
                     text("Stack strain-matched interface")
                         .size(12)
@@ -2517,7 +2537,11 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                 .width(Length::Fill)
                 .padding([6, 10])
                 .style(secondary)
-                .on_press(Action::BuildInterfaceSlab),
+                .on_press_maybe(
+                    iface_preview
+                        .is_some()
+                        .then_some(Action::BuildInterfaceSlab)
+                ),
             ]
             .spacing(7);
             col = col.push(section_card("Heterojunction Interface", iface_card.into()));
@@ -3066,9 +3090,14 @@ fn compute_page<'a>(
                 .map(|i| (i + 1).to_string())
                 .collect::<Vec<_>>()
                 .join("–");
+            let inc_str = if unit == "°" {
+                format!("{increment:+.1}°")
+            } else {
+                format!("{increment:+.2} {unit}")
+            };
             engine_card = engine_card.push(run_scan_button(
                 i,
-                format!("Run scan · {kind} {atoms} · {steps} × {increment:+.3} {unit}"),
+                format!("Run scan · {kind} {atoms} · {steps} × {inc_str}"),
                 studio.compute_running,
             ));
         }
@@ -3086,6 +3115,9 @@ fn compute_page<'a>(
             "Fmax"
         };
         let is_scan = frame.scan_value.is_some();
+        let imag_count = res.modes.iter().filter(|m| m.freq_cm1 < -25.0).count();
+        let freq_non_stationary =
+            res.task == ComputeTask::Frequencies && final_criterion.is_some_and(|fm| fm > 0.05);
         let (banner_title, banner_detail) = if is_scan {
             let title = if res.converged {
                 format!("Relaxed PES · {} points", res.frames.len())
@@ -3098,10 +3130,30 @@ fn compute_page<'a>(
             (title, res.executed_backend.clone())
         } else {
             match res.task {
-                ComputeTask::Frequencies => (
-                    format!("Freq / IR · {} modes", res.modes.len()),
-                    res.executed_backend.clone(),
-                ),
+                ComputeTask::Frequencies => {
+                    let title = if freq_non_stationary {
+                        format!(
+                            "Local curvature · {} modes (unrelaxed geometry)",
+                            res.modes.len()
+                        )
+                    } else if imag_count > 0 {
+                        format!(
+                            "Freq / IR · {} modes ({imag_count} imaginary)",
+                            res.modes.len()
+                        )
+                    } else {
+                        format!("Freq / IR · {} modes", res.modes.len())
+                    };
+                    let detail = if freq_non_stationary {
+                        format!(
+                            "{} · thermochemistry withheld until stationary",
+                            res.executed_backend
+                        )
+                    } else {
+                        res.executed_backend.clone()
+                    };
+                    (title, detail)
+                }
                 ComputeTask::SinglePoint => (
                     "Single-point completed".to_owned(),
                     match final_criterion {
@@ -3109,15 +3161,17 @@ fn compute_page<'a>(
                         None => res.executed_backend.clone(),
                     },
                 ),
-                ComputeTask::MolecularDynamics => (
-                    format!("Trajectory · {max_frame} steps"),
-                    match final_criterion {
-                        Some(fm) => {
-                            format!("{} · final {crit_label} {fm:.3} eV/Å", res.executed_backend)
-                        }
-                        None => res.executed_backend.clone(),
-                    },
-                ),
+                ComputeTask::MolecularDynamics => {
+                    let time_part = res
+                        .final_frame()
+                        .and_then(|f| f.time_fs)
+                        .map(|t| format!(" · {t:.1} fs"))
+                        .unwrap_or_default();
+                    (
+                        format!("Trajectory · {max_frame} steps{time_part}"),
+                        res.executed_backend.clone(),
+                    )
+                }
                 ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
                     let fmax_part = match final_criterion {
                         Some(fm) => {
@@ -3129,21 +3183,31 @@ fn compute_page<'a>(
                         }
                         None => String::new(),
                     };
+                    let stress_part = match (
+                        res.final_frame().and_then(|f| f.stress_max_gpa),
+                        res.smax_target_gpa,
+                    ) {
+                        (Some(sm), Some(t)) => {
+                            let cmp_op = if sm <= t { "≤" } else { ">" };
+                            format!(" · σmax {sm:.2} {cmp_op} {t:.2} GPa")
+                        }
+                        _ => String::new(),
+                    };
                     if res.converged {
                         (
                             format!("Converged · {max_frame} steps"),
-                            format!("{}{fmax_part}", res.executed_backend),
+                            format!("{}{fmax_part}{stress_part}", res.executed_backend),
                         )
                     } else {
                         (
                             format!("Not converged · {max_frame} steps"),
-                            format!("{}{fmax_part}", res.executed_backend),
+                            format!("{}{fmax_part}{stress_part}", res.executed_backend),
                         )
                     }
                 }
             }
         };
-        let banner_style = if res.converged {
+        let banner_style = if res.converged && !freq_non_stationary && imag_count == 0 {
             notice_surface
         } else {
             amber_notice_surface
@@ -3212,19 +3276,42 @@ fn compute_page<'a>(
         }
 
         if let (Some(value), Some(unit)) = (frame.scan_value, frame.scan_unit.as_deref()) {
+            let coord_val = if unit == "°" {
+                format!("{value:.1}°")
+            } else {
+                format!("{value:.2} {unit}")
+            };
+            let status_tag = if frame.point_converged == Some(false) {
+                " (step limit)"
+            } else {
+                ""
+            };
             res_col = res_col.push(row![
                 text("Scan coordinate").size(11.5).style(muted_text),
                 Space::new().width(Length::Fill),
-                text(format!("{value:.3} {unit}"))
+                text(format!("{coord_val}{status_tag}"))
                     .size(12)
                     .font(Font::MONOSPACE),
             ]);
         }
         if let Some(p) = frame.pressure_gpa {
             res_col = res_col.push(row![
-                text("Stress / P").size(11.5).style(muted_text),
+                text("Pressure").size(11.5).style(muted_text),
                 Space::new().width(Length::Fill),
                 text(format!("{p:+.2} GPa")).size(12).font(Font::MONOSPACE),
+            ]);
+        }
+        if let Some(sm) = frame.stress_max_gpa {
+            let target_suffix = res
+                .smax_target_gpa
+                .map(|t| format!(" (≤ {t:.2})"))
+                .unwrap_or_default();
+            res_col = res_col.push(row![
+                text("Max stress (σmax)").size(11.5).style(muted_text),
+                Space::new().width(Length::Fill),
+                text(format!("{sm:.2} GPa{target_suffix}"))
+                    .size(12)
+                    .font(Font::MONOSPACE),
             ]);
         }
         if let Some(t_k) = frame.temperature_k {
@@ -3311,13 +3398,14 @@ fn compute_page<'a>(
             ]
             .spacing(5)
             .align_y(Alignment::Center);
-            if !is_periodic && res.active_frame > 0 {
+            let has_frozen = studio.structure.atoms.iter().any(|a| a.frozen);
+            if !is_periodic && !has_frozen && res.active_frame > 0 {
                 action_row = action_row.push(studio_hint(
                     button(text("Align").size(11).wrapping(text::Wrapping::None))
                         .padding([4, 8])
                         .style(secondary)
                         .on_press(Action::AlignFrameToStart),
-                    "Kabsch-align this frame onto starting geometry orientation",
+                    "Kabsch-align this frame and forces onto starting orientation",
                     tooltip::Position::Top,
                 ));
             }

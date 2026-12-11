@@ -214,6 +214,74 @@ fn slab_relaxes_in_plane_and_keeps_vacuum_axis_and_frozen_heights() {
 }
 
 #[test]
+fn rotated_slab_preserves_tilted_vacuum_vector_and_relaxes_in_plane() {
+    // Rotate the axis-aligned fcc(001) slab by 45° around Y so a=(a/√2,0,a/√2), c=(-c/√2,0,c/√2).
+    let a = 3.15;
+    let c_len = 20.0;
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let rot = |v: [f64; 3]| [s * v[0] - s * v[2], v[1], s * v[0] + s * v[2]];
+    let cell = [
+        rot([a, 0.0, 0.0]),
+        rot([0.0, a, 0.0]),
+        rot([0.0, 0.0, c_len]),
+    ];
+    let normal = rot([0.0, 0.0, 1.0]);
+    let mut positions = Vec::new();
+    for layer in 0..4 {
+        let z = 2.0 + layer as f64 * 0.5 * 3.5;
+        let sites: [[f64; 2]; 2] = if layer % 2 == 0 {
+            [[0.0, 0.0], [0.5, 0.5]]
+        } else {
+            [[0.5, 0.0], [0.0, 0.5]]
+        };
+        for [u, v] in sites {
+            positions.push(rot([u * a, v * a, z]));
+        }
+    }
+    let fixed = [0, 1, 2, 3];
+    let opts = CellOptOptions {
+        is_slab: true,
+        fmax_ev_per_ang: 0.01,
+        smax_gpa: 0.02,
+        max_steps: 800,
+    };
+    let (converged, frames) = cell_opt(
+        positions.clone(),
+        cell,
+        &fixed,
+        &opts,
+        &Cancel::default(),
+        &mut |_| {},
+        |r, c| Ok(morse_crystal(r, c)),
+    )
+    .unwrap();
+    let last = frames.last().unwrap();
+    assert!(
+        converged,
+        "rotated slab did not converge after {} steps",
+        last.step
+    );
+    assert_eq!(
+        last.cell_ang[2], cell[2],
+        "tilted c vector must be preserved verbatim"
+    );
+    // In-plane vectors must stay orthogonal to the original slab normal and expand.
+    let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+    assert!(dot(last.cell_ang[0], normal).abs() < 1e-12);
+    assert!(dot(last.cell_ang[1], normal).abs() < 1e-12);
+    assert!(norm(&last.cell_ang[0]) > a + 0.05);
+    assert!(norm(&last.cell_ang[1]) > a + 0.05);
+    for &i in &fixed {
+        let h0 = dot(positions[i], normal);
+        let h1 = dot(last.positions_ang[i], normal);
+        assert!(
+            (h1 - h0).abs() < 1e-10,
+            "frozen slab-normal height drifted: {h0} -> {h1}"
+        );
+    }
+}
+
+#[test]
 fn cell_opt_needs_a_stress_and_honours_cancellation() {
     let (positions, cell) = fcc(3.3);
     let no_stress = cell_opt(

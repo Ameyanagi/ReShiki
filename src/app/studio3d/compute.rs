@@ -9,7 +9,7 @@ pub(super) use constrained::run_relax_after_edit as run_relax_after_edit_cancell
 #[cfg(target_arch = "wasm32")]
 pub(super) use constrained::run_relax_after_edit as run_relax_after_edit_wasm;
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use constrained::run_relaxed_scan_cancellable;
+pub(super) use constrained::{run_constrained_opt_cancellable, run_relaxed_scan_cancellable};
 
 use super::structure::{Lattice, Structure, add3, element_info, len3, scale3, sub3};
 use iced::mouse;
@@ -593,10 +593,12 @@ pub(super) struct TrajectoryFrame {
     /// Measured maximum Cartesian force component `max_{i,α} |F_{i,α}|` (eV/Å), matching `reshiki-optimize`.
     pub fmax_comp_ev_a: Option<f64>,
     pub pressure_gpa: Option<f64>,
+    pub stress_max_gpa: Option<f64>,
     pub temperature_k: Option<f64>,
     pub time_fs: Option<f64>,
     pub scan_value: Option<f64>,
     pub scan_unit: Option<String>,
+    pub point_converged: Option<bool>,
     pub coords: Vec<[f64; 3]>,
     pub cell: Option<Lattice>,
     pub forces: Vec<[f64; 3]>,
@@ -616,6 +618,8 @@ pub(crate) struct ComputeResult {
     pub(super) target_engine: String,
     pub(super) task: ComputeTask,
     pub(super) fmax_target: f64,
+    /// Optional stress convergence threshold (GPa) for variable-cell (`CellOpt`) runs.
+    pub(super) smax_target_gpa: Option<f64>,
     /// True when convergence is checked on Cartesian component max `max |F_α|` (native MLIP/xTB).
     pub(super) fmax_is_component: bool,
     pub(super) converged: bool,
@@ -902,10 +906,12 @@ pub(super) fn try_run_stdio_worker_cancellable(
             fmax_ev_a: Some(fmax),
             fmax_comp_ev_a: None,
             pressure_gpa: wf.pressure_gpa.filter(|p| p.is_finite()),
+            stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
             scan_value: None,
             scan_unit: None,
+            point_converged: None,
             coords,
             cell,
             forces,
@@ -928,6 +934,7 @@ pub(super) fn try_run_stdio_worker_cancellable(
         target_engine,
         task: config.task,
         fmax_target,
+        smax_target_gpa: None,
         fmax_is_component: false,
         converged,
         frames,
@@ -1038,10 +1045,12 @@ pub(super) fn run_native_forcefield(
             fmax_ev_a: fmax0,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
             scan_value: None,
             scan_unit: None,
+            point_converged: None,
             coords: coords0,
             cell: None,
             forces: if fmax0.is_some() { f0 } else { Vec::new() },
@@ -1052,10 +1061,12 @@ pub(super) fn run_native_forcefield(
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
             scan_value: None,
             scan_unit: None,
+            point_converged: None,
             coords: final_coords,
             cell: None,
             forces: if fmax_end.is_some() {
@@ -1071,10 +1082,12 @@ pub(super) fn run_native_forcefield(
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
             scan_value: None,
             scan_unit: None,
+            point_converged: None,
             coords: final_coords,
             cell: None,
             forces: if fmax_end.is_some() {
@@ -1091,6 +1104,7 @@ pub(super) fn run_native_forcefield(
         target_engine: label.to_owned(),
         task: config.task,
         fmax_target: config.fmax(),
+        smax_target_gpa: None,
         fmax_is_component: false,
         converged: resp.converged || !is_opt,
         frames,
@@ -1616,10 +1630,12 @@ pub(super) fn run_native_xtb_or_mlip(
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
                 fmax_comp_ev_a: None,
                 pressure_gpa: Some(f.pressure_gpa),
+                stress_max_gpa: Some(f.stress_max_gpa),
                 temperature_k: None,
                 time_fs: None,
                 scan_value: None,
                 scan_unit: None,
+                point_converged: None,
                 coords: f.positions_ang,
                 cell: Some(Lattice {
                     vectors: f.cell_ang,
@@ -1636,6 +1652,7 @@ pub(super) fn run_native_xtb_or_mlip(
             target_engine,
             task: config.task,
             fmax_target: opts.fmax_ev_per_ang,
+            smax_target_gpa: Some(opts.smax_gpa),
             fmax_is_component: false,
             converged: report.converged,
             frames,
@@ -1674,10 +1691,12 @@ pub(super) fn run_native_xtb_or_mlip(
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
                 fmax_comp_ev_a: None,
                 pressure_gpa: f.pressure_gpa,
+                stress_max_gpa: None,
                 temperature_k: Some(f.temperature_k),
                 time_fs: Some(f.time_fs),
                 scan_value: None,
                 scan_unit: None,
+                point_converged: None,
                 coords: f.positions_ang,
                 cell: original.cell,
                 forces: f.forces_ev_per_ang,
@@ -1692,6 +1711,7 @@ pub(super) fn run_native_xtb_or_mlip(
             target_engine,
             task: config.task,
             fmax_target: config.fmax(),
+            smax_target_gpa: None,
             fmax_is_component: false,
             converged: true,
             frames,
@@ -1828,10 +1848,12 @@ pub(super) fn run_native_xtb_or_mlip(
                 fmax_ev_a: fmax,
                 fmax_comp_ev_a: opt_proj_comp,
                 pressure_gpa: if is_last { final_pressure_gpa } else { None },
+                stress_max_gpa: None,
                 temperature_k: None,
                 time_fs: None,
                 scan_value: None,
                 scan_unit: None,
+                point_converged: None,
                 coords,
                 cell: original.cell,
                 forces,
@@ -1850,10 +1872,12 @@ pub(super) fn run_native_xtb_or_mlip(
             fmax_ev_a: final_fmax,
             fmax_comp_ev_a: None,
             pressure_gpa: final_pressure_gpa,
+            stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
             scan_value: None,
             scan_unit: None,
+            point_converged: None,
             coords,
             cell: original.cell,
             forces: final_forces,
@@ -1889,15 +1913,21 @@ pub(super) fn run_native_xtb_or_mlip(
     } else {
         Vec::new()
     };
-    let thermo = report.computed.thermo.as_ref();
+    let is_stationary = !frequencies || final_fmax.is_none_or(|fm| fm <= 0.05);
+    let thermo = if is_stationary {
+        report.computed.thermo.as_ref()
+    } else {
+        None
+    };
     let active_frame = frames.len().saturating_sub(1);
     Ok(ComputeResult {
         executed_backend: resolved_backend_tag,
         target_engine,
         task: config.task,
         fmax_target: actual_fmax_target,
+        smax_target_gpa: None,
         fmax_is_component: has_projected_criterion,
-        converged: report.converged,
+        converged: report.converged && is_stationary,
         frames,
         modes,
         zpe_ev: thermo.map(|t| t.zero_point_energy_hartree * HARTREE_TO_EV),
@@ -2014,9 +2044,13 @@ fn native_job(
         .collect();
     let charge = original.total_charge();
     let uhf = original.recommended_multiplicity().saturating_sub(1);
-    let optimize = config.task == ComputeTask::GeometryOpt;
-
-    let tight = config.native_tight;
+    // Always optimize tightly before computing frequencies so vibrational modes
+    // and thermochemistry are evaluated at a true stationary point.
+    let optimize = matches!(
+        config.task,
+        ComputeTask::GeometryOpt | ComputeTask::Frequencies
+    );
+    let tight = config.native_tight || config.task == ComputeTask::Frequencies;
     let frequencies = config.task == ComputeTask::Frequencies;
     let need_masses = frequencies || config.task == ComputeTask::MolecularDynamics;
     let (masses, isotope_labels) =
@@ -2490,10 +2524,12 @@ pub(super) fn run_local_calculation_cancellable(
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
         pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+        stress_max_gpa: None,
         temperature_k: None,
         time_fs: None,
         scan_value: None,
         scan_unit: None,
+        point_converged: None,
         coords: work.atoms.iter().map(|a| a.xyz).collect(),
         cell: work.cell,
         forces: forces.clone(),
@@ -2553,10 +2589,12 @@ pub(super) fn run_local_calculation_cancellable(
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
                 pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+                stress_max_gpa: None,
                 temperature_k: None,
                 time_fs: None,
                 scan_value: None,
                 scan_unit: None,
+                point_converged: None,
                 coords: wrap_frame_coords(&work),
                 cell: work.cell,
                 forces: forces.clone(),
@@ -2575,6 +2613,7 @@ pub(super) fn run_local_calculation_cancellable(
         target_engine,
         task: config.task,
         fmax_target,
+        smax_target_gpa: None,
         fmax_is_component: false,
         converged,
         frames,
@@ -2620,10 +2659,12 @@ pub(super) async fn run_local_calculation_async(
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
         pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+        stress_max_gpa: None,
         temperature_k: None,
         time_fs: None,
         scan_value: None,
         scan_unit: None,
+        point_converged: None,
         coords: work.atoms.iter().map(|a| a.xyz).collect(),
         cell: work.cell,
         forces: forces.clone(),
@@ -2680,10 +2721,12 @@ pub(super) async fn run_local_calculation_async(
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
                 pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+                stress_max_gpa: None,
                 temperature_k: None,
                 time_fs: None,
                 scan_value: None,
                 scan_unit: None,
+                point_converged: None,
                 coords: wrap_frame_coords(&work),
                 cell: work.cell,
                 forces: forces.clone(),
@@ -2703,6 +2746,7 @@ pub(super) async fn run_local_calculation_async(
         target_engine,
         task: config.task,
         fmax_target,
+        smax_target_gpa: None,
         fmax_is_component: false,
         converged,
         frames,
@@ -2758,11 +2802,28 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
         let pw = (bounds.width - pad_l - pad_r).max(20.0);
         let ph = (bounds.height - pad_t - pad_b).max(20.0);
 
-        let has_any_forces = self
+        let has_stress_series = self.result.task == ComputeTask::CellOpt
+            && self
+                .result
+                .frames
+                .iter()
+                .any(|s| s.stress_max_gpa.is_some());
+        let has_temp_series = self.result.task == ComputeTask::MolecularDynamics
+            && self.result.frames.iter().any(|s| s.temperature_k.is_some());
+        let secondary_val = |s: &TrajectoryFrame| -> Option<f64> {
+            if has_stress_series {
+                s.stress_max_gpa
+            } else if has_temp_series {
+                s.temperature_k
+            } else {
+                self.result.frame_criterion(s)
+            }
+        };
+        let has_secondary = self
             .result
             .frames
             .iter()
-            .any(|s| self.result.frame_criterion(s).is_some());
+            .any(|s| secondary_val(s).is_some());
         frame.fill_text(Text {
             content: "● ΔE (eV)".into(),
             position: Point::new(8.0, 4.0),
@@ -2770,17 +2831,25 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             size: iced::Pixels(10.0),
             ..Text::default()
         });
-        if has_any_forces {
-            let show_target = matches!(
+        if has_secondary {
+            let f_legend = if has_stress_series {
+                match self.result.smax_target_gpa {
+                    Some(t) => format!("● σmax (GPa, ≤ {t:.2})"),
+                    None => "● σmax (GPa)".to_owned(),
+                }
+            } else if has_temp_series {
+                "● T (K)".to_owned()
+            } else if matches!(
                 self.result.task,
                 ComputeTask::GeometryOpt | ComputeTask::CellOpt
-            );
-            let f_legend = if !show_target {
-                "● Fmax (eV/Å)".to_owned()
-            } else if self.result.fmax_is_component {
-                format!("● max |Fα| (eV/Å, ≤ {:.3})", self.result.fmax_target)
+            ) {
+                if self.result.fmax_is_component {
+                    format!("● max |Fα| (eV/Å, ≤ {:.3})", self.result.fmax_target)
+                } else {
+                    format!("● Fmax (eV/Å, ≤ {:.3})", self.result.fmax_target)
+                }
             } else {
-                format!("● Fmax (eV/Å, ≤ {:.3})", self.result.fmax_target)
+                "● Fmax (eV/Å)".to_owned()
             };
             frame.fill_text(Text {
                 content: f_legend,
@@ -2814,21 +2883,39 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             .iter()
             .map(|s| s.delta_e_ev)
             .fold(f64::NEG_INFINITY, f64::max);
-        let e_span = (e_max - e_min).max(0.005);
+        let e_span = (e_max - e_min).max(1e-4);
         let e_bot = e_max - e_span;
+        let fmt_e = |v: f64| -> String {
+            if e_span >= 0.05 {
+                format!("{v:+.2}")
+            } else if e_span >= 0.005 {
+                format!("{v:+.3}")
+            } else {
+                format!("{v:+.4}")
+            }
+        };
 
-        let has_any_forces = steps
+        let sec_target = if has_stress_series {
+            self.result.smax_target_gpa
+        } else if has_temp_series {
+            None
+        } else if matches!(
+            self.result.task,
+            ComputeTask::GeometryOpt | ComputeTask::CellOpt
+        ) {
+            Some(self.result.fmax_target)
+        } else {
+            None
+        };
+        let sec_max = steps
             .iter()
-            .any(|s| self.result.frame_criterion(s).is_some());
-        let f_max = steps
-            .iter()
-            .filter_map(|s| self.result.frame_criterion(s))
-            .fold(self.result.fmax_target * 2.0, f64::max)
-            .max(0.1);
+            .filter_map(secondary_val)
+            .fold(sec_target.unwrap_or(0.05) * 2.0, f64::max)
+            .max(if has_temp_series { 50.0 } else { 0.1 });
 
-        // Numeric Left Y-axis (ΔE eV) & Right Y-axis (Fmax eV/Å)
+        // Numeric Left Y-axis (ΔE eV) & Right Y-axis (Fmax / σmax / T)
         frame.fill_text(Text {
-            content: format!("{e_max:+.2}"),
+            content: fmt_e(e_max),
             position: Point::new(pad_l - 4.0, pad_t - 4.0),
             color: teal,
             size: iced::Pixels(9.0),
@@ -2836,23 +2923,28 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             ..Text::default()
         });
         frame.fill_text(Text {
-            content: format!("{e_bot:+.2}"),
+            content: fmt_e(e_bot),
             position: Point::new(pad_l - 4.0, pad_t + ph - 6.0),
             color: teal,
             size: iced::Pixels(9.0),
             align_x: iced::widget::text::Alignment::Right,
             ..Text::default()
         });
-        if has_any_forces {
+        if has_secondary {
+            let (top_lbl, bot_lbl) = if has_temp_series {
+                (format!("{sec_max:.0}"), "0".to_owned())
+            } else {
+                (format!("{sec_max:.2}"), "0.00".to_owned())
+            };
             frame.fill_text(Text {
-                content: format!("{f_max:.2}"),
+                content: top_lbl,
                 position: Point::new(pad_l + pw + 4.0, pad_t - 4.0),
                 color: amber,
                 size: iced::Pixels(9.0),
                 ..Text::default()
             });
             frame.fill_text(Text {
-                content: "0.00".into(),
+                content: bot_lbl,
                 position: Point::new(pad_l + pw + 4.0, pad_t + ph - 6.0),
                 color: amber,
                 size: iced::Pixels(9.0),
@@ -2866,7 +2958,7 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             pad_t + ph * (1.0 - norm)
         };
         let f_y = |val: f64| -> f32 {
-            let norm = (val / f_max).clamp(0.0, 1.0) as f32;
+            let norm = (val / sec_max).clamp(0.0, 1.0) as f32;
             pad_t + ph * (1.0 - norm)
         };
         let e_pt = |idx: usize, val: f64| -> Point {
@@ -2878,14 +2970,9 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             Point::new(px, f_y(val))
         };
 
-        // Target Fmax dashed line on the exact Fmax scale (only for optimization tasks)
-        if has_any_forces
-            && matches!(
-                self.result.task,
-                ComputeTask::GeometryOpt | ComputeTask::CellOpt
-            )
-        {
-            let target_y = f_y(self.result.fmax_target);
+        // Target threshold dashed line (only for optimization tasks with a threshold)
+        if has_secondary && let Some(target_val) = sec_target {
+            let target_y = f_y(target_val);
             let mut x = pad_l;
             while x < pad_l + pw {
                 let x2 = (x + 5.0).min(pad_l + pw);
@@ -2931,7 +3018,7 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             let measured_f: Vec<(usize, f64)> = steps
                 .iter()
                 .enumerate()
-                .filter_map(|(i, s)| self.result.frame_criterion(s).map(|v| (i, v)))
+                .filter_map(|(i, s)| secondary_val(s).map(|v| (i, v)))
                 .collect();
             if measured_f.len() >= 2 {
                 let f_path = Path::new(|b| {
@@ -2948,6 +3035,18 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             } else if let Some(&(i, v)) = measured_f.first() {
                 frame.fill(&Path::circle(f_pt(i, v), 3.0), amber);
             }
+
+            // Highlight unconverged PES scan points with hollow amber-ringed dots.
+            for (i, s) in steps.iter().enumerate() {
+                if s.scan_value.is_some() && s.point_converged == Some(false) {
+                    let p = e_pt(i, s.delta_e_ev);
+                    frame.fill(&Path::circle(p, 3.3), bg);
+                    frame.stroke(
+                        &Path::circle(p, 3.3),
+                        Stroke::default().with_width(1.6).with_color(amber),
+                    );
+                }
+            }
         }
 
         let active = self.result.active_frame.min(steps.len().saturating_sub(1));
@@ -2960,17 +3059,19 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
                     .with_color(Color { a: 0.45, ..muted }),
             );
             frame.fill(&Path::circle(e_pt(active, st.delta_e_ev), 3.6), teal);
-            if let Some(fv) = self.result.frame_criterion(st) {
+            if let Some(fv) = secondary_val(st) {
                 frame.fill(&Path::circle(f_pt(active, fv), 3.2), amber);
             }
         }
 
         let scan_label = |frame: &TrajectoryFrame| {
-            Some(format!(
-                "{:.3} {}",
-                frame.scan_value?,
-                frame.scan_unit.as_deref()?
-            ))
+            let v = frame.scan_value?;
+            let unit = frame.scan_unit.as_deref()?;
+            if unit == "°" {
+                Some(format!("{v:.1}°"))
+            } else {
+                Some(format!("{v:.2} {unit}"))
+            }
         };
         frame.fill_text(Text {
             content: steps

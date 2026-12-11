@@ -183,6 +183,17 @@ fn relax_point(
     options: &Options,
     canceled: impl Fn() -> bool,
 ) -> Result<(TrajectoryFrame, bool), String> {
+    let (frame, converged) = relax_point_with_trace(potential, structure, options, canceled, None)?;
+    Ok((frame, converged))
+}
+
+fn relax_point_with_trace(
+    potential: &mut dyn Potential,
+    structure: &Structure,
+    options: &Options,
+    canceled: impl Fn() -> bool,
+    mut trace: Option<&mut Vec<TrajectoryFrame>>,
+) -> Result<(TrajectoryFrame, bool), String> {
     if canceled() {
         return Err("Canceled".into());
     }
@@ -197,8 +208,27 @@ fn relax_point(
         .flat_map(|a| a.xyz.map(|x| x / ANGSTROM_PER_BOHR))
         .collect();
     let mut projected = 0.0;
+    let mut recorded: Vec<(f64, f64, Vec<[f64; 3]>)> = Vec::new();
+    let collect_trace = trace.is_some();
     let out = reshiki_optimize::optimize(potential, &numbers, &xyz, options, |step| {
         projected = step.max_gradient * EV_PER_ANG_PER_HA_BOHR;
+        if collect_trace {
+            let step_coords: Vec<[f64; 3]> = step
+                .positions
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(&structure.atoms)
+                .map(|(&p, atom)| {
+                    if atom.frozen {
+                        atom.xyz
+                    } else {
+                        scale3(p, ANGSTROM_PER_BOHR)
+                    }
+                })
+                .collect();
+            recorded.push((step.energy, projected, step_coords));
+        }
         if canceled() {
             ControlFlow::Break(())
         } else {
@@ -210,7 +240,7 @@ fn relax_point(
         Status::Cancelled => return Err("Canceled".into()),
         Status::Failed(message) | Status::ScfFailure(message) => return Err(message.clone()),
     }
-    let coords = out
+    let coords: Vec<[f64; 3]> = out
         .positions
         .as_chunks::<3>()
         .0
@@ -239,7 +269,33 @@ fn relax_point(
         })
         .collect();
     let fmax = forces.iter().copied().map(len3).fold(0.0, f64::max);
-    let e0 = out.energies.first().copied().unwrap_or(out.energy);
+    let e0 = recorded
+        .first()
+        .map(|r| r.0)
+        .or_else(|| out.energies.first().copied())
+        .unwrap_or(out.energy);
+    if let Some(frames_out) = trace.as_mut() {
+        let total = recorded.len();
+        for (k, (eh, grad_comp, step_coords)) in recorded.into_iter().enumerate() {
+            let is_last = k + 1 == total;
+            frames_out.push(TrajectoryFrame {
+                energy_ev: eh * HARTREE_TO_EV,
+                delta_e_ev: (eh - e0) * HARTREE_TO_EV,
+                fmax_ev_a: if is_last { Some(fmax) } else { None },
+                fmax_comp_ev_a: Some(grad_comp),
+                pressure_gpa: None,
+                stress_max_gpa: None,
+                temperature_k: None,
+                time_fs: None,
+                scan_value: None,
+                scan_unit: None,
+                point_converged: None,
+                coords: step_coords,
+                cell: structure.cell,
+                forces: if is_last { forces.clone() } else { Vec::new() },
+            });
+        }
+    }
     Ok((
         TrajectoryFrame {
             energy_ev: out.energy * HARTREE_TO_EV,
@@ -247,10 +303,12 @@ fn relax_point(
             fmax_ev_a: Some(fmax),
             fmax_comp_ev_a: Some(projected),
             pressure_gpa: None,
+            stress_max_gpa: None,
             temperature_k: None,
             time_fs: None,
             scan_value: None,
             scan_unit: None,
+            point_converged: Some(out.status == Status::Converged),
             coords,
             cell: structure.cell,
             forces,
@@ -354,9 +412,157 @@ fn open_worker<'a>(
         threads: job.threads,
         heap_bytes: limits.heap_bytes,
     };
-    reshiki_xtb_jobs::run::open_valence(&executable, limits, &mut session, &mut open, cancel)
-        .map_err(|e| e.to_string())?;
-    Ok((WorkerPotential { session, cancel }, label))
+    let opened =
+        reshiki_xtb_jobs::run::open_valence(&executable, limits, &mut session, &mut open, cancel)
+            .map_err(|e| e.to_string())?;
+    let resolved = super::format_native_backend_tag(
+        &label,
+        &opened.numerics,
+        config.family,
+        structure.cell.is_some(),
+    );
+    Ok((WorkerPotential { session, cancel }, resolved))
+}
+
+/// Evaluate an operation using strictly the user's selected backend family (honoring
+/// explicit ForceField, xTB, or MLIP selection rather than silently switching engines).
+#[cfg(not(target_arch = "wasm32"))]
+fn with_selected_potential<T>(
+    structure: &Structure,
+    config: &ComputeConfig,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel_flag: &AtomicBool,
+    mut operation: impl FnMut(&mut dyn Potential) -> Result<T, String>,
+) -> Result<(T, String, Option<String>), String> {
+    if cancel.is_cancelled() || is_canceled(Some(cancel_flag)) {
+        return Err("Canceled".into());
+    }
+    let periodic = structure.cell.is_some();
+    match config.family {
+        BackendFamily::ForceField => {
+            if periodic {
+                return Err(
+                    "Classical MMFF94s/UFF does not support periodic cells — switch to ML Potential."
+                        .into(),
+                );
+            }
+            let first = config.force_field;
+            let req = forcefield_request(
+                structure,
+                &ComputeConfig {
+                    force_field: first,
+                    task: ComputeTask::SinglePoint,
+                    ..config.clone()
+                },
+            );
+            match operation(&mut ForceFieldPotential {
+                request: req,
+                cancel: Some(cancel_flag),
+            }) {
+                Ok(result) => Ok((
+                    result,
+                    format!("Native {} (COSMolKit)", first.label()),
+                    None,
+                )),
+                Err(error) if error == "Canceled" => Err(error),
+                Err(first_err) if first == ForceFieldKind::Mmff94s => {
+                    let uff_req = forcefield_request(
+                        structure,
+                        &ComputeConfig {
+                            force_field: ForceFieldKind::Uff,
+                            task: ComputeTask::SinglePoint,
+                            ..config.clone()
+                        },
+                    );
+                    let result = operation(&mut ForceFieldPotential {
+                        request: uff_req,
+                        cancel: Some(cancel_flag),
+                    })?;
+                    Ok((
+                        result,
+                        "Native UFF (COSMolKit · MMFF94s fallback)".into(),
+                        Some(format!("MMFF94s: {first_err}")),
+                    ))
+                }
+                Err(error) => Err(error),
+            }
+        }
+        BackendFamily::Xtb => {
+            if periodic {
+                return Err(
+                    "Built-in xTB runs molecular systems — switch to ML Potential for periodic cells."
+                        .into(),
+                );
+            }
+            let mut engine = config.clone();
+            engine.task = ComputeTask::GeometryOpt;
+            let (mut potential, label) = open_worker(structure, &engine, cancel)?;
+            let result = operation(&mut potential)?;
+            Ok((result, label, None))
+        }
+        BackendFamily::Mlip => {
+            if config.mlip_model == MlipModel::LocalDemo {
+                let mut local = LocalPotential {
+                    structure: structure.clone(),
+                    cancel: Some(cancel_flag),
+                };
+                let result = operation(&mut local)?;
+                return Ok((result, "Local Preview (Harmonic+LJ)".into(), None));
+            }
+            let mut engine = config.clone();
+            engine.task = ComputeTask::GeometryOpt;
+            if engine.mlip_model.is_native_mlip() {
+                let (mut potential, label) = open_worker(structure, &engine, cancel)?;
+                let result = operation(&mut potential)?;
+                Ok((result, label, None))
+            } else {
+                Err(format!(
+                    "{} does not support native Wilson-B constrained optimization — select a native MLIP, xTB, or Force Field.",
+                    config.mlip_model.label()
+                ))
+            }
+        }
+    }
+}
+
+/// Geometry optimization honoring all active frozen internal coordinates via Wilson-B / SHAKE.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in super::super) fn run_constrained_opt_cancellable(
+    structure: &Structure,
+    config: &ComputeConfig,
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    cancel_flag: &AtomicBool,
+) -> Result<super::ComputeResult, String> {
+    let mut options = options_for(structure, config);
+    options.internal_constraints = frozen_targets(structure, &[])?;
+    let canceled = || cancel.is_cancelled() || is_canceled(Some(cancel_flag));
+    let ((frames, converged), engine, _) =
+        with_selected_potential(structure, config, cancel, cancel_flag, |potential| {
+            let mut trace = Vec::new();
+            let (final_frame, converged) =
+                relax_point_with_trace(potential, structure, &options, canceled, Some(&mut trace))?;
+            if trace.is_empty() {
+                trace.push(final_frame);
+            }
+            Ok((trace, converged))
+        })?;
+    let active_frame = frames.len().saturating_sub(1);
+    Ok(super::ComputeResult {
+        executed_backend: format!("{engine} · Wilson-B / SHAKE"),
+        target_engine: config.target_engine_label(structure),
+        task: ComputeTask::GeometryOpt,
+        fmax_target: options.level.criteria().max_gradient * EV_PER_ANG_PER_HA_BOHR,
+        smax_target_gpa: None,
+        fmax_is_component: true,
+        converged,
+        active_frame,
+        applied_frame: None,
+        frames,
+        modes: Vec::new(),
+        zpe_ev: None,
+        enthalpy_correction_ev: None,
+        gibbs_correction_ev: None,
+    })
 }
 
 fn with_classical_or_local<T>(
@@ -553,8 +759,8 @@ pub(in super::super) fn run_relaxed_scan_cancellable(
     options.internal_constraints = frozen_targets(structure, &scan.atoms)?;
     let canceled = || cancel.is_cancelled() || is_canceled(Some(cancel_flag));
 
-    let ((frames, converged), engine, _) =
-        with_best_potential(structure, config, cancel, cancel_flag, |potential| {
+    let ((frames, converged), engine, fallback_note) =
+        with_selected_potential(structure, config, cancel, cancel_flag, |potential| {
             // Restart at the original structure if an engine fails so energies in
             // a single profile always come from the same potential.
             let mut work = structure.clone();
@@ -597,15 +803,21 @@ pub(in super::super) fn run_relaxed_scan_cancellable(
                 frame.delta_e_ev = frame.energy_ev - *e0.get_or_insert(frame.energy_ev);
                 frame.scan_value = Some(value);
                 frame.scan_unit = Some(unit.into());
+                frame.point_converged = Some(point_converged);
                 frames.push(frame);
             }
             Ok((frames, converged))
         })?;
+    let executed_backend = match fallback_note {
+        Some(note) => format!("{engine} · Wilson-B / SHAKE ({note})"),
+        None => format!("{engine} · Wilson-B / SHAKE"),
+    };
     Ok(super::ComputeResult {
-        executed_backend: format!("{engine} · Wilson-B / SHAKE"),
+        executed_backend,
         target_engine: engine,
         task: ComputeTask::GeometryOpt,
         fmax_target: options.level.criteria().max_gradient * EV_PER_ANG_PER_HA_BOHR,
+        smax_target_gpa: None,
         fmax_is_component: true,
         converged,
         active_frame: 0,

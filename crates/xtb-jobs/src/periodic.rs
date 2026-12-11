@@ -307,7 +307,9 @@ impl Fire {
 /// homogeneous symmetric strain `D` (`cell ← cell·(I+D)`, atoms follow affinely),
 /// driven by the generalized strain force `-V·σ` scaled by the atom count as in
 /// ASE's `UnitCellFilter`. Fixed atoms only follow the strain, so they keep their
-/// fractional coordinates; a slab's masked strain keeps every `z` and the `c` row.
+/// fractional coordinates; for slabs (`opts.is_slab`), strain is projected into
+/// the slab's own orthonormal `(a, b)` plane so arbitrary rotated slabs preserve
+/// both the `c` vector and out-of-plane atomic heights.
 fn cell_opt(
     mut positions: Vec<[f64; 3]>,
     mut cell: Mat3,
@@ -332,6 +334,11 @@ fn cell_opt(
     } else {
         [[true; 3]; 3]
     };
+    let slab_basis = if opts.is_slab {
+        Some(slab_frame(cell)?)
+    } else {
+        None
+    };
     let input_volume = volume(cell);
     let scale = n.max(1) as f64;
     // Uphill tolerance of a trial step; far above periodic-MLIP neighbour-list noise.
@@ -339,7 +346,17 @@ fn cell_opt(
 
     let mut point = evaluate(&positions, cell)?;
     let mut stress = point_stress(&point)?;
-    let first = cell_frame(0, &point, stress, 0.0, &positions, cell, &free, &mask);
+    let first = cell_frame(
+        0,
+        &point,
+        stress,
+        0.0,
+        &positions,
+        cell,
+        &free,
+        &mask,
+        slab_basis.as_ref(),
+    );
     on_frame(&first);
     let mut frames = vec![first];
     let mut fire = Fire::new(3 * n + 9);
@@ -357,6 +374,10 @@ fn cell_opt(
         }
 
         let cell_volume = volume(cell);
+        let stress_frame = match &slab_basis {
+            Some(r) => rotate_tensor(r, &stress),
+            None => stress,
+        };
         let mut force: Vec<f64> = (0..n)
             .flat_map(|i| {
                 if free[i] {
@@ -369,7 +390,7 @@ fn cell_opt(
         for a in 0..3 {
             for b in 0..3 {
                 force.push(if mask[a][b] {
-                    -cell_volume * stress[a][b] / GPA_PER_EV_PER_ANG3 / scale
+                    -cell_volume * stress_frame[a][b] / GPA_PER_EV_PER_ANG3 / scale
                 } else {
                     0.0
                 });
@@ -383,12 +404,31 @@ fn cell_opt(
         let shrink = 1.0_f64
             .min(MAX_ATOM_STEP / atom_max.max(f64::MIN_POSITIVE))
             .min(MAX_STRAIN_STEP / strain_max.max(f64::MIN_POSITIVE));
-        let deformation: Mat3 = std::array::from_fn(|a| {
+        let local_strain: Mat3 = std::array::from_fn(|a| {
             std::array::from_fn(|b| {
-                f64::from(u8::from(a == b)) + shrink * strain[3 * a + b] / scale
+                if mask[a][b] {
+                    shrink * strain[3 * a + b] / scale
+                } else {
+                    0.0
+                }
             })
         });
-        let trial_cell = mat_mul(&cell, &deformation);
+        let cart_strain = match &slab_basis {
+            Some(r) => unrotate_tensor(r, &local_strain),
+            None => local_strain,
+        };
+        let deformation: Mat3 = std::array::from_fn(|a| {
+            std::array::from_fn(|b| f64::from(u8::from(a == b)) + cart_strain[a][b])
+        });
+        let trial_cell = if opts.is_slab {
+            [
+                row_mul(&cell[0], &deformation),
+                row_mul(&cell[1], &deformation),
+                cell[2],
+            ]
+        } else {
+            mat_mul(&cell, &deformation)
+        };
         let trial_positions: Vec<[f64; 3]> = positions
             .iter()
             .zip(atoms)
@@ -424,6 +464,7 @@ fn cell_opt(
                     cell,
                     &free,
                     &mask,
+                    slab_basis.as_ref(),
                 );
                 on_frame(&frame);
                 frames.push(frame);
@@ -460,10 +501,15 @@ fn cell_frame(
     cell: Mat3,
     free: &[bool],
     mask: &[[bool; 3]; 3],
+    slab_basis: Option<&Mat3>,
 ) -> CellOptFrame {
+    let stress_eval = match slab_basis {
+        Some(r) => rotate_tensor(r, &stress),
+        None => stress,
+    };
     let stress_max_gpa = (0..9)
         .filter(|&k| mask[k / 3][k % 3])
-        .map(|k| stress[k / 3][k % 3].abs())
+        .map(|k| stress_eval[k / 3][k % 3].abs())
         .fold(0.0, f64::max);
     CellOptFrame {
         step,
@@ -687,6 +733,46 @@ fn row_mul(r: &[f64; 3], m: &Mat3) -> [f64; 3] {
 
 fn mat_mul(a: &Mat3, b: &Mat3) -> Mat3 {
     a.map(|row| row_mul(&row, b))
+}
+
+fn transpose(m: &Mat3) -> Mat3 {
+    std::array::from_fn(|r| std::array::from_fn(|c| m[c][r]))
+}
+
+/// Orthonormal frame `[e1; e2; n]` spanning the slab plane `(a, b)` with normal `n ∥ a × b`.
+fn slab_frame(cell: Mat3) -> Result<Mat3, Failure> {
+    let a = cell[0];
+    let b = cell[1];
+    let la = norm(&a);
+    let n_raw = [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ];
+    let ln = norm(&n_raw);
+    if la <= 1e-12 || ln <= 1e-12 {
+        return Err(Failure::Other("degenerate slab lattice vectors".into()));
+    }
+    let e1 = a.map(|x| x / la);
+    let n = n_raw.map(|x| x / ln);
+    let e2 = [
+        n[1] * e1[2] - n[2] * e1[1],
+        n[2] * e1[0] - n[0] * e1[2],
+        n[0] * e1[1] - n[1] * e1[0],
+    ];
+    Ok([e1, e2, n])
+}
+
+/// Rotate symmetric rank-2 tensor into the frame whose rows are `r`: `R · T · Rᵀ`.
+fn rotate_tensor(r: &Mat3, t: &Mat3) -> Mat3 {
+    let rt = transpose(r);
+    mat_mul(&mat_mul(r, t), &rt)
+}
+
+/// Rotate tensor back to Cartesian coordinates: `Rᵀ · T · R`.
+fn unrotate_tensor(r: &Mat3, t: &Mat3) -> Mat3 {
+    let rt = transpose(r);
+    mat_mul(&mat_mul(&rt, t), r)
 }
 
 #[cfg(test)]

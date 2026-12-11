@@ -263,6 +263,12 @@ impl MlipSession {
 
         let need_grad = compute.gradient || compute.hessian.is_some();
         let active_cell = compute.cell_ang.or(self.cell_ang);
+        if active_cell.is_some() && compute.hessian.is_some() {
+            return Err(ResponseError::new(
+                ErrorKind::Unsupported,
+                "periodic Hessian / vibrational frequencies are not yet supported for periodic cells",
+            ));
+        }
         if active_cell.is_some() && self.model.weights.energy_head.charge_conditioned {
             return Err(ResponseError::new(
                 ErrorKind::Unsupported,

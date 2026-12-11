@@ -1381,9 +1381,17 @@ impl App {
                             } else {
                                 match (res.converged, final_crit) {
                                     (true, Some(fm)) => {
-                                        format!(
-                                            "Converged in {final_idx} steps ({crit_lbl} {fm:.3} eV/Å)"
-                                        )
+                                        if let Some(sm) =
+                                            res.final_frame().and_then(|f| f.stress_max_gpa)
+                                        {
+                                            format!(
+                                                "Converged in {final_idx} steps (Fmax {fm:.3} · σmax {sm:.2} GPa)"
+                                            )
+                                        } else {
+                                            format!(
+                                                "Converged in {final_idx} steps ({crit_lbl} {fm:.3} eV/Å)"
+                                            )
+                                        }
                                     }
                                     (true, None) => format!("Converged in {final_idx} steps"),
                                     (false, Some(fm)) => {
@@ -2158,6 +2166,7 @@ impl App {
                             target_engine: name.clone(),
                             task: ComputeTask::MolecularDynamics,
                             fmax_target: 0.05,
+                            smax_target_gpa: None,
                             fmax_is_component: false,
                             converged: true,
                             frames,
@@ -2447,6 +2456,21 @@ impl App {
         let is_scan = scan.is_some();
         #[cfg(target_arch = "wasm32")]
         let is_scan = false;
+        let has_frozen_internal = studio
+            .structure
+            .constraints
+            .iter()
+            .any(|c| c.scan.is_none());
+        if !is_scan
+            && has_frozen_internal
+            && !matches!(
+                studio.compute.task,
+                ComputeTask::GeometryOpt | ComputeTask::SinglePoint
+            )
+        {
+            studio.status = "Frozen coordinates run in Opt or Scans".into();
+            return Task::none();
+        }
         if !is_scan
             && let Some(reason) = studio
                 .compute
@@ -2506,10 +2530,21 @@ impl App {
         let future = async move {
             let (tx, rx) = iced::futures::channel::oneshot::channel();
             std::thread::spawn(move || {
+                let has_frozen_internal = structure.constraints.iter().any(|c| c.scan.is_none());
                 let res = if let Some(scan) = scan {
                     compute::run_relaxed_scan_cancellable(
                         &structure,
                         &scan,
+                        &config,
+                        &xtb_cancel,
+                        &cancel_flag,
+                    )
+                } else if use_native
+                    && config.task == ComputeTask::GeometryOpt
+                    && has_frozen_internal
+                {
+                    compute::run_constrained_opt_cancellable(
+                        &structure,
                         &config,
                         &xtb_cancel,
                         &cancel_flag,
@@ -3754,6 +3789,10 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::AlignFrameToStart => {
+            if studio.structure.atoms.iter().any(|a| a.frozen) {
+                studio.status = "Align is disabled when atoms are frozen".into();
+                return;
+            }
             let aligned_info = if let Some(res) = &mut studio.compute_result
                 && res.frames.len() >= 2
                 && let (Some(first), Some(active)) = (
@@ -3765,7 +3804,15 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             {
                 let frame_idx = res.active_frame;
                 if let Some(frame_mut) = res.frames.get_mut(frame_idx) {
+                    let r = aligned.rotation;
                     frame_mut.coords = aligned.aligned;
+                    for f in &mut frame_mut.forces {
+                        *f = [
+                            r[0][0] * f[0] + r[0][1] * f[1] + r[0][2] * f[2],
+                            r[1][0] * f[0] + r[1][1] * f[1] + r[1][2] * f[2],
+                            r[2][0] * f[0] + r[2][1] * f[1] + r[2][2] * f[2],
+                        ];
+                    }
                 }
                 Some((frame_idx, aligned.rmsd_ang, aligned.max_deviation_ang))
             } else {
@@ -4338,11 +4385,15 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                 .adsorbate_height_input
                 .trim()
                 .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
                 .unwrap_or(1.95);
             let tilt = studio
                 .adsorbate_tilt_input
                 .trim()
                 .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
                 .unwrap_or(0.0);
             let sites = studio.structure.enumerated_adsorption_sites(h);
             if let Some(site) = sites.get(site_idx)
@@ -6551,7 +6602,11 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
         };
         let cancel = reshiki_xtb_worker::client::Cancel::default();
         let flag = std::sync::atomic::AtomicBool::new(false);
-        let config = ComputeConfig::default();
+        let config = ComputeConfig {
+            family: super::compute::BackendFamily::ForceField,
+            force_field: super::compute::ForceFieldKind::Uff,
+            ..ComputeConfig::default()
+        };
         let result = super::compute::run_relaxed_scan_cancellable(
             &structure, &scan, &config, &cancel, &flag,
         )
@@ -6620,7 +6675,16 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
         let (mut app, _) = crate::app::App::new();
         let _ = app.studio3d_action(super::Action::OpenNewTab);
         let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Pt111Slab));
-        // Shear cell slightly then Minkowski-reduce it.
+        let c_before = app
+            .tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .structure
+            .cell
+            .unwrap()
+            .vectors[2];
+        // Shear cell slightly then Minkowski-reduce it; slab must preserve c and C≡O triple bond.
         {
             let studio = app.tab.studio3d.as_mut().unwrap();
             let lat = studio.structure.cell.as_mut().unwrap();
@@ -6639,68 +6703,124 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
             .unwrap()
             .parameters()[1];
         let _ = app.studio3d_action(super::Action::ReduceCellMinkowski);
-        let b_after = app
+        let reduced_struct = &app.tab.studio3d.as_ref().unwrap().structure;
+        let b_after = reduced_struct.cell.unwrap().parameters()[1];
+        assert!(
+            b_after < b_before - 0.1,
+            "Minkowski should shorten b ({b_before} -> {b_after})"
+        );
+        assert_eq!(
+            reduced_struct.cell.unwrap().vectors[2],
+            c_before,
+            "Slab reduction must preserve vacuum vector c"
+        );
+        assert!(
+            reduced_struct.bonds.iter().any(|b| b.order == 3),
+            "Reduce must preserve authored C≡O triple bond order"
+        );
+
+        // Site placement must reject clashing low height (0.8 Å) and non-finite tilt.
+        {
+            let studio = app.tab.studio3d.as_mut().unwrap();
+            let site0 = studio.structure.enumerated_adsorption_sites(0.8)[0].clone();
+            assert!(
+                studio
+                    .structure
+                    .place_adsorbate_at_position(
+                        site0.position,
+                        site0.normal,
+                        super::structure::AdsorbateKind::Co,
+                        0.0
+                    )
+                    .is_err(),
+                "0.8 Å Pt-C contact must be rejected as a clash"
+            );
+            let site_ok = studio.structure.enumerated_adsorption_sites(1.95)[0].clone();
+            assert!(
+                studio
+                    .structure
+                    .place_adsorbate_at_position(
+                        site_ok.position,
+                        site_ok.normal,
+                        super::structure::AdsorbateKind::Co,
+                        f64::NAN
+                    )
+                    .is_err(),
+                "NaN tilt must be rejected"
+            );
+        }
+
+        // Toggle adsorption sites and click a free site to place adsorbate cleanly.
+        let n_before = app.tab.studio3d.as_ref().unwrap().structure.atoms.len();
+        let _ = app.studio3d_action(super::Action::ToggleAdsorptionSites);
+        assert!(app.tab.studio3d.as_ref().unwrap().show_adsorption_sites);
+        let free_idx = app
             .tab
             .studio3d
             .as_ref()
             .unwrap()
             .structure
-            .cell
-            .unwrap()
-            .parameters()[1];
-        assert!(
-            b_after < b_before - 0.1,
-            "Minkowski should shorten b ({b_before} -> {b_after})"
-        );
-
-        // Toggle adsorption sites and click site 0 to place adsorbate.
-        let n_before = app.tab.studio3d.as_ref().unwrap().structure.atoms.len();
-        let _ = app.studio3d_action(super::Action::ToggleAdsorptionSites);
-        assert!(app.tab.studio3d.as_ref().unwrap().show_adsorption_sites);
+            .enumerated_adsorption_sites(1.95)
+            .iter()
+            .position(|s| !s.occupied)
+            .unwrap();
         let _ = app.studio3d_action(super::Action::Viewport(
-            super::viewport::ViewportEvent::ClickAdsorptionSite(0),
+            super::viewport::ViewportEvent::ClickAdsorptionSite(free_idx),
         ));
         assert!(app.tab.studio3d.as_ref().unwrap().structure.atoms.len() > n_before);
 
-        // Build heterojunction interface from preset.
+        // Build heterojunction interface from default Pt(111) + TiO2(001) pair via Zur-McGill!
         let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Pt111Slab));
         let _ = app.studio3d_action(super::Action::BuildInterfaceSlab);
         let iface = &app.tab.studio3d.as_ref().unwrap().structure;
-        assert!(iface.cell.is_some());
-        assert!(iface.atoms.len() >= 12);
+        assert_eq!(
+            iface.space_group.as_deref(),
+            Some("Interface"),
+            "Default Pt(111)/TiO2(001) interface must succeed: {}",
+            app.tab.studio3d.as_ref().unwrap().status
+        );
+        assert!(iface.atoms.iter().any(|a| a.element == "Pt"));
+        assert!(iface.atoms.iter().any(|a| a.element == "Ti"));
 
-        // Kabsch-align a rotated trajectory frame back to frame 0 orientation.
+        // Kabsch-align a rotated trajectory frame back to frame 0 orientation AND rotate forces!
         let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Caffeine));
         {
             let studio = app.tab.studio3d.as_mut().unwrap();
             let coords0: Vec<[f64; 3]> = studio.structure.atoms.iter().map(|a| a.xyz).collect();
-            // Rotate frame 1 by 90 degrees about Z + translate.
+            // Rotate frame 1 by +90° around Z + translate; rotate its force vector by the same +90°.
             let coords1: Vec<[f64; 3]> = coords0
                 .iter()
                 .map(|p| [-p[1] + 5.0, p[0] - 2.0, p[2] + 1.0])
                 .collect();
-            let make_frame = |coords| super::compute::TrajectoryFrame {
+            let forces1: Vec<[f64; 3]> = vec![[0.0, 1.0, 0.0]; coords0.len()];
+            let make_frame = |coords, forces| super::compute::TrajectoryFrame {
                 energy_ev: 0.0,
                 delta_e_ev: 0.0,
                 fmax_ev_a: Some(0.01),
                 fmax_comp_ev_a: None,
                 pressure_gpa: None,
+                stress_max_gpa: None,
                 temperature_k: None,
                 time_fs: None,
                 scan_value: None,
                 scan_unit: None,
+                point_converged: None,
                 coords,
                 cell: None,
-                forces: Vec::new(),
+                forces,
             };
             studio.compute_result = Some(super::compute::ComputeResult {
                 executed_backend: "Test".into(),
                 target_engine: "Test".into(),
                 task: ComputeTask::GeometryOpt,
                 fmax_target: 0.05,
+                smax_target_gpa: None,
                 fmax_is_component: false,
                 converged: true,
-                frames: vec![make_frame(coords0.clone()), make_frame(coords1)],
+                frames: vec![
+                    make_frame(coords0.clone(), Vec::new()),
+                    make_frame(coords1, forces1),
+                ],
                 modes: Vec::new(),
                 zpe_ev: None,
                 enthalpy_correction_ev: None,
@@ -6724,5 +6844,49 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
                 "Aligned frame should coincide with frame 0, got d={d}"
             );
         }
+        // Rotating [0, 1, 0] back by -90° around Z must produce [1, 0, 0].
+        let f_rot = res.frames[1].forces[0];
+        assert!(
+            (f_rot[0] - 1.0).abs() < 1e-6 && f_rot[1].abs() < 1e-6 && f_rot[2].abs() < 1e-6,
+            "Kabsch Align must rotate force vectors along with coordinates, got {f_rot:?}"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn constrained_opt_and_scan_honor_selected_forcefield_family() {
+        let mut structure = Structure::empty();
+        structure.add_atom("O", [0.0, 0.0, 0.0], None);
+        structure.add_atom("H", [1.15, 0.0, 0.0], None);
+        structure.add_atom("H", [-0.25, 0.95, 0.0], None);
+        structure.detect_bonds();
+        structure
+            .constraints
+            .push(super::structure::InternalConstraint {
+                atoms: vec![0, 1],
+                scan: None,
+            });
+        let cfg = ComputeConfig {
+            family: super::compute::BackendFamily::ForceField,
+            force_field: super::compute::ForceFieldKind::Uff,
+            task: ComputeTask::GeometryOpt,
+            steps_input: "25".into(),
+            ..ComputeConfig::default()
+        };
+        let cancel = reshiki_xtb_worker::client::Cancel::default();
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let res = super::compute::run_constrained_opt_cancellable(&structure, &cfg, &cancel, &flag)
+            .unwrap();
+        assert!(
+            res.executed_backend.contains("UFF"),
+            "Constrained opt must honor explicit UFF selection, got {}",
+            res.executed_backend
+        );
+        let final_coords = &res.final_frame().unwrap().coords;
+        let held = structure.distance_between(final_coords[0], final_coords[1]);
+        assert!(
+            (held - 1.15).abs() < 1e-6,
+            "Frozen O-H bond must stay at 1.15 Å, got {held:.6}"
+        );
     }
 }

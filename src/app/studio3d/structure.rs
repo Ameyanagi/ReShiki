@@ -214,38 +214,10 @@ impl Lattice {
         }
     }
 
-    /// Exact minimum-image displacement vector for arbitrary triclinic/hexagonal lattices
-    /// (searches all 27 surrounding lattice shifts so 120° hexagonal cells never mis-wrap).
+    /// Exact Wigner–Seitz minimum-image displacement vector for arbitrary triclinic,
+    /// hexagonal, or heavily skewed lattices (reduces the basis before searching).
     pub(super) fn minimum_image(&self, p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
-        let d = sub3(q, p);
-        let Some(mut df) = self.fractional(d) else {
-            return d;
-        };
-        for comp in &mut df {
-            *comp -= comp.round();
-        }
-        let mut best = self.cartesian(df);
-        let mut best_d2 = dot3(best, best);
-        for ix in -1_i8..=1 {
-            for iy in -1_i8..=1 {
-                for iz in -1_i8..=1 {
-                    if ix == 0 && iy == 0 && iz == 0 {
-                        continue;
-                    }
-                    let cand = self.cartesian([
-                        df[0] + f64::from(ix),
-                        df[1] + f64::from(iy),
-                        df[2] + f64::from(iz),
-                    ]);
-                    let d2 = dot3(cand, cand);
-                    if d2 < best_d2 {
-                        best_d2 = d2;
-                        best = cand;
-                    }
-                }
-            }
-        }
-        best
+        reshiki::materials3d::minimum_image_delta(self.vectors, sub3(q, p))
     }
 }
 
@@ -3667,7 +3639,6 @@ impl Structure {
                 atom.xyz = cell.cartesian(wrapped);
             }
         }
-        self.detect_bonds();
     }
 
     pub(super) fn center_in_cell_or_origin(&mut self) {
@@ -4750,6 +4721,12 @@ impl Structure {
         let Some(cell) = self.cell else {
             return Err("Enable a periodic slab before placing surface adsorbates.".into());
         };
+        if !base.iter().all(|v| v.is_finite())
+            || !normal.iter().all(|v| v.is_finite())
+            || !tilt_deg.is_finite()
+        {
+            return Err("Adsorbate site coordinates and tilt must be finite.".into());
+        }
         let n_len = len3(normal);
         let n_hat = if n_len > 1e-8 {
             scale3(normal, 1.0 / n_len)
@@ -4766,6 +4743,29 @@ impl Structure {
         let t2 = cross3(n_hat, t1);
         let (local_atoms, local_bonds) = adsorbate_template(adsorbate);
         let proposed = propose_adsorbate_atoms(base, [t1, t2, n_hat], &local_atoms, tilt_deg);
+        if proposed
+            .iter()
+            .any(|(_, p)| !p.iter().all(|v| v.is_finite()))
+        {
+            return Err("Proposed adsorbate has non-finite coordinates.".into());
+        }
+        let max_surface_h = self
+            .atoms
+            .iter()
+            .filter(|a| !matches!(a.element.as_str(), "H" | "C" | "N" | "O"))
+            .map(|a| dot3(a.xyz, n_hat))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let ref_surface_h = if max_surface_h.is_finite() {
+            max_surface_h
+        } else {
+            dot3(base, n_hat) - 1.8
+        };
+        if let Some((el, dist)) = self.adsorbate_clash(&cell, n_hat, ref_surface_h, &proposed) {
+            return Err(format!(
+                "Cannot place {} here: clashes with {el} at {dist:.2} Å — raise height or pick another site.",
+                adsorbate.label()
+            ));
+        }
 
         let start_idx = self.atoms.len();
         let mut added = Vec::with_capacity(proposed.len());
@@ -4828,17 +4828,51 @@ impl Structure {
     }
 
     /// Apply Minkowski lattice reduction (`det(U) = +1`) and wrap atoms into the reduced cell.
+    /// For slabs, reduces only the in-plane `(a, b)` basis so the vacuum vector `c` stays untouched.
+    /// Preserves the existing bond graph and authored bond orders (e.g. C≡O).
     pub(super) fn reduce_cell_minkowski(&mut self) -> Result<&'static str, String> {
         let Some(cell) = self.cell else {
             return Err("Enable a periodic unit cell before reducing.".into());
         };
-        let (reduced, _) = reshiki::materials3d::reduce_cell_minkowski(cell.vectors);
+        let (reduced, _) = if self.is_slab() {
+            reshiki::materials3d::reduce_slab_in_plane(cell.vectors)
+        } else {
+            reshiki::materials3d::reduce_cell_minkowski(cell.vectors)
+        };
         self.cell = Some(Lattice { vectors: reduced });
         self.wrap_into_cell();
-        self.detect_bonds();
         Ok(reshiki::materials3d::detect_crystal_system(
             reduced, 0.05, 0.5,
         ))
+    }
+
+    fn prepare_interface_top(top_preset: Preset) -> Result<Structure, String> {
+        let mut top = Structure::preset(top_preset);
+        if top.cell.is_none() {
+            return Err("Select a periodic crystal or slab as the top layer.".into());
+        }
+        if !top.is_slab() {
+            top.cleave_miller_slab(0, 0, 1, 2, 10.0)?;
+        }
+        Ok(top)
+    }
+
+    /// Preview compatibility and best strain % for stacking `top_preset` onto this slab.
+    pub(super) fn preview_interface_with(
+        &self,
+        top_preset: Preset,
+    ) -> Option<reshiki::materials3d::InterfaceMatchPreview> {
+        let bottom_cell = self.cell?;
+        let top = Self::prepare_interface_top(top_preset).ok()?;
+        let top_cell = top.cell?;
+        reshiki::materials3d::preview_interface_match(
+            bottom_cell.vectors,
+            self.atoms.len(),
+            top_cell.vectors,
+            top.atoms.len(),
+            3,
+            8.0,
+        )
     }
 
     /// Stack a strain-matched top slab onto this periodic slab to create a heterojunction interface.
@@ -4850,14 +4884,7 @@ impl Structure {
         let Some(bottom_cell) = self.cell else {
             return Err("Interface stacking requires an active periodic slab.".into());
         };
-        let mut top = Structure::preset(top_preset);
-        if top.cell.is_none() {
-            return Err("Select a periodic crystal or slab as the top layer.".into());
-        }
-        // If top preset is a bulk crystal (not yet a slab), cleave a 2-layer (111) or (001) slab first.
-        if !top.is_slab() {
-            let _ = top.cleave_miller_slab(0, 0, 1, 2, 10.0);
-        }
+        let top = Self::prepare_interface_top(top_preset)?;
         let Some(top_cell) = top.cell else {
             return Err("Top structure has no periodic cell.".into());
         };
@@ -4883,8 +4910,17 @@ impl Structure {
         )?;
         let mut atoms = Vec::with_capacity(iface.atoms.len());
         for a in iface.atoms {
-            let mut a3 = atom(&a.element, a.xyz);
-            a3.frozen = !a.from_top;
+            let source = if a.from_top {
+                top.atoms.get(a.source_index)
+            } else {
+                self.atoms.get(a.source_index)
+            };
+            let mut a3 = source.cloned().unwrap_or_else(|| atom(&a.element, a.xyz));
+            a3.xyz = a.xyz;
+            // Preserve existing frozen flags on top; keep bottom substrate frozen unless already set.
+            if !a.from_top {
+                a3.frozen = true;
+            }
             atoms.push(a3);
         }
         let mut out = Structure {
@@ -4897,7 +4933,7 @@ impl Structure {
                 vectors: iface.cell,
             }),
             notes: vec![format!(
-                "Heterojunction interface ({}×{} bottom / {}×{} top · strain {:.2}%)",
+                "Heterojunction interface ({}×{} bottom / {}×{} top · strain {:.2}% · bottom substrate frozen)",
                 iface.bottom_repeat[0],
                 iface.bottom_repeat[1],
                 iface.top_repeat[0],
@@ -5485,10 +5521,12 @@ impl Structure {
                     fmax_ev_a,
                     fmax_comp_ev_a: None,
                     pressure_gpa: None,
+                    stress_max_gpa: None,
                     temperature_k: None,
                     time_fs: None,
                     scan_value: None,
                     scan_unit: None,
+                    point_converged: None,
                     coords,
                     cell,
                     forces,

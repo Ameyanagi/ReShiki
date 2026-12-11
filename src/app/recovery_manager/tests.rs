@@ -695,8 +695,26 @@ fn blank_drafts_are_only_those_with_nothing_drawn() {
     assert!(is_blank(&untitled(Document::default(), None)));
     assert!(is_blank(&untitled(
         Document::default(),
-        Some(r#"{"structure":{"atoms":[]}}"#)
+        Some(
+            r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[],"cell":null,"bonds":[],"constraints":[]}}"#
+        )
     )));
+    assert!(
+        !is_blank(&untitled(
+            Document::default(),
+            Some(
+                r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[],"cell":{"vectors":[[5,0,0],[0,5,0],[0,0,5]]}}}"#
+            )
+        )),
+        "An atomless custom periodic lattice is authored content and must be kept"
+    );
+    assert!(
+        !is_blank(&untitled(
+            Document::default(),
+            Some(r#"{"format":"reshiki.studio3d.v2","structure":{"atoms":[]}}"#)
+        )),
+        "An unrecognized or newer Studio 3D document version must be kept"
+    );
     let mut note = Document::default();
     note.annotations.push(Annotation {
         id: 1,
@@ -731,7 +749,12 @@ async fn startup_prunes_blank_untitled_drafts_and_keeps_every_drawing() {
     let empty_3d = write_draft(
         directory.path(),
         "empty-3d",
-        &untitled(Document::default(), Some(r#"{"structure":{"atoms":[]}}"#)),
+        &untitled(
+            Document::default(),
+            Some(
+                r#"{"format":"reshiki.studio3d.v1","structure":{"atoms":[],"cell":null,"bonds":[],"constraints":[]}}"#,
+            ),
+        ),
     );
     let crystal = write_draft(
         directory.path(),
