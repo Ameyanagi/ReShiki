@@ -242,13 +242,16 @@ pub(crate) enum Action {
     InvertUndefinedStereo(bool),
     /// Draw the other kept conformers faint behind the shown one.
     Overlay(bool),
+    /// The file type Export all writes.
+    ExportFormat(Format),
     Export(Format),
 }
 
 /// Files "Export" writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Format {
     Xyz,
+    #[default]
     Sdf,
     Tsv,
     Csv,
@@ -258,6 +261,7 @@ pub(crate) enum Format {
 #[derive(Default)]
 pub(crate) struct Ensemble {
     pub overlay: bool,
+    pub export: Format,
     /// Rows for one result and document state; the stereo check and the
     /// symmetry-aware RMSDs are too slow for every frame.
     table: std::cell::RefCell<Table>,

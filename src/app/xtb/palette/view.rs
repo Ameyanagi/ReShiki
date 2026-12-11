@@ -126,7 +126,7 @@ fn result_tabs(views: Vec<View>, view: View) -> Element<'static, Message> {
 }
 
 /// The outcome and method under the title; the semi-empirical caveat waits
-/// behind ℹ.
+/// behind a small "i" badge.
 fn subtitle<'a>(shown: &Shown<'_>, caveat: Option<String>) -> Element<'a, Message> {
     let headline = text(results::headline(&shown.stored.result, shown.frame))
         .size(12)
@@ -134,11 +134,18 @@ fn subtitle<'a>(shown: &Shown<'_>, caveat: Option<String>) -> Element<'a, Messag
         .wrapping(text::Wrapping::WordOrGlyph);
     row![headline]
         .push(caveat.map(|caveat| {
-            hover_hint(
-                text("ℹ").size(12).style(muted_text),
-                caveat,
-                tooltip::Position::Bottom,
-            )
+            // ASCII in a ring: every bundled interface font draws it.
+            let badge = container(text("i").size(10).style(muted_text))
+                .center(14)
+                .style(|theme: &Theme| container::Style {
+                    border: iced::Border {
+                        color: crate::appearance::muted(theme),
+                        width: 1.,
+                        radius: 7.into(),
+                    },
+                    ..Default::default()
+                });
+            hover_hint(badge, caveat, tooltip::Position::Bottom)
         }))
         .spacing(4)
         .align_y(Alignment::Center)
@@ -458,7 +465,7 @@ impl App {
             views.insert(0, View::Reaction);
         }
         let view = effective_view(palette.view, &views);
-        // xTB's caveat waits behind ℹ; an ML potential says where each
+        // xTB's caveat waits behind the "i" badge; an ML potential says where each
         // property came from, so that stays in view.
         let caveat = matches!(result.settings, reshiki::qcdata::Settings::Xtb(_))
             .then(|| results::limitations(result));
@@ -498,6 +505,14 @@ impl App {
         }
         if shown.stale {
             content = content.push(self.xtb_stale_banner(&shown));
+        }
+        // Path shows this beside its barrier.
+        if matches!(view, View::Reaction | View::Summary)
+            && let Some(arrow) = shown.arrow
+        {
+            content = content.push(
+                self.xtb_place_profile_button(arrow, !shown.stale && self.xtb_drawing_idle()),
+            );
         }
         if let Some(warning) = results::warning(result, shown.info) {
             content = content.push(alert(true, warning.into(), String::new(), vec![]));
@@ -623,6 +638,7 @@ impl App {
         level: Option<Level>,
     ) -> Element<'_, Message> {
         let unit = self.appearance.energy_unit;
+        let idle = self.xtb_drawing_idle();
         let numbers = |energy, gibbs: Option<f64>, stale| {
             row![
                 text(format!("ΔE {}", unit.format(energy)))
@@ -644,6 +660,7 @@ impl App {
                     .push(shown.stale.then(|| self.xtb_stale_banner(&shown)))
                     .push(numbers(energy, gibbs, shown.stale))
                     .push(line(label, Tone::Muted))
+                    .push(self.xtb_place_profile_button(arrow, !shown.stale && idle))
                     .spacing(6)
                     .into();
             }
@@ -660,7 +677,8 @@ impl App {
         };
         let mut rows = column![
             numbers(totals.energy, totals.gibbs, false),
-            line(totals.level.label(), Tone::Muted)
+            line(totals.level.label(), Tone::Muted),
+            self.xtb_place_profile_button(arrow, idle),
         ]
         .spacing(6);
         for (index, (species, input)) in species.iter().zip(inputs).enumerate() {
@@ -705,6 +723,102 @@ impl App {
             });
         }
         rows.into()
+    }
+
+    /// The current result's figures for Add's "From calculations", placed
+    /// by the same messages as their Results tabs.
+    pub(in crate::app) fn xtb_calculated_figures(
+        &self,
+    ) -> Vec<(&'static str, &'static str, Message)> {
+        use super::super::{esp, orbitals, ts, uv_vis, vibrations};
+        let Some(shown) = self.xtb_shown() else {
+            return Vec::new();
+        };
+        let result = &shown.stored.result;
+        let views = View::available(result);
+        let mut figures = Vec::new();
+        if let Some(arrow) = shown.arrow {
+            figures.push((
+                "add-calc-energy-profile",
+                "Energy profile",
+                ts::Action::PlaceEnergyProfile(Some(arrow)).into(),
+            ));
+        }
+        if views.contains(&View::Orbitals) {
+            figures.push((
+                "add-calc-mo-diagram",
+                "MO diagram",
+                orbitals::Action::PlaceDiagram {
+                    for_selection: false,
+                }
+                .into(),
+            ));
+            figures.push((
+                "add-calc-frontier",
+                "HOMO + LUMO panels",
+                orbitals::Action::PlaceFrontier.into(),
+            ));
+        }
+        if views.contains(&View::Vibrations) {
+            figures.push((
+                "add-calc-ir",
+                "IR spectrum",
+                vibrations::Action::PlaceSpectrum.into(),
+            ));
+        }
+        if views.contains(&View::UvVis) {
+            figures.push((
+                "add-calc-uv-vis",
+                "UV-Vis spectrum",
+                uv_vis::Action::Place.into(),
+            ));
+        }
+        if self.xtb_esp_placed(&shown).is_none() && self.xtb_esp_target(&shown).is_ok() {
+            figures.push(("add-calc-esp", "ESP surface", esp::Action::Toggle.into()));
+        }
+        if ts::irc::saved(result).is_some_and(|path| path.has_frames()) {
+            figures.push((
+                "add-calc-path-animation",
+                "Path animation",
+                ts::Action::Animation(ts::path_animation::Action::Place).into(),
+            ));
+        }
+        figures
+    }
+
+    /// Export's "Calculation & animation" shortcuts, through the Results'
+    /// own messages: the animation in view, then the result's data file.
+    pub(in crate::app) fn xtb_export_shortcuts(&self) -> (Option<Message>, Option<Message>) {
+        let shown = self.xtb_shown();
+        let result = shown.as_ref().map(|shown| &shown.stored.result);
+        #[cfg(not(target_arch = "wasm32"))]
+        let animation = {
+            use crate::app::gif_export::Action as Gif;
+            let irc = result
+                .and_then(|result| super::super::ts::irc::saved(result))
+                .is_some_and(|path| path.has_frames());
+            if let Some((graphic, _)) = self.selected_path_animation() {
+                Some(Gif::OpenPath(graphic.id))
+            } else if self.selected_energy_profile().is_some() {
+                Some(Gif::OpenProfile)
+            } else if self.xtb_vibration_preview().is_some() {
+                Some(Gif::OpenMode)
+            } else {
+                irc.then_some(Gif::OpenIrc)
+            }
+            .map(Message::GifExport)
+        };
+        #[cfg(target_arch = "wasm32")]
+        let animation = None;
+        let data = result.map(|result| {
+            if result.task == reshiki::qcdata::Task::Conformers {
+                super::super::conformers::Action::Export(self.tab.xtb.palette.ensemble.export)
+                    .into()
+            } else {
+                Action::Export.into()
+            }
+        });
+        (animation, data)
     }
 
     /// The last run's failure and the actions available for it.
@@ -1170,7 +1284,7 @@ impl App {
                         accessible_command(
                             "xtb-export-table",
                             "Export the results table as TSV",
-                            "Export…",
+                            "Export TSV…",
                         )
                         .on_press(Action::Export.into()),
                     )
@@ -1195,7 +1309,10 @@ impl App {
             }
             View::UvVis | View::Vibrations | View::Steps | View::Orbitals => {}
             View::Conformers => {
-                actions = actions.push(super::super::conformers::footer(&shown.stored.result));
+                actions = actions.push(super::super::conformers::footer(
+                    &shown.stored.result,
+                    self.tab.xtb.palette.ensemble.export,
+                ));
             }
             View::Path if !inspector && !super::ts::wh::is_scan(&shown.stored.result) => {
                 actions = actions.push(self.xtb_profile_controls(shown))

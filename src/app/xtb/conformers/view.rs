@@ -795,23 +795,38 @@ fn duration(seconds: f64) -> String {
     }
 }
 
-/// The Conformers tab's footer: export every kept conformer.
-pub(crate) fn footer(result: &CalcResult) -> Element<'_, Message> {
+/// The Conformers tab's footer: a file type, then export every kept conformer.
+pub(crate) fn footer(result: &CalcResult, chosen: Format) -> Element<'_, Message> {
     let count = result.trajectory.as_ref().map_or(0, |path| path.steps());
-    row([
+    let formats = [
         (Format::Sdf, "sdf", "SDF"),
         (Format::Xyz, "xyz", "XYZ"),
         (Format::Tsv, "tsv", "TSV"),
         (Format::Csv, "csv", "CSV"),
-    ]
-    .map(|(format, id, name)| {
-        let label = format!("Export all {count} as {name}…");
-        accessible_command(format!("xtb-export-conformers-{id}"), label.clone(), label)
-            .on_press_maybe((count > 0).then(|| Action::Export(format).into()))
-            .into()
-    }))
-    .spacing(10)
-    .align_y(Alignment::Center)
-    .wrap()
-    .into()
+    ];
+    let picker = segmented(
+        formats.map(|(format, id, name)| {
+            Segment::new(
+                format!("xtb-export-conformers-{id}"),
+                name,
+                format == chosen,
+                Some(Action::ExportFormat(format).into()),
+            )
+        }),
+        Fit::Compact,
+    );
+    let name = formats
+        .iter()
+        .find_map(|&(format, _, name)| (format == chosen).then_some(name))
+        .unwrap_or("SDF");
+    let export = accessible_command(
+        "xtb-export-conformers",
+        format!("Export all {count} as {name}…"),
+        format!("Export all {count}…"),
+    )
+    .on_press_maybe((count > 0).then(|| Action::Export(chosen).into()));
+    row![picker, export]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
 }

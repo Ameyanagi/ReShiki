@@ -20,7 +20,7 @@ pub(crate) enum Profile {
     Neb,
 }
 
-pub(super) fn saved(result: &CalcResult) -> Option<&IrcPath> {
+pub(in crate::app::xtb) fn saved(result: &CalcResult) -> Option<&IrcPath> {
     saved_search(result)?.irc.as_ref()
 }
 

@@ -24,11 +24,13 @@ struct Cache {
 pub(super) fn save(
     panels: &[OrbitalPanel],
     doc: &Document,
+    fps: usize,
     sequence: &[usize],
     spin: f32,
     work: &Work,
     destination: &Path,
 ) -> Result<bool, String> {
+    let fps = fps as f32;
     if panels.is_empty() || sequence.is_empty() {
         return Err("Select an orbital and reaction-path frames to export.".into());
     }
@@ -117,18 +119,14 @@ pub(super) fn save(
             )
             .collect();
         let next = frame + run.len();
-        let key = movie.frame(
-            frame as f32 / FPS as f32,
-            (next - 1) as f32 / FPS as f32,
-            &frames,
-        )?;
+        let key = movie.frame(frame as f32 / fps, (next - 1) as f32 / fps, &frames)?;
         if index == ts {
             poster = key;
         }
         frame = next;
         work.completed.store(frame, Relaxed);
     }
-    let Some(bytes) = movie.finish(sequence.len() as f32 / FPS as f32, spin, poster, || {
+    let Some(bytes) = movie.finish(sequence.len() as f32 / fps, spin, poster, || {
         work.state.load(Relaxed) == CANCELED
     })?
     else {

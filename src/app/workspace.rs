@@ -2579,7 +2579,7 @@ impl App {
             }
             body = body
                 .push(
-                    search.push(
+                    search.extend(self.add_from_calculations()).push(
                         crate::appearance::pick_list(
                             [Filter::All, Filter::Mine, Filter::Favorites],
                             Some(state.filter),

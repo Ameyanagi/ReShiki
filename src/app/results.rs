@@ -819,6 +819,7 @@ fn completion(message: &Message) -> Option<Completion> {
                 | Action::Orbital(_)
                 | Action::Format(_)
                 | Action::Size(_)
+                | Action::Fps(_)
                 | Action::Transparent(_)
                 | Action::Plot(_)
                 | Action::Save

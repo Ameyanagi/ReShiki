@@ -36,13 +36,23 @@ mod mp4;
 
 const ACTION_ID: &str = "gif-export-save";
 const CANCEL_ID: &str = "gif-export-cancel";
+/// Default movie rate; the dialog also offers 15 and 30 fps.
 const FPS: usize = 20;
+const RATES: [(usize, &str, &str); 3] = [
+    (15, "fps-15", "15 fps"),
+    (20, "fps-20", "20 fps"),
+    (30, "fps-30", "30 fps"),
+];
 static NEXT_DIALOG: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn button(id: &'static str, action: Action, enabled: bool) -> Element<'static, Message> {
-    super::workspace::accessible_command(id, "Export the animation as a GIF", "Export GIF…")
-        .on_press_maybe(enabled.then_some(Message::GifExport(action)))
-        .into()
+    super::workspace::accessible_command(
+        id,
+        "Export the animation as GIF or MP4",
+        "Export animation…",
+    )
+    .on_press_maybe(enabled.then_some(Message::GifExport(action)))
+    .into()
 }
 
 pub(super) struct Source {
@@ -88,13 +98,21 @@ impl Source {
     fn sequence(&self, options: Options) -> Vec<usize> {
         match &self.motion {
             Motion::Orbitals(panels) => multi::sequence(panels, self, options),
-            Motion::Path(path) => placed::sequence(path, options.turntable, self.mode, self.speed),
-            Motion::Profile { timeline, .. } => timeline.sequence(FPS, self.mode, self.speed),
+            Motion::Path(path) => placed::sequence(path, options, self.mode, self.speed),
+            Motion::Profile { timeline, .. } => {
+                timeline.sequence(options.fps, self.mode, self.speed)
+            }
             Motion::Irc {
                 samples, ts_index, ..
-            } => encode::irc_frames(samples.len(), *ts_index, self.mode, self.speed),
+            } => encode::irc_frames_at_rate(
+                samples.len(),
+                *ts_index,
+                self.mode,
+                self.speed,
+                options.fps,
+            ),
             Motion::Mode(frames) => {
-                let count = (FPS as f32 / self.speed).round() as usize;
+                let count = (options.fps as f32 / self.speed).round() as usize;
                 // One period wraps directly from the last sample to the first.
                 (0..count).map(|i| i * frames.len() / count).collect()
             }
@@ -106,6 +124,7 @@ impl Source {
 struct Options {
     multi: multi::Settings,
     size: u16,
+    fps: usize,
     background: Background,
     turntable: bool,
     orbital: bool,
@@ -117,6 +136,7 @@ impl Default for Options {
         Self {
             multi: multi::Settings::DEFAULT,
             size: 480,
+            fps: FPS,
             background: Background::White,
             turntable: false,
             orbital: false,
@@ -135,11 +155,10 @@ pub enum Format {
 }
 
 impl Format {
-    fn available(_profile: bool) -> &'static [Self] {
-        #[cfg(target_os = "macos")]
-        if _profile {
-            return &[Self::Gif, Self::Mp4];
-        }
+    fn available() -> &'static [Self] {
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        return &[Self::Gif, Self::Mp4];
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         &[Self::Gif]
     }
 
@@ -183,6 +202,7 @@ pub enum Action {
     Orbital(bool),
     Format(Format),
     Size(u16),
+    Fps(usize),
     Transparent(bool),
     Plot(bool),
     Save,
@@ -271,11 +291,23 @@ impl Dialog {
     }
 
     fn can_save(&self) -> bool {
+        self.offers(&Action::Format(self.format))
+    }
+
+    /// MP4 stays visible but disabled until the platform encoder is confirmed.
+    fn offers(&self, _action: &Action) -> bool {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        if self.format == Format::Mp4 {
+        if matches!(_action, Action::Format(Format::Mp4)) {
             return self.mp4_available == Some(true);
         }
         true
+    }
+
+    /// Frame count and playing time at the chosen rate.
+    fn timing(&self) -> String {
+        let frames = self.source.sequence(self.options).len();
+        let seconds = frames as f32 / self.options.fps as f32;
+        format!("{frames} frames · {seconds:.1} s")
     }
 }
 
@@ -445,9 +477,9 @@ impl App {
                 };
                 let id = NEXT_DIALOG.fetch_add(1, Relaxed);
                 #[cfg(windows)]
-                let probe = source.path().is_some() && mp4_available.is_none();
+                let probe = mp4_available.is_none();
                 #[cfg(target_os = "linux")]
-                let probe = source.path().is_some() && mp4_available != Some(true);
+                let probe = mp4_available != Some(true);
                 #[cfg(target_os = "linux")]
                 let mp4_default = source.path().is_some();
                 self.gif_export = Some(Dialog {
@@ -476,7 +508,7 @@ impl App {
             self.status = if matches!(action, Action::OpenProfile) {
                 "Select an energy profile to export."
             } else {
-                "GIF export requires saved frames and a matching 3D model."
+                "Animation export requires saved frames and a matching 3D model."
             }
             .into();
             self.error = true;
@@ -556,10 +588,13 @@ impl App {
                     dialog.options.size = size;
                 }
             }
+            Action::Fps(fps) if matches!(dialog.stage, Stage::Options) => {
+                if RATES.iter().any(|&(rate, ..)| rate == fps) {
+                    dialog.options.fps = fps;
+                }
+            }
             Action::Format(format) if matches!(dialog.stage, Stage::Options) => {
-                if Format::available(matches!(dialog.source.motion, Motion::Profile { .. }))
-                    .contains(&format)
-                {
+                if Format::available().contains(&format) && dialog.offers(&Action::Format(format)) {
                     dialog.format = format;
                     if format != Format::Gif {
                         dialog.options.background = Background::White;
@@ -584,16 +619,10 @@ impl App {
                 let id = dialog.id;
                 let format = dialog.format;
                 let name = encode::file_name(&dialog.source.name, format.extension());
-                let title = if matches!(
-                    dialog.source.motion,
-                    Motion::Profile { .. } | Motion::Path(_) | Motion::Orbitals(_)
-                ) {
-                    "Export animation"
-                } else {
-                    "Export animated GIF"
-                };
                 return Task::perform(
-                    async move { super::files::save_path(title, &name, format.extension()).await },
+                    async move {
+                        super::files::save_path("Export animation", &name, format.extension()).await
+                    },
                     move |path| Message::GifExport(Action::Picked(id, path)),
                 );
             }
@@ -696,18 +725,11 @@ impl App {
             return no_modal(base);
         };
         let cancel = Message::GifExport(Action::Cancel);
-        let profile = matches!(dialog.source.motion, Motion::Profile { .. });
-        let formats = Format::available(profile);
         let format = dialog.format.title();
         let placed = dialog.source.path().is_some();
         let multi = matches!(dialog.source.motion, Motion::Orbitals(_));
         let configuring_panels = multi && matches!(dialog.stage, Stage::Options);
-        let title = if profile || placed {
-            "Export animation"
-        } else {
-            "Export animated GIF"
-        };
-        let mut content = column![text(title).size(16)].spacing(12);
+        let mut content = column![text("Export animation").size(16)].spacing(12);
         let cancel_available = match (&dialog.stage, &dialog.source.motion) {
             (Stage::Options, Motion::Orbitals(panels)) => {
                 if let Some(panel) = panels.first() {
@@ -746,6 +768,7 @@ impl App {
                         ],
                     ));
                 }
+                let formats = Format::available();
                 if formats.len() > 1 {
                     let choices: Vec<_> = formats
                         .iter()
@@ -758,7 +781,13 @@ impl App {
                             )
                         })
                         .collect();
-                    content = content.push(choice("Format", &choices));
+                    content = content.push(choice_if("Format", &choices, |action| {
+                        dialog.offers(action)
+                    }));
+                }
+                #[cfg(any(windows, target_os = "linux"))]
+                if let Some(note) = placed::mp4_availability_note(dialog.mp4_available) {
+                    content = content.push(text(note).size(12).style(muted_text));
                 }
                 content = content.push(choice(
                     "Size",
@@ -793,11 +822,12 @@ impl App {
                         text("White").size(12)
                     ]);
                 }
+                content = content.push(fps_choice(options.fps));
                 let summary = match &dialog.source.motion {
                     Motion::Profile { motion, .. } => {
-                        format!("{motion} · {} · {FPS} fps", dialog.source.mode)
+                        format!("{motion} · {} · {}", dialog.source.mode, dialog.timing())
                     }
-                    _ => format!("{} · {FPS} fps", dialog.source.mode),
+                    _ => format!("{} · {}", dialog.source.mode, dialog.timing()),
                 };
                 content = content.push(text(summary).size(12).style(muted_text));
                 true
@@ -840,12 +870,7 @@ impl App {
                 .style(crate::appearance::secondary)
                 .on_press_maybe(cancel_available.then(|| cancel.clone()));
         let save = matches!(dialog.stage, Stage::Options).then(|| {
-            let label = if placed {
-                "Export…".to_string()
-            } else {
-                format!("Save {format}…")
-            };
-            reshiki::accessibility::button(ACTION_ID, label.clone(), text(label).size(12))
+            reshiki::accessibility::button(ACTION_ID, "Export…", text("Export…").size(12))
                 .padding([6, 12])
                 .style(crate::appearance::primary)
                 .on_press_maybe(
@@ -880,11 +905,9 @@ impl App {
             if configuring_panels {
                 590.
             } else if placed {
-                425.
-            } else if profile {
-                345.
+                470.
             } else {
-                315.
+                400.
             },
             if configuring_panels {
                 Placement::Center
@@ -901,6 +924,31 @@ fn choice(
     choices: &[(&'static str, &'static str, bool, Action)],
 ) -> Element<'static, Message> {
     choice_if(label, choices, |_| true)
+}
+
+fn fps_choice(fps: usize) -> Element<'static, Message> {
+    choice(
+        "Frame rate",
+        &RATES.map(|(n, id, label)| (id, label, n == fps, Action::Fps(n))),
+    )
+}
+
+/// Encode rendered square frames as the chosen raster movie.
+fn encode_animation(
+    path: &Path,
+    options: Options,
+    format: Format,
+    mode: PlaybackMode,
+    sequence: &[usize],
+    work: &Work,
+    render: impl FnMut(usize, usize) -> Result<Vec<u8>, String>,
+) -> Result<bool, String> {
+    match format {
+        Format::Gif => encode::save(path, options, mode, sequence, work, render),
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        Format::Mp4 => mp4::save(path, options, sequence, work, render),
+        Format::Glb => Err("Select a reaction-path animation for 3D export.".into()),
+    }
 }
 
 fn choice_if(
@@ -971,22 +1019,23 @@ fn render(
                 let geometry = timeline.geometry(frame);
                 renderer.render(frame.state, frame.sample(), geometry.as_ref(), *highlight)
             };
-            match format {
-                Format::Gif => encode::save(path, options, source.mode, sequence, work, render),
-                Format::Glb => Err("Select a reaction-path animation for 3D export.".into()),
-                #[cfg(any(target_os = "macos", windows))]
-                Format::Mp4 => mp4::save(path, options, sequence, work, render),
-                #[cfg(target_os = "linux")]
-                Format::Mp4 => Err("Select a reaction-path animation for MP4 export.".into()),
-            }
+            encode_animation(path, options, format, source.mode, sequence, work, render)
         }
         Motion::Mode(frames) => {
             let mut renderer = model_renderer()?;
             renderer.fit(frames)?;
-            encode::save(path, options, source.mode, sequence, work, |_, index| {
-                let positions = frames.get(index).ok_or("Missing normal-mode frame")?;
-                renderer.render(positions, None)
-            })
+            encode_animation(
+                path,
+                options,
+                format,
+                source.mode,
+                sequence,
+                work,
+                |_, index| {
+                    let positions = frames.get(index).ok_or("Missing normal-mode frame")?;
+                    renderer.render(positions, None)
+                },
+            )
         }
         Motion::Irc {
             trajectory,
@@ -1018,9 +1067,10 @@ fn render(
                 .map(|sample| [sample.s, unit.convert_kcal(sample.energy_kcal)])
                 .collect();
             let y_label = format!("ΔE ({})", unit.label());
-            encode::save(
+            encode_animation(
                 path,
                 options,
+                format,
                 source.mode,
                 sequence,
                 work,

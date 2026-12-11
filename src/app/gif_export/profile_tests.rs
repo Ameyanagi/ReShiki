@@ -101,11 +101,29 @@ fn profile_export_sequence_and_format_follow_the_current_settings() {
     );
     source.speed = 2.;
     assert_eq!(source.sequence(Options::default()).len(), 32);
-    assert_eq!(
-        Format::available(true).len(),
-        if cfg!(target_os = "macos") { 2 } else { 1 }
-    );
-    assert_eq!(Format::available(false), [Format::Gif]);
+    assert_eq!(Format::available(), [Format::Gif, Format::Mp4]);
+}
+
+#[test]
+fn every_dialog_offers_mp4_and_a_frame_rate_that_keeps_the_duration() {
+    let (mut app, _) = animation_app();
+    let _ = app.gif_export_action(Action::OpenProfile);
+    // A confirmed encoder, as on macOS or after the Windows and Linux probe.
+    app.gif_export.as_mut().unwrap().mp4_available = Some(true);
+    let _ = app.gif_export_action(Action::Format(Format::Mp4));
+    let dialog = app.gif_export.as_ref().unwrap();
+    assert_eq!(dialog.format, Format::Mp4);
+    assert_eq!(dialog.options.fps, FPS);
+    let seconds = |dialog: &Dialog| {
+        dialog.source.sequence(dialog.options).len() as f32 / dialog.options.fps as f32
+    };
+    let before = seconds(dialog);
+    let _ = app.gif_export_action(Action::Fps(30));
+    let _ = app.gif_export_action(Action::Fps(12));
+    let dialog = app.gif_export.as_ref().unwrap();
+    assert_eq!(dialog.options.fps, 30);
+    assert!((seconds(dialog) - before).abs() < 0.1);
+    assert!(dialog.timing().ends_with(&format!("{before:.1} s")));
 }
 
 #[test]

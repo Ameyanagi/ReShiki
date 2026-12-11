@@ -601,8 +601,6 @@ async fn missing_ffmpeg_keeps_the_mp4_choice_visible_and_disabled() {
                 .any(|node| node.id == id && node.enabled)
         );
     }
-    assert_eq!(Format::available(true), [Format::Gif]);
-    assert_eq!(Format::available(false), [Format::Gif]);
 }
 
 #[cfg(target_os = "linux")]

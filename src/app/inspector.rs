@@ -2695,15 +2695,63 @@ impl App {
     }
 
     pub(super) fn export_panel(&self) -> Element<'_, Message> {
-        use super::figure_export::Origin;
-
         let figure = self.tab.inspector_ui.figure;
-        let chemical = self.tab.inspector_ui.chemical;
         let editable = self.export_editable();
-        let clipboard = reshiki::clipboard::available() && !self.clipboard_working();
-        let mut body = column![text("Export").size(18)].spacing(12);
+        column![text("Export").size(18)]
+            .extend(self.export_notices())
+            .push(self.export_destinations(figure, editable))
+            .push(
+                text(if self.tab.selected.is_empty() {
+                    "Copy and the files above use the full drawing."
+                } else {
+                    "Copy uses the selection · Export… saves the full drawing."
+                })
+                .size(11)
+                .style(muted_text),
+            )
+            .extend(self.model_export_controls())
+            .extend(self.export_calculation())
+            .push(
+                row![
+                    panel_action(
+                        "Calculation input…",
+                        Message::QcExport(super::qc_export::Action::Open),
+                    ),
+                    panel_action(
+                        "Reaction roles…",
+                        Message::Reaction(super::reactions::Action::Open),
+                    ),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .push(self.export_options(figure, editable))
+            .extend(
+                (figure != FigureFormat::Png)
+                    .then(|| text(figure.description()).size(11).style(muted_text).into()),
+            )
+            .push(self.export_picture(figure))
+            .push(
+                reshiki::accessibility::button(
+                    "export-background-settings",
+                    "Open Settings at Copy & export",
+                    text("Settings → Copy & export").size(11),
+                )
+                .padding([4, 8])
+                .style(crate::appearance::secondary)
+                .on_press(Message::Settings(super::settings_page::Action::Open(Some(
+                    super::settings_page::Section::CopyExport,
+                )))),
+            )
+            .spacing(12)
+            .into()
+    }
+
+    /// Check drawing findings and an outdated 3D model, each with its fix.
+    fn export_notices(&self) -> Vec<Element<'_, Message>> {
+        let mut notices = Vec::new();
         if let Some(summary) = self.export_findings_summary() {
-            body = body.push(
+            notices.push(
                 row![
                     text(summary)
                         .size(11)
@@ -2719,7 +2767,8 @@ impl App {
                     .on_press(Message::Stereo(super::stereo::Action::Results(true))),
                 ]
                 .spacing(4)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .into(),
             );
         }
         if let Some(model) = self
@@ -2733,7 +2782,7 @@ impl App {
             })
             .map(|(_, model)| model)
         {
-            body = body.push(
+            notices.push(
                 row![
                     text("The 3D model does not match the drawing.")
                         .size(11)
@@ -2751,9 +2800,19 @@ impl App {
                     ))),
                 ]
                 .spacing(4)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .into(),
             );
         }
+        notices
+    }
+
+    /// Copy for Office, picture, selection and structure files, then pages.
+    fn export_destinations(&self, figure: FigureFormat, editable: bool) -> Element<'_, Message> {
+        use super::figure_export::Origin;
+
+        let chemical = self.tab.inspector_ui.chemical;
+        let clipboard = reshiki::clipboard::available() && !self.clipboard_working();
         // Keep the format and Export controls in place when Again appears.
         const AGAIN_WIDTH: f32 = 66.;
         let again: Element<'_, Message> = self.repeat_export().map_or_else(
@@ -2786,7 +2845,7 @@ impl App {
             (_, true) => format!("Export selection as {figure}. {selection_hint}"),
             _ => format!("Export selection as {figure}"),
         };
-        let destinations = column![
+        column![
             row![
                 text("Copy for Word & PowerPoint")
                     .size(12)
@@ -2901,48 +2960,63 @@ impl App {
             .style(crate::appearance::secondary)
             .on_press(Message::Pages(super::pages::Action::Show)),
         ]
-        .spacing(9);
-        body = body
-            .push(destinations)
-            .push(
-                text(if self.tab.selected.is_empty() {
-                    "Copy and the files above use the full drawing."
-                } else {
-                    "Copy uses the selection · Export… saves the full drawing."
-                })
-                .size(11)
-                .style(muted_text),
-            )
-            .extend(self.model_export_controls())
-            .push(
-                row![
-                    panel_action(
-                        "Calculation input…",
-                        Message::QcExport(super::qc_export::Action::Open),
-                    ),
-                    panel_action(
-                        "Reaction roles…",
-                        Message::Reaction(super::reactions::Action::Open),
-                    ),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            );
+        .spacing(9)
+        .into()
+    }
+
+    /// The animation in view and the current result's data, exported with
+    /// the same dialogs as Results. Hidden without a calculation.
+    fn export_calculation(&self) -> Option<Element<'_, Message>> {
+        let (animation, data) = self.xtb_export_shortcuts();
+        if animation.is_none() && data.is_none() {
+            return None;
+        }
+        let idle = !self.tab.busy;
+        let command = |id, label, message: Option<Message>| {
+            message.map(|message| {
+                accessible_command(id, label, label).on_press_maybe(idle.then_some(message))
+            })
+        };
+        Some(
+            column![
+                section("Calculation & animation"),
+                row![]
+                    .push(command(
+                        "export-calc-animation",
+                        "Export animation…",
+                        animation
+                    ))
+                    .push(command(
+                        "export-calc-data",
+                        "Export calculation data…",
+                        data
+                    ))
+                    .spacing(6)
+                    .wrap()
+                    .vertical_spacing(6),
+            ]
+            .spacing(6)
+            .into(),
+        )
+    }
+
+    /// Background, resolution and editable-drawing options for pictures.
+    fn export_options(&self, figure: FigureFormat, editable: bool) -> Element<'_, Message> {
         let background = self.export_tab_background;
         let default = self.appearance.export_editable_drawing;
         let mut options = column![
             super::workspace::horizontal_line(),
             row![
                 text("Background").size(12).width(Length::Fill),
-                reshiki::accessibility::button(
+                // A quiet reset, never shown as a chosen background.
+                super::settings_page::text_button(
                     "export-background-default",
                     "Use Settings background defaults",
-                    text("Settings defaults").size(11)
-                )
-                .checked(background.is_none())
-                .padding([4, 6])
-                .style(super::workspace::control(background.is_none()))
-                .on_press(Message::InspectorAction(Action::ExportBackground(None))),
+                    "Settings defaults",
+                    background
+                        .is_some()
+                        .then_some(Message::InspectorAction(Action::ExportBackground(None))),
+                ),
             ]
             .align_y(Alignment::Center),
             text(background.map_or_else(
@@ -3005,26 +3079,9 @@ impl App {
                     .style(muted_text),
             );
         }
-        body.push(options)
-            .extend(
-                (figure != FigureFormat::Png)
-                    .then(|| text(figure.description()).size(11).style(muted_text).into()),
-            )
-            .push(self.export_picture(figure))
-            .push(
-                reshiki::accessibility::button(
-                    "export-background-settings",
-                    "Open Settings at Copy & export",
-                    text("Settings → Copy & export").size(11),
-                )
-                .padding([4, 8])
-                .style(crate::appearance::secondary)
-                .on_press(Message::Settings(super::settings_page::Action::Open(Some(
-                    super::settings_page::Section::CopyExport,
-                )))),
-            )
-            .into()
+        options.into()
     }
+
     pub(super) fn reset_export_panel_options(&mut self) {
         self.export_tab_editable = None;
         self.export_tab_background = None;

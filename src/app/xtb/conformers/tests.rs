@@ -1444,10 +1444,9 @@ mod app {
             .count();
         assert!((5..9).contains(&fully_visible), "{fully_visible} full rows");
         for (id, label) in [
-            ("xtb-export-conformers-sdf", "Export all 9 as SDF…"),
-            ("xtb-export-conformers-xyz", "Export all 9 as XYZ…"),
-            ("xtb-export-conformers-tsv", "Export all 9 as TSV…"),
-            ("xtb-export-conformers-csv", "Export all 9 as CSV…"),
+            ("xtb-export-conformers-sdf", "SDF"),
+            ("xtb-export-conformers-csv", "CSV"),
+            ("xtb-export-conformers", "Export all 9 as SDF…"),
         ] {
             assert!(nodes.iter().any(|node| node.id == id && node.name == label));
         }

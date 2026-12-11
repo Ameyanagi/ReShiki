@@ -1,9 +1,7 @@
-use super::{CANCELED, FPS, Options, PATH_FRAME_SECONDS, PlaybackMode, RENDERING, SAVING, Work};
+use super::{CANCELED, Options, PATH_FRAME_SECONDS, PlaybackMode, RENDERING, SAVING, Work};
 use std::cmp::Ordering;
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
-
-const FRAME_DELAY: u16 = 100 / FPS as u16;
 
 pub(super) fn file_name(stem: &str, extension: &str) -> String {
     let mut name = String::new();
@@ -24,15 +22,6 @@ pub(super) fn file_name(stem: &str, extension: &str) -> String {
 
 pub(super) fn orbital_file_name(label: &str, extension: &str) -> String {
     file_name(&label.replace('π', "pi").replace('σ', "sigma"), extension)
-}
-
-pub(super) fn irc_frames(
-    len: usize,
-    ts_index: usize,
-    mode: PlaybackMode,
-    speed: f32,
-) -> Vec<usize> {
-    irc_frames_at_rate(len, ts_index, mode, speed, FPS)
 }
 
 /// Sample this path at the requested rate; encoders still play it at the movie FPS.
@@ -156,7 +145,8 @@ fn quantize(options: Options, rgba: &mut [u8]) -> Result<gif::Frame<'static>, St
         }
     }
     let mut frame = gif::Frame::from_rgba_speed(side, side, rgba, 20);
-    frame.delay = FRAME_DELAY;
+    // GIF delays are whole centiseconds.
+    frame.delay = (100. / options.fps as f32).round() as u16;
     if options.background == super::Background::Transparent {
         frame.dispose = gif::DisposalMethod::Background;
     }
@@ -174,11 +164,16 @@ mod tests {
     const SMALL: Options = Options {
         multi: super::super::multi::Settings::DEFAULT,
         size: 2,
+        fps: super::super::FPS,
         background: super::super::Background::Transparent,
         turntable: false,
         orbital: false,
         plot: false,
     };
+
+    fn irc_frames(len: usize, ts_index: usize, mode: PlaybackMode, speed: f32) -> Vec<usize> {
+        irc_frames_at_rate(len, ts_index, mode, speed, super::super::FPS)
+    }
 
     fn pixels(_: usize, frame: usize) -> Result<Vec<u8>, String> {
         let opaque = if frame == 0 {
@@ -248,6 +243,20 @@ mod tests {
                     usize::from(reverse)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn the_chosen_frame_rate_sets_the_gif_delay() {
+        for (fps, delay) in [(15, 7), (20, 5), (30, 3)] {
+            let options = Options { fps, ..SMALL };
+            let bytes = encode(options, PlaybackMode::Loop, &[0], &Work::default(), pixels)
+                .unwrap()
+                .unwrap();
+            let mut decoded = gif::DecodeOptions::new()
+                .read_info(bytes.as_slice())
+                .unwrap();
+            assert_eq!(decoded.read_next_frame().unwrap().unwrap().delay, delay);
         }
     }
 
@@ -333,7 +342,7 @@ mod tests {
         for key in sequence {
             let frame = movie.read_next_frame().unwrap().unwrap();
             assert_eq!(frame.buffer.as_ref(), pixels(0, key).unwrap());
-            assert_eq!(frame.delay, FRAME_DELAY);
+            assert_eq!(frame.delay, 5);
         }
         assert!(movie.read_next_frame().unwrap().is_none());
     }

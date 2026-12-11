@@ -731,16 +731,29 @@ impl App {
                 accessible_command("xtb-export-irc", "Export IRC (XYZ)", "Export IRC (XYZ)…")
                     .on_press(Action::ExportIrc.into()),
             );
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                controls = controls.push(crate::app::gif_export::button(
-                    "xtb-irc-export-gif",
-                    crate::app::gif_export::Action::OpenIrc,
-                    !shown.stale && !self.xtb_running(),
-                ));
-            }
         }
         controls.wrap().vertical_spacing(4).into()
+    }
+
+    /// Results' energy profile command beside the barrier. Once placed, the
+    /// same message selects the placed figure.
+    pub(in crate::app::xtb) fn xtb_place_profile_button(
+        &self,
+        arrow: u64,
+        enabled: bool,
+    ) -> Element<'static, Message> {
+        let placed = self.tab.doc.graphics.iter().any(|graphic| {
+            (graphic.energy_profile.as_deref())
+                .is_some_and(|profile| profile.linked && profile.source == Some(arrow))
+        });
+        let label = if placed {
+            "Show energy profile"
+        } else {
+            "Place energy profile"
+        };
+        crate::app::widgets::place_button("xtb-results-place-energy-profile", label, label)
+            .on_press_maybe(enabled.then(|| Action::PlaceEnergyProfile(Some(arrow)).into()))
+            .into()
     }
 
     /// The IRC's readout, frame slider and Play row, which the dock and the
@@ -765,6 +778,14 @@ impl App {
         .on_press_maybe(
             enabled.then(|| Action::Animation(super::path_animation::Action::Place).into()),
         );
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut actions = vec![place.into()];
+        #[cfg(not(target_arch = "wasm32"))]
+        actions.push(crate::app::gif_export::button(
+            "xtb-irc-export-animation",
+            crate::app::gif_export::Action::OpenIrc,
+            enabled,
+        ));
         Some(
             crate::app::widgets::Transport {
                 id: "xtb-animate-irc",
@@ -789,7 +810,7 @@ impl App {
                 speed: (self.appearance.playback_speed, |speed| {
                     Action::IrcSpeed(speed).into()
                 }),
-                actions: vec![place.into()],
+                actions,
             }
             .view(),
         )
@@ -980,6 +1001,11 @@ impl App {
             .size(14),
             line(method_name(result).to_owned(), Tone::Muted),
         ]
+        .push(
+            shown
+                .arrow
+                .map(|arrow| self.xtb_place_profile_button(arrow, interactive && !shown.stale)),
+        )
         .spacing(7);
         if let Some(reason) = &presentation.reason {
             details = details.push(line(reason.clone(), Tone::Warning));
@@ -1103,13 +1129,11 @@ impl App {
             Tone::Muted,
         ));
         details = details.push(
-            reshiki::accessibility::button(
+            accessible_command(
                 "xtb-ts-path-export-input",
                 "Export TS input",
-                text("Export TS input…").size(12),
+                "Export TS input…",
             )
-            .padding([6, 10])
-            .style(control(false))
             .on_press(Action::Export.into()),
         );
         let card = container(details)

@@ -266,8 +266,6 @@ fn export_animation_button(view: &View, enabled: bool) -> Option<Element<'static
                 "Export the selected orbital animations",
                 "Export animation…",
             )
-            .padding([2, 6])
-            .style(crate::app::workspace::control(false))
             .on_press_maybe(enabled.then_some(Message::GifExport(
                 crate::app::gif_export::Action::OpenOrbitals,
             )))
@@ -1377,8 +1375,6 @@ impl App {
         let frontier = chart.frontier;
         let command = |id: &'static str, name: &'static str, label: &'static str, action| {
             accessible_command(id, name, label)
-                .padding([2, 6])
-                .style(crate::app::workspace::control(false))
                 .on_press_maybe(interactive.then(|| Message::from(action)))
         };
         let mut title = String::from("Orbitals");
@@ -1461,13 +1457,13 @@ impl App {
                 command(
                     "xtb-orbitals-export-svg",
                     "Export the orbital diagram as SVG",
-                    "SVG…",
+                    "Export SVG…",
                     Action::Export("svg")
                 ),
                 command(
                     "xtb-orbitals-export-png",
                     "Export the orbital diagram as PNG",
-                    "PNG…",
+                    "Export PNG…",
                     Action::Export("png")
                 ),
             ]

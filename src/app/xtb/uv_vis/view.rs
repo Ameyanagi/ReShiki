@@ -212,13 +212,14 @@ impl App {
                     accessible_command(
                         format!("xtb-uv-export-{format}"),
                         format!("Export {label}…"),
-                        format!("{label}…"),
+                        format!("Export {label}…"),
                     )
-                    .padding([2, 6])
                     .on_press_maybe(enabled.then(|| Action::Export(format).into()))
                     .into()
                 }))
-                .spacing(4),
+                .spacing(4)
+                .wrap()
+                .vertical_spacing(4),
             )
             .into()
     }
