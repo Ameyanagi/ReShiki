@@ -454,7 +454,7 @@ async fn play_and_the_slider_stay_in_view_in_the_inspector_and_short_docks() {
         let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
         ui.operate(&renderer, &mut operation::black_box(&mut collect));
         let snapshot = collect.snapshot();
-        for id in ["xtb-animate-irc", "xtb-animate-irc-place"] {
+        for id in ["xtb-animate-irc-play", "xtb-animate-irc-place"] {
             let node = snapshot
                 .nodes
                 .iter()

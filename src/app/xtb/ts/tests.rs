@@ -2674,8 +2674,11 @@ fn animate_dispatch_opens_the_imaginary_mode_and_previews_the_saddle_without_app
         }
         assert!(app.xtb_vibration_preview().is_some(), "{}", app.status);
         let equilibrium: Vec<_> = saddle.iter().map(|p| p.map(|x| x as f32)).collect();
-        // The saddle plays in the dock's box; the canvas keeps the drawing.
-        assert!(std::ptr::eq(app.display_document(), &app.tab.doc));
+        // The saddle plays on the canvas; the drawing itself is kept.
+        assert!(std::ptr::eq(
+            app.display_document(),
+            app.xtb_vibration_preview().unwrap()
+        ));
         assert_eq!(model(app.xtb_vibration_preview().unwrap()), equilibrium);
         for _ in 0..2 {
             send(
@@ -2769,7 +2772,10 @@ fn saved_ts_without_modes_uses_the_vibrations_recompute_at_its_saved_input_geome
         .iter()
         .map(|p| p.map(|x| x as f32))
         .collect::<Vec<_>>();
-    assert!(std::ptr::eq(reopened.display_document(), &reopened.tab.doc));
+    assert!(std::ptr::eq(
+        reopened.display_document(),
+        reopened.xtb_vibration_preview().unwrap()
+    ));
     assert_eq!(
         model(reopened.xtb_vibration_preview().unwrap()),
         equilibrium

@@ -755,29 +755,44 @@ impl App {
         let reference = super::optimized_reactant_energy(result)?;
         let frame = self.xtb_irc_shown_frame()?;
         let sample = crate::app::animation::PathSample::from_irc(path, reference, frame)?;
-        Some(irc::controls::view(
-            "xtb-animate-irc",
-            irc::controls::State {
+        let (len, playing) = (path.steps(), self.xtb_irc_playing());
+        let enabled = !self.xtb_running() && !shown.stale;
+        let place = crate::app::widgets::place_button(
+            "xtb-animate-irc-place",
+            "Place the path animation on the drawing",
+            "Place path animation",
+        )
+        .on_press_maybe(
+            enabled.then(|| Action::Animation(super::path_animation::Action::Place).into()),
+        );
+        Some(
+            crate::app::widgets::Transport {
+                id: "xtb-animate-irc",
+                label: if playing {
+                    "Pause"
+                } else if self.xtb_irc_preview().is_some() {
+                    "Play"
+                } else {
+                    "Animate IRC"
+                },
+                toggle: enabled.then(|| Action::PlayIrc.into()),
+                playing,
+                readout: sample.frame_label(frame, len),
+                detail: Some(sample.readout(self.appearance.energy_unit, frame, len)),
                 frame,
-                len: path.steps(),
-                playing: self.xtb_irc_playing(),
-                active: self.xtb_irc_preview().is_some(),
-                enabled: !self.xtb_running() && !shown.stale,
-                initial_label: "Animate IRC",
-                mode: self.appearance.playback_mode,
-                speed: self.appearance.playback_speed,
-            },
-            sample,
-            self.appearance.energy_unit,
-            irc::controls::Actions {
-                toggle: Action::PlayIrc.into(),
-                place: Some(Action::Animation(super::path_animation::Action::Place).into()),
-                seek: |frame| Action::IrcSeek(frame).into(),
-                step: |direction| Action::IrcStep(direction).into(),
-                mode: |mode| Action::IrcMode(mode).into(),
-                speed: |speed| Action::IrcSpeed(speed).into(),
-            },
-        ))
+                len,
+                seek: Some(Box::new(|frame| Action::IrcSeek(frame).into())),
+                step: Some(|direction| Action::IrcStep(direction).into()),
+                repeat: Some((self.appearance.playback_mode, |mode| {
+                    Action::IrcMode(mode).into()
+                })),
+                speed: (self.appearance.playback_speed, |speed| {
+                    Action::IrcSpeed(speed).into()
+                }),
+                actions: vec![place.into()],
+            }
+            .view(),
+        )
     }
 
     pub(in crate::app::xtb) fn xtb_ts_path<'a>(

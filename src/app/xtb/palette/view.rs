@@ -509,7 +509,10 @@ impl App {
         let mut transport = None;
         let body = match view {
             View::Reaction | View::Summary => summary(&shown, inspector, false),
-            View::Vibrations => self.xtb_vibrations(&shown, inspector),
+            View::Vibrations => {
+                transport = Some(self.xtb_vibration_transport(&shown));
+                self.xtb_vibrations(&shown, inspector)
+            }
             View::UvVis => self.xtb_uv_vis(&shown, inspector),
             View::Steps => self.xtb_steps(&shown, inspector),
             View::Orbitals => self.xtb_orbitals_tab(inspector),
@@ -965,38 +968,13 @@ impl App {
             .into()
         }))
         .spacing(1);
-        let palette = &self.tab.xtb.palette;
         let index = selected.or(shows).unwrap_or(last);
-        let mut side = column![text(format!("Step {index} of {last}")).size(12)].spacing(6);
-        // The stereo question belongs to the current preview.
-        if palette.confirm.is_empty() || selected.is_none() {
-            // Any step the model does not show already, the last one too
-            // after another step was used.
-            let usable = live
-                && self.xtb_step_preview().is_some()
-                && shown.step_positions(index).is_some_and(|positions| {
-                    !super::super::model_shows(&self.tab.doc, shown.atoms, &positions)
-                });
-            side = side.push(
-                reshiki::accessibility::button(
-                    "xtb-use-step",
-                    "Use this geometry",
-                    text("Use this geometry").size(12),
-                )
-                .padding([6, 12])
-                .style(crate::appearance::primary)
-                .on_press_maybe(usable.then(|| Action::UseStep.into())),
-            );
-            if selected.is_some() {
-                side = side.push(
-                    accessible_command(
-                        "xtb-step-back",
-                        "Show the result's geometry again",
-                        "Back to result",
-                    )
-                    .on_press(Action::StepBack.into()),
-                );
-            }
+        let mut side = column![
+            text(format!("Step {index} of {last}")).size(12),
+            self.xtb_use_step_controls(shown, live, "step", "geometry"),
+        ]
+        .spacing(6);
+        if !self.xtb_step_confirming() {
             side = side.push(line(
                 if live {
                     "Click a step to preview it on the 3D model. Esc returns to the result."
@@ -1005,25 +983,6 @@ impl App {
                 },
                 Tone::Muted,
             ));
-        } else {
-            for reason in &palette.confirm {
-                side = side.push(text(reason.clone()).size(12));
-            }
-            side = side.push(
-                row![
-                    reshiki::accessibility::button(
-                        "xtb-use-step-anyway",
-                        "Use this geometry anyway",
-                        text("Use anyway").size(12),
-                    )
-                    .padding([6, 12])
-                    .style(crate::appearance::primary)
-                    .on_press(Action::UseStepAnyway.into()),
-                    accessible_command("xtb-keep-model", "Keep the 3D model", "Keep model")
-                        .on_press(Action::KeepModel.into()),
-                ]
-                .spacing(8),
-            );
         }
         if inspector {
             return column![chart, list, side].spacing(10).into();
@@ -1035,6 +994,88 @@ impl App {
         ]
         .spacing(16)
         .into()
+    }
+
+    /// Whether "Use this geometry" waits on its stereo question.
+    pub(in crate::app::xtb) fn xtb_step_confirming(&self) -> bool {
+        !self.tab.xtb.palette.confirm.is_empty() && self.xtb_step().is_some()
+    }
+
+    /// "Use this geometry" or "Use this conformer" for the previewed step
+    /// with Back to model; while its stereo question is open, the reasons
+    /// with Use anyway and Keep model. `key` names the controls' ids.
+    pub(in crate::app::xtb) fn xtb_use_step_controls(
+        &self,
+        shown: &Shown<'_>,
+        live: bool,
+        key: &'static str,
+        noun: &'static str,
+    ) -> Element<'static, Message> {
+        let selected = self.xtb_step();
+        if self.xtb_step_confirming() {
+            let use_anyway = format!("Use this {noun} anyway");
+            return column(
+                self.tab
+                    .xtb
+                    .palette
+                    .confirm
+                    .iter()
+                    .map(|reason| text(reason.clone()).size(12).into()),
+            )
+            .push(
+                row![
+                    reshiki::accessibility::button(
+                        format!("xtb-use-{key}-anyway"),
+                        use_anyway,
+                        text("Use anyway").size(12),
+                    )
+                    .padding([6, 12])
+                    .style(crate::appearance::primary)
+                    .on_press(Action::UseStepAnyway.into()),
+                    accessible_command(
+                        format!("xtb-{key}-keep"),
+                        "Keep the 3D model",
+                        "Keep model"
+                    )
+                    .on_press(Action::KeepModel.into()),
+                ]
+                .spacing(8),
+            )
+            .spacing(6)
+            .into();
+        }
+        // Any step the model does not show already.
+        let usable = live
+            && self.xtb_step_preview().is_some()
+            && selected
+                .and_then(|index| shown.step_positions(index))
+                .is_some_and(|positions| {
+                    !super::super::model_shows(&self.tab.doc, shown.atoms, &positions)
+                });
+        let label = format!("Use this {noun}");
+        let mut actions = row![
+            reshiki::accessibility::button(
+                format!("xtb-use-{key}"),
+                label.clone(),
+                text(label).size(12)
+            )
+            .padding([6, 12])
+            .style(crate::appearance::primary)
+            .on_press_maybe(usable.then(|| Action::UseStep.into())),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+        if selected.is_some() {
+            actions = actions.push(
+                accessible_command(
+                    format!("xtb-{key}-back"),
+                    "Show the 3D model's geometry again",
+                    "Back to model",
+                )
+                .on_press(Action::StepBack.into()),
+            );
+        }
+        actions.wrap().vertical_spacing(4).into()
     }
 
     /// Summary's Surfaces group: the ESP surface's toggle with its progress,
@@ -1360,15 +1401,32 @@ fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a
         },
     ))
     .spacing(6);
+    // An energy lines up with the key numbers; its bracketed rest follows.
     let column_of = |rows: &[(String, String)]| {
         Column::with_children(rows.iter().map(|(name, content)| {
+            let (value, rest) = content.split_once(" (").unwrap_or((content, ""));
+            let energy = value.ends_with(" Eh") || value.ends_with(" Eh/bohr");
+            let shown = if energy { value } else { content };
             row![
                 label(name.clone()),
-                text(content.clone())
+                text(shown.to_owned())
                     .size(12)
-                    .width(Length::Fill)
+                    .width(if energy {
+                        Length::Fixed(METRIC_WIDTH)
+                    } else {
+                        Length::Fill
+                    })
+                    .align_x(if energy {
+                        Alignment::End
+                    } else {
+                        Alignment::Start
+                    })
                     .style(greyed(stale)),
             ]
+            .push(
+                (energy && !rest.is_empty())
+                    .then(|| text(format!("({rest}")).size(12).style(muted_text)),
+            )
             .spacing(8)
             .into()
         }))
@@ -1376,7 +1434,9 @@ fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a
         .width(Length::Fill)
     };
     let rows = results::summary_grid_rows(result, shown.input, shown.frame);
-    let tables = (!previous).then(|| tables(shown, inspector)).flatten();
+    let tables = (!previous)
+        .then(|| tables(shown, inspector, label_width))
+        .flatten();
     if inspector {
         return column![metrics, column_of(&rows)]
             .extend(tables)
@@ -1391,8 +1451,18 @@ fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a
 }
 
 /// Bond orders and orbital levels as small two-column tables.
-fn tables<'a>(shown: &Shown<'a>, inspector: bool) -> Option<Element<'a, Message>> {
+fn tables<'a>(
+    shown: &Shown<'a>,
+    inspector: bool,
+    label_width: f32,
+) -> Option<Element<'a, Message>> {
     let result = &shown.stored.result;
+    // In the inspector's single column the values line up with Energy's.
+    let (name_width, value_width) = if inspector {
+        (label_width, METRIC_WIDTH)
+    } else {
+        (72., 72.)
+    };
     let table = |title: &'static str,
                  rows: Vec<(String, String)>,
                  bonds: Vec<[u32; 2]>|
@@ -1400,10 +1470,13 @@ fn tables<'a>(shown: &Shown<'a>, inspector: bool) -> Option<Element<'a, Message>
         let mut table = column![text(title).size(12).style(muted_text)].spacing(4);
         for (index, (name, value)) in rows.into_iter().enumerate() {
             let line = row![
-                text(name).size(12).width(72).style(greyed(shown.stale)),
+                text(name)
+                    .size(12)
+                    .width(name_width)
+                    .style(greyed(shown.stale)),
                 text(value)
                     .size(12)
-                    .width(72)
+                    .width(value_width)
                     .align_x(Alignment::End)
                     .style(greyed(shown.stale)),
             ]

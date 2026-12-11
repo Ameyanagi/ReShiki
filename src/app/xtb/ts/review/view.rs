@@ -56,14 +56,13 @@ impl App {
             return no_modal(base);
         }
         let current = dialog.at == self.review_stamp();
-        let mut content = column![
-            text(match &dialog.scheme {
-                Some((index, _)) => format!("Step {} · {}", index + 1, dialog.heading()),
-                None => dialog.heading().to_owned(),
-            })
-            .size(21),
-        ]
-        .spacing(12);
+        // The heading stays above the scrolling review.
+        let heading = text(match &dialog.scheme {
+            Some((index, _)) => format!("Step {} · {}", index + 1, dialog.heading()),
+            None => dialog.heading().to_owned(),
+        })
+        .size(21);
+        let mut content = column![].spacing(12);
         if dialog.endpoint_warning {
             content = content.push(line(ENDPOINT_WARNING, Tone::Warning));
         }
@@ -446,6 +445,7 @@ impl App {
             actions
         });
         let mut actions = column![
+            heading,
             crate::app::widgets::padded_scrollable(content).height(Length::Fill),
             edit_row
         ]

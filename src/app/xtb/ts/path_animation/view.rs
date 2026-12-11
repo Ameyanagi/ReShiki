@@ -1,12 +1,12 @@
 //! Properties and the right-click menu of a placed path animation.
 use super::{Action, Edit, ORBITALS};
-use crate::app::animation::{PlaybackMode, PlaybackSpeed};
-use crate::app::profile_animation::{field, select};
+use crate::app::profile_animation::field;
+use crate::app::widgets::select;
 use crate::app::workspace::accessible_command;
 use crate::app::xtb::ts::{irc, orbital_diagram::Plot};
 use crate::app::{App, Message};
-use iced::widget::{checkbox, column, row, rule, slider, text};
-use iced::{Element, Length};
+use iced::Element;
+use iced::widget::{checkbox, column, rule, text};
 use reshiki::graphics::{PathOrbital, StillFrame};
 use reshiki::models3d::Style;
 
@@ -115,80 +115,40 @@ impl App {
         .collect::<Vec<_>>()
         .join(" · ");
         let (frame, playing) = self.path_animation_frame(id).unwrap_or_default();
-        let playable = current;
-        let label = if playing { "Pause" } else { "Play" };
         let (readout, detail) = self.path_animation_readout(id);
-        let description = detail
-            .as_ref()
-            .map_or_else(|| readout.clone(), |detail| format!("{readout}. {detail}"));
-        let buttons = row![
-            accessible_command(
-                "path-animation-play",
-                format!("{label} the path animation"),
-                label
-            )
-            .value(description)
-            .style(crate::appearance::primary)
-            .on_press_maybe(playable.then(|| Action::Toggle(id).into())),
-            accessible_command(
-                "path-animation-export",
-                unavailable.map_or_else(
-                    || "Export the path animation".to_owned(),
-                    |reason| format!("Export the path animation. {reason}")
-                ),
-                "Export animation…"
-            )
-            .on_press_maybe(
-                (playable && cfg!(not(target_arch = "wasm32"))).then(|| Action::Export(id).into())
-            ),
-        ]
-        .spacing(6)
-        .wrap()
-        .vertical_spacing(4);
-        let mut timeline = column![].spacing(4);
-        if playable && animation.frames() > 1 {
-            timeline = timeline.push(
-                slider(
-                    0..=(animation.frames() - 1) as u32,
-                    frame as u32,
-                    move |f| Action::Seek(id, f as usize).into(),
+        let transport = crate::app::widgets::Transport {
+            id: "path-animation",
+            label: if playing { "Pause" } else { "Play" },
+            toggle: current.then(|| Action::Toggle(id).into()),
+            playing,
+            readout,
+            detail,
+            frame,
+            len: animation.frames(),
+            seek: Some(Box::new(move |f| Action::Seek(id, f).into())),
+            step: Some(|direction| Action::Step(direction).into()),
+            repeat: Some((self.appearance.playback_mode, |mode| {
+                Action::Repeat(mode).into()
+            })),
+            speed: (self.appearance.playback_speed, |speed| {
+                Action::Speed(speed).into()
+            }),
+            actions: vec![
+                accessible_command(
+                    "path-animation-export",
+                    unavailable.map_or_else(
+                        || "Export the path animation".to_owned(),
+                        |reason| format!("Export the path animation. {reason}"),
+                    ),
+                    "Export animation…",
                 )
-                .step(1_u32)
-                .width(Length::Fill),
-            );
-        }
-        let readout = text(readout).size(11);
-        let readout: Element<'_, Message> = match detail {
-            Some(detail) => crate::app::workspace::hover_hint(
-                readout,
-                detail,
-                iced::widget::tooltip::Position::Top,
-            )
-            .into(),
-            None => readout.into(),
+                .on_press_maybe(
+                    (current && cfg!(not(target_arch = "wasm32")))
+                        .then(|| Action::Export(id).into()),
+                )
+                .into(),
+            ],
         };
-        timeline = timeline.push(readout);
-        // Tab reaches the timeline; ← and → step it while paused.
-        let timeline = crate::app::xtb::ts::irc::focus::scope(
-            "path-animation-timeline",
-            playable && !playing,
-            |direction| Action::Step(direction).into(),
-            timeline,
-        );
-        let repeat = select(
-            "path-animation-repeat",
-            "Repeat",
-            PlaybackMode::ALL.to_vec(),
-            self.appearance.playback_mode,
-            |mode| Action::Repeat(mode).into(),
-        );
-        let speed = select(
-            "path-animation-speed",
-            "Speed",
-            PlaybackSpeed::ALL.to_vec(),
-            self.appearance.playback_speed,
-            |speed| Action::Speed(speed).into(),
-        );
         let turn = checkbox(animation.turn)
             .label("Turn while playing")
             .text_size(12)
@@ -196,9 +156,7 @@ impl App {
         let mut card = column![
             text("Reaction path").size(13),
             text(format!("{summary}\n{linked}")).size(11),
-            buttons,
-            timeline,
-            column![field("Repeat", repeat), field("Speed", speed)].spacing(4),
+            transport.view(),
             turn,
             rule::horizontal(1),
         ]
@@ -216,21 +174,16 @@ impl App {
                     .find(|c| c.value == animation.orbital)
                     .cloned()
                     .unwrap_or_else(|| labeled(None, "Off"));
-                let orbital = reshiki::accessibility::select(
+                let orbital = select(
                     "path-animation-orbital",
                     "Orbital",
-                    choices.clone(),
-                    current.to_string(),
+                    choices,
+                    current,
                     move |choice: Labeled<Option<PathOrbital>>| {
                         Action::Edit(id, Edit::Orbital(choice.value)).into()
                     },
-                    crate::appearance::pick_list(choices, Some(current), move |choice| {
-                        Action::Edit(id, Edit::Orbital(choice.value)).into()
-                    })
-                    .text_size(12)
-                    .padding([4, 6]),
                 );
-                card = card.push(field("Orbital", orbital.into())).push(
+                card = card.push(field("Orbital", orbital)).push(
                     text(
                         self.path_animation_orbital_note(animation)
                             .unwrap_or("Follows the line you click in the orbital diagram."),
@@ -258,34 +211,24 @@ impl App {
             StillFrame::Frame(i) => labeled(StillFrame::Frame(i), format!("Frame {}", i + 1)),
             named => labeled(named, named.label()),
         };
-        let still = reshiki::accessibility::select(
+        let still = select(
             "path-animation-still",
             "Still frame",
-            still_choices.clone(),
-            still_current.to_string(),
+            still_choices,
+            still_current,
             move |choice: Labeled<StillFrame>| Action::Edit(id, Edit::Still(choice.value)).into(),
-            crate::appearance::pick_list(still_choices, Some(still_current), move |choice| {
-                Action::Edit(id, Edit::Still(choice.value)).into()
-            })
-            .text_size(12)
-            .padding([4, 6]),
         );
         let styles: Vec<_> = STYLES
             .into_iter()
             .map(|style| labeled(style, crate::app::models3d::name(style)))
             .collect();
         let style_current = labeled(animation.style, crate::app::models3d::name(animation.style));
-        let style = reshiki::accessibility::select(
+        let style = select(
             "path-animation-style",
             "Style",
-            styles.clone(),
-            style_current.to_string(),
+            styles,
+            style_current,
             move |choice: Labeled<Style>| Action::Edit(id, Edit::Style(choice.value)).into(),
-            crate::appearance::pick_list(styles, Some(style_current), move |choice| {
-                Action::Edit(id, Edit::Style(choice.value)).into()
-            })
-            .text_size(12)
-            .padding([4, 6]),
         );
         let backgrounds = vec![labeled(true, "Soft card"), labeled(false, "Transparent")];
         let background_current = backgrounds
@@ -293,28 +236,23 @@ impl App {
             .find(|b| b.value == animation.card)
             .cloned()
             .unwrap_or_else(|| labeled(true, "Soft card"));
-        let background = reshiki::accessibility::select(
+        let background = select(
             "path-animation-background",
             "Background",
-            backgrounds.clone(),
-            background_current.to_string(),
+            backgrounds,
+            background_current,
             move |choice: Labeled<bool>| Action::Edit(id, Edit::Card(choice.value)).into(),
-            crate::appearance::pick_list(backgrounds, Some(background_current), move |choice| {
-                Action::Edit(id, Edit::Card(choice.value)).into()
-            })
-            .text_size(12)
-            .padding([4, 6]),
         );
         card = card.push(rule::horizontal(1));
         // A still-only object has no other frame to choose.
         if !animation.still_only {
             card = card
-                .push(field("Still frame", still.into()))
+                .push(field("Still frame", still))
                 .push(text("Used for print, PDF and copy.").size(11));
         }
         card = card
-            .push(field("Style", style.into()))
-            .push(field("Background", background.into()))
+            .push(field("Style", style))
+            .push(field("Background", background))
             .push(
                 accessible_command("path-animation-reset", "Reset the 3D view", "Reset view")
                     .on_press(Action::Edit(id, Edit::ResetView).into()),

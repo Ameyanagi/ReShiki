@@ -70,7 +70,7 @@ fn card_syncs_numeric_drafts_and_shows_hidden_peaks_in_order() {
     };
     let mut app = placed(&figure);
     assert!(app.ir_figure_card().is_some());
-    assert_eq!(app.tab.ir_figure.fields, ["3900", "600", "30.5", "0.960"]);
+    assert_eq!(app.tab.ir_figure.fields, ["3900", "600", "0.960"]);
     assert_eq!(
         app.tab.ir_figure.peaks,
         [
@@ -152,25 +152,24 @@ fn discrete_controls_rebuild_in_place_in_one_undo_step() {
 }
 
 #[test]
-fn numeric_apply_validates_each_field_and_commits_the_drafts_together() {
+fn typed_numbers_apply_live_as_one_undo_step_and_invalid_ones_wait() {
     let figure = sample();
     let mut app = placed(&figure);
     let before = app.tab.doc.clone();
-    let key = target(&app);
     for (field, invalid, valid) in [
         (Field::From, "500", "3900"),
         (Field::To, "nan", "480"),
-        (Field::Fwhm, "201", "30"),
         (Field::Scale, "inf", "0.965"),
     ] {
+        let shown = app.tab.doc.clone();
         draft(&mut app, field, invalid);
-        send(&mut app, Action::Apply(key));
         assert!(app.tab.ir_figure.errors[field.index()].is_some());
-        assert_eq!(app.tab.doc, before);
-        assert_eq!(app.tab.history.frames(), 0);
+        assert_eq!(app.tab.doc, shown);
         draft(&mut app, field, valid);
+        assert!(app.tab.ir_figure.errors.iter().all(Option::is_none));
     }
-    send(&mut app, Action::Apply(key));
+    let key = target(&app);
+    send(&mut app, Action::Edit(key, Edit::Fwhm(30.)));
     verify_rebuild(
         &mut app,
         &before,
@@ -217,8 +216,6 @@ fn hiding_a_peak_removes_only_its_label_even_after_a_scale_change() {
     let _ = app.update(Message::Redo);
     app.set_selection(hidden.groups[0].members.clone());
     draft(&mut app, Field::Scale, "0.960");
-    let key = target(&app);
-    send(&mut app, Action::Apply(key));
     let actual = app.selected_ir_figure().unwrap().0;
     assert_eq!(actual.scale, 0.96);
     assert_eq!(actual.hidden_labels, [1803]);

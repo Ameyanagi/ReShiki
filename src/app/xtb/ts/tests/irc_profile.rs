@@ -369,7 +369,7 @@ async fn path_controls_offer_irc_animation_and_export_only_with_saved_frames() {
                 .iter()
                 .any(|n| n.id == "xtb-path-neb" && n.checked == Some(false))
         );
-        assert_eq!(nodes.iter().any(|n| n.id == "xtb-animate-irc"), full);
+        assert_eq!(nodes.iter().any(|n| n.id == "xtb-animate-irc-play"), full);
         assert_eq!(nodes.iter().any(|n| n.id == "xtb-export-irc"), full);
         assert_eq!(nodes.iter().any(|n| n.id == "xtb-irc-export-gif"), full);
         assert_eq!(

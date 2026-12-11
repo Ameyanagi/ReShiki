@@ -3,10 +3,11 @@ use super::{
     App, Message,
     animation::{PATH_FRAME_SECONDS, Playback, PlaybackMode, PlaybackSpeed},
     document_tab::TabId,
+    widgets::{Transport, select},
     workspace::accessible_command,
     xtb::{
         self,
-        ts::{self, irc::focus, profile::ProfileIrc},
+        ts::{self, profile::ProfileIrc},
     },
 };
 use iced::time::Instant;
@@ -27,14 +28,13 @@ pub(super) use artwork::FrameRenderer;
 pub use timeline::Motion;
 pub(super) use timeline::Timeline;
 
-const READOUT_ID: &str = "energy-profile-timeline";
-
 #[derive(Clone, Debug)]
 pub enum Action {
     Toggle,
     Motion(Motion),
     Highlight(bool),
     Step(i32),
+    Seek(usize),
     Tick { deadline: Instant, now: Instant },
 }
 
@@ -316,7 +316,7 @@ impl App {
     }
 
     pub(super) fn profile_animation_action(&mut self, action: Action) -> Task<Message> {
-        if matches!(action, Action::Toggle | Action::Step(_))
+        if matches!(action, Action::Toggle | Action::Step(_) | Action::Seek(_))
             && self.selected_energy_profile().is_some()
         {
             self.xtb_end_preview();
@@ -375,6 +375,10 @@ impl App {
                 );
                 restart_hold = true;
             }
+            Action::Seek(frame) => {
+                session.position.seek(frame, len);
+                restart_hold = true;
+            }
             _ => {}
         }
         session.show(&self.tab.doc, graphic);
@@ -409,26 +413,6 @@ impl App {
         let active = self.current_profile_animation();
         let allowed = self.profile_animation_allowed();
         let playing = active.is_some_and(|s| s.position.playing);
-        let label = if playing { "Pause" } else { "Play" };
-        let buttons = row![
-            accessible_command(
-                "energy-profile-play",
-                format!("{label} energy profile"),
-                label
-            )
-            .on_press_maybe(allowed.then_some(Message::ProfileAnimation(Action::Toggle)))
-        ];
-        #[cfg(not(target_arch = "wasm32"))]
-        let buttons = buttons.push(
-            accessible_command(
-                "energy-profile-export",
-                "Export energy profile animation",
-                "Export animation…",
-            )
-            .on_press_maybe(
-                allowed.then_some(Message::GifExport(super::gif_export::Action::OpenProfile)),
-            ),
-        );
         let smooth = !self.profile_animation_reduced_motion()
             && active.map_or_else(
                 || {
@@ -446,53 +430,59 @@ impl App {
         let motion = active.map_or(self.appearance.profile_motion.available(smooth), |s| {
             s.motion.available(smooth)
         });
-        let repeat = self.appearance.playback_mode;
-        let speed = self.appearance.playback_speed;
         let readout = active
             .and_then(|s| s.timeline.frame(s.position.frame))
             .map_or_else(
                 || timeline::readout(profile, 0, None, None),
                 |frame| frame.readout(profile),
             );
-        let motion_control = select(
+        let mut actions = vec![select(
             "energy-profile-motion",
             "Motion",
             motions.to_vec(),
             motion,
             |motion| Message::ProfileAnimation(Action::Motion(motion)),
+        )];
+        #[cfg(not(target_arch = "wasm32"))]
+        actions.insert(
+            0,
+            accessible_command(
+                "energy-profile-export",
+                "Export energy profile animation",
+                "Export animation…",
+            )
+            .on_press_maybe(
+                allowed.then_some(Message::GifExport(super::gif_export::Action::OpenProfile)),
+            )
+            .into(),
         );
-        let repeat_control = select(
-            "energy-profile-repeat",
-            "Repeat",
-            PlaybackMode::ALL.to_vec(),
-            repeat,
-            |mode| Message::Xtb(xtb::Action::Ts(ts::Action::IrcMode(mode))),
-        );
-        let speed_control = select(
-            "energy-profile-speed",
-            "Speed",
-            PlaybackSpeed::ALL.to_vec(),
-            speed,
-            |speed| Message::Xtb(xtb::Action::Ts(ts::Action::IrcSpeed(speed))),
-        );
+        let transport = Transport {
+            id: "energy-profile",
+            label: if playing { "Pause" } else { "Play" },
+            toggle: allowed.then_some(Message::ProfileAnimation(Action::Toggle)),
+            playing,
+            readout,
+            detail: None,
+            frame: active.map_or(0, |s| s.position.frame),
+            len: active.map_or(0, |s| s.timeline.len()),
+            seek: Some(Box::new(|frame| {
+                Message::ProfileAnimation(Action::Seek(frame))
+            })),
+            step: Some(|d| Message::ProfileAnimation(Action::Step(d))),
+            repeat: Some((self.appearance.playback_mode, |mode| {
+                Message::Xtb(xtb::Action::Ts(ts::Action::IrcMode(mode)))
+            })),
+            speed: (self.appearance.playback_speed, |speed| {
+                Message::Xtb(xtb::Action::Ts(ts::Action::IrcSpeed(speed)))
+            }),
+            actions,
+        };
         column![
-            buttons.spacing(6).wrap().vertical_spacing(4),
-            column![
-                field("Motion", motion_control),
-                field("Repeat", repeat_control),
-                field("Speed", speed_control)
-            ]
-            .spacing(4),
+            transport.view(),
             checkbox(active.is_none_or(|s| s.highlight))
                 .label("Highlight on the scheme")
                 .text_size(12)
                 .on_toggle(|on| Message::ProfileAnimation(Action::Highlight(on))),
-            focus::scope(
-                READOUT_ID,
-                allowed && !playing,
-                |d| Message::ProfileAnimation(Action::Step(d)),
-                text(readout).size(12)
-            ),
         ]
         .spacing(6)
         .into()
@@ -545,24 +535,4 @@ pub(in crate::app) fn field<'a>(
         .spacing(4)
         .align_y(iced::Alignment::Center)
         .into()
-}
-
-pub(in crate::app) fn select<T: Clone + PartialEq + ToString + 'static>(
-    id: &'static str,
-    label: &'static str,
-    choices: Vec<T>,
-    current: T,
-    send: fn(T) -> Message,
-) -> Element<'static, Message> {
-    reshiki::accessibility::select(
-        id,
-        label,
-        choices.clone(),
-        current.to_string(),
-        send,
-        crate::appearance::pick_list(choices, Some(current), send)
-            .text_size(12)
-            .padding([4, 6]),
-    )
-    .into()
 }

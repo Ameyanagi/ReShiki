@@ -9,6 +9,7 @@ use super::results::View;
 #[cfg(not(target_arch = "wasm32"))]
 use super::state::FailureDetails;
 use super::{Request, Start, is, state};
+use crate::app::animation::PlaybackSpeed;
 use crate::app::figure_export::{Kind, Prepared};
 use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
@@ -27,6 +28,7 @@ pub(crate) mod figure;
 mod mode_list;
 mod motion;
 mod view;
+pub(crate) use view::{FWHM_SLIDER, band_shape};
 
 use mode_list::Sort;
 
@@ -53,11 +55,15 @@ pub(crate) enum Action {
     Mode(usize),
     Sort(Sort),
     Play(bool),
+    /// Show phase `k` of the period, paused.
+    Seek(usize),
     Amplitude(f32),
-    Speed(f32),
+    Speed(PlaybackSpeed),
     Arrows(bool),
     /// Add the shown arrows to the drawing, as one Undo step.
     PlaceArrows,
+    /// Open or close Spectrum settings.
+    SpectrumSettings,
     Y(YAxis),
     From(String),
     To(String),
@@ -88,8 +94,9 @@ pub(crate) struct State {
     selections: Vec<Selection>,
     /// Largest atomic excursion of the animation, Å.
     pub amplitude: f32,
-    pub speed: f32,
+    pub speed: PlaybackSpeed,
     pub arrows: bool,
+    pub spectrum_settings: bool,
     pub y: YAxis,
     pub from: String,
     pub to: String,
@@ -120,8 +127,9 @@ impl Default for State {
             opened: None,
             selections: Vec::new(),
             amplitude: 0.3,
-            speed: 1.,
+            speed: PlaybackSpeed::Normal,
             arrows: false,
+            spectrum_settings: false,
             y: YAxis::Transmittance,
             from: "4000".into(),
             to: "400".into(),
@@ -476,7 +484,7 @@ impl App {
             model: animation.model,
             motion: Motion::Mode(frames),
             mode: crate::app::animation::PlaybackMode::Loop,
-            speed: self.tab.xtb.vibrations.speed.clamp(0.25, 2.),
+            speed: self.tab.xtb.vibrations.speed.factor(),
         })
     }
 
@@ -505,12 +513,9 @@ impl App {
         }
     }
 
-    /// A playing mode ticks while its box is in view; scrolled out of the
-    /// dock or the inspector, it holds its phase.
+    /// A playing mode ticks while it moves on the canvas.
     pub(in crate::app) fn xtb_vibrations_ticking(&self) -> bool {
-        self.tab.xtb.vibrations.playing
-            && self.tab.xtb.palette.irc_viewer.shown
-            && self.xtb_vibration_preview().is_some()
+        self.tab.xtb.vibrations.playing && self.xtb_vibration_preview().is_some()
     }
 
     pub(in crate::app) fn xtb_vibrations_visible(&self) -> bool {
@@ -610,7 +615,7 @@ impl App {
         })())
     }
 
-    /// The dock's box as the Vibrations tab shows it: the playing phase of
+    /// The inspector's box as the Vibrations tab shows it: the playing phase of
     /// the selected mode, with its arrows when they are on.
     pub(super) fn xtb_vibration_box_viewer(&self) -> Option<super::ts::irc::viewer::Viewer> {
         let settings = &self.tab.xtb.vibrations;
@@ -772,6 +777,14 @@ impl App {
             Action::Mode(mode) => settings.mode = mode,
             Action::Sort(sort) => settings.sort = sort,
             Action::Play(on) => settings.playing = on,
+            Action::Seek(k) => {
+                settings.playing = false;
+                if let Some(animation) = &mut settings.animation {
+                    animation.phase = k as f32 / animation.frames.len().max(1) as f32;
+                    animation.show();
+                }
+            }
+            Action::SpectrumSettings => settings.spectrum_settings = !settings.spectrum_settings,
             Action::Amplitude(value) => settings.amplitude = value,
             Action::Speed(value) => settings.speed = value,
             Action::Arrows(on) => settings.arrows = on,
@@ -824,14 +837,10 @@ impl App {
             Action::Temperature(value) => settings.temperature = value,
             Action::Pressure(value) => settings.pressure = value,
             Action::Tick => {
-                // A tick queued before the box scrolled away leaves it be.
-                let shown = self.tab.xtb.palette.irc_viewer.shown;
-                let settings = &mut self.tab.xtb.vibrations;
                 if settings.playing
-                    && shown
                     && let Some(animation) = &mut settings.animation
                 {
-                    let step = settings.speed * TICK.as_secs_f32();
+                    let step = settings.speed.factor() * TICK.as_secs_f32();
                     animation.phase = (animation.phase + step).fract();
                     animation.show();
                 }
@@ -1308,8 +1317,8 @@ impl App {
             }
         }
         let atoms: Vec<_> = component_atoms.iter().copied().collect();
-        // Selection bounds include the committed model frame when it is shown;
-        // a playing mode moves only in the dock's box, not on the canvas.
+        // Selection bounds include the committed model frame when it is
+        // shown: the figure goes beside the drawn model, not a moving phase.
         let Some((lo, hi)) = reshiki::scene::selection_bounds(doc, &atoms) else {
             return;
         };

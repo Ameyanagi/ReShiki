@@ -1594,9 +1594,9 @@ async fn orca_molden_and_fchk_open_directly_with_their_results() {
                 crate::app::xtb::VibrationsAction::Play(true),
             )));
             assert!(app.tab.xtb.vibrations.playing);
-            // The mode plays in the dock's box; the canvas keeps the drawing.
+            // The mode plays on the canvas model; the drawing itself is kept.
             assert!(app.xtb_vibrations_ticking(), "vibration playing for {name}");
-            assert!(app.xtb_preview().is_none(), "the canvas keeps the drawing");
+            assert!(app.xtb_preview().is_some(), "the canvas animates the mode");
         } else {
             let _ = app.update(Message::Xtb(crate::app::xtb::Action::Palette(
                 crate::app::xtb::palette::Action::View(crate::app::xtb::View::Orbitals),

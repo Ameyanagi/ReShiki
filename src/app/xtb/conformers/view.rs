@@ -13,7 +13,9 @@ use reshiki::qcdata::{CalcResult, Settings};
 use reshiki::science::{self, TetrahedralStereo};
 
 const UNASSIGNED_CONFIGURATION: &str = "configuration could not be assigned";
-const FOOTNOTE: &str = "Pop. = Boltzmann population of the kept conformers at 298 K · RMSD: heavy atoms after superposition";
+const FOOTNOTE: &str = "Pop. = Boltzmann population of the kept conformers at 298 K";
+/// Only the dock's table has the RMSD column.
+const RMSD_FOOTNOTE: &str = " · RMSD: heavy atoms after superposition";
 
 pub(super) fn headers(
     result: &CalcResult,
@@ -348,8 +350,15 @@ impl App {
         // Below this width, the three numeric columns leave too little space
         // for a stereo assignment. Give it the full width of its own row.
         let stacked_stereo = inspector && self.inspector_width() < 360.;
+        // An achiral molecule has no stereo to report.
+        let stereo_shown = rows.iter().any(|r| {
+            r.stereo == Some(false)
+                || r.tetrahedral
+                    .as_ref()
+                    .is_some_and(|t| t.has_defined || !t.undefined.is_empty())
+        });
         let mut headers = headers(result, inspector, unit);
-        if stacked_stereo {
+        if stacked_stereo || !stereo_shown {
             headers.pop();
         }
         // Every fixed column is a number, right-aligned; Stereo fills the rest.
@@ -402,7 +411,9 @@ impl App {
                 .zip(&headers)
                 .map(|(value, (_, width))| cell(value, *width).into()))
             .spacing(8);
-            let cells: Element<'_, Message> = if stacked_stereo {
+            let cells: Element<'_, Message> = if !stereo_shown {
+                cells.into()
+            } else if stacked_stereo {
                 let assignment =
                     row![text("Stereo").size(11).style(muted_text), stereo_cell].spacing(6);
                 column![cells, assignment].spacing(2).into()
@@ -432,11 +443,19 @@ impl App {
         })
         .width(Length::Fill)
         .height(84);
-        let mut body = column![header, list].spacing(4);
+        let mut notes_below = column![].spacing(4);
         if let Some(funnel) = search_funnel(result) {
-            body = body.push(line(funnel, Tone::Muted));
+            notes_below = notes_below.push(line(funnel, Tone::Muted));
         }
-        body = body.push(line(FOOTNOTE, Tone::Muted));
+        notes_below = notes_below.push(line(
+            if inspector {
+                FOOTNOTE.to_owned()
+            } else {
+                format!("{FOOTNOTE}{RMSD_FOOTNOTE}")
+            },
+            Tone::Muted,
+        ));
+        let rows_view = column![header, list].spacing(4);
         // Which stereoisomer the rows are leads the side column, in view
         // without scrolling the table.
         let mut notes = column![].spacing(4);
@@ -453,10 +472,13 @@ impl App {
         }
         let side = self.xtb_conformer_side(shown, rows, current, live);
         if inspector {
-            return column![notes, body, plot, side].spacing(10).into();
+            // Use, Back and Overlay right under the table, before the chart.
+            return column![notes, rows_view, side, notes_below, plot]
+                .spacing(10)
+                .into();
         }
         row![
-            container(body).width(720),
+            container(column![rows_view, notes_below].spacing(4)).width(720),
             container(column![notes, side].spacing(8)).width(320),
             container(plot).width(240),
         ]
@@ -506,103 +528,56 @@ impl App {
             }),
             Fit::Fill,
         );
-        let mut side = column![
+        let side = column![
+            self.xtb_use_step_controls(shown, live, "conformer", "conformer"),
             row![text("Overlay").size(12), container(choice).width(220)]
                 .spacing(8)
                 .align_y(Alignment::Center)
         ]
         .spacing(8);
-        let selected = self.xtb_step();
-        if palette_state.confirm.is_empty() || selected.is_none() {
-            let usable = live
-                && self.xtb_step_preview().is_some()
-                && selected
-                    .and_then(|index| shown.step_positions(index))
-                    .is_some_and(|positions| {
-                        !crate::app::xtb::model_shows(&self.tab.doc, shown.atoms, &positions)
-                    });
-            let mut actions = row![
-                reshiki::accessibility::button(
-                    "xtb-use-conformer",
-                    "Use this conformer",
-                    text("Use this conformer").size(12),
-                )
-                .padding([6, 12])
-                .style(crate::appearance::primary)
-                .on_press_maybe(usable.then(|| PaletteAction::UseStep.into())),
-            ]
-            .spacing(8);
-            if selected.is_some() {
-                actions = actions.push(
-                    accessible_command(
-                        "xtb-conformer-back",
-                        "Show the 3D model's geometry again",
-                        "Back to model",
-                    )
-                    .on_press(PaletteAction::StepBack.into()),
-                );
-            }
-            side = side.push(actions);
-            let about = match current.and_then(|i| Some((i, rows.get(i)?))) {
-                Some((index, r)) => {
-                    let mut text = format!("#{}", index + 1);
-                    if let Some(cluster) = r.cluster {
-                        text.push_str(&format!(
-                            ": {cluster} start{} in this cluster",
-                            if cluster == 1 { "" } else { "s" }
-                        ));
-                    }
-                    if let (Some(field), Some(start)) =
-                        (super::start_field(&shown.stored.result), r.start_kcal)
-                    {
-                        text.push_str(&format!(
-                            " · ΔE {field} {:.2} {}",
-                            self.appearance.energy_unit.convert_kcal(start),
-                            self.appearance.energy_unit.label()
-                        ));
-                    }
-                    if let Some(rmsd) = r.rmsd.filter(|_| index > 0) {
-                        text.push_str(&format!(" · RMSD to #1 {rmsd:.2} Å"));
-                    }
-                    if !r.undefined().is_empty() {
-                        text.push_str(&format!(" · Stereo {}", stereo_text(r).0));
-                    } else if r.stereo == Some(false) {
-                        text.push_str(" · the stereo check finds a change");
-                    }
-                    text
+        if self.xtb_step_confirming() {
+            return side.into();
+        }
+        let about = match current.and_then(|i| Some((i, rows.get(i)?))) {
+            Some((index, r)) => {
+                let mut text = format!("#{}", index + 1);
+                if let Some(cluster) = r.cluster {
+                    text.push_str(&format!(
+                        ": {cluster} start{} in this cluster",
+                        if cluster == 1 { "" } else { "s" }
+                    ));
                 }
-                None => String::new(),
-            };
-            side = side.push(line(about, Tone::Muted));
-            side = side.push(line(
+                if let (Some(field), Some(start)) =
+                    (super::start_field(&shown.stored.result), r.start_kcal)
+                {
+                    text.push_str(&format!(
+                        " · ΔE {field} {:.2} {}",
+                        self.appearance.energy_unit.convert_kcal(start),
+                        self.appearance.energy_unit.label()
+                    ));
+                }
+                if let Some(rmsd) = r.rmsd.filter(|_| index > 0) {
+                    text.push_str(&format!(" · RMSD to #1 {rmsd:.2} Å"));
+                }
+                if !r.undefined().is_empty() {
+                    text.push_str(&format!(" · Stereo {}", stereo_text(r).0));
+                } else if r.stereo == Some(false) {
+                    text.push_str(" · the stereo check finds a change");
+                }
+                text
+            }
+            None => String::new(),
+        };
+        side.push(line(about, Tone::Muted))
+            .push(line(
                 if live {
                     "Click a row or use the list to preview a conformer on the 3D model. Esc returns."
                 } else {
                     "Recalculate to preview conformers."
                 },
                 Tone::Muted,
-            ));
-        } else {
-            for reason in &palette_state.confirm {
-                side = side.push(text(reason.clone()).size(12));
-            }
-            side = side.push(
-                row![
-                    reshiki::accessibility::button(
-                        "xtb-use-conformer-anyway",
-                        "Use this conformer anyway",
-                        text("Use anyway").size(12),
-                    )
-                    .padding([6, 12])
-                    .style(crate::appearance::primary)
-                    .on_press(PaletteAction::UseStepAnyway.into()),
-                    accessible_command("xtb-conformer-keep", "Keep the 3D model", "Keep model")
-                        .on_press(PaletteAction::KeepModel.into()),
-                ]
-                .spacing(8),
-            );
-        }
-        side.into()
+            ))
+            .into()
     }
 }
 

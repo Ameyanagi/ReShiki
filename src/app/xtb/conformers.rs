@@ -55,7 +55,9 @@ impl Default for Settings {
         Self {
             starts: DEFAULT_STARTS.to_string(),
             minimizer: Minimizer::default(),
-            diversity: Diversity::default(),
+            // Fine (0.5 Å) keeps n-butane's anti and gauche conformers apart
+            // (0.71 Å heavy-atom RMSD); normal (0.75 Å) merges them.
+            diversity: Diversity::Fine,
             window: DEFAULT_WINDOW_KCAL.to_string(),
             representatives: DEFAULT_REPRESENTATIVES.to_string(),
             three: false,

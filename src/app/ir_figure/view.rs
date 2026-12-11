@@ -1,9 +1,11 @@
-//! Properties for a placed IR figure, with explicit numeric drafts.
+//! Properties for a placed IR figure; every edit applies as it is made.
 use super::*;
-use crate::app::widgets::{Fit, Segment, segmented};
+use crate::app::widgets::{Fit, NumberField, Segment, SpectrumEditor, segmented};
 use crate::app::workspace::{accessible_checkbox, accessible_command, section};
+use crate::app::xtb::vibrations::{FWHM_SLIDER, band_shape};
 use iced::widget::{column, row, text, toggler};
 use iced::{Alignment, Element, Length};
+use std::rc::Rc;
 
 impl App {
     pub(in crate::app) fn ir_figure_card(&self) -> Option<Element<'_, Message>> {
@@ -21,15 +23,7 @@ impl App {
                 ],
                 Edit::Y,
             ),
-            column![
-                text("Range (cm⁻¹)").size(11),
-                row![
-                    self.ir_figure_input(target, Field::From, "ir-figure-from", "From"),
-                    self.ir_figure_input(target, Field::To, "ir-figure-to", "To"),
-                ]
-                .spacing(8),
-            ]
-            .spacing(3),
+            self.ir_figure_editor(target, figure),
             accessible_checkbox(
                 "ir-figure-minor-ticks",
                 "Minor ticks",
@@ -50,24 +44,6 @@ impl App {
                 ],
                 Edit::Frame,
             ),
-            choices(
-                target,
-                "Bands",
-                figure.shape,
-                [
-                    (BandShape::Lorentzian, "lorentzian", "Lorentzian"),
-                    (BandShape::Gaussian, "gaussian", "Gaussian"),
-                ],
-                Edit::Shape,
-            ),
-            row![
-                self.ir_figure_input(target, Field::Fwhm, "ir-figure-fwhm", "FWHM (cm⁻¹)"),
-                self.ir_figure_input(target, Field::Scale, "ir-figure-scale", "Scale"),
-            ]
-            .spacing(8),
-            accessible_command("ir-figure-apply", "Apply IR numeric settings", "Apply")
-                .padding([5, 8])
-                .on_press(Message::IrFigure(Action::Apply(target))),
             row![
                 text("Peak labels").size(11).width(Length::Fill),
                 accessible_command("ir-figure-labels-less", "Fewer peak labels", "−")
@@ -168,43 +144,37 @@ impl App {
         )
     }
 
-    fn ir_figure_input(
-        &self,
-        target: Target,
-        field: Field,
-        id: &'static str,
-        label: &'static str,
-    ) -> Element<'_, Message> {
-        let mut body = column![
-            text(label).size(11),
-            reshiki::accessibility::text_input(
-                id,
-                match field {
-                    Field::From => "From wavenumber (cm⁻¹)",
-                    Field::To => "To wavenumber (cm⁻¹)",
-                    Field::Fwhm => "FWHM (cm⁻¹)",
-                    Field::Scale => "Frequency scale factor",
-                },
-                "",
-                self.tab
-                    .ir_figure
-                    .fields
-                    .get(field.index())
-                    .map_or("", String::as_str),
-            )
-            .style(crate::appearance::input_style)
-            .on_input(move |value| Message::IrFigure(Action::Draft(target, field, value)))
-            .on_submit(Message::IrFigure(Action::Apply(target)))
-            .size(12)
-            .padding(5)
-            .width(Length::Fill),
-        ]
-        .spacing(3)
-        .width(Length::Fill);
-        if let Some(Some(error)) = self.tab.ir_figure.errors.get(field.index()) {
-            body = body.push(text(*error).size(11).style(text::danger));
+    /// Bands, range, FWHM and scale, as the Vibrations tab edits them.
+    fn ir_figure_editor(&self, target: Target, figure: &IrFigure) -> Element<'_, Message> {
+        let state = &self.tab.ir_figure;
+        let field = |field: Field, name| NumberField {
+            name,
+            value: state.fields.get(field.index()).cloned().unwrap_or_default(),
+            placeholder: String::new(),
+            on: Box::new(move |value| Message::IrFigure(Action::Draft(target, field, value))),
+        };
+        let edit = move |edit| Message::IrFigure(Action::Edit(target, edit));
+        let fwhm = figure.fwhm as f32;
+        SpectrumEditor {
+            id: "ir-figure",
+            lorentzian: figure.shape == BandShape::Lorentzian,
+            shape: Box::new(move |lorentzian| edit(Edit::Shape(band_shape(lorentzian)))),
+            range: [
+                field(Field::From, "From wavenumber (cm⁻¹)"),
+                field(Field::To, "To wavenumber (cm⁻¹)"),
+            ],
+            unit: "cm⁻¹",
+            width: ("FWHM", fwhm, FWHM_SLIDER, 1., format!("{fwhm:.0} cm⁻¹")),
+            on_width: Rc::new(move |v| edit(Edit::Fwhm(v))),
+            scale: Some(field(Field::Scale, "Frequency scale factor")),
+            errors: state
+                .errors
+                .iter()
+                .flatten()
+                .map(|e| (*e).to_owned())
+                .collect(),
         }
-        body.into()
+        .view()
     }
 }
 

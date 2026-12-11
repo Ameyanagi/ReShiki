@@ -35,7 +35,7 @@ pub(crate) enum Action {
     Seek(u64, usize),
     /// Arrow keys on the Properties timeline step the selected object.
     Step(i32),
-    /// The bar's speed button: ½× → 1× → 2× → ½×.
+    /// The bar's speed button: each speed in turn, ¼× after 2×.
     CycleSpeed,
     Speed(PlaybackSpeed),
     Repeat(PlaybackMode),
@@ -416,12 +416,7 @@ impl App {
                 }
             }
             Action::CycleSpeed => {
-                let speed = match self.appearance.playback_speed {
-                    PlaybackSpeed::Half => PlaybackSpeed::Normal,
-                    PlaybackSpeed::Normal => PlaybackSpeed::Double,
-                    PlaybackSpeed::Double => PlaybackSpeed::Half,
-                };
-                self.xtb_irc_speed(speed);
+                self.xtb_irc_speed(self.appearance.playback_speed.next());
             }
             Action::Speed(speed) => self.xtb_irc_speed(speed),
             Action::Repeat(mode) => self.xtb_irc_mode(mode),

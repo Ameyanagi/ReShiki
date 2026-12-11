@@ -232,7 +232,7 @@ fn settings_check_every_field_and_the_atom_limits() {
         (config.starts, config.window_kcal, config.representatives),
         (100, 15., 20)
     );
-    assert_eq!(config.diversity.angstrom(), 0.75);
+    assert_eq!(config.diversity.angstrom(), 0.5);
     assert!(!config.invert_undefined_stereo);
 
     let typed = |f: fn(&mut Settings)| {
@@ -271,7 +271,7 @@ fn the_method_line_names_the_search_and_the_column_its_force_field() {
     let config = Settings::default().config(None).unwrap();
     assert_eq!(
         config.describe(XtbMethod::Gfn2Xtb),
-        "MMFF94s ETKDG 100 starts · Butina 0.75 Å · GFN2-xTB re-rank"
+        "MMFF94s ETKDG 100 starts · Butina 0.5 Å · GFN2-xTB re-rank"
     );
     let gfnff = Config {
         minimizer: Minimizer::GfnFf,
@@ -1034,7 +1034,7 @@ mod app {
         assert_eq!(
             result.provenance.method.as_deref(),
             Some(
-                "UFF ETKDG 100 starts · Butina 0.75 Å · GFN2-xTB re-rank · optimizer TRIC, ANC, L-BFGS"
+                "UFF ETKDG 100 starts · Butina 0.5 Å · GFN2-xTB re-rank · optimizer TRIC, ANC, L-BFGS"
             )
         );
         assert_eq!(
@@ -1082,7 +1082,7 @@ mod app {
         ));
         assert_eq!(
             stored.result.provenance.method.as_deref(),
-            Some("MMFF94s ETKDG 100 starts · Butina 0.75 Å · GFN2-xTB re-rank · optimizer TRIC")
+            Some("MMFF94s ETKDG 100 starts · Butina 0.5 Å · GFN2-xTB re-rank · optimizer TRIC")
         );
         // The lowest conformer is applied to the 3D model as one Undo step.
         assert_eq!(model(&app.tab.doc), f32s(&A));

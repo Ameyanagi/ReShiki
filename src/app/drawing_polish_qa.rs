@@ -670,6 +670,9 @@ async fn wave_zero_vibrations_omit_thermochemistry_without_data() {
     let _ = app.update(Message::Xtb(xtb::Action::Palette(
         xtb::palette::Action::View(xtb::View::Vibrations),
     )));
+    let _ = app.update(Message::Xtb(xtb::Action::Vibrations(
+        xtb::vibrations::Action::SpectrumSettings,
+    )));
     let mut ui = Ui::new(Size::new(1280., 820.), false).await;
     let snapshot = ui.semantics(&app);
     assert!(

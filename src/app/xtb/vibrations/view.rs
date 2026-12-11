@@ -7,15 +7,16 @@ use super::super::{Action as XtbAction, unavailable};
 use super::mode_list::mode_list;
 use super::{Action, State, thermo_at};
 use crate::app::widgets::{
-    Fit, SLIDER_ROW_MIN_WIDTH, Segment, labelled_slider, place_button, segmented,
+    Fit, NumberField, Segment, SpectrumEditor, Transport, labelled_slider, place_button, segmented,
 };
-use crate::app::workspace::{accessible_checkbox, accessible_command, muted_text};
+use crate::app::workspace::{accessible_checkbox, accessible_command, hover_hint, muted_text};
 use crate::app::{App, Message};
-use iced::widget::{Column, canvas, column, container, row, slider, text};
+use iced::widget::{canvas, column, container, row, slider, text, tooltip};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
 use reshiki::graphics::YAxis;
 use reshiki::qcdata::vibrational::{self, BandShape};
 use reshiki::qcdata::{CalcResult, Thermo};
+use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 /// cal/mol per hartree.
@@ -26,18 +27,10 @@ const SPECTRUM_CONTROLS_WIDTH: f32 = 280.;
 /// Chart height in the inspector; the bottom dock's body is shorter.
 const CHART_HEIGHT: f32 = 156.;
 const DOCK_CHART_HEIGHT: f32 = 128.;
-/// The mode's 3D box: beside the chart in the dock, under it in the inspector.
-const BOX_WIDTH: f32 = 200.;
-const DOCK_BOX_HEIGHT: f32 = 150.;
-const BOX_HEIGHT: f32 = 200.;
-/// Space between the dock row's columns, and the dock's own inset from the
-/// drawing column's edges.
+/// The inspector's compact box of the mode; the dock leaves it to the canvas.
+const BOX_HEIGHT: f32 = 160.;
+/// Space between the dock row's columns.
 const ROW_SPACING: f32 = 18.;
-const DOCK_INSET: f32 = 40.;
-/// The playback controls keep each slider's name, track and value on one
-/// line. The chart and the controls share what the fixed columns leave,
-/// 5 : 3, so that share must be 8/3 of the slider row.
-const SHARED_MIN_WIDTH: f32 = SLIDER_ROW_MIN_WIDTH * 8. / 3.;
 /// Peaks labelled on the spectrum: at most this many, at least this fraction of the tallest.
 const LABELS: usize = 8;
 const LABEL_FRACTION: f64 = 0.05;
@@ -96,64 +89,38 @@ impl App {
         let spectrum = Spectrum::new(result, settings, selected);
         let spectrum_controls = spectrum_controls(settings, spectrum.data.can_plot());
         let chart = canvas(spectrum).width(Length::Fill);
-        let controls = self.xtb_animation_controls(shown);
-        // The mode plays in its own 3D box; the drawing stays as drawn. The
-        // dock spans the drawing column, beside Properties when that is
-        // docked. The box goes beside the chart only when the animation
-        // sliders keep their usable width, else under the chart; the spectrum
-        // controls go under the playback controls when even that would
-        // squeeze them.
-        let room = self.canvas_column_width() - DOCK_INSET - LIST_WIDTH;
-        let spectrum_column = SPECTRUM_CONTROLS_WIDTH + ROW_SPACING;
-        let beside = room >= BOX_WIDTH + spectrum_column + 3. * ROW_SPACING + SHARED_MIN_WIDTH;
-        let spectrum_under = room < spectrum_column + 2. * ROW_SPACING + SHARED_MIN_WIDTH;
-        let model = self.xtb_vibration_box_viewer().map(|viewer| {
-            let owner = self.xtb_box_owner(1);
-            let (width, height) = if inspector || !beside {
-                (Length::Fill, BOX_HEIGHT)
-            } else {
-                (Length::Fixed(BOX_WIDTH), DOCK_BOX_HEIGHT)
-            };
-            crate::app::xtb::ts::irc::viewer::element(viewer, width, height, owner)
-        });
         if inspector {
-            body = body
+            // The mode moves on the canvas; the box shows it here as well,
+            // turned and zoomed on its own.
+            let model = self.xtb_vibration_box_viewer().map(|viewer| {
+                crate::app::xtb::ts::irc::viewer::element(
+                    viewer,
+                    Length::Fill,
+                    BOX_HEIGHT,
+                    self.xtb_box_owner(1),
+                )
+            });
+            return body
                 .push(left)
                 .push(chart.height(CHART_HEIGHT))
                 .extend(model)
                 .push(spectrum_controls)
-                .push(controls);
-        } else {
-            // Everything fits the dock's short body: list, chart, the mode's
-            // box, then the animation and spectrum controls side by side.
-            let (beside, under) = if beside { (model, None) } else { (None, model) };
-            let (controls, spectrum_beside) = if spectrum_under {
-                (controls.push(spectrum_controls), None)
-            } else {
-                (
-                    controls,
-                    Some(container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH)),
-                )
-            };
-            body = body.push(
-                row![
-                    left,
-                    container(
-                        column![chart.height(DOCK_CHART_HEIGHT)]
-                            .extend(under)
-                            .spacing(8)
-                    )
-                    .width(Length::FillPortion(5))
-                    .max_width(CHART_WIDTH),
-                ]
-                .extend(beside)
-                .push(controls.width(Length::FillPortion(3)))
-                .extend(spectrum_beside.map(Element::from))
-                .spacing(ROW_SPACING)
-                .align_y(Alignment::Start),
-            );
+                .into();
         }
-        body.into()
+        // The dock's body is short and the canvas shows the mode: the list,
+        // the chart and the spectrum's commands share one row.
+        body.push(
+            row![
+                left,
+                container(chart.height(DOCK_CHART_HEIGHT))
+                    .width(Length::Fill)
+                    .max_width(CHART_WIDTH),
+                container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH),
+            ]
+            .spacing(ROW_SPACING)
+            .align_y(Alignment::Start),
+        )
+        .into()
     }
 
     /// Warn about imaginary frequencies and offer
@@ -208,13 +175,18 @@ impl App {
         ))
     }
 
-    fn xtb_animation_controls<'a>(&'a self, shown: &Shown<'a>) -> Column<'a, Message> {
+    /// What the Vibrations tab pins below its scroll area: why nothing
+    /// moves, when nothing can, the arrows and amplitude, then playback.
+    pub(in crate::app::xtb) fn xtb_vibration_transport<'a>(
+        &'a self,
+        shown: &Shown<'a>,
+    ) -> Element<'a, Message> {
         let settings = &self.tab.xtb.vibrations;
         let result = &shown.stored.result;
         let modes = self.xtb_modes(result).is_some();
         let model_matches = self.xtb_vibration_model_matches(shown);
         let live = modes && !shown.stale && model_matches;
-        let mut controls = column![].spacing(7);
+        let mut pinned = column![].spacing(6);
         // Why nothing moves, when nothing can.
         let note = if shown.stale {
             Some("Recalculate to show the vibrations.".to_owned())
@@ -234,74 +206,93 @@ impl App {
             None
         };
         if let Some(note) = note {
-            controls = controls.push(line(note, Tone::Muted));
+            pinned = pinned.push(line(note, Tone::Muted));
         }
-        let play = reshiki::accessibility::button(
-            "xtb-vibration-play",
-            if settings.playing {
-                "Pause the animation"
-            } else {
-                "Play the animation"
-            },
-            text(if settings.playing { "Pause" } else { "Play" }).size(12),
+        let place = place_button(
+            "xtb-vibration-place-arrows",
+            "Add the displacement arrows to the drawing",
+            "Place arrows view",
         )
-        .padding([6, 12])
-        .style(crate::appearance::secondary)
-        .on_press_maybe(live.then(|| Action::Play(!settings.playing).into()));
-        controls = controls.push(
-            row![
-                play,
-                accessible_checkbox(
-                    "xtb-vibration-arrows",
-                    "Show arrows",
-                    settings.arrows,
-                    live.then(|| Action::Arrows(!settings.arrows).into()),
-                ),
-                place_button(
-                    "xtb-vibration-place-arrows",
-                    "Add the displacement arrows to the drawing",
-                    "Place arrows view",
-                )
-                .on_press_maybe(
-                    (live && settings.arrows && self.xtb_model_at_result(shown))
-                        .then(|| Action::PlaceArrows.into()),
-                ),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-            .wrap()
-            .vertical_spacing(4),
+        .on_press_maybe(
+            (live && settings.arrows && self.xtb_model_at_result(shown))
+                .then(|| Action::PlaceArrows.into()),
         );
-        let (amplitude, speed) = (settings.amplitude, settings.speed);
-        controls = controls.push(labelled_slider(
-            "xtb-vibration-amplitude-track",
-            "Amplitude",
-            format!("{amplitude:.2} Å"),
-            move || slider(0.1..=0.6, amplitude, |v| Action::Amplitude(v).into()).step(0.05_f32),
-        ));
-        controls = controls.push(labelled_slider(
-            "xtb-vibration-speed-track",
-            "Speed",
-            format!("{speed:.2}×"),
-            move || slider(0.25..=2., speed, |v| Action::Speed(v).into()).step(0.25_f32),
-        ));
-        controls = controls.push(
+        let place: Element<'_, Message> = if settings.arrows {
+            place.into()
+        } else {
+            hover_hint(place, "Turn on Show arrows first", tooltip::Position::Top).into()
+        };
+        let amplitude = settings.amplitude;
+        pinned = pinned
+            .push(
+                row![
+                    accessible_checkbox(
+                        "xtb-vibration-arrows",
+                        "Show arrows",
+                        settings.arrows,
+                        live.then(|| Action::Arrows(!settings.arrows).into()),
+                    ),
+                    place,
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .wrap()
+                .vertical_spacing(4),
+            )
+            .push(labelled_slider(
+                "xtb-vibration-amplitude-track",
+                "Amplitude",
+                format!("{amplitude:.2} Å"),
+                move || {
+                    slider(0.1..=0.6, amplitude, |v| Action::Amplitude(v).into()).step(0.05_f32)
+                },
+            ));
+        let vibrations = result.vibrations.as_ref();
+        let count = vibrations.map_or(0, |v| v.frequencies_cm1.len());
+        let mode = self.xtb_mode(count);
+        let mut readout = vibrations
+            .and_then(|v| v.frequencies_cm1.get(mode))
+            .map_or_else(String::new, |&f| {
+                format!("Mode {} · {}", mode + 1, wavenumber(f))
+            });
+        if let Some(names) = self.xtb_motion_names(shown)
+            && let Some(name) = names.get(mode).filter(|name| !name.is_empty())
+        {
+            readout.push_str(" · ");
+            readout.push_str(name);
+        }
+        let animation = self.xtb_current_animation();
+        let mut actions = vec![
             accessible_command(
                 "xtb-vibration-export-xyz",
                 "Export the selected mode as a multi-frame XYZ movie",
-                "Export mode as XYZ movie…",
+                "Export XYZ movie…",
             )
-            .on_press_maybe(modes.then(|| Action::ExportXyz.into())),
-        );
+            .on_press_maybe(modes.then(|| Action::ExportXyz.into()))
+            .into(),
+        ];
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            controls = controls.push(crate::app::gif_export::button(
-                "xtb-vibration-export-gif",
-                crate::app::gif_export::Action::OpenMode,
-                live && self.xtb_current_animation().is_some(),
-            ));
-        }
-        controls
+        actions.push(crate::app::gif_export::button(
+            "xtb-vibration-export-gif",
+            crate::app::gif_export::Action::OpenMode,
+            live && animation.is_some(),
+        ));
+        let transport = Transport {
+            id: "xtb-vibration",
+            label: if settings.playing { "Pause" } else { "Play" },
+            toggle: live.then(|| Action::Play(!settings.playing).into()),
+            playing: settings.playing,
+            readout,
+            detail: None,
+            frame: self.xtb_vibration_phase(),
+            len: animation.map_or(0, |a| a.frames.len()),
+            seek: Some(Box::new(|k| Action::Seek(k).into())),
+            step: None,
+            repeat: None,
+            speed: (settings.speed, |speed| Action::Speed(speed).into()),
+            actions,
+        };
+        pinned.push(transport.view()).into()
     }
 }
 
@@ -430,8 +421,35 @@ pub(super) fn thermo_rows(thermo: &Thermo, energy: Option<f64>) -> Vec<(&'static
     rows
 }
 
-/// The spectrum settings and commands.
+/// The spectrum's commands, then its settings behind a disclosure.
 fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
+    let on = |action| enabled.then(|| Message::from(action));
+    let commands = column![
+        row![
+            place_button("xtb-ir-place", "Place IR spectrum", "Place IR spectrum")
+                .on_press_maybe(on(Action::PlaceSpectrum)),
+            accessible_command("xtb-ir-copy-caption", "Copy caption", "Copy caption")
+                .on_press_maybe(on(Action::CopyCaption)),
+        ]
+        .spacing(4)
+        .wrap()
+        .vertical_spacing(4),
+        row![
+            accessible_command("xtb-ir-export-svg", "Export SVG…", "Export SVG…")
+                .on_press_maybe(on(Action::ExportSpectrum("svg"))),
+            accessible_command("xtb-ir-export-pdf", "Export PDF…", "Export PDF…")
+                .on_press_maybe(on(Action::ExportSpectrum("pdf"))),
+        ]
+        .spacing(4),
+    ]
+    .spacing(4);
+    let open = settings.spectrum_settings;
+    let toggle = crate::app::workspace::disclosure("xtb-ir-settings", "Spectrum settings", open)
+        .on_press(Action::SpectrumSettings.into());
+    let controls = column![commands, toggle].spacing(6);
+    if !open {
+        return controls.into();
+    }
     let axes = segmented(
         [
             (YAxis::Transmittance, "transmittance", "Transmittance (%T)"),
@@ -447,103 +465,59 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
         }),
         Fit::Compact,
     );
-    let shapes = segmented(
-        [
-            (BandShape::Lorentzian, "Lorentzian"),
-            (BandShape::Gaussian, "Gaussian"),
-        ]
-        .map(|(shape, name)| {
-            Segment::new(
-                format!("xtb-ir-{}", name.to_lowercase()),
-                name,
-                settings.shape == shape,
-                Some(Action::Shape(shape).into()),
-            )
-            .name(format!("{name} bands"))
-        }),
-        Fit::Compact,
-    );
-    let range = row![
-        text("From").size(12),
-        reshiki::accessibility::text_input(
-            "xtb-ir-from",
-            "From wavenumber (cm⁻¹)",
-            "4000",
-            &settings.from
-        )
-        .on_input(|value| Action::From(value).into())
-        .size(12)
-        .padding(2)
-        .width(56),
-        text("to").size(12),
-        reshiki::accessibility::text_input(
-            "xtb-ir-to",
-            "To wavenumber (cm⁻¹)",
-            "400",
-            &settings.to
-        )
-        .on_input(|value| Action::To(value).into())
-        .size(12)
-        .padding(2)
-        .width(56),
-        text("cm⁻¹").size(12).style(muted_text),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-    let fwhm = settings.fwhm;
-    let bands = labelled_slider(
-        "xtb-ir-fwhm-track",
-        "FWHM",
-        format!("{fwhm:.0} cm⁻¹"),
-        move || slider(5.0..=60., fwhm, |v| Action::Fwhm(v).into()).step(1_f32),
-    );
-    let scale = row![
-        text("Scale").size(12),
-        reshiki::accessibility::text_input(
-            "xtb-ir-scale",
+    let field = |name, value: &str, placeholder: &str, on: fn(String) -> Action| NumberField {
+        name,
+        value: value.into(),
+        placeholder: placeholder.into(),
+        on: Box::new(move |value| on(value).into()),
+    };
+    let errors = [
+        settings.range().is_none().then_some(RANGE_ERROR),
+        settings.scale().is_none().then_some(SCALE_ERROR),
+    ];
+    let editor = SpectrumEditor {
+        id: "xtb-ir",
+        lorentzian: settings.shape == BandShape::Lorentzian,
+        shape: Box::new(|lorentzian| Action::Shape(band_shape(lorentzian)).into()),
+        range: [
+            field(
+                "From wavenumber (cm⁻¹)",
+                &settings.from,
+                "4000",
+                Action::From,
+            ),
+            field("To wavenumber (cm⁻¹)", &settings.to, "400", Action::To),
+        ],
+        unit: "cm⁻¹",
+        width: (
+            "FWHM",
+            settings.fwhm,
+            FWHM_SLIDER,
+            1.,
+            format!("{:.0} cm⁻¹", settings.fwhm),
+        ),
+        on_width: Rc::new(|v| Action::Fwhm(v).into()),
+        scale: Some(field(
             "Scale factor",
+            &settings.scale,
             "1.000",
-            &settings.scale
-        )
-        .on_input(|value| Action::Scale(value).into())
-        .size(12)
-        .padding(2)
-        .width(56),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-    let on = |action| enabled.then(|| Message::from(action));
-    let mut controls = column![axes, shapes, range].spacing(4);
-    if settings.range().is_none() {
-        controls = controls.push(line(RANGE_ERROR, Tone::Error));
+            Action::Scale,
+        )),
+        errors: errors.into_iter().flatten().map(String::from).collect(),
+    };
+    controls.push(axes).push(editor.view()).into()
+}
+
+/// The FWHM slider's range, cm⁻¹, in the tab and a placed figure alike.
+pub(crate) const FWHM_SLIDER: std::ops::RangeInclusive<f32> = 5.0..=60.;
+
+/// The shape the editor's Lorentzian choice names.
+pub(crate) fn band_shape(lorentzian: bool) -> BandShape {
+    if lorentzian {
+        BandShape::Lorentzian
+    } else {
+        BandShape::Gaussian
     }
-    controls = controls.push(bands).push(scale);
-    if settings.scale().is_none() {
-        controls = controls.push(line(SCALE_ERROR, Tone::Error));
-    }
-    controls
-        .push(
-            column![
-                row![
-                    place_button("xtb-ir-place", "Place IR spectrum", "Place IR spectrum")
-                        .on_press_maybe(on(Action::PlaceSpectrum)),
-                    accessible_command("xtb-ir-copy-caption", "Copy caption", "Copy caption")
-                        .on_press_maybe(on(Action::CopyCaption)),
-                ]
-                .spacing(4)
-                .wrap()
-                .vertical_spacing(4),
-                row![
-                    accessible_command("xtb-ir-export-svg", "Export SVG…", "Export SVG…")
-                        .on_press_maybe(on(Action::ExportSpectrum("svg"))),
-                    accessible_command("xtb-ir-export-pdf", "Export PDF…", "Export PDF…")
-                        .on_press_maybe(on(Action::ExportSpectrum("pdf"))),
-                ]
-                .spacing(4),
-            ]
-            .spacing(4),
-        )
-        .into()
 }
 
 /// Broadening depends on the result and spectrum controls, independently of
