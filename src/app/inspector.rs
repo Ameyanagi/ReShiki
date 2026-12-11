@@ -1104,7 +1104,11 @@ impl App {
             }
             return body.into();
         }
-        self.ordinary_properties_panel()
+        let panel = self.ordinary_properties_panel();
+        match self.xtb_back_to_results() {
+            Some(back) => column![back, panel].spacing(10).into(),
+            None => panel,
+        }
     }
 
     fn selected_visible_model(&self) -> bool {

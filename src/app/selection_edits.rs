@@ -21,11 +21,14 @@ impl App {
         self.sync_bonds();
     }
 
-    /// Reveal a newly placed figure in the paper left by the inspector.
+    /// Reveal a newly placed figure in the paper left by the inspector; a
+    /// figure placed from the inspector's results can lead back to them.
     pub(super) fn select_placed_figure(&mut self, ids: Vec<u64>) {
         let width = self.inspector_docked_width();
         let viewport = self.viewport;
+        let from = self.xtb_placing_from();
         self.set_selection(ids);
+        self.xtb_placed_from(from);
         self.preserve_inspector_page_position(width, viewport);
         if let Some((lo, hi)) = reshiki::scene::selection_bounds(&self.tab.doc, &self.tab.selected)
         {

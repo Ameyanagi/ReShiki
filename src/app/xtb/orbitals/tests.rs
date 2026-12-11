@@ -289,9 +289,9 @@ fn the_orbital_preview_follows_the_selected_molecule() {
 fn place_keeps_the_orbital_in_the_drawing_as_one_undo_step() {
     let mut app = tab();
     let target = app.xtb_orbital_target().unwrap();
-    let choice = app.xtb_orbital_choice(&target);
+    let pick = app.xtb_orbital_pick(&target).unwrap();
     assert!(
-        !app.xtb_orbital_ready(&target, &choice),
+        !app.xtb_pick_ready(&target, pick),
         "Place waits for the coefficients"
     );
     answer(&mut app);
@@ -408,32 +408,37 @@ fn levels_follow_the_spin_columns_of_an_open_shell() {
     assert_eq!(columns[1].homo(), Some(2));
 }
 
-// Waiting needs a build that can recompute xTB orbitals. Builds without the
-// engine leave it out rather than ignore it: the real-renderer job
-// runs ignored tests.
+// Recomputing needs a build with the xTB engine. Builds without it leave
+// the test out rather than ignore it: the real-renderer job runs ignored tests.
 #[cfg(feature = "xtb")]
 #[test]
-fn a_reopened_placed_orbital_waits_for_its_new_level() {
+fn a_reopened_pinned_orbital_is_replaced_once_the_new_level_is_at_hand() {
     let mut app = tab();
     answer(&mut app);
     act(&mut app, Action::Place);
-    // As after reopening: only the placed row is at hand.
+    // As after reopening: only the pinned row is at hand.
     app.tab.xtb.orbitals.computed.clear();
+    let frames = app.tab.history.frames();
     act(&mut app, Action::Lumo);
-    assert_eq!(
+    let pinned = |app: &App| {
         app.tab.doc.models[0]
             .surface
             .as_ref()
             .unwrap()
             .orbital
-            .index,
-        3
-    );
-    assert!(app.tab.xtb.orbitals.pending.is_some());
-    let frames = app.tab.history.frames();
+            .index
+    };
+    assert_eq!(pinned(&app), 3, "choosing previews; the drawing stays");
+    assert_eq!(app.tab.history.frames(), frames);
+    // The preview asks for the LUMO's row; Replace on model waits for it.
+    let target = app.xtb_orbital_target().unwrap();
+    assert!(!app.xtb_pick_ready(&target, Pick::Level(0, 4)));
+    assert!(app.tab.xtb.orbitals.computing.is_some(), "{}", app.status);
+    act(&mut app, Action::Place);
+    assert_eq!(app.tab.history.frames(), frames);
     answer(&mut app);
-    let figure = app.tab.doc.models[0].surface.clone().unwrap();
-    assert_eq!(figure.orbital.index, 4, "the waiting level is placed");
+    act(&mut app, Action::Place);
+    assert_eq!(pinned(&app), 4, "Replace on model");
     assert_eq!(app.tab.history.frames(), frames + 1);
     let stored = app.tab.doc.science.results[0]
         .result
@@ -481,7 +486,7 @@ fn the_frontier_figure_places_homo_and_lumo_under_the_molecule() {
     assert!(texts.iter().all(|p| p.y > hi.y));
     assert!(texts[0].x < texts[1].x, "side by side");
     let target = app.xtb_orbital_target().unwrap();
-    assert!(target.frontier);
+    assert_eq!(target.panels.len(), 2);
     let _ = app.update(Message::Undo);
     assert!(app.tab.doc.models[0].panels.is_empty());
 }
@@ -1711,8 +1716,12 @@ fn localized_orbitals_list_place_and_keep_every_occupied_row() {
     let (_, row) = app.xtb_ibo_row(&key, 0).unwrap();
     assert_eq!(row, [0., 0., 0., 1., 0., 0.]);
 
-    // Choosing a canonical level turns the placed figure back into one.
+    // Choosing a canonical level previews it; Replace on model pins it.
     act(&mut app, Action::Homo);
+    assert_eq!(app.tab.doc.models[0].surface.as_ref(), Some(&placed));
+    let shown = app.display_document().models[0].surface.clone().unwrap();
+    assert!(!shown.orbital.localized);
+    act(&mut app, Action::Place);
     let placed = app.tab.doc.models[0].surface.clone().unwrap();
     assert!(!placed.orbital.localized);
     assert_eq!(placed.orbital.index, 3);
@@ -1760,6 +1769,221 @@ fn a_result_kept_without_its_occupied_rows_says_why_it_cannot_localize() {
             "without the engine the list says why and what to do"
         );
     }
+}
+
+fn panel_orbitals(doc: &Document) -> Vec<(u32, bool)> {
+    (doc.models[0].panels.iter())
+        .map(|p| (p.figure.orbital.index, p.figure.orbital.localized))
+        .collect()
+}
+
+#[test]
+fn arbitrary_orbitals_accumulate_as_canvas_panels_through_undo_and_reopening() {
+    let mut app = tab();
+    computed(&mut app);
+    let frames = app.tab.history.frames();
+    // Add to canvas on HOMO−2, then on HOMO: both stay.
+    act(&mut app, Action::Choose(0, 1));
+    act(&mut app, Action::TogglePanel);
+    act(&mut app, Action::Choose(0, 3));
+    act(&mut app, Action::TogglePanel);
+    assert_eq!(panel_orbitals(&app.tab.doc), [(1, false), (3, false)]);
+    assert_eq!(app.tab.history.frames(), frames + 2);
+    // Ticked levels go in one step, skipping those already there.
+    act(&mut app, Action::Check(Pick::Level(0, 5), true));
+    act(&mut app, Action::Check(Pick::Level(0, 3), true));
+    act(&mut app, Action::PlaceChecked);
+    assert_eq!(app.tab.history.frames(), frames + 3);
+    assert!(app.tab.xtb.orbitals.checked.is_empty());
+    let model = &app.tab.doc.models[0];
+    let captions: Vec<_> = model.panels.iter().map(|p| p.caption.as_str()).collect();
+    assert_eq!(captions.len(), 3);
+    for (caption, name) in captions
+        .iter()
+        .zip(["HOMO−2 (", "HOMO (−8.16 eV)", "LUMO+1 ("])
+    {
+        assert!(caption.starts_with(name), "{caption}");
+    }
+    assert!(
+        model.surface.is_none(),
+        "panels leave the model's own orbital alone"
+    );
+    let stored = app.tab.doc.science.results[0]
+        .result
+        .orbitals
+        .clone()
+        .unwrap();
+    assert_eq!(stored.alpha.rows, [1, 3, 5]);
+    // All three are drawn, captioned, under the molecule.
+    let (_, hi) = reshiki::models3d::frame(&app.tab.doc, model).unwrap();
+    let texts: Vec<_> = reshiki::scene::primitives(&app.tab.doc)
+        .into_iter()
+        .filter_map(|p| match p {
+            Primitive::Text { text, position, .. } if text.ends_with("eV)") => Some(position),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 3);
+    assert!(texts.iter().all(|p| p.y > hi.y));
+    // The shown HOMO is on the canvas: its toggle removes it alone.
+    act(&mut app, Action::TogglePanel);
+    assert_eq!(panel_orbitals(&app.tab.doc), [(1, false), (5, false)]);
+    let _ = app.update(Message::Undo);
+    assert_eq!(panel_orbitals(&app.tab.doc).len(), 3);
+    let _ = app.update(Message::Undo);
+    assert_eq!(panel_orbitals(&app.tab.doc), [(1, false), (3, false)]);
+    let _ = app.update(Message::Redo);
+    assert_eq!(panel_orbitals(&app.tab.doc).len(), 3);
+    // Properties removes one panel; the others stay.
+    act(&mut app, Action::RemovePanels(0, Some(0)));
+    assert_eq!(panel_orbitals(&app.tab.doc), [(3, false), (5, false)]);
+
+    let saved = app.tab.xtb.orbitals.save_snapshot(app.tab.doc.clone());
+    let reopened = Document::from_json(&saved.file_json().unwrap()).unwrap();
+    assert_eq!(panel_orbitals(&reopened), [(3, false), (5, false)]);
+    let captions = |doc: &Document| {
+        (doc.models[0].panels.iter())
+            .map(|p| p.caption.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(captions(&reopened), captions(&app.tab.doc));
+    for panel in &reopened.models[0].panels {
+        let orbital = &panel.figure.orbital;
+        let row = stored_row(
+            &reopened.science.results[0],
+            orbital.spin,
+            orbital.index as usize,
+        );
+        assert!(row.is_some(), "the reopened file keeps each panel's row");
+    }
+
+    act(&mut app, Action::RemovePanels(0, None));
+    assert!(app.tab.doc.models[0].panels.is_empty());
+    let _ = app.update(Message::Undo);
+    assert_eq!(panel_orbitals(&app.tab.doc).len(), 2);
+}
+
+#[test]
+fn previewing_another_orbital_never_edits_the_pinned_orbital_or_the_panels() {
+    let mut app = tab();
+    computed(&mut app);
+    act(&mut app, Action::Place);
+    act(&mut app, Action::PlaceFrontier);
+    assert_eq!(panel_orbitals(&app.tab.doc), [(3, false), (4, false)]);
+    let drawing = app.tab.doc.clone();
+    let frames = app.tab.history.frames();
+    act(&mut app, Action::Choose(0, 1));
+    act(&mut app, Action::Step(1));
+    act(&mut app, Action::Lumo);
+    assert_eq!(app.tab.doc, drawing, "browsing edits nothing");
+    assert_eq!(app.tab.history.frames(), frames);
+    // The model previews the LUMO in place of the pinned HOMO.
+    let shown = app.display_document().models[0].surface.clone().unwrap();
+    assert_eq!(shown.orbital.index, 4);
+    // Replace on model is explicit, and leaves the panels alone.
+    act(&mut app, Action::Place);
+    assert_eq!(app.tab.history.frames(), frames + 1);
+    let pinned = app.tab.doc.models[0].surface.clone().unwrap();
+    assert_eq!(pinned.orbital.index, 4);
+    assert_eq!(panel_orbitals(&app.tab.doc), [(3, false), (4, false)]);
+    act(&mut app, Action::Remove);
+    assert!(app.tab.doc.models[0].surface.is_none());
+    assert_eq!(panel_orbitals(&app.tab.doc), [(3, false), (4, false)]);
+}
+
+#[test]
+fn localized_and_canonical_orbitals_share_the_canvas_panels() {
+    let mut app = tab();
+    computed(&mut app);
+    let key = key(&app);
+    let basis = worker_orbitals().basis.unwrap();
+    act(
+        &mut app,
+        Action::Localizing(key, super::localized::water_for_test(basis)),
+    );
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::ChooseIbo(2));
+    act(&mut app, Action::TogglePanel);
+    act(&mut app, Action::Check(Pick::Ibo(0), true));
+    act(&mut app, Action::Check(Pick::Ibo(3), true));
+    act(&mut app, Action::PlaceChecked);
+    act(&mut app, Action::Localized(false));
+    act(&mut app, Action::Homo);
+    act(&mut app, Action::TogglePanel);
+    assert_eq!(
+        panel_orbitals(&app.tab.doc),
+        [(2, true), (0, true), (3, true), (3, false)]
+    );
+    let captions: Vec<_> = (app.tab.doc.models[0].panels.iter())
+        .map(|p| p.caption.as_str())
+        .collect();
+    assert_eq!(
+        captions,
+        ["σ O1–H2", "n O1 (1)", "σ O1–H3", "HOMO (−8.16 eV)"]
+    );
+    // Localized panels keep every occupied row, which reopening localizes.
+    let stored = app.tab.doc.science.results[0]
+        .result
+        .orbitals
+        .clone()
+        .unwrap();
+    assert_eq!(stored.alpha.rows, [0, 1, 2, 3]);
+    assert!(app.tab.doc.models[0].surface.is_none());
+}
+
+#[test]
+fn open_shell_spin_columns_place_their_own_levels() {
+    let orbitals = worker_orbitals();
+    let open = qcdata::Orbitals {
+        beta: Beta::SameOrbitals {
+            occupations: vec![1., 1., 1., 0., 0., 0.],
+        },
+        alpha: OrbitalSet {
+            occupations: vec![1., 1., 1., 1., 0., 0.],
+            ..orbitals.alpha.clone()
+        },
+        ..orbitals
+    };
+    let mut app = tab_with_orbitals(open);
+    act(&mut app, Action::Column(1));
+    act(&mut app, Action::Homo);
+    act(&mut app, Action::Check(Pick::Level(1, 2), true));
+    act(&mut app, Action::Column(0));
+    act(&mut app, Action::Homo);
+    act(&mut app, Action::Check(Pick::Level(0, 3), true));
+    act(&mut app, Action::PlaceChecked);
+    let captions: Vec<_> = (app.tab.doc.models[0].panels.iter())
+        .map(|p| p.caption.clone())
+        .collect();
+    assert_eq!(captions.len(), 2, "{}", app.status);
+    assert!(captions[0].starts_with("β HOMO ("), "{captions:?}");
+    assert!(captions[1].starts_with("α HOMO ("), "{captions:?}");
+    assert_eq!(panel_orbitals(&app.tab.doc), [(2, false), (3, false)]);
+}
+
+#[test]
+fn a_figure_placed_from_the_inspector_leads_back_to_its_result_tab() {
+    let mut app = tab();
+    computed(&mut app);
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    assert!(app.xtb_view_visible(View::Orbitals));
+    act(
+        &mut app,
+        Action::PlaceDiagram {
+            for_selection: false,
+        },
+    );
+    assert_eq!(app.inspector_tab, crate::app::InspectorTab::Properties);
+    assert!(app.xtb_back_to_results().is_some());
+    let _ = app.update(Message::Xtb(XtbAction::Palette(
+        super::super::palette::Action::BackToResults,
+    )));
+    assert_eq!(app.inspector_tab, crate::app::InspectorTab::Predict);
+    assert!(app.xtb_view_visible(View::Orbitals));
+    // Another selection leaves the way back behind.
+    app.set_selection(vec![]);
+    assert!(app.xtb_back_to_results().is_none());
 }
 
 /// Drag frame times of a placed canonical HOMO and a placed localized orbital,

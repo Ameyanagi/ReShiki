@@ -1,13 +1,15 @@
-//! The Orbitals tab's widgets: level diagram, list, surface controls and
-//! Place on canvas.
+//! The Orbitals tab's widgets: level diagram, list with tick boxes, surface
+//! controls and placing; and a 3D model's orbital panels in Properties.
 // Column and level indices come from the choice made for these columns.
 #![allow(clippy::indexing_slicing)]
 use super::levels::{Diagram, window};
-use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS};
+use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS, Pick};
 use crate::app::widgets::{
     Fit, Segment, labelled_slider, padded_scrollable, place_button, segmented,
 };
-use crate::app::workspace::{accessible_checkbox, accessible_command, control, muted_text};
+use crate::app::workspace::{
+    accessible_checkbox, accessible_command, control, muted_text, named_checkbox,
+};
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
 use iced::widget::{Column, Space, canvas, column, container, row, slider, text};
@@ -33,7 +35,7 @@ impl App {
         .height(if inspector { 220. } else { LEVELS_HEIGHT });
 
         // The Canonical | Localized switch for xTB results, then either list.
-        let mut list = Column::new().spacing(2);
+        let mut list = Column::new().spacing(2).width(Length::Fill);
         let xtb = self
             .xtb_orbital_stored()
             .is_some_and(|(_, s)| matches!(s.result.settings, reshiki::qcdata::Settings::Xtb(_)));
@@ -119,6 +121,7 @@ impl App {
             ));
         }
         list = list.push(head);
+        let ticked = self.xtb_orbital_ticked(target);
         for index in window(spectrum, Some(choice.index)).rev() {
             let on = index == choice.index;
             let group = spectrum.group(index);
@@ -127,6 +130,11 @@ impl App {
             if fold > 1 {
                 name.push_str(&format!(" · {fold}-fold"));
             }
+            let placed = (target.panels.iter())
+                .any(|o| !o.localized && o.spin == spectrum.spin && o.index as usize == index);
+            if placed {
+                name.push_str(" · on canvas");
+            }
             let energy = format!(
                 "{} eV",
                 super::super::state::signed(spectrum.energies_ev[index], 2)
@@ -134,28 +142,35 @@ impl App {
             let mut content = Column::new().push(
                 row![
                     text(name.clone()).size(12).width(Length::Fill),
-                    text(energy.clone()).size(12),
+                    text(energy.clone()).size(12).align_x(Alignment::End),
                 ]
                 .spacing(8),
             );
             if let Some(makeup) = self.xtb_makeup(target, spectrum, index) {
                 content = content.push(makeup).spacing(3);
             }
-            list = list.push(
-                reshiki::accessibility::button(
-                    format!("xtb-orbital-{}-{index}", choice.column),
-                    format!("{name}, {energy}"),
-                    content,
-                )
-                .padding([3, 8])
-                .width(Length::Fill)
-                .checked(on)
-                .style(control(on))
-                .on_press_maybe(live.then(|| Action::Choose(choice.column, index).into())),
-            );
+            let button = reshiki::accessibility::button(
+                format!("xtb-orbital-{}-{index}", choice.column),
+                format!("{name}, {energy}"),
+                content,
+            )
+            .padding([3, 8])
+            .width(Length::Fill)
+            .checked(on)
+            .style(control(on))
+            .on_press_maybe(live.then(|| Action::Choose(choice.column, index).into()));
+            let pick = Pick::Level(choice.column, index);
+            list = list.push(tickable(
+                format!("xtb-orbital-tick-{}-{index}", choice.column),
+                &name,
+                pick,
+                ticked.contains(&pick),
+                live,
+                button,
+            ));
         }
         list = list.push(line(
-            "Click a level, then ↑/↓ move through the levels.",
+            "Click a level to preview it, then ↑/↓ move through the levels. Tick levels to place several.",
             Tone::Muted,
         ));
         list
@@ -269,52 +284,71 @@ impl App {
         .spacing(6)
         .align_y(Alignment::Center);
 
-        // What a chemist needs first: the frontier figure, then this orbital.
+        // The shown orbital, then what places it: as a panel on the canvas
+        // (several at once when ticked), or pinned on the model itself.
         let column = &target.columns[choice.column];
-        let frontier: Element<'_, Message> = if target.frontier {
+        let pick = self.xtb_orbital_pick(target);
+        let current = pick.and_then(|pick| self.xtb_pick_panel(target, pick));
+        let ready = live && pick.is_some_and(|pick| self.xtb_pick_ready(target, pick));
+        let on_canvas =
+            (current.as_ref()).is_some_and(|p| target.panels.contains(&p.figure.orbital));
+        let mut controls = Column::new().spacing(8).max_width(400);
+        if let Some(current) = &current {
+            controls = controls.push(text(current.caption.clone()).size(13));
+        }
+        let toggle = if on_canvas {
             accessible_command(
-                "xtb-orbital-remove-frontier",
-                "Remove the HOMO and LUMO figure",
-                "Remove HOMO + LUMO figure",
+                "xtb-orbital-remove-panel",
+                "Remove this orbital from the canvas",
+                "Remove from canvas",
             )
-            .on_press(Action::RemoveFrontier.into())
-            .into()
+            .on_press(Action::TogglePanel.into())
         } else {
-            place_button(
-                "xtb-orbital-place-frontier",
-                "Place the HOMO and LUMO side by side under the molecule",
-                "Place HOMO + LUMO figure",
+            reshiki::accessibility::button(
+                "xtb-orbital-add-panel",
+                "Add this orbital to the canvas under the molecule",
+                text("Add to canvas").size(12),
             )
-            .on_press_maybe(
-                (live && self.xtb_orbital_frontier_ready(target))
-                    .then(|| Action::PlaceFrontier.into()),
-            )
-            .into()
+            .padding([4, 8])
+            .style(crate::appearance::primary)
+            .on_press_maybe(ready.then(|| Action::TogglePanel.into()))
         };
-        let this: Element<'_, Message> = if target.placed.is_some() {
-            row![
-                line("Placed on the model", Tone::Good),
-                accessible_command(
-                    "xtb-orbital-remove",
-                    "Remove the orbital from the model",
-                    "Remove"
+        let mut primary = row![toggle].spacing(10).align_y(Alignment::Center);
+        let ticked: Vec<Pick> = (self.xtb_orbital_ticked(target).into_iter())
+            .filter(|&pick| {
+                (self.xtb_pick_panel(target, pick))
+                    .is_some_and(|p| !target.panels.contains(&p.figure.orbital))
+            })
+            .collect();
+        if !ticked.is_empty() {
+            let count = ticked.len();
+            let all_ready = ticked.iter().all(|&pick| self.xtb_pick_ready(target, pick));
+            primary = primary.push(
+                place_button(
+                    "xtb-orbital-place-selected",
+                    format!("Place the {count} selected orbitals on the canvas"),
+                    format!("Place {count} selected"),
                 )
-                .on_press(Action::Remove.into()),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            place_button(
-                "xtb-orbital-place",
-                "Place this orbital on the model",
-                "Place orbital",
-            )
-            .on_press_maybe(
-                (live && self.xtb_orbital_ready(target, choice)).then(|| Action::Place.into()),
-            )
-            .into()
-        };
+                .on_press_maybe((live && all_ready).then(|| Action::PlaceChecked.into())),
+            );
+        }
+        controls = controls.push(primary.wrap().vertical_spacing(6));
+
+        let frontier_placed = [column.homo(), column.lumo()].iter().all(|index| {
+            index.is_some_and(|index| {
+                (target.panels.iter())
+                    .any(|o| !o.localized && o.spin == column.spin && o.index as usize == index)
+            })
+        });
+        let frontier = place_button(
+            "xtb-orbital-place-frontier",
+            "Place the HOMO and LUMO as panels under the molecule",
+            "Place HOMO + LUMO",
+        )
+        .on_press_maybe(
+            (live && !frontier_placed && self.xtb_orbital_frontier_ready(target))
+                .then(|| Action::PlaceFrontier.into()),
+        );
         let diagram = if let Some(id) = target.diagram {
             accessible_command(
                 "xtb-orbital-remove-diagram",
@@ -337,23 +371,81 @@ impl App {
                 },
             ))
         };
-        let mut chosen = row![this].spacing(10).align_y(Alignment::Center);
+        let mut presets = row![frontier, diagram]
+            .spacing(10)
+            .align_y(Alignment::Center);
         if let Some((id, column, index, label)) = self.xtb_diagram_toggle(target, choice) {
-            chosen = chosen.push(
+            presets = presets.push(
                 accessible_command("xtb-orbital-toggle-diagram-picture", label, label)
                     .on_press(Action::ToggleDiagramPicture(id, column, index).into()),
             );
         }
-        let mut controls = column![
-            row![frontier, diagram]
+        controls = controls.push(presets.wrap().vertical_spacing(6));
+
+        // The model's own orbital: pinned, or replaced only when asked.
+        let remove = || {
+            accessible_command(
+                "xtb-orbital-remove",
+                "Remove the orbital from the model",
+                "Remove",
+            )
+            .on_press(Action::Remove.into())
+        };
+        let pinned: Element<'_, Message> = match &target.placed {
+            None => place_button(
+                "xtb-orbital-place",
+                "Pin this orbital to the 3D model",
+                "Pin to model",
+            )
+            .on_press_maybe(ready.then(|| Action::Place.into()))
+            .into(),
+            Some(placed)
+                if current
+                    .as_ref()
+                    .is_some_and(|c| c.figure.orbital == placed.orbital) =>
+            {
+                row![line("Pinned to the model", Tone::Good), remove()]
+                    .spacing(10)
+                    .align_y(Alignment::Center)
+                    .into()
+            }
+            Some(_) => row![
+                place_button(
+                    "xtb-orbital-replace",
+                    "Replace the model's orbital with this one",
+                    "Replace on model",
+                )
+                .on_press_maybe(ready.then(|| Action::Place.into())),
+                remove(),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .into(),
+        };
+        controls = controls.push(pinned);
+        if let (false, Some(model)) = (target.panels.is_empty(), target.linked) {
+            let count = target.panels.len();
+            controls = controls.push(
+                row![
+                    line(
+                        if count == 1 {
+                            "1 orbital panel on the canvas".to_owned()
+                        } else {
+                            format!("{count} orbital panels on the canvas")
+                        },
+                        Tone::Muted
+                    ),
+                    accessible_command(
+                        "xtb-orbital-clear-panels",
+                        "Remove every orbital panel of this molecule",
+                        "Clear panels",
+                    )
+                    .on_press(Action::RemovePanels(model, None).into()),
+                ]
                 .spacing(10)
-                .align_y(Alignment::Center)
-                .wrap()
-                .vertical_spacing(6),
-            chosen,
-        ]
-        .spacing(8)
-        .max_width(400);
+                .align_y(Alignment::Center),
+            );
+        }
         // A degenerate canonical level: which member is shown, and its partner.
         let group = column.group(choice.index);
         if group.end() > group.start() && !self.xtb_localized_shown(target) {
@@ -382,7 +474,8 @@ impl App {
                 .align_y(Alignment::Center),
             );
         }
-        // Appearance, folded away until asked for.
+        // Appearance, folded away until asked for: the pinned orbital's, else
+        // the preview's and the next placed one's.
         let open = self.tab.xtb.orbitals.appearance;
         controls = controls.push(
             crate::app::workspace::disclosure("xtb-orbital-appearance", "Appearance", open)
@@ -410,6 +503,55 @@ impl App {
         controls.into()
     }
 
+    /// Model `model`'s orbital panels in its Properties: each removable, all
+    /// at once, and the way back to their results.
+    pub(in crate::app) fn xtb_orbital_panel_controls(
+        &self,
+        model: usize,
+        enabled: bool,
+    ) -> Option<Element<'_, Message>> {
+        let panels = &self.tab.doc.models.get(model)?.panels;
+        if panels.is_empty() {
+            return None;
+        }
+        let on = |action: Action| enabled.then(|| action.into());
+        let mut body = column![text("Orbital panels").size(12).style(muted_text)].spacing(4);
+        for (at, panel) in panels.iter().enumerate() {
+            body = body.push(
+                row![
+                    text(panel.caption.clone()).size(12).width(Length::Fill),
+                    accessible_command(
+                        format!("model-orbital-panel-remove-{at}"),
+                        format!("Remove the {} panel", panel.caption),
+                        "Remove",
+                    )
+                    .padding([2, 6])
+                    .on_press_maybe(on(Action::RemovePanels(model, Some(at)))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        let commands = row![
+            accessible_command(
+                "model-orbital-panels-clear",
+                "Remove every orbital panel",
+                "Clear panels",
+            )
+            .on_press_maybe(on(Action::RemovePanels(model, None))),
+            accessible_command(
+                "model-orbital-panels-open",
+                "Open these orbitals in the calculation results",
+                "Open in Orbitals",
+            )
+            .on_press(Action::ShowPanels(model).into()),
+        ]
+        .spacing(8)
+        .wrap()
+        .vertical_spacing(4);
+        Some(body.push(commands).into())
+    }
+
     /// The chosen canonical level's MO diagram toggle: diagram, column, level
     /// and label. None while localized orbitals are shown, since an MO diagram
     /// holds canonical levels.
@@ -433,4 +575,26 @@ impl App {
         };
         Some((id, column, choice.index, label))
     }
+}
+
+/// A list row with its tick box for Place N selected.
+pub(super) fn tickable<'a>(
+    id: String,
+    name: &str,
+    pick: Pick,
+    ticked: bool,
+    live: bool,
+    row_button: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let tick = named_checkbox(
+        id,
+        format!("Select {name} to place"),
+        "",
+        ticked,
+        live.then(|| Action::Check(pick, !ticked).into()),
+    );
+    row![tick, row_button.into()]
+        .spacing(4)
+        .align_y(Alignment::Center)
+        .into()
 }

@@ -715,15 +715,23 @@ draws calculated orbitals, chosen in the results palette's Orbitals tab.
   preview), costs no Undo step, is not saved and goes away when the palette
   closes, another molecule's result is shown or the result turns stale. A
   molecule shown as 2D only is shown as Both in the preview.
-- **Placed figure.** "Place on canvas" turns the preview into part of the
-  drawing in one Undo step ("Place orbital"): the model's `surface` field
-  (below) is set, a 2D-only model becomes Both, and an xTB result gains the
-  orbital's coefficient row (pinned, see Storage). From then on the tab edits
-  the placed figure: choosing another orbital, the isovalue, the look, mesh
-  lines and opacity are each one Undo step (a slider drag is one step, live
-  while dragging), and "Remove from canvas" takes it away. A placed figure
-  moves, rotates, copies with its model in the document, saves, prints and
-  exports like the rest of the model.
+- **Placed figure.** "Pin to model" turns the preview into part of the
+  drawing in one Undo step: the model's `surface` field (below) is set, a
+  2D-only model becomes Both, and an xTB result gains the orbital's
+  coefficient row (pinned, see Storage). Choosing another orbital afterwards
+  only previews it in the pinned one's place; "Replace on model" swaps it in
+  as one Undo step, and "Remove" takes it away. The isovalue, look, mesh
+  lines and opacity edit the pinned figure, each one Undo step (a slider drag
+  is one step, live while dragging). A placed figure moves, rotates, copies
+  with its model in the document, saves, prints and exports like the rest of
+  the model.
+- **Canvas panels.** "Add to canvas" appends the shown orbital (canonical or
+  localized) to the model's `panels` as a captioned small copy under it;
+  ticked list rows go in together with "Place N selected", and "Place HOMO +
+  LUMO" is the same placement for the frontier pair. Each placement is one
+  Undo step that keeps the panels already there; panels wrap four to a row.
+  Properties lists a model's panels to remove one, clear them, or open their
+  result's Orbitals tab.
 
 ### The figure
 

@@ -81,6 +81,44 @@ async fn esp_surface_is_visible_above_the_summary_footer_in_both_docks() {
 }
 
 #[tokio::test]
+async fn a_placed_esp_shows_its_controls_right_under_its_toggle_in_both_docks() {
+    let size = Size::new(1280., 820.);
+    for inspector in [true, false] {
+        let mut app = summary();
+        let _ = app.update(Message::WindowSize(size));
+        app.xtb.dock.inspector = inspector;
+        app.xtb_reveal_results_dock();
+        let volume = sample(&app);
+        let serial = stage(&mut app);
+        let _ = app.update(Action::Done(serial, completion(volume)).into());
+        assert!(app.xtb_esp_controls_index().is_some(), "{}", app.status);
+        let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+        let snapshot = ui.semantics(&app);
+        let node = |id: &str| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("missing {id} with inspector={inspector}"))
+        };
+        let esp = node("xtb-esp-surface");
+        assert_eq!(esp.name, "Remove ESP surface");
+        let footer = node("xtb-copy-methods").bounds.y;
+        let controls: Vec<_> = (snapshot.nodes.iter())
+            .filter(|node| node.id.starts_with("xtb-cube."))
+            .collect();
+        assert!(!controls.is_empty(), "inspector={inspector}");
+        for control in controls {
+            assert!(
+                control.bounds.y >= esp.bounds.y + esp.bounds.height && control.bounds.y < footer,
+                "{} sits under the ESP toggle, above the footer, with inspector={inspector}",
+                control.id
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn gfn_ff_summary_disables_esp_with_a_hint() {
     let mut app = summary();
     let last = app.tab.doc.science.results.last_mut().unwrap();

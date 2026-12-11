@@ -56,6 +56,8 @@ pub(crate) enum Action {
     StorageDetails(bool),
     /// Save as `name` after the large-results question.
     SaveNamed(String),
+    /// From a placed figure's Properties back to the result tab it came from.
+    BackToResults,
 }
 
 /// Which reaction paths a pick considers.
@@ -130,6 +132,9 @@ pub(crate) struct Palette {
     hovered_bond: Option<hover::Preview>,
     /// The reaction and its species calculation level, if the overview has one.
     pub(super) reaction_energy: Option<(u64, Option<Level>)>,
+    /// A figure placed from the inspector's results took the selection, and
+    /// Properties with it: its IDs, and the result and tab it came from.
+    placed_from: Option<(Vec<u64>, Weak<CalcResult>, View)>,
 }
 
 struct Step {
@@ -590,6 +595,63 @@ impl App {
         self.xtb_follow_result(result);
         self.xtb_palette_opened();
         self.xtb_reveal_results_dock();
+    }
+
+    /// Show `result` on its `view` tab, unfolded.
+    pub(in crate::app) fn xtb_open_view(&mut self, result: &Arc<CalcResult>, view: View) {
+        self.xtb_end_preview();
+        self.xtb_show_result(result);
+        self.tab.xtb.palette.view = view;
+        self.tab.xtb.palette.collapsed = false;
+        if self.xtb.dock.inspector {
+            let old_width = self.inspector_docked_width();
+            self.inspector_open = true;
+            self.inspector_tab = crate::app::InspectorTab::Predict;
+            self.xtb.page = super::Page::Xtb;
+            self.expect_inspector_width_change(old_width);
+        }
+    }
+
+    /// The inspector shows a result tab: a figure placed from it takes the
+    /// selection away to Properties. Its result and tab.
+    pub(in crate::app) fn xtb_placing_from(&self) -> Option<(Weak<CalcResult>, View)> {
+        let view = self.tab.xtb.palette.view;
+        if !self.xtb.dock.inspector || !self.xtb_view_visible(view) {
+            return None;
+        }
+        Some((Arc::downgrade(&self.xtb_shown()?.stored.result), view))
+    }
+
+    /// After a placed figure took the selection: Properties offers the way
+    /// back while it stays selected.
+    pub(in crate::app) fn xtb_placed_from(&mut self, from: Option<(Weak<CalcResult>, View)>) {
+        self.tab.xtb.palette.placed_from = from
+            .filter(|_| self.inspector_tab == crate::app::InspectorTab::Properties)
+            .map(|(result, view)| (self.tab.selected.clone(), result, view));
+    }
+
+    /// The result to go back to from the selected placed figure, while the
+    /// drawing still holds it.
+    fn xtb_back_target(&self) -> Option<(Arc<CalcResult>, View)> {
+        let (ids, result, view) = self.tab.xtb.palette.placed_from.as_ref()?;
+        let result = result.upgrade()?;
+        (*ids == self.tab.selected
+            && (self.tab.doc.science.results.iter()).any(|s| Arc::ptr_eq(&s.result, &result)))
+        .then_some((result, *view))
+    }
+
+    /// "← Back to calculation results", atop the placed figure's Properties.
+    pub(in crate::app) fn xtb_back_to_results(&self) -> Option<iced::Element<'_, Message>> {
+        self.xtb_back_target()?;
+        Some(
+            crate::app::workspace::accessible_command(
+                "xtb-back-to-results",
+                "Back to calculation results",
+                "← Back to calculation results",
+            )
+            .on_press(Action::BackToResults.into())
+            .into(),
+        )
     }
 
     pub(in crate::app) fn xtb_reveal_results_dock(&mut self) {
@@ -1416,6 +1478,11 @@ impl App {
                 }
             }
             Action::StorageDetails(open) => self.tab.xtb.palette.storage_details = open,
+            Action::BackToResults => {
+                if let Some((result, view)) = self.xtb_back_target() {
+                    self.xtb_open_view(&result, view);
+                }
+            }
             Action::KeepFull(keep) => {
                 let Some(index) = self.xtb_shown().map(|shown| shown.index) else {
                     return Task::none();

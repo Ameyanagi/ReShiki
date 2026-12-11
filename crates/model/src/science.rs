@@ -1568,7 +1568,8 @@ pub fn occupied_rows(
     rows(Spin::Alpha, &orbitals.alpha).chain(beta.into_iter().flat_map(|b| rows(Spin::Beta, b)))
 }
 
-pub(crate) fn figure_result_for<'a>(
+/// The stored result that `orbital`, shown on `model`, belongs to.
+pub fn figure_result_for<'a>(
     doc: &'a Document,
     model: &crate::models3d::Model3d,
     orbital: &crate::models3d::surface::OrbitalRef,

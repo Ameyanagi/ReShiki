@@ -487,16 +487,8 @@ impl App {
                 .push(self.xtb_failure_card(failed, inspector))
                 .push(line(results::previous_result(result), Tone::Muted));
         }
-        let mut esp_model = None;
         if view == View::Summary {
-            let placed = self.xtb_esp_placed(&shown);
-            let progress = self.xtb_esp_progress();
-            if progress.is_none() {
-                esp_model = placed;
-            }
-            dock = dock
-                .push(self.xtb_esp_button(&shown, placed.is_some()))
-                .extend(progress);
+            dock = dock.push(self.xtb_surfaces(&shown, inspector));
         }
         let mut content = column![].spacing(4);
         if view != View::Path
@@ -534,15 +526,14 @@ impl App {
         };
         content = content.push(container(body).padding([6, 0]));
         if inspector {
-            let footer = self.xtb_footer(&shown, view, None, esp_model);
+            let footer = self.xtb_footer(&shown, view, None);
             return Some((dock.push(content).push(footer).into(), transport));
         }
         let middle = crate::app::widgets::padded_scrollable(content)
             .id("xtb-results-body")
             .height(Length::Fill);
-        let footer =
-            responsive(move |size| self.xtb_footer(&shown, view, Some(size.width), esp_model))
-                .height(Length::Shrink);
+        let footer = responsive(move |size| self.xtb_footer(&shown, view, Some(size.width)))
+            .height(Length::Shrink);
         Some((
             dock.push(middle).extend(transport).push(footer).into(),
             None,
@@ -1046,11 +1037,43 @@ impl App {
         .into()
     }
 
+    /// Summary's Surfaces group: the ESP surface's toggle with its progress,
+    /// then its isovalue, range and opacity right under it once placed.
+    fn xtb_surfaces(&self, shown: &Shown<'_>, inspector: bool) -> Element<'_, Message> {
+        let placed = self.xtb_esp_placed(shown);
+        let progress = self.xtb_esp_progress();
+        let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
+        let controls = placed
+            .filter(|_| progress.is_none())
+            .and_then(|index| self.cube_controls(index, enabled, true))
+            .map(|controls| {
+                if inspector {
+                    controls
+                } else {
+                    container(scrollable(controls).height(Length::Shrink))
+                        .max_height(DETAILS_HEIGHT)
+                        .into()
+                }
+            });
+        column![
+            row![
+                text("Surfaces").size(12).style(muted_text),
+                self.xtb_esp_button(shown, placed.is_some()),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        ]
+        .extend(progress)
+        .extend(controls)
+        .spacing(6)
+        .into()
+    }
+
     fn xtb_esp_button(&self, shown: &Shown<'_>, placed: bool) -> Element<'static, Message> {
         let label = if placed {
             "Remove ESP surface"
         } else {
-            "ESP surface"
+            "Place ESP surface"
         };
         let problem = if placed {
             None
@@ -1079,7 +1102,6 @@ impl App {
         shown: &Shown<'a>,
         view: View,
         bottom_width: Option<f32>,
-        esp_model: Option<usize>,
     ) -> Element<'a, Message> {
         let inspector = bottom_width.is_none();
         let mut actions = row![].spacing(10).align_y(Alignment::Center);
@@ -1145,17 +1167,6 @@ impl App {
                 );
             }
         }
-        let esp_controls = esp_model.and_then(|index| {
-            let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
-            let controls = self.cube_controls(index, enabled, true)?;
-            Some(if inspector {
-                controls
-            } else {
-                container(scrollable(controls).height(Length::Shrink))
-                    .max_height(DETAILS_HEIGHT)
-                    .into()
-            })
-        });
         let (saved, extra) = self.xtb_sizes(shown);
         let keep = shown.stored.keep_full;
         let storage = match view {
@@ -1216,7 +1227,6 @@ impl App {
         let Some(width) = bottom_width else {
             return column![actions.wrap()]
                 .spacing(6)
-                .extend(esp_controls)
                 .push(sizes)
                 .extend(note)
                 .into();
@@ -1236,7 +1246,6 @@ impl App {
                 .center_y(action_height)
                 .clip(true),
         ]
-        .extend(esp_controls)
         .push(
             container(sizes)
                 .width(Length::Fill)

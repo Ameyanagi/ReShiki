@@ -3301,6 +3301,8 @@ pub fn primitives(doc: &Document) -> Vec<Primitive> {
 
 /// Share of the model's frame side each panel takes.
 const PANEL_SCALE: f32 = 0.55;
+/// Panels side by side before the next row starts.
+const PANELS_PER_ROW: usize = 4;
 
 /// The small copy of `model` that draws one panel's `figure`, at the model's
 /// own offset; its view signature is the one the panel's snapshot keeps.
@@ -3358,33 +3360,34 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
     // Captions wider than a small model still keep clear space between them.
     let between = gap.max(size * 1.5);
     let style = crate::typography::TextStyle::default();
-    let items: Vec<_> = items
+    let mut items = items
         .map(|(small, caption)| {
             let width = crate::style::styled_text_width(caption, size, &style);
             (small, caption, width)
         })
-        .collect();
-    let total = items
-        .iter()
-        .map(|(_, _, width)| width.max(side))
-        .sum::<f32>()
-        + between * (items.len() - 1) as f32;
-    let mut left = (lo.x + hi.x) / 2. - total / 2.;
+        .peekable();
     let centre = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
-    items
-        .into_iter()
-        .filter_map(|(mut small, caption, width)| {
+    let mut top = bottom + gap;
+    let mut out = vec![];
+    // Rows of up to `PANELS_PER_ROW`, each centred under the frame.
+    while items.peek().is_some() {
+        let row: Vec<_> = items.by_ref().take(PANELS_PER_ROW).collect();
+        let total = row.iter().map(|(_, _, width)| width.max(side)).sum::<f32>()
+            + between * (row.len() - 1) as f32;
+        let mut left = (lo.x + hi.x) / 2. - total / 2.;
+        let y = top + side / 2.;
+        let mut row_bottom = y + side / 2.;
+        for (mut small, caption, width) in row {
             let slot = width.max(side);
             let x = left + slot / 2.;
             left += slot + between;
-            let y = bottom + gap + side / 2.;
             small.offset = Point::new(model.offset.x + x - centre.x, model.offset.y + y - centre.y);
             // A stale result or another geometry hides the panel and its caption.
             if !surface::draw::figure_ready(doc, &small)
                 && surface::draw::volume_build(doc, &small).is_none()
                 && surface::draw::matching_snapshot(doc, &small).is_none()
             {
-                return None;
+                continue;
             }
             let panel_bottom = if small.volume.is_some() {
                 let legend = cube_legend(
@@ -3403,6 +3406,7 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
             } else {
                 y + side / 2.
             };
+            row_bottom = row_bottom.max(panel_bottom);
             let caption = Primitive::Text {
                 position: Point::new(x - width / 2., panel_bottom + size * 0.4),
                 text: caption.to_owned(),
@@ -3410,9 +3414,12 @@ pub fn panels(doc: &Document, model: &Model3d) -> Vec<(Model3d, Primitive)> {
                 color: doc.canvas_theme.color([24, 24, 24]),
                 style: style.clone(),
             };
-            Some((small, caption))
-        })
-        .collect()
+            out.push((small, caption));
+        }
+        // Clear of this row's captions.
+        top = row_bottom + size * 1.6 + gap;
+    }
+    out
 }
 
 /// Each bond between two drawn points as a pair of indices into the model's
