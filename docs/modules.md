@@ -263,7 +263,13 @@ explains how the crates and modules fit together.
 - `src/app/xtb/palette/hover.rs`: Summary row feedback uses the drawing's existing palette highlight paint.
 - `src/app/xtb/palette/sizing.rs`: The bottom dock's window budget and short-window collapse behavior.
 - `src/app/xtb/palette/status.rs`
-- `src/app/xtb/palette/view.rs`: The calculation results palette's widgets
+- `src/app/xtb/palette/view.rs`: The calculation results palette's shell around the header, the tab body and the footer, in the bottom dock or the inspector.
+- `src/app/xtb/palette/view/failure.rs`: A failed run's card with its retry actions, the previous result, the stale banner and the inline alert card.
+- `src/app/xtb/palette/view/footer.rs`: The palette footer with each tab's commands, the Keep full results toggle and the storage details.
+- `src/app/xtb/palette/view/header.rs`: The palette header with its title and dock commands, the method caveat, the result tabs and the path switch.
+- `src/app/xtb/palette/view/shortcuts.rs`: The current result's figures for Add and its shortcuts for Export, through the Results' own messages.
+- `src/app/xtb/palette/view/steps.rs`: The Steps tab's energy chart, its step list and the controls that use a previewed step.
+- `src/app/xtb/palette/view/summary.rs`: The Summary and Reaction tabs' key numbers, label and value rows, bond and orbital tables, and the ESP surface's controls.
 - `src/app/xtb/results.rs`: The results palette's content, kept free of iced
 - `src/app/xtb/results/methods.rs`: The methods paragraph Copy methods text writes for a stored result, citing the BibTeX keys of docs/references/xtb.bib for what actually ran.
 - `src/app/xtb/run.rs`: Stream the shared xTB job's progress to the Calculate card.

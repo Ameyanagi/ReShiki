@@ -1,7 +1,9 @@
 //! Playback of a placed energy profile, owned by the active drawing view.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+use super::animation::PlaybackMode;
 use super::{
     App, Message,
-    animation::{PATH_FRAME_SECONDS, Playback, PlaybackMode, PlaybackSpeed},
+    animation::{PATH_FRAME_SECONDS, Playback, PlaybackSpeed},
     document_tab::TabId,
     widgets::{Transport, select},
     xtb::{
