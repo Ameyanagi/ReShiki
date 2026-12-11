@@ -860,6 +860,37 @@ band never becomes a profile.
 `RESHIKI_DEV_ORBITAL_SURFACE` is gone from `main`, so no user path reaches
 the analytic demo. Tests keep `surface::demo_on_this_thread`.
 
+## Non-covalent interactions (NCI) — first implementation
+
+The clean-room Rust implementation in `models3d/surface/volume/nci.rs`
+uses equation 1 and the signed-density definition accompanying figure 2 in
+[Contreras-García et al. (2011)](https://pmc.ncbi.nlm.nih.gov/articles/PMC3080048/).
+It is licensed under MIT OR Apache-2.0. The derivation uses the paper,
+central differences and ReShiki's existing linear algebra. The tests use
+original analytic fields. No external program source, parameter files,
+output fixtures or xTB runtime are needed.
+
+**Available in the model library.** Given an electron density in electrons
+per cubic bohr, the sampler returns the reduced density gradient and
+signed density at interior voxels of positive density. The voxel vectors
+are in ångströms. The gradient is converted to atomic units before computing
+the dimensionless ratio. Only the sign of the middle curvature is needed,
+so the Hessian can be classified in grid coordinates. Its eigenvalue
+magnitudes in those coordinates must not be used for topology measurements.
+A coarse grid can shift or erase a weak feature.
+
+**Next review.** Compare a water dimer with the fragments pulled apart
+and repeat at half the grid spacing. Record the source, spacing, cutoffs
+and color limits alongside the two figures. Compare an offline estimate
+against an imported wavefunction only after independently sourced atomic
+densities are available. Keep both modes explicitly labeled.
+
+**Proposed Inspector workflow.** Select a 3D structure, open Surfaces,
+choose Non-covalent interactions, then choose the density source. Show
+the preview and signed-density legend first. Keep the density cutoff
+and gradient isovalue in the controls below. Offer separate placement
+actions for the surface and the scatter plot. This UI is pending.
+
 ## Review outcomes
 
 An adversarial review (gpt-6.2-astra, read-only) of the first draft raised

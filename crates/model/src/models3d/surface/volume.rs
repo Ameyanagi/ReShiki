@@ -3,6 +3,7 @@
 // The grid dimensions and sample count are checked when a field is created.
 #![allow(clippy::indexing_slicing)]
 
+pub mod nci;
 mod surface_esp;
 pub use surface_esp::{crop_density, surface_esp};
 

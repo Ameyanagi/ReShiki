@@ -1110,6 +1110,7 @@ explains how the crates and modules fit together.
 - `crates/model/src/models3d/surface/visible/coverage.rs`
 - `crates/model/src/models3d/surface/visible/runs.rs`
 - `crates/model/src/models3d/surface/volume.rs`: Imported scalar fields and the surface displayed on their molecular model.
+- `crates/model/src/models3d/surface/volume/nci.rs`: Non-covalent interaction samples from an electron density grid.
 - `crates/model/src/models3d/surface/volume/samples_wire.rs`: Exact little-endian f32 samples in a bounded Base64 string.
 - `crates/model/src/models3d/surface/volume/surface_esp.rs`: Electrostatic potential sampled on a lattice for a density surface.
 - `crates/model/src/molecule_names.rs`: Native associations for locally verified chemical-name captions.
