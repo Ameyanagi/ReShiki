@@ -41,7 +41,7 @@ unsafe extern "C" {
     fn orb_metal_cmd_commit_and_wait(ctx: *mut OrbMetalContext, cmd_ptr: *mut c_void) -> c_int;
     fn orb_metal_cmd_discard(ctx: *mut OrbMetalContext, cmd_ptr: *mut c_void);
 
-    fn orb_metal_prewarm(ctx: *mut OrbMetalContext, b_half: c_int);
+    fn orb_metal_prewarm(ctx: *mut OrbMetalContext, b_half: c_int) -> c_int;
     fn orb_metal_gemm(
         ctx: *mut OrbMetalContext,
         cmd_ptr: *mut c_void,
@@ -760,8 +760,11 @@ impl MetalRunner {
             }
         }
         for (b_half, used) in f16_flags.into_iter().enumerate() {
-            if used {
-                unsafe { orb_metal_prewarm(ctx, b_half as c_int) };
+            if used && unsafe { orb_metal_prewarm(ctx, b_half as c_int) } != 0 {
+                unsafe { orb_metal_destroy(ctx) };
+                return Err(OrbError::Metal(
+                    "failed to compile Metal GEMM pipelines".into(),
+                ));
             }
         }
 

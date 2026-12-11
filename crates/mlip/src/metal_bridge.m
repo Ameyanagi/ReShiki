@@ -659,6 +659,8 @@ typedef struct {
     // Persistent compute encoder for the command buffer currently being encoded.
     id<MTLCommandBuffer> enc_cmd;
     id<MTLComputeCommandEncoder> enc;
+    // Set when a dispatch could not be encoded; the command buffer then reports failure.
+    int encode_failed;
 } OrbMetalContext;
 
 typedef struct {
@@ -789,9 +791,9 @@ static id<MTLComputePipelineState> gemm_reduce_pso(OrbMetalContext *ctx, int epi
     return ctx->gemm_reduce[epi];
 }
 
-// Compile every direct GEMM + reduce pipeline for the given weight type up front, in
-// parallel, so the first evaluation does not pay for lazy pipeline compilation.
-void orb_metal_prewarm(OrbMetalContext *ctx, int b_half) {
+// Compile every GEMM pipeline for the given weight type up front, in parallel, so the first
+// evaluation does not pay for lazy pipeline compilation. Returns -1 if any pipeline failed.
+int orb_metal_prewarm(OrbMetalContext *ctx, int b_half) {
     @autoreleasepool {
         dispatch_group_t group = dispatch_group_create();
         dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
@@ -805,11 +807,20 @@ void orb_metal_prewarm(OrbMetalContext *ctx, int b_half) {
                         ctx->gemm_direct[g][b_half][e] =
                             make_pso(ctx, name, gemm_constants(e, b_half));
                     }
+                    ctx->gemm_guarded[b_half][e] =
+                        make_pso(ctx, @"k_gemm_guarded", gemm_constants(e, b_half));
                     ctx->gemm_reduce[e] = make_pso(ctx, @"k_gemm_reduce", gemm_constants(e, 0));
                 }
             });
         }
         dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+        for (int e = 0; e < GEMM_EPI_COUNT; ++e) {
+            for (int g = 0; g < GEMM_DIRECT_CFGS; ++g) {
+                if (!ctx->gemm_direct[g][b_half][e]) return -1;
+            }
+            if (!ctx->gemm_guarded[b_half][e] || !ctx->gemm_reduce[e]) return -1;
+        }
+        return 0;
     }
 }
 
@@ -901,6 +912,12 @@ int orb_metal_cmd_commit_and_wait(OrbMetalContext *ctx, void *cmd_ptr) {
     @autoreleasepool {
         end_encoder(ctx);
         id<MTLCommandBuffer> cmd = (__bridge_transfer id<MTLCommandBuffer>)cmd_ptr;
+        if (ctx->encode_failed) {
+            // Never run a partially encoded pass: its outputs would be stale.
+            ctx->encode_failed = 0;
+            fprintf(stderr, "orb-metal: command buffer not committed: a GEMM pipeline is missing\n");
+            return -1;
+        }
         [cmd commit];
         [cmd waitUntilCompleted];
         if ([cmd status] != MTLCommandBufferStatusCompleted) {
@@ -916,6 +933,7 @@ int orb_metal_cmd_commit_and_wait(OrbMetalContext *ctx, void *cmd_ptr) {
 void orb_metal_cmd_discard(OrbMetalContext *ctx, void *cmd_ptr) {
     @autoreleasepool {
         end_encoder(ctx);
+        ctx->encode_failed = 0;
         CFRelease(cmd_ptr);
     }
 }
@@ -999,7 +1017,10 @@ void orb_metal_gemm(
         id<MTLComputePipelineState> pso = cfg >= 0
             ? gemm_direct_pso(ctx, cfg, b_f16 != 0, kernel_epi)
             : gemm_guarded_pso(ctx, b_f16 != 0, kernel_epi);
-        if (!pso) return;
+        if (!pso) {
+            ctx->encode_failed = 1;
+            return;
+        }
         if (splits > 1) {
             size_t need = (size_t)splits * m_pad * n * sizeof(float);
             if (!ctx->partial || [ctx->partial length] < need) {
@@ -1029,7 +1050,10 @@ void orb_metal_gemm(
         [enc dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         if (splits > 1) {
             id<MTLComputePipelineState> red = gemm_reduce_pso(ctx, epi);
-            if (!red) return;
+            if (!red) {
+                ctx->encode_failed = 1;
+                return;
+            }
             [enc setComputePipelineState:red];
             [enc setBuffer:ctx->partial offset:0 atIndex:1];
             [enc setBuffer:BUF(c) offset:0 atIndex:2];
