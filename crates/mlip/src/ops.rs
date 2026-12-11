@@ -29,17 +29,44 @@ pub fn resize_uninit_zero(buf: &mut Vec<f32>, len: usize) {
     }
 }
 
-#[inline]
-pub fn sigmoid(x: f32) -> f32 {
-    1.0 / (1.0 + (-x).exp())
+/// Branchless, auto-vectorizable FP32 `exp(x)` (~1–2 ULP accuracy on `[-87.3, 88.0]`).
+///
+/// Eliminates slow scalar libm `expf` calls (especially on Windows MSVC UCRT) so LLVM
+/// compiles `sigmoid`, `silu`, and `silu_bwd` into packed AVX2/NEON FMA loops.
+#[inline(always)]
+pub(crate) fn fast_exp_f32(x: f32) -> f32 {
+    const LOG2_E: f32 = std::f32::consts::LOG2_E;
+    // Cody-Waite split of ln(2) in f32: LN2_HI + LN2_LO == ln(2) to ~45 bits.
+    const LN2_HI: f32 = 0.693_145_75;
+    const LN2_LO: f32 = 1.428_606_8e-6;
+    // Clamp so k = round(xc * log2(e)) stays in [-126, 127] and 2^k * p(r) never overflows.
+    let xc = x.clamp(-87.336_54, 88.0);
+    let kf = (xc * LOG2_E).round();
+    let r = (xc - kf * LN2_HI) - kf * LN2_LO;
+    // Degree-6 Taylor polynomial for exp(r) on [-ln(2)/2, ln(2)/2] (< 2 ULP).
+    let p = (((((1.0_f32 / 720.0 * r + 1.0_f32 / 120.0) * r + 1.0_f32 / 24.0) * r
+        + 1.0_f32 / 6.0)
+        * r
+        + 0.5)
+        * r
+        + 1.0)
+        * r
+        + 1.0;
+    let exp_bits = ((kf as i32 + 127) as u32) << 23;
+    p * f32::from_bits(exp_bits)
 }
 
-#[inline]
+#[inline(always)]
+pub fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + fast_exp_f32(-x))
+}
+
+#[inline(always)]
 pub fn silu(x: f32) -> f32 {
     x * sigmoid(x)
 }
 
-#[inline]
+#[inline(always)]
 pub fn silu_bwd(x: f32, dy: f32) -> f32 {
     let s = sigmoid(x);
     dy * s * (1.0 + x * (1.0 - s))
@@ -786,4 +813,34 @@ pub fn spherical_harmonics_l3_bwd(x: f32, y: f32, z: f32, d_sh: &[f32; 16]) -> [
     dz += g3_6 * s5_6 * (ds24_dz * z + sh_2_4 - ds20_dz * x);
 
     [dx, dy, dz]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_exp_f32_matches_libm_within_3e_7_relative_error() {
+        let mut max_rel = 0.0_f32;
+        for i in -8000..=8000 {
+            let x = (i as f32) * 0.01;
+            let got = fast_exp_f32(x);
+            let expected = x.exp();
+            let rel = (got - expected).abs() / expected;
+            if rel > max_rel {
+                max_rel = rel;
+            }
+            assert!(
+                rel < 3e-7,
+                "x={x}: fast_exp_f32={got} vs exp={expected} (rel={rel:.2e})"
+            );
+        }
+        assert!(max_rel < 3e-7, "max_rel={max_rel:.2e}");
+        assert!((fast_exp_f32(0.0) - 1.0).abs() < 1e-6);
+        // Sigmoid stays finite and accurate at extreme tails.
+        assert!((sigmoid(100.0) - 1.0).abs() < 1e-6);
+        assert!(sigmoid(-100.0) >= 0.0 && sigmoid(-100.0) < 1e-6);
+        assert!(silu(-100.0).is_finite() && silu(100.0).is_finite());
+        assert!(silu_bwd(-100.0, 1.0).is_finite() && silu_bwd(100.0, 1.0).is_finite());
+    }
 }

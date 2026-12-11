@@ -56,6 +56,21 @@ fn map_device(d: MlipDevice) -> ComputeDevice {
     }
 }
 
+/// Choose a finite-difference Hessian supergraph batch size suited to the active backend.
+/// GPUs benefit from wide 16-geometry batches; CPU backends (`faer` / Accelerate) run faster
+/// with cache-friendly smaller batches that stay below the 6,000-edge checkpoint threshold.
+fn hessian_batch_size(backend: reshiki_mlip::Backend, n_atoms: usize) -> usize {
+    if backend.is_gpu() {
+        return 16;
+    }
+    let est_edges = n_atoms
+        .saturating_mul(n_atoms.saturating_sub(1).min(24))
+        .max(1);
+    let target = (2_400 / est_edges).clamp(2, 8);
+    // Keep even so each chunk contains complete (+/-) displacement pairs.
+    (target / 2).max(1) * 2
+}
+
 fn to_angstrom(positions: Vec<[f64; 3]>, units: Units) -> Result<Vec<[f64; 3]>, ResponseError> {
     let mut out = positions;
     if units == Units::Bohr {
@@ -330,6 +345,8 @@ impl MlipSession {
                     .map(|&z| standard_atomic_mass(z))
                     .collect(),
             };
+            let batch_size =
+                hessian_batch_size(self.model.active_backend(), self.open.numbers.len());
             let hess_out = self
                 .model
                 .hessian_with_dipole_derivatives_batched(
@@ -339,7 +356,7 @@ impl MlipSession {
                     charge_f32,
                     mult_f32,
                     5e-3,
-                    16,
+                    batch_size,
                 )
                 .map_err(orb_error)?;
             resolved_masses = Some(hess_masses);
@@ -615,6 +632,9 @@ impl MlipSession {
         }
 
         let numerics = self.model.device_description();
+        if let Some(mlip) = result_settings.mlip.as_mut() {
+            mlip.backend = Some(numerics.clone());
+        }
         self.positions_ang = pos_ang;
         Ok(Computed {
             method: Method::Mlip,
@@ -645,5 +665,27 @@ impl MlipSession {
             dipole_derivatives,
             normal_modes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hessian_batch_size_uses_cache_friendly_even_chunks_on_cpu() {
+        let cpu = reshiki_mlip::Backend::Faer;
+        assert_eq!(hessian_batch_size(cpu, 3), 8);
+        assert_eq!(hessian_batch_size(cpu, 12), 8);
+        assert_eq!(hessian_batch_size(cpu, 25), 4);
+        assert_eq!(hessian_batch_size(cpu, 60), 2);
+        for n in [1, 3, 10, 21, 40, 100] {
+            let b = hessian_batch_size(cpu, n);
+            assert!(
+                (2..=8).contains(&b) && b.is_multiple_of(2),
+                "n={n} -> batch={b}"
+            );
+        }
+        assert_eq!(hessian_batch_size(reshiki_mlip::Backend::WgpuFp32, 60), 16);
     }
 }

@@ -908,6 +908,7 @@ explains how the crates and modules fit together.
 
 - `crates/mlip/src/catalog.rs`: Curated MLIP model catalog, local app-data storage paths, and SHA-256 verification.
 - `crates/mlip/src/gemm.rs`: Dense SGEMM and compute-backend selection across macOS Metal/Accelerate, cross-platform wgpu (DX12 / Vulkan / Metal) GPUs, and multi-threaded faer CPU.
+- `crates/mlip/src/gpu_probe.rs`: Cached one-shot SGEMM micro-probe for `ComputeDevice::Auto` on `wgpu` adapters.
 - `crates/mlip/src/lib.rs`: Native Rust OrbMol / Orb-v3 machine learning interatomic potential engine.
 - `crates/mlip/src/metal_backend.rs`: Native Apple Metal + MetalPerformanceShaders (MPS) GNN backend for `orb-rs`.
 - `crates/mlip/src/model.rs`: High-speed, low-memory native Rust OrbMol GNS engine with
