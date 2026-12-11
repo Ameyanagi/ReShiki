@@ -841,8 +841,14 @@ impl App {
                     .all(|image| image.len() == shown.frame.numbers.len())
         });
         let mut profile = column![].spacing(6);
+        // The inspector places the profile under its header, above the
+        // plots and the 3D box; the dock's card beside the plot has it.
+        let mut place_profile = (shown.arrow)
+            .map(|arrow| self.xtb_place_profile_button(arrow, interactive && !shown.stale));
         if inspector {
-            profile = profile.push(self.xtb_profile_controls(shown));
+            profile = profile
+                .push(self.xtb_profile_controls(shown))
+                .extend(place_profile.take());
         }
         let has_models = !chart.thumbnails.is_empty();
         // Narrow figures place TS above R/P. The extra model row is 76 px.
@@ -998,11 +1004,7 @@ impl App {
             .size(14),
             line(method_name(result).to_owned(), Tone::Muted),
         ]
-        .push(
-            shown
-                .arrow
-                .map(|arrow| self.xtb_place_profile_button(arrow, interactive && !shown.stale)),
-        )
+        .push(place_profile)
         .spacing(7);
         if let Some(reason) = &presentation.reason {
             details = details.push(line(reason.clone(), Tone::Warning));

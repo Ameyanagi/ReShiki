@@ -726,24 +726,28 @@ fn value_slider<'a>(
     }
 }
 
+/// The canvas legend's smooth red–grey–blue bar, with the unit after the
+/// positive end so it reads for the whole scale.
 fn esp_bar(limit: f32, units: EspUnits) -> Element<'static, Message> {
-    let [negative, center, positive] = volume::esp_labels(limit, units);
-    let colors = row((0..17).map(|i| {
-        let [r, g, b] = volume::esp_color(i as f32 / 16.);
+    let amount = units.amount(limit);
+    let gradient = [0., 0.5, 1.].into_iter().fold(
+        iced::gradient::Linear::new(std::f32::consts::FRAC_PI_2),
+        |gradient, t| {
+            let [r, g, b] = volume::esp_color(t);
+            gradient.add_stop(t, Color::from_rgb8(r, g, b))
+        },
+    );
+    column![
         container(Space::new())
             .width(Length::Fill)
             .height(8)
-            .style(move |_| container::Style::default().background(Color::from_rgb8(r, g, b)))
-            .into()
-    }));
-    column![
-        colors,
+            .style(move |_| container::Style::default().background(gradient)),
         row![
-            text(negative).size(11),
+            text(format!("−{amount}")).size(11),
             Space::new().width(Length::Fill),
-            text(center).size(11),
+            text("0").size(11),
             Space::new().width(Length::Fill),
-            text(positive).size(11)
+            text(format!("+{amount} {}", units.label())).size(11)
         ]
     ]
     .spacing(3)

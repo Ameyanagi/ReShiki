@@ -286,7 +286,6 @@ impl App {
             None => return list.push(line("Localizing the orbitals…", Tone::Muted)),
         };
         let chosen = self.xtb_ibo_chosen(target);
-        let ticked = self.xtb_orbital_ticked(target);
         let mut list = list;
         for (title, kinds, tint) in GROUPS {
             let members: Vec<_> = (ibos.localized.orbitals.iter().enumerate())
@@ -306,10 +305,7 @@ impl App {
             );
             for (rank, orbital) in members {
                 let on = chosen == Some(rank);
-                let mut label = format!("{}{}", spin_prefix(orbital.spin), ibos.names[rank]);
-                if (target.panels.iter()).any(|o| o.localized && o.index as usize == rank) {
-                    label.push_str(" · on canvas");
-                }
+                let label = format!("{}{}", spin_prefix(orbital.spin), ibos.names[rank]);
                 let button = reshiki::accessibility::button(
                     format!("xtb-ibo-{rank}"),
                     format!("Show {label}"),
@@ -320,21 +316,22 @@ impl App {
                 .checked(on)
                 .style(control(on))
                 .on_press_maybe(live.then(|| Action::ChooseIbo(rank).into()));
-                let pick = Pick::Ibo(rank);
-                list = list.push(super::view::tickable(
-                    format!("xtb-ibo-tick-{rank}"),
-                    &label,
-                    pick,
-                    ticked.contains(&pick),
-                    live,
-                    mouse_area(button)
-                        .on_enter(Action::HoverIbo(rank, true).into())
-                        .on_exit(Action::HoverIbo(rank, false).into()),
-                ));
+                list = list.push(
+                    self.xtb_tickable(
+                        target,
+                        format!("xtb-ibo-tick-{rank}"),
+                        &label,
+                        Pick::Ibo(rank),
+                        live,
+                        mouse_area(button)
+                            .on_enter(Action::HoverIbo(rank, true).into())
+                            .on_exit(Action::HoverIbo(rank, false).into()),
+                    ),
+                );
             }
         }
         list.push(line(
-            "Click one to preview it; pointing at one marks its atoms. Tick several to place them.",
+            "Click one to preview it; pointing at one marks its atoms. A ticked one is on the canvas.",
             Tone::Muted,
         ))
     }

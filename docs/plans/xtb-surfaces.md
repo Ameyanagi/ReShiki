@@ -725,10 +725,10 @@ draws calculated orbitals, chosen in the results palette's Orbitals tab.
   is one step, live while dragging). A placed figure moves, rotates, copies
   with its model in the document, saves, prints and exports like the rest of
   the model.
-- **Canvas panels.** "Add to canvas" appends the shown orbital (canonical or
-  localized) to the model's `panels` as a captioned small copy under it;
-  ticked list rows go in together with "Place N selected", and "Place HOMO +
-  LUMO" is the same placement for the frontier pair. Each placement is one
+- **Canvas panels.** A list row's tick appends that orbital (canonical or
+  localized) to the model's `panels` as a captioned small copy under it, and
+  clearing it removes the panel; "Place HOMO + LUMO" is the same placement
+  for the frontier pair. Each placement is one
   Undo step that keeps the panels already there; panels wrap four to a row.
   Properties lists a model's panels to remove one, clear them, or open their
   result's Orbitals tab.

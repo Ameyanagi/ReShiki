@@ -104,8 +104,8 @@ impl App {
             return body
                 .push(left)
                 .push(chart.height(CHART_HEIGHT))
-                .extend(model)
                 .push(spectrum_controls)
+                .extend(model)
                 .into();
         }
         // The dock's body is short and the canvas shows the mode: the list,
@@ -434,21 +434,32 @@ pub(super) fn thermo_rows(thermo: &Thermo, energy: Option<f64>) -> Vec<(&'static
 /// The spectrum's commands, then its settings behind a disclosure.
 fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
     let on = |action| enabled.then(|| Message::from(action));
+    // Place IR spectrum's height, so the row's commands line up with it.
+    let command = |id: &'static str, label: &'static str, action| {
+        accessible_command(id, label, label)
+            .padding([4, 8])
+            .on_press_maybe(on(action))
+    };
     let commands = column![
         row![
             place_button("xtb-ir-place", "Place IR spectrum", "Place IR spectrum")
                 .on_press_maybe(on(Action::PlaceSpectrum)),
-            accessible_command("xtb-ir-copy-caption", "Copy caption", "Copy caption")
-                .on_press_maybe(on(Action::CopyCaption)),
+            command("xtb-ir-copy-caption", "Copy caption", Action::CopyCaption),
         ]
         .spacing(4)
         .wrap()
         .vertical_spacing(4),
         row![
-            accessible_command("xtb-ir-export-svg", "Export SVG…", "Export SVG…")
-                .on_press_maybe(on(Action::ExportSpectrum("svg"))),
-            accessible_command("xtb-ir-export-pdf", "Export PDF…", "Export PDF…")
-                .on_press_maybe(on(Action::ExportSpectrum("pdf"))),
+            command(
+                "xtb-ir-export-svg",
+                "Export SVG…",
+                Action::ExportSpectrum("svg")
+            ),
+            command(
+                "xtb-ir-export-pdf",
+                "Export PDF…",
+                Action::ExportSpectrum("pdf")
+            ),
         ]
         .spacing(4),
     ]
@@ -1032,12 +1043,16 @@ impl canvas::Program<Message> for Spectrum {
                 frame.fill_text(small(
                     label,
                     Point::new(left, plot.y - 14.),
-                    ink,
+                    accent,
                     iced::alignment::Horizontal::Left,
                 ));
+                // A quiet accent line through the plot ties the callout to
+                // the stick of the mode playing on the model.
                 frame.stroke(
-                    &canvas::Path::line(Point::new(x, plot.y - 3.), Point::new(x, plot.y + 5.)),
-                    canvas::Stroke::default().with_color(ink).with_width(1.),
+                    &canvas::Path::line(Point::new(x, plot.y - 3.), Point::new(x, base)),
+                    canvas::Stroke::default()
+                        .with_color(Color { a: 0.35, ..accent })
+                        .with_width(1.),
                 );
                 // The leader already identifies the peak at this position.
                 placed.push((x, x));

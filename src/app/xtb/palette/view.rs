@@ -509,9 +509,6 @@ impl App {
                 .push(self.xtb_failure_card(failed, inspector))
                 .push(line(results::previous_result(result), Tone::Muted));
         }
-        if view == View::Summary {
-            dock = dock.push(self.xtb_surfaces(&shown, inspector));
-        }
         let mut content = column![].spacing(4);
         if view != View::Path
             && let Some(provenance) = provenance
@@ -538,7 +535,8 @@ impl App {
         // Play and the slider never scroll away.
         let mut transport = None;
         let body = match view {
-            View::Reaction | View::Summary => summary(&shown, inspector, false),
+            View::Reaction => summary(&shown, inspector, false, None),
+            View::Summary => summary(&shown, inspector, false, Some(self.xtb_surfaces(&shown))),
             View::Vibrations => {
                 transport = Some(self.xtb_vibration_transport(&shown, inspector));
                 self.xtb_vibrations(&shown, inspector)
@@ -975,7 +973,7 @@ impl App {
                 text(results::headline(&shown.stored.result, shown.frame))
                     .size(12)
                     .style(greyed(true)),
-                summary(&shown, inspector, true),
+                summary(&shown, inspector, true, None),
             ]
             .spacing(6);
             previous = if inspector {
@@ -1239,22 +1237,23 @@ impl App {
     }
 
     /// Summary's Surfaces group: the ESP surface's toggle with its progress,
-    /// then its isovalue, range and opacity right under it once placed.
-    fn xtb_surfaces(&self, shown: &Shown<'_>, inspector: bool) -> Element<'_, Message> {
+    /// then, once placed, its isovalue, range and legend in a disclosure.
+    fn xtb_surfaces(&self, shown: &Shown<'_>) -> Element<'_, Message> {
         let placed = self.xtb_esp_placed(shown);
         let progress = self.xtb_esp_progress();
         let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
+        let open = !self.tab.xtb.palette.esp_folded;
         let controls = placed
             .filter(|_| progress.is_none())
             .and_then(|index| self.cube_controls(index, enabled, true))
             .map(|controls| {
-                if inspector {
-                    controls
-                } else {
-                    container(scrollable(controls).height(Length::Shrink))
-                        .max_height(DETAILS_HEIGHT)
-                        .into()
-                }
+                column![
+                    crate::app::workspace::disclosure("xtb-esp-controls", "ESP controls", open)
+                        .on_press(Action::EspControls(!open).into())
+                ]
+                .extend(open.then_some(controls))
+                .spacing(6)
+                .into()
             });
         column![
             row![
@@ -1535,9 +1534,14 @@ pub(in crate::app::xtb) fn alert<'a>(
     card.into()
 }
 
-/// Label and value rows, the key numbers first: two columns at the bottom,
-/// one in the inspector.
-fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a, Message> {
+/// Label and value rows, the key numbers first with `surfaces` next: two
+/// columns at the bottom, one in the inspector.
+fn summary<'a>(
+    shown: &Shown<'a>,
+    inspector: bool,
+    previous: bool,
+    surfaces: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
     let result = &shown.stored.result;
     let stale = shown.stale || previous;
     let label_width = if inspector { 104. } else { LABEL_WIDTH };
@@ -1586,13 +1590,19 @@ fn summary<'a>(shown: &Shown<'a>, inspector: bool, previous: bool) -> Element<'a
         .then(|| tables(shown, inspector, label_width))
         .flatten();
     if inspector {
-        return column![metrics, column_of(rows)]
+        return column![metrics]
+            .extend(surfaces)
+            .push(column_of(rows))
             .extend(tables)
             .spacing(12)
             .into();
     }
     let right = rows.split_off(rows.len().div_ceil(2));
-    row![metrics, column_of(rows), column_of(right)]
+    // The dock is short: Surfaces sits beside the key numbers, not under them.
+    row![metrics]
+        .extend(surfaces)
+        .push(column_of(rows))
+        .push(column_of(right))
         .extend(tables)
         .spacing(24)
         .into()

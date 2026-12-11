@@ -1782,19 +1782,16 @@ fn arbitrary_orbitals_accumulate_as_canvas_panels_through_undo_and_reopening() {
     let mut app = tab();
     computed(&mut app);
     let frames = app.tab.history.frames();
-    // Add to canvas on HOMO−2, then on HOMO: both stay.
-    act(&mut app, Action::Choose(0, 1));
-    act(&mut app, Action::TogglePanel);
-    act(&mut app, Action::Choose(0, 3));
-    act(&mut app, Action::TogglePanel);
+    // Ticking a row places it at once, whatever is previewed: HOMO−2, HOMO.
+    act(&mut app, Action::Panel(Pick::Level(0, 1), true));
+    act(&mut app, Action::Panel(Pick::Level(0, 3), true));
     assert_eq!(panel_orbitals(&app.tab.doc), [(1, false), (3, false)]);
     assert_eq!(app.tab.history.frames(), frames + 2);
-    // Ticked levels go in one step, skipping those already there.
-    act(&mut app, Action::Check(Pick::Level(0, 5), true));
-    act(&mut app, Action::Check(Pick::Level(0, 3), true));
-    act(&mut app, Action::PlaceChecked);
+    // Ticking a placed one again changes nothing; LUMO+1 is one more step.
+    act(&mut app, Action::Panel(Pick::Level(0, 3), true));
+    assert_eq!(app.tab.history.frames(), frames + 2);
+    act(&mut app, Action::Panel(Pick::Level(0, 5), true));
     assert_eq!(app.tab.history.frames(), frames + 3);
-    assert!(app.tab.xtb.orbitals.checked.is_empty());
     let model = &app.tab.doc.models[0];
     let captions: Vec<_> = model.panels.iter().map(|p| p.caption.as_str()).collect();
     assert_eq!(captions.len(), 3);
@@ -1825,8 +1822,8 @@ fn arbitrary_orbitals_accumulate_as_canvas_panels_through_undo_and_reopening() {
         .collect();
     assert_eq!(texts.len(), 3);
     assert!(texts.iter().all(|p| p.y > hi.y));
-    // The shown HOMO is on the canvas: its toggle removes it alone.
-    act(&mut app, Action::TogglePanel);
+    // Clearing HOMO's tick removes that panel alone.
+    act(&mut app, Action::Panel(Pick::Level(0, 3), false));
     assert_eq!(panel_orbitals(&app.tab.doc), [(1, false), (5, false)]);
     let _ = app.update(Message::Undo);
     assert_eq!(panel_orbitals(&app.tab.doc).len(), 3);
@@ -1861,6 +1858,31 @@ fn arbitrary_orbitals_accumulate_as_canvas_panels_through_undo_and_reopening() {
     assert!(app.tab.doc.models[0].panels.is_empty());
     let _ = app.update(Message::Undo);
     assert_eq!(panel_orbitals(&app.tab.doc).len(), 2);
+}
+
+#[tokio::test]
+async fn ticked_rows_are_exactly_the_orbitals_on_the_canvas() {
+    let size = iced::Size::new(1280., 820.);
+    let mut app = tab();
+    computed(&mut app);
+    let _ = app.update(Message::WindowSize(size));
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    act(&mut app, Action::Panel(Pick::Level(0, 1), true));
+    // Previewing the LUMO ticks nothing.
+    act(&mut app, Action::Lumo);
+    let mut ui =
+        crate::app::drawing_polish_qa::Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let snapshot = ui.semantics(&app);
+    let ticks: Vec<_> = (snapshot.nodes.iter())
+        .filter(|n| n.id.starts_with("xtb-orbital-tick-"))
+        .collect();
+    assert!(ticks.len() > 2);
+    let ticked: Vec<_> = (ticks.iter())
+        .filter(|n| n.checked == Some(true))
+        .map(|n| n.id.as_str())
+        .collect();
+    assert_eq!(ticked, ["xtb-orbital-tick-0-1"]);
 }
 
 #[test]
@@ -1902,18 +1924,29 @@ fn localized_and_canonical_orbitals_share_the_canvas_panels() {
         Action::Localizing(key, super::localized::water_for_test(basis)),
     );
     act(&mut app, Action::Localized(true));
-    act(&mut app, Action::ChooseIbo(2));
-    act(&mut app, Action::TogglePanel);
-    act(&mut app, Action::Check(Pick::Ibo(0), true));
-    act(&mut app, Action::Check(Pick::Ibo(3), true));
-    act(&mut app, Action::PlaceChecked);
+    let frames = app.tab.history.frames();
+    for rank in [2, 0, 3] {
+        act(&mut app, Action::Panel(Pick::Ibo(rank), true));
+    }
     act(&mut app, Action::Localized(false));
-    act(&mut app, Action::Homo);
-    act(&mut app, Action::TogglePanel);
+    act(&mut app, Action::Panel(Pick::Level(0, 3), true));
     assert_eq!(
         panel_orbitals(&app.tab.doc),
         [(2, true), (0, true), (3, true), (3, false)]
     );
+    assert_eq!(app.tab.history.frames(), frames + 4, "one step per tick");
+    // Clearing a localized tick removes that panel; Undo and Redo follow.
+    act(&mut app, Action::Localized(true));
+    act(&mut app, Action::Panel(Pick::Ibo(0), false));
+    assert_eq!(
+        panel_orbitals(&app.tab.doc),
+        [(2, true), (3, true), (3, false)]
+    );
+    let _ = app.update(Message::Undo);
+    assert_eq!(panel_orbitals(&app.tab.doc).len(), 4);
+    let _ = app.update(Message::Redo);
+    assert_eq!(panel_orbitals(&app.tab.doc).len(), 3);
+    let _ = app.update(Message::Undo);
     let captions: Vec<_> = (app.tab.doc.models[0].panels.iter())
         .map(|p| p.caption.as_str())
         .collect();
@@ -1947,11 +1980,10 @@ fn open_shell_spin_columns_place_their_own_levels() {
     let mut app = tab_with_orbitals(open);
     act(&mut app, Action::Column(1));
     act(&mut app, Action::Homo);
-    act(&mut app, Action::Check(Pick::Level(1, 2), true));
+    act(&mut app, Action::Panel(Pick::Level(1, 2), true));
     act(&mut app, Action::Column(0));
     act(&mut app, Action::Homo);
-    act(&mut app, Action::Check(Pick::Level(0, 3), true));
-    act(&mut app, Action::PlaceChecked);
+    act(&mut app, Action::Panel(Pick::Level(0, 3), true));
     let captions: Vec<_> = (app.tab.doc.models[0].panels.iter())
         .map(|p| p.caption.clone())
         .collect();

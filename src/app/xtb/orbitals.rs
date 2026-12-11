@@ -72,13 +72,9 @@ pub(crate) enum Action {
     Place,
     /// Unpin the orbital from the model.
     Remove,
-    /// Add the shown orbital to the canvas as a captioned panel under the
-    /// molecule, or remove it when it is there.
-    TogglePanel,
-    /// Tick (true) or clear an orbital for Place N selected.
-    Check(Pick, bool),
-    /// Every ticked orbital as panels: one Undo step.
-    PlaceChecked,
+    /// A list row's tick: add the orbital to the canvas as a captioned
+    /// panel under the molecule (true), or remove its panel; one Undo step.
+    Panel(Pick, bool),
     /// HOMO and LUMO as panels, the one-click preset.
     PlaceFrontier,
     /// Remove panel `.1` (None: every panel) of model `.0`.
@@ -191,8 +187,6 @@ pub(crate) struct Orbitals {
     /// The drawing state when an orbital was chosen in the tab: ↑ and ↓ go
     /// on choosing while it lasts.
     keys: Option<(u64, u64)>,
-    /// Orbitals ticked for Place N selected, by result key.
-    checked: Vec<(String, Pick)>,
     pending_pictures: Vec<PendingPicture>,
     /// Orbitals the worker recomputed, by result key.
     computed: Vec<(String, Arc<qcdata::Orbitals>)>,
@@ -227,7 +221,6 @@ impl Default for Orbitals {
             sliding: None,
             appearance: false,
             keys: None,
-            checked: vec![],
             pending_pictures: vec![],
             computed: vec![],
             computing: None,
@@ -319,7 +312,6 @@ struct Synced {
     visible: bool,
     shown: Option<ResultId>,
     choice: Option<Choice>,
-    checked: Vec<(String, Pick)>,
     pending_pictures: Vec<PendingPicture>,
     iso: u32,
     look: Look,
@@ -600,7 +592,6 @@ impl App {
             visible,
             shown,
             choice: state.choice.clone(),
-            checked: state.checked.clone(),
             pending_pictures: state.pending_pictures.clone(),
             iso: state.iso.to_bits(),
             look: state.look,
@@ -759,18 +750,14 @@ impl App {
                 None => {}
             }
         }
-        // The tab's HOMO + LUMO preset and ticked levels need their rows,
-        // even when a placed figure already has its own (a reopened drawing).
+        // The tab's HOMO + LUMO preset needs its rows, even when a placed
+        // figure already has its own (a reopened drawing).
         if recompute.is_none()
             && state.computing.is_none()
             && self.xtb_orbitals_visible()
             && let Some(target) = self.xtb_orbital_target()
             && target.problem.is_none()
-            && let ticked = self.xtb_orbital_ticked(&target)
-            && (self.xtb_orbital_frontier(&target).is_none()
-                || ticked
-                    .iter()
-                    .any(|&pick| !self.xtb_pick_ready(&target, pick)))
+            && self.xtb_orbital_frontier(&target).is_none()
             && let choice = self.xtb_orbital_choice(&target)
             && let Some(column) = target.columns.get(choice.column)
             && let (Some(homo), Some(lumo)) = (column.homo(), column.lumo())
@@ -781,17 +768,8 @@ impl App {
             && let Some(frame) = self.tab.doc.science.frame(&stored.result.frame)
         {
             // The chosen column's pair (β's can lie outside the rows around
-            // α's frontier), the shown and the ticked levels, so none evicts
-            // another.
-            let levels = ticked.into_iter().filter_map(|pick| match pick {
-                Pick::Level(_, index) => Some(index),
-                Pick::Ibo(_) => None,
-            });
-            let rows = [homo, lumo, choice.index]
-                .into_iter()
-                .chain(levels)
-                .map(|i| i as u32)
-                .collect();
+            // α's frontier) and the shown level, so neither evicts the other.
+            let rows = [homo, lumo, choice.index].map(|i| i as u32).to_vec();
             recompute = Some((stored.result.clone(), frame.clone(), rows));
         }
         // The shown xTB result lists its localized orbitals and each MO's makeup.
@@ -1044,23 +1022,22 @@ impl App {
                 );
             }
             Action::Place => self.xtb_orbital_place(),
-            Action::TogglePanel => self.xtb_orbital_toggle_panel(),
-            Action::Check(pick, on) => {
-                let Some(key) = self.xtb_orbital_target().map(|t| t.key) else {
-                    return Task::none();
-                };
-                let checked = &mut self.tab.xtb.orbitals.checked;
-                checked.retain(|(k, p)| *k != key || *p != pick);
-                if on {
-                    checked.push((key, pick));
-                }
-            }
-            Action::PlaceChecked => {
+            Action::Panel(pick, on) => {
                 let Some(target) = self.xtb_orbital_target() else {
                     return Task::none();
                 };
-                if self.xtb_orbital_add_panels(&self.xtb_orbital_ticked(&target)) {
-                    (self.tab.xtb.orbitals.checked).retain(|(k, _)| *k != target.key);
+                let at = (target.linked.zip(self.xtb_pick_panel(&target, pick))).and_then(
+                    |(model, panel)| {
+                        let panels = &self.tab.doc.models[model].panels;
+                        let at = (panels.iter())
+                            .position(|p| p.figure.orbital == panel.figure.orbital)?;
+                        Some((model, at))
+                    },
+                );
+                match (on, at) {
+                    (true, None) => self.xtb_orbital_add_panels(&[pick]),
+                    (false, Some((model, at))) => self.xtb_orbital_remove_panels(model, Some(at)),
+                    _ => {}
                 }
             }
             Action::PlaceFrontier => {
@@ -1247,23 +1224,14 @@ impl App {
         }
     }
 
-    /// The ticked orbitals of the shown result, in ticking order.
-    fn xtb_orbital_ticked(&self, target: &Target) -> Vec<Pick> {
-        (self.tab.xtb.orbitals.checked.iter())
-            .filter(|(key, _)| *key == target.key)
-            .map(|&(_, pick)| pick)
-            .collect()
-    }
-
     /// Add those of `picks` the canvas does not show yet as captioned
-    /// panels under the molecule, keeping their rows: one Undo step. False
-    /// when none was added.
-    fn xtb_orbital_add_panels(&mut self, picks: &[Pick]) -> bool {
+    /// panels under the molecule, keeping their rows: one Undo step.
+    fn xtb_orbital_add_panels(&mut self, picks: &[Pick]) {
         let Some(target) = self.xtb_orbital_target().filter(|t| t.problem.is_none()) else {
-            return false;
+            return;
         };
         let Some(model) = target.model else {
-            return false;
+            return;
         };
         let mut panels: Vec<Panel> = vec![];
         for panel in picks
@@ -1281,7 +1249,7 @@ impl App {
         let orbitals = panels.iter().map(|p| &p.figure.orbital);
         let Some(pins) = pins(doc, &doc.models[model], orbitals).filter(|_| !panels.is_empty())
         else {
-            return false;
+            return;
         };
         let status = match panels.as_slice() {
             [panel] => format!(
@@ -1295,36 +1263,11 @@ impl App {
                 undo_key()
             ),
         };
-        let added = self.xtb_orbital_commit(&pins, |doc| {
+        if self.xtb_orbital_commit(&pins, |doc| {
             doc.models[model].panels.extend(panels);
             show_in_3d(doc, model);
-        });
-        if added {
+        }) {
             self.status = status;
-        }
-        added
-    }
-
-    /// Add to canvas, or Remove from canvas when the shown orbital is there.
-    fn xtb_orbital_toggle_panel(&mut self) {
-        let Some(target) = self.xtb_orbital_target() else {
-            return;
-        };
-        let Some(pick) = self.xtb_orbital_pick(&target) else {
-            return;
-        };
-        let at = (target.linked.zip(self.xtb_pick_panel(&target, pick))).and_then(|(m, panel)| {
-            let panels = &self.tab.doc.models[m].panels;
-            let at = panels
-                .iter()
-                .position(|p| p.figure.orbital == panel.figure.orbital)?;
-            Some((m, at))
-        });
-        match at {
-            Some((model, at)) => self.xtb_orbital_remove_panels(model, Some(at)),
-            None => {
-                self.xtb_orbital_add_panels(&[pick]);
-            }
         }
     }
 

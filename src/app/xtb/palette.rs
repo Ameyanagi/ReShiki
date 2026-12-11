@@ -55,6 +55,8 @@ pub(crate) enum Action {
     KeepFull(bool),
     /// Open one of the small popups, or close it.
     Details(Option<Details>),
+    /// Unfold (true) or fold Summary's ESP controls.
+    EspControls(bool),
     /// Save as `name` after the large-results question.
     SaveNamed(String),
     /// From a placed figure's Properties back to the result tab it came from.
@@ -136,6 +138,8 @@ pub(crate) struct Palette {
     /// Save already checked whether this document's large results can shrink.
     size_checked: bool,
     details: Option<Details>,
+    /// Summary's ESP controls are folded away.
+    pub(super) esp_folded: bool,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     /// The path headline this palette last wrote to the status line: the tag that
@@ -1512,6 +1516,7 @@ impl App {
                 }
             }
             Action::Details(open) => self.tab.xtb.palette.details = open,
+            Action::EspControls(open) => self.tab.xtb.palette.esp_folded = !open,
             Action::BackToResults => {
                 if let Some((result, view)) = self.xtb_back_target() {
                     self.xtb_open_view(&result, view);
