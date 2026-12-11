@@ -761,26 +761,60 @@ fn orbitals_controls_follow_the_selected_matching_mo_diagram() {
 
 #[cfg(feature = "xtb")]
 #[test]
-fn place_mo_diagram_command_opens_matching_orbitals_and_requests_frontier_rows() {
+fn place_mo_diagram_command_opens_matching_orbitals_and_places_once_rows_arrive() {
     let mut app = tab();
     app.tab.xtb.palette.view = View::Summary;
     app.tab.xtb.palette.collapsed = true;
     app.tab.xtb.orbitals.computing = None;
     app.set_selection(vec![app.tab.doc.atoms[0].id]);
-    let command = Action::PlaceDiagram {
-        for_selection: true,
-    };
 
-    act(&mut app, command.clone());
+    act(
+        &mut app,
+        Action::PlaceDiagram {
+            for_selection: true,
+        },
+    );
     assert!(app.xtb_orbitals_visible());
     assert!(app.tab.xtb.orbitals.computing.is_some());
     assert!(app.tab.doc.graphics.is_empty());
-    assert_eq!(app.status, "The orbitals are loading; try again");
+    assert_eq!(app.status, "Computing the orbitals to place…");
 
     computed(&mut app);
-    act(&mut app, command);
     assert_eq!(app.tab.doc.graphics.len(), 1);
     assert_eq!(app.tab.selected, [app.tab.doc.graphics[0].id]);
+}
+
+#[cfg(feature = "xtb")]
+#[test]
+fn ticking_an_orbital_without_its_row_places_it_once_recomputed() {
+    let mut app = tab();
+    let frames = app.tab.history.frames();
+    let target = app.xtb_orbital_target().unwrap();
+    let choice = app.xtb_orbital_choice(&target);
+    let pick = Pick::Level(0, 1);
+    assert!(!app.xtb_pick_ready(&target, pick));
+    assert!(app.xtb_pick_recoverable(&target, pick));
+
+    act(&mut app, Action::Panel(pick, true));
+    let target = app.xtb_orbital_target().unwrap();
+    assert!(app.xtb_pick_queued(&target, pick));
+    assert!(app.tab.doc.models[0].panels.is_empty());
+    assert_eq!(app.status, "Computing the orbitals to place…");
+
+    computed(&mut app);
+    assert_eq!(panel_orbitals(&app.tab.doc), [(1, false)]);
+    assert_eq!(app.tab.history.frames(), frames + 1);
+    assert!(app.tab.xtb.orbitals.queued.is_none());
+    let target = app.xtb_orbital_target().unwrap();
+    assert_eq!(app.xtb_orbital_choice(&target), choice, "the preview stays");
+
+    // Clearing a waiting tick cancels its placement.
+    let pick = Pick::Level(0, 3);
+    app.tab.xtb.orbitals.computed.clear();
+    act(&mut app, Action::Panel(pick, true));
+    act(&mut app, Action::Panel(pick, false));
+    computed(&mut app);
+    assert_eq!(panel_orbitals(&app.tab.doc), [(1, false)]);
 }
 
 #[test]

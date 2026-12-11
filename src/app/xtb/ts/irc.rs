@@ -286,8 +286,13 @@ impl App {
             .position(|model| model.linked_atoms.contains(atom))?;
         let samples = (0..path.steps())
             .map(|frame| PathSample::from_irc(path, reference, frame))
-            .collect::<Option<_>>()?;
+            .collect::<Option<Vec<_>>>()?;
         Some(Source {
+            subject: format!(
+                "{} · IRC ({} frames)",
+                self.xtb_saved_reaction_title(result, shown.arrow),
+                samples.len()
+            ),
             name: source.stem(reshiki::qc_input::Job::Irc),
             doc,
             model,

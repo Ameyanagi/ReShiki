@@ -56,7 +56,10 @@ pub(super) fn button(id: &'static str, action: Action, enabled: bool) -> Element
 }
 
 pub(super) struct Source {
+    /// The file name's stem.
     pub(super) name: String,
+    /// What the dialog says it exports: "Ethanol · Mode 2 (341 cm⁻¹)".
+    pub(super) subject: String,
     pub(super) doc: Document,
     pub(super) model: usize,
     pub(super) motion: Motion,
@@ -730,7 +733,16 @@ impl App {
         let placed = dialog.source.path().is_some();
         let multi = matches!(dialog.source.motion, Motion::Orbitals(_));
         let configuring_panels = multi && matches!(dialog.stage, Stage::Options);
-        let mut content = column![text("Export animation").size(16)].spacing(12);
+        let mut content = column![
+            column![
+                text("Export animation").size(16),
+                text(dialog.source.subject.clone())
+                    .size(12)
+                    .style(muted_text),
+            ]
+            .spacing(2)
+        ]
+        .spacing(12);
         let cancel_available = match (&dialog.stage, &dialog.source.motion) {
             (Stage::Options, Motion::Orbitals(panels)) => {
                 if let Some(panel) = panels.first() {
@@ -791,29 +803,29 @@ impl App {
                     content = content.push(text(note).size(12).style(muted_text));
                 }
                 content = content.push(size_choice(options.size));
-                if dialog.format == Format::Gif {
-                    content = content.push(choice(
-                        "Background",
-                        &[
-                            (
-                                "gif-white",
-                                "White",
-                                options.background != Background::Transparent,
-                                Action::Transparent(false),
-                            ),
-                            (
-                                "gif-transparent",
-                                "Transparent",
-                                options.background == Background::Transparent,
-                                Action::Transparent(true),
-                            ),
-                        ],
-                    ));
-                } else {
-                    content = content.push(row![
-                        text("Background").size(12).width(90),
-                        text("White").size(12)
-                    ]);
+                // MP4 has no alpha: its Background stays in place, white.
+                let gif = dialog.format == Format::Gif;
+                let transparent = gif && options.background == Background::Transparent;
+                content = content.push(choice_if(
+                    "Background",
+                    &[
+                        (
+                            "gif-white",
+                            "White",
+                            !transparent,
+                            Action::Transparent(false),
+                        ),
+                        (
+                            "gif-transparent",
+                            "Transparent",
+                            transparent,
+                            Action::Transparent(true),
+                        ),
+                    ],
+                    |_| gif,
+                ));
+                if !gif {
+                    content = content.push(text("White only for MP4").size(12).style(muted_text));
                 }
                 content = content.push(fps_choice(options.fps));
                 let summary = match &dialog.source.motion {

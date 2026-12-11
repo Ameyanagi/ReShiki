@@ -120,38 +120,29 @@ impl std::fmt::Display for Solvent {
     }
 }
 
-/// A sheet's [`molecule_line`], with what the chosen method is for and why
-/// the methods that cannot do `task` are refused. Reaction runs use each
-/// method's default SCF settings. `idle` is false while a calculation runs.
+/// A sheet's [`molecule_line`], with what the chosen method is for, or why
+/// it cannot do `task`. Reaction runs use each method's default SCF
+/// settings. `idle` is false while a calculation runs.
 pub(crate) fn block<'a>(
     level: Level,
     task: Use,
     idle: bool,
     mlip_summary: Option<String>,
 ) -> Element<'a, Message> {
-    let refused = task.refusal(level.method).is_some();
-    let purpose = match level.method {
-        XtbMethod::GXtb => Some("More accurate, slower".into()),
-        XtbMethod::GfnFf => Some("Fast, geometry only".into()),
-        XtbMethod::Mlip => {
-            Some(mlip_summary.unwrap_or_else(|| "Gas phase · Settings → Calculations".into()))
-        }
-        XtbMethod::Gfn2Xtb => None,
-    }
-    .filter(|_| !refused);
-    let notes: Vec<String> =
-        purpose
-            .into_iter()
-            .chain(METHODS.into_iter().filter_map(|method| {
-                Some(format!("{}: {}", method.label(), task.refusal(method)?))
-            }))
-            .collect();
-    let mut block = column![molecule_line(level, None, idle)].spacing(4);
-    if !notes.is_empty() {
-        let tone = if refused { Tone::Warning } else { Tone::Muted };
-        block = block.push(line(notes.join(" · "), tone));
-    }
-    block.into()
+    let note = match (task.refusal(level.method), level.method) {
+        (Some(refusal), method) => Some((format!("{}: {refusal}", method.label()), Tone::Warning)),
+        (None, XtbMethod::GXtb) => Some(("More accurate, slower".into(), Tone::Muted)),
+        (None, XtbMethod::GfnFf) => Some(("Fast, geometry only".into(), Tone::Muted)),
+        (None, XtbMethod::Mlip) => Some((
+            mlip_summary.unwrap_or_else(|| "Gas phase · Settings → Calculations".into()),
+            Tone::Muted,
+        )),
+        (None, XtbMethod::Gfn2Xtb) => None,
+    };
+    column![molecule_line(level, None, idle)]
+        .push(note.map(|(note, tone)| line(note, tone)))
+        .spacing(4)
+        .into()
 }
 
 /// Settings → Calculations, where ML potentials are downloaded and chosen.

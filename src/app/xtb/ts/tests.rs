@@ -399,7 +399,7 @@ fn rerun_with_failed_barrier(app: &mut App, arrow: u64) {
         ),
     );
     assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
-    let refusal = Some("Barrier search failed: test TS worker failed");
+    let refusal = Some("test TS worker failed");
     let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
     assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
     assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
@@ -461,8 +461,8 @@ async fn finer_retry_uses_the_failed_barrier_count_after_endpoint_energy_finishe
     assert_eq!(app.xtb_finer_path_images(arrow), Some(21));
     let ui = card::tests::ViewHarness::new().await;
     let retry = ui
-        .activate(app.xtb_reaction_card(arrow), "xtb-ts-rerun")
-        .expect("The reaction card still offers a finer path");
+        .activate(app.predict_inspector(), "xtb-ts-rerun")
+        .expect("Results still offer a finer path");
     let _ = app.update(retry);
     send(
         &mut app,
@@ -479,6 +479,67 @@ async fn finer_retry_uses_the_failed_barrier_count_after_endpoint_energy_finishe
         .unwrap()
         .request;
     assert_eq!(retry.images, 21);
+}
+
+#[tokio::test]
+async fn combined_run_shows_separated_energy_and_failed_barrier_recovery_in_results() {
+    let ui = card::tests::ViewHarness::new().await;
+    // A failed search, and one that stored an unreliable candidate.
+    for stored in [false, true] {
+        let (doc, arrow) = card::tests::claisen();
+        let mut app = reaction_app(doc, arrow);
+        assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
+        calculate(&mut app, arrow);
+        finish_model(&mut app);
+        let run = app.tab.xtb.run.as_ref().unwrap();
+        let serial = run.serial;
+        let done = if stored {
+            let mut report = example_report(run.launch.as_ref().unwrap());
+            let candidate = Arc::get_mut(&mut report).unwrap();
+            candidate.extras.connects = false;
+            candidate.result.status = Status::NotConverged {
+                reason: "saddle refinement did not converge".into(),
+            };
+            Event::Done(Ok(report))
+        } else {
+            Event::Done(Err(state::Failure::Other("test TS worker failed".into())))
+        };
+        send(&mut app, XtbAction::TsEvent(serial, done));
+        finish_fallback_endpoints(&mut app);
+        assert!(!app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+
+        // Results lead, without Edit setup: the separated-species ΔE, then
+        // why the barrier is missing and the ways on.
+        assert!(app.xtb_results_mode(), "{stored}");
+        let texts = ui.inspect(app.predict_inspector()).texts;
+        let has = |wanted: &str| texts.iter().any(|text| text.starts_with(wanted));
+        for wanted in [
+            "ΔE ",
+            "No reliable transition state found.",
+            "Try again with a finer path",
+            "Show what was found",
+        ] {
+            assert!(has(wanted), "{stored}: {wanted} missing from {texts:?}");
+        }
+        assert!(matches!(
+            ui.activate(app.predict_inspector(), "xtb-ts-rerun"),
+            Some(Message::Xtb(XtbAction::Ts(Action::Retry(id, Retry::FinerPath)))) if id == arrow
+        ));
+        assert!(matches!(
+            ui.activate(app.predict_inspector(), "xtb-ts-card-path"),
+            Some(Message::Xtb(XtbAction::Ts(Action::Card(
+                card::Action::ShowPath
+            ))))
+        ));
+
+        // Edit setup stays setup: the outcome is left to Results.
+        send(&mut app, XtbAction::Setup(true));
+        let setup = ui.inspect(app.predict_inspector()).texts;
+        assert!(
+            (setup.iter()).all(|text| text != "No reliable transition state found."),
+            "{stored}: {setup:?}"
+        );
+    }
 }
 
 #[test]

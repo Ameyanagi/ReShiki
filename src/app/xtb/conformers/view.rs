@@ -392,7 +392,8 @@ impl App {
             if stereo_shown && stereo != "—" {
                 name.push_str(&format!(" · Stereo {stereo}"));
             }
-            let unassigned = stereo.contains('?');
+            // A centre whose CIP descriptor could not be read shows as "?".
+            let unassigned = r.undefined().iter().any(|centre| centre.cip.is_none());
             let stereo_cell = toned_text(stereo, tone)
                 .width(Length::Fill)
                 .wrapping(text::Wrapping::WordOrGlyph);

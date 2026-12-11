@@ -111,11 +111,10 @@ impl App {
             })
             .collect();
         let doc = &self.tab.doc;
+        let title = self.xtb_saved_reaction_title(&result, shown.arrow);
         Ok(Source {
-            name: format!(
-                "{} orbitals",
-                self.xtb_saved_reaction_title(&result, shown.arrow)
-            ),
+            subject: format!("{title} · orbitals along the path"),
+            name: format!("{title} orbitals"),
             doc: Document {
                 canvas_theme: doc.canvas_theme,
                 color_theme: doc.color_theme,
@@ -149,7 +148,17 @@ impl App {
             plot.diagram.has_coefficients().then_some((result, plot))
         });
         let doc = &self.tab.doc;
+        let subject = (self.path_animation_result(&animation.link)).map_or_else(
+            || "Reaction path".into(),
+            |result| {
+                format!(
+                    "{} · path animation",
+                    self.xtb_saved_reaction_title(&result, None)
+                )
+            },
+        );
         Ok(Source {
+            subject,
             name: "Reaction path".into(),
             // Frame drawing uses only these document preferences.
             doc: Document {

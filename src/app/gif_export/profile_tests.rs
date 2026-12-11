@@ -8,6 +8,7 @@ fn source() -> Source {
     let timeline = profile_animation::Timeline::new(profile, &[], motion);
     Source {
         name: "Claisen rearrangement".into(),
+        subject: "Claisen rearrangement · energy profile".into(),
         doc,
         model: 0,
         motion: Motion::Profile {

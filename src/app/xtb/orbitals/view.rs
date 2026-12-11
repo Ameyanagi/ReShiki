@@ -151,14 +151,13 @@ impl App {
             .padding([3, 8])
             .width(Length::Fill)
             .checked(on)
-            .style(control(on))
+            .style(row_style(on))
             .on_press_maybe(live.then(|| Action::Choose(choice.column, index).into()));
             list = list.push(self.xtb_tickable(
                 target,
-                format!("xtb-orbital-tick-{}-{index}", choice.column),
-                &name,
+                (format!("xtb-orbital-tick-{}-{index}", choice.column), &name),
                 Pick::Level(choice.column, index),
-                live,
+                (live, on),
                 button,
             ));
         }
@@ -498,31 +497,64 @@ impl App {
         Some((id, column, choice.index, label))
     }
 
-    /// A list row with its tick box: ticked while `pick` is a panel on the
-    /// canvas; ticking places it, clearing removes it.
+    /// A list row with its tick box, highlighted together while `on`: ticked
+    /// while `pick` is a panel on the canvas or waits for its row; ticking
+    /// places it (once its row is computed), clearing removes it. The row's
+    /// button takes [`row_style`].
     pub(super) fn xtb_tickable<'a>(
         &self,
         target: &super::Target,
-        id: String,
-        name: &str,
+        (id, name): (String, &str),
         pick: Pick,
-        live: bool,
+        (live, on): (bool, bool),
         row_button: impl Into<Element<'a, Message>>,
     ) -> Element<'a, Message> {
         let placed = (self.xtb_pick_panel(target, pick))
             .is_some_and(|p| target.panels.contains(&p.figure.orbital));
+        let ticked = placed || self.xtb_pick_queued(target, pick);
+        let can_place =
+            self.xtb_pick_ready(target, pick) || self.xtb_pick_recoverable(target, pick);
         let tick = named_checkbox(
             id,
             format!("{name} on the canvas"),
             "",
-            placed,
-            (live && (placed || self.xtb_pick_ready(target, pick)))
-                .then(|| Action::Panel(pick, !placed).into()),
+            ticked,
+            (live && (ticked || can_place)).then(|| Action::Panel(pick, !ticked).into()),
         );
-        row![tick, row_button.into()]
-            .spacing(4)
-            .align_y(Alignment::Center)
-            .into()
+        container(
+            row![tick, row_button.into()]
+                .spacing(4)
+                .align_y(Alignment::Center),
+        )
+        .padding(iced::Padding::ZERO.left(6))
+        .style(move |theme| {
+            let style = control(on)(theme, iced::widget::button::Status::Active);
+            container::Style {
+                background: style.background,
+                border: style.border,
+                ..Default::default()
+            }
+        })
+        .into()
+    }
+}
+
+/// A row button inside [`App::xtb_tickable`]'s highlight: the row draws
+/// the chosen background, the button its text and hover.
+pub(super) fn row_style(
+    on: bool,
+) -> impl Fn(&Theme, iced::widget::button::Status) -> iced::widget::button::Style {
+    move |theme, status| {
+        let style = control(on)(theme, status);
+        if on {
+            iced::widget::button::Style {
+                background: None,
+                border: iced::Border::default(),
+                ..style
+            }
+        } else {
+            style
+        }
     }
 }
 

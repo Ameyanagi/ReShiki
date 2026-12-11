@@ -317,7 +317,7 @@ pub(super) struct ReactionAnswer<'a> {
     pub(super) presentation: Option<view::Presentation>,
     pub(super) search_energies: Option<(f64, f64)>,
     pub(super) batch: Option<EndpointResult>,
-    batch_refusal: Option<&'a str>,
+    batch_refusal: Option<&'a super::energy::BarrierRefusal>,
     linked: Option<[&'a Arc<CalcResult>; 2]>,
     /// A 2→2 search's barrier from the separated species, for the result
     /// and for each of the linked pair, as the card shows them.
@@ -827,7 +827,7 @@ impl App {
         let barrier_refusal = state
             .barrier
             .then(|| {
-                batch_refusal.map(str::to_owned).or_else(|| {
+                batch_refusal.cloned().or_else(|| {
                     review::barrier_refusal(&plan)
                         .filter(|_| !matches!(plan, Err(TsPlanError::Mismatch(_))))
                 })
@@ -912,7 +912,9 @@ impl App {
         let method = result.map(|result| view::method_name(result));
         let batch_level = batch.as_ref().map(|totals| totals.level.label());
         let reaction_method = batch_level.as_deref().or(method);
-        let previous = live.is_some() && (barrier.is_some() || reaction.is_some());
+        // Edit setup leaves the outcome to Results, which show it.
+        let show_results = !(self.xtb.dock.inspector && self.xtb_results_to_show());
+        let previous = show_results && live.is_some() && (barrier.is_some() || reaction.is_some());
         if previous {
             content = content.push(line("Previous run", Tone::Muted));
         }
@@ -929,7 +931,9 @@ impl App {
             "ΔG",
             reaction_gibbs,
         );
-        content = if let Some((pair, separated)) = linked
+        content = if !show_results {
+            content
+        } else if let Some((pair, separated)) = linked
             .zip(linked_separated)
             .filter(|_| barrier_refusal.is_none())
         {
@@ -944,13 +948,8 @@ impl App {
         } else {
             content.push(
                 row![
-                    container(if let Some(reason) = &barrier_refusal {
-                        let reason = if reason.starts_with("Barrier ") {
-                            reason.clone()
-                        } else {
-                            format!("Barrier not available: {reason}")
-                        };
-                        line(reason, Tone::Muted)
+                    container(if let Some(refusal) = &barrier_refusal {
+                        line(refusal.to_string(), Tone::Muted)
                     } else if let Some((energy, gibbs)) = separated {
                         let complex = unit.format(barrier.unwrap_or_default());
                         let complex = barrier_gibbs.map_or_else(
@@ -1013,7 +1012,7 @@ impl App {
                 ))),
             );
         }
-        if referenced_path || reaction.is_some() {
+        if show_results && (referenced_path || reaction.is_some()) {
             content = content.push(
                 crate::app::widgets::place_button(
                     "xtb-ts-place-energy-profile",
@@ -1027,7 +1026,7 @@ impl App {
                 ),
             );
         }
-        if let Some(failed) = refine_failed {
+        if let Some(failed) = refine_failed.filter(|_| show_results) {
             let (reason, detail) = failed.explain(self.xtb_can_retry(failed));
             content = content
                 .push(line(
@@ -1039,7 +1038,9 @@ impl App {
                     Tone::Muted,
                 ));
         }
-        if let Some(failed) = failed {
+        if !show_results {
+            // Results lead with the outcome and its recovery.
+        } else if let Some(failed) = failed {
             content = content.push(self.xtb_reaction_failure(failed, result, arrow, idle));
         } else if let Some(summary) = presentation.as_ref().and_then(|p| p.path_summary.as_ref()) {
             content = content.push(line(summary.clone(), Tone::Muted));
@@ -1049,7 +1050,7 @@ impl App {
             content = content
                 .push(line("No reliable transition state found.", Tone::Warning))
                 .push(
-                    (barrier_refusal.as_ref() != Some(reason))
+                    (barrier_refusal.as_ref().map(|r| r.reason()) != Some(reason.as_str()))
                         .then(|| line(reason.clone(), Tone::Muted)),
                 )
                 .push(xtb::available().then(|| {
@@ -1083,7 +1084,7 @@ impl App {
         {
             content = content.push(line(warning.clone(), Tone::Warning));
         }
-        if barrier.is_some() || reaction.is_some() {
+        if show_results && (barrier.is_some() || reaction.is_some()) {
             let (plotted, product) = diagram(&answer, barrier);
             content = content.push(
                 canvas(EnergyDiagram {
@@ -1098,7 +1099,7 @@ impl App {
         }
         if let Some(verification) = presentation
             .as_ref()
-            .filter(|_| barrier.is_some() && linked.is_none())
+            .filter(|_| show_results && barrier.is_some() && linked.is_none())
         {
             let copy = format!("{} {}", verification.method, verification.verification);
             content = content.push(
@@ -1310,28 +1311,57 @@ impl App {
             && !self.ts_review_open()
     }
 
-    /// A failed search's recovery, for Results to lead with: the dock shows
-    /// its diagnosis, Setup stays hidden.
+    /// A failed or unreliable barrier search of `arrow`, for Results to lead
+    /// with: why, unless the palette's failure card says it, and the way on.
+    /// A stored candidate's shows over its separated-species reaction energy.
     pub(in crate::app::xtb) fn xtb_reaction_recovery(
         &self,
         arrow: u64,
     ) -> Option<Element<'_, Message>> {
-        self.xtb_ts_failure(arrow)
-            .filter(|failed| {
-                xtb::available()
-                    && failed
-                        .ts()
-                        .is_some_and(|request| request.refined_from().is_none())
-            })
-            .map(|_| {
-                failure_actions(
-                    self,
-                    view::Recovery::FinerPath,
-                    arrow,
-                    self.xtb_reaction_idle(),
-                    false,
-                )
-            })
+        if !xtb::available() {
+            return None;
+        }
+        let idle = self.xtb_reaction_idle();
+        let palette = &self.tab.xtb.palette;
+        let energy_shown = palette.view == xtb::results::View::Reaction
+            && palette
+                .reaction_energy
+                .is_some_and(|(shown, _)| shown == arrow);
+        let failed = self
+            .xtb_ts_failure(arrow)
+            .filter(|failed| (failed.ts()).is_some_and(|request| request.refined_from().is_none()));
+        let (reason, actions) = if let Some(failed) = failed {
+            let (reason, detail) = failed.explain(self.xtb_can_retry(failed));
+            let actions = failure_actions(self, view::Recovery::FinerPath, arrow, idle, false);
+            (if detail.is_empty() { reason } else { detail }, actions)
+        } else {
+            let answer = self.xtb_resolve_reaction(&self.tab.doc, arrow, None);
+            let presentation = answer.presentation.filter(|_| energy_shown)?;
+            let reason = presentation.reason?;
+            let recovery = presentation.recovery;
+            let actions = failure_actions(
+                self,
+                recovery,
+                arrow,
+                idle && (recovery != view::Recovery::ShowWhere || !answer.stale),
+                answer.result.is_some_and(|r| view::has_reached_endpoint(r)),
+            );
+            (reason, actions)
+        };
+        let explained = !energy_shown && self.xtb_palette_failure(Some(arrow)).is_some();
+        Some(
+            column![]
+                .push((!explained).then(|| {
+                    column![
+                        line("No reliable transition state found.", Tone::Warning),
+                        line(reason, Tone::Muted),
+                    ]
+                    .spacing(2)
+                }))
+                .push(actions)
+                .spacing(5)
+                .into(),
+        )
     }
 
     /// A running search's steps, atom matching, or a review to answer.

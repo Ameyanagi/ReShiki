@@ -25,20 +25,29 @@ pub(super) use reshiki::xtb_data::method_without_optimizer;
 /// Shown under the xTB headline.
 pub(crate) const LIMITATIONS: &str = "Semi-empirical: geometries good, frequencies approximate, orbitals qualitative (minimal basis).";
 
+/// A result's method caveat for the results headline.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Caveat {
+    /// xTB's standing caveat, which waits behind the "i" badge.
+    Standing(&'static str),
+    /// Where an ML potential's properties came from, which stays in view.
+    Provenance(String),
+}
+
 /// Method-appropriate caveat shown under the results headline.
-pub(crate) fn limitations(result: &CalcResult) -> String {
+pub(crate) fn limitations(result: &CalcResult) -> Caveat {
     if let Settings::Xtb(settings) = &result.settings
         && settings.method == qcdata::XtbMethod::Mlip
     {
-        return match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
+        return Caveat::Provenance(match settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
             Some(ep) => format!(
                 "ML potential: energy, gradients, frequencies and IR are from the ML weights. Orbitals, Mulliken charges, dipole and bond orders are from single-point {} (ML energy kept).",
                 ep.label()
             ),
             None => "ML potential: energy, gradients, frequencies and IR are from the ML weights (enable hybrid xTB in Settings for orbitals, Mulliken charges and bond orders).".into(),
-        };
+        });
     }
-    LIMITATIONS.to_owned()
+    Caveat::Standing(LIMITATIONS)
 }
 /// The gap under which the electronic structure counts as near-degenerate.
 const NEAR_DEGENERATE_EV: f64 = 0.1;
@@ -485,6 +494,8 @@ pub(crate) fn step_positions(
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SummaryRow {
     pub label: String,
+    /// The label copying and saving use, where the table's is shortened.
+    pub full_label: Option<&'static str>,
     pub value: String,
     pub secondary: Option<String>,
     pub numeric: bool,
@@ -494,6 +505,7 @@ impl SummaryRow {
     fn number(label: impl Into<String>, value: String) -> Self {
         Self {
             label: label.into(),
+            full_label: None,
             value,
             secondary: None,
             numeric: true,
@@ -520,13 +532,16 @@ impl SummaryRow {
 pub(super) fn key_numbers(result: &CalcResult, info: Option<&RunInfo>) -> Vec<SummaryRow> {
     let mut numbers = Vec::new();
     if let Some(energy) = result.energy_hartree {
-        numbers.push(SummaryRow::number(
-            "Energy",
-            format!("{} Eh", signed(energy, 6)),
-        ));
+        numbers.push(SummaryRow {
+            full_label: Some("Total energy"),
+            ..SummaryRow::number("Energy", format!("{} Eh", signed(energy, 6)))
+        });
     }
     if let Some(gap) = gap_ev(result, info) {
-        numbers.push(SummaryRow::number("Gap", format!("{gap:.2} eV")));
+        numbers.push(SummaryRow {
+            full_label: Some("HOMO–LUMO gap"),
+            ..SummaryRow::number("Gap", format!("{gap:.2} eV"))
+        });
     }
     if let Some(dipole) = result.dipole_e_bohr {
         let debye = dipole.iter().map(|x| x * x).sum::<f64>().sqrt() * DEBYE_PER_E_BOHR;
@@ -546,11 +561,7 @@ pub(crate) fn summary_rows(
         .into_iter()
         .chain(summary_grid_rows(result, input, output))
         .map(|row| {
-            let label = match row.label.as_str() {
-                "Energy" => "Total energy".into(),
-                "Gap" => "HOMO–LUMO gap".into(),
-                _ => row.label.clone(),
-            };
+            let label = row.full_label.map_or_else(|| row.label.clone(), Into::into);
             (label, row.joined())
         })
         .collect();

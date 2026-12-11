@@ -73,6 +73,31 @@ pub(super) struct State {
 }
 
 impl State {
+    /// While fewer labels show than `figure` allows: how many show, then
+    /// how many are hidden by hand and how many the layout left out.
+    fn label_note(&self, figure: &IrFigure) -> Option<String> {
+        let hidden = (self.peaks.iter())
+            .filter(|(key, _)| figure.hidden_labels.contains(key))
+            .count();
+        let shown = self.peaks.len() - hidden;
+        let limit = usize::from(figure.labels);
+        if shown >= limit {
+            return None;
+        }
+        let reasons: Vec<_> = [
+            (hidden, "hidden"),
+            (limit.saturating_sub(self.peaks.len()), "weak or crowded"),
+        ]
+        .into_iter()
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, why)| format!("{count} {why}"))
+        .collect();
+        Some(format!(
+            "{shown} of up to {limit} labeled ({})",
+            reasons.join(", ")
+        ))
+    }
+
     fn new(
         target: Target,
         figure: &IrFigure,

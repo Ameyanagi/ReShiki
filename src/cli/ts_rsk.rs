@@ -345,8 +345,8 @@ fn calculate(
             None => Some(reviewed.species),
         }
     } else {
-        if let Some(reason) = reviewed.barrier_refusal {
-            warn(diagnostics, reason);
+        if let Some(refusal) = reviewed.barrier_refusal {
+            warn(diagnostics, refusal.reason());
         }
         Some(reviewed.species)
     };

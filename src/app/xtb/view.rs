@@ -167,7 +167,7 @@ impl App {
     /// Whether the inspector dock has a result, failure or path to show.
     /// A molecule run's or scheme's progress, a cycle's setup error and a
     /// search the dock does not follow show in Setup instead.
-    fn xtb_results_to_show(&self) -> bool {
+    pub(in crate::app::xtb) fn xtb_results_to_show(&self) -> bool {
         #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
         let scanning = self.tab.xtb.scan.is_some();
         #[cfg(not(all(not(target_arch = "wasm32"), feature = "xtb")))]

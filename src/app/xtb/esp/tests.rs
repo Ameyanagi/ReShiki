@@ -375,7 +375,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     invalid.computed = None;
     assert!(invalid.validate().is_err());
     let svg = reshiki::scene::svg(&reopened);
-    assert!(svg.contains("0 kcal/mol"));
+    assert!(svg.contains(" kcal/mol"));
 
     let _ = app.update(Message::Cube(cube::Action::Edit(
         0,
@@ -492,7 +492,7 @@ async fn reopens_the_surface_and_panel_pictures_before_rebuilding_the_same_field
         .count();
     assert_eq!(pictures, 2);
     let svg = reshiki::scene::svg(doc);
-    assert!(svg.contains("0 kcal/mol") && svg.contains("Electron density"));
+    assert!(svg.contains(" kcal/mol") && svg.contains("Electron density"));
     assert!(!reopened.dirty());
     let saved_before_rebuild = doc.current();
     let mut earlier = doc.clone();
@@ -729,7 +729,7 @@ fn missing_results_or_rows_keep_the_picture_and_explain_why_it_cannot_rebuild() 
             expected,
         );
         assert!(reopened.xtb_esp_rebuild_controls(0).is_some());
-        assert!(reshiki::scene::svg(&reopened.tab.doc).contains("0 kcal/mol"));
+        assert!(reshiki::scene::svg(&reopened.tab.doc).contains(" kcal/mol"));
     }
 }
 
@@ -796,11 +796,11 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
 fn legends_use_the_field_units_and_cancel_stops_a_job() {
     assert_eq!(
         esp_labels(0.049, EspUnits::KcalPerMol),
-        ["−30.7", "0 kcal/mol", "+30.7"]
+        ["−30.7", "0", "+30.7 kcal/mol"]
     );
     assert_eq!(
         esp_labels(0.049, EspUnits::Atomic),
-        ["−0.049", "0 a.u.", "+0.049"]
+        ["−0.049", "0", "+0.049 a.u."]
     );
 
     let mut app = summary();

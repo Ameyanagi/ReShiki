@@ -80,22 +80,12 @@ impl App {
             self.xtb_shown()
                 .and_then(|s| s.atoms.iter().flatten().next().copied()),
         ) else {
-            self.status = if for_selection
-                && target.problem.is_none()
-                && super::super::available()
-                && self
-                    .xtb_orbital_stored()
-                    .is_some_and(|(_, stored)| matches!(stored.result.settings, Settings::Xtb(_)))
-                && target
-                    .columns
-                    .get(self.xtb_orbital_choice(&target).column)
-                    .is_some_and(|column| column.homo().is_some() && column.lumo().is_some())
-            {
-                "The orbitals are loading; try again".into()
+            if self.xtb_frontier_recoverable(&target) {
+                self.xtb_orbital_queue(&target, &[], true);
             } else {
-                "The frontier orbitals are not ready".into()
-            };
-            self.error = false;
+                self.status = "The frontier orbitals are not ready".into();
+                self.error = false;
+            }
             return;
         };
         let choice = self.xtb_orbital_choice(&target);

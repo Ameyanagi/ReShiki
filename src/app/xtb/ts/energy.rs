@@ -17,6 +17,7 @@ pub(in crate::app::xtb) use reshiki::reaction_energy::scheme_reusable;
 use reshiki::reaction_energy::{Batch, StartError, Step, StopReason, Totals};
 pub(in crate::app::xtb) use reshiki::reaction_energy::{Input, scheme_reusable_with_mlip};
 use reshiki::reaction_energy::{saved_reactants, separated_barrier};
+pub(in crate::app::xtb) use reshiki::reactions::review::sheet::BarrierRefusal;
 use reshiki::science;
 pub(in crate::app::xtb) use reshiki::xtb_data::species::Species;
 use std::sync::{Arc, Weak};
@@ -30,7 +31,7 @@ pub(in crate::app::xtb) struct State {
 
 struct ActiveBatch {
     terms: Batch,
-    barrier_refusal: Option<String>,
+    barrier_refusal: Option<BarrierRefusal>,
     unverified_searches: Vec<Weak<CalcResult>>,
     active: Option<u64>,
     review: bool,
@@ -46,7 +47,7 @@ pub(in crate::app::xtb) type ReactantFrame = (Arc<reshiki::qcdata::Frame>, Vec<O
 
 struct Summary {
     terms: Batch,
-    barrier_refusal: Option<String>,
+    barrier_refusal: Option<BarrierRefusal>,
     preceding_ts: Vec<Weak<CalcResult>>,
 }
 
@@ -213,7 +214,7 @@ impl App {
         arrow: u64,
         species: Vec<Species>,
         task: CalcTask,
-        barrier_refusal: Option<String>,
+        barrier_refusal: Option<BarrierRefusal>,
     ) -> Task<Message> {
         let level = self.xtb_level();
         self.xtb_reaction_energy_begin_at_level(
@@ -231,7 +232,7 @@ impl App {
         arrow: u64,
         species: Vec<Species>,
         task: CalcTask,
-        barrier_refusal: Option<String>,
+        barrier_refusal: Option<BarrierRefusal>,
         level: Level,
         (unverified_search, then): (Option<Arc<CalcResult>>, Option<Then>),
     ) -> Task<Message> {
@@ -439,7 +440,10 @@ impl App {
         newer_ts: Option<&Arc<CalcResult>>,
     ) -> (Option<Totals>, Option<&str>) {
         let (result, refusal, _) = self.xtb_endpoint_result(&self.tab.doc, arrow, newer_ts, None);
-        (result.map(|result| result.totals), refusal)
+        (
+            result.map(|result| result.totals),
+            refusal.map(BarrierRefusal::reason),
+        )
     }
 
     /// The energies a card can show for `arrow`, one per level, the one at
@@ -589,7 +593,11 @@ impl App {
         arrow: u64,
         newer_ts: Option<&Arc<CalcResult>>,
         finishing_serial: Option<u64>,
-    ) -> (Option<EndpointResult>, Option<&'a str>, Vec<Level>) {
+    ) -> (
+        Option<EndpointResult>,
+        Option<&'a BarrierRefusal>,
+        Vec<Level>,
+    ) {
         let state = &self.tab.xtb.energy_state;
         let mut candidates = self.xtb_energy_candidates(doc, arrow, newer_ts).into_iter();
         let shown = candidates.next();
@@ -608,8 +616,8 @@ impl App {
             .as_ref()
             .filter(|batch| batch.terms.arrow() == arrow && batch.terms.is_current(doc))
         {
-            Some(batch) => batch.barrier_refusal.as_deref(),
-            None => summary.and_then(|summary| summary.barrier_refusal.as_deref()),
+            Some(batch) => batch.barrier_refusal.as_ref(),
+            None => summary.and_then(|summary| summary.barrier_refusal.as_ref()),
         };
         (result, refusal, others)
     }

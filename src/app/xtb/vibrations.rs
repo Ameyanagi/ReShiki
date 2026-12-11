@@ -100,6 +100,9 @@ pub(crate) struct State {
     pub y: YAxis,
     pub from: String,
     pub to: String,
+    /// `to` still follows the shown result: 400 cm⁻¹, or lower to reach its
+    /// strongest mode. Typing a value keeps it.
+    auto_to: bool,
     pub shape: BandShape,
     pub fwhm: f32,
     pub scale: String,
@@ -133,6 +136,7 @@ impl Default for State {
             y: YAxis::Transmittance,
             from: "4000".into(),
             to: "400".into(),
+            auto_to: true,
             shape: BandShape::Lorentzian,
             fwhm: 20.,
             scale: "1.000".into(),
@@ -267,6 +271,14 @@ impl State {
             .as_ref()
             .is_some_and(|r| is(&r.result, result))
     }
+}
+
+/// A range end that shows `frequency`, on the clean 50 cm⁻¹ step below it
+/// (`below`) or above it.
+pub(super) fn range_end(frequency: f64, below: bool) -> String {
+    let steps = frequency / 50.;
+    let end = if below { steps.floor() } else { steps.ceil() } * 50.;
+    format!("{:.0}", end.clamp(0., 10_000.))
 }
 
 fn typed(text: &str) -> Option<f64> {
@@ -502,7 +514,14 @@ impl App {
                     .collect()
             })
             .collect();
+        let frequency = *result.vibrations.as_ref()?.frequencies_cm1.get(key.mode)?;
+        let frequency = if frequency < 0. {
+            format!("{:.0}i cm⁻¹", -frequency)
+        } else {
+            format!("{frequency:.0} cm⁻¹")
+        };
         Some(Source {
+            subject: format!("{name} · Mode {} ({frequency})", key.mode + 1),
             name: format!("{name}-mode-{}", animation.key.mode + 1),
             doc: animation.doc.clone(),
             model: animation.model,
@@ -820,7 +839,10 @@ impl App {
             Action::Shape(shape) => settings.shape = shape,
             Action::Y(y) => settings.y = y,
             Action::From(value) => settings.from = value,
-            Action::To(value) => settings.to = value,
+            Action::To(value) => {
+                settings.to = value;
+                settings.auto_to = false;
+            }
             Action::Fwhm(value) => settings.fwhm = value,
             Action::Scale(value) => settings.scale = value,
             Action::PlaceSpectrum => {
@@ -946,6 +968,20 @@ impl App {
         settings
             .selections
             .retain(|entry| entry.result.strong_count() > 0);
+        let strongest = result.vibrations.as_ref().and_then(|vibrations| {
+            mode_list::order(vibrations, Sort::Intensity)
+                .first()
+                .and_then(|&mode| Some((mode, *vibrations.frequencies_cm1.get(mode)?)))
+        });
+        // The default range reaches down to the strongest mode, so its marker
+        // shows when it plays first.
+        if settings.auto_to {
+            let scaled = strongest.map(|(_, frequency)| frequency * settings.scale().unwrap_or(1.));
+            settings.to = match scaled.filter(|f| (0. ..400.).contains(f)) {
+                Some(frequency) => range_end(frequency, true),
+                None => "400".into(),
+            };
+        }
         let (mode, playing) = if let Some(index) = settings
             .selections
             .iter()
@@ -954,11 +990,7 @@ impl App {
             let selected = settings.selections.swap_remove(index);
             (selected.mode, selected.playing)
         } else {
-            let Some(mode) = result.vibrations.as_ref().and_then(|vibrations| {
-                mode_list::order(vibrations, Sort::Intensity)
-                    .first()
-                    .copied()
-            }) else {
+            let Some((mode, _)) = strongest else {
                 return;
             };
             (mode, false)

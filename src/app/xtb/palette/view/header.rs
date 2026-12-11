@@ -49,7 +49,7 @@ fn result_tabs(views: Vec<View>, view: View) -> Element<'static, Message> {
 /// behind a small "i" badge, which Tab reaches and Enter opens.
 pub(super) fn subtitle<'a>(
     shown: &Shown<'_>,
-    caveat: Option<String>,
+    caveat: Option<&'static str>,
     open: bool,
 ) -> Element<'a, Message> {
     let headline = text(results::headline(&shown.stored.result, shown.frame))
@@ -79,12 +79,12 @@ pub(super) fn subtitle<'a>(
             .width(16)
             .height(16)
             .padding(1)
-            .value(caveat.clone())
+            .value(caveat)
             .expanded(open)
             .style(|_, _| button::Style::default())
             .on_press(Action::Details((!open).then_some(Details::Limitations)).into());
             let popup = open.then(|| {
-                container(text(caveat.clone()).size(12))
+                container(text(caveat).size(12))
                     .width(260)
                     .padding(10)
                     .style(crate::app::color_popover::surface)

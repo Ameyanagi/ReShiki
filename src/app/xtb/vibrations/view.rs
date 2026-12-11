@@ -89,6 +89,17 @@ impl App {
         });
         let spectrum = Spectrum::new(result, settings, selected);
         let spectrum_controls = spectrum_controls(settings, spectrum.data.can_plot());
+        // One click widens the range to the selected mode the arrow points to.
+        let reveal = spectrum.outside.map(|frequency| {
+            let below = frequency < spectrum.data.low;
+            let end = super::range_end(frequency, below);
+            let label = format!("Extend to {end} cm⁻¹");
+            let action = if below { Action::To } else { Action::From };
+            accessible_command("xtb-ir-reveal-mode", label.clone(), label)
+                .padding([2, 6])
+                .style(iced::widget::button::text)
+                .on_press(action(end).into())
+        });
         let chart = canvas(spectrum).width(Length::Fill);
         if inspector {
             // The mode moves on the canvas; the box shows it here as well,
@@ -104,6 +115,7 @@ impl App {
             return body
                 .push(left)
                 .push(chart.height(CHART_HEIGHT))
+                .push(reveal)
                 .push(spectrum_controls)
                 .extend(model)
                 .into();
@@ -113,7 +125,7 @@ impl App {
         body.push(
             row![
                 left,
-                container(chart.height(DOCK_CHART_HEIGHT))
+                container(column![chart.height(DOCK_CHART_HEIGHT)].push(reveal))
                     .width(Length::Fill)
                     .max_width(CHART_WIDTH),
                 container(spectrum_controls).width(SPECTRUM_CONTROLS_WIDTH),
@@ -794,6 +806,9 @@ struct Spectrum {
     right: f32,
     /// The selected mode's scaled frequency when it is in the visible range.
     selected: Option<f64>,
+    /// The selected real mode's scaled frequency when the range leaves it
+    /// out: an arrow at that edge points to it.
+    outside: Option<f64>,
     imaginary_selected: bool,
 }
 
@@ -811,7 +826,12 @@ impl Spectrum {
             .as_ref()
             .and_then(|vibrations| vibrations.frequencies_cm1.get(selected))
             .copied();
-        let selected = frequency.map(|f| f * scale).filter(|f| data.contains(*f));
+        let scaled = frequency.map(|f| f * scale).filter(|f| *f > 0.);
+        let (selected, outside) = match scaled {
+            Some(f) if data.contains(f) => (Some(f), None),
+            _ if !data.can_plot() => (None, None),
+            outside => (None, outside),
+        };
         let half_label = |value| text_extent(&format!("{value:.0}"), CHART_FONT_SIZE) / 2. + 2.;
         let ticks = data.ticks();
         let left = Self::LEFT.max(ticks.first().copied().map_or(0., half_label));
@@ -821,6 +841,7 @@ impl Spectrum {
             left,
             right,
             selected,
+            outside,
             imaginary_selected: frequency.is_some_and(|f| f < 0.),
         }
     }
@@ -1057,6 +1078,26 @@ impl canvas::Program<Message> for Spectrum {
                 // The leader already identifies the peak at this position.
                 placed.push((x, x));
             }
+        }
+        // Wavenumber falls to the right: a lower mode is past the right edge.
+        if let Some(frequency) = self.outside {
+            let below = frequency < self.data.low;
+            let label = if below {
+                format!("{frequency:.0} cm⁻¹ ▸")
+            } else {
+                format!("◂ {frequency:.0} cm⁻¹")
+            };
+            let left = if below {
+                plot.x + width - extent(&label)
+            } else {
+                plot.x
+            };
+            frame.fill_text(small(
+                label,
+                Point::new(left.max(0.), plot.y - 14.),
+                accent,
+                iced::alignment::Horizontal::Left,
+            ));
         }
         if self.imaginary_selected {
             let note = "imaginary mode: not plotted";

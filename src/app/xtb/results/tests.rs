@@ -1149,7 +1149,7 @@ fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
     let mut res = optimized(false);
     assert_eq!(title(None), "Results");
     assert_eq!(title(Some("HCN -> HNC")), "Results · HCN -> HNC");
-    assert_eq!(limitations(&res), LIMITATIONS);
+    assert_eq!(limitations(&res), Caveat::Standing(LIMITATIONS));
 
     if let Settings::Xtb(settings) = &mut res.settings {
         settings.method = qcdata::XtbMethod::Mlip;
@@ -1161,7 +1161,9 @@ fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
             electronic_properties: None,
         }));
     }
-    let plain = limitations(&res);
+    let Caveat::Provenance(plain) = limitations(&res) else {
+        panic!("an ML potential names its sources");
+    };
     assert!(plain.contains("ML potential"), "{plain}");
     assert!(plain.contains("enable hybrid xTB"), "{plain}");
 
@@ -1170,7 +1172,9 @@ fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
     {
         mlip.electronic_properties = Some(qcdata::XtbMethod::Gfn2Xtb);
     }
-    let hybrid = limitations(&res);
+    let Caveat::Provenance(hybrid) = limitations(&res) else {
+        panic!("an ML potential names its sources");
+    };
     assert!(hybrid.contains("GFN2-xTB"), "{hybrid}");
     assert!(hybrid.contains("ML energy kept"), "{hybrid}");
 

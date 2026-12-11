@@ -516,6 +516,7 @@ impl App {
         );
         Some(Source {
             name: "energy-profile".into(),
+            subject: format!("Energy profile · {motion}"),
             doc: self.tab.doc.clone(),
             model: 0,
             motion: ExportMotion::Profile {

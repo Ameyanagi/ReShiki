@@ -315,11 +315,8 @@ impl App {
             content = content.push(line(free_energy, Tone::Muted));
         }
         if dialog.mode == Mode::Energy {
-            if let Some(reason) = barrier_refusal {
-                content = content.push(line(
-                    format!("Barrier not available: {reason}"),
-                    Tone::Muted,
-                ));
+            if let Some(refusal) = barrier_refusal {
+                content = content.push(line(refusal.to_string(), Tone::Muted));
             } else if let Mapping::Failed(reason) = &dialog.mapping {
                 content = content.push(line(reason, Tone::Muted));
             } else if let Err(reason) = &dialog.changes

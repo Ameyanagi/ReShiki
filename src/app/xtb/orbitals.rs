@@ -112,6 +112,18 @@ pub(crate) enum Pick {
 /// The coefficient row of an orbital to keep with stored result `.0`.
 type Pin = (usize, Spin, u32);
 
+/// Placements waiting for rows of result `key` this session lacks: list
+/// ticks and Place HOMO + LUMO (`panels`), and Place MO diagram.
+#[derive(Clone, Debug, PartialEq)]
+struct Queued {
+    key: String,
+    panels: Vec<Pick>,
+    diagram: bool,
+    /// A recomputation asked for these rows; one already running may not
+    /// have.
+    asked: bool,
+}
+
 /// Built meshes in a message; debug output shows their size only.
 #[derive(Clone)]
 pub(crate) struct Meshes(pub Arc<[Mesh; 2]>);
@@ -191,6 +203,7 @@ pub(crate) struct Orbitals {
     /// Orbitals the worker recomputed, by result key.
     computed: Vec<(String, Arc<qcdata::Orbitals>)>,
     computing: Option<Computing>,
+    queued: Option<Queued>,
     /// The mesh being built, by registry key, and meshes that failed.
     building: Option<u64>,
     failed: Vec<(u64, String)>,
@@ -224,6 +237,7 @@ impl Default for Orbitals {
             pending_pictures: vec![],
             computed: vec![],
             computing: None,
+            queued: None,
             building: None,
             failed: vec![],
             errors: vec![],
@@ -317,6 +331,7 @@ struct Synced {
     look: Look,
     building: Option<u64>,
     computing: bool,
+    queued: Option<Queued>,
     /// Recomputed row sets by result and row count.
     computed: Vec<(String, usize)>,
     counts: [usize; 2],
@@ -597,6 +612,7 @@ impl App {
             look: state.look,
             building: state.building,
             computing: state.computing.is_some(),
+            queued: state.queued.clone(),
             computed: state
                 .computed
                 .iter()
@@ -686,6 +702,25 @@ impl App {
             .collect();
         let state = &self.tab.xtb.orbitals;
         let mut recompute = self.xtb_mo_recompute();
+        let mut asked = false;
+        // Placements queued for rows of the shown result; the recomputation
+        // always brings the frontier a diagram needs.
+        if recompute.is_none()
+            && state.computing.is_none()
+            && let Some(queued) = &state.queued
+            && let Some((_, stored)) = self.xtb_orbital_stored()
+            && science::result_key(&stored.result) == queued.key
+            && let Some(frame) = self.tab.doc.science.frame(&stored.result.frame)
+        {
+            let rows = (queued.panels.iter())
+                .filter_map(|pick| match pick {
+                    Pick::Level(_, index) => Some(*index as u32),
+                    Pick::Ibo(_) => None,
+                })
+                .collect();
+            recompute = Some((stored.result.clone(), frame.clone(), rows));
+            asked = true;
+        }
         let mut build = None;
         let mut failed = vec![];
         // Results whose placed localized orbitals wait for localizing.
@@ -809,6 +844,9 @@ impl App {
         }
         if let Some((result, frame, rows)) = recompute {
             tasks.push(self.xtb_orbitals_recompute(result, frame, rows));
+            if let Some(queued) = self.tab.xtb.orbitals.queued.as_mut().filter(|_| asked) {
+                queued.asked = true;
+            }
         }
         Task::batch(tasks)
     }
@@ -911,13 +949,15 @@ impl App {
                         // Linked pictures use these cached rows for drawing. Save-time
                         // snapshots keep their appearance without another history edit.
                         self.xtb_mo_finish_pictures(&key);
+                        self.xtb_orbital_finish_queued(&key);
                     }
                     Err(error) => {
                         let waiting = state.pending_pictures.len();
                         state
                             .pending_pictures
                             .retain(|p| p.picture.figure.orbital.result != key);
-                        if waiting != state.pending_pictures.len() {
+                        let queued = state.queued.take_if(|q| q.key == key).is_some();
+                        if waiting != state.pending_pictures.len() || queued {
                             self.status = "Could not compute the orbital".into();
                             self.error = true;
                         }
@@ -1037,7 +1077,12 @@ impl App {
                 match (on, at) {
                     (true, None) => self.xtb_orbital_add_panels(&[pick]),
                     (false, Some((model, at))) => self.xtb_orbital_remove_panels(model, Some(at)),
-                    _ => {}
+                    (false, None) => {
+                        if let Some(queued) = &mut self.tab.xtb.orbitals.queued {
+                            queued.panels.retain(|&queued| queued != pick);
+                        }
+                    }
+                    (true, Some(_)) => {}
                 }
             }
             Action::PlaceFrontier => {
@@ -1233,6 +1278,17 @@ impl App {
         let Some(model) = target.model else {
             return;
         };
+        // Rows the session lacks come first; the panels follow them.
+        if picks
+            .iter()
+            .any(|&pick| !self.xtb_pick_ready(&target, pick))
+            && picks
+                .iter()
+                .all(|&pick| self.xtb_pick_recoverable(&target, pick))
+        {
+            self.xtb_orbital_queue(&target, picks, false);
+            return;
+        }
         let mut panels: Vec<Panel> = vec![];
         for panel in picks
             .iter()
@@ -1268,7 +1324,83 @@ impl App {
             show_in_3d(doc, model);
         }) {
             self.status = status;
+            self.reveal_model_panels(model);
         }
+    }
+
+    /// Wait for the rows of `target`'s result: `panels` and the MO
+    /// diagram then place as if they had been at hand.
+    fn xtb_orbital_queue(&mut self, target: &Target, panels: &[Pick], diagram: bool) {
+        let queued = &mut self.tab.xtb.orbitals.queued;
+        let queued = match queued {
+            Some(queued) if queued.key == target.key => queued,
+            _ => queued.insert(Queued {
+                key: target.key.clone(),
+                panels: vec![],
+                diagram: false,
+                asked: false,
+            }),
+        };
+        for &pick in panels {
+            if !queued.panels.contains(&pick) {
+                queued.panels.push(pick);
+            }
+        }
+        queued.diagram |= diagram;
+        self.status = "Computing the orbitals to place…".into();
+        self.error = false;
+    }
+
+    /// Place what waited for `key`'s rows, each as its own Undo step. Rows
+    /// another recomputation left out wait for their own; rows missing
+    /// after it report instead.
+    fn xtb_orbital_finish_queued(&mut self, key: &str) {
+        let Some(queued) = self.tab.xtb.orbitals.queued.take_if(|q| q.key == key) else {
+            return;
+        };
+        let Some(target) = self.xtb_orbital_target().filter(|t| t.key == key) else {
+            return;
+        };
+        let ready = (queued.panels.iter()).all(|&pick| self.xtb_pick_ready(&target, pick))
+            && (!queued.diagram || self.xtb_orbital_frontier(&target).is_some());
+        if !ready {
+            if queued.asked {
+                self.status = "Could not compute the orbital".into();
+                self.error = true;
+            } else {
+                self.tab.xtb.orbitals.queued = Some(queued);
+            }
+            return;
+        }
+        if queued.diagram {
+            self.xtb_mo_place(false);
+        }
+        if !queued.panels.is_empty() {
+            self.xtb_orbital_add_panels(&queued.panels);
+        }
+    }
+
+    /// Whether `pick` is queued for the canvas, its rows still computing.
+    pub(super) fn xtb_pick_queued(&self, target: &Target, pick: Pick) -> bool {
+        (self.tab.xtb.orbitals.queued.as_ref())
+            .is_some_and(|q| q.key == target.key && q.panels.contains(&pick))
+    }
+
+    /// The shown xTB result can recompute the rows of `pick` this session
+    /// lacks: a canonical level, not a localized orbital.
+    pub(super) fn xtb_pick_recoverable(&self, target: &Target, pick: Pick) -> bool {
+        matches!(pick, Pick::Level(..)) && self.xtb_rows_recoverable(target)
+    }
+
+    fn xtb_rows_recoverable(&self, target: &Target) -> bool {
+        target.problem.is_none()
+            && super::available()
+            && !(self.tab.xtb.orbitals.errors.iter()).any(|(k, _)| *k == target.key)
+            && self.xtb_orbital_stored().is_some_and(|(_, stored)| {
+                matches!(stored.result.settings, Settings::Xtb(_))
+                    && science::result_key(&stored.result) == target.key
+                    && self.tab.doc.science.frame(&stored.result.frame).is_some()
+            })
     }
 
     /// Remove panel `panel` of model `model`, or (None) all its orbital
@@ -1357,10 +1489,20 @@ impl App {
             .ok()
     }
 
-    /// The MO diagram and the HOMO + LUMO panels can be made now; Results
-    /// and Add's "From calculations" both ask this.
+    /// The MO diagram and the HOMO + LUMO panels can be placed: their rows
+    /// are at hand or recompute first. Results and Add's "From
+    /// calculations" both ask this.
     pub(in crate::app::xtb) fn xtb_orbital_frontier_ready(&self, target: &Target) -> bool {
-        target.problem.is_none() && self.xtb_orbital_frontier(target).is_some()
+        target.problem.is_none()
+            && (self.xtb_orbital_frontier(target).is_some()
+                || self.xtb_frontier_recoverable(target))
+    }
+
+    /// The chosen column has a HOMO and a LUMO whose rows can recompute.
+    pub(super) fn xtb_frontier_recoverable(&self, target: &Target) -> bool {
+        (target.columns.get(self.xtb_orbital_choice(target).column))
+            .is_some_and(|column| column.homo().is_some() && column.lumo().is_some())
+            && self.xtb_rows_recoverable(target)
     }
 
     /// Place HOMO + LUMO would add a panel: ready, and not both on the model.

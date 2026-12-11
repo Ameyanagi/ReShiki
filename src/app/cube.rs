@@ -5,7 +5,7 @@ use super::{
     document_tab::{DocumentTab, TabId},
 };
 use iced::widget::{Space, column, container, pick_list, row, slider, text};
-use iced::{Color, Element, Length, Task};
+use iced::{Alignment, Color, Element, Length, Task};
 use reshiki::document::Document;
 use reshiki::models3d::{
     self, Display,
@@ -285,7 +285,7 @@ impl App {
                             && panel.camera.center == self.tab.camera.center
                             && panel.camera.zoom == self.tab.camera.zoom
                         {
-                            self.reveal_cube_panel(panel.model);
+                            self.reveal_model_panels(panel.model);
                         } else if self.tab.fit_to_view
                             && self
                                 .tab
@@ -404,7 +404,7 @@ impl App {
         if old != Some(volume) {
             self.changed_continuing(before, continuing);
             if added_panel && !self.error {
-                self.reveal_cube_panel(index);
+                self.reveal_model_panels(index);
                 self.cubes.panel_reveal = self
                     .tab
                     .doc
@@ -425,7 +425,8 @@ impl App {
         }
     }
 
-    fn reveal_cube_panel(&mut self, index: usize) {
+    /// Bring model `index` with its panels and captions into view.
+    pub(super) fn reveal_model_panels(&mut self, index: usize) {
         if let Some(model) = self.tab.doc.models.get(index)
             && let Some((lo, hi)) = models3d::frame_with_panels(&self.tab.doc, model)
         {
@@ -700,7 +701,7 @@ fn value_slider<'a>(
         text(if kcal {
             EspUnits::KcalPerMol.amount(value)
         } else {
-            format!("{value:.3e}")
+            super::xtb::state::scientific(f64::from(value))
         })
         .size(12)
     ];
@@ -726,8 +727,8 @@ fn value_slider<'a>(
     }
 }
 
-/// The canvas legend's smooth red–grey–blue bar, with the unit after the
-/// positive end so it reads for the whole scale.
+/// The canvas legend's smooth red–grey–blue bar under its unit: three
+/// equal columns put 0 over the neutral midpoint.
 fn esp_bar(limit: f32, units: EspUnits) -> Element<'static, Message> {
     let amount = units.amount(limit);
     let gradient = [0., 0.5, 1.].into_iter().fold(
@@ -737,17 +738,24 @@ fn esp_bar(limit: f32, units: EspUnits) -> Element<'static, Message> {
             gradient.add_stop(t, Color::from_rgb8(r, g, b))
         },
     );
+    let label = |content: String, align| {
+        text(content)
+            .size(11)
+            .width(Length::FillPortion(1))
+            .align_x(align)
+    };
     column![
+        text(format!("ESP ({})", units.label()))
+            .size(11)
+            .style(super::workspace::muted_text),
         container(Space::new())
             .width(Length::Fill)
             .height(8)
             .style(move |_| container::Style::default().background(gradient)),
         row![
-            text(format!("−{amount}")).size(11),
-            Space::new().width(Length::Fill),
-            text("0").size(11),
-            Space::new().width(Length::Fill),
-            text(format!("+{amount} {}", units.label())).size(11)
+            label(format!("−{amount}"), Alignment::Start),
+            label("0".into(), Alignment::Center),
+            label(format!("+{amount}"), Alignment::End),
         ]
     ]
     .spacing(3)

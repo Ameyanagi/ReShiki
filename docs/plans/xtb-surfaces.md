@@ -729,7 +729,17 @@ draws calculated orbitals, chosen in the results palette's Orbitals tab.
   localized) to the model's `panels` as a captioned small copy under it, and
   clearing it removes the panel; "Place HOMO + LUMO" is the same placement
   for the frontier pair. Each placement is one
-  Undo step that keeps the panels already there; panels wrap four to a row.
+  Undo step that keeps the panels already there; panels wrap four to a row,
+  and the model with its panels and captions scrolls into view at the
+  current zoom. A canonical orbital whose coefficient row is neither kept
+  with the result nor recomputed this session (a light reopened xTB result,
+  or a level outside the recomputed window) can still be ticked: the tick
+  shows, the row is recomputed, and the panel is placed when it arrives, in
+  one Undo step that leaves the preview alone. "Place HOMO + LUMO" and
+  "Place MO diagram" (in Orbitals and in Add) wait the same way. Clearing a
+  waiting tick cancels it; a failed recomputation reports in the status line.
+  A localized orbital waits for localizing instead and cannot be ticked
+  before.
   Properties lists a model's panels to remove one, clear them, or open their
   result's Orbitals tab.
 

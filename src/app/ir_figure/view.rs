@@ -72,16 +72,8 @@ impl App {
             ),
         ]
         .spacing(9);
-        let labeled = self.tab.ir_figure.peaks.len();
-        if labeled < usize::from(figure.labels) {
-            body = body.push(
-                text(format!(
-                    "{labeled} of up to {} labeled: the other peaks are too weak or crowded.",
-                    figure.labels
-                ))
-                .size(11)
-                .style(muted_text),
-            );
+        if let Some(note) = self.tab.ir_figure.label_note(figure) {
+            body = body.push(text(note).size(11).style(muted_text));
         }
         for &(key, printed) in &self.tab.ir_figure.peaks {
             let visible = !figure.hidden_labels.contains(&key);

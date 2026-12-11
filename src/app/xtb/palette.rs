@@ -815,7 +815,10 @@ impl App {
         true
     }
 
-    fn xtb_palette_failure(&self, arrow: Option<u64>) -> Option<&super::Failed> {
+    pub(in crate::app::xtb) fn xtb_palette_failure(
+        &self,
+        arrow: Option<u64>,
+    ) -> Option<&super::Failed> {
         let Some(super::Outcome::Failed(failed)) = &self.tab.xtb.outcome else {
             return None;
         };
@@ -933,10 +936,19 @@ impl App {
         if ts::wh::is_scan(result) {
             self.xtb_scan_status(result)
         } else if ts::is_ts(result) {
-            Some(
-                ts::view::presentation(result, self.xtb_ts_refinement_session(result))
-                    .status_line(self.appearance.energy_unit),
-            )
+            let presentation =
+                ts::view::presentation(result, self.xtb_ts_refinement_session(result));
+            let line = presentation.status_line(self.appearance.energy_unit);
+            // A search without a barrier keeps the separated-species
+            // reaction energy beside its outcome.
+            let energy = match self.tab.xtb.palette.reaction_energy {
+                Some((arrow, Some(_))) if !presentation.reliable() => self.xtb_energy_status(arrow),
+                _ => None,
+            };
+            Some(match energy {
+                Some(energy) => format!("{line} · {energy}"),
+                None => line,
+            })
         } else {
             None
         }

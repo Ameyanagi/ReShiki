@@ -184,6 +184,26 @@ fn typed_numbers_apply_live_as_one_undo_step_and_invalid_ones_wait() {
 }
 
 #[test]
+fn label_note_counts_rendered_labels_and_hidden_ones_apart() {
+    let figure = IrFigure {
+        labels: 5,
+        ..sample()
+    };
+    let mut app = placed(&figure);
+    let note = |app: &App| (app.tab.ir_figure).label_note(app.selected_ir_figure().unwrap().0);
+    assert_eq!(
+        note(&app).as_deref(),
+        Some("4 of up to 5 labeled (1 weak or crowded)")
+    );
+    let key = target(&app);
+    send(&mut app, Action::Edit(key, Edit::Peak(1803, false)));
+    assert_eq!(
+        note(&app).as_deref(),
+        Some("3 of up to 5 labeled (1 hidden, 1 weak or crowded)")
+    );
+}
+
+#[test]
 fn hiding_a_peak_removes_only_its_label_even_after_a_scale_change() {
     let figure = IrFigure {
         labels: 3,

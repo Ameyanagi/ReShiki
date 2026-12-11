@@ -4,7 +4,6 @@
 //! a save keeps.
 use super::levels::Column;
 use super::{Action, COMPUTED, Pick, Target, off_thread, routed};
-use crate::app::workspace::control;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
 use iced::widget::{Column as Stack, Space, container, mouse_area, row, text};
@@ -314,15 +313,14 @@ impl App {
                 .padding([3, 8])
                 .width(Length::Fill)
                 .checked(on)
-                .style(control(on))
+                .style(super::view::row_style(on))
                 .on_press_maybe(live.then(|| Action::ChooseIbo(rank).into()));
                 list = list.push(
                     self.xtb_tickable(
                         target,
-                        format!("xtb-ibo-tick-{rank}"),
-                        &label,
+                        (format!("xtb-ibo-tick-{rank}"), &label),
                         Pick::Ibo(rank),
-                        live,
+                        (live, on),
                         mouse_area(button)
                             .on_enter(Action::HoverIbo(rank, true).into())
                             .on_exit(Action::HoverIbo(rank, false).into()),

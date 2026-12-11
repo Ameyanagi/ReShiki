@@ -311,8 +311,9 @@ impl App {
         let caveat = matches!(result.settings, reshiki::qcdata::Settings::Xtb(_))
             .then(|| results::limitations(result));
         let (hint, provenance) = match caveat {
-            Some(caveat) if caveat == results::LIMITATIONS => (Some(caveat), None),
-            caveat => (None, caveat),
+            Some(results::Caveat::Standing(caveat)) => (Some(caveat), None),
+            Some(results::Caveat::Provenance(caveat)) => (None, Some(caveat)),
+            None => (None, None),
         };
         // The Path tab draws its own outcome.
         let limitations = palette.details == Some(super::Details::Limitations);
