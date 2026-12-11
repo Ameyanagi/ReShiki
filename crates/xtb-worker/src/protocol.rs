@@ -436,6 +436,15 @@ impl Open {
         let mut task = Task::Energy;
         let mut orbital_request = OrbitalRequest::None;
         if let Some(compute) = compute {
+            if let Some(cell) = compute.cell_ang {
+                if self.method != Method::Mlip {
+                    return Err(ResponseError::new(
+                        ErrorKind::Input,
+                        "only ML Potential accepts a periodic cell",
+                    ));
+                }
+                validate_cell(cell)?;
+            }
             if compute.hessian.is_some() {
                 task = Task::Hessian;
             } else if compute.gradient {
@@ -556,6 +565,21 @@ fn validate_positions(positions: &[[f64; 3]], atoms: usize) -> Result<(), Respon
     Ok(())
 }
 
+/// A finite lattice (rows in Å) enclosing a non-degenerate volume.
+#[cfg(any(not(target_arch = "wasm32"), feature = "engine", test))]
+fn validate_cell(cell: [[f64; 3]; 3]) -> Result<(), ResponseError> {
+    let [a, b, c] = cell;
+    let volume = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0]);
+    if cell.iter().flatten().any(|x| !x.is_finite()) || volume.abs() < 1e-6 {
+        return Err(ResponseError::new(
+            ErrorKind::Input,
+            "expected a finite periodic cell with a non-zero volume",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(any(not(target_arch = "wasm32"), feature = "engine", test))]
 fn make_frame(
     numbers: &[u8],
@@ -605,6 +629,10 @@ pub struct Compute {
     pub bond_orders: bool,
     #[serde(default)]
     pub orbitals: OrbitalOutput,
+    /// ML Potential only: lattice (rows `a`, `b`, `c` in Å) for this evaluation,
+    /// overriding the session's opened cell so one session can evaluate strained cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_ang: Option<[[f64; 3]; 3]>,
 }
 
 impl Default for Compute {
@@ -616,6 +644,7 @@ impl Default for Compute {
             hessian: None,
             bond_orders: false,
             orbitals: OrbitalOutput::None,
+            cell_ang: None,
         }
     }
 }
@@ -762,6 +791,10 @@ pub struct Computed {
     pub vibrations: Option<VibrationsReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermo: Option<Thermo>,
+    /// Periodic ML Potential with gradient only: symmetric Cauchy stress in GPa
+    /// (ASE sign convention, negative under compression).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stress_gpa: Option<[[f64; 3]; 3]>,
     pub arrays: Vec<ArrayHeader>,
     pub seconds: f64,
     #[serde(skip)]

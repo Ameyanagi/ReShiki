@@ -348,6 +348,7 @@ pub(super) fn compute(
                 } else {
                     OrbitalOutput::None
                 },
+                cell_ang: None,
             },
             &cancel,
         )

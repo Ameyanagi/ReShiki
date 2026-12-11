@@ -194,23 +194,13 @@ pub fn run_with_spin(
     run_inner(executable, job, cancel, on_event).map(|(report, spin, _)| (report, spin))
 }
 
-fn run_inner(
-    executable: &Path,
-    job: Job,
-    cancel: &Cancel,
-    mut on_event: impl FnMut(Event),
-) -> Result<(Report, Option<String>, StepGradients), Failure> {
-    let limits = Limits::default();
-    let (mut session, hello) =
-        Session::start(executable, limits, cancel).map_err(worker_failure)?;
-    let engine = hello
-        .engine
-        .ok_or_else(|| worker_failure(Error::Unavailable))?;
+/// The worker `Open` request for `job`.
+pub(crate) fn job_open(job: &Job, limits: Limits) -> Open {
     let solvent = job.solvent.clone().map(|mut solvent| {
         solvent.correction = crate::method::solvent_correction(job.method.xtb_method());
         solvent
     });
-    let open = Open {
+    Open {
         numbers: job.numbers.clone(),
         positions: job.positions.clone(),
         units: Units::Angstrom,
@@ -227,8 +217,22 @@ fn run_inner(
         mlip: job.mlip.clone(),
         threads: job.threads,
         heap_bytes: limits.heap_bytes,
-    };
-    let mut open = open;
+    }
+}
+
+fn run_inner(
+    executable: &Path,
+    job: Job,
+    cancel: &Cancel,
+    mut on_event: impl FnMut(Event),
+) -> Result<(Report, Option<String>, StepGradients), Failure> {
+    let limits = Limits::default();
+    let (mut session, hello) =
+        Session::start(executable, limits, cancel).map_err(worker_failure)?;
+    let engine = hello
+        .engine
+        .ok_or_else(|| worker_failure(Error::Unavailable))?;
+    let mut open = job_open(&job, limits);
     let opened = open_valence(executable, limits, &mut session, &mut open, cancel)
         .map_err(worker_failure)?;
     let spin_warning = crate::method::valence_spin_warning(
@@ -433,6 +437,7 @@ fn final_request(job: &Job, positions: Option<&[f64]>) -> Compute {
         }),
         bond_orders: properties.bond_orders,
         orbitals: properties.orbitals,
+        cell_ang: None,
     }
 }
 
@@ -519,7 +524,7 @@ fn with_worker_error(error: Error, reason: Failure) -> Failure {
     }
 }
 
-fn worker_failure(error: Error) -> Failure {
+pub(crate) fn worker_failure(error: Error) -> Failure {
     let reason = worker_failure_reason(&error);
     with_worker_error(error, reason)
 }
@@ -565,7 +570,7 @@ fn worker_failure_reason(error: &Error) -> Failure {
     Failure::crashed(summary)
 }
 
-fn canceled() -> Failure {
+pub(crate) fn canceled() -> Failure {
     Failure::Other("Calculation canceled".into())
 }
 

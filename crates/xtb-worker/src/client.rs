@@ -888,6 +888,12 @@ fn validate_computed_header(
     {
         return Err("Worker returned an invalid HOMO-LUMO gap or near-degenerate flag".into());
     }
+    if computed
+        .stress_gpa
+        .is_some_and(|s| s.iter().flatten().any(|v| !v.is_finite()))
+    {
+        return Err("Worker returned a non-finite stress".into());
+    }
     if !computed.seconds.is_finite() || computed.seconds < 0.0 {
         return Err("Worker returned an invalid elapsed time".into());
     }

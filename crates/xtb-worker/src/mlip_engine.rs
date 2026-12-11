@@ -262,7 +262,14 @@ impl MlipSession {
         let mult_f32 = (self.uhf + 1) as f32;
 
         let need_grad = compute.gradient || compute.hessian.is_some();
-        let eval = match (self.cell_ang, need_grad) {
+        let active_cell = compute.cell_ang.or(self.cell_ang);
+        if active_cell.is_some() && self.model.weights.energy_head.charge_conditioned {
+            return Err(ResponseError::new(
+                ErrorKind::Unsupported,
+                "this molecular MLIP (non-periodic direct Coulomb) does not support periodic boundary conditions; switch to Orb-v3 OMat",
+            ));
+        }
+        let eval = match (active_cell, need_grad) {
             (Some(cell), true) => self
                 .model
                 .evaluate_periodic(&self.open.numbers, &pos_ang, cell, charge_f32, mult_f32)
@@ -667,11 +674,104 @@ impl MlipSession {
             hessian_method,
             vibrations,
             thermo: thermo_result,
+            stress_gpa: eval.stress_gpa(),
             arrays,
             seconds: started.elapsed().as_secs_f64(),
             hessian,
             dipole_derivatives,
             normal_modes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{Conventions, MlipOpen};
+
+    /// One Orb-v3 OMat session evaluates a strained cell given per request,
+    /// returning the same stress as the model, without reopening.
+    #[test]
+    fn per_request_cell_overrides_the_session_cell_and_returns_stress() {
+        let id = "orb-v3-conservative-20-omat";
+        let Some(path) = reshiki_mlip::find_catalog(id)
+            .and_then(|entry| entry.installed_path())
+            .filter(|path| path.is_file())
+        else {
+            eprintln!("skipping: {id} weights are not installed");
+            return;
+        };
+        let a = 6.29;
+        let cell = [[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]];
+        let numbers = vec![55u8, 82, 53, 53, 53];
+        let positions = vec![
+            [0.05, 0.02, -0.03],
+            [a * 0.5 + 0.08, a * 0.5 - 0.04, a * 0.5 + 0.02],
+            [a * 0.5, a * 0.5, 0.03],
+            [a * 0.5, 0.02, a * 0.5],
+            [0.04, a * 0.5, a * 0.5],
+        ];
+        let open = Open {
+            numbers: numbers.clone(),
+            positions: positions.clone(),
+            units: Units::Angstrom,
+            charge: 0,
+            uhf: Some(0),
+            method: Method::Mlip,
+            conventions: Conventions::Axtb,
+            solvent: None,
+            scf: Default::default(),
+            gfnff: None,
+            mlip: Some(MlipOpen {
+                weights_path: path.to_string_lossy().into_owned(),
+                model_id: id.into(),
+                model_name: "Orb-v3 OMat".into(),
+                weights_sha256: None,
+                device: MlipDevice::Cpu,
+                low_memory: false,
+                electronic_properties: None,
+                cell_ang: Some(cell),
+            }),
+            threads: 2,
+            heap_bytes: 1 << 34,
+        };
+        let (mut session, _) = MlipSession::open(open, 1 << 34).expect("open Orb-v3 OMat");
+        let gradient = Compute {
+            positions: Some(positions.clone()),
+            units: Units::Angstrom,
+            gradient: true,
+            ..Compute::default()
+        };
+        let at_open = session.compute(gradient.clone()).expect("opened cell");
+        assert!(at_open.stress_gpa.is_some());
+
+        let s = 0.97;
+        let strained_cell = cell.map(|row| row.map(|x| x * s));
+        let strained_positions: Vec<_> = positions.iter().map(|p| p.map(|x| x * s)).collect();
+        let strained = session
+            .compute(Compute {
+                positions: Some(strained_positions.clone()),
+                cell_ang: Some(strained_cell),
+                ..gradient.clone()
+            })
+            .expect("strained cell");
+        let expected = session
+            .model
+            .evaluate_periodic(&numbers, &strained_positions, strained_cell, 0.0, 1.0)
+            .unwrap();
+        assert!((strained.energy * HARTREE_TO_EV - expected.energy_ev).abs() < 1e-9);
+        let (got, want) = (strained.stress_gpa.unwrap(), expected.stress_gpa().unwrap());
+        for (g, w) in got.iter().flatten().zip(want.iter().flatten()) {
+            assert!((g - w).abs() < 1e-9);
+        }
+        // Compression raises the pressure; the opened cell still applies without an override.
+        let pressure = |s: [[f64; 3]; 3]| -(s[0][0] + s[1][1] + s[2][2]) / 3.0;
+        assert!(pressure(got) > pressure(at_open.stress_gpa.unwrap()));
+        let again = session.compute(gradient).unwrap();
+        assert!((again.energy - at_open.energy).abs() < 1e-12);
+
+        // Energy-only requests carry no stress.
+        let energy_only = session.compute(Compute::default()).unwrap();
+        assert!(energy_only.stress_gpa.is_none());
     }
 }
