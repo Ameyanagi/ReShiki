@@ -791,6 +791,20 @@ pub struct WgpuRunner {
 
 impl WgpuRunner {
     pub fn new(weights: &OrbWeights) -> Result<Self, OrbError> {
+        Self::new_for_device(weights, crate::gemm::ComputeDevice::Gpu, 1)
+    }
+
+    /// Initialize a `wgpu` runner for the requested `ComputeDevice`.
+    ///
+    /// In `ComputeDevice::Auto`, runs (or reads from disk cache) a one-shot SGEMM
+    /// micro-probe comparing this adapter against `faer` CPU *before* compiling all
+    /// GNN shaders or uploading model weights. If CPU is faster, returns `Err` so
+    /// `OrbModel::from_device` falls back immediately to CPU with zero GPU startup cost.
+    pub fn new_for_device(
+        weights: &OrbWeights,
+        device_pref: crate::gemm::ComputeDevice,
+        cpu_threads: usize,
+    ) -> Result<Self, OrbError> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::PRIMARY,
             ..Default::default()
@@ -803,10 +817,23 @@ impl WgpuRunner {
         .map_err(|e| OrbError::Gpu(format!("no compatible wgpu GPU adapter: {e}")))?;
 
         let info = adapter.get_info();
-        if matches!(info.device_type, wgpu::DeviceType::Cpu) {
+        if matches!(
+            info.device_type,
+            wgpu::DeviceType::Cpu | wgpu::DeviceType::VirtualGpu
+        ) {
             return Err(OrbError::Gpu(
-                "skipping software CPU wgpu adapter (CPU faer is faster)".into(),
+                "skipping software/virtual wgpu adapter (CPU faer is faster)".into(),
             ));
+        }
+
+        if device_pref == crate::gemm::ComputeDevice::Auto {
+            let verdict = crate::gpu_probe::evaluate_wgpu_adapter(&adapter, cpu_threads);
+            if !verdict.prefer_gpu {
+                return Err(OrbError::Gpu(format!(
+                    "skipping slower wgpu adapter {} ({:.1} ms vs {:.1} ms CPU)",
+                    info.name, verdict.gpu_ms, verdict.cpu_ms
+                )));
+            }
         }
 
         let adapter_limits = adapter.limits();

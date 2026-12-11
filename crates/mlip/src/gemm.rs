@@ -145,6 +145,7 @@ impl Backend {
 pub struct HardwareInfo {
     pub summary: String,
     pub gpu_available: bool,
+    pub auto_prefers_gpu: bool,
     pub gpu_name: Option<String>,
     pub gpu_api: Option<String>,
     pub cpu_label: String,
@@ -172,7 +173,10 @@ pub fn probe_wgpu_adapter() -> Option<WgpuAdapterSummary> {
     }))
     .ok()?;
     let info = adapter.get_info();
-    let is_software = matches!(info.device_type, wgpu::DeviceType::Cpu);
+    let is_software = matches!(
+        info.device_type,
+        wgpu::DeviceType::Cpu | wgpu::DeviceType::VirtualGpu
+    );
     if is_software {
         return None;
     }
@@ -193,34 +197,103 @@ pub fn probe_wgpu_adapter() -> Option<WgpuAdapterSummary> {
 }
 
 pub fn detect_hardware() -> HardwareInfo {
+    #[cfg(not(all(target_os = "macos", feature = "accelerate", feature = "metal")))]
+    let auto_threads = crate::gpu_probe::default_auto_threads();
     #[cfg(all(target_os = "macos", feature = "accelerate"))]
     let cpu_label = "Apple Accelerate AMX".to_owned();
     #[cfg(not(all(target_os = "macos", feature = "accelerate")))]
-    let cpu_label = format!(
-        "faer CPU ({} threads)",
-        std::thread::available_parallelism().map_or(1, usize::from)
-    );
+    let cpu_label = format!("faer CPU ({auto_threads} threads)");
 
     #[cfg(feature = "wgpu")]
-    if let Some(adapter) = probe_wgpu_adapter() {
-        #[cfg(all(target_os = "macos", feature = "metal"))]
-        let api = "Metal (MPS)".to_owned();
-        #[cfg(not(all(target_os = "macos", feature = "metal")))]
-        let api = format!("{} (wgpu)", adapter.backend);
+    {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::PRIMARY,
+            ..Default::default()
+        });
+        if let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            }))
+        {
+            let info = adapter.get_info();
+            if !matches!(
+                info.device_type,
+                wgpu::DeviceType::Cpu | wgpu::DeviceType::VirtualGpu
+            ) {
+                let is_integrated = matches!(info.device_type, wgpu::DeviceType::IntegratedGpu);
+                let kind = if is_integrated { " · iGPU" } else { "" };
 
-        let kind = if adapter.is_integrated {
-            " · iGPU"
-        } else {
-            ""
-        };
-        let summary = format!("{} · {}{kind}", adapter.name, api);
-        return HardwareInfo {
-            summary,
-            gpu_available: true,
-            gpu_name: Some(adapter.name),
-            gpu_api: Some(api),
-            cpu_label,
-        };
+                #[cfg(all(target_os = "macos", feature = "metal"))]
+                {
+                    let api = "Metal (MPS)".to_owned();
+                    let summary = format!("{} · {api}{kind}", info.name);
+                    return HardwareInfo {
+                        summary,
+                        gpu_available: true,
+                        auto_prefers_gpu: true,
+                        gpu_name: Some(info.name),
+                        gpu_api: Some(api),
+                        cpu_label,
+                    };
+                }
+
+                #[cfg(not(all(target_os = "macos", feature = "metal")))]
+                {
+                    let backend = match info.backend {
+                        wgpu::Backend::Vulkan => "Vulkan",
+                        wgpu::Backend::Metal => "Metal",
+                        wgpu::Backend::Dx12 => "DX12",
+                        wgpu::Backend::Gl => "OpenGL",
+                        _ => "GPU",
+                    };
+                    let api = format!("{backend} (wgpu)");
+                    #[cfg(feature = "engine")]
+                    let verdict = Some(crate::gpu_probe::evaluate_wgpu_adapter(
+                        &adapter,
+                        auto_threads,
+                    ));
+                    #[cfg(not(feature = "engine"))]
+                    let verdict = crate::gpu_probe::lookup_cached_verdict(
+                        &crate::gpu_probe::probe_key_from_adapter(&info, auto_threads),
+                    );
+
+                    let (auto_prefers_gpu, summary) = match verdict {
+                        Some(v) if !v.prefer_gpu => {
+                            let ratio = v.cpu_speedup();
+                            let s = if v.gpu_ms > 0.0 && ratio >= 1.1 {
+                                format!(
+                                    "{} ({backend}{kind}) · Auto uses CPU ({ratio:.1}x faster)",
+                                    info.name
+                                )
+                            } else {
+                                format!("{} ({backend}{kind}) · Auto uses CPU", info.name)
+                            };
+                            (false, s)
+                        }
+                        Some(v) => {
+                            let ratio = v.gpu_speedup();
+                            let s = if ratio >= 1.1 {
+                                format!("{} · {api}{kind} · {ratio:.1}x faster than CPU", info.name)
+                            } else {
+                                format!("{} · {api}{kind}", info.name)
+                            };
+                            (true, s)
+                        }
+                        None => (true, format!("{} · {api}{kind}", info.name)),
+                    };
+                    return HardwareInfo {
+                        summary,
+                        gpu_available: true,
+                        auto_prefers_gpu,
+                        gpu_name: Some(info.name),
+                        gpu_api: Some(api),
+                        cpu_label,
+                    };
+                }
+            }
+        }
     }
 
     #[cfg(all(target_os = "macos", feature = "metal"))]
@@ -228,6 +301,7 @@ pub fn detect_hardware() -> HardwareInfo {
         HardwareInfo {
             summary: format!("Apple GPU · Metal (MPS) · {cpu_label}"),
             gpu_available: true,
+            auto_prefers_gpu: true,
             gpu_name: Some("Apple GPU".into()),
             gpu_api: Some("Metal (MPS)".into()),
             cpu_label,
@@ -238,6 +312,7 @@ pub fn detect_hardware() -> HardwareInfo {
     HardwareInfo {
         summary: format!("{cpu_label} (no GPU adapter detected)"),
         gpu_available: false,
+        auto_prefers_gpu: false,
         gpu_name: None,
         gpu_api: None,
         cpu_label,
@@ -327,11 +402,15 @@ mod engine_gemm {
                 let a_mat = MatRef::from_row_major_slice(a, m, k);
                 let b_mat = MatRef::from_row_major_slice(b, n, k);
                 let c_mat = MatMut::from_row_major_slice_mut(c, m, n);
-                let par = if threads <= 1 {
-                    Par::Seq
-                } else {
-                    Par::rayon(threads)
-                };
+                // Small matmuls (e.g. node_mlp / head layers) run faster on one thread
+                // than waking a Rayon pool (especially on Windows).
+                const FAER_PAR_MIN_OPS: usize = 1_000_000;
+                let par =
+                    if threads <= 1 || m.saturating_mul(n).saturating_mul(k) < FAER_PAR_MIN_OPS {
+                        Par::Seq
+                    } else {
+                        Par::rayon(threads)
+                    };
                 let accum = if beta == 0.0 {
                     Accum::Replace
                 } else {
@@ -395,11 +474,13 @@ mod engine_gemm {
                 let a_mat = MatRef::from_row_major_slice(a, m, k);
                 let b_mat = MatRef::from_row_major_slice(b, k, n);
                 let c_mat = MatMut::from_row_major_slice_mut(c, m, n);
-                let par = if threads <= 1 {
-                    Par::Seq
-                } else {
-                    Par::rayon(threads)
-                };
+                const FAER_PAR_MIN_OPS: usize = 1_000_000;
+                let par =
+                    if threads <= 1 || m.saturating_mul(n).saturating_mul(k) < FAER_PAR_MIN_OPS {
+                        Par::Seq
+                    } else {
+                        Par::rayon(threads)
+                    };
                 let accum = if beta == 0.0 {
                     Accum::Replace
                 } else {

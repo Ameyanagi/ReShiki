@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod gemm;
+pub mod gpu_probe;
 #[cfg(all(feature = "engine", target_os = "macos", feature = "metal"))]
 pub mod metal_backend;
 #[cfg(feature = "engine")]

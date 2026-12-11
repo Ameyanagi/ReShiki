@@ -9,6 +9,7 @@
 
 use std::f32::consts::TAU;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use thiserror::Error;
 
@@ -242,9 +243,12 @@ pub struct OrbModel {
     pub backend: Backend,
     pub threads: usize,
     pub memory_mode: MemoryMode,
-    /// When true (default in `ComputeDevice::Auto`), graphs with `< 100` edges
-    /// run on CPU to avoid GPU dispatch overhead on tiny molecules.
+    /// When true (default in `ComputeDevice::Auto`), small graphs run on CPU to
+    /// avoid GPU dispatch overhead and runtime GPU failures fall back to CPU.
     pub auto_route_small_cpu: bool,
+    /// Sticky runtime fallback set if an `Auto` GPU dispatch fails once, preventing
+    /// repeated GPU failures on subsequent optimization steps.
+    runtime_force_cpu: AtomicBool,
     workspace: Mutex<OrbWorkspace>,
     #[cfg(all(target_os = "macos", feature = "metal"))]
     metal: Mutex<Option<MetalRunner>>,
@@ -269,6 +273,7 @@ impl OrbModel {
             threads,
             memory_mode,
             auto_route_small_cpu: false,
+            runtime_force_cpu: AtomicBool::new(false),
             workspace: Mutex::new(OrbWorkspace::default()),
             #[cfg(all(target_os = "macos", feature = "metal"))]
             metal: Mutex::new(None),
@@ -285,6 +290,10 @@ impl OrbModel {
         threads: usize,
         memory_mode: MemoryMode,
     ) -> Self {
+        #[cfg_attr(
+            not(any(all(target_os = "macos", feature = "metal"), feature = "wgpu")),
+            allow(unused_variables)
+        )]
         let auto_route = device == ComputeDevice::Auto;
         if device == ComputeDevice::Cpu {
             return Self::with_memory_mode(weights, Backend::default_cpu(), threads, memory_mode);
@@ -300,6 +309,7 @@ impl OrbModel {
                     threads,
                     memory_mode,
                     auto_route_small_cpu: auto_route,
+                    runtime_force_cpu: AtomicBool::new(false),
                     workspace: Mutex::new(OrbWorkspace::default()),
                     metal: Mutex::new(Some(runner)),
                     #[cfg(feature = "wgpu")]
@@ -309,15 +319,18 @@ impl OrbModel {
         }
 
         // Cross-platform wgpu (DX12 / Vulkan / Metal) for Windows, Linux, and fallback.
+        // In `Auto`, `new_for_device` runs a cached SGEMM micro-probe first and skips
+        // onboard/slow GPUs before compiling full GNN shaders or uploading weights.
         #[cfg(feature = "wgpu")]
         {
-            if let Ok(runner) = WgpuRunner::new(&weights) {
+            if let Ok(runner) = WgpuRunner::new_for_device(&weights, device, threads) {
                 return Self {
                     weights,
                     backend: Backend::WgpuFp32,
                     threads,
                     memory_mode,
                     auto_route_small_cpu: auto_route,
+                    runtime_force_cpu: AtomicBool::new(false),
                     workspace: Mutex::new(OrbWorkspace::default()),
                     #[cfg(all(target_os = "macos", feature = "metal"))]
                     metal: Mutex::new(None),
@@ -352,6 +365,9 @@ impl OrbModel {
     }
 
     pub fn device_description(&self) -> String {
+        if self.runtime_force_cpu.load(Ordering::Relaxed) {
+            return self.backend.cpu_fallback().display_label().to_owned();
+        }
         #[cfg(all(target_os = "macos", feature = "metal"))]
         if self.backend.is_metal()
             && let Some(ref runner) = *self.metal.lock().unwrap()
@@ -1054,9 +1070,13 @@ impl OrbModel {
         items: &[BatchItem<'_>],
         compute_forces: bool,
     ) -> Result<Vec<EvalOutput>, OrbError> {
-        match self.evaluate_batch_with_mode(items, compute_forces, false) {
+        let force_cpu = self.runtime_force_cpu.load(Ordering::Relaxed);
+        match self.evaluate_batch_with_mode(items, compute_forces, force_cpu) {
             Ok(out) => Ok(out),
-            Err(OrbError::Gpu(_) | OrbError::Metal(_)) if self.auto_route_small_cpu => {
+            Err(OrbError::Gpu(_) | OrbError::Metal(_))
+                if self.auto_route_small_cpu && !force_cpu =>
+            {
+                self.runtime_force_cpu.store(true, Ordering::Relaxed);
                 self.evaluate_batch_with_mode(items, compute_forces, true)
             }
             Err(err) => Err(err),
@@ -1173,9 +1193,12 @@ impl OrbModel {
         let (cond_biases, cond_per_node) = self.build_cond_biases(items, &ws.node_offsets);
 
         // 4. Encoder + 5x AttentionInteractionNetwork (Metal GPU, wgpu GPU, OR CPU)
-        const AUTO_CPU_EDGE_THRESHOLD: usize = 100;
+        // Native Apple Metal unified memory has sub-millisecond dispatch overhead (~100 edges);
+        // cross-platform wgpu (DX12 / Vulkan) pays higher submit + readback latency, so route
+        // small molecules (<256 edges) to CPU in Auto mode.
+        let small_cpu_edge_threshold = if self.backend.is_wgpu() { 256 } else { 100 };
         let prefer_cpu_small =
-            force_cpu || (self.auto_route_small_cpu && n_edges < AUTO_CPU_EDGE_THRESHOLD);
+            force_cpu || (self.auto_route_small_cpu && n_edges < small_cpu_edge_threshold);
         let use_metal = !prefer_cpu_small && self.backend.is_metal();
         let use_wgpu = !prefer_cpu_small && !use_metal && self.backend.is_wgpu();
         let use_gpu = use_metal || use_wgpu;
