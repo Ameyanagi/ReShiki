@@ -1351,6 +1351,20 @@ impl App {
                             }
                             studio.status = if res.task == ComputeTask::Frequencies {
                                 format!("Frequency analysis complete · {} modes", res.modes.len())
+                            } else if res.task == ComputeTask::MolecularDynamics {
+                                match res.final_frame().and_then(|f| f.time_fs) {
+                                    Some(t) => {
+                                        format!("MD complete · {final_idx} steps ({t:.1} fs)")
+                                    }
+                                    None => format!("MD complete · {final_idx} steps"),
+                                }
+                            } else if res.task == ComputeTask::SinglePoint {
+                                match final_crit {
+                                    Some(fm) => {
+                                        format!("Single point complete ({crit_lbl} {fm:.3} eV/Å)")
+                                    }
+                                    None => "Single point complete".into(),
+                                }
                             } else if res
                                 .frames
                                 .first()

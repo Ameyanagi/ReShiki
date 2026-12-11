@@ -2452,14 +2452,24 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
                     .style(secondary)
                     .on_press(Action::PlaceAdsorbate),
                     studio_hint(
-                        button(text(if studio.show_adsorption_sites {
-                            "Sites: On"
-                        } else {
-                            "Show sites"
-                        }).size(11.5))
-                            .padding([6, 9])
-                            .style(control(studio.show_adsorption_sites))
-                            .on_press(Action::ToggleAdsorptionSites),
+                        button(
+                            text(if studio.show_adsorption_sites {
+                                "Sites: On"
+                            } else {
+                                "Show sites"
+                            })
+                            .size(11.5)
+                            .wrapping(text::Wrapping::None),
+                        )
+                        .padding([6, 9])
+                        .style(move |theme, status| {
+                            if studio.show_adsorption_sites {
+                                control(true)(theme, status)
+                            } else {
+                                secondary(theme, status)
+                            }
+                        })
+                        .on_press(Action::ToggleAdsorptionSites),
                         "Enumerate Top / Bridge / Hollow sites on the 3D surface; click any free marker to place adsorbate",
                         tooltip::Position::Top,
                     ),

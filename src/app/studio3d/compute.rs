@@ -2771,7 +2771,13 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             ..Text::default()
         });
         if has_any_forces {
-            let f_legend = if self.result.fmax_is_component {
+            let show_target = matches!(
+                self.result.task,
+                ComputeTask::GeometryOpt | ComputeTask::CellOpt
+            );
+            let f_legend = if !show_target {
+                "● Fmax (eV/Å)".to_owned()
+            } else if self.result.fmax_is_component {
                 format!("● max |Fα| (eV/Å, ≤ {:.3})", self.result.fmax_target)
             } else {
                 format!("● Fmax (eV/Å, ≤ {:.3})", self.result.fmax_target)
@@ -2872,8 +2878,13 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             Point::new(px, f_y(val))
         };
 
-        // Target Fmax dashed line on the exact Fmax scale (only when forces exist)
-        if has_any_forces {
+        // Target Fmax dashed line on the exact Fmax scale (only for optimization tasks)
+        if has_any_forces
+            && matches!(
+                self.result.task,
+                ComputeTask::GeometryOpt | ComputeTask::CellOpt
+            )
+        {
             let target_y = f_y(self.result.fmax_target);
             let mut x = pad_l;
             while x < pad_l + pw {
