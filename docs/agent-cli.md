@@ -1112,7 +1112,10 @@ message. The options and output are described in
 The `--esp` potential is the solute's own, with no solvent reaction field.
 With `--alpb` or `--gbsa`, GFN2-xTB's density is polarized by the solvent
 through the SCF; g-xTB's is the gas-phase electronic structure, since only the
-GFN2-xTB correction adds solvent to its energies. See
+GFN2-xTB correction adds solvent to its energies. `esp.cube` is exact around
+and inside the 0.0005 bohr^-3 density surface and interpolated further out;
+the JSON's `esp_cube.exact_density_min` says so. The potential runs on every
+CPU unless `--threads` caps it, and the SCF keeps one thread by default. See
 [the worker's command line](xtb-worker.md#command-line) for the grid and units.
 
 It prints the worker's `Computed` JSON plus `engine`, with binary arrays as

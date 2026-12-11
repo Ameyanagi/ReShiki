@@ -1,4 +1,7 @@
-use super::{integrals::boys, *};
+use super::{
+    integrals::{boys, series},
+    *,
+};
 use crate::{Shell, primitive_norm};
 use std::f64::consts::PI;
 
@@ -54,6 +57,25 @@ fn boys_at_zero_intermediate_and_asymptotic_arguments() {
             (value - reference).abs() < 4e-15 * reference,
             "F_{n}({t}) = {value:e}"
         );
+    }
+}
+
+#[test]
+fn tabulated_boys_matches_the_series_between_grid_points() {
+    // Up to 40, including points midway between table rows.
+    for step in 0..=16_001 {
+        let t = step as f64 * 0.0025;
+        for n in 0..=6 {
+            let (value, reference) = (boys(n, t), series::<7>(n, t));
+            for k in 0..=n {
+                assert!(
+                    (value[k] - reference[k]).abs() <= 1e-14 * reference[k],
+                    "F_{k}({t}) from order {n}: {:e} vs {:e}",
+                    value[k],
+                    reference[k]
+                );
+            }
+        }
     }
 }
 
