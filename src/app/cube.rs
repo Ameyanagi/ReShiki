@@ -467,6 +467,7 @@ impl App {
             })
             .collect();
         let mut controls = column![].spacing(6);
+        let mut dock_range = None;
         if !summary {
             controls = controls.push(text("Cube surfaces").size(12));
         }
@@ -551,8 +552,12 @@ impl App {
             if let Some(esp) = placed.esp
                 && let Some(limit) = draw::esp_limit(&self.tab.doc, model)
             {
-                controls =
-                    controls.push(self.cube_esp_range(index, enabled, summary, volume, esp, limit));
+                let range = self.cube_esp_range(index, enabled, summary, volume, esp, limit);
+                if summary && !self.xtb.dock.inspector {
+                    dock_range = Some(range);
+                } else {
+                    controls = controls.push(range);
+                }
             }
             let panel = if volume
                 .panels
@@ -611,6 +616,9 @@ impl App {
         }
         if !summary && volume.computed.is_some() {
             controls = controls.push(remove_esp());
+        }
+        if let Some(range) = dock_range {
+            return Some(row![controls, range].spacing(24).into());
         }
         Some(controls.into())
     }

@@ -371,7 +371,7 @@ impl App {
         let width = inspector.then(|| self.inspector_width());
         let body = match view {
             View::Reaction => summary(&shown, width, false, None),
-            View::Summary => summary(&shown, width, false, Some(self.xtb_surfaces(&shown))),
+            View::Summary => self.xtb_summary(&shown, width),
             View::Vibrations => {
                 let (pinned, motion) = self.xtb_vibration_transport(&shown, inspector);
                 transport = Some(pinned);

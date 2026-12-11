@@ -48,6 +48,27 @@ fn completion(volume: Volume) -> Result<Output, String> {
     Ok(Output::Place(Box::new((volume, None))))
 }
 
+async fn finish_mesh(app: &mut App, task: Task<Message>) {
+    // An identical surface may already be cached, with no build to await.
+    if let Some(mut meshes) = into_stream(task) {
+        while let Some(action) = meshes.next().await {
+            if let RuntimeAction::Output(message @ Message::Cube(cube::Action::Built(..))) = action
+            {
+                drop(app.update(message));
+                break;
+            }
+        }
+    }
+}
+
+async fn place_with_mesh(app: &mut App) -> usize {
+    let volume = sample(app);
+    let serial = stage(app);
+    let task = app.update(Action::Done(serial, completion(volume)).into());
+    finish_mesh(app, task).await;
+    app.xtb_esp_controls_index().expect("a placed ESP")
+}
+
 #[tokio::test]
 async fn esp_surface_is_visible_above_the_summary_footer_in_both_docks() {
     let size = Size::new(1280., 820.);
@@ -88,10 +109,7 @@ async fn a_placed_esp_shows_its_controls_right_under_its_toggle_in_both_docks() 
         let _ = app.update(Message::WindowSize(size));
         app.xtb.dock.inspector = inspector;
         app.xtb_reveal_results_dock();
-        let volume = sample(&app);
-        let serial = stage(&mut app);
-        let _ = app.update(Action::Done(serial, completion(volume)).into());
-        assert!(app.xtb_esp_controls_index().is_some(), "{}", app.status);
+        place_with_mesh(&mut app).await;
         let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
         let snapshot = ui.semantics(&app);
         let node = |id: &str| {
@@ -104,17 +122,37 @@ async fn a_placed_esp_shows_its_controls_right_under_its_toggle_in_both_docks() 
         let esp = node("xtb-esp-surface");
         assert_eq!(esp.name, "Remove ESP surface");
         let footer = node("xtb-copy-methods").bounds.y;
-        let controls: Vec<_> = (snapshot.nodes.iter())
-            .filter(|node| node.id.starts_with("xtb-cube."))
-            .collect();
-        assert!(!controls.is_empty(), "inspector={inspector}");
-        for control in controls {
+        for control in [
+            node("xtb-cube.panel.add"),
+            node("xtb-cube.esp.range.auto"),
+            node("xtb-cube.esp.range.fixed"),
+        ] {
+            let bounds = control.bounds;
             assert!(
-                control.bounds.y >= esp.bounds.y + esp.bounds.height && control.bounds.y < footer,
-                "{} sits under the ESP toggle, above the footer, with inspector={inspector}",
-                control.id
+                bounds.y >= esp.bounds.y + esp.bounds.height
+                    && bounds.y + bounds.height <= footer
+                    && control
+                        .visible_bounds
+                        .is_some_and(|visible| (visible.width - bounds.width).abs() < 0.01
+                            && (visible.height - bounds.height).abs() < 0.01),
+                "{} at {:?} must fit below {:?} and above {footer} with inspector={inspector}",
+                control.id,
+                control.bounds,
+                esp.bounds
             );
         }
+        let disclosure = node("xtb-esp-controls").bounds;
+        let _ = app.update(Message::Xtb(super::super::Action::Palette(
+            palette::Action::EspControls(false),
+        )));
+        let folded = ui.semantics(&app);
+        assert!(!folded.nodes.iter().any(|n| n.id.starts_with("xtb-cube.")));
+        let toggle = folded
+            .nodes
+            .iter()
+            .find(|n| n.id == "xtb-esp-controls")
+            .unwrap();
+        assert_eq!(toggle.bounds.position(), disclosure.position());
     }
 }
 
@@ -313,16 +351,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
         };
         let next = app.update(message);
         if completion {
-            let mut meshes = into_stream(next).unwrap();
-            while let Some(action) = meshes.next().await {
-                if let RuntimeAction::Output(
-                    message @ Message::Cube(crate::app::cube::Action::Built(..)),
-                ) = action
-                {
-                    let _ = app.update(message);
-                    break;
-                }
-            }
+            finish_mesh(&mut app, next).await;
         }
     }
     assert!(progress.contains(&Progress::Density));
@@ -441,16 +470,8 @@ async fn finish_rebuild(app: &mut App, task: Task<Message>) {
                 &**message, Message::Xtb(super::super::Action::Esp(Action::Done(..)))
             ));
             let next = app.update(message);
-            if done && let Some(mut meshes) = into_stream(next) {
-                while let Some(action) = meshes.next().await {
-                    if let RuntimeAction::Output(
-                        message @ Message::Cube(crate::app::cube::Action::Built(..)),
-                    ) = action
-                    {
-                        drop(app.update(message));
-                        break;
-                    }
-                }
+            if done {
+                finish_mesh(app, next).await;
             }
         }
     }
@@ -968,21 +989,6 @@ fn caffeine_from_real_xtb_levels() {
 async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
     const KCAL: f32 = reshiki::qcdata::KCAL_PER_HARTREE as f32;
     let size = Size::new(1280., 820.);
-    // Placed with its mesh, which gives Auto its range.
-    async fn place(app: &mut App) -> usize {
-        let volume = sample(app);
-        let serial = stage(app);
-        let task = app.update(Action::Done(serial, completion(volume)).into());
-        let mut meshes = into_stream(task).unwrap();
-        while let Some(action) = meshes.next().await {
-            if let RuntimeAction::Output(message @ Message::Cube(cube::Action::Built(..))) = action
-            {
-                drop(app.update(message));
-                break;
-            }
-        }
-        app.xtb_esp_controls_index().expect("a placed ESP")
-    }
     let edit = |app: &mut App, index, edit| {
         let _ = app.update(Message::Cube(cube::Action::Edit(index, edit)));
     };
@@ -990,7 +996,7 @@ async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
     let _ = app.update(Message::WindowSize(size));
     app.xtb.dock.inspector = true;
     app.xtb_reveal_results_dock();
-    let index = place(&mut app).await;
+    let index = place_with_mesh(&mut app).await;
     // A second molecule's computed ESP on the same canvas.
     let other = app.tab.doc.models[index].clone();
     app.tab.doc.models.push(other);
@@ -1050,7 +1056,7 @@ async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
     // A newly computed surface joins the scale the others share.
     let _ = app.update(Action::Toggle.into());
     assert!(app.tab.doc.models[index].volume.is_none());
-    assert_eq!(place(&mut app).await, index);
+    assert_eq!(place_with_mesh(&mut app).await, index);
     assert_eq!(limits(&app), fixed);
 
     edit(&mut app, index, cube::Edit::Scale(None));

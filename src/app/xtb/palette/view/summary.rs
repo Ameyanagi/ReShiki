@@ -116,35 +116,44 @@ impl App {
 
     /// Summary's Surfaces group: the ESP surface's toggle with its progress,
     /// then, once placed, its isovalue, range and legend in a disclosure.
-    pub(super) fn xtb_surfaces(&self, shown: &Shown<'_>) -> Element<'_, Message> {
+    pub(super) fn xtb_summary<'a>(
+        &'a self,
+        shown: &Shown<'a>,
+        width: Option<f32>,
+    ) -> Element<'a, Message> {
         let placed = self.xtb_esp_placed(shown);
         let progress = self.xtb_esp_progress();
         let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
         let open = !self.tab.xtb.palette.esp_folded;
+        let header = row![
+            text("Surfaces").size(12).style(muted_text),
+            self.xtb_esp_button(shown, placed.is_some()),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
         let controls = placed
             .filter(|_| progress.is_none())
-            .and_then(|index| self.cube_controls(index, enabled, true))
-            .map(|controls| {
-                column![
-                    crate::app::workspace::disclosure("xtb-esp-controls", "ESP controls", open)
-                        .on_press(Action::EspControls(!open).into())
-                ]
-                .extend(open.then_some(controls))
+            .and_then(|index| self.cube_controls(index, enabled, true));
+        let disclosure =
+            crate::app::workspace::disclosure("xtb-esp-controls", "ESP controls", open)
+                .on_press(Action::EspControls(!open).into());
+
+        // Keep the disclosure in place when the two-column dock controls fold.
+        if width.is_none()
+            && let Some(controls) = controls
+        {
+            return column![header.push(disclosure.width(Length::Shrink)).wrap()]
+                .push(open.then_some(controls))
+                .push(summary(shown, width, false, None))
                 .spacing(6)
-                .into()
-            });
-        column![
-            row![
-                text("Surfaces").size(12).style(muted_text),
-                self.xtb_esp_button(shown, placed.is_some()),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        ]
-        .extend(progress)
-        .extend(controls)
-        .spacing(6)
-        .into()
+                .into();
+        }
+        let surfaces = column![header]
+            .extend(progress)
+            .push(controls.is_some().then_some(disclosure))
+            .extend(controls.filter(|_| open))
+            .spacing(6);
+        summary(shown, width, false, Some(surfaces.into()))
     }
 
     fn xtb_esp_button(&self, shown: &Shown<'_>, placed: bool) -> Element<'static, Message> {
