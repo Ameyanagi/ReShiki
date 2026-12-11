@@ -651,7 +651,7 @@ fn render_orbital_reuses_calc_options_for_xyz() {
     else {
         panic!("calc command");
     };
-    assert_eq!(orbital.input, args::OrbitalInput::Xyz(calc));
+    assert_eq!(orbital.input, args::OrbitalInput::Xyz(Box::new(calc)));
 }
 
 #[test]

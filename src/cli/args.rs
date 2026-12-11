@@ -347,7 +347,7 @@ pub(crate) enum OrbitalInput {
         file: PathBuf,
         result: Option<usize>,
     },
-    Xyz(Calc),
+    Xyz(Box<Calc>),
 }
 
 pub(super) const DEFAULT_ORBITAL_PNG_SIZE: u32 = 1200;
@@ -652,7 +652,7 @@ fn render_orbital(options: &Options) -> Result<Command, String> {
             }
             let mut calc = calc_options(file, options, false)?;
             calc.task = CalcTask::Orbitals;
-            OrbitalInput::Xyz(calc)
+            OrbitalInput::Xyz(Box::new(calc))
         }
         _ => return Err("render-orbital needs a .rsk or .xyz file".into()),
     };
