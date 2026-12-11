@@ -4052,7 +4052,7 @@ fn cube_legend_ink(
         (right - positive * 0.5).min(half - positive),
     ];
     let gap = size * 0.25;
-    let mut drawn: Vec<(f32, f32, String)> =
+    let drawn: Vec<(f32, f32, String)> =
         if inline[0] + negative + gap <= inline[1] && inline[1] + zero + gap <= inline[2] {
             inline
                 .into_iter()
@@ -4089,7 +4089,7 @@ fn cube_legend_ink(
                     .collect()
             }
         };
-    for (x, row, text) in drawn.drain(..) {
+    for (x, row, text) in drawn {
         result.push(Primitive::Text {
             position: Point::new(x, y + height + size * (0.42 + row * 1.25)),
             text,

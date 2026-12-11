@@ -713,10 +713,17 @@ impl App {
                 )
                 .into();
         }
-        let value = match &self.tab.xtb.esp_range_draft {
-            Some((typed, at)) if *at == esp.limit => typed.clone(),
-            _ if (kcal - kcal.round()).abs() < 0.05 => format!("{kcal:.0}"),
-            _ => format!("{kcal:.1}"),
+        let (value, invalid_draft) = match &self.tab.xtb.esp_range_draft {
+            Some((typed, at)) if *at == esp.limit => {
+                let valid = typed
+                    .trim()
+                    .trim_start_matches('±')
+                    .parse::<f32>()
+                    .is_ok_and(|v| v.is_finite() && v > 0.);
+                (typed.clone(), !valid)
+            }
+            _ if (kcal - kcal.round()).abs() < 0.05 => (format!("{kcal:.0}"), false),
+            _ => (format!("{kcal:.1}"), false),
         };
         let mut input = reshiki::accessibility::text_input(
             id("cube.esp.range.value"),
@@ -756,6 +763,15 @@ impl App {
                 .spacing(4)
                 .align_y(Alignment::Center),
             )
+            .push(invalid_draft.then(|| {
+                text(format!(
+                    "Showing ±{} {} — enter a positive number",
+                    units.amount(limit),
+                    units.label()
+                ))
+                .size(11)
+                .style(super::workspace::muted_text)
+            }))
             .into()
     }
 }

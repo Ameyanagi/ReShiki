@@ -206,25 +206,31 @@ impl App {
     /// rather than separated-species endpoints alone.
     pub(in crate::app::xtb) fn xtb_arrow_places_path_profile(&self, arrow: u64) -> bool {
         let answer = self.xtb_resolve_reaction(&self.tab.doc, arrow, None);
-        if answer
-            .presentation
-            .as_ref()
-            .is_some_and(|view| view.refined_kcal.is_some())
-        {
+        let profile_answer = reaction_profile::Answer {
+            search: answer.result.map(Arc::as_ref),
+            stale: answer.stale,
+            refined_kcal: answer
+                .presentation
+                .as_ref()
+                .and_then(|view| view.refined_kcal),
+            batch: answer.batch.as_ref(),
+        };
+        if reaction_profile::arrow_has_barrier(&self.tab.doc, arrow, &profile_answer) {
             return true;
         }
-        let Some(result) = self.xtb_ts_card_result(arrow).found() else {
-            return false;
-        };
-        let has_path = self.xtb_single_path_for(result)
-            || self
-                .tab
-                .xtb
-                .ts_sessions
-                .get(result)
-                .and_then(|session| self.xtb_single_path_state(&self.tab.doc, result, session))
-                .is_some();
-        has_path && answer.batch.is_none()
+        answer.batch.is_none()
+            && self
+                .xtb_ts_card_result(arrow)
+                .found()
+                .is_some_and(|result| {
+                    self.xtb_single_path_for(result)
+                        || self
+                            .tab
+                            .xtb
+                            .ts_sessions
+                            .get(result)
+                            .is_some_and(|session| session.discovered_path.is_some())
+                })
     }
 
     pub(super) fn xtb_place_energy_profile(&mut self, arrow: Option<u64>) {

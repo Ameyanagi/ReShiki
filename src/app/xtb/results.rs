@@ -640,14 +640,14 @@ pub(super) fn summary_grid_rows(
     if result.task == Task::Conformers {
         let kept = energies(result).len();
         let mut text = format!(
-            "{kept} kept · the lowest is shown here{}",
+            "{kept} kept\u{00a0}· the lowest is shown here{}",
             match &result.status {
-                Status::NotConverged { reason } => format!(" · {reason}"),
+                Status::NotConverged { reason } => format!("\u{00a0}· {reason}"),
                 _ => String::new(),
             }
         );
         if kept > 1 {
-            text.push_str(" · see the Conformers tab");
+            text.push_str("\u{00a0}· see the Conformers tab");
         }
         rows.push(SummaryRow::text("Conformers", text));
     }

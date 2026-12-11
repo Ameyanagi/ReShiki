@@ -244,19 +244,25 @@ impl Palette {
         self.result.iter().any(|weak| is(weak, result))
     }
 
+    /// Select `view` and keep it visible when the narrow tab strip pages.
+    pub(super) fn set_view(&mut self, view: View) {
+        self.view = view;
+        self.tabs = None;
+    }
+
     /// Open the result, restoring a reaction's last tab and path selection.
     pub(super) fn show(&mut self, result: &Arc<CalcResult>) -> bool {
         self.open = true;
         self.previous = false;
         self.live_ts = None;
         self.reaction_energy = None;
+        self.tabs = None;
         let same = self.follows(result);
         if same && ts::is_ts(result) {
             return false;
         }
         if !same {
             self.clear_result();
-            self.tabs = None;
             if let Some(index) = self
                 .ts_views
                 .iter()
@@ -639,8 +645,7 @@ impl App {
     pub(in crate::app) fn xtb_open_view(&mut self, result: &Arc<CalcResult>, view: View) {
         self.xtb_end_preview();
         self.xtb_show_result(result);
-        self.tab.xtb.palette.view = view;
-        self.tab.xtb.palette.tabs = None;
+        self.tab.xtb.palette.set_view(view);
         self.tab.xtb.palette.collapsed = false;
         if self.xtb.dock.inspector {
             let old_width = self.inspector_docked_width();
@@ -720,8 +725,7 @@ impl App {
         let palette = &mut self.tab.xtb.palette;
         palette.clear_result();
         palette.reaction_energy = Some((arrow, Some(level)));
-        palette.view = View::Reaction;
-        palette.tabs = None;
+        palette.set_view(View::Reaction);
         palette.open = true;
         palette.previous = false;
         palette.collapsed = false;
@@ -1411,8 +1415,7 @@ impl App {
                 if view != View::Vibrations {
                     self.xtb_clear_palette_status(Some(StatusKind::Mode));
                 }
-                self.tab.xtb.palette.view = view;
-                self.tab.xtb.palette.tabs = None;
+                self.tab.xtb.palette.set_view(view);
                 if view != View::Path {
                     self.tab.xtb.palette.irc_playback = None;
                 }
