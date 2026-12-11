@@ -2433,3 +2433,49 @@ fn mo_diagram_rotation_overrides_model_rotation_and_hits_pictures() {
     mo.rotation = Some([2., 0., 0., 0.]);
     assert!(mo.validate(&g).is_err());
 }
+
+#[test]
+fn crowded_aligned_electron_arrows_never_overlap_each_other() {
+    let mut mo = MoDiagram::new(
+        1,
+        "crowded-aligned".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-10.90, -10.70, -10.35, -8.91, 1.63, 7.34, 7.78],
+            4,
+        )],
+    );
+    mo.below = 3;
+    let graphic = placed(mo.clone(), &style::DEFAULT);
+    let layout = Layout::new(&mo, &style::DEFAULT);
+    let em = layout.font.size();
+    let (parts, _) = layout.ink(&graphic, &mo);
+    let shafts: Vec<_> = parts
+        .iter()
+        .filter(|(_, p)| p.style.width_pt == graphic.style.width_pt * 0.75)
+        .filter_map(|(level, p)| match p.commands.as_slice() {
+            [PathCommand::Move(a), PathCommand::Line(b)] if (a.x - b.x).abs() < 1e-3 => {
+                Some((level.unwrap(), a.x, a.y.min(b.y), a.y.max(b.y)))
+            }
+            _ => None,
+        })
+        .collect();
+    // 4 occupied levels × 2 electrons = 8 arrows.
+    assert_eq!(shafts.len(), 8);
+    // No two shafts from different levels overlap in both x and y.
+    for (i, &(lvl_a, xa, ya0, ya1)) in shafts.iter().enumerate() {
+        for &(lvl_b, xb, yb0, yb1) in &shafts[i + 1..] {
+            if lvl_a == lvl_b {
+                continue;
+            }
+            let y_overlap = ya0 < yb1 && yb0 < ya1;
+            if y_overlap {
+                assert!(
+                    (xa - xb).abs() > em * 0.25,
+                    "arrows from {lvl_a:?} and {lvl_b:?} overlap: xa={xa}, xb={xb}"
+                );
+            }
+        }
+    }
+}

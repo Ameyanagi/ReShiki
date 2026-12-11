@@ -635,6 +635,10 @@ struct Group {
     row: usize,
     label_y: f32,
     first_slot: usize,
+    /// Horizontal position of overlayed electron arrows as a fraction of the
+    /// bar width (0.5 = centred; offset across the bar when occupied levels
+    /// are vertically closer than the arrow height).
+    arrow_x_frac: f32,
     bar_ys: Vec<f32>,
     above: f32,
     below: f32,
@@ -657,7 +661,7 @@ impl Group {
 
     /// Half-height of an electron arrow overlayed across this group's bar.
     fn arrow_half(&self, em: f32) -> f32 {
-        (em * 0.25).min((self.above.min(self.below) * 0.42).max(em * 0.13))
+        em * 0.24
     }
 
     fn hit_padding(&self, em: f32) -> (f32, f32) {
@@ -678,6 +682,9 @@ impl Group {
 }
 
 const LEGACY_SLOT_CLEARANCE_EM: f32 = 0.85;
+/// Vertical clearance below which adjacent occupied bars offset their electron
+/// arrows horizontally along the bar so arrows never overlap each other.
+const ARROW_OVERLAP_CLEARANCE_EM: f32 = 0.62;
 
 struct PlacedColumn {
     index: u8,
@@ -786,6 +793,89 @@ impl PlacedColumn {
         let step = self.bar_width + em * 0.22;
         let left = self.left + group.first_slot as f32 * step + offset as f32 * step;
         (left, left + self.bar_width)
+    }
+}
+
+/// Offset electron arrows horizontally along crowded occupied bars so every
+/// bar stays full-width and aligned in its column while no two electron arrows
+/// overlap each other.
+fn spread_crowded_arrows(column: &mut PlacedColumn, source: &Column, em: f32) {
+    let clearance = em * ARROW_OVERLAP_CLEARANCE_EM;
+    let occupied = |g: &Group| {
+        g.cluster_label_y.is_none()
+            && g.levels
+                .clone()
+                .any(|i| source.drawn_occupation(i).is_some())
+    };
+    let indices: Vec<usize> = column
+        .groups
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| occupied(g).then_some(i))
+        .collect();
+    let mut start = 0;
+    while start < indices.len() {
+        let mut end = start + 1;
+        while let (Some(&prev_i), Some(&curr_i)) = (indices.get(end - 1), indices.get(end)) {
+            let (Some(prev), Some(curr)) = (column.groups.get(prev_i), column.groups.get(curr_i))
+            else {
+                break;
+            };
+            let gap = (curr.bar_y(*curr.levels.end()) - prev.bar_y(*prev.levels.start())).max(0.);
+            if gap < clearance {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if let Some(band) = indices.get(start..end)
+            && band.len() > 1
+        {
+            // Greedy slot packing along the bar width: reuse a horizontal lane
+            // once vertically clear of the previous bar in that lane.
+            let mut lane_bottoms = Vec::<f32>::new();
+            let mut lanes = Vec::with_capacity(band.len());
+            for &idx in band {
+                let Some(g) = column.groups.get(idx) else {
+                    continue;
+                };
+                let top = g.bar_y(*g.levels.end());
+                let bottom = g.bar_y(*g.levels.start());
+                let lane = if let Some(lane) = lane_bottoms
+                    .iter()
+                    .position(|&prev_bottom| top - prev_bottom >= clearance)
+                {
+                    if let Some(slot) = lane_bottoms.get_mut(lane) {
+                        *slot = bottom;
+                    }
+                    lane
+                } else {
+                    lane_bottoms.push(bottom);
+                    lane_bottoms.len() - 1
+                };
+                lanes.push((idx, lane));
+            }
+            let total = lane_bottoms.len();
+            if total > 1 {
+                for (idx, lane) in lanes {
+                    let frac = match (total, lane) {
+                        (2, 0) => 0.33,
+                        (2, _) => 0.67,
+                        (3, 0) => 0.22,
+                        (3, 1) => 0.50,
+                        (3, _) => 0.78,
+                        _ => {
+                            let t = lane as f32 / (total - 1) as f32;
+                            0.18 + t * 0.64
+                        }
+                    };
+                    if let Some(group) = column.groups.get_mut(idx) {
+                        group.arrow_x_frac = frac;
+                    }
+                }
+            }
+        }
+        start = end;
     }
 }
 
@@ -1097,6 +1187,9 @@ impl Layout {
                 for ((_, row), y) in side_labels.iter_mut().zip(positions) {
                     **row = y;
                 }
+            }
+            if aligned {
+                spread_crowded_arrows(c, source, em);
             }
             c.left = width;
             width += c.bar_space + c.label_space + em * if aligned { 2.4 } else { 1.9 };
@@ -1566,15 +1659,19 @@ impl Layout {
                         // electron at the centre with its column's spin.
                         let pair = self.closed && n >= 1.5;
                         let width = right - left;
-                        let centre = (left + right) / 2.;
+                        let centre = left + width * group.arrow_x_frac;
                         let half = if self.aligned {
                             group.arrow_half(em)
                         } else {
                             em * 0.38
                         };
-                        let apart = if self.aligned { em * 0.15 } else { width * 0.2 };
+                        let apart = if self.aligned {
+                            (em * 0.17).min(width * 0.2)
+                        } else {
+                            width * 0.2
+                        };
                         let head = if self.aligned {
-                            (em * 0.075).min(half * 0.5)
+                            (em * 0.085).min(half * 0.45)
                         } else {
                             (width * 0.09).min(em * 0.2)
                         };
@@ -1831,6 +1928,7 @@ fn group(
         row: 0,
         label_y: 0.,
         first_slot: 0,
+        arrow_x_frac: 0.5,
         bar_ys: Vec::new(),
         above: f32::INFINITY,
         below: f32::INFINITY,
