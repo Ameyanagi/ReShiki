@@ -917,7 +917,7 @@ explains how the crates and modules fit together.
 - `crates/mlip/src/gpu_probe.rs`: Cached one-shot SGEMM micro-probe for `ComputeDevice::Auto` on `wgpu` adapters.
 - `crates/mlip/src/graph_ops.rs`: Parallel, vectorized message-passing kernels over the molecular graph.
 - `crates/mlip/src/lib.rs`: Native Rust OrbMol / Orb-v3 machine learning interatomic potential engine.
-- `crates/mlip/src/metal_backend.rs`: Native Apple Metal + MetalPerformanceShaders (MPS) GNN backend for `orb-rs`.
+- `crates/mlip/src/metal_backend.rs`: Native Apple Metal GNN backend for `orb-rs`.
 - `crates/mlip/src/model.rs`: High-speed, low-memory native Rust OrbMol GNS engine with
 - `crates/mlip/src/ops.rs`: Forward and analytical reverse-mode primitives with zero-allocation buffer reuse, fused bias + SiLU + pre-activation save, and runtime-checked vForce / Rayon dispatch.
 - `crates/mlip/src/physics.rs`: Analytical physics terms

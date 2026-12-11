@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputeDevice {
-    /// Route automatically: native GPU for medium/large graphs (>= 100 edges),
-    /// fast CPU for tiny molecules or when no GPU adapter is present.
+    /// Route automatically: native Metal for every graph on macOS; wgpu for graphs with
+    /// >= 64 edges elsewhere; fast CPU for tiny molecules or when no GPU adapter is present.
     #[default]
     Auto,
     /// Always prefer GPU (Metal on macOS, wgpu DX12/Vulkan on Windows/Linux).
@@ -244,7 +244,7 @@ pub fn detect_hardware() -> HardwareInfo {
 
                 #[cfg(all(target_os = "macos", feature = "metal"))]
                 {
-                    let api = "Metal (MPS)".to_owned();
+                    let api = "Metal".to_owned();
                     let summary = format!("{} · {api}{kind}", info.name);
                     return HardwareInfo {
                         summary,
@@ -316,11 +316,11 @@ pub fn detect_hardware() -> HardwareInfo {
     #[cfg(all(target_os = "macos", feature = "metal"))]
     {
         HardwareInfo {
-            summary: format!("Apple GPU · Metal (MPS) · {cpu_label}"),
+            summary: format!("Apple GPU · Metal · {cpu_label}"),
             gpu_available: true,
             auto_prefers_gpu: true,
             gpu_name: Some("Apple GPU".into()),
-            gpu_api: Some("Metal (MPS)".into()),
+            gpu_api: Some("Metal".into()),
             cpu_label,
         }
     }

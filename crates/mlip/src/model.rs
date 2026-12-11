@@ -1,5 +1,5 @@
 //! High-speed, low-memory native Rust OrbMol GNS engine with:
-//! - Apple Metal + MPS GPU acceleration (FP32 & FP16 tensor cores, 2 command buffers per eval)
+//! - Apple Metal GPU acceleration (custom simdgroup-matrix GEMMs with fused epilogues, FP16 weight storage)
 //! - Apple Accelerate (AMX) and pure-Rust `faer` CPU backends
 //! - Exact algebraic split of `edge_mlp` first layer (25% fewer FLOPs, zero E x 3D concat)
 //! - Disjoint-supergraph multi-geometry batching (`evaluate_batch`, `evaluate_energy_batch`, `hessian_batched`)
@@ -252,8 +252,8 @@ pub struct OrbModel {
     pub backend: Backend,
     pub threads: usize,
     pub memory_mode: MemoryMode,
-    /// When true (default in `ComputeDevice::Auto`), small graphs run on CPU to
-    /// avoid GPU dispatch overhead and runtime GPU failures fall back to CPU.
+    /// When true (default in `ComputeDevice::Auto`), small wgpu graphs run on CPU to
+    /// avoid dispatch overhead and runtime GPU failures fall back to CPU.
     pub auto_route_small_cpu: bool,
     /// Sticky runtime fallback set if an `Auto` GPU dispatch fails once, preventing
     /// repeated GPU failures on subsequent optimization steps.
@@ -319,7 +319,7 @@ impl OrbModel {
             return Self::with_memory_mode(weights, Backend::default_cpu(), threads, memory_mode);
         }
 
-        // Prefer native Metal (MPS) on macOS for maximum AMX/MPS throughput.
+        // Prefer native Metal on macOS.
         #[cfg(all(target_os = "macos", feature = "metal"))]
         {
             if let Ok(runner) = MetalRunner::new(&weights, false) {
@@ -1250,10 +1250,9 @@ impl OrbModel {
         let (cond_biases, cond_per_node) = self.build_cond_biases(items, &ws.node_offsets);
 
         // 4. Encoder + 5x AttentionInteractionNetwork (Metal GPU, wgpu GPU, OR CPU)
-        // In Auto mode, graphs too small to amortize one GPU submit + readback per pass stay
-        // on CPU: below ~100 edges for native Metal, ~64 edges for wgpu (DX12 / Vulkan),
-        // whose streamed-weight small-row GEMMs already win from ethanol-sized molecules.
-        let small_cpu_edge_threshold = if self.backend.is_wgpu() { 64 } else { 100 };
+        // Native Metal wins even for water. In Auto mode, wgpu needs at least 64
+        // edges to amortize GPU submission and readback on DX12 and Vulkan.
+        let small_cpu_edge_threshold = if self.backend.is_wgpu() { 64 } else { 0 };
         let prefer_cpu_small =
             force_cpu || (self.auto_route_small_cpu && n_edges < small_cpu_edge_threshold);
         let use_metal = !prefer_cpu_small && self.backend.is_metal();

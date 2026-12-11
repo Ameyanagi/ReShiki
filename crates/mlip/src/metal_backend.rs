@@ -1,8 +1,9 @@
-//! Native Apple Metal + MetalPerformanceShaders (MPS) GNN backend for `orb-rs`.
+//! Native Apple Metal GNN backend for `orb-rs`.
 //!
-//! Runs the entire OrbMol encoder + 5 interaction layers forward in ONE `MTLCommandBuffer`
-//! and (for conservative models) the entire backward pass in ONE `MTLCommandBuffer`, over
-//! Apple Silicon unified shared memory with zero atomics and optional FP16 tensor cores.
+//! Encodes the OrbMol encoder + 5 interaction layers forward into ONE `MTLCommandBuffer`
+//! and (for conservative models) the backward pass into ONE more, over Apple Silicon
+//! unified shared memory with zero atomics. Dense layers use the bridge's simdgroup-matrix
+//! GEMMs with fused bias/SiLU epilogues; weights are stored as FP16 when that is lossless.
 
 #![cfg(all(target_os = "macos", feature = "metal"))]
 
@@ -31,34 +32,46 @@ unsafe extern "C" {
         ctx: *mut OrbMetalContext,
         ptr: *const f32,
         count: usize,
+        lossless_only: c_int,
     ) -> *mut c_void;
     fn orb_metal_buf_contents(buf_ptr: *mut c_void) -> *mut c_void;
     fn orb_metal_buf_free(buf_ptr: *mut c_void);
 
     fn orb_metal_cmd_begin(ctx: *mut OrbMetalContext) -> *mut c_void;
-    fn orb_metal_cmd_commit_and_wait(cmd_ptr: *mut c_void) -> c_int;
+    fn orb_metal_cmd_commit_and_wait(ctx: *mut OrbMetalContext, cmd_ptr: *mut c_void) -> c_int;
+    fn orb_metal_cmd_discard(ctx: *mut OrbMetalContext, cmd_ptr: *mut c_void);
 
+    fn orb_metal_prewarm(ctx: *mut OrbMetalContext, b_half: c_int) -> c_int;
     fn orb_metal_gemm(
         ctx: *mut OrbMetalContext,
         cmd_ptr: *mut c_void,
-        trans_a: c_int,
-        trans_b: c_int,
+        b_f16: c_int,
+        epi: c_int,
         m: u32,
         n: u32,
         k: u32,
-        a_buf_ptr: *mut c_void,
-        a_f16: c_int,
-        b_buf_ptr: *mut c_void,
-        b_f16: c_int,
-        c_buf_ptr: *mut c_void,
-        beta: f64,
+        a: *mut c_void,
+        b: *mut c_void,
+        c: *mut c_void,
+        bias: *mut c_void,
+        aux: *mut c_void,
+        save_aux: u32,
+        senders: *mut c_void,
+        receivers: *mut c_void,
+        p_send: *mut c_void,
+        p_recv: *mut c_void,
     );
-
-    fn orb_metal_f32_to_f16(
+    fn orb_metal_fill_zero(
         ctx: *mut OrbMetalContext,
         cmd_ptr: *mut c_void,
-        src_ptr: *mut c_void,
-        dst_ptr: *mut c_void,
+        dst: *mut c_void,
+        len: u32,
+    );
+    fn orb_metal_copy(
+        ctx: *mut OrbMetalContext,
+        cmd_ptr: *mut c_void,
+        src: *mut c_void,
+        dst: *mut c_void,
         len: u32,
     );
     fn orb_metal_add_bias(
@@ -74,37 +87,6 @@ unsafe extern "C" {
         cmd_ptr: *mut c_void,
         a_ptr: *mut c_void,
         b_ptr: *mut c_void,
-        len: u32,
-    );
-    fn orb_metal_bias_silu_save(
-        ctx: *mut OrbMetalContext,
-        cmd_ptr: *mut c_void,
-        buf_ptr: *mut c_void,
-        bias_ptr: *mut c_void,
-        pre_ptr: *mut c_void,
-        rows: u32,
-        dim: u32,
-        save_pre: u32,
-    );
-    fn orb_metal_split_edge_add_silu(
-        ctx: *mut OrbMetalContext,
-        cmd_ptr: *mut c_void,
-        h0_ptr: *mut c_void,
-        bias_ptr: *mut c_void,
-        p_send_ptr: *mut c_void,
-        p_recv_ptr: *mut c_void,
-        senders_ptr: *mut c_void,
-        receivers_ptr: *mut c_void,
-        pre0_ptr: *mut c_void,
-        n_edges: u32,
-        h: u32,
-        save_pre: u32,
-    );
-    fn orb_metal_silu_bwd(
-        ctx: *mut OrbMetalContext,
-        cmd_ptr: *mut c_void,
-        dx_ptr: *mut c_void,
-        pre_ptr: *mut c_void,
         len: u32,
     );
     fn orb_metal_rms_norm_fwd(
@@ -129,15 +111,17 @@ unsafe extern "C" {
         rows: u32,
         dim: u32,
     );
-    fn orb_metal_attn_sigmoid(
+    fn orb_metal_attn_fwd(
         ctx: *mut OrbMetalContext,
         cmd_ptr: *mut c_void,
-        logits_ptr: *mut c_void,
+        edges_ptr: *mut c_void,
+        attn_w_ptr: *mut c_void,
         sig_recv_ptr: *mut c_void,
         sig_send_ptr: *mut c_void,
         bias_recv: f32,
         bias_send: f32,
         n_edges: u32,
+        d: u32,
     );
     fn orb_metal_seg_sum_fwd(
         ctx: *mut OrbMetalContext,
@@ -189,7 +173,7 @@ unsafe extern "C" {
         cutoffs_ptr: *mut c_void,
         d_updated_edges_ptr: *mut c_void,
         d_cutoffs_ptr: *mut c_void,
-        d_attn_logits_ptr: *mut c_void,
+        attn_w_ptr: *mut c_void,
         n_edges: u32,
         d: u32,
     );
@@ -206,18 +190,13 @@ unsafe extern "C" {
         n_nodes: u32,
         h: u32,
     );
-    fn orb_metal_copy_buf(
-        cmd_ptr: *mut c_void,
-        src_ptr: *mut c_void,
-        dst_ptr: *mut c_void,
-        byte_len: usize,
-    );
-    fn orb_metal_fill_zero(cmd_ptr: *mut c_void, dst_ptr: *mut c_void, byte_len: usize);
 }
 
 struct MetalBuf {
     ptr: *mut c_void,
     byte_cap: usize,
+    /// Element type of a weight buffer (`true` = FP16); activations are always FP32.
+    f16: bool,
 }
 
 impl Default for MetalBuf {
@@ -225,6 +204,7 @@ impl Default for MetalBuf {
         Self {
             ptr: std::ptr::null_mut(),
             byte_cap: 0,
+            f16: false,
         }
     }
 }
@@ -246,21 +226,37 @@ impl MetalBuf {
         Self {
             ptr,
             byte_cap: byte_len.max(16),
+            f16: false,
         }
     }
 
-    fn from_f32_as_f16(ctx: *mut OrbMetalContext, data: &[f32]) -> Self {
-        let byte_len = data.len() * 2;
-        let ptr = unsafe { orb_metal_buf_from_f32_as_f16(ctx, data.as_ptr(), data.len()) };
-        assert!(!ptr.is_null(), "Metal FP16 buffer allocation failed");
-        Self {
+    /// FP16 weight buffer. With `lossless_only`, returns `None` unless every value is exactly
+    /// representable in FP16 (true for weights shipped as FP16 checkpoints).
+    fn from_f32_as_f16(
+        ctx: *mut OrbMetalContext,
+        data: &[f32],
+        lossless_only: bool,
+    ) -> Option<Self> {
+        let ptr = unsafe {
+            orb_metal_buf_from_f32_as_f16(
+                ctx,
+                data.as_ptr(),
+                data.len(),
+                c_int::from(lossless_only),
+            )
+        };
+        (!ptr.is_null()).then(|| Self {
             ptr,
-            byte_cap: byte_len.max(16),
-        }
+            byte_cap: (data.len() * 2).max(16),
+            f16: true,
+        })
     }
 
     fn ensure_bytes(&mut self, ctx: *mut OrbMetalContext, byte_len: usize) -> Result<(), OrbError> {
-        let need = byte_len.max(16);
+        // Slack for whole GEMM row tiles: the fast GEMM path reads/writes up to 63 padding rows
+        // of up to 1024 floats past the logical end (it falls back to a guarded kernel otherwise).
+        const ROW_TILE_SLACK: usize = 64 * 1024 * 4;
+        let need = byte_len.max(16) + ROW_TILE_SLACK;
         if self.ptr.is_null() || self.byte_cap < need {
             let ptr = unsafe { orb_metal_buf_alloc(ctx, need) };
             if ptr.is_null() {
@@ -287,18 +283,7 @@ impl MetalBuf {
 
     #[inline]
     fn ensure_u32(&mut self, ctx: *mut OrbMetalContext, count: usize) -> Result<(), OrbError> {
-        let bytes = count
-            .checked_mul(4)
-            .ok_or_else(|| OrbError::Metal("u32 buffer size overflow".into()))?;
-        self.ensure_bytes(ctx, bytes)
-    }
-
-    #[inline]
-    fn ensure_f16(&mut self, ctx: *mut OrbMetalContext, count: usize) -> Result<(), OrbError> {
-        let bytes = count
-            .checked_mul(2)
-            .ok_or_else(|| OrbError::Metal("f16 buffer size overflow".into()))?;
-        self.ensure_bytes(ctx, bytes)
+        self.ensure_f32(ctx, count)
     }
 
     #[inline]
@@ -341,6 +326,9 @@ impl MetalBuf {
 struct MetalLinear {
     in_dim: usize,
     out_dim: usize,
+    /// `(in, out)` row-major (transposed) for the forward GEMM `x W^T`.
+    weight_t: MetalBuf,
+    /// `(out, in)` row-major for the backward GEMM `dy W`.
     weight: MetalBuf,
     bias: MetalBuf,
 }
@@ -352,12 +340,18 @@ struct MetalMlpNorm {
     norm_eps: f32,
 }
 
+/// A dense weight `W (out, in)` stored both as `W^T` (forward) and `W` (backward).
+struct MetalWeight {
+    t: MetalBuf,
+    w: MetalBuf,
+}
+
 struct MetalLayer {
     edge_h: usize,
     edge_d: usize,
-    w_edge: MetalBuf,
-    w_send: MetalBuf,
-    w_recv: MetalBuf,
+    w_edge: MetalWeight,
+    w_send: MetalWeight,
+    w_recv: MetalWeight,
     edge_first_bias: MetalBuf,
     edge_tail: Vec<MetalLinear>,
     edge_norm_weight: MetalBuf,
@@ -423,7 +417,6 @@ struct MetalWorkspace {
     enc_edge_cache: MetalMlpNormCache,
 
     // Layer temporaries
-    attn_logits: MetalBuf,
     tmp_sig_recv: MetalBuf,
     tmp_sig_send: MetalBuf,
     p_send: MetalBuf,
@@ -435,7 +428,6 @@ struct MetalWorkspace {
     node_mlp_in: MetalBuf,
     scratch_a: MetalBuf,
     scratch_b: MetalBuf,
-    act_f16: MetalBuf,
     recompute_edge_cache: MetalEdgeMlpCache,
 
     // Backward temporaries
@@ -447,7 +439,6 @@ struct MetalWorkspace {
     d_recv_agg: MetalBuf,
     d_sent_agg: MetalBuf,
     d_updated_edges: MetalBuf,
-    d_attn_logits: MetalBuf,
     d_hs: MetalBuf,
     d_hr: MetalBuf,
     d_edge_in: MetalBuf,
@@ -459,6 +450,8 @@ struct MetalWorkspace {
 
 pub struct MetalRunner {
     ctx: *mut OrbMetalContext,
+    /// Store every dense weight as FP16 (lossy for FP32 checkpoints). Otherwise weights are
+    /// stored as FP16 only when that is exact, e.g. for compact FP16 checkpoints.
     pub use_fp16: bool,
     pub device_name: String,
     encoder_node: MetalMlpNorm,
@@ -472,6 +465,7 @@ pub struct MetalRunner {
 unsafe impl Send for MetalRunner {}
 
 struct CmdGuard {
+    ctx: *mut OrbMetalContext,
     ptr: *mut c_void,
 }
 
@@ -483,14 +477,12 @@ impl CmdGuard {
                 "failed to create Metal command buffer".into(),
             ));
         }
-        Ok(Self { ptr })
+        Ok(Self { ctx, ptr })
     }
 
     fn commit_and_wait(mut self, err_msg: &'static str) -> Result<(), OrbError> {
-        let p = self.ptr;
-        self.ptr = std::ptr::null_mut();
-        let rc = unsafe { orb_metal_cmd_commit_and_wait(p) };
-        if rc != 0 {
+        let p = std::mem::replace(&mut self.ptr, std::ptr::null_mut());
+        if unsafe { orb_metal_cmd_commit_and_wait(self.ctx, p) } != 0 {
             return Err(OrbError::Metal(err_msg.into()));
         }
         Ok(())
@@ -500,9 +492,8 @@ impl CmdGuard {
 impl Drop for CmdGuard {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
-            // Release an uncommitted command buffer cleanly on early error return.
-            unsafe { orb_metal_buf_free(self.ptr) };
-            self.ptr = std::ptr::null_mut();
+            // End the open encoder and release an uncommitted command buffer on early error.
+            unsafe { orb_metal_cmd_discard(self.ctx, self.ptr) };
         }
     }
 }
@@ -521,19 +512,45 @@ impl Drop for MetalRunner {
     }
 }
 
-fn upload_weight(ctx: *mut OrbMetalContext, data: &[f32], use_fp16: bool) -> MetalBuf {
-    if use_fp16 {
-        MetalBuf::from_f32_as_f16(ctx, data)
-    } else {
-        MetalBuf::from_f32(ctx, data)
+fn upload_buf(ctx: *mut OrbMetalContext, data: &[f32], force_fp16: bool) -> MetalBuf {
+    MetalBuf::from_f32_as_f16(ctx, data, !force_fp16)
+        .unwrap_or_else(|| MetalBuf::from_f32(ctx, data))
+}
+
+/// Upload a row-major `(out, in)` weight and its transpose.
+fn upload_weight(
+    ctx: *mut OrbMetalContext,
+    w: &[f32],
+    out_dim: usize,
+    in_dim: usize,
+    force_fp16: bool,
+) -> MetalWeight {
+    // Cache-blocked transpose: (out, in) -> (in, out).
+    const TILE: usize = 32;
+    let mut t = vec![0.0_f32; w.len()];
+    for o0 in (0..out_dim).step_by(TILE) {
+        for i0 in (0..in_dim).step_by(TILE) {
+            for o in o0..(o0 + TILE).min(out_dim) {
+                for i in i0..(i0 + TILE).min(in_dim) {
+                    t[i * out_dim + o] = w[o * in_dim + i];
+                }
+            }
+        }
+    }
+    MetalWeight {
+        t: upload_buf(ctx, &t, force_fp16),
+        w: upload_buf(ctx, w, force_fp16),
     }
 }
 
 fn upload_linear(ctx: *mut OrbMetalContext, l: &LinearLayer, use_fp16: bool) -> MetalLinear {
+    let MetalWeight { t, w } =
+        upload_weight(ctx, l.weight.as_slice(), l.out_dim, l.in_dim, use_fp16);
     MetalLinear {
         in_dim: l.in_dim,
         out_dim: l.out_dim,
-        weight: upload_weight(ctx, l.weight.as_slice(), use_fp16),
+        weight_t: t,
+        weight: w,
         bias: MetalBuf::from_f32(ctx, l.bias.as_slice()),
     }
 }
@@ -557,12 +574,13 @@ fn upload_layer(
     layer: &InteractionWeights,
     use_fp16: bool,
 ) -> MetalLayer {
+    let (h, d) = (layer.edge_first.out_dim, layer.edge_first.latent_dim);
     MetalLayer {
-        edge_h: layer.edge_first.out_dim,
-        edge_d: layer.edge_first.latent_dim,
-        w_edge: upload_weight(ctx, &layer.edge_first.w_edge, use_fp16),
-        w_send: upload_weight(ctx, &layer.edge_first.w_send, use_fp16),
-        w_recv: upload_weight(ctx, &layer.edge_first.w_recv, use_fp16),
+        edge_h: h,
+        edge_d: d,
+        w_edge: upload_weight(ctx, &layer.edge_first.w_edge, h, d, use_fp16),
+        w_send: upload_weight(ctx, &layer.edge_first.w_send, h, d, use_fp16),
+        w_recv: upload_weight(ctx, &layer.edge_first.w_recv, h, d, use_fp16),
         edge_first_bias: MetalBuf::from_f32(ctx, layer.edge_first.bias.as_slice()),
         edge_tail: layer
             .edge_tail
@@ -610,6 +628,100 @@ fn build_csr(
     }
 }
 
+/// Fused GEMM epilogue (mirrors the MSL `EPI_*` constants). Pointers are Metal buffers.
+#[derive(Clone, Copy)]
+enum Epi {
+    /// `C = acc`
+    Store,
+    /// `C += acc`
+    Accum,
+    /// `C = acc + bias`
+    Bias(*mut c_void),
+    /// `pre = acc + bias; C = silu(pre)`, saving `pre` when the pointer is non-null.
+    BiasSilu { bias: *mut c_void, pre: *mut c_void },
+    /// `C = acc * silu'(pre)`
+    SiluBwd(*mut c_void),
+    /// First split edge-MLP layer:
+    /// `pre = acc + bias + p_send[sender] + p_recv[receiver]; C = silu(pre)`.
+    EdgeSilu {
+        bias: *mut c_void,
+        pre: *mut c_void,
+        senders: *mut c_void,
+        receivers: *mut c_void,
+        p_send: *mut c_void,
+        p_recv: *mut c_void,
+    },
+}
+
+/// `C (m x n) = A (m x k) * W (k x n)`, all row-major.
+#[allow(clippy::too_many_arguments)]
+fn gemm(
+    ctx: *mut OrbMetalContext,
+    cmd: *mut c_void,
+    m: usize,
+    n: usize,
+    k: usize,
+    a: *mut c_void,
+    w: &MetalBuf,
+    c: *mut c_void,
+    epi: Epi,
+) {
+    let null = std::ptr::null_mut();
+    let (code, bias, aux, senders, receivers, p_send, p_recv) = match epi {
+        Epi::Store => (0, null, null, null, null, null, null),
+        Epi::Accum => (1, null, null, null, null, null, null),
+        Epi::Bias(bias) => (2, bias, null, null, null, null, null),
+        Epi::BiasSilu { bias, pre } => (3, bias, pre, null, null, null, null),
+        Epi::SiluBwd(pre) => (4, null, pre, null, null, null, null),
+        Epi::EdgeSilu {
+            bias,
+            pre,
+            senders,
+            receivers,
+            p_send,
+            p_recv,
+        } => (5, bias, pre, senders, receivers, p_send, p_recv),
+    };
+    let save_aux =
+        u32::from(matches!(epi, Epi::BiasSilu { .. } | Epi::EdgeSilu { .. }) && !aux.is_null());
+    unsafe {
+        orb_metal_gemm(
+            ctx,
+            cmd,
+            c_int::from(w.f16),
+            code,
+            m as u32,
+            n as u32,
+            k as u32,
+            a,
+            w.ptr,
+            c,
+            bias,
+            aux,
+            save_aux,
+            senders,
+            receivers,
+            p_send,
+            p_recv,
+        );
+    }
+}
+
+/// Optional pre-activation save target for a fused `silu` epilogue.
+fn save_target(
+    ctx: *mut OrbMetalContext,
+    slot: Option<&mut MetalBuf>,
+    count: usize,
+) -> Result<*mut c_void, OrbError> {
+    match slot {
+        Some(buf) => {
+            buf.ensure_f32(ctx, count)?;
+            Ok(buf.ptr)
+        }
+        None => Ok(std::ptr::null_mut()),
+    }
+}
+
 impl MetalRunner {
     pub fn new(weights: &OrbWeights, use_fp16: bool) -> Result<Self, OrbError> {
         let ctx = unsafe { orb_metal_create() };
@@ -626,11 +738,35 @@ impl MetalRunner {
 
         let encoder_node = upload_mlp_norm(ctx, &weights.encoder_node, use_fp16);
         let encoder_edge = upload_mlp_norm(ctx, &weights.encoder_edge, use_fp16);
-        let layers = weights
+        let layers: Vec<MetalLayer> = weights
             .gnn_stacks
             .iter()
             .map(|l| upload_layer(ctx, l, use_fp16))
             .collect();
+
+        // Compile the GEMM pipelines for every weight precision in use before the first pass.
+        let mut f16_flags = [false; 2];
+        for mn in [&encoder_node, &encoder_edge] {
+            for l in &mn.layers {
+                f16_flags[usize::from(l.weight.f16)] = true;
+            }
+        }
+        for l in &layers {
+            for w in [&l.w_edge.w, &l.w_send.w, &l.w_recv.w] {
+                f16_flags[usize::from(w.f16)] = true;
+            }
+            for lin in l.edge_tail.iter().chain(&l.node_mlp.layers) {
+                f16_flags[usize::from(lin.weight.f16)] = true;
+            }
+        }
+        for (b_half, used) in f16_flags.into_iter().enumerate() {
+            if used && unsafe { orb_metal_prewarm(ctx, b_half as c_int) } != 0 {
+                unsafe { orb_metal_destroy(ctx) };
+                return Err(OrbError::Metal(
+                    "failed to compile Metal GEMM pipelines".into(),
+                ));
+            }
+        }
 
         Ok(Self {
             ctx,
@@ -647,80 +783,17 @@ impl MetalRunner {
         self.ws = MetalWorkspace::default();
     }
 
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    fn encode_gemm(
-        ctx: *mut OrbMetalContext,
-        cmd: *mut c_void,
-        use_fp16: bool,
-        act_f16: &mut MetalBuf,
-        trans_b: bool,
-        m: usize,
-        n: usize,
-        k: usize,
-        a_buf: &MetalBuf,
-        b_buf: &MetalBuf,
-        c_buf: &MetalBuf,
-        beta: f64,
-    ) -> Result<(), OrbError> {
-        if m == 0 || n == 0 || k == 0 {
-            return Ok(());
-        }
-        if use_fp16 {
-            let a_len = m * k;
-            act_f16.ensure_f16(ctx, a_len)?;
-            unsafe {
-                orb_metal_f32_to_f16(ctx, cmd, a_buf.ptr, act_f16.ptr, a_len as u32);
-                orb_metal_gemm(
-                    ctx,
-                    cmd,
-                    0,
-                    i32::from(trans_b),
-                    m as u32,
-                    n as u32,
-                    k as u32,
-                    act_f16.ptr,
-                    1,
-                    b_buf.ptr,
-                    1,
-                    c_buf.ptr,
-                    beta,
-                );
-            }
-        } else {
-            unsafe {
-                orb_metal_gemm(
-                    ctx,
-                    cmd,
-                    0,
-                    i32::from(trans_b),
-                    m as u32,
-                    n as u32,
-                    k as u32,
-                    a_buf.ptr,
-                    0,
-                    b_buf.ptr,
-                    0,
-                    c_buf.ptr,
-                    beta,
-                );
-            }
-        }
-        Ok(())
-    }
-
+    /// `out = RMSNorm(MLP(input))`, optionally caching pre-activations for the backward pass.
     #[allow(clippy::too_many_arguments)]
     fn encode_mlp_norm_fwd(
         ctx: *mut OrbMetalContext,
         cmd: *mut c_void,
-        use_fp16: bool,
         mn: &MetalMlpNorm,
         input: &MetalBuf,
         rows: usize,
         out: &mut MetalBuf,
         scratch_a: &mut MetalBuf,
         scratch_b: &mut MetalBuf,
-        act_f16: &mut MetalBuf,
         cache: Option<&mut MetalMlpNormCache>,
         tmp_norm_in: &mut MetalBuf,
         tmp_inv_rms: &mut MetalBuf,
@@ -731,105 +804,71 @@ impl MetalRunner {
         let n_lin = mn.layers.len();
         assert!(n_lin >= 1);
 
-        let (norm_in_buf, inv_rms_buf, mut pre_acts_opt) = match cache {
+        let (norm_in, inv_rms, mut pre_acts) = match cache {
             Some(c) => {
-                if c.pre_acts.len() < n_lin.saturating_sub(1) {
-                    c.pre_acts
-                        .resize_with(n_lin.saturating_sub(1), MetalBuf::default);
+                if c.pre_acts.len() < n_lin - 1 {
+                    c.pre_acts.resize_with(n_lin - 1, MetalBuf::default);
                 }
                 (&mut c.norm_in, &mut c.inv_rms, Some(&mut c.pre_acts))
             }
             None => (tmp_norm_in, tmp_inv_rms, None),
         };
 
-        let mut cur_src: u8 = 0;
+        let mut src = input.ptr;
         for (idx, lin) in mn.layers.iter().enumerate() {
-            let is_last = idx + 1 == n_lin;
-            let src_ptr: *const MetalBuf = match cur_src {
-                0 => input,
-                1 => scratch_a,
-                _ => scratch_b,
-            };
-            if is_last {
-                norm_in_buf.ensure_f32(ctx, rows * lin.out_dim)?;
-                Self::encode_gemm(
+            if idx + 1 == n_lin {
+                norm_in.ensure_f32(ctx, rows * lin.out_dim)?;
+                gemm(
                     ctx,
                     cmd,
-                    use_fp16,
-                    act_f16,
-                    true,
                     rows,
                     lin.out_dim,
                     lin.in_dim,
-                    unsafe { &*src_ptr },
-                    &lin.weight,
-                    norm_in_buf,
-                    0.0,
-                )?;
-                unsafe {
-                    orb_metal_add_bias(
-                        ctx,
-                        cmd,
-                        norm_in_buf.ptr,
-                        lin.bias.ptr,
-                        rows as u32,
-                        lin.out_dim as u32,
-                    );
-                }
+                    src,
+                    &lin.weight_t,
+                    norm_in.ptr,
+                    Epi::Bias(lin.bias.ptr),
+                );
             } else {
-                let dst_is_a = cur_src != 1;
-                let dst_buf = if dst_is_a {
+                let pre = save_target(
+                    ctx,
+                    pre_acts.as_mut().map(|p| &mut p[idx]),
+                    rows * lin.out_dim,
+                )?;
+                let dst = if idx % 2 == 0 {
                     &mut *scratch_a
                 } else {
                     &mut *scratch_b
                 };
-                dst_buf.ensure_f32(ctx, rows * lin.out_dim)?;
-                Self::encode_gemm(
+                dst.ensure_f32(ctx, rows * lin.out_dim)?;
+                gemm(
                     ctx,
                     cmd,
-                    use_fp16,
-                    act_f16,
-                    true,
                     rows,
                     lin.out_dim,
                     lin.in_dim,
-                    unsafe { &*src_ptr },
-                    &lin.weight,
-                    dst_buf,
-                    0.0,
-                )?;
-                let (pre_ptr, save_flag) = if let Some(ref mut pres) = pre_acts_opt {
-                    pres[idx].ensure_f32(ctx, rows * lin.out_dim)?;
-                    (pres[idx].ptr, 1u32)
-                } else {
-                    (std::ptr::null_mut(), 0u32)
-                };
-                unsafe {
-                    orb_metal_bias_silu_save(
-                        ctx,
-                        cmd,
-                        dst_buf.ptr,
-                        lin.bias.ptr,
-                        pre_ptr,
-                        rows as u32,
-                        lin.out_dim as u32,
-                        save_flag,
-                    );
-                }
-                cur_src = if dst_is_a { 1 } else { 2 };
+                    src,
+                    &lin.weight_t,
+                    dst.ptr,
+                    Epi::BiasSilu {
+                        bias: lin.bias.ptr,
+                        pre,
+                    },
+                );
+                src = dst.ptr;
             }
         }
 
         out.ensure_f32(ctx, rows * mn.norm_dim)?;
-        inv_rms_buf.ensure_f32(ctx, rows)?;
+        inv_rms.ensure_f32(ctx, rows)?;
         unsafe {
             orb_metal_rms_norm_fwd(
                 ctx,
                 cmd,
-                norm_in_buf.ptr,
+                norm_in.ptr,
                 mn.norm_weight.ptr,
                 out.ptr,
-                inv_rms_buf.ptr,
+                inv_rms.ptr,
                 rows as u32,
                 mn.norm_dim as u32,
                 mn.norm_eps,
@@ -838,11 +877,11 @@ impl MetalRunner {
         Ok(())
     }
 
+    /// Backward of `encode_mlp_norm_fwd` w.r.t. its input (SiLU derivatives fused into GEMMs).
     #[allow(clippy::too_many_arguments)]
     fn encode_mlp_norm_bwd(
         ctx: *mut OrbMetalContext,
         cmd: *mut c_void,
-        use_fp16: bool,
         mn: &MetalMlpNorm,
         cache: &MetalMlpNormCache,
         dy: &MetalBuf,
@@ -851,7 +890,6 @@ impl MetalRunner {
         d_norm_tmp: &mut MetalBuf,
         scratch_a: &mut MetalBuf,
         scratch_b: &mut MetalBuf,
-        act_f16: &mut MetalBuf,
     ) -> Result<(), OrbError> {
         if rows == 0 {
             return Ok(());
@@ -872,134 +910,51 @@ impl MetalRunner {
             );
         }
 
-        if n_lin == 1 {
-            let lin = &mn.layers[0];
-            dx_out.ensure_f32(ctx, rows * lin.in_dim)?;
-            Self::encode_gemm(
-                ctx,
-                cmd,
-                use_fp16,
-                act_f16,
-                false,
-                rows,
-                lin.in_dim,
-                lin.out_dim,
-                d_norm_tmp,
-                &lin.weight,
-                dx_out,
-                0.0,
-            )?;
-            return Ok(());
-        }
-
-        let last = &mn.layers[n_lin - 1];
-        scratch_a.ensure_f32(ctx, rows * last.in_dim)?;
-        Self::encode_gemm(
-            ctx,
-            cmd,
-            use_fp16,
-            act_f16,
-            false,
-            rows,
-            last.in_dim,
-            last.out_dim,
-            d_norm_tmp,
-            &last.weight,
-            scratch_a,
-            0.0,
-        )?;
-        unsafe {
-            orb_metal_silu_bwd(
-                ctx,
-                cmd,
-                scratch_a.ptr,
-                cache.pre_acts[n_lin - 2].ptr,
-                (rows * last.in_dim) as u32,
-            );
-        }
-
-        let mut cur_is_a = true;
-        for idx in (0..(n_lin - 1)).rev() {
+        let mut src = d_norm_tmp.ptr;
+        for idx in (0..n_lin).rev() {
             let lin = &mn.layers[idx];
             if idx == 0 {
                 dx_out.ensure_f32(ctx, rows * lin.in_dim)?;
-                let src = if cur_is_a { &*scratch_a } else { &*scratch_b };
-                Self::encode_gemm(
+                gemm(
                     ctx,
                     cmd,
-                    use_fp16,
-                    act_f16,
-                    false,
                     rows,
                     lin.in_dim,
                     lin.out_dim,
                     src,
                     &lin.weight,
-                    dx_out,
-                    0.0,
-                )?;
-            } else if cur_is_a {
-                scratch_b.ensure_f32(ctx, rows * lin.in_dim)?;
-                Self::encode_gemm(
-                    ctx,
-                    cmd,
-                    use_fp16,
-                    act_f16,
-                    false,
-                    rows,
-                    lin.in_dim,
-                    lin.out_dim,
-                    scratch_a,
-                    &lin.weight,
-                    scratch_b,
-                    0.0,
-                )?;
-                unsafe {
-                    orb_metal_silu_bwd(
-                        ctx,
-                        cmd,
-                        scratch_b.ptr,
-                        cache.pre_acts[idx - 1].ptr,
-                        (rows * lin.in_dim) as u32,
-                    );
-                }
-                cur_is_a = false;
+                    dx_out.ptr,
+                    Epi::Store,
+                );
             } else {
-                scratch_a.ensure_f32(ctx, rows * lin.in_dim)?;
-                Self::encode_gemm(
+                let dst = if idx % 2 == 0 {
+                    &mut *scratch_a
+                } else {
+                    &mut *scratch_b
+                };
+                dst.ensure_f32(ctx, rows * lin.in_dim)?;
+                gemm(
                     ctx,
                     cmd,
-                    use_fp16,
-                    act_f16,
-                    false,
                     rows,
                     lin.in_dim,
                     lin.out_dim,
-                    scratch_b,
+                    src,
                     &lin.weight,
-                    scratch_a,
-                    0.0,
-                )?;
-                unsafe {
-                    orb_metal_silu_bwd(
-                        ctx,
-                        cmd,
-                        scratch_a.ptr,
-                        cache.pre_acts[idx - 1].ptr,
-                        (rows * lin.in_dim) as u32,
-                    );
-                }
-                cur_is_a = true;
+                    dst.ptr,
+                    Epi::SiluBwd(cache.pre_acts[idx - 1].ptr),
+                );
+                src = dst.ptr;
             }
         }
         Ok(())
     }
 
+    /// Split `edge_mlp` forward: `nodes_c (N, D)` + `edges_in (E, D)` -> `out (E, D)`.
     #[allow(clippy::too_many_arguments)]
     fn encode_edge_mlp_fwd(
         ctx: *mut OrbMetalContext,
         cmd: *mut c_void,
-        use_fp16: bool,
         layer: &MetalLayer,
         nodes_c: &MetalBuf,
         edges_in: &MetalBuf,
@@ -1011,7 +966,6 @@ impl MetalRunner {
         p_recv: &mut MetalBuf,
         scratch_a: &mut MetalBuf,
         scratch_b: &mut MetalBuf,
-        act_f16: &mut MetalBuf,
         out: &mut MetalBuf,
         cache: &mut MetalEdgeMlpCache,
         save_cache: bool,
@@ -1024,73 +978,28 @@ impl MetalRunner {
 
         p_send.ensure_f32(ctx, n_nodes * h)?;
         p_recv.ensure_f32(ctx, n_nodes * h)?;
-        Self::encode_gemm(
+        gemm(
             ctx,
             cmd,
-            use_fp16,
-            act_f16,
-            true,
             n_nodes,
             h,
             d,
-            nodes_c,
-            &layer.w_send,
-            p_send,
-            0.0,
-        )?;
-        Self::encode_gemm(
+            nodes_c.ptr,
+            &layer.w_send.t,
+            p_send.ptr,
+            Epi::Store,
+        );
+        gemm(
             ctx,
             cmd,
-            use_fp16,
-            act_f16,
-            true,
             n_nodes,
             h,
             d,
-            nodes_c,
-            &layer.w_recv,
-            p_recv,
-            0.0,
-        )?;
-
-        scratch_a.ensure_f32(ctx, n_edges * h)?;
-        Self::encode_gemm(
-            ctx,
-            cmd,
-            use_fp16,
-            act_f16,
-            true,
-            n_edges,
-            h,
-            d,
-            edges_in,
-            &layer.w_edge,
-            scratch_a,
-            0.0,
-        )?;
-
-        let (pre0_ptr, save_flag) = if save_cache {
-            cache.pre0.ensure_f32(ctx, n_edges * h)?;
-            (cache.pre0.ptr, 1u32)
-        } else {
-            (std::ptr::null_mut(), 0u32)
-        };
-        unsafe {
-            orb_metal_split_edge_add_silu(
-                ctx,
-                cmd,
-                scratch_a.ptr,
-                layer.edge_first_bias.ptr,
-                p_send.ptr,
-                p_recv.ptr,
-                senders.ptr,
-                receivers.ptr,
-                pre0_ptr,
-                n_edges as u32,
-                h as u32,
-                save_flag,
-            );
-        }
+            nodes_c.ptr,
+            &layer.w_recv.t,
+            p_recv.ptr,
+            Epi::Store,
+        );
 
         let n_tail = layer.edge_tail.len();
         assert!(n_tail >= 1);
@@ -1098,106 +1007,69 @@ impl MetalRunner {
             cache.tail_pre.resize_with(n_tail - 1, MetalBuf::default);
         }
 
-        let mut cur_is_a = true;
+        let pre0 = save_target(ctx, save_cache.then_some(&mut cache.pre0), n_edges * h)?;
+        scratch_a.ensure_f32(ctx, n_edges * h)?;
+        gemm(
+            ctx,
+            cmd,
+            n_edges,
+            h,
+            d,
+            edges_in.ptr,
+            &layer.w_edge.t,
+            scratch_a.ptr,
+            Epi::EdgeSilu {
+                bias: layer.edge_first_bias.ptr,
+                pre: pre0,
+                senders: senders.ptr,
+                receivers: receivers.ptr,
+                p_send: p_send.ptr,
+                p_recv: p_recv.ptr,
+            },
+        );
+
+        let mut src = scratch_a.ptr;
         for (idx, lin) in layer.edge_tail.iter().enumerate() {
-            let is_last = idx + 1 == n_tail;
-            if is_last {
+            if idx + 1 == n_tail {
                 cache.norm_in.ensure_f32(ctx, n_edges * lin.out_dim)?;
-                let src = if cur_is_a { &*scratch_a } else { &*scratch_b };
-                Self::encode_gemm(
+                gemm(
                     ctx,
                     cmd,
-                    use_fp16,
-                    act_f16,
-                    true,
                     n_edges,
                     lin.out_dim,
                     lin.in_dim,
                     src,
-                    &lin.weight,
-                    &cache.norm_in,
-                    0.0,
-                )?;
-                unsafe {
-                    orb_metal_add_bias(
-                        ctx,
-                        cmd,
-                        cache.norm_in.ptr,
-                        lin.bias.ptr,
-                        n_edges as u32,
-                        lin.out_dim as u32,
-                    );
-                }
-            } else if cur_is_a {
-                scratch_b.ensure_f32(ctx, n_edges * lin.out_dim)?;
-                Self::encode_gemm(
-                    ctx,
-                    cmd,
-                    use_fp16,
-                    act_f16,
-                    true,
-                    n_edges,
-                    lin.out_dim,
-                    lin.in_dim,
-                    scratch_a,
-                    &lin.weight,
-                    scratch_b,
-                    0.0,
-                )?;
-                let (pre_ptr, sf) = if save_cache {
-                    cache.tail_pre[idx].ensure_f32(ctx, n_edges * lin.out_dim)?;
-                    (cache.tail_pre[idx].ptr, 1u32)
-                } else {
-                    (std::ptr::null_mut(), 0u32)
-                };
-                unsafe {
-                    orb_metal_bias_silu_save(
-                        ctx,
-                        cmd,
-                        scratch_b.ptr,
-                        lin.bias.ptr,
-                        pre_ptr,
-                        n_edges as u32,
-                        lin.out_dim as u32,
-                        sf,
-                    );
-                }
-                cur_is_a = false;
+                    &lin.weight_t,
+                    cache.norm_in.ptr,
+                    Epi::Bias(lin.bias.ptr),
+                );
             } else {
-                scratch_a.ensure_f32(ctx, n_edges * lin.out_dim)?;
-                Self::encode_gemm(
+                let pre = save_target(
+                    ctx,
+                    save_cache.then(|| &mut cache.tail_pre[idx]),
+                    n_edges * lin.out_dim,
+                )?;
+                let dst = if idx % 2 == 0 {
+                    &mut *scratch_b
+                } else {
+                    &mut *scratch_a
+                };
+                dst.ensure_f32(ctx, n_edges * lin.out_dim)?;
+                gemm(
                     ctx,
                     cmd,
-                    use_fp16,
-                    act_f16,
-                    true,
                     n_edges,
                     lin.out_dim,
                     lin.in_dim,
-                    scratch_b,
-                    &lin.weight,
-                    scratch_a,
-                    0.0,
-                )?;
-                let (pre_ptr, sf) = if save_cache {
-                    cache.tail_pre[idx].ensure_f32(ctx, n_edges * lin.out_dim)?;
-                    (cache.tail_pre[idx].ptr, 1u32)
-                } else {
-                    (std::ptr::null_mut(), 0u32)
-                };
-                unsafe {
-                    orb_metal_bias_silu_save(
-                        ctx,
-                        cmd,
-                        scratch_a.ptr,
-                        lin.bias.ptr,
-                        pre_ptr,
-                        n_edges as u32,
-                        lin.out_dim as u32,
-                        sf,
-                    );
-                }
-                cur_is_a = true;
+                    src,
+                    &lin.weight_t,
+                    dst.ptr,
+                    Epi::BiasSilu {
+                        bias: lin.bias.ptr,
+                        pre,
+                    },
+                );
+                src = dst.ptr;
             }
         }
 
@@ -1219,11 +1091,11 @@ impl MetalRunner {
         Ok(())
     }
 
+    /// Backward of the split `edge_mlp`: accumulates into `d_edges` and `d_nodes`.
     #[allow(clippy::too_many_arguments)]
     fn encode_edge_mlp_bwd(
         ctx: *mut OrbMetalContext,
         cmd: *mut c_void,
-        use_fp16: bool,
         layer: &MetalLayer,
         cache: &MetalEdgeMlpCache,
         d_updated_edges: &MetalBuf,
@@ -1236,7 +1108,6 @@ impl MetalRunner {
         d_norm_tmp: &mut MetalBuf,
         scratch_a: &mut MetalBuf,
         scratch_b: &mut MetalBuf,
-        act_f16: &mut MetalBuf,
         d_hs: &mut MetalBuf,
         d_hr: &mut MetalBuf,
         d_edges: &mut MetalBuf,
@@ -1263,135 +1134,48 @@ impl MetalRunner {
             );
         }
 
-        let n_tail = layer.edge_tail.len();
-        let dh0_is_a: bool = if n_tail == 1 {
-            let lin = &layer.edge_tail[0];
-            scratch_a.ensure_f32(ctx, n_edges * h)?;
-            Self::encode_gemm(
+        // Tail backward; every GEMM fuses the SiLU derivative of its input pre-activation,
+        // ending with `d_h0 = d(first layer pre-activation)`.
+        let mut src = d_norm_tmp.ptr;
+        for idx in (0..layer.edge_tail.len()).rev() {
+            let lin = &layer.edge_tail[idx];
+            let pre = if idx == 0 {
+                cache.pre0.ptr
+            } else {
+                cache.tail_pre[idx - 1].ptr
+            };
+            let dst = if idx % 2 == 0 {
+                &mut *scratch_a
+            } else {
+                &mut *scratch_b
+            };
+            dst.ensure_f32(ctx, n_edges * lin.in_dim)?;
+            gemm(
                 ctx,
                 cmd,
-                use_fp16,
-                act_f16,
-                false,
                 n_edges,
                 lin.in_dim,
                 lin.out_dim,
-                d_norm_tmp,
+                src,
                 &lin.weight,
-                scratch_a,
-                0.0,
-            )?;
-            true
-        } else {
-            let last = &layer.edge_tail[n_tail - 1];
-            scratch_a.ensure_f32(ctx, n_edges * last.in_dim)?;
-            Self::encode_gemm(
-                ctx,
-                cmd,
-                use_fp16,
-                act_f16,
-                false,
-                n_edges,
-                last.in_dim,
-                last.out_dim,
-                d_norm_tmp,
-                &last.weight,
-                scratch_a,
-                0.0,
-            )?;
-            unsafe {
-                orb_metal_silu_bwd(
-                    ctx,
-                    cmd,
-                    scratch_a.ptr,
-                    cache.tail_pre[n_tail - 2].ptr,
-                    (n_edges * last.in_dim) as u32,
-                );
-            }
-
-            let mut cur_is_a = true;
-            for idx in (0..(n_tail - 1)).rev() {
-                let lin = &layer.edge_tail[idx];
-                if cur_is_a {
-                    scratch_b.ensure_f32(ctx, n_edges * lin.in_dim)?;
-                    Self::encode_gemm(
-                        ctx,
-                        cmd,
-                        use_fp16,
-                        act_f16,
-                        false,
-                        n_edges,
-                        lin.in_dim,
-                        lin.out_dim,
-                        scratch_a,
-                        &lin.weight,
-                        scratch_b,
-                        0.0,
-                    )?;
-                    if idx > 0 {
-                        unsafe {
-                            orb_metal_silu_bwd(
-                                ctx,
-                                cmd,
-                                scratch_b.ptr,
-                                cache.tail_pre[idx - 1].ptr,
-                                (n_edges * lin.in_dim) as u32,
-                            );
-                        }
-                    }
-                    cur_is_a = false;
-                } else {
-                    scratch_a.ensure_f32(ctx, n_edges * lin.in_dim)?;
-                    Self::encode_gemm(
-                        ctx,
-                        cmd,
-                        use_fp16,
-                        act_f16,
-                        false,
-                        n_edges,
-                        lin.in_dim,
-                        lin.out_dim,
-                        scratch_b,
-                        &lin.weight,
-                        scratch_a,
-                        0.0,
-                    )?;
-                    if idx > 0 {
-                        unsafe {
-                            orb_metal_silu_bwd(
-                                ctx,
-                                cmd,
-                                scratch_a.ptr,
-                                cache.tail_pre[idx - 1].ptr,
-                                (n_edges * lin.in_dim) as u32,
-                            );
-                        }
-                    }
-                    cur_is_a = true;
-                }
-            }
-            cur_is_a
-        };
-
-        let d_h0_buf = if dh0_is_a { &*scratch_a } else { &*scratch_b };
-        unsafe {
-            orb_metal_silu_bwd(ctx, cmd, d_h0_buf.ptr, cache.pre0.ptr, (n_edges * h) as u32);
+                dst.ptr,
+                Epi::SiluBwd(pre),
+            );
+            src = dst.ptr;
         }
+        let d_h0 = src;
 
-        Self::encode_gemm(
+        gemm(
             ctx,
             cmd,
-            use_fp16,
-            act_f16,
-            false,
             n_edges,
             d,
             h,
-            d_h0_buf,
-            &layer.w_edge,
-            d_edges,
-            1.0,
-        )?;
+            d_h0,
+            &layer.w_edge.w,
+            d_edges.ptr,
+            Epi::Accum,
+        );
 
         d_hs.ensure_f32(ctx, n_nodes * h)?;
         d_hr.ensure_f32(ctx, n_nodes * h)?;
@@ -1399,7 +1183,7 @@ impl MetalRunner {
             orb_metal_seg_sum_dh0(
                 ctx,
                 cmd,
-                d_h0_buf.ptr,
+                d_h0,
                 send_ptr.ptr,
                 send_idx.ptr,
                 recv_ptr.ptr,
@@ -1411,38 +1195,32 @@ impl MetalRunner {
             );
         }
 
-        Self::encode_gemm(
+        gemm(
             ctx,
             cmd,
-            use_fp16,
-            act_f16,
-            false,
             n_nodes,
             d,
             h,
-            d_hs,
-            &layer.w_send,
-            d_nodes,
-            1.0,
-        )?;
-        Self::encode_gemm(
+            d_hs.ptr,
+            &layer.w_send.w,
+            d_nodes.ptr,
+            Epi::Accum,
+        );
+        gemm(
             ctx,
             cmd,
-            use_fp16,
-            act_f16,
-            false,
             n_nodes,
             d,
             h,
-            d_hr,
-            &layer.w_recv,
-            d_nodes,
-            1.0,
-        )?;
+            d_hr.ptr,
+            &layer.w_recv.w,
+            d_nodes.ptr,
+            Epi::Accum,
+        );
         Ok(())
     }
 
-    /// Execute encoder + 5 interaction layers in ONE Metal command buffer.
+    /// Execute encoder + 5 interaction layers in ONE Metal command buffer / compute encoder.
     /// Returns a slice view into the shared unified-memory `nodes` buffer `(n_nodes * d)`.
     #[allow(clippy::too_many_arguments)]
     pub fn run_gnn_forward(
@@ -1460,7 +1238,7 @@ impl MetalRunner {
         need_bwd: bool,
         memory_mode: MemoryMode,
     ) -> Result<&[f32], OrbError> {
-        // Fail closed before any u32 grid/index arithmetic in MSL shaders or MPS descriptors.
+        // Fail closed before any u32 grid/index arithmetic in MSL shaders.
         let max_dim = self
             .layers
             .iter()
@@ -1480,7 +1258,6 @@ impl MetalRunner {
         }
 
         let ctx = self.ctx;
-        let use_fp16 = self.use_fp16;
         let use_checkpoint = need_bwd && memory_mode == MemoryMode::Checkpoint;
         let n_layers = self.layers.len();
         let ws = &mut self.ws;
@@ -1556,14 +1333,12 @@ impl MetalRunner {
         Self::encode_mlp_norm_fwd(
             ctx,
             cmd,
-            use_fp16,
             &self.encoder_node,
             &ws.node_in,
             n_nodes,
             &mut ws.nodes,
             &mut ws.scratch_a,
             &mut ws.scratch_b,
-            &mut ws.act_f16,
             None,
             &mut ws.enc_node_norm_in,
             &mut ws.enc_node_inv_rms,
@@ -1574,19 +1349,13 @@ impl MetalRunner {
             Self::encode_mlp_norm_fwd(
                 ctx,
                 cmd,
-                use_fp16,
                 &self.encoder_edge,
                 &ws.edge_in,
                 n_edges,
                 &mut ws.edges,
                 &mut ws.scratch_a,
                 &mut ws.scratch_b,
-                &mut ws.act_f16,
-                if save_enc_edge {
-                    Some(&mut ws.enc_edge_cache)
-                } else {
-                    None
-                },
+                save_enc_edge.then_some(&mut ws.enc_edge_cache),
                 &mut ws.enc_node_norm_in,
                 &mut ws.enc_node_inv_rms,
             )?;
@@ -1596,14 +1365,11 @@ impl MetalRunner {
         ws.recv_agg.ensure_f32(ctx, n_nodes * d)?;
         ws.node_mlp_in.ensure_f32(ctx, n_nodes * 3 * d)?;
         ws.updated_nodes.ensure_f32(ctx, n_nodes * d)?;
-        if n_edges > 0 {
-            ws.attn_logits.ensure_f32(ctx, n_edges * 2)?;
-        }
 
         for (layer_idx, layer) in self.layers.iter().enumerate() {
             if cond_biases[layer_idx].is_some() {
-                if cond_per_node {
-                    unsafe {
+                unsafe {
+                    if cond_per_node {
                         orb_metal_add_inplace(
                             ctx,
                             cmd,
@@ -1611,9 +1377,7 @@ impl MetalRunner {
                             ws.cond_biases[layer_idx].ptr,
                             (n_nodes * d) as u32,
                         );
-                    }
-                } else {
-                    unsafe {
+                    } else {
                         orb_metal_add_bias(
                             ctx,
                             cmd,
@@ -1630,260 +1394,159 @@ impl MetalRunner {
                 let ckpt = &mut ws.checkpoints[layer_idx];
                 ckpt.nodes_c.ensure_f32(ctx, n_nodes * d)?;
                 unsafe {
-                    orb_metal_copy_buf(cmd, ws.nodes.ptr, ckpt.nodes_c.ptr, n_nodes * d * 4);
+                    orb_metal_copy(
+                        ctx,
+                        cmd,
+                        ws.nodes.ptr,
+                        ckpt.nodes_c.ptr,
+                        (n_nodes * d) as u32,
+                    );
                 }
                 if n_edges > 0 {
                     ckpt.edges_in.ensure_f32(ctx, n_edges * d)?;
                     unsafe {
-                        orb_metal_copy_buf(cmd, ws.edges.ptr, ckpt.edges_in.ptr, n_edges * d * 4);
+                        orb_metal_copy(
+                            ctx,
+                            cmd,
+                            ws.edges.ptr,
+                            ckpt.edges_in.ptr,
+                            (n_edges * d) as u32,
+                        );
                     }
                 }
             }
+
+            // Per-layer destinations: Fast-mode backward needs every layer's activations.
+            let fast = need_bwd && !use_checkpoint;
+            let (sig_recv, sig_send, updated_edges, edge_cache, node_cache) = if fast {
+                let fc = &mut ws.fast_caches[layer_idx];
+                (
+                    &mut fc.sig_recv,
+                    &mut fc.sig_send,
+                    &mut fc.updated_edges,
+                    &mut fc.edge_mlp,
+                    Some(&mut fc.node_mlp),
+                )
+            } else if use_checkpoint {
+                let ckpt = &mut ws.checkpoints[layer_idx];
+                (
+                    &mut ckpt.sig_recv,
+                    &mut ckpt.sig_send,
+                    &mut ws.updated_edges,
+                    &mut ws.recompute_edge_cache,
+                    Some(&mut ckpt.node_mlp),
+                )
+            } else {
+                (
+                    &mut ws.tmp_sig_recv,
+                    &mut ws.tmp_sig_send,
+                    &mut ws.updated_edges,
+                    &mut ws.recompute_edge_cache,
+                    None,
+                )
+            };
 
             if n_edges > 0 {
+                sig_recv.ensure_f32(ctx, n_edges)?;
+                sig_send.ensure_f32(ctx, n_edges)?;
                 unsafe {
-                    orb_metal_gemm(
+                    orb_metal_attn_fwd(
                         ctx,
                         cmd,
-                        0,
-                        1,
-                        n_edges as u32,
-                        2,
-                        d as u32,
                         ws.edges.ptr,
-                        0,
                         layer.attn_weight.ptr,
-                        0,
-                        ws.attn_logits.ptr,
-                        0.0,
+                        sig_recv.ptr,
+                        sig_send.ptr,
+                        layer.attn_bias[0],
+                        layer.attn_bias[1],
+                        n_edges as u32,
+                        d as u32,
                     );
+                }
+                Self::encode_edge_mlp_fwd(
+                    ctx,
+                    cmd,
+                    layer,
+                    &ws.nodes,
+                    &ws.edges,
+                    &ws.senders,
+                    &ws.receivers,
+                    n_nodes,
+                    n_edges,
+                    &mut ws.p_send,
+                    &mut ws.p_recv,
+                    &mut ws.scratch_a,
+                    &mut ws.scratch_b,
+                    updated_edges,
+                    edge_cache,
+                    fast,
+                )?;
+                unsafe {
+                    orb_metal_seg_sum_fwd(
+                        ctx,
+                        cmd,
+                        updated_edges.ptr,
+                        sig_send.ptr,
+                        sig_recv.ptr,
+                        ws.cutoffs.ptr,
+                        ws.send_ptr.ptr,
+                        ws.send_idx.ptr,
+                        ws.recv_ptr.ptr,
+                        ws.recv_idx.ptr,
+                        ws.sent_agg.ptr,
+                        ws.recv_agg.ptr,
+                        n_nodes as u32,
+                        d as u32,
+                    );
+                }
+            } else {
+                unsafe {
+                    orb_metal_fill_zero(ctx, cmd, ws.sent_agg.ptr, (n_nodes * d) as u32);
+                    orb_metal_fill_zero(ctx, cmd, ws.recv_agg.ptr, (n_nodes * d) as u32);
                 }
             }
 
-            if need_bwd && !use_checkpoint {
-                let fc = &mut ws.fast_caches[layer_idx];
-                if n_edges > 0 {
-                    fc.sig_recv.ensure_f32(ctx, n_edges)?;
-                    fc.sig_send.ensure_f32(ctx, n_edges)?;
-                    unsafe {
-                        orb_metal_attn_sigmoid(
-                            ctx,
-                            cmd,
-                            ws.attn_logits.ptr,
-                            fc.sig_recv.ptr,
-                            fc.sig_send.ptr,
-                            layer.attn_bias[0],
-                            layer.attn_bias[1],
-                            n_edges as u32,
-                        );
-                    }
-                    Self::encode_edge_mlp_fwd(
-                        ctx,
-                        cmd,
-                        use_fp16,
-                        layer,
-                        &ws.nodes,
-                        &ws.edges,
-                        &ws.senders,
-                        &ws.receivers,
-                        n_nodes,
-                        n_edges,
-                        &mut ws.p_send,
-                        &mut ws.p_recv,
-                        &mut ws.scratch_a,
-                        &mut ws.scratch_b,
-                        &mut ws.act_f16,
-                        &mut fc.updated_edges,
-                        &mut fc.edge_mlp,
-                        true,
-                    )?;
-                    unsafe {
-                        orb_metal_seg_sum_fwd(
-                            ctx,
-                            cmd,
-                            fc.updated_edges.ptr,
-                            fc.sig_send.ptr,
-                            fc.sig_recv.ptr,
-                            ws.cutoffs.ptr,
-                            ws.send_ptr.ptr,
-                            ws.send_idx.ptr,
-                            ws.recv_ptr.ptr,
-                            ws.recv_idx.ptr,
-                            ws.sent_agg.ptr,
-                            ws.recv_agg.ptr,
-                            n_nodes as u32,
-                            d as u32,
-                        );
-                    }
-                } else {
-                    unsafe {
-                        orb_metal_fill_zero(cmd, ws.sent_agg.ptr, n_nodes * d * 4);
-                        orb_metal_fill_zero(cmd, ws.recv_agg.ptr, n_nodes * d * 4);
-                    }
-                }
-
-                unsafe {
-                    orb_metal_node_concat3(
-                        ctx,
-                        cmd,
-                        ws.nodes.ptr,
-                        ws.recv_agg.ptr,
-                        ws.sent_agg.ptr,
-                        ws.node_mlp_in.ptr,
-                        n_nodes as u32,
-                        d as u32,
-                    );
-                }
-                Self::encode_mlp_norm_fwd(
+            unsafe {
+                orb_metal_node_concat3(
                     ctx,
                     cmd,
-                    use_fp16,
-                    &layer.node_mlp,
-                    &ws.node_mlp_in,
-                    n_nodes,
-                    &mut ws.updated_nodes,
-                    &mut ws.scratch_a,
-                    &mut ws.scratch_b,
-                    &mut ws.act_f16,
-                    Some(&mut fc.node_mlp),
-                    &mut ws.enc_node_norm_in,
-                    &mut ws.enc_node_inv_rms,
-                )?;
-                unsafe {
+                    ws.nodes.ptr,
+                    ws.recv_agg.ptr,
+                    ws.sent_agg.ptr,
+                    ws.node_mlp_in.ptr,
+                    n_nodes as u32,
+                    d as u32,
+                );
+            }
+            Self::encode_mlp_norm_fwd(
+                ctx,
+                cmd,
+                &layer.node_mlp,
+                &ws.node_mlp_in,
+                n_nodes,
+                &mut ws.updated_nodes,
+                &mut ws.scratch_a,
+                &mut ws.scratch_b,
+                node_cache,
+                &mut ws.enc_node_norm_in,
+                &mut ws.enc_node_inv_rms,
+            )?;
+            unsafe {
+                orb_metal_add_inplace(
+                    ctx,
+                    cmd,
+                    ws.nodes.ptr,
+                    ws.updated_nodes.ptr,
+                    (n_nodes * d) as u32,
+                );
+                if n_edges > 0 {
                     orb_metal_add_inplace(
                         ctx,
                         cmd,
-                        ws.nodes.ptr,
-                        ws.updated_nodes.ptr,
-                        (n_nodes * d) as u32,
+                        ws.edges.ptr,
+                        updated_edges.ptr,
+                        (n_edges * d) as u32,
                     );
-                    if n_edges > 0 {
-                        orb_metal_add_inplace(
-                            ctx,
-                            cmd,
-                            ws.edges.ptr,
-                            fc.updated_edges.ptr,
-                            (n_edges * d) as u32,
-                        );
-                    }
-                }
-            } else {
-                if n_edges > 0 {
-                    let (sig_recv_ptr, sig_send_ptr) = if use_checkpoint {
-                        let ckpt = &mut ws.checkpoints[layer_idx];
-                        ckpt.sig_recv.ensure_f32(ctx, n_edges)?;
-                        ckpt.sig_send.ensure_f32(ctx, n_edges)?;
-                        (ckpt.sig_recv.ptr, ckpt.sig_send.ptr)
-                    } else {
-                        ws.tmp_sig_recv.ensure_f32(ctx, n_edges)?;
-                        ws.tmp_sig_send.ensure_f32(ctx, n_edges)?;
-                        (ws.tmp_sig_recv.ptr, ws.tmp_sig_send.ptr)
-                    };
-                    unsafe {
-                        orb_metal_attn_sigmoid(
-                            ctx,
-                            cmd,
-                            ws.attn_logits.ptr,
-                            sig_recv_ptr,
-                            sig_send_ptr,
-                            layer.attn_bias[0],
-                            layer.attn_bias[1],
-                            n_edges as u32,
-                        );
-                    }
-                    Self::encode_edge_mlp_fwd(
-                        ctx,
-                        cmd,
-                        use_fp16,
-                        layer,
-                        &ws.nodes,
-                        &ws.edges,
-                        &ws.senders,
-                        &ws.receivers,
-                        n_nodes,
-                        n_edges,
-                        &mut ws.p_send,
-                        &mut ws.p_recv,
-                        &mut ws.scratch_a,
-                        &mut ws.scratch_b,
-                        &mut ws.act_f16,
-                        &mut ws.updated_edges,
-                        &mut ws.recompute_edge_cache,
-                        false,
-                    )?;
-                    unsafe {
-                        orb_metal_seg_sum_fwd(
-                            ctx,
-                            cmd,
-                            ws.updated_edges.ptr,
-                            sig_send_ptr,
-                            sig_recv_ptr,
-                            ws.cutoffs.ptr,
-                            ws.send_ptr.ptr,
-                            ws.send_idx.ptr,
-                            ws.recv_ptr.ptr,
-                            ws.recv_idx.ptr,
-                            ws.sent_agg.ptr,
-                            ws.recv_agg.ptr,
-                            n_nodes as u32,
-                            d as u32,
-                        );
-                    }
-                } else {
-                    unsafe {
-                        orb_metal_fill_zero(cmd, ws.sent_agg.ptr, n_nodes * d * 4);
-                        orb_metal_fill_zero(cmd, ws.recv_agg.ptr, n_nodes * d * 4);
-                    }
-                }
-
-                unsafe {
-                    orb_metal_node_concat3(
-                        ctx,
-                        cmd,
-                        ws.nodes.ptr,
-                        ws.recv_agg.ptr,
-                        ws.sent_agg.ptr,
-                        ws.node_mlp_in.ptr,
-                        n_nodes as u32,
-                        d as u32,
-                    );
-                }
-                Self::encode_mlp_norm_fwd(
-                    ctx,
-                    cmd,
-                    use_fp16,
-                    &layer.node_mlp,
-                    &ws.node_mlp_in,
-                    n_nodes,
-                    &mut ws.updated_nodes,
-                    &mut ws.scratch_a,
-                    &mut ws.scratch_b,
-                    &mut ws.act_f16,
-                    if use_checkpoint {
-                        Some(&mut ws.checkpoints[layer_idx].node_mlp)
-                    } else {
-                        None
-                    },
-                    &mut ws.enc_node_norm_in,
-                    &mut ws.enc_node_inv_rms,
-                )?;
-                unsafe {
-                    orb_metal_add_inplace(
-                        ctx,
-                        cmd,
-                        ws.nodes.ptr,
-                        ws.updated_nodes.ptr,
-                        (n_nodes * d) as u32,
-                    );
-                    if n_edges > 0 {
-                        orb_metal_add_inplace(
-                            ctx,
-                            cmd,
-                            ws.edges.ptr,
-                            ws.updated_edges.ptr,
-                            (n_edges * d) as u32,
-                        );
-                    }
                 }
             }
         }
@@ -1894,7 +1557,6 @@ impl MetalRunner {
 
     /// Execute backward pass through 5 interaction layers + `encoder_edge` in ONE Metal command buffer.
     /// Returns `(d_edge_in, d_cutoffs)` slices directly from unified memory.
-    #[allow(clippy::too_many_arguments)]
     pub fn run_gnn_backward(
         &mut self,
         d_nodes_in: &[f32],
@@ -1904,7 +1566,6 @@ impl MetalRunner {
         memory_mode: MemoryMode,
     ) -> Result<(&[f32], &[f32]), OrbError> {
         let ctx = self.ctx;
-        let use_fp16 = self.use_fp16;
         let use_checkpoint = memory_mode == MemoryMode::Checkpoint;
         let ws = &mut self.ws;
 
@@ -1922,14 +1583,13 @@ impl MetalRunner {
         ws.d_recv_agg.ensure_f32(ctx, n_nodes * d)?;
         ws.d_sent_agg.ensure_f32(ctx, n_nodes * d)?;
         ws.d_updated_edges.ensure_f32(ctx, n_edges * d)?;
-        ws.d_attn_logits.ensure_f32(ctx, n_edges * 2)?;
 
         let cmd_guard = CmdGuard::begin(ctx)?;
         let cmd = cmd_guard.ptr;
 
         unsafe {
-            orb_metal_fill_zero(cmd, ws.d_edges.ptr, n_edges * d * 4);
-            orb_metal_fill_zero(cmd, ws.d_cutoffs.ptr, n_edges * 4);
+            orb_metal_fill_zero(ctx, cmd, ws.d_edges.ptr, (n_edges * d) as u32);
+            orb_metal_fill_zero(ctx, cmd, ws.d_cutoffs.ptr, n_edges as u32);
         }
 
         for (layer_idx, layer) in self.layers.iter().enumerate().rev() {
@@ -1938,7 +1598,6 @@ impl MetalRunner {
                 Self::encode_mlp_norm_bwd(
                     ctx,
                     cmd,
-                    use_fp16,
                     &layer.node_mlp,
                     &ckpt.node_mlp,
                     &ws.d_nodes,
@@ -1947,12 +1606,10 @@ impl MetalRunner {
                     &mut ws.d_norm_tmp,
                     &mut ws.scratch_a,
                     &mut ws.scratch_b,
-                    &mut ws.act_f16,
                 )?;
                 Self::encode_edge_mlp_fwd(
                     ctx,
                     cmd,
-                    use_fp16,
                     layer,
                     &ckpt.nodes_c,
                     &ckpt.edges_in,
@@ -1964,26 +1621,22 @@ impl MetalRunner {
                     &mut ws.p_recv,
                     &mut ws.scratch_a,
                     &mut ws.scratch_b,
-                    &mut ws.act_f16,
                     &mut ws.updated_edges,
                     &mut ws.recompute_edge_cache,
                     true,
                 )?;
             } else {
-                let fc = &ws.fast_caches[layer_idx];
                 Self::encode_mlp_norm_bwd(
                     ctx,
                     cmd,
-                    use_fp16,
                     &layer.node_mlp,
-                    &fc.node_mlp,
+                    &ws.fast_caches[layer_idx].node_mlp,
                     &ws.d_nodes,
                     n_nodes,
                     &mut ws.d_node_mlp_in,
                     &mut ws.d_norm_tmp,
                     &mut ws.scratch_a,
                     &mut ws.scratch_b,
-                    &mut ws.act_f16,
                 )?;
             }
 
@@ -2000,12 +1653,22 @@ impl MetalRunner {
                 );
             }
 
-            let (ue_ptr, sr_ptr, ss_ptr) = if use_checkpoint {
+            let (ue_ptr, sr_ptr, ss_ptr, edge_cache) = if use_checkpoint {
                 let ckpt = &ws.checkpoints[layer_idx];
-                (ws.updated_edges.ptr, ckpt.sig_recv.ptr, ckpt.sig_send.ptr)
+                (
+                    ws.updated_edges.ptr,
+                    ckpt.sig_recv.ptr,
+                    ckpt.sig_send.ptr,
+                    &ws.recompute_edge_cache,
+                )
             } else {
                 let fc = &ws.fast_caches[layer_idx];
-                (fc.updated_edges.ptr, fc.sig_recv.ptr, fc.sig_send.ptr)
+                (
+                    fc.updated_edges.ptr,
+                    fc.sig_recv.ptr,
+                    fc.sig_send.ptr,
+                    &fc.edge_mlp,
+                )
             };
             unsafe {
                 orb_metal_seg_sum_bwd_attn(
@@ -2022,38 +1685,17 @@ impl MetalRunner {
                     ws.cutoffs.ptr,
                     ws.d_updated_edges.ptr,
                     ws.d_cutoffs.ptr,
-                    ws.d_attn_logits.ptr,
-                    n_edges as u32,
-                    d as u32,
-                );
-                orb_metal_gemm(
-                    ctx,
-                    cmd,
-                    0,
-                    0,
-                    n_edges as u32,
-                    d as u32,
-                    2,
-                    ws.d_attn_logits.ptr,
-                    0,
                     layer.attn_weight.ptr,
-                    0,
-                    ws.d_edges.ptr,
-                    1.0,
+                    n_edges as u32,
+                    d as u32,
                 );
             }
 
-            let edge_cache_ref = if use_checkpoint {
-                &ws.recompute_edge_cache
-            } else {
-                &ws.fast_caches[layer_idx].edge_mlp
-            };
             Self::encode_edge_mlp_bwd(
                 ctx,
                 cmd,
-                use_fp16,
                 layer,
-                edge_cache_ref,
+                edge_cache,
                 &ws.d_updated_edges,
                 &ws.send_ptr,
                 &ws.send_idx,
@@ -2064,7 +1706,6 @@ impl MetalRunner {
                 &mut ws.d_norm_tmp,
                 &mut ws.scratch_a,
                 &mut ws.scratch_b,
-                &mut ws.act_f16,
                 &mut ws.d_hs,
                 &mut ws.d_hr,
                 &mut ws.d_edges,
@@ -2076,14 +1717,12 @@ impl MetalRunner {
             Self::encode_mlp_norm_fwd(
                 ctx,
                 cmd,
-                use_fp16,
                 &self.encoder_edge,
                 &ws.edge_in,
                 n_edges,
                 &mut ws.updated_edges,
                 &mut ws.scratch_a,
                 &mut ws.scratch_b,
-                &mut ws.act_f16,
                 Some(&mut ws.enc_edge_cache),
                 &mut ws.enc_node_norm_in,
                 &mut ws.enc_node_inv_rms,
@@ -2092,7 +1731,6 @@ impl MetalRunner {
         Self::encode_mlp_norm_bwd(
             ctx,
             cmd,
-            use_fp16,
             &self.encoder_edge,
             &ws.enc_edge_cache,
             &ws.d_edges,
@@ -2101,7 +1739,6 @@ impl MetalRunner {
             &mut ws.d_norm_tmp,
             &mut ws.scratch_a,
             &mut ws.scratch_b,
-            &mut ws.act_f16,
         )?;
 
         cmd_guard.commit_and_wait("Metal backward command buffer failed")?;
