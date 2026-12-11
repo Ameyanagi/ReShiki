@@ -202,24 +202,29 @@ impl App {
                 .spacing(4),
             )
             .push(
-                row([
-                    ("svg", "SVG"),
-                    ("png", "PNG"),
-                    ("pdf", "PDF"),
-                    ("csv", "CSV"),
-                ]
-                .map(|(format, label)| {
-                    accessible_command(
-                        format!("xtb-uv-export-{format}"),
-                        format!("Export {label}…"),
-                        format!("Export {label}…"),
+                row![text("Export").size(12)]
+                    .extend(
+                        [
+                            ("svg", "SVG"),
+                            ("png", "PNG"),
+                            ("pdf", "PDF"),
+                            ("csv", "CSV"),
+                        ]
+                        .map(|(format, label)| {
+                            accessible_command(
+                                format!("xtb-uv-export-{format}"),
+                                format!("Export {label}…"),
+                                format!("{label}…"),
+                            )
+                            .padding([4, 6])
+                            .on_press_maybe(enabled.then(|| Action::Export(format).into()))
+                            .into()
+                        }),
                     )
-                    .on_press_maybe(enabled.then(|| Action::Export(format).into()))
-                    .into()
-                }))
-                .spacing(4)
-                .wrap()
-                .vertical_spacing(4),
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+                    .wrap()
+                    .vertical_spacing(4),
             )
             .into()
     }

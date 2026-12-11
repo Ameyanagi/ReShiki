@@ -160,12 +160,9 @@ async fn bottom_results_palette_keeps_its_window_budget() {
                     let bounds = measure(&app, &renderer, size);
                     let dock = bounds.dock.expect("bottom palette");
                     let body = bounds.body.expect("expanded body");
-                    // Vibrations' pinned transport takes the Path budget.
-                    let budget = if view == View::Vibrations {
-                        palette::path_dock_height(size.height)
-                    } else {
-                        palette::dock_height(size.height)
-                    };
+                    // This result includes Vibrations, so every tab reserves
+                    // the same height for its pinned transport.
+                    let budget = palette::path_dock_height(size.height);
                     assert!(
                         (dock.height - budget).abs() < 0.1,
                         "{name} {size:?} {view:?} stale {stale}: {bounds:?}"
