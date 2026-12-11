@@ -4,8 +4,8 @@
 //! `workspace::segment_track`, `workspace::segment`) — calm, zero box-soup,
 //! completely decoupled from `App`.
 use super::compute::{
-    BackendFamily, ComputeTask, ConvergenceChart, Device, ForceFieldKind, MlipModel, XtbMethod,
-    mlip_protocol_preview,
+    BackendFamily, ComputeResult, ComputeTask, ConvergenceChart, Device, ForceFieldKind, MlipModel,
+    XtbMethod, mlip_protocol_preview,
 };
 use super::icons::{StudioGlyph, StudioIcon};
 use super::input::{InputFormat, generate_files, vasp_potcar_order};
@@ -18,6 +18,7 @@ use super::{
     Action, BuildPalette, CellField, INSPECTOR_SCROLL_ID, InputField, InspectorPage, Studio,
     ViewDirection,
 };
+use crate::app::mlip::State as MlipState;
 use crate::app::workspace::{control, error_text, muted_text, panel, segment, segment_track};
 use crate::appearance::{primary, secondary};
 use iced::widget::{
@@ -32,12 +33,13 @@ use reshiki::qc_input::Job as QcJob;
 /// Matches ReShiki's calm 2D left-rail 3-column element grid.
 const RAIL_ATOM_ROWS: [[&str; 3]; 3] = [["H", "C", "N"], ["O", "S", "P"], ["F", "Cl", "Br"]];
 
-pub(super) fn view(
-    studio: &Studio,
+pub(super) fn view<'a>(
+    studio: &'a Studio,
     canvas_theme: CanvasTheme,
     color_theme: ColorTheme,
     inspector_open: bool,
-) -> Element<'_, Action> {
+    mlip: &'a MlipState,
+) -> Element<'a, Action> {
     let ctx_bar = context_bar(studio);
     let left_rail = tool_rail(studio);
     let center = viewport_area(studio, canvas_theme, color_theme);
@@ -47,7 +49,7 @@ pub(super) fn view(
         .height(Length::Fill)
         .width(Length::Fill);
     if inspector_open {
-        body = body.push(inspector_panel(studio));
+        body = body.push(inspector_panel(studio, mlip));
     }
 
     column![ctx_bar, body, status]
@@ -308,7 +310,16 @@ fn viewport_area(
                 .and_then(|r| r.current_frame())
         })
         .flatten();
-    let preview_coords = preview_frame.map(|f| f.coords.as_slice());
+    let mode = (studio.page == InspectorPage::Compute && studio.mode_phase != 0.0)
+        .then(|| {
+            studio
+                .compute_result
+                .as_ref()?
+                .modes
+                .get(studio.active_mode)
+        })
+        .flatten();
+    let preview_coords = preview_frame.map(|frame| frame.coords.as_slice());
     let preview_cell = preview_frame.and_then(|f| f.cell);
     let force_vectors = (studio.page == InspectorPage::Compute
         && studio.compute.show_force_vectors)
@@ -365,6 +376,12 @@ fn viewport_area(
             compute_result_rev: studio.compute_result_rev,
             preview_frame_id,
             preview_coords,
+            mode_displacement: mode.map(|mode| {
+                (
+                    mode.displacements.as_slice(),
+                    studio.mode_phase.sin() * f64::from(studio.mode_amplitude),
+                )
+            }),
             preview_cell,
             camera: studio.camera,
             selection: &studio.selection,
@@ -906,7 +923,7 @@ fn periodic_table_popover(studio: &Studio) -> Element<'_, Action> {
         .into()
 }
 
-fn inspector_panel(studio: &Studio) -> Element<'_, Action> {
+fn inspector_panel<'a>(studio: &'a Studio, mlip: &'a MlipState) -> Element<'a, Action> {
     let tabs = container(
         row(InspectorPage::ALL.into_iter().map(|page| {
             let active = studio.page == page;
@@ -930,7 +947,7 @@ fn inspector_panel(studio: &Studio) -> Element<'_, Action> {
     let body: Element<'_, Action> = match studio.page {
         InspectorPage::Build => build_page(studio),
         InspectorPage::Cell => cell_page(studio),
-        InspectorPage::Compute => compute_page(studio),
+        InspectorPage::Compute => compute_page(studio, mlip),
         InspectorPage::Input => input_page(studio),
     };
 
@@ -1616,7 +1633,7 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
                 ),
                 studio_hint(
                     relax_now_btn,
-                    "Relax surrounding atoms now while holding these defining atoms and all frozen atoms",
+                    "Relax now while holding this coordinate and all frozen atoms",
                     tooltip::Position::Top,
                 ),
             ]
@@ -1709,18 +1726,31 @@ fn build_page(studio: &Studio) -> Element<'_, Action> {
                 Some((n, step)) => format!("{tag} {} · Scan {n} × {step:+.3}", ids.join("–")),
                 None => format!("{tag} {} · Frozen", ids.join("–")),
             };
+            let constraint_row = row![
+                text(desc)
+                    .size(10.5)
+                    .font(Font::MONOSPACE)
+                    .width(Length::Fill),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center);
+            #[cfg(not(target_arch = "wasm32"))]
+            let constraint_row = if c.scan.is_some() {
+                constraint_row.push(run_scan_button(
+                    ci,
+                    "Run scan".into(),
+                    studio.compute_running,
+                ))
+            } else {
+                constraint_row
+            };
             crow = crow.push(
-                row![
-                    text(desc)
-                        .size(10.5)
-                        .font(Font::MONOSPACE)
-                        .width(Length::Fill),
+                constraint_row.push(
                     button(text("×").size(11))
                         .padding([1, 6])
                         .style(control(false))
                         .on_press(Action::RemoveInternalConstraint(ci)),
-                ]
-                .align_y(Alignment::Center),
+                ),
             );
         }
         sel_col = sel_col.push(
@@ -2505,7 +2535,95 @@ fn cell_page(studio: &Studio) -> Element<'_, Action> {
     col.into()
 }
 
-fn compute_page(studio: &Studio) -> Element<'_, Action> {
+#[cfg(not(target_arch = "wasm32"))]
+fn run_scan_button(index: usize, label: String, running: bool) -> Element<'static, Action> {
+    button(text(label).size(11))
+        .padding([4, 8])
+        .style(secondary)
+        .on_press_maybe((!running).then_some(Action::RunScan(index)))
+        .into()
+}
+
+fn vibrational_modes<'a>(studio: &Studio, result: &'a ComputeResult) -> Element<'a, Action> {
+    let playable = result
+        .modes
+        .get(studio.active_mode)
+        .is_some_and(|mode| !mode.displacements.is_empty());
+    let mut modes = column![].spacing(2);
+    for (i, mode) in result.modes.iter().enumerate() {
+        let imaginary = mode.freq_cm1 < -10.0;
+        let frequency = format!(
+            "{:>8.1} cm⁻¹{}",
+            mode.freq_cm1,
+            if imaginary { " · Imaginary" } else { "" }
+        );
+        let intensity = mode
+            .ir_intensity_km_mol
+            .map_or_else(|| "—".into(), |v| format!("{v:.1} km/mol"));
+        let entry = row![
+            text((i + 1).to_string())
+                .width(28)
+                .size(11)
+                .style(muted_text),
+            text(frequency)
+                .width(Length::Fill)
+                .size(11)
+                .style(if imaginary { error_text } else { muted_text }),
+            text(intensity).size(11),
+        ]
+        .align_y(Alignment::Center);
+        modes = modes.push(
+            button(entry)
+                .padding([4, 7])
+                .width(Length::Fill)
+                .style(control(studio.active_mode == i))
+                .on_press(Action::SelectMode(i)),
+        );
+    }
+    let mut content = column![
+        row![
+            button(
+                text(if studio.mode_animating {
+                    "Pause"
+                } else {
+                    "Play"
+                })
+                .size(11)
+            )
+            .padding([4, 10])
+            .style(primary)
+            .on_press_maybe(playable.then_some(Action::ToggleModeAnimation)),
+            text("Amplitude").size(11).style(muted_text),
+            slider(0.0..=2.0, studio.mode_amplitude, Action::SetModeAmplitude).step(0.05_f32),
+            text(format!("{:.2} Å", studio.mode_amplitude)).size(11),
+        ]
+        .spacing(7)
+        .align_y(Alignment::Center),
+        scrollable(modes)
+            .height((result.modes.len() as f32 * 25.0).min(120.0))
+            .style(slim_scrollbar),
+    ]
+    .spacing(5);
+    for (label, value) in [
+        ("Zero-point energy", result.zpe_ev),
+        ("Enthalpy correction", result.enthalpy_correction_ev),
+        ("Gibbs correction", result.gibbs_correction_ev),
+    ] {
+        if let Some(ev) = value {
+            content = content.push(row![
+                text(label).size(11).style(muted_text),
+                Space::new().width(Length::Fill),
+                text(format!("{ev:.3} eV")).size(11),
+            ]);
+        }
+    }
+    content.into()
+}
+
+fn compute_page<'a>(
+    studio: &'a Studio,
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] mlip: &'a MlipState,
+) -> Element<'a, Action> {
     let cfg = &studio.compute;
     let is_periodic = studio.structure.cell.is_some();
     let unavailable = cfg.unavailability_reason(is_periodic, false);
@@ -2596,7 +2714,6 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         ),
     };
 
-    // Clearly labeled 4-segment Task selector
     let task_section = column![
         text("Task").size(10.5).style(muted_text),
         container(
@@ -2605,6 +2722,7 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                 (ComputeTask::GeometryOpt, "Opt"),
                 (ComputeTask::CellOpt, "Cell"),
                 (ComputeTask::MolecularDynamics, "MD"),
+                (ComputeTask::Frequencies, "Freq"),
             ]
             .into_iter()
             .map(|(t, short)| {
@@ -2667,7 +2785,59 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         ));
     }
 
-    let mut engine_card = column![family_track, engine_picker, task_section, params_row].spacing(7);
+    let mut engine_card = column![family_track, engine_picker, task_section].spacing(7);
+    if cfg.task == ComputeTask::Frequencies {
+        engine_card = engine_card.push(labeled_input(
+            "T (K)",
+            &cfg.temp_k_input,
+            Action::SetTempInput,
+        ));
+    } else {
+        engine_card = engine_card.push(params_row);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let missing_checkpoint = cfg.family == BackendFamily::Mlip
+        && cfg.mlip_model.is_native_mlip()
+        && cfg.mlip_model.installed_checkpoint().is_none();
+    #[cfg(target_arch = "wasm32")]
+    let missing_checkpoint = false;
+    #[cfg(not(target_arch = "wasm32"))]
+    if missing_checkpoint
+        && let Some(entry) = cfg
+            .mlip_model
+            .catalog_id()
+            .and_then(reshiki_mlip::find_catalog)
+    {
+        if let Some(download) = &mlip.download {
+            let description = if download.id == entry.id {
+                let total = download.total.max(1);
+                let percent = (100.0 * download.received as f64 / total as f64).min(100.0);
+                format!("Downloading {} · {percent:.0}%", entry.short_label)
+            } else {
+                "Another model download is in progress.".into()
+            };
+            engine_card = engine_card.push(text(description).size(11).style(muted_text));
+        } else {
+            engine_card = engine_card.push(
+                button(
+                    text(format!(
+                        "Download {} ({} MB)",
+                        entry.short_label,
+                        entry.size_mb()
+                    ))
+                    .size(12),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(primary)
+                .on_press(Action::DownloadMlip(entry.id.into())),
+            );
+            if let Some(error) = &mlip.error {
+                engine_card = engine_card.push(text(error).size(11).style(error_text));
+            }
+        }
+    }
+
     if let Some(note) = cfg.native_engine_status(is_periodic)
         && unavailable.is_none()
     {
@@ -2678,7 +2848,7 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
                 .style(notice_surface),
         );
     }
-    if let Some(reason) = unavailable {
+    if let Some(reason) = unavailable.filter(|reason| *reason != "Model weights required.") {
         engine_card = engine_card.push(text(reason).size(11).style(error_text));
     }
     let has_unapplied_traj = studio
@@ -2690,7 +2860,9 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         engine_card = engine_card.push(
             row![
                 button(
-                    text(if native_ready {
+                    text(if studio.compute_is_scan {
+                        "Running relaxed scan…"
+                    } else if native_ready {
                         "Running native engine…"
                     } else if studio.compute_is_worker {
                         "Running worker…"
@@ -2757,7 +2929,7 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
             ]
             .spacing(6),
         );
-    } else {
+    } else if !missing_checkpoint && cfg.task != ComputeTask::Frequencies {
         engine_card = engine_card.push(
             button(
                 text(format!("Run local preview · {}", cfg.task.label()))
@@ -2779,6 +2951,32 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
             ),
         );
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    for (i, constraint) in studio.structure.constraints.iter().enumerate() {
+        if let Some((steps, increment)) = constraint.scan {
+            let kind = match constraint.atoms.len() {
+                2 => "bond",
+                3 => "angle",
+                _ => "dihedral",
+            };
+            let unit = if constraint.atoms.len() == 2 {
+                "Å"
+            } else {
+                "°"
+            };
+            let atoms = constraint
+                .atoms
+                .iter()
+                .map(|i| (i + 1).to_string())
+                .collect::<Vec<_>>()
+                .join("–");
+            engine_card = engine_card.push(run_scan_button(
+                i,
+                format!("Run scan · {kind} {atoms} · {steps} × {increment:+.3} {unit}"),
+                studio.compute_running,
+            ));
+        }
+    }
     col = col.push(section_card("Potential & Task", engine_card.into()));
 
     if let Some(res) = &studio.compute_result
@@ -2791,44 +2989,61 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         } else {
             "Fmax"
         };
-        let (banner_title, banner_detail) = match res.task {
-            ComputeTask::SinglePoint => (
-                "Single-point completed".to_owned(),
-                match final_criterion {
-                    Some(fm) => format!("{} · {crit_label} {fm:.3} eV/Å", res.executed_backend),
-                    None => res.executed_backend.clone(),
-                },
-            ),
-            ComputeTask::MolecularDynamics => (
-                format!("Trajectory · {max_frame} steps"),
-                match final_criterion {
-                    Some(fm) => {
-                        format!("{} · final {crit_label} {fm:.3} eV/Å", res.executed_backend)
-                    }
-                    None => res.executed_backend.clone(),
-                },
-            ),
-            ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
-                let fmax_part = match final_criterion {
-                    Some(fm) => {
-                        let cmp_op = if fm <= res.fmax_target { "≤" } else { ">" };
-                        format!(
-                            " · {crit_label} {fm:.3} {cmp_op} {:.3} eV/Å",
-                            res.fmax_target
+        let is_scan = frame.scan_value.is_some();
+        let (banner_title, banner_detail) = if is_scan {
+            let title = if res.converged {
+                format!("Relaxed PES · {} points", res.frames.len())
+            } else {
+                format!(
+                    "Relaxed PES · {} points · step limit reached",
+                    res.frames.len()
+                )
+            };
+            (title, res.executed_backend.clone())
+        } else {
+            match res.task {
+                ComputeTask::Frequencies => (
+                    format!("Freq / IR · {} modes", res.modes.len()),
+                    res.executed_backend.clone(),
+                ),
+                ComputeTask::SinglePoint => (
+                    "Single-point completed".to_owned(),
+                    match final_criterion {
+                        Some(fm) => format!("{} · {crit_label} {fm:.3} eV/Å", res.executed_backend),
+                        None => res.executed_backend.clone(),
+                    },
+                ),
+                ComputeTask::MolecularDynamics => (
+                    format!("Trajectory · {max_frame} steps"),
+                    match final_criterion {
+                        Some(fm) => {
+                            format!("{} · final {crit_label} {fm:.3} eV/Å", res.executed_backend)
+                        }
+                        None => res.executed_backend.clone(),
+                    },
+                ),
+                ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
+                    let fmax_part = match final_criterion {
+                        Some(fm) => {
+                            let cmp_op = if fm <= res.fmax_target { "≤" } else { ">" };
+                            format!(
+                                " · {crit_label} {fm:.3} {cmp_op} {:.3} eV/Å",
+                                res.fmax_target
+                            )
+                        }
+                        None => String::new(),
+                    };
+                    if res.converged {
+                        (
+                            format!("Converged · {max_frame} steps"),
+                            format!("{}{fmax_part}", res.executed_backend),
+                        )
+                    } else {
+                        (
+                            format!("Not converged · {max_frame} steps"),
+                            format!("{}{fmax_part}", res.executed_backend),
                         )
                     }
-                    None => String::new(),
-                };
-                if res.converged {
-                    (
-                        format!("Converged · {max_frame} steps"),
-                        format!("{}{fmax_part}", res.executed_backend),
-                    )
-                } else {
-                    (
-                        format!("Not converged · {max_frame} steps"),
-                        format!("{}{fmax_part}", res.executed_backend),
-                    )
                 }
             }
         };
@@ -2883,6 +3098,15 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
         ]
         .spacing(5);
 
+        if let (Some(value), Some(unit)) = (frame.scan_value, frame.scan_unit.as_deref()) {
+            res_col = res_col.push(row![
+                text("Scan coordinate").size(11.5).style(muted_text),
+                Space::new().width(Length::Fill),
+                text(format!("{value:.3} {unit}"))
+                    .size(12)
+                    .font(Font::MONOSPACE),
+            ]);
+        }
         if let Some(p) = frame.pressure_gpa {
             res_col = res_col.push(row![
                 text("Stress / P").size(11.5).style(muted_text),
@@ -2891,12 +3115,16 @@ fn compute_page(studio: &Studio) -> Element<'_, Action> {
             ]);
         }
 
-        let chart: Element<'_, Action> = Element::from(
-            canvas(ConvergenceChart { result: res })
-                .width(Length::Fill)
-                .height(106),
-        );
-        res_col = res_col.push(chart);
+        if res.task != ComputeTask::Frequencies {
+            res_col = res_col.push(
+                canvas(ConvergenceChart { result: res })
+                    .width(Length::Fill)
+                    .height(106),
+            );
+        }
+        if !res.modes.is_empty() {
+            res_col = res_col.push(vibrational_modes(studio, res));
+        }
 
         let has_forces = !frame.forces.is_empty();
         let forces_active = cfg.show_force_vectors && has_forces;

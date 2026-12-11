@@ -590,7 +590,7 @@ fn generate_vasp_bundle(
     }
 
     let (ibrion, isif, nsw) = match compute.task {
-        ComputeTask::SinglePoint => (-1, 2, 0),
+        ComputeTask::SinglePoint | ComputeTask::Frequencies => (-1, 2, 0),
         ComputeTask::GeometryOpt => (2, 2, compute.max_steps()),
         ComputeTask::CellOpt => (2, 3, compute.max_steps()),
         ComputeTask::MolecularDynamics => (0, 2, compute.max_steps().max(200)),
@@ -672,7 +672,7 @@ fn generate_qe_input(
 ) -> GeneratedFile {
     let cell = effective_cell(structure);
     let calc = match compute.task {
-        ComputeTask::SinglePoint => "scf",
+        ComputeTask::SinglePoint | ComputeTask::Frequencies => "scf",
         ComputeTask::GeometryOpt => "relax",
         ComputeTask::CellOpt => "vc-relax",
         ComputeTask::MolecularDynamics => "md",
@@ -905,7 +905,7 @@ fn generate_ase_mlip_bundle(
     );
     let _ = writeln!(py);
     match compute.task {
-        ComputeTask::SinglePoint => {
+        ComputeTask::SinglePoint | ComputeTask::Frequencies => {
             let _ = writeln!(py, "energy = atoms.get_potential_energy()");
             let _ = writeln!(py, "forces = atoms.get_forces()");
             let _ = writeln!(

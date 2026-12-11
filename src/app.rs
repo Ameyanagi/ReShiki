@@ -906,6 +906,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             self.gif_export_subscription(),
             self.profile_animation_subscription(),
+            self.studio3d_animation_subscription(),
             self.path_animation_subscription(),
             self.pulse_subscription(),
             #[cfg(target_arch = "wasm32")]
