@@ -123,6 +123,18 @@ pub struct AutoHint {
     pub written_unix_secs: u64,
     #[serde(default)]
     pub adapter: Option<String>,
+    /// `RESHIKI_MLIP_WGPU_BACKEND` when the verdict was made, so switching the
+    /// override (e.g. Vulkan -> DX12) re-evaluates instead of reusing a CPU verdict.
+    #[serde(default)]
+    pub backend_override: Option<String>,
+}
+
+/// Normalized `RESHIKI_MLIP_WGPU_BACKEND` value, if set.
+fn wgpu_backend_override() -> Option<String> {
+    std::env::var("RESHIKI_MLIP_WGPU_BACKEND")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
 }
 
 fn unix_secs() -> u64 {
@@ -138,9 +150,15 @@ pub fn auto_hint_path() -> Option<PathBuf> {
     Some(cache.with_file_name(format!("{stem}.auto.json")))
 }
 
-fn hint_is_fresh_cpu(hint: &AutoHint, cpu_threads: usize, now: u64) -> bool {
+fn hint_is_fresh_cpu(
+    hint: &AutoHint,
+    cpu_threads: usize,
+    backend_override: Option<&str>,
+    now: u64,
+) -> bool {
     hint.probe_version == PROBE_VERSION
         && hint.cpu_threads == cpu_threads.max(1)
+        && hint.backend_override.as_deref() == backend_override
         && !hint.prefer_gpu
         && now >= hint.written_unix_secs
         && now - hint.written_unix_secs < AUTO_HINT_TTL_SECS
@@ -154,30 +172,44 @@ pub fn cached_auto_prefers_cpu(cpu_threads: usize) -> bool {
     {
         return false;
     }
-    auto_hint_path().is_some_and(|path| cached_auto_prefers_cpu_at(&path, cpu_threads))
+    let backend = wgpu_backend_override();
+    auto_hint_path()
+        .is_some_and(|path| cached_auto_prefers_cpu_at(&path, cpu_threads, backend.as_deref()))
 }
 
-fn cached_auto_prefers_cpu_at(path: &Path, cpu_threads: usize) -> bool {
+fn cached_auto_prefers_cpu_at(
+    path: &Path,
+    cpu_threads: usize,
+    backend_override: Option<&str>,
+) -> bool {
     fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<AutoHint>(&bytes).ok())
-        .is_some_and(|hint| hint_is_fresh_cpu(&hint, cpu_threads, unix_secs()))
+        .is_some_and(|hint| hint_is_fresh_cpu(&hint, cpu_threads, backend_override, unix_secs()))
 }
 
 /// Remember the `Auto` choice for `cpu_threads` (best effort, atomic replace).
 pub fn store_auto_hint(cpu_threads: usize, prefer_gpu: bool, adapter: Option<&str>) {
     if let Some(path) = auto_hint_path() {
-        store_auto_hint_at(&path, cpu_threads, prefer_gpu, adapter);
+        let backend = wgpu_backend_override();
+        store_auto_hint_at(&path, cpu_threads, prefer_gpu, adapter, backend.as_deref());
     }
 }
 
-fn store_auto_hint_at(path: &Path, cpu_threads: usize, prefer_gpu: bool, adapter: Option<&str>) {
+fn store_auto_hint_at(
+    path: &Path,
+    cpu_threads: usize,
+    prefer_gpu: bool,
+    adapter: Option<&str>,
+    backend_override: Option<&str>,
+) {
     let hint = AutoHint {
         probe_version: PROBE_VERSION,
         cpu_threads: cpu_threads.max(1),
         prefer_gpu,
         written_unix_secs: unix_secs(),
         adapter: adapter.map(str::to_owned),
+        backend_override: backend_override.map(str::to_owned),
     };
     let (Some(parent), Ok(json)) = (path.parent(), serde_json::to_vec_pretty(&hint)) else {
         return;
@@ -507,15 +539,15 @@ mod tests {
         ));
         let path = dir.join("probe.auto.json");
         let _ = fs::remove_dir_all(&dir);
-        assert!(!cached_auto_prefers_cpu_at(&path, 8));
+        assert!(!cached_auto_prefers_cpu_at(&path, 8, None));
 
-        store_auto_hint_at(&path, 8, false, Some("iGPU"));
-        assert!(cached_auto_prefers_cpu_at(&path, 8));
+        store_auto_hint_at(&path, 8, false, Some("iGPU"), None);
+        assert!(cached_auto_prefers_cpu_at(&path, 8, None));
         // A different thread count was never measured.
-        assert!(!cached_auto_prefers_cpu_at(&path, 4));
+        assert!(!cached_auto_prefers_cpu_at(&path, 4, None));
 
-        store_auto_hint_at(&path, 8, true, Some("dGPU"));
-        assert!(!cached_auto_prefers_cpu_at(&path, 8));
+        store_auto_hint_at(&path, 8, true, Some("dGPU"), None);
+        assert!(!cached_auto_prefers_cpu_at(&path, 8, None));
 
         let now = unix_secs();
         let mut hint = AutoHint {
@@ -524,19 +556,44 @@ mod tests {
             prefer_gpu: false,
             written_unix_secs: now - AUTO_HINT_TTL_SECS - 1,
             adapter: None,
+            backend_override: None,
         };
         assert!(
-            !hint_is_fresh_cpu(&hint, 8, now),
+            !hint_is_fresh_cpu(&hint, 8, None, now),
             "expired hints re-check the GPU"
         );
         hint.written_unix_secs = now + 60;
         assert!(
-            !hint_is_fresh_cpu(&hint, 8, now),
+            !hint_is_fresh_cpu(&hint, 8, None, now),
             "clock skew re-checks the GPU"
         );
         hint.written_unix_secs = now;
         hint.probe_version += 1;
-        assert!(!hint_is_fresh_cpu(&hint, 8, now));
+        assert!(!hint_is_fresh_cpu(&hint, 8, None, now));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn auto_hint_cpu_verdict_is_scoped_to_the_backend_override() {
+        let dir = std::env::temp_dir().join(format!(
+            "reshiki-mlip-hint-backend-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = dir.join("probe.auto.json");
+        let _ = fs::remove_dir_all(&dir);
+
+        // Auto rejected the GPU while the override pinned Vulkan.
+        store_auto_hint_at(&path, 8, false, Some("iGPU"), Some("vulkan"));
+        assert!(cached_auto_prefers_cpu_at(&path, 8, Some("vulkan")));
+        // Switching to DX12, or dropping the override, must re-probe.
+        assert!(!cached_auto_prefers_cpu_at(&path, 8, Some("dx12")));
+        assert!(!cached_auto_prefers_cpu_at(&path, 8, None));
+
+        // A verdict made without an override does not cover a pinned backend.
+        store_auto_hint_at(&path, 8, false, Some("iGPU"), None);
+        assert!(cached_auto_prefers_cpu_at(&path, 8, None));
+        assert!(!cached_auto_prefers_cpu_at(&path, 8, Some("dx12")));
         let _ = fs::remove_dir_all(&dir);
     }
 

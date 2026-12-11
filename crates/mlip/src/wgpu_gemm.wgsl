@@ -238,9 +238,9 @@ fn k_gemm_nt_tiled128(
     var pa0 = vec4<f32>(0.0);
     var pa1 = vec4<f32>(0.0);
     var pb = vec4<f32>(0.0);
-    if (a_ok0) { pa0 = ga[(a_base0 + lk) >> 2u]; }
-    if (a_ok1) { pa1 = ga[(a_base1 + lk) >> 2u]; }
-    if (b_ok) { pb = load_b4((b_base + lk) >> 2u); }
+    if (a_ok0 && lk < k_len) { pa0 = ga[(a_base0 + lk) >> 2u]; }
+    if (a_ok1 && lk < k_len) { pa1 = ga[(a_base1 + lk) >> 2u]; }
+    if (b_ok && lk < k_len) { pb = load_b4((b_base + lk) >> 2u); }
 
     let num_tiles = (k_len + 15u) / 16u;
     for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {

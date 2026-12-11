@@ -2726,3 +2726,139 @@ impl WgpuRunner {
         Ok((&ws.host_d_edge_in, &ws.host_d_cutoffs))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One NT GEMM `C = A Bᵀ` through the runner's own kernel selection, read back to host.
+    fn gpu_gemm(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        f16: bool,
+        (m, n, k): (usize, usize, usize),
+        a: &[f32],
+        w: &[f32],
+    ) -> Vec<f32> {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gemm-parity"),
+            source: wgpu::ShaderSource::Wgsl(gemm_wgsl_source(f16).into()),
+        });
+        let (kind, wx, wy) = gemm_kernel(m, n);
+        assert!(
+            kind == GemmKernel::Tall,
+            "shape must select k_gemm_nt_tiled128"
+        );
+        let entry = make_pipeline(
+            device,
+            &module,
+            0,
+            "k_gemm_nt_tiled128",
+            &[true, true, false, true, false, true, true],
+        );
+        let host_w = if f16 {
+            HostMat::F16(
+                w.iter()
+                    .map(|&v| crate::simd::f32_to_f16_exact(v).expect("exact binary16"))
+                    .collect(),
+            )
+        } else {
+            HostMat::F32(w.to_vec())
+        };
+        let a_buf = GpuBuf::from_f32(device, queue, a, "parity-a");
+        let w_buf = host_w.upload(device, queue, n, k, "parity-w");
+        let mut c_buf = GpuBuf::empty();
+        c_buf.ensure_f32(device, m * n).expect("alloc C");
+        let dummy = GpuBuf::from_bytes(device, queue, &[0u8; 16], "parity-dummy");
+        let dummy_rw = GpuBuf::from_bytes(device, queue, &[0u8; 16], "parity-dummy-rw");
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("parity-params"),
+            size: std::mem::size_of::<Params>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let p = Params {
+            p0: m as u32,
+            p1: n as u32,
+            p2: k as u32,
+            ..Default::default()
+        };
+        queue.write_buffer(&params, 0, bytemuck::bytes_of(&p));
+        let storage = [
+            &a_buf, &w_buf.buf, &c_buf, &dummy, &dummy_rw, &dummy, &dummy,
+        ];
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: params.as_entire_binding(),
+        }];
+        for (slot, b) in storage.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: slot as u32 + 1,
+                resource: b.raw().expect("buffer").as_entire_binding(),
+            });
+        }
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &entry.layout,
+            entries: &entries,
+        });
+        let byte_len = (m * n * 4) as u64;
+        let rb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("parity-rb"),
+            size: byte_len,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&entry.pipeline);
+            pass.set_bind_group(0, &bg, &[0]);
+            pass.dispatch_workgroups(wx, wy, 1);
+        }
+        enc.copy_buffer_to_buffer(c_buf.raw().expect("C"), 0, &rb, 0, byte_len);
+        queue.submit(Some(enc.finish()));
+        let mut out = Vec::new();
+        WgpuRunner::readback(device, &rb, m * n, |v| out.extend_from_slice(v)).expect("readback");
+        out
+    }
+
+    /// `K = 8` is accepted by `weight_layout`, so the 128-row tile must not let its first
+    /// 16-wide tile load spill into the next row's inputs.
+    #[test]
+    fn tall_tile_gemm_matches_cpu_for_k8() {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: crate::gemm::wgpu_backends(),
+            ..Default::default()
+        });
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        else {
+            eprintln!("no wgpu adapter; skipping tall-tile K=8 parity");
+            return;
+        };
+        let Ok((device, queue)) = request_mlip_device(&adapter, "gemm-parity") else {
+            eprintln!("wgpu adapter lacks MLIP limits; skipping tall-tile K=8 parity");
+            return;
+        };
+
+        // M spans a partial 128-row tile; small integers keep every product and sum exact.
+        let (m, n, k) = (TALL_TILE_MIN_M + 77, 72, 8);
+        let a: Vec<f32> = (0..m * k)
+            .map(|i| ((i * 7 + 3) % 11) as f32 - 5.0)
+            .collect();
+        let w: Vec<f32> = (0..n * k).map(|i| ((i * 5 + 1) % 9) as f32 - 4.0).collect();
+        let expected: Vec<f32> = (0..m * n)
+            .map(|idx| {
+                let (r, c) = (idx / n, idx % n);
+                (0..k).map(|j| a[r * k + j] * w[c * k + j]).sum()
+            })
+            .collect();
+        for f16 in [true, false] {
+            let got = gpu_gemm(&device, &queue, f16, (m, n, k), &a, &w);
+            if let Some(i) = got.iter().zip(&expected).position(|(g, e)| g != e) {
+                panic!("f16={f16}: C[{i}] = {} but CPU = {}", got[i], expected[i]);
+            }
+        }
+    }
+}
