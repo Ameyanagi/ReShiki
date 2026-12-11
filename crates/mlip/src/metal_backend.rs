@@ -512,12 +512,8 @@ impl Drop for MetalRunner {
     }
 }
 
-fn upload_buf(ctx: *mut OrbMetalContext, data: &[f32], force_fp16: bool) -> MetalBuf {
-    MetalBuf::from_f32_as_f16(ctx, data, !force_fp16)
-        .unwrap_or_else(|| MetalBuf::from_f32(ctx, data))
-}
-
-/// Upload a row-major `(out, in)` weight and its transpose.
+/// Upload a row-major (out, in) weight, then transpose its stored bits directly into
+/// the forward buffer. Both orientations share the same precision decision.
 fn upload_weight(
     ctx: *mut OrbMetalContext,
     w: &[f32],
@@ -525,21 +521,47 @@ fn upload_weight(
     in_dim: usize,
     force_fp16: bool,
 ) -> MetalWeight {
-    // Cache-blocked transpose: (out, in) -> (in, out).
+    assert_eq!(out_dim.checked_mul(in_dim), Some(w.len()));
+    let count = w.len();
+    let w = MetalBuf::from_f32_as_f16(ctx, w, !force_fp16)
+        .unwrap_or_else(|| MetalBuf::from_f32(ctx, w));
+    let ptr = unsafe { orb_metal_buf_alloc(ctx, w.byte_cap) };
+    assert!(!ptr.is_null(), "Metal buffer allocation failed");
+    let t = MetalBuf {
+        ptr,
+        byte_cap: w.byte_cap,
+        f16: w.f16,
+    };
+
+    // SAFETY: Both shared allocations are distinct, CPU-accessible and not yet in use
+    // by the GPU. Only the logical weight bytes are read, excluding allocation padding.
+    let bytes = count * if w.f16 { 2 } else { 4 };
+    let (src, dst) = unsafe {
+        (
+            std::slice::from_raw_parts(orb_metal_buf_contents(w.ptr).cast::<u8>(), bytes),
+            std::slice::from_raw_parts_mut(orb_metal_buf_contents(t.ptr).cast::<u8>(), bytes),
+        )
+    };
+    if w.f16 {
+        transpose::<u16>(src, dst, out_dim, in_dim);
+    } else {
+        transpose::<u32>(src, dst, out_dim, in_dim);
+    }
+    MetalWeight { t, w }
+}
+
+fn transpose<T: bytemuck::Pod>(src: &[u8], dst: &mut [u8], rows: usize, cols: usize) {
+    let src = bytemuck::cast_slice::<_, T>(src);
+    let dst = bytemuck::cast_slice_mut::<_, T>(dst);
     const TILE: usize = 32;
-    let mut t = vec![0.0_f32; w.len()];
-    for o0 in (0..out_dim).step_by(TILE) {
-        for i0 in (0..in_dim).step_by(TILE) {
-            for o in o0..(o0 + TILE).min(out_dim) {
-                for i in i0..(i0 + TILE).min(in_dim) {
-                    t[i * out_dim + o] = w[o * in_dim + i];
+    for r0 in (0..rows).step_by(TILE) {
+        for c0 in (0..cols).step_by(TILE) {
+            for r in r0..(r0 + TILE).min(rows) {
+                for c in c0..(c0 + TILE).min(cols) {
+                    dst[c * rows + r] = src[r * cols + c];
                 }
             }
         }
-    }
-    MetalWeight {
-        t: upload_buf(ctx, &t, force_fp16),
-        w: upload_buf(ctx, w, force_fp16),
     }
 }
 
@@ -1746,5 +1768,46 @@ impl MetalRunner {
             ws.d_edge_in.as_f32_slice(n_edges * 128),
             ws.d_cutoffs.as_f32_slice(n_edges),
         ))
+    }
+}
+
+#[cfg(all(test, target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an Apple Silicon GPU"]
+    fn metal_direct_gemm_handles_partial_row_tiles() {
+        let ctx = unsafe { orb_metal_create() };
+        assert!(!ctx.is_null());
+        // A one-hot input selects one column of the original weight per output
+        // row. Check both storage types without needing a model checkpoint.
+        let (n, k) = (1024, 128);
+        for scale in [1.0, 1.0 + 2.0_f32.powi(-12)] {
+            let weights: Vec<_> = (0..n * k).map(|i| (i % 251) as f32 * scale).collect();
+            let w = upload_weight(ctx, &weights, n, k, false);
+            assert_eq!(w.t.f16, scale == 1.0);
+            assert_eq!(w.t.f16, w.w.f16);
+            // Split-K, either side of a 16-row boundary, then the 16x64 and
+            // 32x64 kernels with a final simdgroup wholly in the padding.
+            for m in [1, 16, 17, 33, 129, 1281] {
+                let mut a = MetalBuf::default();
+                let mut c = MetalBuf::default();
+                a.ensure_f32(ctx, m * k).unwrap();
+                c.ensure_f32(ctx, m * n).unwrap();
+                let input = a.as_f32_mut_slice(m * k);
+                input.fill(0.0);
+                for r in 0..m {
+                    input[r * k + r % k] = 1.0;
+                }
+                let cmd = CmdGuard::begin(ctx).unwrap();
+                gemm(ctx, cmd.ptr, m, n, k, a.ptr, &w.t, c.ptr, Epi::Store);
+                cmd.commit_and_wait("direct GEMM failed").unwrap();
+                for (i, &v) in c.as_f32_slice(m * n).iter().enumerate() {
+                    assert_eq!(v, weights[(i % n) * k + (i / n) % k], "m={m}, i={i}");
+                }
+            }
+        }
+        unsafe { orb_metal_destroy(ctx) };
     }
 }

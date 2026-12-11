@@ -117,7 +117,7 @@ inline void orb_epilogue(thread simdgroup_float8x8 (&acc)[FM][FN], uint m0, uint
 // Fast path: simdgroup-matrix fragments are loaded straight from device memory (no
 // threadgroup staging), K unrolled by 16. 4 simdgroups in a 2x2 grid, each computing SM x SN.
 // Requires K % 16 == 0, N % (2 * SN) == 0 and A/C allocations padded to whole row tiles
-// (padding rows are computed but never stored by the epilogue).
+// (the last active simdgroup can read and store a partial tile into padding).
 // tgid.z selects a K split of length p.k_chunk; split partials go to c + z * m_pad * N.
 template <int SM, int SN, typename BT>
 inline void orb_gemm_direct(device const float *a, device const BT *b, constant GemmParams &p,
@@ -127,6 +127,9 @@ inline void orb_gemm_direct(device const float *a, device const BT *b, constant 
     const uint N = p.n;
     const uint K = p.k;
     const uint m0 = tgid.y * (2 * SM) + (sg / 2) * SM;
+    // Uniform within a simdgroup. No threadgroup barriers or shared tiles depend on
+    // this group, and the split-K reduction only reads the first M rows.
+    if (m0 >= p.m) return;
     const uint n0 = tgid.x * (2 * SN) + (sg % 2) * SN;
     const uint kb = tgid.z * p.k_chunk;
     const uint ke = min(K, kb + p.k_chunk);
@@ -202,10 +205,10 @@ kernel void NAME(device const BT *b [[buffer(1)]], ORB_GEMM_ARGS) {             
 }
 
 ORB_GEMM_DIRECT(k_gemm_32x64_h, 32, 64, half)
-ORB_GEMM_DIRECT(k_gemm_32x32_h, 32, 32, half)
+ORB_GEMM_DIRECT(k_gemm_16x64_h, 16, 64, half)
 ORB_GEMM_DIRECT(k_gemm_16x32_h, 16, 32, half)
 ORB_GEMM_DIRECT(k_gemm_32x64_f, 32, 64, float)
-ORB_GEMM_DIRECT(k_gemm_32x32_f, 32, 32, float)
+ORB_GEMM_DIRECT(k_gemm_16x64_f, 16, 64, float)
 ORB_GEMM_DIRECT(k_gemm_16x32_f, 16, 32, float)
 
 // Generic fallback for any shape: 32x32 tiles staged through threadgroup memory with full
@@ -759,10 +762,12 @@ static MTLFunctionConstantValues *gemm_constants(int epi, int b_half) {
 }
 
 // Direct tile configs: per-simdgroup SM x SN (threadgroup tile 2*SM x 2*SN).
-static const uint32_t kDirectSM[GEMM_DIRECT_CFGS] = {32, 32, 16};
-static const uint32_t kDirectSN[GEMM_DIRECT_CFGS] = {64, 32, 32};
-// Minimum threadgroup count for each tile size (measured on M1); the smallest tile always fits.
-static const uint64_t kDirectMinTgs[GEMM_DIRECT_CFGS] = {160, 96, 0};
+static const uint32_t kDirectSM[GEMM_DIRECT_CFGS] = {32, 16, 16};
+static const uint32_t kDirectSN[GEMM_DIRECT_CFGS] = {64, 64, 32};
+// On M1 the 16x64 tile reuses each activation across twice as many columns as
+// 16x32, but keep the narrower tile below 32 groups for parallelism. This also
+// keeps the split-K partition (and thus summation order) unchanged for small grids.
+static const uint64_t kDirectMinTgs[GEMM_DIRECT_CFGS] = {160, 32, 0};
 // Output grids below this many threadgroups are split along K to fill the GPU.
 static const uint32_t kSplitTargetTgs = 32;
 
