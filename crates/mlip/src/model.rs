@@ -243,8 +243,8 @@ pub struct OrbModel {
     pub backend: Backend,
     pub threads: usize,
     pub memory_mode: MemoryMode,
-    /// When true (default in `ComputeDevice::Auto`), small graphs run on CPU to
-    /// avoid GPU dispatch overhead and runtime GPU failures fall back to CPU.
+    /// When true (default in `ComputeDevice::Auto`), small wgpu graphs run on CPU to
+    /// avoid dispatch overhead and runtime GPU failures fall back to CPU.
     pub auto_route_small_cpu: bool,
     /// Sticky runtime fallback set if an `Auto` GPU dispatch fails once, preventing
     /// repeated GPU failures on subsequent optimization steps.
@@ -1202,10 +1202,10 @@ impl OrbModel {
         let (cond_biases, cond_per_node) = self.build_cond_biases(items, &ws.node_offsets);
 
         // 4. Encoder + 5x AttentionInteractionNetwork (Metal GPU, wgpu GPU, OR CPU)
-        // Native Apple Metal unified memory has sub-millisecond dispatch overhead (~100 edges);
-        // cross-platform wgpu (DX12 / Vulkan) pays higher submit + readback latency, so route
-        // small molecules (<256 edges) to CPU in Auto mode.
-        let small_cpu_edge_threshold = if self.backend.is_wgpu() { 256 } else { 100 };
+        // Native Metal beats Accelerate even for water (M1: 5.6 vs 16 ms per force eval), so it
+        // takes every graph. Cross-platform wgpu (DX12 / Vulkan) pays higher submit + readback
+        // latency, so Auto routes small molecules (<256 edges) to CPU there.
+        let small_cpu_edge_threshold = if self.backend.is_wgpu() { 256 } else { 0 };
         let prefer_cpu_small =
             force_cpu || (self.auto_route_small_cpu && n_edges < small_cpu_edge_threshold);
         let use_metal = !prefer_cpu_small && self.backend.is_metal();

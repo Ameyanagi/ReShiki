@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputeDevice {
-    /// Route automatically: native GPU for medium/large graphs (>= 100 edges),
-    /// fast CPU for tiny molecules or when no GPU adapter is present.
+    /// Route automatically: native Metal for every graph on macOS; wgpu for graphs with
+    /// >= 256 edges elsewhere; fast CPU for tiny molecules or when no GPU adapter is present.
     #[default]
     Auto,
     /// Always prefer GPU (Metal on macOS, wgpu DX12/Vulkan on Windows/Linux).

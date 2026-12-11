@@ -57,16 +57,20 @@ fn map_device(d: MlipDevice) -> ComputeDevice {
 }
 
 /// Choose a finite-difference Hessian supergraph batch size suited to the active backend.
-/// GPUs benefit from wide 16-geometry batches; CPU backends (`faer` / Accelerate) run faster
-/// with cache-friendly smaller batches that stay below the 6,000-edge checkpoint threshold.
+/// Metal fills each batch up to the 6,000-edge checkpoint threshold (at least 16 geometries);
+/// wgpu uses 16-geometry batches; CPU backends (`faer` / Accelerate) run faster with
+/// cache-friendly smaller batches.
 fn hessian_batch_size(backend: reshiki_mlip::Backend, n_atoms: usize) -> usize {
-    if backend.is_gpu() {
-        return 16;
-    }
     let est_edges = n_atoms
         .saturating_mul(n_atoms.saturating_sub(1).min(24))
         .max(1);
-    let target = (2_400 / est_edges).clamp(2, 8);
+    let target = if backend.is_metal() {
+        (6_000 / est_edges).clamp(16, 64)
+    } else if backend.is_gpu() {
+        16
+    } else {
+        (2_400 / est_edges).clamp(2, 8)
+    };
     // Keep even so each chunk contains complete (+/-) displacement pairs.
     (target / 2).max(1) * 2
 }
@@ -687,5 +691,13 @@ mod tests {
             );
         }
         assert_eq!(hessian_batch_size(reshiki_mlip::Backend::WgpuFp32, 60), 16);
+        #[cfg(target_os = "macos")]
+        {
+            let metal = reshiki_mlip::Backend::MetalFp32;
+            assert_eq!(hessian_batch_size(metal, 9), 64);
+            assert_eq!(hessian_batch_size(metal, 12), 44);
+            assert_eq!(hessian_batch_size(metal, 21), 16);
+            assert_eq!(hessian_batch_size(metal, 100), 16);
+        }
     }
 }
