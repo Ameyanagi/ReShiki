@@ -61,6 +61,15 @@ fn hill_formula_puts_carbon_and_hydrogen_first() {
 }
 
 #[test]
+fn display_formula_subscripts_the_counts() {
+    assert_eq!(display_formula(&[6, 6, 8, 1, 1, 1, 1, 1, 1]), "C₂H₆O");
+    assert_eq!(
+        display_formula(&[6, 6, 6, 6, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+        "C₄H₁₀"
+    );
+}
+
+#[test]
 fn scientific_notation_uses_superscripts_and_a_real_minus() {
     assert_eq!(scientific(-2.1e-5), "−2.1 × 10⁻⁵");
     assert_eq!(scientific(3.0e-7), "3.0 × 10⁻⁷");

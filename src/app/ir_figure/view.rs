@@ -1,9 +1,8 @@
 //! Properties for a placed IR figure, with explicit numeric drafts.
 use super::*;
-use crate::app::workspace::{
-    accessible_checkbox, accessible_command, section, segment, segment_track,
-};
-use iced::widget::{column, container, row, text, toggler};
+use crate::app::widgets::{Fit, Segment, segmented};
+use crate::app::workspace::{accessible_checkbox, accessible_command, section};
+use iced::widget::{column, row, text, toggler};
 use iced::{Alignment, Element, Length};
 
 impl App {
@@ -218,28 +217,17 @@ fn choices<T: Copy + PartialEq + 'static, const N: usize>(
 ) -> Element<'static, Message> {
     column![
         text(label).size(11),
-        container(
-            row(
-                options.map(|(value, id, name)| -> Element<'static, Message> {
-                    let active = selected == value;
-                    reshiki::accessibility::button(
-                        format!("ir-figure-{id}"),
-                        name,
-                        text(name).size(12).center().width(Length::Fill),
-                    )
-                    .padding([5, 6])
-                    .checked(active)
-                    .style(segment(active))
-                    .width(Length::Fill)
-                    .on_press(Message::IrFigure(Action::Edit(target, edit(value))))
-                    .into()
-                })
-            )
-            .spacing(2)
-        )
-        .padding(2)
-        .width(Length::Fill)
-        .style(segment_track),
+        segmented(
+            options.map(|(value, id, name)| {
+                Segment::new(
+                    format!("ir-figure-{id}"),
+                    name,
+                    selected == value,
+                    Some(Message::IrFigure(Action::Edit(target, edit(value)))),
+                )
+            }),
+            Fit::Fill,
+        ),
     ]
     .spacing(3)
     .into()

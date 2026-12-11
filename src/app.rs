@@ -146,6 +146,7 @@ mod updates;
 mod view_settings;
 #[cfg(all(target_os = "linux", feature = "wayland-qa"))]
 mod wayland_qa;
+mod widgets;
 #[cfg(windows)]
 mod windows_libreoffice_save;
 mod workspace;

@@ -6,7 +6,10 @@ use super::super::tone::{Tone, line};
 use super::super::{Action as XtbAction, unavailable};
 use super::mode_list::mode_list;
 use super::{Action, State, thermo_at};
-use crate::app::workspace::{accessible_checkbox, accessible_command, control, muted_text};
+use crate::app::widgets::{
+    Fit, SLIDER_ROW_MIN_WIDTH, Segment, labelled_slider, place_button, segmented,
+};
+use crate::app::workspace::{accessible_checkbox, accessible_command, muted_text};
 use crate::app::{App, Message};
 use iced::widget::{Column, canvas, column, container, row, slider, text};
 use iced::{Alignment, Color, Element, Length, Point, Rectangle, Renderer, Theme, mouse};
@@ -27,19 +30,14 @@ const DOCK_CHART_HEIGHT: f32 = 128.;
 const BOX_WIDTH: f32 = 200.;
 const DOCK_BOX_HEIGHT: f32 = 150.;
 const BOX_HEIGHT: f32 = 200.;
-/// A slider's name and value columns, and its shortest usable track.
-const NAME_WIDTH: f32 = 76.;
-const VALUE_WIDTH: f32 = 52.;
-const MIN_TRACK: f32 = 120.;
 /// Space between the dock row's columns, and the dock's own inset from the
 /// drawing column's edges.
 const ROW_SPACING: f32 = 18.;
 const DOCK_INSET: f32 = 40.;
-/// The playback controls' narrowest width that keeps a slider's name, track
-/// and value on one line. The chart and the controls share what the fixed
-/// columns leave, 5 : 3, so that share must be 8/3 of it.
-const CONTROLS_MIN_WIDTH: f32 = NAME_WIDTH + VALUE_WIDTH + 12. + MIN_TRACK;
-const SHARED_MIN_WIDTH: f32 = CONTROLS_MIN_WIDTH * 8. / 3.;
+/// The playback controls keep each slider's name, track and value on one
+/// line. The chart and the controls share what the fixed columns leave,
+/// 5 : 3, so that share must be 8/3 of the slider row.
+const SHARED_MIN_WIDTH: f32 = SLIDER_ROW_MIN_WIDTH * 8. / 3.;
 /// Peaks labelled on the spectrum: at most this many, at least this fraction of the tallest.
 const LABELS: usize = 8;
 const LABEL_FRACTION: f64 = 0.05;
@@ -261,13 +259,11 @@ impl App {
                     settings.arrows,
                     live.then(|| send(Action::Arrows(!settings.arrows))),
                 ),
-                accessible_command(
+                place_button(
                     "xtb-vibration-place-arrows",
                     "Add the displacement arrows to the drawing",
                     "Place arrows view",
                 )
-                .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                .style(crate::appearance::outline)
                 .on_press_maybe(
                     (live && settings.arrows && self.xtb_model_at_result(shown))
                         .then(|| send(Action::PlaceArrows)),
@@ -309,38 +305,6 @@ impl App {
         }
         controls
     }
-}
-
-/// A slider with its name and value beside it, or above it when that would
-/// leave the track shorter than [`MIN_TRACK`]: a narrow dock keeps a usable
-/// track. The track's container is `id`.
-fn labelled_slider<'a>(
-    id: &'static str,
-    name: &'static str,
-    value: String,
-    slider: impl Fn() -> iced::widget::Slider<'a, f32, Message> + 'a,
-) -> Element<'a, Message> {
-    let track = move || {
-        container(slider().width(Length::Fill))
-            .id(id)
-            .width(Length::Fill)
-    };
-    iced::widget::responsive(move |size| {
-        let name = text(name).size(12);
-        let value = text(value.clone()).size(12).style(muted_text);
-        if size.width >= NAME_WIDTH + VALUE_WIDTH + 12. + MIN_TRACK {
-            row![name.width(NAME_WIDTH), track(), value.width(VALUE_WIDTH)]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .into()
-        } else {
-            column![row![name.width(Length::Fill), value].spacing(6), track()]
-                .spacing(2)
-                .into()
-        }
-    })
-    .height(Length::Shrink)
-    .into()
 }
 
 /// The collapsed Thermochemistry block: T and p fields and the values at them.
@@ -470,38 +434,37 @@ pub(super) fn thermo_rows(thermo: &Thermo, energy: Option<f64>) -> Vec<(&'static
 
 /// The spectrum settings and commands.
 fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
-    let axes = row([
-        (YAxis::Transmittance, "transmittance", "Transmittance (%T)"),
-        (YAxis::Absorbance, "absorbance", "Absorbance"),
-    ]
-    .map(|(axis, id, name)| {
-        let active = settings.y == axis;
-        reshiki::accessibility::button(format!("xtb-ir-{id}"), name, text(name).size(12))
-            .padding([2, 6])
-            .checked(active)
-            .style(control(active))
-            .on_press(send(Action::Y(axis)))
-            .into()
-    }))
-    .spacing(4);
-    let shapes = row([
-        (BandShape::Lorentzian, "Lorentzian"),
-        (BandShape::Gaussian, "Gaussian"),
-    ]
-    .map(|(shape, name)| {
-        let active = settings.shape == shape;
-        reshiki::accessibility::button(
-            format!("xtb-ir-{}", name.to_lowercase()),
-            format!("{name} bands"),
-            text(name).size(12),
-        )
-        .padding([2, 6])
-        .checked(active)
-        .style(control(active))
-        .on_press(send(Action::Shape(shape)))
-        .into()
-    }))
-    .spacing(4);
+    let axes = segmented(
+        [
+            (YAxis::Transmittance, "transmittance", "Transmittance (%T)"),
+            (YAxis::Absorbance, "absorbance", "Absorbance"),
+        ]
+        .map(|(axis, id, name)| {
+            Segment::new(
+                format!("xtb-ir-{id}"),
+                name,
+                settings.y == axis,
+                Some(send(Action::Y(axis))),
+            )
+        }),
+        Fit::Compact,
+    );
+    let shapes = segmented(
+        [
+            (BandShape::Lorentzian, "Lorentzian"),
+            (BandShape::Gaussian, "Gaussian"),
+        ]
+        .map(|(shape, name)| {
+            Segment::new(
+                format!("xtb-ir-{}", name.to_lowercase()),
+                name,
+                settings.shape == shape,
+                Some(send(Action::Shape(shape))),
+            )
+            .name(format!("{name} bands"))
+        }),
+        Fit::Compact,
+    );
     let range = row![
         text("From").size(12),
         reshiki::accessibility::text_input(
@@ -529,15 +492,14 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    let bands = row![
-        text("FWHM").size(12),
-        slider(5.0..=60., settings.fwhm, |v| send(Action::Fwhm(v)))
-            .step(1_f32)
-            .width(Length::Fill),
-        text(format!("{:.0} cm⁻¹", settings.fwhm))
-            .size(12)
-            .style(muted_text)
-            .width(44),
+    let fwhm = settings.fwhm;
+    let bands = labelled_slider(
+        "xtb-ir-fwhm-track",
+        "FWHM",
+        format!("{fwhm:.0} cm⁻¹"),
+        move || slider(5.0..=60., fwhm, |v| send(Action::Fwhm(v))).step(1_f32),
+    );
+    let scale = row![
         text("Scale").size(12),
         reshiki::accessibility::text_input(
             "xtb-ir-scale",
@@ -552,16 +514,12 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    let command = |id: &'static str, label: &'static str, action| {
-        accessible_command(id, label, label)
-            .padding([2, 6])
-            .on_press_maybe(enabled.then(|| send(action)))
-    };
+    let on = |action| enabled.then(|| send(action));
     let mut controls = column![axes, shapes, range].spacing(4);
     if settings.range().is_none() {
         controls = controls.push(line(RANGE_ERROR, Tone::Error));
     }
-    controls = controls.push(bands);
+    controls = controls.push(bands).push(scale);
     if settings.scale().is_none() {
         controls = controls.push(line(SCALE_ERROR, Tone::Error));
     }
@@ -569,23 +527,19 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
         .push(
             column![
                 row![
-                    command("xtb-ir-place", "Place IR spectrum", Action::PlaceSpectrum)
-                        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                        .style(crate::appearance::outline),
-                    command("xtb-ir-copy-caption", "Copy caption", Action::CopyCaption),
+                    place_button("xtb-ir-place", "Place IR spectrum", "Place IR spectrum")
+                        .on_press_maybe(on(Action::PlaceSpectrum)),
+                    accessible_command("xtb-ir-copy-caption", "Copy caption", "Copy caption")
+                        .on_press_maybe(on(Action::CopyCaption)),
                 ]
-                .spacing(4),
+                .spacing(4)
+                .wrap()
+                .vertical_spacing(4),
                 row![
-                    command(
-                        "xtb-ir-export-svg",
-                        "Export SVG…",
-                        Action::ExportSpectrum("svg")
-                    ),
-                    command(
-                        "xtb-ir-export-pdf",
-                        "Export PDF…",
-                        Action::ExportSpectrum("pdf")
-                    ),
+                    accessible_command("xtb-ir-export-svg", "Export SVG…", "Export SVG…")
+                        .on_press_maybe(on(Action::ExportSpectrum("svg"))),
+                    accessible_command("xtb-ir-export-pdf", "Export PDF…", "Export PDF…")
+                        .on_press_maybe(on(Action::ExportSpectrum("pdf"))),
                 ]
                 .spacing(4),
             ]

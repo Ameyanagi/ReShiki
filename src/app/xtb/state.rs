@@ -285,6 +285,11 @@ pub(crate) fn formula(numbers: &[u8]) -> String {
     text
 }
 
+/// [`formula`] as shown in the app, with subscript counts: "C₈H₁₀N₄O₂".
+pub(crate) fn display_formula(numbers: &[u8]) -> String {
+    reshiki::xtb_data::species::display_formula(&formula(numbers))
+}
+
 /// "−2.1 × 10⁻⁵", with a real minus sign.
 pub(crate) fn scientific(value: f64) -> String {
     if value == 0.0 || !value.is_finite() {

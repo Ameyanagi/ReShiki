@@ -284,13 +284,11 @@ impl App {
         }
         let arrows = self.tab.xtb.orbital_diagram.arrow_count(d);
         section = section.push(
-            accessible_command(
+            crate::app::widgets::place_button(
                 "xtb-ibo-arrows",
                 "Draw candidate curly arrows from the orbital tracks on the reactant",
                 "Place curly arrows",
             )
-            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-            .style(crate::appearance::outline)
             .on_press_maybe(
                 (interactive && arrows > 0)
                     .then(|| send(Action::PlaceArrows(super::Shown(Arc::downgrade(result))))),

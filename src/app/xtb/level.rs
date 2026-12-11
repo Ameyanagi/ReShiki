@@ -190,6 +190,34 @@ pub(crate) fn block<'a>(
     block.into()
 }
 
+/// Settings → Calculations, where ML potentials are downloaded and chosen.
+pub(crate) fn mlip_settings_button<'a>(
+    id: &'static str,
+) -> reshiki::accessibility::Button<'a, Message> {
+    crate::app::workspace::accessible_command(
+        id,
+        "Set up ML potential in Settings",
+        "Set up ML potential…",
+    )
+    .on_press(Message::Settings(crate::app::settings_page::Action::Open(
+        Some(crate::app::settings_page::Section::Calculations),
+    )))
+}
+
+/// The warning for the ML potential method with no model installed, beside
+/// [`mlip_settings_button`] with the accessibility `id`.
+pub(crate) fn mlip_missing_notice<'a>(id: &'static str) -> Element<'a, Message> {
+    row![
+        line("No ML potential installed", Tone::Warning),
+        mlip_settings_button(id),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .wrap()
+    .vertical_spacing(4)
+    .into()
+}
+
 /// The solvent menu, or the fixed medium while a run goes or for GFN-FF.
 fn solvent<'a>(level: Level, idle: bool) -> Element<'a, Message> {
     if !supports_solvent(level.method) {

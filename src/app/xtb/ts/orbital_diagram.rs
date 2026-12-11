@@ -1454,14 +1454,12 @@ impl App {
                 .checked(frontier)
                 .style(crate::app::workspace::control(frontier))
                 .on_press(send(Action::Frontier)),
-                command(
+                crate::app::widgets::place_button(
                     "xtb-orbitals-place",
                     "Place the orbital diagram in the drawing",
-                    "Place orbital correlation diagram",
-                    Action::Place
+                    "Place orbital correlation diagram"
                 )
-                .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                .style(crate::appearance::outline),
+                .on_press_maybe(interactive.then(|| send(Action::Place))),
                 command(
                     "xtb-orbitals-export-svg",
                     "Export the orbital diagram as SVG",

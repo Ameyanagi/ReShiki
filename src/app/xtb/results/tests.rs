@@ -610,7 +610,7 @@ fn the_summary_shows_what_the_run_returned_and_hides_the_rest() {
         convergence.starts_with("converged in 2 steps · RMSD from start 0.0"),
         "{convergence}"
     );
-    assert_eq!(molecule, "H2O · 3 atoms");
+    assert_eq!(molecule, "H₂O · 3 atoms");
     assert_eq!(run_time, "1.2 s · 2 SCF calculations");
 
     // The saved run summary survives reopening, and missing properties are omitted.

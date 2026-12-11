@@ -11,7 +11,7 @@ use crate::app::xtb::level::Level;
 use crate::app::xtb::{self, Page};
 use crate::app::{App, InspectorTab, Message};
 use iced::Task;
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, Modifiers};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -78,11 +78,12 @@ pub(in crate::app) fn open_message() -> Message {
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
-    match key {
-        Key::Named(Named::Escape) if modifiers.is_empty() => Some(send(Action::Close)),
-        Key::Named(Named::Enter) if modifiers.command() => Some(send(Action::Run)),
-        _ => None,
-    }
+    crate::app::widgets::standard_modal_key(
+        key,
+        modifiers,
+        send(Action::Close),
+        Some(send(Action::Run)),
+    )
 }
 
 struct MapReviews {

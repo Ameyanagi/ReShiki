@@ -3,6 +3,7 @@ use super::state::{self, METHODS, SOLVENTS, Settings};
 use super::tone::{Tone, line};
 use super::{Action, CalcTask, Outcome, Page};
 use crate::app::inspector::Section;
+use crate::app::widgets::{Fit, Segment, segmented, track};
 use crate::app::workspace::{accessible_checkbox, accessible_command, control, hover_hint};
 use crate::app::{App, InspectorTab, Message};
 use iced::widget::{Space, canvas, column, container, progress_bar, row, text, tooltip};
@@ -15,28 +16,6 @@ const WIDE: Length = Length::Fill;
 
 fn label<'a>(content: &'a str) -> Element<'a, Message> {
     text(content).size(12).into()
-}
-
-/// One segment of a segmented control; `None` leaves it disabled with `hint`.
-pub(super) fn segment<'a>(
-    id: String,
-    name: impl Into<Cow<'a, str>>,
-    active: bool,
-    message: Option<Message>,
-    hint: Option<&'a str>,
-) -> Element<'a, Message> {
-    let name = name.into();
-    let label = text(name.clone()).size(12).center().width(WIDE);
-    let button = reshiki::accessibility::button(id, name.into_owned(), label)
-        .padding([7, 6])
-        .checked(active)
-        .style(control(active))
-        .width(WIDE)
-        .on_press_maybe(message);
-    match hint {
-        Some(hint) => hover_hint(button, hint, tooltip::Position::Top).into(),
-        None => button.into(),
-    }
 }
 
 impl App {
@@ -61,20 +40,21 @@ impl App {
     ) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
         let mut pinned = None;
         let page = self.xtb.page;
-        let switch = row([
-            (Page::Nmr, "NMR", "nmr"),
-            (Page::Xtb, "Calculations", "xtb"),
-        ]
-        .map(|(choice, name, id)| {
-            segment(
-                format!("predict-page-{id}"),
-                name,
-                page == choice,
-                Some(Message::Xtb(Action::Page(choice))),
-                None,
-            )
-        }))
-        .spacing(4);
+        let switch = segmented(
+            [
+                (Page::Nmr, "NMR", "nmr"),
+                (Page::Xtb, "Calculations", "xtb"),
+            ]
+            .map(|(choice, name, id)| {
+                Segment::new(
+                    format!("predict-page-{id}"),
+                    name,
+                    page == choice,
+                    Some(Message::Xtb(Action::Page(choice))),
+                )
+            }),
+            Fit::Fill,
+        );
         let mut content = column![switch].spacing(12);
         match page {
             Page::Nmr => content = content.push(self.nmr_inspector()),
@@ -168,7 +148,7 @@ impl App {
             (None, _) => self.xtb_selection_hint().0,
             (Some(_), Some(numbers)) => format!(
                 "{mlabel} · {} ({} atoms)",
-                state::formula(numbers),
+                state::display_formula(numbers),
                 numbers.len()
             ),
             (Some(atoms), None) => format!(
@@ -181,26 +161,23 @@ impl App {
 
         // Task and method: what the worker runs now, then what comes later.
         // Three per row, with available tasks first.
-        let segments: Vec<Element<'_, Message>> = CalcTask::ALL
-            .map(|(task, name)| {
-                segment(
-                    format!("xtb-task-{}", name.to_lowercase()),
-                    name,
-                    settings.task == task,
-                    set(Action::Task(task)),
-                    None,
-                )
-            })
-            .into();
-        let mut segments = segments.into_iter();
-        let tasks = column(
-            std::iter::from_fn(|| {
-                let three: Vec<_> = segments.by_ref().take(3).collect();
-                (!three.is_empty()).then(|| row(three).spacing(4).into())
-            })
-            .collect::<Vec<Element<'_, Message>>>(),
-        )
-        .spacing(4);
+        let tasks = track(
+            column(CalcTask::ALL.chunks(3).map(|three| {
+                row(three.iter().map(|&(task, name)| {
+                    Segment::new(
+                        format!("xtb-task-{}", name.to_lowercase()),
+                        name,
+                        settings.task == task,
+                        set(Action::Task(task)),
+                    )
+                    .view(Fit::Fill)
+                }))
+                .spacing(2)
+                .into()
+            }))
+            .spacing(2),
+            Fit::Fill,
+        );
         let mlip_ready = self.appearance.mlip.ready_models();
         let mlip_active = self
             .appearance
@@ -417,29 +394,9 @@ impl App {
         }
         body = body.push(column![label("Task"), tasks, label("Method"), methods,].spacing(6));
         if settings.method == XtbMethod::Mlip {
-            let open_mlip_settings = || {
-                accessible_command(
-                    "xtb-open-mlip-settings",
-                    "Set up ML potential in Settings",
-                    "Set up ML potential…",
-                )
-                .on_press(Message::Settings(
-                    crate::app::settings_page::Action::Open(Some(
-                        crate::app::settings_page::Section::Calculations,
-                    )),
-                ))
-            };
+            const MLIP_SETTINGS: &str = "xtb-open-mlip-settings";
             if mlip_active.is_none() && mlip_ready.is_empty() {
-                body = body.push(
-                    row![
-                        line("No ML potential installed", Tone::Warning),
-                        open_mlip_settings(),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center)
-                    .wrap()
-                    .vertical_spacing(4),
-                );
+                body = body.push(super::level::mlip_missing_notice(MLIP_SETTINGS));
             } else {
                 if mlip_active.is_none() {
                     body = body.push(line(
@@ -491,7 +448,11 @@ impl App {
                             body = body.push(line(msg, Tone::Warning));
                         } else {
                             body = body.push(
-                                column![line(msg, Tone::Warning), open_mlip_settings()].spacing(4),
+                                column![
+                                    line(msg, Tone::Warning),
+                                    super::level::mlip_settings_button(MLIP_SETTINGS)
+                                ]
+                                .spacing(4),
                             );
                         }
                     }
@@ -726,37 +687,36 @@ impl App {
     fn xtb_advanced_fields(&self, idle: bool, electronic: bool) -> Element<'_, Message> {
         let settings = &self.xtb.settings;
         let set = |action: Action| idle.then_some(Message::Xtb(action));
-        let convergence = row([(false, "Normal"), (true, "Tight")].map(|(tight, name)| {
-            segment(
-                format!("xtb-convergence-{}", name.to_lowercase()),
-                name,
-                settings.tight == tight,
-                set(Action::Tight(tight)),
-                None,
-            )
-        }))
-        .spacing(4);
+        let convergence = segmented(
+            [(false, "Normal"), (true, "Tight")].map(|(tight, name)| {
+                Segment::new(
+                    format!("xtb-convergence-{}", name.to_lowercase()),
+                    name,
+                    settings.tight == tight,
+                    set(Action::Tight(tight)),
+                )
+            }),
+            Fit::Fill,
+        );
         let auto = Settings::default().threads();
-        let threads = row([
-            (0, format!("Auto ({auto})")),
-            (1, "1".into()),
-            (2, "2".into()),
-            (4, "4".into()),
-        ]
-        .map(|(count, name)| {
-            let active = settings.threads == count;
-            accessible_command(
-                format!("xtb-threads-{count}"),
-                format!("{name} threads"),
-                name,
-            )
-            .checked(active)
-            .style(control(active))
-            .width(WIDE)
-            .on_press_maybe(set(Action::Threads(count)))
-            .into()
-        }))
-        .spacing(4);
+        let threads = segmented(
+            [
+                (0, format!("Auto ({auto})")),
+                (1, "1".into()),
+                (2, "2".into()),
+                (4, "4".into()),
+            ]
+            .map(|(count, name)| {
+                Segment::new(
+                    format!("xtb-threads-{count}"),
+                    name.clone(),
+                    settings.threads == count,
+                    set(Action::Threads(count)),
+                )
+                .name(format!("{name} threads"))
+            }),
+            Fit::Fill,
+        );
         // SCF fields: empty is the method's default, shown greyed.
         let scf_idle = idle && electronic;
         let default_kelvin = if self.xtb_level().method == reshiki::qcdata::XtbMethod::GXtb {

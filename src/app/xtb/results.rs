@@ -13,7 +13,7 @@ use reshiki::qcdata::{
     Beta, CalcResult, Convergence, Frame, KCAL_PER_HARTREE, OrbitalSet, Orbitals, Settings, Source,
     Status, Task, XtbConventions,
 };
-pub(super) use reshiki::xtb_data::species::display_formula;
+use reshiki::xtb_data::species::display_formula;
 pub(crate) use reshiki::xtb_data::xtb68;
 use reshiki_xtb_jobs::OPTIMIZER_SEPARATOR;
 
@@ -647,7 +647,7 @@ pub(super) fn summary_grid_rows(
         "Molecule".into(),
         format!(
             "{} · {} atoms",
-            formula(&output.numbers),
+            super::state::display_formula(&output.numbers),
             output.numbers.len()
         ),
     ));

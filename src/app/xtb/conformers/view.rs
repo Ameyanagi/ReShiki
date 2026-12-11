@@ -1,9 +1,10 @@
 //! The card's Conformers fields, the Conformers tab and its footer.
 use super::{Action, Diversity, Format, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Row};
+use crate::app::widgets::{Fit, Segment, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line, toned_text};
-use crate::app::xtb::{Action as XtbAction, EnergyUnit, view::segment};
+use crate::app::xtb::{Action as XtbAction, EnergyUnit};
 use crate::app::{App, Message};
 use iced::widget::{Column, column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length};
@@ -191,20 +192,21 @@ impl App {
         if let Some((info, choices)) =
             target.and_then(|ids| self.xtb_conformer_stereo(ids, numbers.is_some()))
         {
-            let choice = row(choices.into_iter().enumerate().map(|(index, name)| {
-                let invert = index == 1;
-                segment(
-                    format!(
-                        "xtb-conformer-stereo-{}",
-                        if invert { "inverted" } else { "model" }
-                    ),
-                    name,
-                    settings.invert_undefined_stereo == invert,
-                    set(Action::InvertUndefinedStereo(invert)),
-                    None,
-                )
-            }))
-            .spacing(4);
+            let choice = segmented(
+                choices.into_iter().enumerate().map(|(index, name)| {
+                    let invert = index == 1;
+                    Segment::new(
+                        format!(
+                            "xtb-conformer-stereo-{}",
+                            if invert { "inverted" } else { "model" }
+                        ),
+                        name,
+                        settings.invert_undefined_stereo == invert,
+                        set(Action::InvertUndefinedStereo(invert)),
+                    )
+                }),
+                Fit::Fill,
+            );
             body = body.push(line(info, Tone::Muted)).push(choice);
         }
         body = body.push(starts);
@@ -235,16 +237,17 @@ impl App {
             _ => {}
         }
 
-        let diversity = row(Diversity::ALL.map(|d| {
-            segment(
-                format!("xtb-conformer-diversity-{}", d.label()),
-                d.label(),
-                settings.diversity == d,
-                set(Action::Diversity(d)),
-                None,
-            )
-        }))
-        .spacing(4);
+        let diversity = segmented(
+            Diversity::ALL.map(|d| {
+                Segment::new(
+                    format!("xtb-conformer-diversity-{}", d.label()),
+                    d.label(),
+                    settings.diversity == d,
+                    set(Action::Diversity(d)),
+                )
+            }),
+            Fit::Fill,
+        );
         body = body.push(
             column![
                 label("Diversity"),
@@ -280,18 +283,17 @@ impl App {
 
         // Re-ranking: skipped when xTB already minimized every start.
         let rerank = idle && !xtb_minimizes;
-        let per_cluster = row(
+        let per_cluster = segmented(
             [(false, "lowest 1"), (true, "lowest 3")].map(|(three, name)| {
-                segment(
+                Segment::new(
                     format!("xtb-conformer-per-cluster-{}", if three { 3 } else { 1 }),
                     name,
                     settings.three == three,
                     rerank.then(|| send(Action::Three(three))),
-                    None,
                 )
             }),
-        )
-        .spacing(4);
+            Fit::Fill,
+        );
         body = body.push(
             column![
                 row![
@@ -496,18 +498,17 @@ impl App {
         let palette_state = &self.tab.xtb.palette;
         // The overlay draws only on a live preview.
         let overlay = palette_state.ensemble.overlay && self.xtb_step_preview().is_some();
-        let choice = row(
+        let choice = segmented(
             [(false, "Off"), (true, "All conformers")].map(|(on, name)| {
-                segment(
+                Segment::new(
                     format!("xtb-conformer-overlay-{}", if on { "all" } else { "off" }),
                     name,
                     overlay == on,
                     (live && rows.len() > 1).then(|| send(Action::Overlay(on))),
-                    None,
                 )
             }),
-        )
-        .spacing(4);
+            Fit::Fill,
+        );
         let mut side = column![
             row![text("Overlay").size(12), container(choice).width(220)]
                 .spacing(8)

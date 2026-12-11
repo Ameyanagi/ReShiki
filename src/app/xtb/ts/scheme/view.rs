@@ -9,7 +9,7 @@ use crate::app::xtb::level::{self, Level};
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::xtb::{self, EnergyUnit};
 use crate::app::{App, Message};
-use iced::widget::{Space, canvas, column, container, progress_bar, row, scrollable, text};
+use iced::widget::{Space, canvas, column, container, progress_bar, row, text};
 use iced::{Alignment, Element, Length, Rectangle, Renderer, Theme, mouse};
 use reshiki::graphics::{EnergyProfile, EnergyProfileSample, EnergyProfileStateKind};
 
@@ -299,25 +299,7 @@ impl App {
             Some(self.mlip_level_summary()),
         ));
         if level.method == reshiki::qcdata::XtbMethod::Mlip && mlip_model.is_none() {
-            content = content.push(
-                row![
-                    line("No ML potential installed", Tone::Warning),
-                    accessible_command(
-                        "xtb-scheme-open-mlip-settings",
-                        "Set up ML potential in Settings",
-                        "Set up ML potential…",
-                    )
-                    .on_press(Message::Settings(
-                        crate::app::settings_page::Action::Open(Some(
-                            crate::app::settings_page::Section::Calculations,
-                        )),
-                    )),
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center)
-                .wrap()
-                .vertical_spacing(4),
-            );
+            content = content.push(level::mlip_missing_notice("xtb-scheme-open-mlip-settings"));
         }
         let run = if state.endpoint_warning {
             "Continue".into()
@@ -347,7 +329,7 @@ impl App {
         );
         modal(
             base,
-            scrollable(content).into(),
+            crate::app::widgets::padded_scrollable(content).into(),
             720.,
             700.,
             Placement::Fit,
@@ -612,13 +594,11 @@ impl App {
         id: &'static str,
         source: PathSource,
     ) -> Element<'_, Message> {
-        accessible_command(
+        crate::app::widgets::place_button(
             id,
             "Place the scheme energy profile in the drawing",
             "Place energy profile",
         )
-        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-        .style(crate::appearance::outline)
         .on_press(send(Action::Place(source)))
         .into()
     }
@@ -880,13 +860,11 @@ impl App {
             }
             if super::drawing::available(&state.work.report) {
                 content = content.push(
-                    accessible_command(
+                    crate::app::widgets::place_button(
                         "xtb-scheme-place-discovered",
                         "Place a separate editable drawing of the discovered reaction steps",
                         "Place discovered scheme",
                     )
-                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                    .style(crate::appearance::outline)
                     .on_press(send(Action::PlaceDiscovered(source))),
                 );
             }

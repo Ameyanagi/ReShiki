@@ -10,7 +10,7 @@ use crate::app::reaction_mapping::{Preview, calculate};
 use crate::app::xtb::level::Use;
 use crate::app::{App, InspectorTab, Message};
 use crate::canvas::{BondChangeKind, BondChangeMark, HydrogenChip, HydrogenTone, MapChip};
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, Modifiers};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
 use reshiki::qcdata::finer_ts_images;
@@ -1424,11 +1424,12 @@ pub(super) fn scan_charges(dialog: &Dialog) -> Vec<(Vec<u64>, i32)> {
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
-    match key {
-        Key::Named(Named::Escape) if modifiers.is_empty() => Some(send(Action::Cancel)),
-        Key::Named(Named::Enter) if modifiers.command() => Some(send(Action::Accept)),
-        _ => None,
-    }
+    crate::app::widgets::standard_modal_key(
+        key,
+        modifiers,
+        send(Action::Cancel),
+        Some(send(Action::Accept)),
+    )
 }
 
 impl App {

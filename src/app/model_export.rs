@@ -126,10 +126,7 @@ impl App {
         let export = |format| Message::InspectorAction(Action::ExportModel(format));
         let button = |id, label, name, hint, message| {
             hover_hint(
-                reshiki::accessibility::button(id, name, text(label).size(12))
-                    .padding([7, 9])
-                    .style(super::workspace::control(false))
-                    .on_press_maybe(message),
+                super::workspace::accessible_command(id, name, label).on_press_maybe(message),
                 hint,
                 tooltip::Position::Bottom,
             )

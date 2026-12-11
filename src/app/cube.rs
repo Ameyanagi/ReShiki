@@ -516,19 +516,20 @@ impl App {
                 .width(Length::Fill),
             );
         }
-        let button = |id, label, action| {
-            let id = if summary {
+        let id = |id: &str| {
+            if summary {
                 format!("xtb-{id}")
             } else {
                 String::from(id)
-            };
-            super::workspace::accessible_command(id, label, label)
+            }
+        };
+        let button = |key, label, action| {
+            super::workspace::accessible_command(id(key), label, label)
                 .on_press_maybe(enabled.then(|| edit(action)))
         };
-        let place = |id, label, action| {
-            button(id, label, action)
-                .padding(super::xtb::PLACE_BUTTON_PADDING)
-                .style(crate::appearance::outline)
+        let place = |key, label, action| {
+            super::widgets::place_button(id(key), label, label)
+                .on_press_maybe(enabled.then(|| edit(action)))
         };
         if let Some((placed, field)) = active {
             controls = controls.push(value_slider(

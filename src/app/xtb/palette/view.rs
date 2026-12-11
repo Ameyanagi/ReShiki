@@ -353,7 +353,7 @@ impl App {
         let result_formula = || {
             shown
                 .as_ref()
-                .map(|shown| results::display_formula(&state::formula(&shown.frame.numbers)))
+                .map(|shown| state::display_formula(&shown.frame.numbers))
         };
         let name = if let Some(shown) = shown.as_ref().filter(|shown| shown.stale) {
             super::ts::saved_search(&shown.stored.result)
@@ -457,7 +457,7 @@ impl App {
                 esp_model = placed;
             }
             dock = dock
-                .push(self.xtb_esp_button(&shown, placed.is_some(), inspector))
+                .push(self.xtb_esp_button(&shown, placed.is_some()))
                 .extend(progress);
         }
         let mut content = column![].spacing(4);
@@ -518,7 +518,7 @@ impl App {
         let middle: Element<'_, Message> = if inspector {
             content.into()
         } else {
-            scrollable(container(content).padding(iced::Padding::ZERO.right(12)))
+            crate::app::widgets::padded_scrollable(content)
                 .id("xtb-results-body")
                 .height(Length::Fill)
                 .into()
@@ -687,7 +687,7 @@ impl App {
             let Some(frame) = input.frame(&self.tab.doc) else {
                 continue;
             };
-            let formula = state::formula(&frame.numbers);
+            let formula = state::display_formula(&frame.numbers);
             let role = if species.product {
                 "Product"
             } else {
@@ -1061,12 +1061,7 @@ impl App {
         .into()
     }
 
-    fn xtb_esp_button(
-        &self,
-        shown: &Shown<'_>,
-        placed: bool,
-        inspector: bool,
-    ) -> Element<'static, Message> {
+    fn xtb_esp_button(&self, shown: &Shown<'_>, placed: bool) -> Element<'static, Message> {
         let label = if placed {
             "Remove ESP surface"
         } else {
@@ -1078,17 +1073,11 @@ impl App {
             self.xtb_esp_target(shown).err()
         };
         let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
-        let button = reshiki::accessibility::button(
-            "xtb-esp-surface",
-            label,
-            text(label).size(12).wrapping(wrapping(inspector)),
-        )
-        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-        .style(crate::appearance::outline)
-        .on_press_maybe(
-            (enabled && problem.is_none())
-                .then(|| super::super::esp::send(super::super::esp::Action::Toggle)),
-        );
+        let button = crate::app::widgets::place_button("xtb-esp-surface", label, label)
+            .on_press_maybe(
+                (enabled && problem.is_none())
+                    .then(|| super::super::esp::send(super::super::esp::Action::Toggle)),
+            );
         if let Some(problem) = problem {
             hover_hint(
                 button.value(problem.clone()),
@@ -1110,29 +1099,28 @@ impl App {
     ) -> Element<'a, Message> {
         let inspector = bottom_width.is_none();
         let mut actions = row![].spacing(10).align_y(Alignment::Center);
-        let command = |id, name, label| {
-            reshiki::accessibility::button(
-                id,
-                name,
-                text(label).size(12).wrapping(wrapping(inspector)),
-            )
-            .padding([7, 9])
-            .style(control(false))
-        };
         match view {
             View::Reaction => {}
             View::Summary => {
                 actions = actions
                     .push(
-                        command("xtb-copy-methods", "Copy methods text", "Copy methods text")
-                            .on_press(send(Action::CopyMethods)),
+                        accessible_command(
+                            "xtb-copy-methods",
+                            "Copy methods text",
+                            "Copy methods text",
+                        )
+                        .on_press(send(Action::CopyMethods)),
                     )
                     .push(
-                        command("xtb-copy-table", "Copy the results table", "Copy table")
-                            .on_press(send(Action::CopyTable)),
+                        accessible_command(
+                            "xtb-copy-table",
+                            "Copy the results table",
+                            "Copy table",
+                        )
+                        .on_press(send(Action::CopyTable)),
                     )
                     .push(
-                        command(
+                        accessible_command(
                             "xtb-export-table",
                             "Export the results table as TSV",
                             "Export…",
@@ -1147,13 +1135,11 @@ impl App {
                         inspector,
                     ))
                     .push(
-                        command(
+                        crate::app::widgets::place_button(
                             "xtb-place-charges",
                             "Place the partial charges in the drawing as atom labels",
                             "Place partial charges",
                         )
-                        .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                        .style(crate::appearance::outline)
                         .on_press_maybe(
                             (!shown.stale && !shown.stored.result.charges.is_empty())
                                 .then(|| send(Action::PlaceCharges)),
@@ -1170,7 +1156,8 @@ impl App {
             View::Path => {}
             View::Log => {
                 actions = actions.push(
-                    command("xtb-copy-log", "Copy the log", "Copy").on_press(send(Action::CopyLog)),
+                    accessible_command("xtb-copy-log", "Copy the log", "Copy")
+                        .on_press(send(Action::CopyLog)),
                 );
             }
         }

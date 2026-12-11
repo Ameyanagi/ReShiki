@@ -159,10 +159,17 @@ pub(super) fn detect(path: &std::path::Path, contents: &[u8]) -> Option<File> {
 /// Esc cancels, ⌘Return imports (Return stays with the focused control),
 /// ↑/↓ pick the frame above or below.
 pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
+    let standard = super::widgets::standard_modal_key(
+        key,
+        modifiers,
+        Message::FramesImport(Action::Close),
+        Some(Message::FramesImport(Action::Import)),
+    );
+    if standard.is_some() {
+        return standard;
+    }
     let action = match key {
-        Key::Named(Named::Enter) if modifiers.command() => Action::Import,
         _ if !modifiers.is_empty() => return None,
-        Key::Named(Named::Escape) => Action::Close,
         Key::Named(Named::ArrowUp) => Action::Move(-1),
         Key::Named(Named::ArrowDown) => Action::Move(1),
         _ => return None,

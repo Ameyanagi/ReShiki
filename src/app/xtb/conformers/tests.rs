@@ -1048,7 +1048,7 @@ mod app {
         let (mut app, _) = water(CalcTask::Conformers);
         assert!(
             app.status
-                .starts_with("xTB · conformers · H2O · Embedding 100 starts"),
+                .starts_with("xTB · conformers · H₂O · Embedding 100 starts"),
             "{}",
             app.status
         );

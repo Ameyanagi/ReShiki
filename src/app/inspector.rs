@@ -1,4 +1,5 @@
 //! Selection-focused properties and task-based export controls.
+use super::widgets::{Fit, Segment, segmented};
 use super::workspace::{
     accessible_command, control, hover_hint, keyed_command, muted_text, panel_action, section,
 };
@@ -1912,22 +1913,17 @@ impl App {
             .collect();
         let first = *purposes.first()?;
         let current = purposes.iter().all(|p| *p == first).then_some(first);
-        let mut choices = row![].spacing(2);
-        for purpose in Purpose::ALL {
-            let on = current == Some(purpose);
-            choices = choices.push(
-                reshiki::accessibility::button(
+        let choices = segmented(
+            Purpose::ALL.map(|purpose| {
+                Segment::new(
                     format!("purpose-{}", purpose.label().to_lowercase()),
                     purpose.label(),
-                    text(purpose.label()).size(12).width(Length::Fill).center(),
+                    current == Some(purpose),
+                    Some(Message::Purpose(purpose)),
                 )
-                .checked(on)
-                .padding([4, 6])
-                .width(Length::Fill)
-                .style(super::workspace::segment(on))
-                .on_press(Message::Purpose(purpose)),
-            );
-        }
+            }),
+            Fit::Fill,
+        );
         Some(
             column![
                 row![
@@ -1942,10 +1938,7 @@ impl App {
                     .style(muted_text),
                 ]
                 .align_y(iced::Alignment::Center),
-                container(choices)
-                    .padding(2)
-                    .width(Length::Fill)
-                    .style(super::workspace::segment_track),
+                choices,
             ]
             .spacing(5)
             .into(),
@@ -2920,15 +2913,13 @@ impl App {
             .push(
                 row![
                     panel_action(
-                        "Input for Gaussian / ORCA / GAMESS…",
+                        "Calculation input…",
                         Message::QcExport(super::qc_export::Action::Open),
-                    )
-                    .padding([5, 6]),
+                    ),
                     panel_action(
-                        "Reaction roles & export…",
+                        "Reaction roles…",
                         Message::Reaction(super::reactions::Action::Open),
-                    )
-                    .padding([5, 6]),
+                    ),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -3083,28 +3074,24 @@ impl App {
                     .on_press(profile::edit_message(id, profile::Edit::Unlink)),
             );
         }
-        let models = row([
-            (AtLevels, "energy-profile-models-at-levels", "At each level"),
-            (RowAbove, "energy-profile-models-row", "In a row above"),
-            (Off, "energy-profile-models-off", "Off"),
-        ]
-        .into_iter()
-        .map(|(mode, key, label)| {
-            accessible_command(key, format!("3D models · {label}"), label)
-                .style(if figure.models == mode {
-                    crate::appearance::secondary
-                } else {
-                    crate::appearance::outline
-                })
-                .on_press_maybe(
+        let models = segmented(
+            [
+                (AtLevels, "energy-profile-models-at-levels", "At each level"),
+                (RowAbove, "energy-profile-models-row", "In a row above"),
+                (Off, "energy-profile-models-off", "Off"),
+            ]
+            .map(|(mode, key, label)| {
+                Segment::new(
+                    key,
+                    label,
+                    figure.models == mode,
                     (figure.models != mode)
                         .then(|| profile::edit_message(id, profile::Edit::Models(mode))),
                 )
-                .into()
-        }))
-        .spacing(4)
-        .wrap()
-        .vertical_spacing(4);
+                .name(format!("3D models · {label}"))
+            }),
+            Fit::Compact,
+        );
         Some(
             column![
                 section("Energy profile"),

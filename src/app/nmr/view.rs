@@ -2,10 +2,11 @@
 use super::palette::{MAX_SIZE, MIN_SIZE, PANEL_PADDING, RESIZE_STEP};
 use super::panel::site_id_prefix;
 use super::presentation::{self, Presentation};
-use super::style::{outlined, quiet, result_row, rule, segment, surface, table_surface};
+use super::style::{outlined, quiet, result_row, rule, surface, table_surface};
 use super::{Action, State, palette, panel, plot};
 use crate::app::{
     App, Message,
+    widgets::{Fit, Segment, segmented},
     workspace::{control, muted_text},
 };
 use crate::canvas::nmr::LabelMode;
@@ -187,7 +188,7 @@ fn title_bar(state: &State, placement: Placement) -> Row<'_, Message> {
                 Action::Dock,
                 true,
             )
-            .style(segment(true)),
+            .style(outlined),
             named_command(
                 "nmr.collapse",
                 "Show or hide the NMR prediction results",
@@ -217,45 +218,34 @@ fn title_bar(state: &State, placement: Placement) -> Row<'_, Message> {
     .align_y(Alignment::Center)
 }
 
-fn nucleus_switch(state: &State) -> Row<'_, Message> {
-    let mut nuclei = row![].spacing(0);
-    for (id, name, label, nucleus) in [
-        (
-            "nmr.predict.1H",
-            "Predict proton (¹H) NMR shifts",
-            "¹H",
-            Nucleus::H1,
-        ),
-        (
-            "nmr.predict.13C",
-            "Predict carbon-13 (¹³C) NMR shifts",
-            "¹³C",
-            Nucleus::C13,
-        ),
-    ] {
-        let label = text(label)
-            .size(12)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center);
-        nuclei = nuclei.push(
-            reshiki::accessibility::button(id, name, label)
-                .padding([5, 7])
-                .on_press_maybe(
-                    state
-                        .job
-                        .pending
-                        .is_none()
-                        .then_some(Message::Nmr(Action::Predict(nucleus))),
-                )
-                .checked(state.job.nucleus == nucleus)
-                .width(Length::Fill)
-                .height(30)
-                .style(segment(state.job.nucleus == nucleus)),
-        );
-    }
-    nuclei
+fn nucleus_switch(state: &State) -> Element<'_, Message> {
+    let idle = state.job.pending.is_none();
+    segmented(
+        [
+            (
+                "nmr.predict.1H",
+                "Predict proton (¹H) NMR shifts",
+                "¹H",
+                Nucleus::H1,
+            ),
+            (
+                "nmr.predict.13C",
+                "Predict carbon-13 (¹³C) NMR shifts",
+                "¹³C",
+                Nucleus::C13,
+            ),
+        ]
+        .map(|(id, name, label, nucleus)| {
+            Segment::new(
+                id,
+                label,
+                state.job.nucleus == nucleus,
+                idle.then_some(Message::Nmr(Action::Predict(nucleus))),
+            )
+            .name(name)
+        }),
+        Fit::Fill,
+    )
 }
 
 fn label_controls(state: &State) -> Element<'_, Message> {

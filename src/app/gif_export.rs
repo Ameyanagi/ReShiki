@@ -9,7 +9,7 @@ use super::{
     workspace::muted_text,
 };
 use crate::appearance::EnergyUnit;
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, Modifiers};
 use iced::widget::{column, progress_bar, row, text};
 use iced::{Alignment, Element, Length, Subscription, Task};
 use reshiki::document::Document;
@@ -327,13 +327,12 @@ async fn export_thread<T: Send + 'static>(
 }
 
 pub(super) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
-    match key {
-        Key::Named(Named::Escape) if modifiers.is_empty() => {
-            Some(Message::GifExport(Action::Cancel))
-        }
-        Key::Named(Named::Enter) if modifiers.command() => Some(Message::GifExport(Action::Save)),
-        _ => None,
-    }
+    super::widgets::standard_modal_key(
+        key,
+        modifiers,
+        Message::GifExport(Action::Cancel),
+        Some(Message::GifExport(Action::Save)),
+    )
 }
 
 impl App {
@@ -909,19 +908,22 @@ fn choice_if(
     choices: &[(&'static str, &'static str, bool, Action)],
     enabled: impl Fn(&Action) -> bool,
 ) -> Element<'static, Message> {
-    let mut row = row![text(label).size(12).width(90)]
-        .spacing(6)
-        .align_y(Alignment::Center);
-    for (id, title, active, action) in choices {
-        row = row.push(
-            reshiki::accessibility::button(*id, *title, text(*title).size(12))
-                .checked(*active)
-                .padding([5, 8])
-                .style(super::workspace::control(*active))
-                .on_press_maybe(enabled(action).then(|| Message::GifExport(action.clone()))),
-        );
-    }
-    row.width(Length::Fill).into()
+    let segments = choices.iter().map(|(id, title, active, action)| {
+        super::widgets::Segment::new(
+            *id,
+            *title,
+            *active,
+            enabled(action).then(|| Message::GifExport(action.clone())),
+        )
+    });
+    row![
+        text(label).size(12).width(90),
+        super::widgets::segmented(segments, super::widgets::Fit::Compact)
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
 }
 
 fn render(

@@ -3,7 +3,8 @@
 //! orbital pairs; and the Properties card of a placed figure.
 use super::plot::tick_text;
 use super::{Action, Chart, FigureEdit, Link, send};
-use crate::app::workspace::{accessible_command, control, hover_hint, muted_text, section};
+use crate::app::widgets::{Fit, Segment, labelled_slider, segmented};
+use crate::app::workspace::{accessible_command, hover_hint, muted_text, section};
 use crate::app::xtb::palette::Shown;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
@@ -120,54 +121,46 @@ impl App {
 
     fn xtb_uv_controls(&self, chart: &Chart) -> Element<'_, Message> {
         let settings = &self.tab.xtb.uv_vis;
-        let toggle = |id: String, name: &'static str, active: bool, action| {
-            reshiki::accessibility::button(id, name, text(name).size(12))
-                .padding([2, 6])
-                .checked(active)
-                .style(control(active))
-                .on_press(send(action))
+        let toggle = |id: &'static str, name: &'static str, active: bool, action| {
+            Segment::new(id, name, active, Some(send(action)))
         };
         let axis = row![
-            toggle(
-                "xtb-uv-nm".into(),
-                "nm",
-                !settings.energy,
-                Action::Energy(false)
+            segmented(
+                [
+                    toggle("xtb-uv-nm", "nm", !settings.energy, Action::Energy(false)),
+                    toggle("xtb-uv-ev", "eV", settings.energy, Action::Energy(true)),
+                ],
+                Fit::Compact
             ),
-            toggle(
-                "xtb-uv-ev".into(),
-                "eV",
-                settings.energy,
-                Action::Energy(true)
+            segmented(
+                [
+                    toggle(
+                        "xtb-uv-gaussian",
+                        "Gaussian",
+                        settings.shape == LineShape::Gaussian,
+                        Action::Shape(LineShape::Gaussian)
+                    ),
+                    toggle(
+                        "xtb-uv-lorentzian",
+                        "Lorentzian",
+                        settings.shape == LineShape::Lorentzian,
+                        Action::Shape(LineShape::Lorentzian)
+                    ),
+                ],
+                Fit::Compact
             ),
-            text("·").size(12).style(muted_text),
-            toggle(
-                "xtb-uv-gaussian".into(),
-                "Gaussian",
-                settings.shape == LineShape::Gaussian,
-                Action::Shape(LineShape::Gaussian)
-            ),
-            toggle(
-                "xtb-uv-lorentzian".into(),
-                "Lorentzian",
-                settings.shape == LineShape::Lorentzian,
-                Action::Shape(LineShape::Lorentzian)
-            ),
-        ]
-        .spacing(4)
-        .align_y(Alignment::Center);
-        let width = row![
-            text("Width").size(12),
-            slider(0.1..=1.0, settings.width, |v| send(Action::Width(v)))
-                .step(0.05_f32)
-                .width(Length::Fill),
-            text(format!("{:.2} eV", settings.width))
-                .size(12)
-                .style(muted_text)
-                .width(52),
         ]
         .spacing(6)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(4);
+        let width_value = settings.width;
+        let width = labelled_slider(
+            "xtb-uv-width-track",
+            "Width",
+            format!("{width_value:.2} eV"),
+            move || slider(0.1..=1.0, width_value, |v| send(Action::Width(v))).step(0.05_f32),
+        );
         let (auto_from, auto_to) = (
             format!("{:.0}", chart.figure.from_nm),
             format!("{:.0}", chart.figure.to_nm),
@@ -233,14 +226,12 @@ impl App {
                         "Copy",
                         Action::Copy
                     ),
-                    command(
+                    crate::app::widgets::place_button(
                         "xtb-uv-place",
                         "Place UV–vis spectrum",
-                        "Place UV–vis spectrum",
-                        Action::Place
+                        "Place UV–vis spectrum"
                     )
-                    .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                    .style(crate::appearance::outline),
+                    .on_press_maybe(enabled.then(|| send(Action::Place))),
                 ]
                 .spacing(4),
             )
@@ -299,11 +290,7 @@ impl App {
             }
         }
         let segment = |id: &'static str, name: &'static str, active: bool, value| {
-            reshiki::accessibility::button(id, name, text(name).size(12))
-                .padding([3, 8])
-                .checked(active)
-                .style(control(active))
-                .on_press(edit(value))
+            Segment::new(id, name, active, Some(edit(value)))
         };
         let (from, to) = self.uv_card_fields(id, figure);
         let field = |key: &'static str,
@@ -343,33 +330,44 @@ impl App {
                 section("UV-Vis spectrum"),
                 link,
                 row![
-                    segment(
-                        "uv-figure-nm",
-                        "nm",
-                        !figure.energy_axis,
-                        FigureEdit::Energy(false)
+                    segmented(
+                        [
+                            segment(
+                                "uv-figure-nm",
+                                "nm",
+                                !figure.energy_axis,
+                                FigureEdit::Energy(false)
+                            ),
+                            segment(
+                                "uv-figure-ev",
+                                "eV",
+                                figure.energy_axis,
+                                FigureEdit::Energy(true)
+                            ),
+                        ],
+                        Fit::Compact
                     ),
-                    segment(
-                        "uv-figure-ev",
-                        "eV",
-                        figure.energy_axis,
-                        FigureEdit::Energy(true)
-                    ),
-                    segment(
-                        "uv-figure-gaussian",
-                        "Gaussian",
-                        figure.shape == LineShape::Gaussian,
-                        FigureEdit::Shape(LineShape::Gaussian)
-                    ),
-                    segment(
-                        "uv-figure-lorentzian",
-                        "Lorentzian",
-                        figure.shape == LineShape::Lorentzian,
-                        FigureEdit::Shape(LineShape::Lorentzian)
+                    segmented(
+                        [
+                            segment(
+                                "uv-figure-gaussian",
+                                "Gaussian",
+                                figure.shape == LineShape::Gaussian,
+                                FigureEdit::Shape(LineShape::Gaussian)
+                            ),
+                            segment(
+                                "uv-figure-lorentzian",
+                                "Lorentzian",
+                                figure.shape == LineShape::Lorentzian,
+                                FigureEdit::Shape(LineShape::Lorentzian)
+                            ),
+                        ],
+                        Fit::Compact
                     ),
                 ]
-                .spacing(4)
-                .wrap(),
+                .spacing(6)
+                .wrap()
+                .vertical_spacing(4),
                 range,
                 accessible_command(
                     "uv-figure-from-file",

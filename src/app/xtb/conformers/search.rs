@@ -247,7 +247,7 @@ impl App {
         };
         run.label = format!(
             "xTB · conformers · {}",
-            state::formula(&launch.frame.numbers)
+            state::display_formula(&launch.frame.numbers)
         );
         run.launch = Some(launch);
         run.revision = (epoch, revision);

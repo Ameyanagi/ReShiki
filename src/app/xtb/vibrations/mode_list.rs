@@ -2,8 +2,9 @@ use super::super::state::signed;
 use super::view::{send, wavenumber};
 use super::{Action, State};
 use crate::app::Message;
+use crate::app::widgets::{Fit, Segment, padded_scrollable, segmented};
 use crate::app::workspace::{control, muted_text};
-use iced::widget::{column, row, scrollable, text};
+use iced::widget::{column, row, text};
 use iced::{Alignment, Color, Element, Length, Task, Theme};
 use reshiki::qcdata::Vibrations;
 
@@ -62,27 +63,21 @@ pub(super) fn mode_list<'a>(
 ) -> Element<'a, Message> {
     let mut list = column![].spacing(3);
     if !vibrations.ir_intensities_km_mol.is_empty() {
-        list = list.push(
-            row([
+        list = list.push(segmented(
+            [
                 (Sort::Intensity, "Strongest first", "intensity"),
                 (Sort::Wavenumber, "By wavenumber", "wavenumber"),
             ]
             .map(|(sort, label, id)| {
-                let active = settings.sort == sort;
-                reshiki::accessibility::button(
+                Segment::new(
                     format!("xtb-vibration-sort-{id}"),
                     label,
-                    text(label).size(11).center().width(Length::Fill),
+                    settings.sort == sort,
+                    Some(send(Action::Sort(sort))),
                 )
-                .width(Length::Fill)
-                .padding([3, 5])
-                .checked(active)
-                .style(control(active))
-                .on_press(send(Action::Sort(sort)))
-                .into()
-            }))
-            .spacing(4),
-        );
+            }),
+            Fit::Fill,
+        ));
     }
     let header = |label| text(label).size(11).style(muted_text);
     list = list.push(
@@ -156,10 +151,9 @@ pub(super) fn mode_list<'a>(
                     .into(),
                 )
             }),
-    )
-    .padding(iced::Padding::ZERO.right(10));
+    );
     list.push(
-        scrollable(rows)
+        padded_scrollable(rows)
             .id(LIST_ID)
             .width(Length::Fill)
             .height(if inspector { 147. } else { 105. }),

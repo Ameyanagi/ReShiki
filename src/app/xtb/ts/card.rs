@@ -1038,13 +1038,11 @@ impl App {
         }
         if referenced_path || reaction.is_some() {
             content = content.push(
-                accessible_command(
+                crate::app::widgets::place_button(
                     "xtb-ts-place-energy-profile",
                     "Place energy profile",
                     "Place energy profile",
                 )
-                .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-                .style(crate::appearance::outline)
                 .on_press_maybe(
                     (idle && (referenced_path || batch.is_some() || !stale)).then_some(
                         Message::Xtb(XtbAction::Ts(TsAction::PlaceEnergyProfile(Some(arrow)))),
@@ -1318,25 +1316,9 @@ impl App {
             );
         }
         if level.method == XtbMethod::Mlip && self.appearance.mlip.active_model(None).is_none() {
-            content = content.push(
-                row![
-                    line("No ML potential installed", Tone::Warning),
-                    accessible_command(
-                        "xtb-ts-open-mlip-settings",
-                        "Set up ML potential in Settings",
-                        "Set up ML potential…",
-                    )
-                    .on_press(Message::Settings(
-                        crate::app::settings_page::Action::Open(Some(
-                            crate::app::settings_page::Section::Calculations,
-                        )),
-                    )),
-                ]
-                .spacing(8)
-                .align_y(iced::Alignment::Center)
-                .wrap()
-                .vertical_spacing(4),
-            );
+            content = content.push(crate::app::xtb::level::mlip_missing_notice(
+                "xtb-ts-open-mlip-settings",
+            ));
         }
         let free_label = if supports_barrier && state.barrier && barrier_refusal.is_none() {
             "Free energies ΔG, ΔG‡ at 298 K"

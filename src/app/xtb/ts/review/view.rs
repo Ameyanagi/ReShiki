@@ -9,7 +9,7 @@ use crate::app::help::{Placement, modal};
 use crate::app::workspace::accessible_command;
 use crate::app::xtb::level::{self, Use};
 use crate::app::{App, Message};
-use iced::widget::{Space, column, container, row, scrollable, text};
+use iced::widget::{Space, column, container, row, text};
 use iced::{Alignment, Element, Length};
 use reshiki::qcdata::{MAX_TS_IMAGES, XtbMethod};
 use reshiki::reactions::review::{DEFAULT_PATH_POINTS, MIN_PATH_POINTS};
@@ -447,7 +447,11 @@ impl App {
             );
             actions
         });
-        let mut actions = column![scrollable(content).height(Length::Fill), edit_row].spacing(12);
+        let mut actions = column![
+            crate::app::widgets::padded_scrollable(content).height(Length::Fill),
+            edit_row
+        ]
+        .spacing(12);
         if let Some(level) = level {
             let mut block = column![level::block(
                 level,

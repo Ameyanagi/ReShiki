@@ -5,7 +5,7 @@ Reaction roles connect editable molecules to a drawing arrow. They stay attached
 ## Define a reaction
 
 1. Draw or import the molecules and a reaction arrow.
-2. Select the arrow and choose **Reaction roles…** at the top of its properties. **Properties → Labels & chemistry → Reaction roles…** and **Export → Reaction roles & export…** open it too.
+2. Select the arrow and choose **Reaction roles…** at the top of its properties. **Properties → Labels & chemistry → Reaction roles…** and **Export → Reaction roles…** open it too.
 3. Choose the arrow for this step. For several steps, each arrow has its own roles. An arrow inside a titled panel is listed by that title, for example `Arrow 2 · This work`.
 4. Select a molecule on the canvas and choose **Assign selected molecules** under Reactants, Products, or Reagents / catalysts. Selecting one atom assigns its complete connected molecule. You can assign several selected molecules together.
 5. Click a structure thumbnail in the inspector to select that participant on the canvas. Reassigning it moves it to the chosen role. **Clear selected roles** removes its membership without deleting the molecule.
