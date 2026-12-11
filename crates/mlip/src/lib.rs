@@ -3,6 +3,8 @@
 pub mod catalog;
 pub mod gemm;
 pub mod gpu_probe;
+#[cfg(feature = "engine")]
+pub mod graph_ops;
 #[cfg(all(feature = "engine", target_os = "macos", feature = "metal"))]
 pub mod metal_backend;
 #[cfg(feature = "engine")]
@@ -14,6 +16,8 @@ pub mod physics;
 #[cfg(feature = "engine")]
 pub mod potential;
 pub mod simd;
+#[cfg(feature = "engine")]
+pub mod small_gemm;
 #[cfg(feature = "engine")]
 pub mod vibrational;
 pub mod weights;

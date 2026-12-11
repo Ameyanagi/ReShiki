@@ -58,6 +58,37 @@ pub fn avx2_fma() -> bool {
     CpuFeatures::get().avx2_fma
 }
 
+/// Define a function whose body is compiled twice: for the baseline target and with
+/// AVX2 + FMA enabled, picking the faster copy at run time. The body must be safe code;
+/// LLVM auto-vectorizes it for whichever instruction set the copy targets.
+#[cfg_attr(not(feature = "engine"), allow(unused_macros))]
+macro_rules! multiversion {
+    ($(#[$meta:meta])* $vis:vis fn $name:ident($($arg:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? $body:block) => {
+        $(#[$meta])*
+        #[allow(clippy::too_many_arguments)]
+        $vis fn $name($($arg: $ty),*) $(-> $ret)? {
+            #[inline(always)]
+            #[allow(clippy::too_many_arguments)]
+            fn portable($($arg: $ty),*) $(-> $ret)? $body
+            #[cfg(target_arch = "x86_64")]
+            {
+                #[target_feature(enable = "avx2,fma")]
+                #[allow(clippy::too_many_arguments)]
+                fn avx2($($arg: $ty),*) $(-> $ret)? {
+                    portable($($arg),*)
+                }
+                if $crate::simd::avx2_fma() {
+                    // SAFETY: the running CPU supports AVX2 and FMA (checked above).
+                    return unsafe { avx2($($arg),*) };
+                }
+            }
+            portable($($arg),*)
+        }
+    };
+}
+#[cfg_attr(not(feature = "engine"), allow(unused_imports))]
+pub(crate) use multiversion;
+
 /// Sum of `a[i] * b[i]` with 16 independent partial sums so it vectorizes.
 #[inline(always)]
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {

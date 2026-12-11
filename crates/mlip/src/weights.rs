@@ -320,8 +320,36 @@ pub struct LinearLayer {
     pub out_dim: usize,
     /// Row-major `(out_dim, in_dim)`.
     pub weight: FloatStorage,
+    /// Exact binary16 bits of `weight` when the checkpoint stores it as FP16, so few-row
+    /// GEMMs stream half the bytes.
+    pub weight_f16: Option<Vec<u16>>,
     /// Length `out_dim`.
     pub bias: FloatStorage,
+}
+
+/// A frozen row-major weight matrix with its optional exact binary16 copy.
+#[derive(Debug, Clone, Copy)]
+pub struct WeightRef<'a> {
+    pub f32: &'a [f32],
+    pub f16: Option<&'a [u16]>,
+}
+
+impl<'a> WeightRef<'a> {
+    pub fn new(f32: &'a [f32], f16: Option<&'a [u16]>) -> Self {
+        // Opt-out for A/B timing and parity checks of the FP16 weight stream.
+        static NO_F16: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let no_f16 = *NO_F16.get_or_init(|| std::env::var_os("RESHIKI_MLIP_NO_F16").is_some());
+        Self {
+            f32,
+            f16: f16.filter(|_| !no_f16),
+        }
+    }
+}
+
+impl LinearLayer {
+    pub fn weight_ref(&self) -> WeightRef<'_> {
+        WeightRef::new(self.weight.as_slice(), self.weight_f16.as_deref())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -354,8 +382,22 @@ pub struct SplitEdgeFirstLayer {
     pub w_send: Vec<f32>,
     /// `(out_dim, latent_dim)` for receiver node features
     pub w_recv: Vec<f32>,
+    /// Exact binary16 copies of `w_edge`, `w_send` and `w_recv` for FP16 checkpoints.
+    pub w_f16: Option<[Vec<u16>; 3]>,
     /// Length `out_dim`
     pub bias: FloatStorage,
+}
+
+impl SplitEdgeFirstLayer {
+    pub fn edge_ref(&self) -> WeightRef<'_> {
+        WeightRef::new(&self.w_edge, self.w_f16.as_ref().map(|w| w[0].as_slice()))
+    }
+    pub fn send_ref(&self) -> WeightRef<'_> {
+        WeightRef::new(&self.w_send, self.w_f16.as_ref().map(|w| w[1].as_slice()))
+    }
+    pub fn recv_ref(&self) -> WeightRef<'_> {
+        WeightRef::new(&self.w_recv, self.w_f16.as_ref().map(|w| w[2].as_slice()))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -581,10 +623,20 @@ fn load_linear(
     let out_dim = w_shape[0];
     let in_dim = w_shape[1];
     let (_, bias) = read_f32_storage(file_buf, st, &format!("{prefix}.bias"), Some(&[out_dim]))?;
+    let (entry, bytes) = st.tensor(&format!("{prefix}.weight"))?;
+    let weight_f16 = (entry.dtype == TensorDtype::F16).then(|| {
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect()
+    });
     Ok(LinearLayer {
         in_dim,
         out_dim,
         weight,
+        weight_f16,
         bias,
     })
 }
@@ -675,22 +727,28 @@ fn split_edge_first(layer: LinearLayer, d: usize) -> Result<SplitEdgeFirstLayer,
             actual: vec![layer.out_dim, layer.in_dim],
         });
     }
-    let h = layer.out_dim;
-    let w = layer.weight.as_slice();
-    let mut w_edge = Vec::with_capacity(h * d);
-    let mut w_send = Vec::with_capacity(h * d);
-    let mut w_recv = Vec::with_capacity(h * d);
-    for row in w.chunks_exact(3 * d) {
-        w_edge.extend_from_slice(&row[0..d]);
-        w_send.extend_from_slice(&row[d..2 * d]);
-        w_recv.extend_from_slice(&row[2 * d..3 * d]);
+    fn split<T: Copy>(w: &[T], d: usize) -> [Vec<T>; 3] {
+        let rows = w.len() / (3 * d);
+        let mut parts = [
+            Vec::with_capacity(rows * d),
+            Vec::with_capacity(rows * d),
+            Vec::with_capacity(rows * d),
+        ];
+        for row in w.chunks_exact(3 * d) {
+            for (p, part) in parts.iter_mut().enumerate() {
+                part.extend_from_slice(&row[p * d..(p + 1) * d]);
+            }
+        }
+        parts
     }
+    let [w_edge, w_send, w_recv] = split(layer.weight.as_slice(), d);
     Ok(SplitEdgeFirstLayer {
-        out_dim: h,
+        out_dim: layer.out_dim,
         latent_dim: d,
         w_edge,
         w_send,
         w_recv,
+        w_f16: layer.weight_f16.as_deref().map(|h| split(h, d)),
         bias: layer.bias,
     })
 }
