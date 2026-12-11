@@ -734,6 +734,22 @@ impl App {
         controls.wrap().vertical_spacing(4).into()
     }
 
+    /// The label for placing or showing `arrow`'s energy figure.
+    pub(in crate::app::xtb) fn xtb_place_profile_label(&self, arrow: u64) -> &'static str {
+        let placed = self.tab.doc.graphics.iter().any(|graphic| {
+            (graphic.energy_profile.as_deref())
+                .is_some_and(|profile| profile.linked && profile.source == Some(arrow))
+        });
+        // Without a reliable path profile, placing draws the endpoints alone.
+        if placed {
+            "Show energy profile"
+        } else if !self.xtb_arrow_places_path_profile(arrow) {
+            "Place endpoint energies"
+        } else {
+            "Place energy profile"
+        }
+    }
+
     /// Results' energy profile command beside the barrier. Once placed, the
     /// same message selects the placed figure.
     pub(in crate::app::xtb) fn xtb_place_profile_button(
@@ -741,18 +757,7 @@ impl App {
         arrow: u64,
         enabled: bool,
     ) -> Element<'static, Message> {
-        let placed = self.tab.doc.graphics.iter().any(|graphic| {
-            (graphic.energy_profile.as_deref())
-                .is_some_and(|profile| profile.linked && profile.source == Some(arrow))
-        });
-        // Without a found path the profile has the endpoints alone.
-        let label = if placed {
-            "Show energy profile"
-        } else if self.xtb_ts_card_result(arrow).found().is_none() {
-            "Place endpoint energies"
-        } else {
-            "Place energy profile"
-        };
+        let label = self.xtb_place_profile_label(arrow);
         crate::app::widgets::place_button("xtb-results-place-energy-profile", label, label)
             .on_press_maybe(enabled.then(|| Action::PlaceEnergyProfile(Some(arrow)).into()))
             .into()

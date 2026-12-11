@@ -630,7 +630,7 @@ pub(super) fn summary_grid_rows(
             outcome = "step count unavailable".into();
         }
         if let Some(rmsd) = rmsd(&input.positions_angstrom, &output.positions_angstrom) {
-            outcome.push_str(&format!(" · RMSD from start {rmsd:.2} Å"));
+            outcome.push_str(&format!("\u{00a0}· RMSD from start {rmsd:.2} Å"));
         }
         rows.push(SummaryRow::text("Optimization", outcome));
         if let Some(warning) = structure_warning(result, input, output) {
@@ -666,7 +666,7 @@ pub(super) fn summary_grid_rows(
         let summary = if let Some(&lowest) = frequencies.first().filter(|&&f| f < 0.0) {
             let mut text = format!("{imaginary} imaginary ({}i cm⁻¹)", signed(lowest, 0));
             if let Some(real) = lowest_real {
-                text.push_str(&format!(" · lowest real {real:.0} cm⁻¹"));
+                text.push_str(&format!("\u{00a0}· lowest real {real:.0} cm⁻¹"));
             }
             text
         } else if let Some(real) = lowest_real {
@@ -700,7 +700,7 @@ pub(super) fn summary_grid_rows(
     rows.push(SummaryRow::text(
         "Molecule",
         format!(
-            "{} · {} atoms",
+            "{}\u{00a0}· {} atoms",
             super::state::display_formula(&output.numbers),
             output.numbers.len()
         ),

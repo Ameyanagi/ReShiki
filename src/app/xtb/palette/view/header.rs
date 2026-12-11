@@ -29,8 +29,8 @@ fn header_command(
     hover_hint(button, label, tooltip::Position::Bottom).into()
 }
 
-/// The result tabs in one recessed track, paged from `first` when narrow.
-fn result_tabs(views: Vec<View>, view: View, first: usize) -> Element<'static, Message> {
+/// The result tabs in one recessed track, paged when narrow.
+fn result_tabs(views: Vec<View>, view: View, first: Option<usize>) -> Element<'static, Message> {
     dense_segmented(
         "xtb-results-tabs",
         views

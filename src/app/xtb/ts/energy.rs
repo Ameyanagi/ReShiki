@@ -631,15 +631,20 @@ impl App {
         (result, refusal, others)
     }
 
-    pub(in crate::app::xtb) fn xtb_energy_status(
+    pub(in crate::app::xtb) fn xtb_energy_status(&self, arrow: u64) -> Option<String> {
+        self.xtb_energy_status_beside(arrow, None)
+    }
+
+    pub(in crate::app::xtb) fn xtb_energy_status_beside(
         &self,
         arrow: u64,
-        include_method: bool,
+        shown_method: Option<&str>,
     ) -> Option<String> {
         let (summary, result) = self
             .xtb_energy_candidates(&self.tab.doc, arrow, None)
             .into_iter()
             .next()?;
+        let include_method = shown_method != Some(summary.terms.level().method.label());
         Some(result.totals.line_with_species(
             self.appearance.energy_unit,
             summary.terms.species(),

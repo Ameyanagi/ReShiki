@@ -375,7 +375,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     invalid.computed = None;
     assert!(invalid.validate().is_err());
     let svg = reshiki::scene::svg(&reopened);
-    assert!(svg.contains(" kcal/mol"));
+    assert!(svg.contains("kcal/mol"));
 
     let _ = app.update(Message::Cube(cube::Action::Edit(
         0,
@@ -492,7 +492,7 @@ async fn reopens_the_surface_and_panel_pictures_before_rebuilding_the_same_field
         .count();
     assert_eq!(pictures, 2);
     let svg = reshiki::scene::svg(doc);
-    assert!(svg.contains(" kcal/mol") && svg.contains(">ESP</text>"));
+    assert!(svg.contains("kcal/mol") && svg.contains(">ESP</text>"));
     assert!(!reopened.dirty());
     let saved_before_rebuild = doc.current();
     let mut earlier = doc.clone();
@@ -729,7 +729,7 @@ fn missing_results_or_rows_keep_the_picture_and_explain_why_it_cannot_rebuild() 
             expected,
         );
         assert!(reopened.xtb_esp_rebuild_controls(0).is_some());
-        assert!(reshiki::scene::svg(&reopened.tab.doc).contains(" kcal/mol"));
+        assert!(reshiki::scene::svg(&reopened.tab.doc).contains("kcal/mol"));
     }
 }
 
@@ -1070,6 +1070,14 @@ async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
     let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(first)));
     let draft = app.tab.xtb.esp_range_draft.as_ref();
     assert_eq!(draft.map(|(text, _)| text.as_str()), Some("4x"));
+    // Clicking already-selected Fixed preserves unfinished draft text.
+    ui.activate(&mut app, "xtb-cube.esp.range.fixed");
+    let draft = app.tab.xtb.esp_range_draft.as_ref();
+    assert_eq!(draft.map(|(text, _)| text.as_str()), Some("4x"));
+    // Even after removing inline ESP, a remaining placed panel still carries
+    // the shared Fixed scale for computed_limit.
+    app.tab.doc.models[index].volume.as_mut().unwrap().placed = None;
+    assert_eq!(cube::computed_limit(&app.tab.doc), Some(25. / KCAL));
 }
 
 /// The inspector's Summary keeps its numbers in one right-aligned block and

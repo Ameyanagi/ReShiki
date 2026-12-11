@@ -124,12 +124,13 @@ pub(in crate::app) fn segmented<'a>(
 }
 
 /// [`Fit::Dense`] options in one row. When they overflow the width, it shows
-/// the whole options from `first` that fit, between ‹ and › under `id` that
-/// `page` to the previous or next options, so no option peeks out clipped.
+/// the whole options on one page between ‹ and › under `id` that `page` to
+/// the previous or next options, so no option peeks out clipped. `first` is
+/// `None` to keep the selected option visible automatically.
 pub(in crate::app) fn dense_segmented<'a>(
     id: &'static str,
     segments: Vec<Segment<'a>>,
-    first: usize,
+    first: Option<usize>,
     page: fn(usize) -> Message,
 ) -> Element<'a, Message> {
     let widths: Vec<f32> = segments
@@ -146,7 +147,7 @@ pub(in crate::app) fn dense_segmented<'a>(
         if size.width >= natural || segments.is_empty() {
             return track(row(0, segments.len()), Fit::Dense);
         }
-        let chevron = super::workspace::text_width("›", 12.) + 2. * DENSE_PADDING;
+        let chevron = super::workspace::text_width("›", 13.) + 2. * DENSE_PADDING;
         let room = size.width - 4. - 2. * (chevron + 2.);
         // How many whole options from `start` fit; always at least one.
         let fit = |start: usize| {
@@ -159,14 +160,30 @@ pub(in crate::app) fn dense_segmented<'a>(
                 .count()
                 .max(1)
         };
-        let first = first.min(segments.len() - 1);
+        let first = match first {
+            Some(first) => first.min(segments.len() - 1),
+            None => {
+                let selected = segments.iter().position(|s| s.selected).unwrap_or(0);
+                let mut start = 0;
+                while start + fit(start) <= selected {
+                    start += fit(start);
+                }
+                start
+            }
+        };
         let next = first + fit(first);
         // The page before ends at the option before `first`.
         let previous = (0..first).find(|&start| start + fit(start) >= first);
         let chevron = |key: &str, glyph, name: &str, to: Option<usize>| {
-            reshiki::accessibility::button(format!("{id}-{key}"), name, text(glyph).size(12))
-                .padding([4., DENSE_PADDING])
-                .style(segment(false))
+            reshiki::accessibility::button(format!("{id}-{key}"), name, text(glyph).size(13))
+                .padding([3., DENSE_PADDING])
+                .style(|theme, status| {
+                    let mut style = segment(false)(theme, status);
+                    if status != iced::widget::button::Status::Disabled {
+                        style.text_color = theme.palette().text;
+                    }
+                    style
+                })
                 .on_press_maybe(to.map(page))
         };
         track(
@@ -592,11 +609,11 @@ mod tests {
         nodes.iter().find(|n| n.id == id).expect(id).bounds
     }
 
-    fn result_tabs<'a>(first: usize) -> Element<'a, Message> {
+    fn result_tabs<'a>(selected: &'static str, first: Option<usize>) -> Element<'a, Message> {
         dense_segmented(
             "tabs",
             RESULT_TABS
-                .map(|label| Segment::new(label.to_lowercase(), label, label == "Summary", None))
+                .map(|label| Segment::new(label.to_lowercase(), label, label == selected, None))
                 .into(),
             first,
             |_| Message::Escape,
@@ -623,8 +640,8 @@ mod tests {
     #[tokio::test]
     async fn dense_tabs_keep_one_row_and_page_whole_tabs_in_a_260_pt_inspector() {
         let mut renderer = renderer().await;
-        let mut page = |width, first| {
-            let nodes = controls(&mut renderer, result_tabs(first), width);
+        let mut page = |width, selected, first| {
+            let nodes = controls(&mut renderer, result_tabs(selected, first), width);
             let find = |id: &str| nodes.iter().find(|n| n.id == id).cloned();
             let tabs: Vec<_> = RESULT_TABS
                 .iter()
@@ -641,11 +658,11 @@ mod tests {
                 .collect();
             (tabs, chevrons)
         };
-        let (tabs, chevrons) = page(TABS_320, 0);
+        let (tabs, chevrons) = page(TABS_320, "Summary", None);
         assert_eq!(tabs.len(), RESULT_TABS.len());
         assert!(chevrons.is_empty(), "{chevrons:?}");
 
-        let (front, chevrons) = page(TABS_260, 0);
+        let (front, chevrons) = page(TABS_260, "Summary", None);
         assert!(front.len() < RESULT_TABS.len() && front[0].id == "summary");
         let [previous, next] = [&chevrons[0], &chevrons[1]];
         assert!(!previous.enabled && next.enabled);
@@ -654,8 +671,12 @@ mod tests {
         assert!(last.x + last.width <= next.bounds.x);
         assert!(next.bounds.x + next.bounds.width <= TABS_260 + 0.5);
         assert_eq!((previous.bounds.y, next.bounds.y), (last.y, last.y));
-        let (rest, chevrons) = page(TABS_260, front.len());
+        let (rest, chevrons) = page(TABS_260, "Summary", Some(front.len()));
         assert_eq!(front.len() + rest.len(), RESULT_TABS.len());
+        assert!(chevrons[0].enabled && !chevrons[1].enabled);
+        // Selecting a later tab (e.g. Back to results -> Orbitals) automatically opens its page.
+        let (auto_rest, chevrons) = page(TABS_260, "Orbitals", None);
+        assert!(auto_rest.iter().any(|tab| tab.id == "orbitals"));
         assert!(chevrons[0].enabled && !chevrons[1].enabled);
     }
 

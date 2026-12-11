@@ -105,7 +105,7 @@ impl App {
                     }
                     _ => None,
                 },
-                Status::ReactionEnergy => self.xtb_energy_status(arrow, true),
+                Status::ReactionEnergy => self.xtb_energy_status(arrow),
             }
         };
         if let Some(status) = updated {

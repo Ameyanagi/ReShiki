@@ -661,14 +661,9 @@ impl App {
                 .into();
         }
         let kcal = limit * KCAL_PER_HARTREE;
-        let mode = |key: &str, label, chosen, limit| {
-            Segment::new(
-                id(key),
-                label,
-                chosen,
-                enabled.then(|| edit(Edit::Scale(limit))),
-            )
-            .name(format!("{label} ESP range"))
+        let mode = |key: &str, label, chosen, action| {
+            Segment::new(id(key), label, chosen, enabled.then(|| edit(action)))
+                .name(format!("{label} ESP range"))
         };
         let fixed = esp.limit.is_some();
         let controls = controls.push(
@@ -677,13 +672,26 @@ impl App {
                 Space::new().width(Length::Fill),
                 segmented(
                     [
-                        mode("cube.esp.range.auto", "Auto", !fixed, None),
+                        mode(
+                            "cube.esp.range.auto",
+                            "Auto",
+                            !fixed,
+                            if fixed {
+                                Edit::Scale(None)
+                            } else {
+                                Edit::Release
+                            },
+                        ),
                         mode(
                             "cube.esp.range.fixed",
                             "Fixed",
                             fixed,
-                            // Already Fixed keeps the typed range as it is.
-                            esp.limit.or(Some(kcal.round().max(1.) / KCAL_PER_HARTREE)),
+                            // Already Fixed keeps the typed range and any draft untouched.
+                            if fixed {
+                                Edit::Release
+                            } else {
+                                Edit::Scale(Some(kcal.round().max(1.) / KCAL_PER_HARTREE))
+                            },
                         ),
                     ],
                     Fit::Compact,
@@ -816,18 +824,21 @@ fn apply(volume: &mut Volume, edit: Edit, scale: Option<f32>) {
     }
 }
 
-/// The Fixed range (a.u.) every shown computed ESP shares; `None` is Auto.
+/// The Fixed range (a.u.) every shown computed ESP or placed panel shares;
+/// `None` is Auto.
 pub(super) fn computed_limit(doc: &Document) -> Option<f32> {
     doc.models
         .iter()
         .filter_map(|model| model.volume.as_ref())
         .find_map(|volume| {
-            let esp = volume.placed?.esp?;
+            let potential = volume.computed.as_ref()?.potential;
             volume
-                .computed
-                .as_ref()
-                .filter(|c| c.potential == esp.field)?;
-            esp.limit
+                .placed
+                .into_iter()
+                .chain(volume.panels.iter().map(|panel| panel.placement))
+                .filter_map(|placement| placement.esp)
+                .find(|esp| esp.field == potential)
+                .and_then(|esp| esp.limit)
         })
 }
 

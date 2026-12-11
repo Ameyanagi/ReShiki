@@ -202,6 +202,31 @@ impl App {
         }
     }
 
+    /// Whether placing a profile for `arrow` draws a transition-state barrier
+    /// rather than separated-species endpoints alone.
+    pub(in crate::app::xtb) fn xtb_arrow_places_path_profile(&self, arrow: u64) -> bool {
+        let answer = self.xtb_resolve_reaction(&self.tab.doc, arrow, None);
+        if answer
+            .presentation
+            .as_ref()
+            .is_some_and(|view| view.refined_kcal.is_some())
+        {
+            return true;
+        }
+        let Some(result) = self.xtb_ts_card_result(arrow).found() else {
+            return false;
+        };
+        let has_path = self.xtb_single_path_for(result)
+            || self
+                .tab
+                .xtb
+                .ts_sessions
+                .get(result)
+                .and_then(|session| self.xtb_single_path_state(&self.tab.doc, result, session))
+                .is_some();
+        has_path && answer.batch.is_none()
+    }
+
     pub(super) fn xtb_place_energy_profile(&mut self, arrow: Option<u64>) {
         if self.tab.busy || self.tab.drawing_edit_active() {
             return;

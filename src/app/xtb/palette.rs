@@ -142,8 +142,8 @@ pub(crate) struct Palette {
     details: Option<Details>,
     /// Summary's ESP controls are folded away.
     pub(super) esp_folded: bool,
-    /// The first result tab a narrow tab track shows.
-    pub(super) tabs: usize,
+    /// The first result tab a narrow tab track shows; `None` follows the active tab.
+    pub(super) tabs: Option<usize>,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     /// The path headline this palette last wrote to the status line: the tag that
@@ -256,7 +256,7 @@ impl Palette {
         }
         if !same {
             self.clear_result();
-            self.tabs = 0;
+            self.tabs = None;
             if let Some(index) = self
                 .ts_views
                 .iter()
@@ -640,6 +640,7 @@ impl App {
         self.xtb_end_preview();
         self.xtb_show_result(result);
         self.tab.xtb.palette.view = view;
+        self.tab.xtb.palette.tabs = None;
         self.tab.xtb.palette.collapsed = false;
         if self.xtb.dock.inspector {
             let old_width = self.inspector_docked_width();
@@ -720,6 +721,7 @@ impl App {
         palette.clear_result();
         palette.reaction_energy = Some((arrow, Some(level)));
         palette.view = View::Reaction;
+        palette.tabs = None;
         palette.open = true;
         palette.previous = false;
         palette.collapsed = false;
@@ -952,11 +954,11 @@ impl App {
                 ts::view::presentation(result, self.xtb_ts_refinement_session(result));
             let line = presentation.status_line(self.appearance.energy_unit);
             // A search without a barrier keeps the separated-species
-            // reaction energy beside its outcome.
-            // The method leads the line once.
+            // reaction energy beside its outcome, omitting its method only
+            // when it matches the search's own method.
             let energy = match self.tab.xtb.palette.reaction_energy {
-                Some((arrow, Some(level))) if !presentation.reliable() => {
-                    self.xtb_energy_status(arrow, level.method.label() != presentation.method)
+                Some((arrow, _)) if !presentation.reliable() => {
+                    self.xtb_energy_status_beside(arrow, Some(&presentation.method))
                 }
                 _ => None,
             };
@@ -1410,6 +1412,7 @@ impl App {
                     self.xtb_clear_palette_status(Some(StatusKind::Mode));
                 }
                 self.tab.xtb.palette.view = view;
+                self.tab.xtb.palette.tabs = None;
                 if view != View::Path {
                     self.tab.xtb.palette.irc_playback = None;
                 }
@@ -1544,7 +1547,7 @@ impl App {
             }
             Action::Details(open) => self.tab.xtb.palette.details = open,
             Action::EspControls(open) => self.tab.xtb.palette.esp_folded = !open,
-            Action::TabsPage(first) => self.tab.xtb.palette.tabs = first,
+            Action::TabsPage(first) => self.tab.xtb.palette.tabs = Some(first),
             Action::BackToResults => {
                 if let Some((result, view)) = self.xtb_back_target() {
                     self.xtb_open_view(&result, view);

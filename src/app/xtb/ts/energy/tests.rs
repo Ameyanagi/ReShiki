@@ -904,7 +904,7 @@ mod execution {
         let (mut app, arrow, _, gas, _) = energies_at_two_levels();
         let _ = app.update(Message::Undo);
         let status = app
-            .xtb_energy_status(arrow, true)
+            .xtb_energy_status(arrow)
             .expect("the gas energy still shows");
         assert!(status.ends_with("· GFN2-xTB"), "{status}");
         let _ = app.update(Message::Xtb(xtb::Action::Level(gas)));
@@ -1197,7 +1197,7 @@ mod execution {
         let _ = app.xtb_reaction_energy_begin(arrow, species, CalcTask::Optimize, None);
         assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
         assert_eq!(app.tab.xtb.energy_state.summaries.len(), 1);
-        let status = app.xtb_energy_status(arrow, true).unwrap();
+        let status = app.xtb_energy_status(arrow).unwrap();
         assert!(status.ends_with("· GFN-FF"), "{status}");
         assert_eq!(app.tab.xtb.palette.view, xtb::results::View::Reaction);
         assert!(app.xtb_shown().is_none());
@@ -1231,7 +1231,7 @@ mod execution {
     #[test]
     fn the_shown_energy_follows_the_level_and_names_the_others() {
         let (mut app, arrow, _, gas, water) = energies_at_two_levels();
-        let status = |app: &App| app.xtb_energy_status(arrow, true).unwrap();
+        let status = |app: &App| app.xtb_energy_status(arrow).unwrap();
         assert!(
             status(&app).ends_with("GFN2-xTB · water"),
             "{}",
@@ -1326,7 +1326,7 @@ mod execution {
             .unwrap();
         let _ = app.update(action);
         assert_eq!(app.xtb_level(), water);
-        let status = app.xtb_energy_status(arrow, true).unwrap();
+        let status = app.xtb_energy_status(arrow).unwrap();
         assert!(status.ends_with("GFN2-xTB · water"), "{status}");
         // Now the gas-phase energy is the other one.
         let card = ui.inspect(app.xtb_reaction_card(arrow));
@@ -1401,7 +1401,7 @@ mod execution {
             .map(|summary| summary.terms.level())
             .collect();
         assert_eq!(summaries, [gas, water]);
-        let status = app.xtb_energy_status(arrow, true).unwrap();
+        let status = app.xtb_energy_status(arrow).unwrap();
         assert!(status.ends_with("GFN2-xTB · water"), "{status}");
         // Both levels' species results stay in the drawing and list their medium.
         let media: Vec<_> = app
@@ -1427,6 +1427,22 @@ mod execution {
         );
         assert_eq!(app.tab.xtb.energy_state.summaries.len(), 2);
         assert_eq!(app.tab.xtb.energy_state.summaries[1].terms.level(), water);
+        // Omitting the method compares the energy's own method against the
+        // shown headline method, keeping any solvent.
+        let beside_same = app
+            .xtb_energy_status_beside(arrow, Some("GFN2-xTB"))
+            .unwrap();
+        assert!(beside_same.ends_with("· water"), "{beside_same}");
+        assert!(!beside_same.contains("GFN2-xTB"), "{beside_same}");
+        let beside_other = app.xtb_energy_status_beside(arrow, Some("g-xTB")).unwrap();
+        assert!(beside_other.ends_with("GFN2-xTB · water"), "{beside_other}");
+        // Without a reliable path profile, the reaction placement command
+        // identifies itself as endpoint energies rather than an energy profile.
+        assert!(!app.xtb_arrow_places_path_profile(arrow));
+        assert_eq!(
+            app.xtb_place_profile_label(arrow),
+            "Place endpoint energies"
+        );
     }
 
     #[test]

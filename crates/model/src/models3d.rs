@@ -4052,19 +4052,44 @@ fn cube_legend_ink(
         (right - positive * 0.5).min(half - positive),
     ];
     let gap = size * 0.25;
-    let (positions, rows) =
+    let mut drawn: Vec<(f32, f32, String)> =
         if inline[0] + negative + gap <= inline[1] && inline[1] + zero + gap <= inline[2] {
-            (inline, [0.; 3])
+            inline
+                .into_iter()
+                .zip(labels)
+                .map(|(x, text)| (x, 0., text))
+                .collect()
         } else {
-            // Give the zero and unit their own line. Wrap both ends on very narrow panels.
-            let last = if negative + positive + gap <= width {
-                0.
+            // Keep −limit, 0, +limit on one row when they fit, with the unit centered below.
+            let amount = units.amount(limit);
+            let bare_pos = format!("+{amount}");
+            let bare_pos_w = crate::style::styled_text_width(&bare_pos, size, &style);
+            let bare_pos_x = (right - bare_pos_w * 0.5).min(half - bare_pos_w);
+            if inline[0] + negative + gap <= inline[1] && inline[1] + zero + gap <= bare_pos_x {
+                let unit = units.label().to_owned();
+                let unit_w = crate::style::styled_text_width(&unit, size, &style);
+                vec![
+                    (inline[0], 0., labels[0].clone()),
+                    (inline[1], 0., labels[1].clone()),
+                    (bare_pos_x, 0., bare_pos),
+                    (-unit_w * 0.5, 1., unit),
+                ]
             } else {
-                2.
-            };
-            ([-half, inline[1], half - positive], [0., 1., last])
+                // Very narrow panels: give the zero its own line and wrap ends if needed.
+                let last = if negative + positive + gap <= width {
+                    0.
+                } else {
+                    2.
+                };
+                [-half, inline[1], half - positive]
+                    .into_iter()
+                    .zip([0., 1., last])
+                    .zip(labels)
+                    .map(|((x, row), text)| (x, row, text))
+                    .collect()
+            }
         };
-    for ((x, row), text) in positions.into_iter().zip(rows).zip(labels) {
+    for (x, row, text) in drawn.drain(..) {
         result.push(Primitive::Text {
             position: Point::new(x, y + height + size * (0.42 + row * 1.25)),
             text,

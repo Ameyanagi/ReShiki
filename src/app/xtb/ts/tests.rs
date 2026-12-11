@@ -373,6 +373,10 @@ fn verified_combined_search_keeps_its_path_energy_without_an_endpoint_batch() {
 fn place_uses_the_new_endpoint_energy_after_a_discovered_path_and_a_failed_rerun() {
     let (mut app, arrow, _) = irc_profile::canceled_path_fixture(|_, _| {});
     rerun_with_failed_barrier(&mut app, arrow);
+    assert_eq!(
+        app.xtb_place_profile_label(arrow),
+        "Place endpoint energies"
+    );
     app.xtb_place_energy_profile(Some(arrow));
     let profile = app
         .selected_energy_profile()

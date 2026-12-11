@@ -541,6 +541,7 @@ fn canceled_single_arrow_keeps_the_verified_leg_and_the_drawn_intermediate_in_pa
 #[test]
 fn rerunning_a_single_arrow_updates_the_placed_barrier_and_closes_the_gap_in_one_edit() {
     let (mut app, arrow, _) = canceled_path_fixture(|_, _| {});
+    assert_eq!(app.xtb_place_profile_label(arrow), "Place energy profile");
     app.xtb_place_energy_profile(Some(arrow));
     let id = app.tab.selected[0];
     let graphic = app.tab.doc.graphics.last_mut().unwrap();
@@ -606,6 +607,7 @@ fn rerunning_a_single_arrow_updates_the_placed_barrier_and_closes_the_gap_in_one
 #[test]
 fn place_repairs_a_stale_linked_path_figure_and_repeated_place_only_selects_it() {
     let (mut app, arrow, _) = canceled_path_fixture(|_, _| {});
+    assert_eq!(app.xtb_place_profile_label(arrow), "Place energy profile");
     app.xtb_place_energy_profile(Some(arrow));
     let id = app.tab.selected[0];
     let graphic = app.tab.doc.graphics.last_mut().unwrap();
