@@ -1,10 +1,16 @@
-//! The Orbitals tab's widgets: level diagram, list, surface controls and
-//! Place on canvas.
+//! The Orbitals tab's widgets: level diagram, list with tick boxes, surface
+//! controls and placing; and a 3D model's orbital panels in Properties.
 // Column and level indices come from the choice made for these columns.
 #![allow(clippy::indexing_slicing)]
 use super::levels::{Diagram, window};
-use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS, send};
-use crate::app::workspace::{accessible_checkbox, accessible_command, control, muted_text};
+use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS, Pick};
+use crate::app::widgets::{
+    Fit, Segment, labelled_slider, padded_scrollable, place_button, segmented,
+};
+use crate::app::workspace::{
+    accessible_checkbox, accessible_command, control, muted_text, named_checkbox,
+};
+use crate::app::xtb::state;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
 use iced::widget::{Column, Space, canvas, column, container, row, slider, text};
@@ -30,36 +36,27 @@ impl App {
         .height(if inspector { 220. } else { LEVELS_HEIGHT });
 
         // The Canonical | Localized switch for xTB results, then either list.
-        let mut list = Column::new().spacing(2);
+        let mut list = Column::new().spacing(2).width(Length::Fill);
         let xtb = self
             .xtb_orbital_stored()
             .is_some_and(|(_, s)| matches!(s.result.settings, reshiki::qcdata::Settings::Xtb(_)));
         if xtb {
-            let mode = |id: &'static str, name: &'static str, label: &'static str, on: bool| {
-                let active = localized == on;
-                accessible_command(id, name, label)
-                    .padding([2, 6])
-                    .checked(active)
-                    .style(control(active))
-                    .on_press(send(Action::Localized(on)))
-            };
-            list = list.push(
-                row![
-                    mode(
-                        "xtb-orbital-canonical",
-                        "Show canonical orbitals",
-                        "Canonical",
-                        false
-                    ),
-                    mode(
-                        "xtb-orbital-localized",
-                        "Show localized orbitals",
-                        "Localized",
-                        true
-                    ),
+            list = list.push(segmented(
+                [
+                    ("canonical", "Canonical", false),
+                    ("localized", "Localized", true),
                 ]
-                .spacing(4),
-            );
+                .map(|(id, label, on)| {
+                    Segment::new(
+                        format!("xtb-orbital-{id}"),
+                        label,
+                        localized == on,
+                        Some(Action::Localized(on).into()),
+                    )
+                    .name(format!("Show {id} orbitals"))
+                }),
+                Fit::Compact,
+            ));
         }
         let list = if localized {
             list.push(self.xtb_localized_list(&target, live))
@@ -69,7 +66,7 @@ impl App {
         let list: Element<'_, Message> = if inspector {
             list.into()
         } else {
-            iced::widget::scrollable(container(list).padding(iced::Padding::ZERO.right(10)))
+            padded_scrollable(list)
                 .height(LEVELS_HEIGHT)
                 .width(230)
                 .into()
@@ -94,44 +91,35 @@ impl App {
         mut list: Column<'a, Message>,
     ) -> Column<'a, Message> {
         let spectrum = &target.columns[choice.column];
-        let quick = |id: &'static str, label: &'static str, action, on: bool| {
-            reshiki::accessibility::button(id, format!("Show the {label}"), text(label).size(12))
-                .padding([4, 10])
-                .checked(on)
-                .style(control(on))
-                .on_press_maybe(live.then(|| send(action)))
-        };
-        let mut head = row![
-            quick(
-                "xtb-orbital-homo",
-                "HOMO",
-                Action::Homo,
-                spectrum.homo() == Some(choice.index)
-            ),
-            quick(
-                "xtb-orbital-lumo",
-                "LUMO",
-                Action::Lumo,
-                spectrum.lumo() == Some(choice.index)
-            ),
+        let frontier = [
+            ("HOMO", Action::Homo, spectrum.homo()),
+            ("LUMO", Action::Lumo, spectrum.lumo()),
         ]
-        .spacing(4);
+        .map(|(label, action, index)| {
+            Segment::new(
+                format!("xtb-orbital-{}", label.to_lowercase()),
+                label,
+                index == Some(choice.index),
+                live.then(|| action.into()),
+            )
+            .name(format!("Show the {label}"))
+        });
+        let mut head = row![segmented(frontier, Fit::Compact)]
+            .spacing(8)
+            .align_y(Alignment::Center);
         if target.columns.len() > 1 {
-            head = head.push(Space::new().width(8));
-            for (index, column) in target.columns.iter().enumerate() {
-                let on = index == choice.column;
-                head = head.push(
-                    reshiki::accessibility::button(
+            head = head.push(segmented(
+                target.columns.iter().enumerate().map(|(index, column)| {
+                    Segment::new(
                         format!("xtb-orbital-spin-{index}"),
-                        format!("{} spin orbitals", column.label),
-                        text(column.label.clone()).size(12),
+                        column.label.clone(),
+                        index == choice.column,
+                        Some(Action::Column(index).into()),
                     )
-                    .padding([4, 10])
-                    .checked(on)
-                    .style(control(on))
-                    .on_press(send(Action::Column(index))),
-                );
-            }
+                    .name(format!("{} spin orbitals", column.label))
+                }),
+                Fit::Compact,
+            ));
         }
         list = list.push(head);
         for index in window(spectrum, Some(choice.index)).rev() {
@@ -148,29 +136,35 @@ impl App {
             );
             let mut content = Column::new().push(
                 row![
-                    text(name.clone()).size(12).width(Length::Fill),
-                    text(energy.clone()).size(12),
+                    text(state::unbroken(&name)).size(12).width(Length::Fill),
+                    text(energy.clone()).size(12).align_x(Alignment::End),
                 ]
                 .spacing(8),
             );
             if let Some(makeup) = self.xtb_makeup(target, spectrum, index) {
                 content = content.push(makeup).spacing(3);
             }
-            list = list.push(
-                reshiki::accessibility::button(
-                    format!("xtb-orbital-{}-{index}", choice.column),
-                    format!("{name}, {energy}"),
-                    content,
-                )
-                .padding([3, 8])
-                .width(Length::Fill)
-                .checked(on)
-                .style(control(on))
-                .on_press_maybe(live.then(|| send(Action::Choose(choice.column, index)))),
-            );
+            let button = reshiki::accessibility::button(
+                format!("xtb-orbital-{}-{index}", choice.column),
+                format!("{name}, {energy}"),
+                content,
+            )
+            .padding([3, 8])
+            .width(Length::Fill)
+            .checked(on)
+            .style(row_style(on))
+            .on_press_maybe(live.then(|| Action::Choose(choice.column, index).into()));
+            let tick = Tickable {
+                id: format!("xtb-orbital-tick-{}-{index}", choice.column),
+                name: &name,
+                pick: Pick::Level(choice.column, index),
+                live,
+                on,
+            };
+            list = list.push(self.xtb_tickable(target, tick, button));
         }
         list = list.push(line(
-            "Click a level, then ↑/↓ move through the levels.",
+            "Click a level to preview it, then ↑/↓ move through the levels. A ticked level is on the canvas.",
             Tone::Muted,
         ));
         list
@@ -184,82 +178,81 @@ impl App {
     ) -> Element<'a, Message> {
         let (iso, look) = self.xtb_orbital_settings(target);
         let field = |label: &'static str| text(label).size(12).width(70);
-        let presets = row(PRESETS.into_iter().map(|preset| {
-            let on = (iso - preset).abs() < 1e-4;
-            reshiki::accessibility::button(
-                format!("xtb-orbital-iso-{preset}"),
-                format!("Isovalue {preset:.2}"),
-                text(format!("{preset:.2}")).size(11),
-            )
-            .padding([2, 6])
-            .checked(on)
-            .style(control(on))
-            .on_press_maybe(live.then(|| send(Action::Preset(preset))))
-            .into()
-        }))
-        .spacing(2);
+        let presets = segmented(
+            PRESETS.into_iter().map(|preset| {
+                Segment::new(
+                    format!("xtb-orbital-iso-{preset}"),
+                    format!("{preset:.2}"),
+                    (iso - preset).abs() < 1e-4,
+                    live.then(|| Action::Preset(preset).into()),
+                )
+                .name(format!("Isovalue {preset:.2}"))
+            }),
+            Fit::Compact,
+        );
         let isovalue = column![
-            row![
-                field("Isovalue"),
-                slider(ISO_RANGE, iso, move |iso| {
-                    send(if live {
-                        Action::Iso(iso)
-                    } else {
-                        Action::Settle
+            labelled_slider(
+                "xtb-orbital-iso-track",
+                "Isovalue",
+                format!("{iso:.3}"),
+                move || {
+                    slider(ISO_RANGE, iso, move |iso| {
+                        Message::from(if live {
+                            Action::Iso(iso)
+                        } else {
+                            Action::Settle
+                        })
                     })
-                })
-                .step(0.005_f32)
-                .on_release(send(Action::Settle))
-                .width(Length::Fill),
-                text(format!("{iso:.3}")).size(12).width(42),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
+                    .step(0.005_f32)
+                    .on_release(Action::Settle.into())
+                },
+            ),
             row![
-                Space::new().width(76),
+                field("Presets"),
                 presets,
                 text("a.u.").size(11).style(muted_text)
             ]
             .spacing(6)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .wrap()
+            .vertical_spacing(4),
         ]
         .spacing(4);
         let chosen = LookChoice::of(look);
-        let looks = row(LookChoice::ALL.into_iter().map(|choice| {
-            let on = choice == chosen;
-            reshiki::accessibility::button(
-                format!("xtb-orbital-look-{}", choice.name().to_lowercase()),
-                format!("{} look", choice.name()),
-                text(choice.name()).size(12),
-            )
-            .padding([4, 8])
-            .checked(on)
-            .style(control(on))
-            .on_press_maybe(live.then(|| send(Action::Look(choice))))
-            .into()
-        }))
-        .spacing(2);
-        let opacity = row![
-            field("Opacity"),
-            slider(20_f32..=100., f32::from(look.opacity), move |v| {
-                send(if live {
-                    Action::Opacity(v.round() as u8)
-                } else {
-                    Action::Settle
+        let looks = segmented(
+            LookChoice::ALL.into_iter().map(|choice| {
+                Segment::new(
+                    format!("xtb-orbital-look-{}", choice.name().to_lowercase()),
+                    choice.name(),
+                    choice == chosen,
+                    live.then(|| Action::Look(choice).into()),
+                )
+                .name(format!("{} look", choice.name()))
+            }),
+            Fit::Compact,
+        );
+        let opacity_value = look.opacity;
+        let opacity = labelled_slider(
+            "xtb-orbital-opacity-track",
+            "Opacity",
+            format!("{opacity_value}%"),
+            move || {
+                slider(20_f32..=100., f32::from(opacity_value), move |v| {
+                    Message::from(if live {
+                        Action::Opacity(v.round() as u8)
+                    } else {
+                        Action::Settle
+                    })
                 })
-            })
-            .step(1_f32)
-            .on_release(send(Action::Settle))
-            .width(Length::Fill),
-            text(format!("{}%", look.opacity)).size(12).width(42),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
+                .step(1_f32)
+                .on_release(Action::Settle.into())
+            },
+        );
         let mesh_lines = accessible_checkbox(
             "xtb-orbital-mesh-lines",
             "Mesh lines",
             look.mesh,
-            (live && chosen != LookChoice::Mesh).then(|| send(Action::MeshLines(!look.mesh))),
+            (live && chosen != LookChoice::Mesh).then(|| Action::MeshLines(!look.mesh).into()),
         );
         let dark = self.tab.doc.canvas_theme.is_dark();
         let swatch = |rgb: [u8; 3]| {
@@ -285,92 +278,62 @@ impl App {
         .spacing(6)
         .align_y(Alignment::Center);
 
-        // What a chemist needs first: the frontier figure, then this orbital.
+        // The shown orbital, then the presets that place several; the list's
+        // ticks place one at a time.
         let column = &target.columns[choice.column];
-        let frontier: Element<'_, Message> = if target.frontier {
-            accessible_command(
-                "xtb-orbital-remove-frontier",
-                "Remove the HOMO and LUMO figure",
-                "Remove HOMO + LUMO figure",
-            )
-            .on_press(send(Action::RemoveFrontier))
-            .into()
-        } else {
-            accessible_command(
-                "xtb-orbital-place-frontier",
-                "Place the HOMO and LUMO side by side under the molecule",
-                "Place HOMO + LUMO figure",
-            )
-            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-            .style(crate::appearance::outline)
-            .on_press_maybe(
-                (live && self.xtb_orbital_frontier_ready(target))
-                    .then(|| send(Action::PlaceFrontier)),
-            )
-            .into()
-        };
-        let this: Element<'_, Message> = if target.placed.is_some() {
-            row![
-                line("Placed on the model", Tone::Good),
-                accessible_command(
-                    "xtb-orbital-remove",
-                    "Remove the orbital from the model",
-                    "Remove"
-                )
-                .on_press(send(Action::Remove)),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center)
-            .into()
-        } else {
-            accessible_command(
-                "xtb-orbital-place",
-                "Place this orbital on the model",
-                "Place orbital",
-            )
-            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-            .style(crate::appearance::outline)
-            .on_press_maybe(
-                (live && self.xtb_orbital_ready(target, choice)).then(|| send(Action::Place)),
-            )
-            .into()
-        };
+        let pick = self.xtb_orbital_pick(target);
+        let current = pick.and_then(|pick| self.xtb_pick_panel(target, pick));
+        let ready = live && pick.is_some_and(|pick| self.xtb_pick_ready(target, pick));
+        let mut controls = Column::new().spacing(8).max_width(400);
+        if let Some(current) = &current {
+            controls = controls.push(text(state::unbroken(&current.caption)).size(13));
+        }
+        let frontier = place_button(
+            "xtb-orbital-place-frontier",
+            "Place the HOMO and LUMO as panels under the molecule",
+            "Place HOMO + LUMO",
+        )
+        .on_press_maybe(
+            self.xtb_frontier_placeable(target)
+                .then(|| Action::PlaceFrontier.into()),
+        );
         let diagram = if let Some(id) = target.diagram {
             accessible_command(
                 "xtb-orbital-remove-diagram",
                 "Remove MO diagram",
                 "Remove MO diagram",
             )
-            .on_press(send(Action::EditDiagram(id, DiagramEdit::Remove)))
+            .on_press(Action::EditDiagram(id, DiagramEdit::Remove).into())
         } else {
-            accessible_command(
+            place_button(
                 "xtb-orbital-place-diagram",
                 "Place MO diagram",
                 "Place MO diagram",
             )
-            .padding(crate::app::xtb::PLACE_BUTTON_PADDING)
-            .style(crate::appearance::outline)
-            .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(|| {
-                send(Action::PlaceDiagram {
+            .on_press_maybe(self.xtb_orbital_frontier_ready(target).then(|| {
+                Action::PlaceDiagram {
                     for_selection: false,
-                })
+                }
+                .into()
             }))
         };
-        let mut chosen = row![this].spacing(10).align_y(Alignment::Center);
+        let mut presets = row![frontier, diagram]
+            .spacing(10)
+            .align_y(Alignment::Center);
         if let Some((id, column, index, label)) = self.xtb_diagram_toggle(target, choice) {
-            chosen = chosen.push(
+            presets = presets.push(
                 accessible_command("xtb-orbital-toggle-diagram-picture", label, label)
-                    .on_press(send(Action::ToggleDiagramPicture(id, column, index))),
+                    .on_press(Action::ToggleDiagramPicture(id, column, index).into()),
             );
         }
-        let mut controls = column![
-            row![frontier, diagram]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            chosen,
-        ]
-        .spacing(8)
-        .max_width(400);
+        controls = controls.push(presets.wrap().vertical_spacing(6));
+        if let (false, Some(model)) = (target.panels.is_empty(), target.linked) {
+            controls = controls.push(panels_status(
+                "xtb-orbital-clear-panels",
+                target.panels.len(),
+                Some(Action::RemovePanels(model, None)),
+            ));
+        }
         // A degenerate canonical level: which member is shown, and its partner.
         let group = column.group(choice.index);
         if group.end() > group.start() && !self.xtb_localized_shown(target) {
@@ -393,21 +356,63 @@ impl App {
                         "Show the degenerate partner",
                         "Show partner"
                     )
-                    .on_press_maybe(live.then(|| send(Action::Choose(choice.column, partner)))),
+                    .on_press_maybe(live.then(|| Action::Choose(choice.column, partner).into())),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
         }
-        // Appearance, folded away until asked for.
+        // Appearance, folded away until asked for: the pinned orbital's, else
+        // the preview's and the next placed one's.
         let open = self.tab.xtb.orbitals.appearance;
         controls = controls.push(
             crate::app::workspace::disclosure("xtb-orbital-appearance", "Appearance", open)
-                .on_press(send(Action::Appearance(!open))),
+                .on_press(Action::Appearance(!open).into()),
         );
         if open {
+            // The model's own orbital: pinned, or replaced only when asked.
+            let remove = || {
+                accessible_command(
+                    "xtb-orbital-remove",
+                    "Remove the orbital from the model",
+                    "Remove",
+                )
+                .on_press(Action::Remove.into())
+            };
+            let pinned: Element<'_, Message> = match &target.placed {
+                None => place_button(
+                    "xtb-orbital-place",
+                    "Pin this orbital to the 3D model",
+                    "Pin to model",
+                )
+                .on_press_maybe(ready.then(|| Action::Place.into()))
+                .into(),
+                Some(placed)
+                    if current
+                        .as_ref()
+                        .is_some_and(|c| c.figure.orbital == placed.orbital) =>
+                {
+                    row![line("Pinned to the model", Tone::Good), remove()]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .into()
+                }
+                Some(_) => row![
+                    place_button(
+                        "xtb-orbital-replace",
+                        "Replace the model's orbital with this one",
+                        "Replace on model",
+                    )
+                    .on_press_maybe(ready.then(|| Action::Place.into())),
+                    remove(),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .into(),
+            };
             controls = controls.push(
                 column![
+                    pinned,
                     isovalue,
                     row![field("Look"), looks]
                         .spacing(6)
@@ -425,6 +430,61 @@ impl App {
             controls = controls.push(line(busy, Tone::Muted));
         }
         controls.into()
+    }
+
+    /// Model `model`'s orbital panels in its Properties: each removable, all
+    /// at once, and the way back to their results.
+    pub(in crate::app) fn xtb_orbital_panel_controls(
+        &self,
+        model: usize,
+        enabled: bool,
+    ) -> Option<Element<'_, Message>> {
+        let model_ref = self.tab.doc.models.get(model)?;
+        let panels = &model_ref.panels;
+        if panels.is_empty() {
+            return None;
+        }
+        let on = |action: Action| enabled.then(|| action.into());
+        let labels = accessible_checkbox(
+            "model-orbital-panels-labels",
+            "Show labels",
+            model_ref.show_panel_labels,
+            enabled.then(|| Action::PanelLabels(model, !model_ref.show_panel_labels).into()),
+        );
+        let mut body = column![
+            panels_status(
+                "model-orbital-panels-clear",
+                panels.len(),
+                enabled.then_some(Action::RemovePanels(model, None)),
+            ),
+            labels,
+        ]
+        .spacing(4);
+        for (at, panel) in panels.iter().enumerate() {
+            body = body.push(
+                row![
+                    text(state::unbroken(&panel.caption))
+                        .size(12)
+                        .width(Length::Fill),
+                    accessible_command(
+                        format!("model-orbital-panel-remove-{at}"),
+                        format!("Remove the {} panel", panel.caption),
+                        "Remove",
+                    )
+                    .padding([2, 6])
+                    .on_press_maybe(on(Action::RemovePanels(model, Some(at)))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        let open = accessible_command(
+            "model-orbital-panels-open",
+            "Open these orbitals in the calculation results",
+            "Open in Orbitals",
+        )
+        .on_press(Action::ShowPanels(model).into());
+        Some(body.push(open).into())
     }
 
     /// The chosen canonical level's MO diagram toggle: diagram, column, level
@@ -450,4 +510,105 @@ impl App {
         };
         Some((id, column, choice.index, label))
     }
+
+    /// A list row with its tick box, highlighted together while `on`: ticked
+    /// while `pick` is a panel on the canvas or waits for its row; ticking
+    /// places it (once its row is computed), clearing removes it. The row's
+    /// button takes [`row_style`].
+    pub(super) fn xtb_tickable<'a>(
+        &self,
+        target: &super::Target,
+        Tickable {
+            id,
+            name,
+            pick,
+            live,
+            on,
+        }: Tickable<'_>,
+        row_button: impl Into<Element<'a, Message>>,
+    ) -> Element<'a, Message> {
+        let placed = (self.xtb_pick_panel(target, pick))
+            .is_some_and(|p| target.panels.contains(&p.figure.orbital));
+        let ticked = placed || self.xtb_pick_queued(target, pick);
+        let can_place =
+            self.xtb_pick_ready(target, pick) || self.xtb_pick_recoverable(target, pick);
+        let tick = named_checkbox(
+            id,
+            format!("{name} on the canvas"),
+            "",
+            ticked,
+            (live && (ticked || can_place)).then(|| Action::Panel(pick, !ticked).into()),
+        );
+        container(
+            row![tick, row_button.into()]
+                .spacing(4)
+                .align_y(Alignment::Center),
+        )
+        .padding(iced::Padding::ZERO.left(6))
+        .style(move |theme| {
+            let style = control(on)(theme, iced::widget::button::Status::Active);
+            container::Style {
+                background: style.background,
+                border: style.border,
+                ..Default::default()
+            }
+        })
+        .into()
+    }
+}
+
+/// An orbital list row's tick: its id and name, what it places, whether
+/// the list is live and the row chosen.
+pub(super) struct Tickable<'a> {
+    pub(super) id: String,
+    pub(super) name: &'a str,
+    pub(super) pick: Pick,
+    pub(super) live: bool,
+    pub(super) on: bool,
+}
+
+/// A row button inside [`App::xtb_tickable`]'s highlight: the row draws
+/// the chosen background, the button its text and hover.
+pub(super) fn row_style(
+    on: bool,
+) -> impl Fn(&Theme, iced::widget::button::Status) -> iced::widget::button::Style {
+    move |theme, status| {
+        let style = control(on)(theme, status);
+        if on {
+            iced::widget::button::Style {
+                background: None,
+                border: iced::Border::default(),
+                ..style
+            }
+        } else {
+            style
+        }
+    }
+}
+
+/// "N orbital panels on the canvas" with Clear panels, which `clear` does.
+fn panels_status<'a>(
+    id: &'static str,
+    count: usize,
+    clear: Option<Action>,
+) -> Element<'a, Message> {
+    let count = if count == 1 {
+        "1 orbital panel on the canvas".to_owned()
+    } else {
+        format!("{count} orbital panels on the canvas")
+    };
+    row![
+        line(count, Tone::Muted),
+        accessible_command(
+            id,
+            "Remove every orbital panel of this molecule",
+            "Clear panels"
+        )
+        .on_press_maybe(clear.map(Message::from)),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .wrap()
+    .vertical_spacing(4)
+    .into()
 }

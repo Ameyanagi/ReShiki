@@ -345,8 +345,12 @@ impl App {
                 use super::xtb::{Action, CalcTask, Entry};
                 let idle = !self.tab.busy && !self.xtb_running();
                 CalcTask::ALL
-                    .map(|(task, label)| {
-                        command(label, Message::Xtb(Action::Entry(Entry::Task(task))), idle)
+                    .map(|task| {
+                        command(
+                            task.label(),
+                            Message::Xtb(Action::Entry(Entry::Task(task))),
+                            idle,
+                        )
                     })
                     .into()
             }

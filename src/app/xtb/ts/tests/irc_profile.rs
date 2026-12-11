@@ -369,9 +369,12 @@ async fn path_controls_offer_irc_animation_and_export_only_with_saved_frames() {
                 .iter()
                 .any(|n| n.id == "xtb-path-neb" && n.checked == Some(false))
         );
-        assert_eq!(nodes.iter().any(|n| n.id == "xtb-animate-irc"), full);
+        assert_eq!(nodes.iter().any(|n| n.id == "xtb-animate-irc-play"), full);
         assert_eq!(nodes.iter().any(|n| n.id == "xtb-export-irc"), full);
-        assert_eq!(nodes.iter().any(|n| n.id == "xtb-irc-export-gif"), full);
+        assert_eq!(
+            nodes.iter().any(|n| n.id == "xtb-irc-export-animation"),
+            full
+        );
         assert_eq!(
             nodes
                 .iter()
@@ -538,6 +541,7 @@ fn canceled_single_arrow_keeps_the_verified_leg_and_the_drawn_intermediate_in_pa
 #[test]
 fn rerunning_a_single_arrow_updates_the_placed_barrier_and_closes_the_gap_in_one_edit() {
     let (mut app, arrow, _) = canceled_path_fixture(|_, _| {});
+    assert_eq!(app.xtb_place_profile_label(arrow), "Place energy profile");
     app.xtb_place_energy_profile(Some(arrow));
     let id = app.tab.selected[0];
     let graphic = app.tab.doc.graphics.last_mut().unwrap();
@@ -603,6 +607,7 @@ fn rerunning_a_single_arrow_updates_the_placed_barrier_and_closes_the_gap_in_one
 #[test]
 fn place_repairs_a_stale_linked_path_figure_and_repeated_place_only_selects_it() {
     let (mut app, arrow, _) = canceled_path_fixture(|_, _| {});
+    assert_eq!(app.xtb_place_profile_label(arrow), "Place energy profile");
     app.xtb_place_energy_profile(Some(arrow));
     let id = app.tab.selected[0];
     let graphic = app.tab.doc.graphics.last_mut().unwrap();
@@ -697,5 +702,44 @@ fn undoing_a_rerun_restores_the_earlier_multistep_path() {
     assert!(
         app.xtb_single_path_for(&first),
         "the earlier multistep chart and its verified steps come back"
+    );
+}
+
+/// A path whose drawing changed is not offered as an animation by Export or
+/// Add, and placing it directly says why.
+#[test]
+fn a_stale_path_is_not_offered_for_animation() {
+    let (mut app, _) = finished();
+    let offered = |app: &App| {
+        (app.xtb_calculated_figures().into_iter())
+            .find(|(id, ..)| *id == "add-calc-path-animation")
+            .map(|(_, _, message)| message.is_some())
+    };
+    assert_eq!(offered(&app), Some(true));
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(app.xtb_irc_gif_source().is_some());
+
+    let before = app.tab.doc.clone();
+    let product = app.tab.doc.reactions[0].products[0].atoms[0];
+    app.tab.doc.atom_mut(product).unwrap().charge += 1;
+    app.changed(before);
+    assert!(app.xtb_shown().unwrap().stale);
+    assert_eq!(offered(&app), Some(false));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use crate::app::gif_export::Action as Gif;
+        let (animation, _) = app.xtb_export_shortcuts();
+        assert!(!matches!(animation, Some(Message::GifExport(Gif::OpenIrc))));
+        assert!(app.xtb_irc_gif_source().is_none());
+    }
+    let graphics = app.tab.doc.graphics.len();
+    send(
+        &mut app,
+        XtbAction::Ts(Action::Animation(super::path_animation::Action::Place)),
+    );
+    assert_eq!(app.tab.doc.graphics.len(), graphics);
+    assert_eq!(
+        app.status,
+        "The drawing changed after this path was calculated"
     );
 }

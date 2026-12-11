@@ -661,7 +661,11 @@ impl Viewer {
             rotation: self.view.rotation,
             style: self.view.style,
             orbital: None,
+            orbital_label: String::new(),
             surface: self.fit.1.clone(),
+            panels: vec![],
+            include_structure: false,
+            show_labels: true,
             card: self.view.card,
             turn: false,
             still_only: false,
@@ -794,12 +798,12 @@ pub(crate) fn element(
     )
     .style(frame);
     // Focused, the box takes its own keys; screen readers hear what it shows.
-    let model = super::focus::keys(
+    let model = crate::app::animation::focus::keys(
         "xtb-irc-viewer",
         name,
         owner,
         key,
-        |shown| send(Action::Shown(shown)),
+        |shown| Action::Shown(shown).into(),
         model,
     );
     column![
@@ -822,11 +826,9 @@ pub(crate) fn frame(theme: &iced::Theme) -> iced::widget::container::Style {
     }
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(crate::app::xtb::Action::Ts(super::super::Action::IrcView(
-        action,
-    )))
-}
+message_from!(Action, |action| Message::Xtb(crate::app::xtb::Action::Ts(
+    super::super::Action::IrcView(action)
+)));
 
 /// The focused box's keys: arrows turn, + and − zoom, 0 or Escape resets.
 pub(crate) fn key(event: &iced::Event) -> Option<Message> {
@@ -848,7 +850,7 @@ pub(crate) fn key(event: &iced::Event) -> Option<Message> {
         Key::Character("0") | Key::Named(Named::Escape) => Action::Reset,
         _ => return None,
     };
-    Some(send(action))
+    Some(action.into())
 }
 
 // The double-click clock is the browser's on the web, where std's panics:
@@ -885,7 +887,7 @@ impl canvas::Program<Message> for Viewer {
                     .is_some_and(|then| now.duration_since(then) < DOUBLE_CLICK)
                 {
                     state.clicked = None;
-                    return Some(canvas::Action::publish(send(Action::Reset)).and_capture());
+                    return Some(canvas::Action::publish(Action::Reset.into()).and_capture());
                 }
                 state.clicked = Some(now);
                 state.last = Some(at);
@@ -896,7 +898,7 @@ impl canvas::Program<Message> for Viewer {
                 state.last = Some(at);
                 state.clicked = None;
                 Some(
-                    canvas::Action::publish(send(Action::Turn(at.x - last.x, at.y - last.y)))
+                    canvas::Action::publish(Action::Turn(at.x - last.x, at.y - last.y).into())
                         .and_capture(),
                 )
             }
@@ -912,7 +914,7 @@ impl canvas::Program<Message> for Viewer {
                     mouse::ScrollDelta::Pixels { y, .. } => y / 40.,
                 };
                 Some(
-                    canvas::Action::publish(send(Action::Zoom(ZOOM_STEP.powf(lines))))
+                    canvas::Action::publish(Action::Zoom(ZOOM_STEP.powf(lines)).into())
                         .and_capture(),
                 )
             }

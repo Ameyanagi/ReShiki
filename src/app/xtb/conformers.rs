@@ -55,7 +55,9 @@ impl Default for Settings {
         Self {
             starts: DEFAULT_STARTS.to_string(),
             minimizer: Minimizer::default(),
-            diversity: Diversity::default(),
+            // Fine (0.5 Å) keeps n-butane's anti and gauche conformers apart
+            // (0.71 Å heavy-atom RMSD); normal (0.75 Å) merges them.
+            diversity: Diversity::Fine,
             window: DEFAULT_WINDOW_KCAL.to_string(),
             representatives: DEFAULT_REPRESENTATIVES.to_string(),
             three: false,
@@ -240,22 +242,40 @@ pub(crate) enum Action {
     InvertUndefinedStereo(bool),
     /// Draw the other kept conformers faint behind the shown one.
     Overlay(bool),
+    /// The file type Export all writes.
+    ExportFormat(Format),
     Export(Format),
+    /// Show the run's statistics and the population footnote.
+    Details(bool),
 }
 
 /// Files "Export" writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Format {
     Xyz,
+    #[default]
     Sdf,
     Tsv,
     Csv,
+}
+
+impl Format {
+    pub const ALL: [Self; 4] = [Self::Sdf, Self::Xyz, Self::Tsv, Self::Csv];
+}
+
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // "SDF", "XYZ", "TSV", "CSV".
+        f.write_str(&format!("{self:?}").to_uppercase())
+    }
 }
 
 /// The Conformers tab's state in one document's palette.
 #[derive(Default)]
 pub(crate) struct Ensemble {
     pub overlay: bool,
+    pub export: Format,
+    pub details: bool,
     /// Rows for one result and document state; the stereo check and the
     /// symmetry-aware RMSDs are too slow for every frame.
     table: std::cell::RefCell<Table>,

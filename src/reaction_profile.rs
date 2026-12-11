@@ -153,6 +153,21 @@ pub struct Answer<'a> {
     pub batch: Option<&'a EndpointResult>,
 }
 
+/// Whether `arrow_profile` draws a transition-state barrier for `answer`
+/// rather than endpoint energies alone.
+pub fn arrow_has_barrier(doc: &Document, arrow: u64, answer: &Answer<'_>) -> bool {
+    if answer.stale || answer.refined_kcal.is_none() {
+        return false;
+    }
+    let Some(result) = answer.search else {
+        return false;
+    };
+    if current_plan(doc, arrow).is_ok_and(|plan| plan.shape == (2, 2)) {
+        return true;
+    }
+    answer.batch.is_none() && search_energies(result, answer.refined_kcal).is_some()
+}
+
 /// The profile placed for `reaction`, as its card answers it; the desktop
 /// and the command line both place it from here. A current 2→2 saddle
 /// stands between its separated species: the newest of `species_batches`

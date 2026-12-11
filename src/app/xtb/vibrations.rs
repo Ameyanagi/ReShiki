@@ -9,6 +9,7 @@ use super::results::View;
 #[cfg(not(target_arch = "wasm32"))]
 use super::state::FailureDetails;
 use super::{Request, Start, is, state};
+use crate::app::animation::PlaybackSpeed;
 use crate::app::figure_export::{Kind, Prepared};
 use crate::app::shortcuts::undo_key;
 use crate::app::{App, Message};
@@ -27,6 +28,7 @@ pub(crate) mod figure;
 mod mode_list;
 mod motion;
 mod view;
+pub(crate) use view::{FWHM_SLIDER, band_shape};
 
 use mode_list::Sort;
 
@@ -53,11 +55,15 @@ pub(crate) enum Action {
     Mode(usize),
     Sort(Sort),
     Play(bool),
+    /// Show phase `k` of the period, paused.
+    Seek(usize),
     Amplitude(f32),
-    Speed(f32),
+    Speed(PlaybackSpeed),
     Arrows(bool),
     /// Add the shown arrows to the drawing, as one Undo step.
     PlaceArrows,
+    /// Open or close Spectrum settings.
+    SpectrumSettings,
     Y(YAxis),
     From(String),
     To(String),
@@ -88,11 +94,15 @@ pub(crate) struct State {
     selections: Vec<Selection>,
     /// Largest atomic excursion of the animation, Å.
     pub amplitude: f32,
-    pub speed: f32,
+    pub speed: PlaybackSpeed,
     pub arrows: bool,
+    pub spectrum_settings: bool,
     pub y: YAxis,
     pub from: String,
     pub to: String,
+    /// `to` still follows the shown result: 400 cm⁻¹, or lower to reach its
+    /// strongest mode. Typing a value keeps it.
+    auto_to: bool,
     pub shape: BandShape,
     pub fwhm: f32,
     pub scale: String,
@@ -120,11 +130,13 @@ impl Default for State {
             opened: None,
             selections: Vec::new(),
             amplitude: 0.3,
-            speed: 1.,
+            speed: PlaybackSpeed::Normal,
             arrows: false,
+            spectrum_settings: false,
             y: YAxis::Transmittance,
             from: "4000".into(),
             to: "400".into(),
+            auto_to: true,
             shape: BandShape::Lorentzian,
             fwhm: 20.,
             scale: "1.000".into(),
@@ -259,6 +271,14 @@ impl State {
             .as_ref()
             .is_some_and(|r| is(&r.result, result))
     }
+}
+
+/// A range end that shows `frequency`, on the clean 50 cm⁻¹ step below it
+/// (`below`) or above it.
+pub(super) fn range_end(frequency: f64, below: bool) -> String {
+    let steps = frequency / 50.;
+    let end = if below { steps.floor() } else { steps.ceil() } * 50.;
+    format!("{:.0}", end.clamp(0., 10_000.))
 }
 
 fn typed(text: &str) -> Option<f64> {
@@ -442,13 +462,37 @@ impl App {
             })
     }
 
+    /// The shown result's selected mode can move the 3D model: Play, Export's
+    /// "Export animation…" and the export itself all ask this.
+    pub(in crate::app::xtb) fn xtb_vibrations_animatable(&self, shown: &Shown<'_>) -> bool {
+        self.tab.xtb.run.is_none()
+            && self.xtb_step_preview().is_none()
+            && !shown.stale
+            && self.xtb_modes(&shown.stored.result).is_some()
+            && self.xtb_vibration_model_matches(shown)
+    }
+
+    /// The selected mode's frames, made for the export, so it opens from any
+    /// tab: the Vibrations tab need not be in view.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app) fn xtb_vibration_gif_source(
         &self,
     ) -> Option<crate::app::gif_export::Source> {
         use crate::app::gif_export::{Motion, Source};
-        let animation = self.xtb_current_animation()?;
-        let shown = self.xtb_shown()?;
+        let shown = self
+            .xtb_shown()
+            .filter(|shown| self.xtb_vibrations_animatable(shown))?;
+        let result = &shown.stored.result;
+        let count = result.vibrations.as_ref()?.frequencies_cm1.len();
+        let settings = &self.tab.xtb.vibrations;
+        let key = Key {
+            mode: self.xtb_mode(count),
+            amplitude: settings.amplitude,
+            arrows: settings.arrows,
+            revision: (self.tab.file_epoch, self.tab.revision),
+        };
+        let mode = vector(self.xtb_modes(result)?, shown.frame, key.mode)?;
+        let animation = self.xtb_mode_frames(&shown, mode, key, 0.)?;
         let atoms: Vec<_> = shown.atoms.iter().flatten().copied().collect();
         let name = reshiki::molecule_names::label(&self.tab.doc, &atoms)
             .map(|label| label.text.clone())
@@ -470,13 +514,20 @@ impl App {
                     .collect()
             })
             .collect();
+        let frequency = *result.vibrations.as_ref()?.frequencies_cm1.get(key.mode)?;
+        let frequency = if frequency < 0. {
+            format!("{:.0}i cm⁻¹", -frequency)
+        } else {
+            format!("{frequency:.0} cm⁻¹")
+        };
         Some(Source {
+            subject: format!("{name} · Mode {} ({frequency})", key.mode + 1),
             name: format!("{name}-mode-{}", animation.key.mode + 1),
             doc: animation.doc.clone(),
             model: animation.model,
             motion: Motion::Mode(frames),
             mode: crate::app::animation::PlaybackMode::Loop,
-            speed: self.tab.xtb.vibrations.speed.clamp(0.25, 2.),
+            speed: self.tab.xtb.vibrations.speed.factor(),
         })
     }
 
@@ -505,12 +556,9 @@ impl App {
         }
     }
 
-    /// A playing mode ticks while its box is in view; scrolled out of the
-    /// dock or the inspector, it holds its phase.
+    /// A playing mode ticks while it moves on the canvas.
     pub(in crate::app) fn xtb_vibrations_ticking(&self) -> bool {
-        self.tab.xtb.vibrations.playing
-            && self.tab.xtb.palette.irc_viewer.shown
-            && self.xtb_vibration_preview().is_some()
+        self.tab.xtb.vibrations.playing && self.xtb_vibration_preview().is_some()
     }
 
     pub(in crate::app) fn xtb_vibrations_visible(&self) -> bool {
@@ -518,6 +566,8 @@ impl App {
         self.tabs.temporary_depth == 0
             && palette.view == View::Vibrations
             && self.xtb_palette_body_visible()
+            // Edit setup takes the inspector's Results' place.
+            && !(self.xtb.dock.inspector && self.xtb_editing_setup())
             && self.xtb_failed().is_none()
     }
 
@@ -610,7 +660,7 @@ impl App {
         })())
     }
 
-    /// The dock's box as the Vibrations tab shows it: the playing phase of
+    /// The inspector's box as the Vibrations tab shows it: the playing phase of
     /// the selected mode, with its arrows when they are on.
     pub(super) fn xtb_vibration_box_viewer(&self) -> Option<super::ts::irc::viewer::Viewer> {
         let settings = &self.tab.xtb.vibrations;
@@ -772,6 +822,14 @@ impl App {
             Action::Mode(mode) => settings.mode = mode,
             Action::Sort(sort) => settings.sort = sort,
             Action::Play(on) => settings.playing = on,
+            Action::Seek(k) => {
+                settings.playing = false;
+                if let Some(animation) = &mut settings.animation {
+                    animation.phase = k as f32 / animation.frames.len().max(1) as f32;
+                    animation.show();
+                }
+            }
+            Action::SpectrumSettings => settings.spectrum_settings = !settings.spectrum_settings,
             Action::Amplitude(value) => settings.amplitude = value,
             Action::Speed(value) => settings.speed = value,
             Action::Arrows(on) => settings.arrows = on,
@@ -783,7 +841,10 @@ impl App {
             Action::Shape(shape) => settings.shape = shape,
             Action::Y(y) => settings.y = y,
             Action::From(value) => settings.from = value,
-            Action::To(value) => settings.to = value,
+            Action::To(value) => {
+                settings.to = value;
+                settings.auto_to = false;
+            }
             Action::Fwhm(value) => settings.fwhm = value,
             Action::Scale(value) => settings.scale = value,
             Action::PlaceSpectrum => {
@@ -824,14 +885,10 @@ impl App {
             Action::Temperature(value) => settings.temperature = value,
             Action::Pressure(value) => settings.pressure = value,
             Action::Tick => {
-                // A tick queued before the box scrolled away leaves it be.
-                let shown = self.tab.xtb.palette.irc_viewer.shown;
-                let settings = &mut self.tab.xtb.vibrations;
                 if settings.playing
-                    && shown
                     && let Some(animation) = &mut settings.animation
                 {
-                    let step = settings.speed * TICK.as_secs_f32();
+                    let step = settings.speed.factor() * TICK.as_secs_f32();
                     animation.phase = (animation.phase + step).fract();
                     animation.show();
                 }
@@ -913,6 +970,20 @@ impl App {
         settings
             .selections
             .retain(|entry| entry.result.strong_count() > 0);
+        let strongest = result.vibrations.as_ref().and_then(|vibrations| {
+            mode_list::order(vibrations, Sort::Intensity)
+                .first()
+                .and_then(|&mode| Some((mode, *vibrations.frequencies_cm1.get(mode)?)))
+        });
+        // The default range reaches down to the strongest mode, so its marker
+        // shows when it plays first.
+        if settings.auto_to {
+            let scaled = strongest.map(|(_, frequency)| frequency * settings.scale().unwrap_or(1.));
+            settings.to = match scaled.filter(|f| (0. ..400.).contains(f)) {
+                Some(frequency) => range_end(frequency, true),
+                None => "400".into(),
+            };
+        }
         let (mode, playing) = if let Some(index) = settings
             .selections
             .iter()
@@ -921,11 +992,7 @@ impl App {
             let selected = settings.selections.swap_remove(index);
             (selected.mode, selected.playing)
         } else {
-            let Some(mode) = result.vibrations.as_ref().and_then(|vibrations| {
-                mode_list::order(vibrations, Sort::Intensity)
-                    .first()
-                    .copied()
-            }) else {
+            let Some((mode, _)) = strongest else {
                 return;
             };
             (mode, false)
@@ -1234,7 +1301,7 @@ impl App {
         }
     }
 
-    fn xtb_ir_figure(&self) -> Option<(Shown<'_>, IrFigure)> {
+    pub(in crate::app::xtb) fn xtb_ir_figure(&self) -> Option<(Shown<'_>, IrFigure)> {
         let shown = self.xtb_shown()?;
         let result = &shown.stored.result;
         let settings = &self.tab.xtb.vibrations;
@@ -1308,8 +1375,8 @@ impl App {
             }
         }
         let atoms: Vec<_> = component_atoms.iter().copied().collect();
-        // Selection bounds include the committed model frame when it is shown;
-        // a playing mode moves only in the dock's box, not on the canvas.
+        // Selection bounds include the committed model frame when it is
+        // shown: the figure goes beside the drawn model, not a moving phase.
         let Some((lo, hi)) = reshiki::scene::selection_bounds(doc, &atoms) else {
             return;
         };

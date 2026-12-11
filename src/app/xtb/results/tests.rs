@@ -193,7 +193,7 @@ fn the_headline_names_the_outcome_medium_and_electronic_state() {
     let mut output = frame(&END);
     assert_eq!(
         headline(&result, &output),
-        "Converged in 2 steps · GFN2-xTB · in water (ALPB) · neutral singlet"
+        "Converged in 2 steps · GFN2\u{2011}xTB · in water (ALPB) · neutral singlet"
     );
     result.trajectory.as_mut().unwrap().energies_hartree.pop();
     assert!(headline(&result, &output).starts_with("Converged in 1 step ·"));
@@ -225,7 +225,7 @@ fn the_headline_names_the_outcome_medium_and_electronic_state() {
         output.multiplicity = multiplicity;
         assert_eq!(
             headline(&result, &output),
-            format!("Single-point energy · GFN2-xTB · gas phase · {state}")
+            format!("Single-point energy · GFN2\u{2011}xTB · gas phase · {state}")
         );
     }
 }
@@ -241,7 +241,7 @@ fn unverified_gxtb_candidates_are_not_named_found_transition_states() {
     result.provenance.method = Some("GFN2-xTB".into());
     assert!(
         headline(&result, &frame(&END))
-            .starts_with("Transition-state search · no reliable saddle · g-xTB")
+            .starts_with("Transition-state search · no reliable saddle · g\u{2011}xTB")
     );
     assert!(method_line(&result, &frame(&END)).starts_with("g-xTB ·"));
     assert!(previous_result(&result).ends_with("g-xTB transition-state candidate"));
@@ -610,7 +610,7 @@ fn the_summary_shows_what_the_run_returned_and_hides_the_rest() {
         convergence.starts_with("converged in 2 steps · RMSD from start 0.0"),
         "{convergence}"
     );
-    assert_eq!(molecule, "H2O · 3 atoms");
+    assert_eq!(molecule, "H₂O · 3 atoms");
     assert_eq!(run_time, "1.2 s · 2 SCF calculations");
 
     // The saved run summary survives reopening, and missing properties are omitted.
@@ -751,19 +751,22 @@ fn stored_properties_show_without_run_information() {
     let (input, output) = (frame(&START), frame(&END));
     let rows = summary_rows(&result, &input, &output, None);
     assert_eq!(
-        key_numbers(&result, None),
+        key_numbers(&result, None)
+            .iter()
+            .map(|row| (row.label.as_str(), row.value.as_str(), row.numeric))
+            .collect::<Vec<_>>(),
         [
-            ("Energy", "−5.070176 Eh".into()),
-            ("Gap", "14.01 eV".into()),
-            ("Dipole", "2.16 D".into()),
+            ("Energy", "−5.070176\u{a0}Eh", true),
+            ("Gap", "14.01\u{a0}eV", true),
+            ("Dipole", "2.16\u{a0}D", true),
         ]
     );
     assert!(
         summary_grid_rows(&result, &input, &output)
             .iter()
-            .all(|(label, _)| {
+            .all(|row| {
                 !matches!(
-                    label.as_str(),
+                    row.label.as_str(),
                     "Total energy" | "HOMO–LUMO gap" | "Dipole" | "Run time"
                 )
             })
@@ -778,7 +781,7 @@ fn stored_properties_show_without_run_information() {
     assert_eq!(row("Dipole"), Some("2.16 D"));
     assert_eq!(
         row("Charges"),
-        Some("O −0.561 · H +0.281 · H +0.281 (mulliken)")
+        Some("O −0.561 · H +0.281 · H +0.281 (Mulliken)")
     );
     assert_eq!(
         bond_orders(&result, &output),
@@ -945,6 +948,27 @@ fn the_summary_and_log_show_imaginary_modes_and_stored_thermochemistry() {
     );
     assert_eq!(row("H (350.00 K)"), Some("−5.046946 Eh"));
     assert_eq!(row("Point group"), Some("D∞h"));
+    assert_eq!(row("ZPVE"), Some("0.019453 Eh (12.21 kcal/mol)"));
+    // The Summary shows the conversion on its own quiet line, not in the value.
+    let grid = summary_grid_rows(&result, &frame(&START), &output);
+    let zpve = grid.iter().find(|row| row.label == "ZPVE").unwrap();
+    assert_eq!(
+        (zpve.value.as_str(), zpve.secondary.as_deref(), zpve.numeric),
+        (
+            "0.019453\u{a0}Eh",
+            Some("12.21\u{a0}kcal/\u{2060}mol"),
+            true
+        )
+    );
+    let gradient = grid.iter().find(|row| row.label == "RMS gradient");
+    assert!(gradient.is_none_or(|row| row.numeric && row.secondary.is_none()));
+    assert!(
+        !grid
+            .iter()
+            .find(|row| row.label == "Frequencies")
+            .unwrap()
+            .numeric
+    );
     let status =
         super::super::state::summary(report.energy, None, None, result.vibrations.as_ref());
     assert!(status.ends_with(" · 1 imaginary frequency"));
@@ -1129,7 +1153,7 @@ fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
     let mut res = optimized(false);
     assert_eq!(title(None), "Results");
     assert_eq!(title(Some("HCN -> HNC")), "Results · HCN -> HNC");
-    assert_eq!(limitations(&res), LIMITATIONS);
+    assert_eq!(limitations(&res), Caveat::Standing(LIMITATIONS));
 
     if let Settings::Xtb(settings) = &mut res.settings {
         settings.method = qcdata::XtbMethod::Mlip;
@@ -1141,7 +1165,9 @@ fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
             electronic_properties: None,
         }));
     }
-    let plain = limitations(&res);
+    let Caveat::Provenance(plain) = limitations(&res) else {
+        panic!("an ML potential names its sources");
+    };
     assert!(plain.contains("ML potential"), "{plain}");
     assert!(plain.contains("enable hybrid xTB"), "{plain}");
 
@@ -1150,7 +1176,9 @@ fn mlip_title_and_limitations_distinguish_energy_and_hybrid_properties() {
     {
         mlip.electronic_properties = Some(qcdata::XtbMethod::Gfn2Xtb);
     }
-    let hybrid = limitations(&res);
+    let Caveat::Provenance(hybrid) = limitations(&res) else {
+        panic!("an ML potential names its sources");
+    };
     assert!(hybrid.contains("GFN2-xTB"), "{hybrid}");
     assert!(hybrid.contains("ML energy kept"), "{hybrid}");
 

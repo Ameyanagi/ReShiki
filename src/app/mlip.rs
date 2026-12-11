@@ -80,9 +80,9 @@ pub(super) struct State {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn send(action: Action) -> Message {
-    Message::Settings(super::settings_page::Action::Mlip(action))
-}
+message_from!(Action, |action| Message::Settings(
+    super::settings_page::Action::Mlip(action)
+));
 
 impl App {
     pub(super) fn mlip_probe_hardware_if_needed(&mut self) -> Task<Message> {
@@ -102,7 +102,7 @@ impl App {
                         .await
                         .unwrap_or_else(|_| "CPU (faer)".to_owned())
                 },
-                |summary| send(Action::HardwareDetected(summary)),
+                |summary| Action::HardwareDetected(summary).into(),
             )
         }
     }
@@ -229,7 +229,7 @@ impl App {
                 self.settings.mlip.confirm_remove = None;
                 let cancel = Arc::new(AtomicBool::new(false));
                 let stream = start_download(entry, Arc::clone(&cancel));
-                let (task, handle) = Task::run(stream, send).abortable();
+                let (task, handle) = Task::run(stream, Message::from).abortable();
                 self.settings.mlip.download = Some(ActiveDownload {
                     id,
                     received: 0,
@@ -258,7 +258,7 @@ impl App {
                             .await
                             .map(|h| h.path().to_path_buf())
                     },
-                    |path| send(Action::LocalPicked(path)),
+                    |path| Action::LocalPicked(path).into(),
                 )
             }
             #[cfg(target_arch = "wasm32")]
@@ -274,7 +274,7 @@ impl App {
                             .await
                             .unwrap_or_else(|e| Err(format!("Checkpoint validation failed: {e}")))
                     },
-                    |res| send(Action::LocalValidated(res)),
+                    |res| Action::LocalValidated(res).into(),
                 )
             }
             Action::LocalPicked(None) => Task::none(),
@@ -472,7 +472,7 @@ impl App {
                 )
                 .padding([5, 11])
                 .style(outline)
-                .on_press(send(Action::CancelDownload))
+                .on_press(Action::CancelDownload.into())
                 .into()
             } else if let Some(inst) = installed {
                 let mb = round_mb(inst.file_bytes);
@@ -525,7 +525,7 @@ impl App {
                 .padding([5, 12])
                 .style(if emphasize { primary } else { outline })
                 .on_press_maybe(
-                    (!any_downloading).then(|| send(Action::Download(entry.id.to_owned()))),
+                    (!any_downloading).then(|| Action::Download(entry.id.to_owned()).into()),
                 )
                 .into()
             };
@@ -612,13 +612,13 @@ impl App {
                         format!("settings-mlip-locate-{}", local.id),
                         format!("Locate {}", local.name),
                         "Locate…",
-                        (!state.validating_local).then(|| send(Action::AddLocal)),
+                        (!state.validating_local).then(|| Action::AddLocal.into()),
                     ),
                     text_button(
                         format!("settings-mlip-remove-{}", local.id),
                         format!("Remove {}", local.name),
                         "Remove",
-                        Some(send(Action::Remove(local.id.clone()))),
+                        Some(Action::Remove(local.id.clone()).into()),
                     ),
                 ]
                 .spacing(12)
@@ -644,7 +644,7 @@ impl App {
             )
             .padding([5, 12])
             .style(outline)
-            .on_press_maybe((!state.validating_local).then(|| send(Action::AddLocal))),
+            .on_press_maybe((!state.validating_local).then(|| Action::AddLocal.into())),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
@@ -715,7 +715,7 @@ fn star_button<'a>(id: &str, name: &str, is_star: bool) -> Element<'a, Message> 
     .padding(0)
     .checked(is_star)
     .style(control(is_star))
-    .on_press(send(Action::Star(id.to_owned())))
+    .on_press(Action::Star(id.to_owned()).into())
     .into()
 }
 
@@ -778,13 +778,13 @@ fn remove_control<'a>(id: &str, name: &str, confirming: bool) -> Element<'a, Mes
                 format!("settings-mlip-confirm-remove-{id}"),
                 format!("Confirm removing {name}"),
                 "Confirm",
-                Some(send(Action::Remove(id.to_owned()))),
+                Some(Action::Remove(id.to_owned()).into()),
             ),
             text_button(
                 format!("settings-mlip-cancel-remove-{id}"),
                 "Cancel removal",
                 "Cancel",
-                Some(send(Action::CancelRemove)),
+                Some(Action::CancelRemove.into()),
             ),
         ]
         .spacing(10)
@@ -795,7 +795,7 @@ fn remove_control<'a>(id: &str, name: &str, confirming: bool) -> Element<'a, Mes
             format!("settings-mlip-remove-{id}"),
             format!("Remove {name}"),
             "Remove",
-            Some(send(Action::RequestRemove(id.to_owned()))),
+            Some(Action::RequestRemove(id.to_owned()).into()),
         )
     }
 }

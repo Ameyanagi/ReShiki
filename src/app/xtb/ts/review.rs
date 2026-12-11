@@ -10,7 +10,7 @@ use crate::app::reaction_mapping::{Preview, calculate};
 use crate::app::xtb::level::Use;
 use crate::app::{App, InspectorTab, Message};
 use crate::canvas::{BondChangeKind, BondChangeMark, HydrogenChip, HydrogenTone, MapChip};
-use iced::keyboard::{Key, Modifiers, key::Named};
+use iced::keyboard::{Key, Modifiers};
 use iced::{Element, Task};
 use reshiki::document::{Document, MapOrigin};
 use reshiki::qcdata::finer_ts_images;
@@ -1235,7 +1235,7 @@ impl Dialog {
                 .map_err(|e| RemapError::Invalid(format!("Atom mapping failed: {e}")))?
                 .map(Arc::new)
             },
-            move |result| send(Action::Remapped(id, seq, result)),
+            move |result| Action::Remapped(id, seq, result).into(),
         )
     }
 
@@ -1398,9 +1398,9 @@ fn hydrogen_chips(
     chips
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(XtbAction::Ts(TsAction::ReviewSheet(action)))
-}
+message_from!(Action, |action| Message::Xtb(XtbAction::Ts(
+    TsAction::ReviewSheet(action)
+)));
 
 pub(super) fn scheme_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     let source = with_roles(doc, arrow).map_err(|_| TsPlanError::NotReaction)?;
@@ -1424,11 +1424,12 @@ pub(super) fn scan_charges(dialog: &Dialog) -> Vec<(Vec<u64>, i32)> {
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
-    match key {
-        Key::Named(Named::Escape) if modifiers.is_empty() => Some(send(Action::Cancel)),
-        Key::Named(Named::Enter) if modifiers.command() => Some(send(Action::Accept)),
-        _ => None,
-    }
+    crate::app::widgets::standard_modal_key(
+        key,
+        modifiers,
+        Action::Cancel.into(),
+        Some(Action::Accept.into()),
+    )
 }
 
 impl App {
@@ -1792,7 +1793,7 @@ impl App {
         }
         let map_task = dialog.mapping.missing_map(|| {
             Task::perform(calculate(source.into_owned(), arrow), move |result| {
-                send(Action::Ready(id, result))
+                Action::Ready(id, result).into()
             })
         });
         Ok((dialog, map_task.unwrap_or_else(Task::none)))

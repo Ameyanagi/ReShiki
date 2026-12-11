@@ -31,6 +31,19 @@ pub enum PathOrbital {
     Localized(usize),
 }
 
+/// One orbital cell inside a synced multi-orbital reaction-path animation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathOrbitalPanel {
+    pub orbital: PathOrbital,
+    /// Caption shown under this cell when [`PathAnimation::show_labels`] is true.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// The still frame's orbital surface, drawn once its mesh is built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<Figure>,
+}
+
 /// Every frame's atoms, kept with the object so it plays from any save,
 /// light or full, without its calculation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -182,9 +195,24 @@ pub struct PathAnimation {
     pub style: Style,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orbital: Option<PathOrbital>,
+    /// Caption shown for a single-orbital view when [`Self::show_labels`] is true.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub orbital_label: String,
     /// The still frame's orbital surface, drawn once its mesh is built.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<Figure>,
+    /// Synced multi-orbital cells inside this object's frame. When non-empty,
+    /// the object draws a grid of panels sharing `rotation`, `style` and
+    /// playback frame (optionally prefixed with the bare structure when
+    /// [`Self::include_structure`] is true).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<PathOrbitalPanel>,
+    /// When [`Self::panels`] is non-empty, include a bare structure cell first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_structure: bool,
+    /// Whether orbital / panel captions are shown on canvas, print and export.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_labels: bool,
     /// A soft card behind the model.
     #[serde(default = "card")]
     pub card: bool,
@@ -202,6 +230,14 @@ pub struct PathAnimation {
 
 fn card() -> bool {
     true
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl StillFrame {
@@ -224,9 +260,34 @@ impl std::fmt::Display for StillFrame {
 impl PathAnimation {
     /// Frames kept at most; an IRC is far shorter.
     pub const MAX_FRAMES: usize = 10_000;
+    /// Maximum synced orbital panels in one object.
+    pub const MAX_PANELS: usize = 16;
 
     pub fn frames(&self) -> usize {
         self.path.len()
+    }
+
+    /// Whether this object renders a synced multi-orbital panel grid.
+    pub fn is_multi_orbital(&self) -> bool {
+        !self.panels.is_empty()
+    }
+
+    /// Number of rendered 3D cells (1 for single structure/MO; panels + optional structure for multi-MO).
+    pub fn cell_count(&self) -> usize {
+        if self.panels.is_empty() {
+            1
+        } else {
+            self.panels.len() + usize::from(self.include_structure)
+        }
+    }
+
+    /// Every orbital this object currently displays (panel orbitals when multi-MO, else its single orbital).
+    pub fn all_orbitals(&self) -> Vec<PathOrbital> {
+        if !self.panels.is_empty() {
+            self.panels.iter().map(|p| p.orbital).collect()
+        } else {
+            self.orbital.into_iter().collect()
+        }
     }
 
     /// The first and last frames with what each reached, as the orbital
@@ -312,6 +373,9 @@ impl PathAnimation {
         if !norm.is_finite() || (norm - 1.).abs() > 1e-3 {
             return invalid("rotation");
         }
+        if self.panels.len() > Self::MAX_PANELS {
+            return invalid("panels");
+        }
         self.still_geometry.validate()
     }
 
@@ -353,7 +417,10 @@ impl PathAnimation {
         };
         self.source = String::new();
         self.orbital = None;
+        self.orbital_label.clear();
         self.surface = None;
+        self.panels.clear();
+        self.include_structure = false;
         self.still_only = true;
         self.repaired = true;
     }
@@ -372,7 +439,10 @@ pub fn repair(doc: &mut Document) -> usize {
         // A still picture has no frames to show an orbital on, however it was saved.
         if animation.still_only {
             animation.orbital = None;
+            animation.orbital_label.clear();
             animation.surface = None;
+            animation.panels.clear();
+            animation.include_structure = false;
             continue;
         }
         if animation.source.is_empty() && !animation.path.is_empty() {
@@ -465,6 +535,19 @@ impl Graphic {
 pub(crate) fn still_primitives(g: &Graphic, source: &Document, hidden: bool) -> Vec<Primitive> {
     match g.path_animation.as_deref() {
         Some(_) if hidden => vec![live_slot(g)],
+        Some(animation) if animation.is_multi_orbital() && !animation.still_only => {
+            let surfaces: Vec<Option<Figure>> =
+                animation.panels.iter().map(|p| p.surface.clone()).collect();
+            frame_primitives_multi(
+                g,
+                animation,
+                &animation.still_geometry,
+                animation.rotation,
+                &surfaces,
+                false,
+                source,
+            )
+        }
         Some(animation) => frame_primitives(
             g,
             animation,
@@ -676,8 +759,211 @@ pub fn style_growth(animation: &PathAnimation) -> f32 {
         return 1.;
     };
     model.style = animation.style;
-    model.surface = animation.surface.clone();
-    models3d::view_reach(&doc, &model).map_or(1., |full| (full / plain).max(1.))
+    let mut growth = models3d::view_reach(&doc, &model).map_or(1., |full| (full / plain).max(1.));
+    let surfaces = animation
+        .surface
+        .iter()
+        .chain(animation.panels.iter().filter_map(|p| p.surface.as_ref()));
+    for surface in surfaces {
+        model.surface = Some(surface.clone());
+        if let Some(full) = models3d::view_reach(&doc, &model) {
+            growth = growth.max(full / plain);
+        }
+    }
+    growth
+}
+
+/// Grid layout for `count` synced cells inside `(lo, hi)`. Short selections
+/// stay side by side; 4+ use a balanced square grid with a centered final row.
+pub fn panel_grid(count: usize) -> (usize, usize) {
+    if count == 0 {
+        return (0, 0);
+    }
+    let columns = if count <= 3 {
+        count
+    } else {
+        (count as f32).sqrt().ceil() as usize
+    };
+    let rows = count.div_ceil(columns);
+    (columns, rows)
+}
+
+fn caption_primitive(
+    label: &str,
+    center_x: f32,
+    baseline_top: f32,
+    max_width: f32,
+    base_size: f32,
+    source: &Document,
+) -> Option<Primitive> {
+    let label = label.trim();
+    if label.is_empty() || max_width <= 4. {
+        return None;
+    }
+    let style = crate::typography::TextStyle::default();
+    let natural = crate::style::styled_text_width(label, base_size, &style);
+    let size = if natural > max_width && natural > 0. {
+        (base_size * (max_width / natural)).clamp(6.5, base_size)
+    } else {
+        base_size
+    };
+    let width = crate::style::styled_text_width(label, size, &style);
+    Some(Primitive::Text {
+        position: Point::new(center_x - width / 2., baseline_top),
+        text: label.to_owned(),
+        size,
+        color: source.canvas_theme.color([24, 24, 24]),
+        style,
+    })
+}
+
+/// One path frame drawn with synced multi-orbital panels when
+/// [`PathAnimation::is_multi_orbital`] is true, or as a single view otherwise.
+/// `panel_surfaces` aligns 1:1 with `animation.panels` (or holds a single
+/// optional surface when `panels` is empty).
+#[allow(clippy::too_many_arguments)]
+pub fn frame_primitives_multi(
+    g: &Graphic,
+    animation: &PathAnimation,
+    geometry: &EnergyProfileGeometry,
+    rotation: [f32; 4],
+    panel_surfaces: &[Option<Figure>],
+    moving: bool,
+    source: &Document,
+) -> Vec<Primitive> {
+    if !animation.is_multi_orbital() {
+        let surface = panel_surfaces.first().and_then(|s| s.as_ref()).or_else(|| {
+            animation
+                .surface
+                .as_ref()
+                .filter(|_| panel_surfaces.is_empty())
+        });
+        return frame_primitives(g, animation, geometry, rotation, surface, moving, source);
+    }
+    let (lo, hi) = g.frame_box();
+    let (width, height) = (hi.x - lo.x, hi.y - lo.y);
+    if width <= 1. || height <= 1. {
+        return vec![];
+    }
+    let mut cells: Vec<(Option<&Figure>, &str)> =
+        Vec::with_capacity(animation.panels.len() + usize::from(animation.include_structure));
+    if animation.include_structure {
+        cells.push((None, "Structure"));
+    }
+    for (i, panel) in animation.panels.iter().enumerate() {
+        let surface = panel_surfaces
+            .get(i)
+            .and_then(|s| s.as_ref())
+            .or_else(|| panel.surface.as_ref().filter(|_| panel_surfaces.is_empty()));
+        cells.push((surface, panel.label.as_str()));
+    }
+    let count = cells.len();
+    if count == 0 {
+        return vec![];
+    }
+    let (columns, rows) = panel_grid(count);
+    let pad = (width.min(height) * 0.04).clamp(4., 12.);
+    let gap = (width.min(height) * 0.03).clamp(3., 10.);
+    let inner_w = (width - 2. * pad - gap * (columns - 1) as f32).max(1.);
+    let inner_h = (height - 2. * pad - gap * (rows - 1) as f32).max(1.);
+    let cell_w = inner_w / columns as f32;
+    let cell_h = inner_h / rows as f32;
+    let label_h = if animation.show_labels {
+        (cell_h * 0.16).clamp(11., 20.)
+    } else {
+        0.
+    };
+    let model_h = (cell_h - label_h).max(1.);
+    let fit = 0.92 * cell_w.min(model_h) / 0.88;
+    let mut growth = style_growth(animation);
+    // Account for live surfaces passed in when still surfaces weren't cached yet.
+    if let Some(plain) = frame_reach(&animation.still_geometry, Style::default())
+        && let Some((doc, mut probe)) = scratch(&animation.still_geometry, &Document::default())
+    {
+        probe.style = animation.style;
+        for (surface, _) in &cells {
+            if let Some(surface) = surface {
+                probe.surface = Some((*surface).clone());
+                if let Some(full) = models3d::view_reach(&doc, &probe) {
+                    growth = growth.max(full / plain);
+                }
+            }
+        }
+    }
+    let mut kept = Scratch::default();
+    let corner = (width.min(height) * 0.04).min(10.);
+    let mut out = vec![];
+    let mut card_emitted = false;
+    for (index, (surface, label)) in cells.into_iter().enumerate() {
+        let row = index / columns;
+        let col = index % columns;
+        let in_row = columns.min(count - row * columns);
+        let row_w = in_row as f32 * cell_w + (in_row - 1) as f32 * gap;
+        let cell_left = lo.x + (width - row_w) / 2. + col as f32 * (cell_w + gap);
+        let cell_top = lo.y + pad + row as f32 * (cell_h + gap);
+        let center = Point::new(cell_left + cell_w / 2., cell_top + model_h / 2.);
+        let Some(doc) = kept.frame(geometry, source) else {
+            continue;
+        };
+        let Some(mut model) = doc.models.pop() else {
+            continue;
+        };
+        model.rotation = rotation;
+        model.style = animation.style;
+        model.surface = surface.cloned();
+        model.turning = moving;
+        model.background = if animation.card {
+            Background::Card
+        } else {
+            Background::None
+        };
+        let placed = models3d::view_reach(doc, &model).and_then(|reach| {
+            model.size = fit * reach / (animation.reach * growth);
+            models3d::frame_origin(doc, &model)
+        });
+        if let Some(origin) = placed {
+            model.offset = Point::new(center.x - origin.x, center.y - origin.y);
+        }
+        doc.models.push(model);
+        if placed.is_none() {
+            continue;
+        }
+        for mut primitive in models3d::primitives(doc) {
+            if let Primitive::Card {
+                lo: card_lo,
+                hi: card_hi,
+                radius,
+                outline,
+                ..
+            } = &mut primitive
+            {
+                if card_emitted {
+                    continue;
+                }
+                let inset = outline.width / 2.;
+                *card_lo = lo.offset(inset, inset);
+                *card_hi = hi.offset(-inset, -inset);
+                *radius = corner;
+                card_emitted = true;
+            }
+            out.push(primitive);
+        }
+        if animation.show_labels {
+            let font_size = (label_h * 0.62).clamp(7.5, 13.);
+            let baseline_top = cell_top + model_h + (label_h - font_size) * 0.35;
+            if let Some(caption) = caption_primitive(
+                label,
+                center.x,
+                baseline_top,
+                (cell_w - 6.).max(4.),
+                font_size,
+                source,
+            ) {
+                out.push(caption);
+            }
+        }
+    }
+    out
 }
 
 /// One path frame drawn in the object's frame: centred, at the scale every
@@ -692,7 +978,7 @@ pub fn frame_primitives(
     moving: bool,
     source: &Document,
 ) -> Vec<Primitive> {
-    frame_view(
+    let Some((mut ink, _)) = frame_view(
         &mut Scratch::default(),
         g,
         animation,
@@ -701,8 +987,27 @@ pub fn frame_primitives(
         surface,
         moving,
         source,
-    )
-    .map_or_else(Vec::new, |(ink, _)| ink)
+    ) else {
+        return Vec::new();
+    };
+    if animation.show_labels && animation.orbital.is_some() && !animation.orbital_label.is_empty() {
+        let (lo, hi) = g.frame_box();
+        let (width, height) = (hi.x - lo.x, hi.y - lo.y);
+        let label_h = (height * 0.12).clamp(11., 20.);
+        let font_size = (label_h * 0.62).clamp(7.5, 13.);
+        let baseline_top = hi.y - label_h + (label_h - font_size) * 0.25;
+        if let Some(caption) = caption_primitive(
+            &animation.orbital_label,
+            (lo.x + hi.x) / 2.,
+            baseline_top,
+            (width - 12.).max(4.),
+            font_size,
+            source,
+        ) {
+            ink.push(caption);
+        }
+    }
+    ink
 }
 
 /// [`frame_primitives`] drawn in `kept`, with the scratch drawing whose only
@@ -721,7 +1026,16 @@ pub fn frame_view<'a>(
 ) -> Option<(Vec<Primitive>, &'a Document)> {
     let (lo, hi) = g.frame_box();
     let (width, height) = (hi.x - lo.x, hi.y - lo.y);
-    let center = Point::new((lo.x + hi.x) / 2., (lo.y + hi.y) / 2.);
+    let label_h = if animation.show_labels
+        && animation.orbital.is_some()
+        && !animation.orbital_label.is_empty()
+    {
+        (height * 0.12).clamp(11., 20.)
+    } else {
+        0.
+    };
+    let model_h = (height - label_h).max(1.);
+    let center = Point::new((lo.x + hi.x) / 2., lo.y + model_h / 2.);
     let growth = kept.growth(animation);
     let doc = kept.frame(geometry, source)?;
     // Measured and placed on its own, as a model not yet in the drawing.
@@ -737,7 +1051,7 @@ pub fn frame_view<'a>(
     };
     // One scale for every frame: the widest frame fills 92% of the short
     // side. The view's square side is 0.88 × size at its reach.
-    let fit = 0.92 * width.min(height) / 0.88;
+    let fit = 0.92 * width.min(model_h) / 0.88;
     let placed = models3d::view_reach(doc, &model).and_then(|reach| {
         model.size = fit * reach / (animation.reach * growth);
         models3d::frame_origin(doc, &model)

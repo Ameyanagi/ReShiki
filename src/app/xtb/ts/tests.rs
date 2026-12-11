@@ -373,6 +373,10 @@ fn verified_combined_search_keeps_its_path_energy_without_an_endpoint_batch() {
 fn place_uses_the_new_endpoint_energy_after_a_discovered_path_and_a_failed_rerun() {
     let (mut app, arrow, _) = irc_profile::canceled_path_fixture(|_, _| {});
     rerun_with_failed_barrier(&mut app, arrow);
+    assert_eq!(
+        app.xtb_place_profile_label(arrow),
+        "Place endpoint energies"
+    );
     app.xtb_place_energy_profile(Some(arrow));
     let profile = app
         .selected_energy_profile()
@@ -399,7 +403,7 @@ fn rerun_with_failed_barrier(app: &mut App, arrow: u64) {
         ),
     );
     assert!(app.tab.xtb.energy_state.in_progress(), "{}", app.status);
-    let refusal = Some("Barrier search failed: test TS worker failed");
+    let refusal = Some("test TS worker failed");
     let answer = app.xtb_resolve_reaction(&app.tab.doc, arrow, None);
     assert_eq!(app.xtb_energy_result(arrow, answer.result).1, refusal);
     assert!(Arc::ptr_eq(answer.result.unwrap(), &previous));
@@ -461,8 +465,8 @@ async fn finer_retry_uses_the_failed_barrier_count_after_endpoint_energy_finishe
     assert_eq!(app.xtb_finer_path_images(arrow), Some(21));
     let ui = card::tests::ViewHarness::new().await;
     let retry = ui
-        .activate(app.xtb_reaction_card(arrow), "xtb-ts-rerun")
-        .expect("The reaction card still offers a finer path");
+        .activate(app.predict_inspector(), "xtb-ts-rerun")
+        .expect("Results still offer a finer path");
     let _ = app.update(retry);
     send(
         &mut app,
@@ -479,6 +483,67 @@ async fn finer_retry_uses_the_failed_barrier_count_after_endpoint_energy_finishe
         .unwrap()
         .request;
     assert_eq!(retry.images, 21);
+}
+
+#[tokio::test]
+async fn combined_run_shows_separated_energy_and_failed_barrier_recovery_in_results() {
+    let ui = card::tests::ViewHarness::new().await;
+    // A failed search, and one that stored an unreliable candidate.
+    for stored in [false, true] {
+        let (doc, arrow) = card::tests::claisen();
+        let mut app = reaction_app(doc, arrow);
+        assert!(app.tab.xtb.ts_card.reaction_energy && app.tab.xtb.ts_card.barrier);
+        calculate(&mut app, arrow);
+        finish_model(&mut app);
+        let run = app.tab.xtb.run.as_ref().unwrap();
+        let serial = run.serial;
+        let done = if stored {
+            let mut report = example_report(run.launch.as_ref().unwrap());
+            let candidate = Arc::get_mut(&mut report).unwrap();
+            candidate.extras.connects = false;
+            candidate.result.status = Status::NotConverged {
+                reason: "saddle refinement did not converge".into(),
+            };
+            Event::Done(Ok(report))
+        } else {
+            Event::Done(Err(state::Failure::Other("test TS worker failed".into())))
+        };
+        send(&mut app, XtbAction::TsEvent(serial, done));
+        finish_fallback_endpoints(&mut app);
+        assert!(!app.tab.xtb.energy_state.in_progress(), "{}", app.status);
+
+        // Results lead, without Edit setup: the separated-species ΔE, then
+        // why the barrier is missing and the ways on.
+        assert!(app.xtb_results_mode(), "{stored}");
+        let texts = ui.inspect(app.predict_inspector()).texts;
+        let has = |wanted: &str| texts.iter().any(|text| text.starts_with(wanted));
+        for wanted in [
+            "ΔE ",
+            "No reliable transition state found.",
+            "Try again with a finer path",
+            "Show what was found",
+        ] {
+            assert!(has(wanted), "{stored}: {wanted} missing from {texts:?}");
+        }
+        assert!(matches!(
+            ui.activate(app.predict_inspector(), "xtb-ts-rerun"),
+            Some(Message::Xtb(XtbAction::Ts(Action::Retry(id, Retry::FinerPath)))) if id == arrow
+        ));
+        assert!(matches!(
+            ui.activate(app.predict_inspector(), "xtb-ts-card-path"),
+            Some(Message::Xtb(XtbAction::Ts(Action::Card(
+                card::Action::ShowPath
+            ))))
+        ));
+
+        // Edit setup stays setup: the outcome is left to Results.
+        send(&mut app, XtbAction::Setup(true));
+        let setup = ui.inspect(app.predict_inspector()).texts;
+        assert!(
+            (setup.iter()).all(|text| text != "No reliable transition state found."),
+            "{stored}: {setup:?}"
+        );
+    }
 }
 
 #[test]
@@ -748,9 +813,13 @@ async fn narrow_reaction_card_shows_endpoint_energies_in_the_selected_unit() {
                 .position(|text| text == value)
                 .unwrap_or_else(|| panic!("missing {value:?} in {:?}", card.texts))
         };
-        let recalculate = displayed("Recalculate · GFN2-xTB");
-        for value in ["GFN2-xTB Barrier ΔE‡", barrier, reaction, unit.label()] {
-            assert!(displayed(value) < recalculate);
+        // The energies lead; the Setup's level follows them. Its menu draws
+        // the method without a text operation, so find the caption.
+        let level = displayed("Level");
+        let method = crate::app::xtb::state::unbroken("GFN2-xTB Barrier ΔE‡");
+        let shown_unit = crate::app::xtb::state::unit(unit.label());
+        for value in [&*method, barrier, reaction, &shown_unit] {
+            assert!(displayed(value) < level);
         }
         assert!(card.semantics.duplicate_ids.is_empty());
     }
@@ -974,16 +1043,12 @@ async fn worker_and_storage_failures_show_before_the_previous_reaction_result() 
         assert!(position(&failure) < earlier);
         assert!(palette[earlier].contains("Nov 2026"));
         app.xtb.page = super::super::Page::Xtb;
-        let card = ui.inspect(app.predict_inspector()).texts;
-        assert!(
-            card.iter()
-                .position(|text| text == "No reliable transition state found.")
-                .unwrap()
-                < card
-                    .iter()
-                    .position(|text| text == &palette[earlier])
-                    .unwrap()
-        );
+        // Results lead with the failure and its recovery, Setup hidden.
+        let shown = ui.inspect(app.predict_inspector()).texts;
+        let at = |wanted: &str| shown.iter().position(|text| text == wanted).unwrap();
+        assert!(at("Show what was found") < at(&palette[earlier]));
+        assert!(at(&failure) < at(&palette[earlier]));
+        assert!(!shown.iter().any(|text| text == "Reaction energy ΔE"));
         select(&mut app, other);
         assert!(app.xtb_inspector_palette().is_none());
         assert!(!ui.inspect(app.predict_inspector()).texts.contains(&failure));
@@ -2677,8 +2742,11 @@ fn animate_dispatch_opens_the_imaginary_mode_and_previews_the_saddle_without_app
         }
         assert!(app.xtb_vibration_preview().is_some(), "{}", app.status);
         let equilibrium: Vec<_> = saddle.iter().map(|p| p.map(|x| x as f32)).collect();
-        // The saddle plays in the dock's box; the canvas keeps the drawing.
-        assert!(std::ptr::eq(app.display_document(), &app.tab.doc));
+        // The saddle plays on the canvas; the drawing itself is kept.
+        assert!(std::ptr::eq(
+            app.display_document(),
+            app.xtb_vibration_preview().unwrap()
+        ));
         assert_eq!(model(app.xtb_vibration_preview().unwrap()), equilibrium);
         for _ in 0..2 {
             send(
@@ -2772,7 +2840,10 @@ fn saved_ts_without_modes_uses_the_vibrations_recompute_at_its_saved_input_geome
         .iter()
         .map(|p| p.map(|x| x as f32))
         .collect::<Vec<_>>();
-    assert!(std::ptr::eq(reopened.display_document(), &reopened.tab.doc));
+    assert!(std::ptr::eq(
+        reopened.display_document(),
+        reopened.xtb_vibration_preview().unwrap()
+    ));
     assert_eq!(
         model(reopened.xtb_vibration_preview().unwrap()),
         equilibrium

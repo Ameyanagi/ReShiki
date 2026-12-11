@@ -197,7 +197,12 @@ pub fn ignored(doc: &Document, reaction: &Reaction, hydrogen: Option<u32>) -> Op
         (!text.is_empty() && text != "+").then_some(text)
     }));
     let note = hydrogen.map(|coefficient| addition_note(HYDROGEN, coefficient));
-    let ignored = (!labels.is_empty()).then(|| format!("Not calculated: {}", labels.join(", ")));
+    let ignored = (!labels.is_empty()).then(|| {
+        format!(
+            "Treated as conditions, not calculated: {}",
+            labels.join(", ")
+        )
+    });
     let combined = note.into_iter().chain(ignored).collect::<Vec<_>>();
     (!combined.is_empty()).then(|| combined.join("\n"))
 }

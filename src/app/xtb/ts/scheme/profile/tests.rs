@@ -1208,10 +1208,7 @@ fn detached_resting_state_uses_its_own_energy_without_entering_the_steps() {
 fn set_as_zero_updates_the_live_path_and_the_placed_figure() {
     let mut app = app();
     app.tab.busy = false;
-    let _ = app.update(super::super::send(super::super::Action::SetZero(
-        PathSource::Scheme,
-        2,
-    )));
+    let _ = app.update(super::super::Action::SetZero(PathSource::Scheme, 2).into());
     let figure = app.xtb_path_profile(PathSource::Scheme).unwrap();
     assert_eq!(energies(&figure), [5., 15., 0., 20., -3.]);
     app.xtb_place_path_profile(PathSource::Scheme);
@@ -1261,10 +1258,7 @@ fn reference_summary_uses_only_saddles_reachable_from_the_zero() {
         cyclic.contains("TS1‡ 9.0 kcal/mol (next turnover)"),
         "{cyclic}"
     );
-    let _ = app.update(super::super::send(super::super::Action::SetZero(
-        PathSource::Scheme,
-        1,
-    )));
+    let _ = app.update(super::super::Action::SetZero(PathSource::Scheme, 1).into());
     assert!(summary(&app).is_empty());
 }
 
@@ -1365,10 +1359,7 @@ fn one_marked_arrow_keeps_its_reaction_card() {
 fn live_zero_tracks_the_same_label_after_a_step_expands() {
     let mut app = app();
     app.tab.busy = false;
-    let _ = app.update(super::super::send(super::super::Action::SetZero(
-        PathSource::Scheme,
-        2,
-    )));
+    let _ = app.update(super::super::Action::SetZero(PathSource::Scheme, 2).into());
     let before = app.xtb_path_profile(PathSource::Scheme).unwrap();
     let name = before.states[2].label.clone();
     insert_discovered_fixture(&mut app);
@@ -1552,10 +1543,7 @@ fn refreshing_an_expanded_profile_explains_the_default_zero_fallback() {
 fn refreshing_an_expanded_profile_keeps_the_resolved_live_zero() {
     let mut app = app();
     app.tab.busy = false;
-    let _ = app.update(super::super::send(super::super::Action::SetZero(
-        PathSource::Scheme,
-        2,
-    )));
+    let _ = app.update(super::super::Action::SetZero(PathSource::Scheme, 2).into());
     app.xtb_place_path_profile(PathSource::Scheme);
     insert_discovered_fixture(&mut app);
     app.xtb_refresh_scheme_profile(app.tab.doc.clone());

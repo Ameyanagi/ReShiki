@@ -1,7 +1,7 @@
 //! The Orbitals tab's visible range and level diagram.
 // Level indices come from windows and groups bounded by the spectrum.
 #![allow(clippy::indexing_slicing)]
-use super::{Action, send};
+use super::Action;
 use crate::app::Message;
 use iced::widget::canvas;
 use iced::{Point, Rectangle, Renderer, Theme, mouse};
@@ -168,7 +168,7 @@ impl canvas::Program<Message> for Diagram {
         };
         let point = cursor.position_in(bounds).filter(|_| self.live)?;
         let (column, index) = self.hit(bounds, point)?;
-        Some(canvas::Action::publish(send(Action::Choose(column, index))).and_capture())
+        Some(canvas::Action::publish(Action::Choose(column, index).into()).and_capture())
     }
 
     fn mouse_interaction(

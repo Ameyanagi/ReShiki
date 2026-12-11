@@ -2,8 +2,9 @@
 //! preference as its control elsewhere in the app, and saves at once.
 use super::{
     App, Message,
-    help::{Placement, modal},
-    workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment_track},
+    help::{Placement, modal, no_modal},
+    widgets::{Fit, Segment, segmented, track},
+    workspace::{accessible_checkbox, control, horizontal_line, muted_text, segment},
 };
 use crate::appearance::{Background, ChemDrawFormat, Dpi, EnergyUnit, Settings};
 use iced::keyboard::{Key, Modifiers, key::Named};
@@ -662,8 +663,7 @@ impl App {
 
     pub(super) fn with_settings<'a>(&'a self, base: Element<'a, Message>) -> Element<'a, Message> {
         if !self.settings.open {
-            // The workspace keeps its child position, as with Help.
-            return stack![base].into();
+            return no_modal(base);
         }
         let state = &self.settings;
         let words: Vec<String> = state
@@ -1430,25 +1430,20 @@ impl App {
         use super::updates::Action;
         use reshiki::updates::Channel;
         let state = &self.updates;
-        let mut channel = row![].spacing(2);
-        for option in Channel::ALL {
-            let current = option == state.channel;
-            channel = channel.push(
-                reshiki::accessibility::button(
+        let channel = segmented(
+            Channel::ALL.map(|option| {
+                Segment::new(
                     format!("settings-channel-{}", option.to_string().to_lowercase()),
-                    format!("{option} update channel"),
-                    text(option.to_string()).size(12),
-                )
-                .checked(current)
-                .padding([5, 11])
-                .style(control(current))
-                .on_press_maybe(
+                    option.to_string(),
+                    option == state.channel,
                     state
                         .idle()
                         .then_some(Message::Updates(Action::Channel(option))),
-                ),
-            );
-        }
+                )
+                .name(format!("{option} update channel"))
+            }),
+            Fit::Compact,
+        );
         vec![
             Item {
                 name: "Check for updates automatically",
@@ -1469,7 +1464,7 @@ impl App {
             Item::choice(
                 "Channel",
                 "Nightly builds have the newest changes and are installed by hand.",
-                segmented(channel),
+                channel,
             ),
         ]
     }
@@ -1631,14 +1626,6 @@ pub(super) fn text_button<'a>(
         .into()
 }
 
-/// Options in one rounded strip; the chosen one is highlighted.
-fn segmented<'a>(options: iced::widget::Row<'a, Message>) -> Element<'a, Message> {
-    container(options.align_y(Alignment::Center))
-        .padding(3)
-        .style(segment_track)
-        .into()
-}
-
 /// A segmented choice between labeled values.
 pub(super) fn choices<'a, T: Clone + PartialEq + 'a, M: Into<Option<Message>>>(
     id: &str,
@@ -1646,22 +1633,17 @@ pub(super) fn choices<'a, T: Clone + PartialEq + 'a, M: Into<Option<Message>>>(
     selected: T,
     message: impl Fn(T) -> M,
 ) -> Element<'a, Message> {
-    let mut strip = row![].spacing(2);
-    for (value, label) in options {
-        let current = *value == selected;
-        strip = strip.push(
-            reshiki::accessibility::button(
+    segmented(
+        options.iter().map(|(value, label)| {
+            Segment::new(
                 format!("{id}-{}", label.to_lowercase().replace(' ', "-")),
                 label.clone(),
-                text(label.clone()).size(12),
+                *value == selected,
+                message(value.clone()).into(),
             )
-            .checked(current)
-            .padding([5, 11])
-            .style(control(current))
-            .on_press_maybe(message(value.clone()).into()),
-        );
-    }
-    segmented(strip)
+        }),
+        Fit::Compact,
+    )
 }
 
 /// The PNG resolution presets, as in a segmented choice.
@@ -1681,7 +1663,7 @@ pub(super) fn background_choices<'a>(
     tiles: bool,
 ) -> Element<'a, Message> {
     let selected = selected.into();
-    let mut strip = row![].spacing(if tiles { 4 } else { 2 });
+    let mut strip = row![].spacing(2).align_y(Alignment::Center);
     for background in [
         Background::Transparent,
         Background::Canvas,
@@ -1697,8 +1679,10 @@ pub(super) fn background_choices<'a>(
         };
         let paper = background.paper(custom);
         let content: Element<'a, Message> = if tiles {
-            container(swatch(paper, 26., 18.))
-                .center_x(Length::Fill)
+            column![swatch(paper, 26., 18.), text(label).size(10)]
+                .spacing(2)
+                .align_x(Alignment::Center)
+                .width(Length::Fill)
                 .into()
         } else {
             row![swatch(paper, 12., 12.), text(label).size(12)]
@@ -1710,8 +1694,16 @@ pub(super) fn background_choices<'a>(
         let item =
             reshiki::accessibility::button(format!("{id}-{}", label.to_lowercase()), name, content)
                 .checked(current)
-                .padding(if tiles { [7, 0] } else { [5, 10] })
-                .style(control(current))
+                .padding(if tiles { [6, 0] } else { [4, 10] })
+                .style(move |theme: &iced::Theme, status| {
+                    // The chosen swatch is ringed in the accent color.
+                    let mut style = segment(current)(theme, status);
+                    if current {
+                        style.border.color = theme.palette().primary;
+                        style.border.width = 1.5;
+                    }
+                    style
+                })
                 .on_press(message(background));
         let item: Element<'a, Message> = if tiles {
             super::workspace::hover_hint(
@@ -1726,9 +1718,9 @@ pub(super) fn background_choices<'a>(
         strip = strip.push(item);
     }
     if tiles {
-        strip.width(Length::Fill).into()
+        track(strip.width(Length::Fill), Fit::Fill)
     } else {
-        segmented(strip)
+        track(strip, Fit::Compact)
     }
 }
 

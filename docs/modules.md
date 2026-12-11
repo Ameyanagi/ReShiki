@@ -25,6 +25,7 @@ explains how the crates and modules fit together.
 - `src/app/agent.rs`: Answers attached agents' requests on the UI thread.
 - `src/app/agent/view.rs`: The attached agent's status-bar pill, consent banner and access list.
 - `src/app/animation.rs`: Frame-by-frame playback and reaction-coordinate readouts.
+- `src/app/animation/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
 - `src/app/arcs.rs`
 - `src/app/arrow_labels.rs`: Contextual controls for attached reaction-condition clearances.
 - `src/app/arrows.rs`
@@ -142,7 +143,7 @@ explains how the crates and modules fit together.
 - `src/app/inspector/identity.rs`: One-click molecular identity, using the Properties analysis and naming caches.
 - `src/app/inspector_pages.rs`: Chemical names and Assistant are pages within the ordinary inspector tabs.
 - `src/app/ir_figure.rs`: Properties for an infrared figure placed as a group of drawing objects.
-- `src/app/ir_figure/view.rs`: Properties for a placed IR figure, with explicit numeric drafts.
+- `src/app/ir_figure/view.rs`: Properties for a placed IR figure; every edit applies as it is made.
 - `src/app/joining.rs`
 - `src/app/keyboard_drawing.rs`: Application routing for the pointer-independent drawing hotspot.
 - `src/app/label_refresh.rs`: A single label calculation in flight, with exact snapshot identity checks.
@@ -228,6 +229,7 @@ explains how the crates and modules fit together.
 - `src/app/updates.rs`
 - `src/app/view_settings.rs`: Window, camera and view-aid preferences.
 - `src/app/wayland_qa.rs`: Observation only
+- `src/app/widgets.rs`: The panels' shared controls
 - `src/app/windows_libreoffice_save.rs`: A LibreOffice watcher briefly opens the edit file while checking for saves.
 - `src/app/workspace.rs`
 - `src/app/workspace/inspector_divider.rs`: The inspector's leading edge captures a drag across both sides of the divider.
@@ -257,11 +259,17 @@ explains how the crates and modules fit together.
 - `src/app/xtb/orbitals/levels.rs`: The Orbitals tab's visible range and level diagram.
 - `src/app/xtb/orbitals/localized.rs`: The Orbitals tab's localized orbitals of the shown xTB result
 - `src/app/xtb/orbitals/view.rs`: The Orbitals tab's widgets
-- `src/app/xtb/palette.rs`: The xTB results palette
+- `src/app/xtb/palette.rs`: The calculation results palette
 - `src/app/xtb/palette/hover.rs`: Summary row feedback uses the drawing's existing palette highlight paint.
 - `src/app/xtb/palette/sizing.rs`: The bottom dock's window budget and short-window collapse behavior.
 - `src/app/xtb/palette/status.rs`
-- `src/app/xtb/palette/view.rs`: The results palette's widgets
+- `src/app/xtb/palette/view.rs`: The calculation results palette's shell around the header, the tab body and the footer, in the bottom dock or the inspector.
+- `src/app/xtb/palette/view/failure.rs`: A failed run's card with its retry actions, the previous result, the stale banner and the inline alert card.
+- `src/app/xtb/palette/view/footer.rs`: The palette footer with each tab's commands, the Keep full results toggle and the storage details.
+- `src/app/xtb/palette/view/header.rs`: The palette header with its title and dock commands, the method caveat, the result tabs and the path switch.
+- `src/app/xtb/palette/view/shortcuts.rs`: The current result's figures for Add and its shortcuts for Export, through the Results' own messages.
+- `src/app/xtb/palette/view/steps.rs`: The Steps tab's energy chart, its step list and the controls that use a previewed step.
+- `src/app/xtb/palette/view/summary.rs`: The Summary and Reaction tabs' key numbers, label and value rows, bond and orbital tables, and the ESP surface's controls.
 - `src/app/xtb/results.rs`: The results palette's content, kept free of iced
 - `src/app/xtb/results/methods.rs`: The methods paragraph Copy methods text writes for a stored result, citing the BibTeX keys of docs/references/xtb.bib for what actually ran.
 - `src/app/xtb/run.rs`: Stream the shared xTB job's progress to the Calculate card.
@@ -274,8 +282,6 @@ explains how the crates and modules fit together.
 - `src/app/xtb/ts/energy.rs`: Reaction energies are ordinary, sequential molecule calculations.
 - `src/app/xtb/ts/export.rs`: Feed the existing input-export dialog from the saved TS, without depending on the current drawing or the geometry temporarily previewed on the canvas.
 - `src/app/xtb/ts/irc.rs`: Select the saved reaction path, preview its geometries, and export its XYZ trajectory.
-- `src/app/xtb/ts/irc/controls.rs`: Reusable transport controls for reaction-path animations.
-- `src/app/xtb/ts/irc/focus.rs`: Arrow-key stepping belongs to the focused path, and the 3D box's keys to the focused box, never a document shortcut.
 - `src/app/xtb/ts/irc/viewer.rs`: The dock's own 3D box
 - `src/app/xtb/ts/job.rs`: Adapt the blocking TS search to the app's iced task stream.
 - `src/app/xtb/ts/orbital_diagram.rs`: Orbital correlation (Walsh) diagram of every valence level along a sampled IRC.
@@ -317,7 +323,7 @@ explains how the crates and modules fit together.
 - `src/app/xtb/vibrations/mode_list.rs`
 - `src/app/xtb/vibrations/motion.rs`: Geometric descriptions of normal modes, from internal-coordinate motion.
 - `src/app/xtb/vibrations/view.rs`: The Vibrations tab's widgets
-- `src/app/xtb/view.rs`: The Predict tab's NMR · Calculations switch and the Calculation card.
+- `src/app/xtb/view.rs`: The Predict tab's NMR · Calculations switch, and Calculations' Setup or Results
 - `src/appearance.rs`: Interface preferences and defaults for new drawings.
 - `src/assistant/codex.rs`: Small JSONL app-server client using the user's existing Codex sign-in.
 - `src/assistant/codex/connection.rs`: Setup failures are classified at their source, never by matching provider text.

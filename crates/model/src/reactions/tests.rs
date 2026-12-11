@@ -308,3 +308,22 @@ fn legacy_esterification_only_lists_the_actual_conditions() {
         ["H₂SO₄, heat"]
     );
 }
+
+#[test]
+fn a_wide_product_name_set_off_to_one_side_is_its_caption_not_a_condition() {
+    let doc = Document::from_json(include_bytes!(
+        "../../../../assets/examples/wh-butadiene-ethylene.rsk"
+    ))
+    .unwrap();
+    // Setup reads the inferred reaction, Confirmation the saved one.
+    let saved = &doc.reactions[0];
+    let inferred = preview(&doc, saved.arrow).unwrap();
+    for reaction in [saved, &inferred] {
+        assert_eq!(condition_text(&doc, reaction).collect::<Vec<_>>(), ["+"]);
+        assert_eq!(review::species::ignored(&doc, reaction, None), None);
+        assert_eq!(
+            legacy_species_caption(&doc, reaction, &reaction.products[0].atoms).as_deref(),
+            Some("Cyclohexene")
+        );
+    }
+}

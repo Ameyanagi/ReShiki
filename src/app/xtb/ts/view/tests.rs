@@ -365,7 +365,7 @@ mod presentation_tests {
     #[test]
     fn path_output_uses_the_app_energy_unit_setting() {
         let mut app = path_app(result());
-        let _ = app.update(send(Action::Image(1)));
+        let _ = app.update(Action::Image(1).into());
         for (unit, title, saddle, selected, product) in [
             (EnergyUnit::KjPerMol, "kJ/mol", "110.9", "126.4", "−34.3"),
             (EnergyUnit::Ev, "eV", "1.15", "1.31", "−0.36"),
@@ -456,7 +456,8 @@ mod presentation_tests {
             "107.1",
             "110.9",
         ] {
-            assert!(both.texts.iter().any(|text| text == expected));
+            let expected = crate::app::xtb::state::unbroken(expected);
+            assert!(both.texts.contains(&expected), "{expected}");
         }
         for frequency in ["315i", "387i"] {
             assert!(
@@ -480,8 +481,12 @@ mod presentation_tests {
             false,
             EnergyUnit::KcalPerMol,
         ));
-        assert!(view.texts.iter().any(|text| text == "GFN2-xTB Barrier ΔE‡"));
-        assert!(view.texts.iter().any(|text| text == "g-xTB Barrier ΔE‡"));
+        for heading in ["GFN2-xTB Barrier ΔE‡", "g-xTB Barrier ΔE‡"] {
+            assert!(
+                view.texts
+                    .contains(&crate::app::xtb::state::unbroken(heading))
+            );
+        }
         assert!(view.texts.iter().any(|text| text == "25.6"));
         assert!(!view.texts.iter().any(|text| text == "26.5"));
         assert_eq!(
@@ -1024,7 +1029,8 @@ mod presentation_tests {
         ));
         let _ = app.update(action);
         let snapshot = ui.inspect(app.xtb_bottom_palette().expect("selected Path image"));
-        assert!(snapshot.texts.iter().any(|text| text == "ΔE 30.2 kcal/mol"));
+        let delta = "ΔE 30.2\u{a0}kcal/\u{2060}mol".to_owned();
+        assert!(snapshot.texts.contains(&delta));
         assert!(
             profile(&snapshot)
                 .name

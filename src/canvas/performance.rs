@@ -1057,7 +1057,7 @@ fn placed_below(fixture: &[u8]) -> Document {
 fn placed_cube_figure() -> Document {
     use reshiki::models3d::surface::{
         draw,
-        volume::{Esp, Field, FieldData, Kind, Lattice, Panel, Volume},
+        volume::{Esp, EspUnits, Field, FieldData, Kind, Lattice, Panel, Volume, esp_labels},
     };
     use std::sync::Arc;
     let xyz = "3\nWater\nO 0 0 0\nH 0.758 0 0.504\nH -0.758 0 0.504\n";
@@ -1132,11 +1132,18 @@ fn placed_cube_figure() -> Document {
             .count(),
         3
     );
-    assert!(
-        scene
-            .iter()
-            .any(|p| matches!(p, Primitive::Text { text, .. } if text == "0 a.u."))
-    );
+    // A narrow legend draws the unit on its own line after the positive endpoint.
+    let limit = draw::esp_limit(&doc, &doc.models[0]).expect("mapped cube ESP range");
+    let legend = esp_labels(limit, EspUnits::Atomic).join(" ");
+    let labels = scene
+        .iter()
+        .filter_map(|p| match p {
+            Primitive::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(labels.contains(&legend), "missing {legend:?} in {labels:?}");
     doc
 }
 
@@ -2277,7 +2284,11 @@ pub(crate) fn with_path_animation(doc: &Document, center: World) -> (Document, u
             rotation: [0.96, 0.28, 0., 0.],
             style: Default::default(),
             orbital: None,
+            orbital_label: String::new(),
             surface: None,
+            panels: vec![],
+            include_structure: false,
+            show_labels: true,
             card: true,
             turn: false,
             still_only: false,
@@ -2370,6 +2381,7 @@ async fn manual_path_animation_playback() {
             ink: &inks[frame],
             geometry: &frames[frame],
             surface: None,
+            panel_surfaces: &[],
             frame,
             playing: true,
         });

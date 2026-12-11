@@ -48,6 +48,27 @@ fn completion(volume: Volume) -> Result<Output, String> {
     Ok(Output::Place(Box::new((volume, None))))
 }
 
+async fn finish_mesh(app: &mut App, task: Task<Message>) {
+    // An identical surface may already be cached, with no build to await.
+    if let Some(mut meshes) = into_stream(task) {
+        while let Some(action) = meshes.next().await {
+            if let RuntimeAction::Output(message @ Message::Cube(cube::Action::Built(..))) = action
+            {
+                drop(app.update(message));
+                break;
+            }
+        }
+    }
+}
+
+async fn place_with_mesh(app: &mut App) -> usize {
+    let volume = sample(app);
+    let serial = stage(app);
+    let task = app.update(Action::Done(serial, completion(volume)).into());
+    finish_mesh(app, task).await;
+    app.xtb_esp_controls_index().expect("a placed ESP")
+}
+
 #[tokio::test]
 async fn esp_surface_is_visible_above_the_summary_footer_in_both_docks() {
     let size = Size::new(1280., 820.);
@@ -77,6 +98,61 @@ async fn esp_surface_is_visible_above_the_summary_footer_in_both_docks() {
             esp.bounds.y + esp.bounds.height <= node("xtb-copy-methods").bounds.y,
             "ESP surface sits in the Summary footer with inspector={inspector}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_placed_esp_shows_its_controls_right_under_its_toggle_in_both_docks() {
+    let size = Size::new(1280., 820.);
+    for inspector in [true, false] {
+        let mut app = summary();
+        let _ = app.update(Message::WindowSize(size));
+        app.xtb.dock.inspector = inspector;
+        app.xtb_reveal_results_dock();
+        place_with_mesh(&mut app).await;
+        let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+        let snapshot = ui.semantics(&app);
+        let node = |id: &str| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap_or_else(|| panic!("missing {id} with inspector={inspector}"))
+        };
+        let esp = node("xtb-esp-surface");
+        assert_eq!(esp.name, "Remove ESP surface");
+        let footer = node("xtb-copy-methods").bounds.y;
+        for control in [
+            node("xtb-cube.panel.add"),
+            node("xtb-cube.esp.range.auto"),
+            node("xtb-cube.esp.range.fixed"),
+        ] {
+            let bounds = control.bounds;
+            assert!(
+                bounds.y >= esp.bounds.y + esp.bounds.height
+                    && bounds.y + bounds.height <= footer
+                    && control
+                        .visible_bounds
+                        .is_some_and(|visible| (visible.width - bounds.width).abs() < 0.01
+                            && (visible.height - bounds.height).abs() < 0.01),
+                "{} at {:?} must fit below {:?} and above {footer} with inspector={inspector}",
+                control.id,
+                control.bounds,
+                esp.bounds
+            );
+        }
+        let disclosure = node("xtb-esp-controls").bounds;
+        let _ = app.update(Message::Xtb(super::super::Action::Palette(
+            palette::Action::EspControls(false),
+        )));
+        let folded = ui.semantics(&app);
+        assert!(!folded.nodes.iter().any(|n| n.id.starts_with("xtb-cube.")));
+        let toggle = folded
+            .nodes
+            .iter()
+            .find(|n| n.id == "xtb-esp-controls")
+            .unwrap();
+        assert_eq!(toggle.bounds.position(), disclosure.position());
     }
 }
 
@@ -118,13 +194,13 @@ fn completion_checks_the_serial_epoch_and_result() {
     let volume = sample(&app);
     let before = app.tab.doc.clone();
     let serial = stage(&mut app);
-    let _ = app.update(send(Action::Done(serial + 1, completion(volume.clone()))));
+    let _ = app.update(Action::Done(serial + 1, completion(volume.clone())).into());
     assert_eq!(app.tab.doc, before);
     assert!(app.tab.xtb.esp.is_some());
 
     let serial = stage(&mut app);
     app.tab.file_epoch += 1;
-    let _ = app.update(send(Action::Done(serial, completion(volume.clone()))));
+    let _ = app.update(Action::Done(serial, completion(volume.clone())).into());
     assert_eq!(app.tab.doc, before);
     assert!(app.tab.xtb.esp.is_none());
 
@@ -132,7 +208,7 @@ fn completion_checks_the_serial_epoch_and_result() {
     let shown = app.xtb_shown().unwrap();
     let index = shown.index;
     app.tab.doc.science.results[index].result = Arc::new((*shown.stored.result).clone());
-    let _ = app.update(send(Action::Done(serial, completion(volume.clone()))));
+    let _ = app.update(Action::Done(serial, completion(volume.clone())).into());
     assert_eq!(app.tab.doc, before);
     assert!(app.tab.xtb.esp.is_none());
 
@@ -143,7 +219,7 @@ fn completion_checks_the_serial_epoch_and_result() {
     assert!(cancel.is_cancelled());
     let _ = app.update(Message::Tab(
         tab,
-        Box::new(send(Action::Done(serial, completion(volume)))),
+        Box::new(Action::Done(serial, completion(volume)).into()),
     ));
     app.select_tab(0);
     assert_eq!(app.tab.doc, before);
@@ -186,7 +262,7 @@ fn completion_during_an_open_edit_is_dropped() {
     assert!(app.tab.xtb.esp.is_some());
 
     let before = app.tab.doc.clone();
-    let _ = app.update(send(Action::Done(serial, completion(volume))));
+    let _ = app.update(Action::Done(serial, completion(volume)).into());
     assert!(app.tab.xtb.esp.is_none());
     assert_eq!(app.tab.doc, before);
     assert_eq!(
@@ -211,7 +287,7 @@ fn an_imported_result_can_finish_while_the_reaction_view_is_open() {
     app.tab.xtb.palette.view = View::Reaction;
     assert!(app.xtb_shown().is_none());
     drop(app.xtb_esp_sync());
-    let _ = app.update(send(Action::Done(serial, completion(volume))));
+    let _ = app.update(Action::Done(serial, completion(volume)).into());
     assert_eq!(app.status, "Placed the ESP surface");
     assert!(app.tab.doc.models[0].volume.is_some());
 }
@@ -252,7 +328,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     let before = app.tab.doc.clone();
     let key = science::result_key(&app.xtb_shown().unwrap().stored.result);
     let frames = app.tab.history.frames();
-    let work = app.update(send(Action::Toggle));
+    let work = app.update(Action::Toggle.into());
     assert!(app.tab.xtb.esp.is_some(), "{}", app.status);
     assert_eq!(app.tab.doc, before);
     let mut work = into_stream(work).unwrap();
@@ -275,16 +351,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
         };
         let next = app.update(message);
         if completion {
-            let mut meshes = into_stream(next).unwrap();
-            while let Some(action) = meshes.next().await {
-                if let RuntimeAction::Output(
-                    message @ Message::Cube(crate::app::cube::Action::Built(..)),
-                ) = action
-                {
-                    let _ = app.update(message);
-                    break;
-                }
-            }
+            finish_mesh(&mut app, next).await;
         }
     }
     assert!(progress.contains(&Progress::Density));
@@ -337,7 +404,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     invalid.computed = None;
     assert!(invalid.validate().is_err());
     let svg = reshiki::scene::svg(&reopened);
-    assert!(svg.contains("0 kcal/mol"));
+    assert!(svg.contains("kcal/mol"));
 
     let _ = app.update(Message::Cube(cube::Action::Edit(
         0,
@@ -346,7 +413,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     let volume = app.tab.doc.models[0].volume.clone().unwrap();
     assert_eq!(volume.placed.unwrap().iso, ISO / 2.);
     let frames = app.tab.history.frames();
-    let _ = app.update(send(Action::Toggle));
+    let _ = app.update(Action::Toggle.into());
     assert!(app.tab.doc.models[0].volume.is_none());
     assert_eq!(app.tab.history.frames(), frames + 1);
     let _ = app.update(Message::Undo);
@@ -403,16 +470,8 @@ async fn finish_rebuild(app: &mut App, task: Task<Message>) {
                 &**message, Message::Xtb(super::super::Action::Esp(Action::Done(..)))
             ));
             let next = app.update(message);
-            if done && let Some(mut meshes) = into_stream(next) {
-                while let Some(action) = meshes.next().await {
-                    if let RuntimeAction::Output(
-                        message @ Message::Cube(crate::app::cube::Action::Built(..)),
-                    ) = action
-                    {
-                        drop(app.update(message));
-                        break;
-                    }
-                }
+            if done {
+                finish_mesh(app, next).await;
             }
         }
     }
@@ -454,7 +513,7 @@ async fn reopens_the_surface_and_panel_pictures_before_rebuilding_the_same_field
         .count();
     assert_eq!(pictures, 2);
     let svg = reshiki::scene::svg(doc);
-    assert!(svg.contains("0 kcal/mol") && svg.contains("Electron density"));
+    assert!(svg.contains("kcal/mol") && svg.contains(">ESP</text>"));
     assert!(!reopened.dirty());
     let saved_before_rebuild = doc.current();
     let mut earlier = doc.clone();
@@ -569,7 +628,7 @@ async fn place_save_and_rebuild(
     let steps = app.tab.history.frames();
     let original = volume.fields.clone();
     let outcome = Ok(Output::Place(Box::new((volume, Some(rows)))));
-    drop(app.update(send(Action::Done(serial, outcome))));
+    drop(app.update(Action::Done(serial, outcome).into()));
     assert!(has_complete_rows(
         app.tab.doc.science.results[index]
             .result
@@ -661,7 +720,7 @@ fn saving_keeps_the_grids_if_the_result_cannot_rebuild_them() {
 #[test]
 fn missing_results_or_rows_keep_the_picture_and_explain_why_it_cannot_rebuild() {
     let mut app = summary();
-    let (_, bytes) = saved_surface(&mut app);
+    let (original, bytes) = saved_surface(&mut app);
     let saved = Document::from_native_file(&bytes).unwrap();
     for (results, expected) in [
         (
@@ -691,7 +750,26 @@ fn missing_results_or_rows_keep_the_picture_and_explain_why_it_cannot_rebuild() 
             expected,
         );
         assert!(reopened.xtb_esp_rebuild_controls(0).is_some());
-        assert!(reshiki::scene::svg(&reopened.tab.doc).contains("0 kcal/mol"));
+        let picture = reshiki::scene::svg(&reopened.tab.doc);
+        assert!(picture.contains("kcal/mol"));
+
+        // Only the first model has grids. Its range can change without
+        // invalidating the saved inline and panel pictures on the second.
+        let saved = reopened.tab.doc.models[0].clone();
+        reopened.tab.doc.models.push(saved.clone());
+        reopened.tab.doc.models[0].volume = Some(original.clone());
+        reopened.set_selection(saved.linked_ids(&reopened.tab.doc));
+        for limit in [Some(0.07), None] {
+            drop(reopened.update(Message::Cube(cube::Action::Edit(
+                0,
+                cube::Edit::Scale(limit),
+            ))));
+            let doc = &reopened.tab.doc;
+            assert_eq!(cube::computed_limit(doc), limit);
+            assert_eq!(doc.models[1].volume, saved.volume);
+        }
+        reopened.tab.doc.models.remove(0);
+        assert_eq!(reshiki::scene::svg(&reopened.tab.doc), picture);
     }
 }
 
@@ -705,9 +783,9 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
     let active = reopened.tab.xtb.esp.as_ref().unwrap();
     let serial = active.serial;
     let cancel = active.cancel.clone();
-    drop(reopened.update(send(Action::Cancel)));
+    drop(reopened.update(Action::Cancel.into()));
     assert!(cancel.is_cancelled());
-    drop(reopened.update(send(Action::Done(serial, late()))));
+    drop(reopened.update(Action::Done(serial, late()).into()));
     assert!(reopened.tab.xtb.esp.is_none());
     let volume = reopened.tab.doc.models[0].volume.as_ref().unwrap();
     assert!(volume.needs_esp_fields());
@@ -715,13 +793,10 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
         reopened.esp_rebuild_note(0, volume),
         Some("ESP rebuild canceled.")
     );
-    drop(reopened.update(send(Action::Rebuild(0))));
+    drop(reopened.update(Action::Rebuild(0).into()));
     let retry = reopened.tab.xtb.esp.as_ref().unwrap().serial;
     assert_ne!(retry, serial);
-    drop(reopened.update(send(Action::Done(
-        retry,
-        Err("test rebuild failure".into()),
-    ))));
+    drop(reopened.update(Action::Done(retry, Err("test rebuild failure".into())).into()));
     let volume = reopened.tab.doc.models[0].volume.as_ref().unwrap();
     assert!(
         reopened
@@ -729,7 +804,7 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
             .unwrap()
             .contains("test rebuild failure")
     );
-    drop(reopened.update(send(Action::Rebuild(0))));
+    drop(reopened.update(Action::Rebuild(0).into()));
     assert!(reopened.tab.xtb.esp.is_some());
 
     let mut reopened = App::new().0;
@@ -745,7 +820,7 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
         .as_mut()
         .unwrap()
         .step *= 1.25;
-    drop(reopened.update(send(Action::Done(serial, late()))));
+    drop(reopened.update(Action::Done(serial, late()).into()));
     assert!(cancel.is_cancelled());
     assert_ne!(reopened.tab.xtb.esp.as_ref().unwrap().serial, serial);
     assert!(
@@ -761,17 +836,17 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
 fn legends_use_the_field_units_and_cancel_stops_a_job() {
     assert_eq!(
         esp_labels(0.049, EspUnits::KcalPerMol),
-        ["−30.7", "0 kcal/mol", "+30.7"]
+        ["−30.7", "0", "+30.7 kcal/mol"]
     );
     assert_eq!(
         esp_labels(0.049, EspUnits::Atomic),
-        ["−0.049", "0 a.u.", "+0.049"]
+        ["−0.049", "0", "+0.049 a.u."]
     );
 
     let mut app = summary();
     stage(&mut app);
     let cancel = app.tab.xtb.esp.as_ref().unwrap().cancel.clone();
-    let _ = app.update(send(Action::Cancel));
+    let _ = app.update(Action::Cancel.into());
     assert!(cancel.is_cancelled());
     let shown = app.xtb_shown().unwrap();
     let error = calculate(
@@ -905,4 +980,203 @@ fn caffeine_from_real_xtb_levels() {
         result.heavy_bytes(),
         start.elapsed()
     );
+}
+
+/// Fixed is one document edit over every computed ESP, so Undo and Redo
+/// keep each canvas legend and the inspector's mode and value in agreement;
+/// Auto returns each surface to its own range, and new surfaces join.
+#[tokio::test]
+async fn a_fixed_esp_scale_is_one_undoable_edit_over_every_computed_surface() {
+    const KCAL: f32 = reshiki::qcdata::KCAL_PER_HARTREE as f32;
+    let size = Size::new(1280., 820.);
+    let edit = |app: &mut App, index, edit| {
+        let _ = app.update(Message::Cube(cube::Action::Edit(index, edit)));
+    };
+    let mut app = summary();
+    let _ = app.update(Message::WindowSize(size));
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    let index = place_with_mesh(&mut app).await;
+    // A second molecule's computed ESP on the same canvas.
+    let other = app.tab.doc.models[index].clone();
+    app.tab.doc.models.push(other);
+    let surfaces = [index, app.tab.doc.models.len() - 1];
+    let limits = |app: &App| {
+        surfaces.map(|i| {
+            let model = &app.tab.doc.models[i];
+            let own = model
+                .volume
+                .as_ref()
+                .unwrap()
+                .placed
+                .unwrap()
+                .esp
+                .unwrap()
+                .limit;
+            (own, models3d::surface::draw::esp_limit(&app.tab.doc, model))
+        })
+    };
+    let auto = limits(&app);
+    assert!(auto.iter().all(|(own, _)| own.is_none()));
+    let mut ui = Ui::with_backend(size, false, Some("tiny-skia")).await;
+    let mut inspector = |app: &App| {
+        let snapshot = ui.semantics(app);
+        let node = |id: &str| snapshot.nodes.iter().find(|node| node.id == id).cloned();
+        let fixed = node("xtb-cube.esp.range.fixed").unwrap().checked;
+        (
+            fixed,
+            node("xtb-cube.esp.range.value").and_then(|node| node.value),
+        )
+    };
+    assert_eq!(inspector(&app), (Some(false), None));
+
+    edit(&mut app, index, cube::Edit::Scale(Some(50. / KCAL)));
+    let fixed = [(Some(50. / KCAL), Some(50. / KCAL)); 2];
+    assert_eq!(limits(&app), fixed);
+    assert_eq!(inspector(&app), (Some(true), Some("50".into())));
+
+    let _ = app.update(Message::Undo);
+    assert_eq!(limits(&app), auto);
+    assert_eq!(inspector(&app), (Some(false), None));
+    let _ = app.update(Message::Redo);
+    assert_eq!(limits(&app), fixed);
+    assert_eq!(inspector(&app), (Some(true), Some("50".into())));
+
+    // Typing applies to both as it goes, in one Undo step, and keeps its
+    // text only while the document holds what it typed.
+    for typed in ["3", "35."] {
+        let _ = app.update(Message::Cube(cube::Action::RangeText(index, typed.into())));
+    }
+    assert_eq!(limits(&app), [(Some(35. / KCAL), Some(35. / KCAL)); 2]);
+    assert_eq!(inspector(&app).1.as_deref(), Some("35."));
+    let _ = app.update(Message::Undo);
+    assert_eq!(limits(&app), fixed);
+    assert_eq!(inspector(&app), (Some(true), Some("50".into())));
+
+    // A newly computed surface joins the scale the others share.
+    let _ = app.update(Action::Toggle.into());
+    assert!(app.tab.doc.models[index].volume.is_none());
+    assert_eq!(place_with_mesh(&mut app).await, index);
+    assert_eq!(limits(&app), fixed);
+
+    edit(&mut app, index, cube::Edit::Scale(None));
+    assert_eq!(limits(&app), auto);
+    assert_eq!(inspector(&app), (Some(false), None));
+
+    // Fixed while Fixed keeps a typed range as it is: no edit, no Undo step.
+    edit(&mut app, index, cube::Edit::Scale(Some(50. / KCAL)));
+    let _ = app.update(Message::Cube(cube::Action::RangeText(index, "53.3".into())));
+    let (typed, revision) = (limits(&app), app.tab.revision);
+    ui.activate(&mut app, "xtb-cube.esp.range.fixed");
+    assert_eq!((limits(&app), app.tab.revision), (typed, revision));
+
+    // A placed ESP panel follows the shared scale, captioned for its colours.
+    edit(&mut app, index, cube::Edit::Panel);
+    edit(&mut app, index, cube::Edit::Scale(Some(25. / KCAL)));
+    let model = &app.tab.doc.models[index];
+    let panel = &model.volume.as_ref().unwrap().panels[0];
+    assert_eq!(panel.placement.esp.unwrap().limit, Some(25. / KCAL));
+    let captions: Vec<_> = models3d::panels(&app.tab.doc, model)
+        .into_iter()
+        .filter_map(|(_, caption)| match caption {
+            reshiki::scene::Primitive::Text { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(captions, ["ESP"]);
+
+    // Unfinished range text stays with its own drawing's tab.
+    let _ = app.update(Message::Cube(cube::Action::RangeText(index, "4x".into())));
+    let doc = app.tab.doc.clone();
+    app.add_tab();
+    app.tab.doc = doc;
+    assert!(app.tab.xtb.esp_range_draft.is_none());
+    let first = app.tabs.background[0].id;
+    let _ = app.update(Message::Tabs(crate::app::tabs::Action::Select(first)));
+    let draft = app.tab.xtb.esp_range_draft.as_ref();
+    assert_eq!(draft.map(|(text, _)| text.as_str()), Some("4x"));
+    // Clicking already-selected Fixed preserves unfinished draft text.
+    ui.activate(&mut app, "xtb-cube.esp.range.fixed");
+    let draft = app.tab.xtb.esp_range_draft.as_ref();
+    assert_eq!(draft.map(|(text, _)| text.as_str()), Some("4x"));
+    // Even after removing inline ESP, a remaining placed panel still carries
+    // the shared Fixed scale for computed_limit.
+    app.tab.doc.models[index].volume.as_mut().unwrap().placed = None;
+    assert_eq!(cube::computed_limit(&app.tab.doc), Some(25. / KCAL));
+}
+
+/// The inspector's Summary keeps its numbers in one right-aligned block and
+/// its prose under a hairline, and opens Surfaces with the ESP controls only
+/// below both, so the controls never split the table.
+#[tokio::test]
+async fn inspector_summary_opens_surfaces_below_its_whole_table() {
+    use iced::advanced::widget::{Id, Operation};
+    #[derive(Default)]
+    struct Texts(Vec<(String, Rectangle)>);
+    impl Operation for Texts {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+            operate(self);
+        }
+        fn text(&mut self, _: Option<&Id>, bounds: Rectangle, text: &str) {
+            self.0.push((text.to_owned(), bounds));
+        }
+    }
+    let size = Size::new(1280., 852.);
+    let mut app = summary();
+    let _ = app.update(Message::WindowSize(size));
+    app.xtb.dock.inspector = true;
+    app.xtb_reveal_results_dock();
+    let volume = sample(&app);
+    let serial = stage(&mut app);
+    let _ = app.update(Action::Done(serial, completion(volume)).into());
+    assert!(app.xtb_esp_controls_index().is_some(), "{}", app.status);
+    let mut renderer = <iced::Renderer as Headless>::new(
+        iced::Font::with_name(reshiki::style::ui_font_family()),
+        iced::Pixels(16.),
+        Some("tiny-skia"),
+    )
+    .await
+    .unwrap();
+    let mut ui =
+        iced_runtime::UserInterface::build(app.view(), size, Default::default(), &mut renderer);
+    let mut texts = Texts::default();
+    ui.operate(&renderer, &mut operation::black_box(&mut texts));
+    let at = |label: &str| {
+        texts
+            .0
+            .iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("{label} in {:?}", texts.0))
+            .1
+    };
+    let (energy, molecule, surfaces) = (at("Energy"), at("Molecule"), at("Surfaces"));
+    assert!(energy.y < molecule.y && molecule.y < surfaces.y);
+    // The numbers end on one edge, and the prose starts on another.
+    let value = |label: Rectangle| {
+        texts
+            .0
+            .iter()
+            .filter(|(_, b)| (b.y - label.y).abs() < 0.5 && b.x > label.x + label.width)
+            .map(|(_, b)| *b)
+            .next()
+            .unwrap()
+    };
+    let numbers: Vec<_> = ["Energy", "Gap"].map(|l| value(at(l))).into();
+    assert!((numbers[0].x + numbers[0].width - numbers[1].x - numbers[1].width).abs() < 0.5);
+    let snapshot = {
+        let mut collect = reshiki::accessibility::Collect::new(Rectangle::with_size(size));
+        ui.operate(&renderer, &mut operation::black_box(&mut collect));
+        collect.snapshot().clone()
+    };
+    for control in snapshot
+        .nodes
+        .iter()
+        .filter(|n| n.id.starts_with("xtb-cube."))
+    {
+        assert!(
+            control.bounds.y > molecule.y,
+            "{} under the table",
+            control.id
+        );
+    }
 }

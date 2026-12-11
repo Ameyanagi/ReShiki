@@ -116,13 +116,13 @@ pub(super) fn sequence(panels: &[OrbitalPanel], source: &Source, options: Option
     };
     let speed = options.multi.speed(source);
     if options.turntable {
-        return vec![first.path.animation.ts; (6. * FPS as f32 / speed).round() as usize];
+        return vec![first.path.animation.ts; (6. * options.fps as f32 / speed).round() as usize];
     }
     placed::path_sequence(
         &first.path,
         source.mode,
         1.,
-        (FPS as f32 / speed).round() as usize,
+        (options.fps as f32 / speed).round() as usize,
     )
 }
 
@@ -139,14 +139,14 @@ pub(super) fn render(
         return Err("Select an orbital with saved frames.".into());
     }
     let spin = if options.turntable || (options.multi.spin && source.mode != PlaybackMode::Once) {
-        360. * FPS as f32 / sequence.len() as f32
+        360. * options.fps as f32 / sequence.len() as f32
     } else if options.multi.spin {
         3. * options.multi.speed(source) / PATH_FRAME_SECONDS
     } else {
         0.
     };
     if format == Format::Glb {
-        orbital_glb::save(panels, &source.doc, sequence, spin, work, path)
+        orbital_glb::save(panels, &source.doc, options.fps, sequence, spin, work, path)
     } else {
         orbital_raster::save(panels, source, options, format, sequence, spin, work, path)
     }

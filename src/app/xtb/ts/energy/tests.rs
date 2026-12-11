@@ -138,8 +138,8 @@ fn totals_use_products_minus_reactants_and_each_coefficient() {
     assert_eq!(total.gibbs, None);
     assert_eq!(total.level.method, qcdata::XtbMethod::Gfn2Xtb);
     assert_eq!(
-        total.line(EnergyUnit::default()),
-        "Reaction energy · ΔE −31.4 kcal/mol · GFN2-xTB"
+        total.line(EnergyUnit::default(), true),
+        "Reaction energy · ΔE −31.4 kcal/mol (separated species) · GFN2-xTB"
     );
 }
 
@@ -190,7 +190,7 @@ fn selected_method_is_required_for_reuse_and_all_total_terms() {
     )
     .unwrap();
     assert_eq!(total.level.method, qcdata::XtbMethod::GXtb);
-    assert!(total.line(EnergyUnit::default()).contains("g-xTB"));
+    assert!(total.line(EnergyUnit::default(), true).contains("g-xTB"));
     assert_eq!(total.energy, 0.);
 }
 
@@ -1062,16 +1062,9 @@ mod execution {
                 "{:?}",
                 snapshot.texts
             );
-            assert!(
-                snapshot
-                    .texts
-                    .contains(&format!("ΔE {}", unit.format(energy)))
-            );
-            assert!(
-                !snapshot
-                    .texts
-                    .contains(&format!("ΔE {}", unit.format(previous.energy)))
-            );
+            let shown = |energy| format!("ΔE {}", crate::app::xtb::state::energy(unit, energy));
+            assert!(snapshot.texts.contains(&shown(energy)));
+            assert!(!snapshot.texts.contains(&shown(previous.energy)));
             assert!(
                 snapshot
                     .semantics
@@ -1276,15 +1269,16 @@ mod execution {
         );
         assert!(app.tab.xtb.energy_state.batch.is_none(), "{}", app.status);
 
+        let basis = |level: Level| format!("{} · separated species", level.label());
         let inspect = |app: &App, ui: &crate::app::xtb::ts::card::tests::ViewHarness| {
             let snapshot = ui.inspect(app.xtb_inspector_palette().unwrap());
             assert!(
-                snapshot.texts.iter().any(|text| text == &gas.label()),
+                snapshot.texts.iter().any(|text| text == &basis(gas)),
                 "{:?}",
                 snapshot.texts
             );
             assert!(
-                !snapshot.texts.iter().any(|text| text == &water.label()),
+                !snapshot.texts.iter().any(|text| text == &basis(water)),
                 "{:?}",
                 snapshot.texts
             );
@@ -1433,6 +1427,22 @@ mod execution {
         );
         assert_eq!(app.tab.xtb.energy_state.summaries.len(), 2);
         assert_eq!(app.tab.xtb.energy_state.summaries[1].terms.level(), water);
+        // Omitting the method compares the energy's own method against the
+        // shown headline method, keeping any solvent.
+        let beside_same = app
+            .xtb_energy_status_beside(arrow, Some("GFN2-xTB"))
+            .unwrap();
+        assert!(beside_same.ends_with("· water"), "{beside_same}");
+        assert!(!beside_same.contains("GFN2-xTB"), "{beside_same}");
+        let beside_other = app.xtb_energy_status_beside(arrow, Some("g-xTB")).unwrap();
+        assert!(beside_other.ends_with("GFN2-xTB · water"), "{beside_other}");
+        // Without a reliable path profile, the reaction placement command
+        // identifies itself as endpoint energies rather than an energy profile.
+        assert!(!app.xtb_arrow_places_path_profile(arrow));
+        assert_eq!(
+            app.xtb_place_profile_label(arrow),
+            "Place endpoint energies"
+        );
     }
 
     #[test]
@@ -2003,7 +2013,7 @@ mod execution {
         let original_total = summary_totals(&app).unwrap();
         assert!(
             app.status
-                .contains(&original_total.line(EnergyUnit::default())),
+                .contains(&original_total.line(EnergyUnit::default(), true)),
             "{}",
             app.status
         );

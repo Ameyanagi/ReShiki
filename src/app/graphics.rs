@@ -379,12 +379,14 @@ impl App {
                 .padding(5),
             );
         }
-        let mut panel = column![
-            section(if selected.is_empty() {
-                "Graphic defaults"
-            } else {
-                "Graphic style"
-            }),
+        // A placed MO diagram's page heading already names it.
+        let named = !selected.is_empty() && kind == GraphicKind::MoDiagram;
+        let mut panel = column![section(if selected.is_empty() {
+            "Graphic defaults"
+        } else {
+            "Graphic style"
+        })]
+        .push((!named).then(|| {
             text(if selected.iter().any(|g| g.panel.is_some()) {
                 "Panel".to_owned()
             } else if cycle {
@@ -394,26 +396,28 @@ impl App {
             } else {
                 kind.to_string()
             })
-            .size(14),
-            line,
-            text("Stroke color").size(11).style(muted_text),
-            swatches(
-                Row::Strong,
-                (
-                    style.stroke == Paint::Ink,
-                    Some(Message::Graphics(Action::Style(GraphicChange::Stroke(
-                        Paint::Ink
-                    ))))
-                ),
-                GraphicChange::Stroke
+            .size(14)
+        }))
+        .push(line)
+        .push(text("Stroke color").size(11).style(muted_text))
+        .push(swatches(
+            Row::Strong,
+            (
+                style.stroke == Paint::Ink,
+                Some(Message::Graphics(Action::Style(GraphicChange::Stroke(
+                    Paint::Ink,
+                )))),
             ),
+            GraphicChange::Stroke,
+        ))
+        .push(
             crate::appearance::text_input("#RRGGBB", &self.tab.graphic_stroke_input)
                 .style(color_entry_style(self.tab.graphic_color_errors.stroke))
                 .on_input(|stroke| Message::Graphics(Action::Stroke(stroke)))
                 .on_submit(Message::Graphics(Action::ApplyStroke))
                 .size(12)
                 .padding(6),
-        ]
+        )
         .spacing(9)
         .push(
             self.tab

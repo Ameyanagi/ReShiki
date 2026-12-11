@@ -163,12 +163,8 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
             Action::Format(Format::Gif),
         ));
     }
-    rows = rows.push(choice_if("Format", &formats, |_action| {
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        if matches!(_action, Action::Format(Format::Mp4)) {
-            return dialog.mp4_available == Some(true);
-        }
-        true
+    rows = rows.push(choice_if("Format", &formats, |action| {
+        dialog.offers(action)
     }));
     #[cfg(any(windows, target_os = "linux"))]
     if o.background != Background::Transparent
@@ -177,15 +173,8 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         rows = rows.push(text(note).size(12).style(muted_text));
     }
     if raster {
-        rows = rows.push(choice(
-            "Size",
-            &[
-                (480, "480 px", "gif-480"),
-                (720, "720 px", "gif-720"),
-                (1080, "1080 px", "gif-1080"),
-            ]
-            .map(|(n, label, id)| (id, label, n == o.size, Action::Size(n))),
-        ));
+        rows = rows.push(size_choice(o.size));
+        rows = rows.push(fps_choice(o.fps));
     }
     let summary = if o.turntable {
         let duration = if multi {
@@ -195,7 +184,12 @@ pub(super) fn controls(source: &PathSource, dialog: &Dialog) -> Element<'static,
         };
         format!("One full turn · {duration} s · TS‡")
     } else {
-        format!("{} · {} · {FPS} fps", source.route(), dialog.source.mode)
+        format!(
+            "{} · {} · {}",
+            source.route(),
+            dialog.source.mode,
+            dialog.timing()
+        )
     };
     rows = rows.push(text(summary).size(12).style(muted_text));
     let note = match dialog.format {
@@ -256,15 +250,15 @@ fn orbital_estimate(path: &PathSource, dialog: &Dialog) -> String {
 
 pub(super) fn sequence(
     path: &PathSource,
-    turntable: bool,
+    options: Options,
     mode: PlaybackMode,
     speed: f32,
 ) -> Vec<usize> {
     let a = &path.animation;
-    if turntable {
-        return vec![a.ts; 6 * FPS];
+    if options.turntable {
+        return vec![a.ts; 6 * options.fps];
     }
-    path_sequence(path, mode, speed, FPS)
+    path_sequence(path, mode, speed, options.fps)
 }
 
 pub(super) fn path_sequence(
@@ -290,13 +284,13 @@ pub(super) fn spin(
     path: &PathSource,
     mode: PlaybackMode,
     speed: f32,
-    turntable: bool,
+    options: Options,
     frames: usize,
 ) -> f32 {
-    if turntable {
+    if options.turntable {
         60.
     } else if path.animation.turn && mode != PlaybackMode::Once {
-        360. * FPS as f32 / frames.max(1) as f32
+        360. * options.fps as f32 / frames.max(1) as f32
     } else if path.animation.turn {
         3. * speed / PATH_FRAME_SECONDS
     } else {
@@ -313,15 +307,17 @@ pub(super) fn render(
     work: &Work,
     destination: &Path,
 ) -> Result<bool, String> {
-    let spin = spin(
-        path,
-        source.mode,
-        source.speed,
-        options.turntable,
-        sequence.len(),
-    );
+    let spin = spin(path, source.mode, source.speed, options, sequence.len());
     if format == Format::Glb {
-        return save_glb(path, &source.doc, sequence, spin, work, destination);
+        return save_glb(
+            path,
+            &source.doc,
+            options.fps,
+            sequence,
+            spin,
+            work,
+            destination,
+        );
     }
     let energy = options.plot && !options.turntable;
     let mut draw = artwork(
@@ -552,7 +548,7 @@ pub(super) fn artwork_prepared<'a>(
         #[cfg(test)]
         let start = std::time::Instant::now();
         let (_, geometry, figure) = cached.as_ref().ok_or("Missing geometry.")?;
-        let deg = spin * i as f32 / FPS as f32;
+        let deg = spin * i as f32 / options.fps as f32;
         let rotation =
             reshiki::models3d::turn(animation.rotation, deg.to_radians() * 100., 0., false);
         let draw =
@@ -653,22 +649,27 @@ pub(super) fn save_raster(
         let &index = sequence.get(i).ok_or("Missing path frame.")?;
         render(i, index)
     };
-    match format {
-        Format::Gif => encode::save(destination, encoding, source.mode, &keys, work, render),
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        Format::Mp4 => mp4::save(destination, encoding, &keys, work, render),
-        Format::Glb => Err("Invalid raster format.".into()),
-    }
+    encode_animation(
+        destination,
+        encoding,
+        format,
+        source.mode,
+        &keys,
+        work,
+        render,
+    )
 }
 
 fn save_glb(
     path: &PathSource,
     doc: &Document,
+    fps: usize,
     sequence: &[usize],
     spin: f32,
     work: &Work,
     destination: &Path,
 ) -> Result<bool, String> {
+    let fps = fps as f32;
     let mut movie = reshiki::model_export::AnimatedGlb::default();
     let mut frame = 0;
     let mut poster = 0;
@@ -684,18 +685,14 @@ fn save_glb(
             path.animation.rotation,
         )?;
         let next = frame + run.len();
-        let key = movie.frame(
-            frame as f32 / FPS as f32,
-            (next - 1) as f32 / FPS as f32,
-            solids,
-        )?;
+        let key = movie.frame(frame as f32 / fps, (next - 1) as f32 / fps, solids)?;
         if index == path.animation.ts {
             poster = key;
         }
         frame = next;
         work.completed.store(frame, Relaxed);
     }
-    let Some(bytes) = movie.finish(sequence.len() as f32 / FPS as f32, spin, poster, || {
+    let Some(bytes) = movie.finish(sequence.len() as f32 / fps, spin, poster, || {
         work.state.load(Relaxed) == CANCELED
     })?
     else {

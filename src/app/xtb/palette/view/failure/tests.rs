@@ -1,7 +1,7 @@
 //! Failures keep their molecule identity independently of selection and retry.
-use super::super::super::tests::{MOVED, START, event, optimized, send, water};
-use super::super::super::{CalcTask, Outcome, RunEvent as Event};
 use super::*;
+use crate::app::xtb::tests::{MOVED, START, event, optimized, send, water};
+use crate::app::xtb::{CalcTask, Outcome, RunEvent as Event};
 use reshiki::document::Point;
 use reshiki::geometry::Point3;
 use reshiki::qcdata::Status;
