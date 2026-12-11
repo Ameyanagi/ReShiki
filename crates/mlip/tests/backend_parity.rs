@@ -283,6 +283,7 @@ fn load_xyz(path: &str) -> Option<(Vec<u8>, Vec<[f64; 3]>)> {
             "Cl" => 17,
             "Fe" => 26,
             "Ni" => 28,
+            "Ru" => 44,
             "Pd" => 46,
             "Pt" => 78,
             "Ti" => 22,
@@ -351,4 +352,114 @@ fn benchmark_cross_platform_backends() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "requires OrbMol weights and a release build"]
+fn benchmark_cpu_relaxation() {
+    benchmark_relaxation(Backend::Faer);
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+#[ignore = "requires OrbMol weights, a GPU and a release build"]
+fn benchmark_wgpu_relaxation() {
+    benchmark_relaxation(Backend::WgpuFp32);
+}
+
+// Run each backend in a separate test process for cold startup measurements.
+// RESHIKI_MLIP_BENCH_DUMP adds full-precision inputs to parity comparisons
+// (energy and forces, then final energy, positions and gradient) outside the timers.
+fn benchmark_relaxation(backend: Backend) {
+    use reshiki_mlip::{EV_PER_HARTREE, OrbPotential, gpu_probe::default_auto_threads};
+    use reshiki_optimize::{ANGSTROM_PER_BOHR, Options, Status, optimize};
+
+    let dump = std::env::var_os("RESHIKI_MLIP_BENCH_DUMP").is_some();
+    let fixture = |name: &str| load_xyz(&format!("../../tests/fixtures/xtb/{name}.xyz")).unwrap();
+    let systems = [
+        ("aspirin", aspirin_geometry()),
+        ("water", fixture("water")),
+        (
+            "butanol",
+            fixture("conformers-desktop-butanol-uff-macos-arm64"),
+        ),
+        ("caffeine", fixture("caffeine")),
+        ("Ru2", fixture("diruthenium_tetrahydride_gfn2")),
+    ];
+    let path = test_weights_path().expect("set RESHIKI_MLIP_TEST_WEIGHTS");
+    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
+    let start = Instant::now();
+    let weights = OrbWeights::load(&path).unwrap();
+    let load = ms(start);
+    let threads = default_auto_threads();
+    let model = OrbModel::new(weights, backend, threads);
+    model.init_backend().unwrap();
+    let ready = ms(start);
+    let (z, pos) = &systems[0].1;
+    model.evaluate(z, pos, 0.0, 1.0).unwrap();
+    let cold = ms(start);
+    println!(
+        "OPEN {} threads={threads} load={load:.2} init={:.2} cold_aspirin={cold:.2} ms",
+        model.device_description(),
+        ready - load
+    );
+    for (name, (z, pos)) in systems {
+        let out = model.evaluate(&z, &pos, 0.0, 1.0).unwrap();
+        let mut times = [0.0; 15];
+        for dt in &mut times {
+            let t = Instant::now();
+            std::hint::black_box(model.evaluate(&z, &pos, 0.0, 1.0).unwrap());
+            *dt = ms(t);
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "EVAL {name} n={} edges={} median={:.3} ms E={:.10} eV",
+            z.len(),
+            out.n_edges,
+            times[times.len() / 2],
+            out.energy_ev
+        );
+        if dump {
+            println!(
+                "DATA {name} {}",
+                serde_json::to_string(&(out.energy_ev, &out.forces_ev_per_ang)).unwrap()
+            );
+        }
+        if !matches!(name, "aspirin" | "butanol" | "caffeine") {
+            continue;
+        }
+        let initial: Vec<_> = pos
+            .iter()
+            .flatten()
+            .map(|x| x / ANGSTROM_PER_BOHR)
+            .collect();
+        let mut potential = OrbPotential::new(&model, z.clone(), 0.0, 1.0);
+        let t = Instant::now();
+        let result = optimize(&mut potential, &z, &initial, &Options::default(), |_| {
+            std::ops::ControlFlow::Continue(())
+        });
+        let elapsed = ms(t);
+        let gmax = result.gradient.iter().map(|x| x.abs()).fold(0.0, f64::max);
+        println!(
+            "OPT {name} {:?} {:?} steps={} evals={} total={elapsed:.2} ms E={:.10} eV gmax={gmax:.3e} Eh/bohr",
+            result.method,
+            result.status,
+            result.steps,
+            potential.eval_count,
+            result.energy * EV_PER_HARTREE
+        );
+        if dump {
+            println!(
+                "END {name} {}",
+                serde_json::to_string(&(
+                    result.energy * EV_PER_HARTREE,
+                    &result.positions,
+                    &result.gradient
+                ))
+                .unwrap()
+            );
+        }
+        assert_eq!(result.status, Status::Converged);
+    }
+    assert_eq!(model.active_backend(), backend);
 }

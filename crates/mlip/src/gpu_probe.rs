@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bump whenever the WGSL SGEMM kernel or probe workload changes materially so
 /// cached verdicts are automatically refreshed on upgrade.
-pub const PROBE_VERSION: u32 = 2;
+pub const PROBE_VERSION: u32 = 3;
 
 /// Minimum `cpu_ms / gpu_ms` GEMM ratio required for `Auto` to choose an integrated/other
 /// GPU. The probe times only the weight GEMMs; the GPU also wins the remaining

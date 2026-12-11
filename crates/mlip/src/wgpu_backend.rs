@@ -160,8 +160,6 @@ fn k_gemm_nt_skinny{mt}(
 const SKINNY_MAX_M: usize = 96;
 /// Row block of the skinny kernel used by the runner (4 beats 8 on every measured shape).
 const SKINNY_MT: u32 = 4;
-/// From this many rows the 128x64 tile beats the 64x64 tile.
-const TALL_TILE_MIN_M: usize = 512;
 /// GEMM work per queue submission before a large batch is split into several submissions,
 /// keeping each command buffer far below the 2 s Windows TDR watchdog even on slow iGPUs.
 const SUBMIT_FLOP_BUDGET: f64 = 60e9;
@@ -934,7 +932,6 @@ struct PipelineEntry {
 
 struct Pipelines {
     gemm_tiled: PipelineEntry,
-    gemm_tall: PipelineEntry,
     gemm_skinny: PipelineEntry,
     add_bias: PipelineEntry,
     add_inplace: PipelineEntry,
@@ -1023,7 +1020,6 @@ impl Pipelines {
         let skinny = format!("k_gemm_nt_skinny{SKINNY_MT}");
         Self {
             gemm_tiled: make_pipeline(device, &gemm, 0, "k_gemm_nt_tiled", &GEMM_RO),
-            gemm_tall: make_pipeline(device, &gemm, 1, "k_gemm_nt_tiled128", &GEMM_RO),
             gemm_skinny: make_pipeline(device, &gemm, 2, &skinny, &GEMM_RO),
             add_bias: make_pipeline(device, &module, 3, "k_add_bias", &[false, true]),
             add_inplace: make_pipeline(device, &module, 4, "k_add_inplace", &[false, true]),
@@ -1166,7 +1162,6 @@ impl<'a> Epi<'a> {
 enum GemmKernel {
     Skinny,
     Tiled,
-    Tall,
 }
 
 /// GEMM kernel and workgroup grid for an `(m, n)` output.
@@ -1174,8 +1169,6 @@ fn gemm_kernel(m: usize, n: usize) -> (GemmKernel, u32, u32) {
     let (m32, n32) = (m as u32, n as u32);
     if m <= SKINNY_MAX_M {
         (GemmKernel::Skinny, m32.div_ceil(SKINNY_MT), n32.div_ceil(8))
-    } else if m >= TALL_TILE_MIN_M {
-        (GemmKernel::Tall, n32.div_ceil(64), m32.div_ceil(128))
     } else {
         (GemmKernel::Tiled, n32.div_ceil(64), m32.div_ceil(64))
     }
@@ -1352,7 +1345,6 @@ impl Recorder<'_> {
         let entry = match kernel {
             GemmKernel::Skinny => &pipes.gemm_skinny,
             GemmKernel::Tiled => &pipes.gemm_tiled,
-            GemmKernel::Tall => &pipes.gemm_tall,
         };
         self.pending_flops += 2.0 * (m * n * k) as f64;
         let (ro, rw) = (self.dummy_ro, self.dummy_rw);
@@ -1828,7 +1820,6 @@ pub(crate) fn time_gemm_sequence(
     let pipes: Vec<(GemmKernel, PipelineEntry)> = [
         (GemmKernel::Skinny, skinny.as_str()),
         (GemmKernel::Tiled, "k_gemm_nt_tiled"),
-        (GemmKernel::Tall, "k_gemm_nt_tiled128"),
     ]
     .into_iter()
     .enumerate()
@@ -2746,14 +2737,14 @@ mod tests {
         });
         let (kind, wx, wy) = gemm_kernel(m, n);
         assert!(
-            kind == GemmKernel::Tall,
-            "shape must select k_gemm_nt_tiled128"
+            kind == GemmKernel::Tiled,
+            "shape must select k_gemm_nt_tiled"
         );
         let entry = make_pipeline(
             device,
             &module,
             0,
-            "k_gemm_nt_tiled128",
+            "k_gemm_nt_tiled",
             &[true, true, false, true, false, true, true],
         );
         let host_w = if f16 {
@@ -2823,10 +2814,10 @@ mod tests {
         out
     }
 
-    /// `K = 8` is accepted by `weight_layout`, so the 128-row tile must not let its first
-    /// 16-wide tile load spill into the next row's inputs.
+    /// Check both the first and the prefetched partial K tile. Interleaved output
+    /// columns can straddle the end of a row even when the first column is valid.
     #[test]
-    fn tall_tile_gemm_matches_cpu_for_k8() {
+    fn tiled_gemm_matches_cpu_for_partial_tiles() {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: crate::gemm::wgpu_backends(),
             ..Default::default()
@@ -2834,30 +2825,34 @@ mod tests {
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
         else {
-            eprintln!("no wgpu adapter; skipping tall-tile K=8 parity");
+            eprintln!("no wgpu adapter; skipping tiled GEMM parity");
             return;
         };
         let Ok((device, queue)) = request_mlip_device(&adapter, "gemm-parity") else {
-            eprintln!("wgpu adapter lacks MLIP limits; skipping tall-tile K=8 parity");
+            eprintln!("wgpu adapter lacks MLIP limits; skipping tiled GEMM parity");
             return;
         };
 
-        // M spans a partial 128-row tile; small integers keep every product and sum exact.
-        let (m, n, k) = (TALL_TILE_MIN_M + 77, 72, 8);
-        let a: Vec<f32> = (0..m * k)
-            .map(|i| ((i * 7 + 3) % 11) as f32 - 5.0)
-            .collect();
-        let w: Vec<f32> = (0..n * k).map(|i| ((i * 5 + 1) % 9) as f32 - 4.0).collect();
-        let expected: Vec<f32> = (0..m * n)
-            .map(|idx| {
-                let (r, c) = (idx / n, idx % n);
-                (0..k).map(|j| a[r * k + j] * w[c * k + j]).sum()
-            })
-            .collect();
-        for f16 in [true, false] {
-            let got = gpu_gemm(&device, &queue, f16, (m, n, k), &a, &w);
-            if let Some(i) = got.iter().zip(&expected).position(|(g, e)| g != e) {
-                panic!("f16={f16}: C[{i}] = {} but CPU = {}", got[i], expected[i]);
+        // Small integers keep every product and sum exact.
+        for (m, n, k) in [(589, 72, 8), (97, 40, 24), (128, 64, 32)] {
+            let a: Vec<f32> = (0..m * k)
+                .map(|i| ((i * 7 + 3) % 11) as f32 - 5.0)
+                .collect();
+            let w: Vec<f32> = (0..n * k).map(|i| ((i * 5 + 1) % 9) as f32 - 4.0).collect();
+            let expected: Vec<f32> = (0..m * n)
+                .map(|idx| {
+                    let (r, c) = (idx / n, idx % n);
+                    (0..k).map(|j| a[r * k + j] * w[c * k + j]).sum()
+                })
+                .collect();
+            for f16 in [true, false] {
+                let got = gpu_gemm(&device, &queue, f16, (m, n, k), &a, &w);
+                if let Some(i) = got.iter().zip(&expected).position(|(g, e)| g != e) {
+                    panic!(
+                        "{m}x{n}x{k} f16={f16}: C[{i}] = {} but CPU = {}",
+                        got[i], expected[i]
+                    );
+                }
             }
         }
     }

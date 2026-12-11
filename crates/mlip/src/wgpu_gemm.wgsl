@@ -96,11 +96,26 @@ var<workgroup> ta: array<f32, 1088>; // [16][68]  (k-major, m contiguous)
 var<workgroup> tb: array<f32, 1088>; // [16][68]  (k-major, n contiguous)
 
 fn lds_a4(i: u32) -> vec4<f32> {
-    return vec4<f32>(ta[i], ta[i + 1u], ta[i + 2u], ta[i + 3u]);
+    return vec4<f32>(ta[i], ta[i + 16u], ta[i + 32u], ta[i + 48u]);
 }
 
 fn lds_b4(i: u32) -> vec4<f32> {
-    return vec4<f32>(tb[i], tb[i + 1u], tb[i + 2u], tb[i + 3u]);
+    return vec4<f32>(tb[i], tb[i + 16u], tb[i + 32u], tb[i + 48u]);
+}
+
+// A 16x16 grid of threads covers four rows and four columns per thread,
+// spaced 16 apart. Adjacent lanes read adjacent B values from shared memory
+// and write adjacent columns, including in the fused epilogue. Each WGSL
+// matrix column acc[i] holds a vector of four outputs from one row of C.
+fn tile_step(kk: u32, tx: u32, ty: u32, acc: mat4x4<f32>) -> mat4x4<f32> {
+    let av = lds_a4(kk * TS + ty);
+    let bv = lds_b4(kk * TS + tx);
+    return mat4x4<f32>(
+        fma(vec4<f32>(av.x), bv, acc[0]),
+        fma(vec4<f32>(av.y), bv, acc[1]),
+        fma(vec4<f32>(av.z), bv, acc[2]),
+        fma(vec4<f32>(av.w), bv, acc[3]),
+    );
 }
 
 @compute @workgroup_size(256, 1, 1)
@@ -126,10 +141,7 @@ fn k_gemm_nt_tiled(
     let a_base = a_row * k_len;
     let b_base = b_row * k_len;
 
-    var acc0 = vec4<f32>(0.0);
-    var acc1 = vec4<f32>(0.0);
-    var acc2 = vec4<f32>(0.0);
-    var acc3 = vec4<f32>(0.0);
+    var acc: mat4x4<f32>;
 
     var pa = vec4<f32>(0.0);
     var pb = vec4<f32>(0.0);
@@ -162,144 +174,40 @@ fn k_gemm_nt_tiled(
             pb = load_b4((b_base + kn) >> 2u);
         }
 
-        for (var kk: u32 = 0u; kk < 16u; kk = kk + 1u) {
-            let av = lds_a4(kk * TS + ty * 4u);
-            let bv = lds_b4(kk * TS + tx * 4u);
-            acc0 = fma(vec4<f32>(av.x), bv, acc0);
-            acc1 = fma(vec4<f32>(av.y), bv, acc1);
-            acc2 = fma(vec4<f32>(av.z), bv, acc2);
-            acc3 = fma(vec4<f32>(av.w), bv, acc3);
-        }
+        // Unroll the 16 K steps so the driver can schedule shared-memory loads early.
+        // Keep the original K order and FP32 FMA chain for each output.
+        acc = tile_step(0u, tx, ty, acc);
+        acc = tile_step(1u, tx, ty, acc);
+        acc = tile_step(2u, tx, ty, acc);
+        acc = tile_step(3u, tx, ty, acc);
+        acc = tile_step(4u, tx, ty, acc);
+        acc = tile_step(5u, tx, ty, acc);
+        acc = tile_step(6u, tx, ty, acc);
+        acc = tile_step(7u, tx, ty, acc);
+        acc = tile_step(8u, tx, ty, acc);
+        acc = tile_step(9u, tx, ty, acc);
+        acc = tile_step(10u, tx, ty, acc);
+        acc = tile_step(11u, tx, ty, acc);
+        acc = tile_step(12u, tx, ty, acc);
+        acc = tile_step(13u, tx, ty, acc);
+        acc = tile_step(14u, tx, ty, acc);
+        acc = tile_step(15u, tx, ty, acc);
         workgroupBarrier();
     }
 
-    let r0 = row_base + ty * 4u;
-    let c0 = col_base + tx * 4u;
+    let r0 = row_base + ty;
+    let c0 = col_base + tx;
     if (c0 >= n_cols) {
         return;
     }
-    let rows = array<vec4<f32>, 4>(acc0, acc1, acc2, acc3);
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {
-        let m = r0 + i;
+        let m = r0 + 16u * i;
         if (m < m_rows) {
-            let v = rows[i];
-            epilogue(m, c0 + 0u, v.x);
-            epilogue(m, c0 + 1u, v.y);
-            epilogue(m, c0 + 2u, v.z);
-            epilogue(m, c0 + 3u, v.w);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tall tile variant: 128x64 output tile, 256 threads, 8x4 per thread.
-// ---------------------------------------------------------------------------
-
-const TSA: u32 = 132u;
-
-var<workgroup> ta2: array<f32, 2112>; // [16][132]
-var<workgroup> tb2: array<f32, 1088>; // [16][68]
-
-@compute @workgroup_size(256, 1, 1)
-fn k_gemm_nt_tiled128(
-    @builtin(workgroup_id) wg: vec3<u32>,
-    @builtin(local_invocation_index) tid: u32,
-) {
-    let m_rows = params.p0;
-    let n_cols = params.p1;
-    let k_len = params.p2;
-
-    let row_base = wg.y * 128u;
-    let col_base = wg.x * 64u;
-    let lr = tid >> 2u;
-    let lk = (tid & 3u) * 4u;
-    let tx = tid & 15u;
-    let ty = tid >> 4u;
-
-    let a_row0 = row_base + lr;
-    let a_row1 = row_base + 64u + lr;
-    let b_row = col_base + lr;
-    let a_ok0 = a_row0 < m_rows;
-    let a_ok1 = a_row1 < m_rows;
-    let b_ok = b_row < n_cols;
-    let a_base0 = a_row0 * k_len;
-    let a_base1 = a_row1 * k_len;
-    let b_base = b_row * k_len;
-
-    var acc0 = vec4<f32>(0.0);
-    var acc1 = vec4<f32>(0.0);
-    var acc2 = vec4<f32>(0.0);
-    var acc3 = vec4<f32>(0.0);
-    var acc4 = vec4<f32>(0.0);
-    var acc5 = vec4<f32>(0.0);
-    var acc6 = vec4<f32>(0.0);
-    var acc7 = vec4<f32>(0.0);
-
-    var pa0 = vec4<f32>(0.0);
-    var pa1 = vec4<f32>(0.0);
-    var pb = vec4<f32>(0.0);
-    if (a_ok0 && lk < k_len) { pa0 = ga[(a_base0 + lk) >> 2u]; }
-    if (a_ok1 && lk < k_len) { pa1 = ga[(a_base1 + lk) >> 2u]; }
-    if (b_ok && lk < k_len) { pb = load_b4((b_base + lk) >> 2u); }
-
-    let num_tiles = (k_len + 15u) / 16u;
-    for (var t: u32 = 0u; t < num_tiles; t = t + 1u) {
-        ta2[(lk + 0u) * TSA + lr] = pa0.x;
-        ta2[(lk + 1u) * TSA + lr] = pa0.y;
-        ta2[(lk + 2u) * TSA + lr] = pa0.z;
-        ta2[(lk + 3u) * TSA + lr] = pa0.w;
-        ta2[(lk + 0u) * TSA + 64u + lr] = pa1.x;
-        ta2[(lk + 1u) * TSA + 64u + lr] = pa1.y;
-        ta2[(lk + 2u) * TSA + 64u + lr] = pa1.z;
-        ta2[(lk + 3u) * TSA + 64u + lr] = pa1.w;
-        tb2[(lk + 0u) * TS + lr] = pb.x;
-        tb2[(lk + 1u) * TS + lr] = pb.y;
-        tb2[(lk + 2u) * TS + lr] = pb.z;
-        tb2[(lk + 3u) * TS + lr] = pb.w;
-        workgroupBarrier();
-
-        let kn = (t + 1u) * 16u + lk;
-        pa0 = vec4<f32>(0.0);
-        pa1 = vec4<f32>(0.0);
-        pb = vec4<f32>(0.0);
-        if (kn < k_len) {
-            if (a_ok0) { pa0 = ga[(a_base0 + kn) >> 2u]; }
-            if (a_ok1) { pa1 = ga[(a_base1 + kn) >> 2u]; }
-            if (b_ok) { pb = load_b4((b_base + kn) >> 2u); }
-        }
-
-        for (var kk: u32 = 0u; kk < 16u; kk = kk + 1u) {
-            let ai = kk * TSA + ty * 8u;
-            let av0 = vec4<f32>(ta2[ai], ta2[ai + 1u], ta2[ai + 2u], ta2[ai + 3u]);
-            let av1 = vec4<f32>(ta2[ai + 4u], ta2[ai + 5u], ta2[ai + 6u], ta2[ai + 7u]);
-            let bi = kk * TS + tx * 4u;
-            let bv = vec4<f32>(tb2[bi], tb2[bi + 1u], tb2[bi + 2u], tb2[bi + 3u]);
-            acc0 = fma(vec4<f32>(av0.x), bv, acc0);
-            acc1 = fma(vec4<f32>(av0.y), bv, acc1);
-            acc2 = fma(vec4<f32>(av0.z), bv, acc2);
-            acc3 = fma(vec4<f32>(av0.w), bv, acc3);
-            acc4 = fma(vec4<f32>(av1.x), bv, acc4);
-            acc5 = fma(vec4<f32>(av1.y), bv, acc5);
-            acc6 = fma(vec4<f32>(av1.z), bv, acc6);
-            acc7 = fma(vec4<f32>(av1.w), bv, acc7);
-        }
-        workgroupBarrier();
-    }
-
-    let r0 = row_base + ty * 8u;
-    let c0 = col_base + tx * 4u;
-    if (c0 >= n_cols) {
-        return;
-    }
-    let rows = array<vec4<f32>, 8>(acc0, acc1, acc2, acc3, acc4, acc5, acc6, acc7);
-    for (var i: u32 = 0u; i < 8u; i = i + 1u) {
-        let m = r0 + i;
-        if (m < m_rows) {
-            let v = rows[i];
-            epilogue(m, c0 + 0u, v.x);
-            epilogue(m, c0 + 1u, v.y);
-            epilogue(m, c0 + 2u, v.z);
-            epilogue(m, c0 + 3u, v.w);
+            let v = acc[i];
+            epilogue(m, c0, v.x);
+            if (c0 + 16u < n_cols) { epilogue(m, c0 + 16u, v.y); }
+            if (c0 + 32u < n_cols) { epilogue(m, c0 + 32u, v.z); }
+            if (c0 + 48u < n_cols) { epilogue(m, c0 + 48u, v.w); }
         }
     }
 }
