@@ -1168,9 +1168,10 @@ impl OrbModel {
         ws.send_csr.build(n_tot, &ws.senders);
         ws.recv_csr.build(n_tot, &ws.receivers);
 
-        // Automatically switch to Checkpoint mode above 6,000 edges (~300 MiB Fast cache budget)
-        // so large batched workloads stay within bounded memory.
-        const AUTO_CHECKPOINT_EDGE_LIMIT: usize = 6_000;
+        // Automatically switch to Checkpoint mode above 12,000 edges (~600 MiB Fast cache
+        // budget) so large batched workloads stay within bounded memory while typical
+        // drug-sized molecules keep the faster cached backward pass.
+        const AUTO_CHECKPOINT_EDGE_LIMIT: usize = 12_000;
         let effective_memory_mode = if need_bwd && n_edges > AUTO_CHECKPOINT_EDGE_LIMIT {
             MemoryMode::Checkpoint
         } else {
