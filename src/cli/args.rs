@@ -86,7 +86,8 @@ pub(crate) struct Calc {
     pub(crate) solvent: Option<Solvent>,
     pub(crate) scf: Option<ScfSettings>,
     pub(crate) thermo_temperature_k: Option<f64>,
-    pub(crate) threads: u32,
+    /// `--threads`: the SCF uses 1 without it; the cubes use every CPU.
+    pub(crate) threads: Option<u32>,
     pub(crate) cube: Option<CubeRequest>,
     /// `--localize ibo`: IBO-style localized orbitals and each occupied MO's makeup.
     pub(crate) localize: bool,
@@ -535,8 +536,7 @@ fn calc_options(file: PathBuf, options: &Options, allow_gfnff: bool) -> Result<C
                 .filter(|value| (1..=64).contains(value))
                 .ok_or("--threads must be a whole number from 1 to 64")
         })
-        .transpose()?
-        .unwrap_or(1);
+        .transpose()?;
     let dir = options
         .cube
         .as_deref()

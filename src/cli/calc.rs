@@ -150,7 +150,8 @@ pub(super) fn run(
             request,
             &frame,
             orbitals,
-            command.threads as usize,
+            // Each node is independent, so every CPU gives the same cube.
+            command.threads.map_or(usize::MAX, |n| n as usize),
             method,
             err,
         )
@@ -175,15 +176,25 @@ pub(super) fn run(
                 ("density_cube", super::cube::DENSITY_FILE, "bohr^-3"),
                 ("esp_cube", super::cube::ESP_FILE, "hartree/e"),
             ] {
-                result.insert(
-                    key.into(),
-                    json!({
-                        "file": request.dir.join(file).to_string_lossy(),
-                        "unit": unit,
-                        "spacing_bohr": grid.spacing_bohr,
-                        "points": grid.points,
-                    }),
-                );
+                let mut entry = json!({
+                    "file": request.dir.join(file).to_string_lossy(),
+                    "unit": unit,
+                    "spacing_bohr": grid.spacing_bohr,
+                    "points": grid.points,
+                });
+                if file == super::cube::ESP_FILE
+                    && let Some(entry) = entry.as_object_mut()
+                {
+                    entry.extend([
+                        (
+                            "exact_density_min".into(),
+                            json!(super::cube::EXACT_DENSITY),
+                        ),
+                        ("fill".into(), json!("interpolated")),
+                        ("exact_nodes".into(), json!(grid.exact_nodes)),
+                    ]);
+                }
+                result.insert(key.into(), entry);
             }
         }
     }
@@ -289,7 +300,7 @@ pub(super) fn compute(
         scf: command.scf.clone().unwrap_or_default(),
         gfnff: None,
         mlip: None,
-        threads: command.threads,
+        threads: command.threads.unwrap_or(1),
         heap_bytes: limits.heap_bytes,
     };
     fn calculation_error(error: reshiki_xtb_worker::client::Error) -> CliError {

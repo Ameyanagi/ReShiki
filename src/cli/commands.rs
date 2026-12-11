@@ -810,7 +810,7 @@ const CALC: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--esp",
             value: None,
-            help: "With --cube, also write density.cube (bohr^-3) and esp.cube (hartree/e) on one grid. Not for gfnff.",
+            help: "With --cube, also write density.cube (bohr^-3) and esp.cube (hartree/e) on one grid, the ESP exact where density >= 0.0005 and interpolated beyond. Not for gfnff.",
             default: None,
             sets: None,
             equivalent: None,
@@ -893,8 +893,8 @@ const CALC: CommandSpec = CommandSpec {
         OptionSpec {
             flag: "--threads",
             value: Some("N"),
-            help: "Use 1 to 64 worker threads (default 1).",
-            default: Some(|| json!(1)),
+            help: "Use 1 to 64 worker threads (default 1; --esp cubes default to every CPU).",
+            default: None,
             sets: None,
             equivalent: None,
         },

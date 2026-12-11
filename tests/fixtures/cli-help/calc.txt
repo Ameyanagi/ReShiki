@@ -15,7 +15,7 @@ Options:
   --cube DIR                   With --task orbitals, write each chosen orbital as a Gaussian cube in DIR.
   --orbitals LIST              Orbitals for --cube: HOMO, LUMO, HOMO-1, LUMO+2 or MO numbers, comma-separated. None by default with --esp.
   --spacing BOHR               Cube grid spacing, 0.05 to 1 bohr. Defaults to 0.25, coarser for large orbital boxes.
-  --esp                        With --cube, also write density.cube (bohr^-3) and esp.cube (hartree/e) on one grid. Not for gfnff.
+  --esp                        With --cube, also write density.cube (bohr^-3) and esp.cube (hartree/e) on one grid, the ESP exact where density >= 0.0005 and interpolated beyond. Not for gfnff.
   --localize METHOD            With --task orbitals, ibo adds IBO-style localized orbitals and each occupied MO's share of them.
   --charge N                   Set the molecular charge (default 0).
   --uhf N                      Set unpaired electrons (default from valence count).
@@ -28,7 +28,7 @@ Options:
   --accuracy X                 Set a positive SCF accuracy multiplier (default 1).
   --max-iter N                 Set the SCF iteration limit (default 250).
   --scf-retry K[:N]            Retry at K kelvin (optional N iterations). No rung may go below an explicitly given --etemp.
-  --threads N                  Use 1 to 64 worker threads (default 1).
+  --threads N                  Use 1 to 64 worker threads (default 1; --esp cubes default to every CPU).
 
 --localize ibo adds an "ibos" object. Its orbitals are the IBO-style localized
 orbitals (lone pairs, bonds, π systems) with atom populations and AO coefficients.
