@@ -85,6 +85,34 @@ pub struct EvalOutput {
     pub latent_charges: Option<Vec<f32>>,
     /// Number of directed graph edges built within cutoff.
     pub n_edges: usize,
+    /// Symmetric Cauchy stress `σ_αβ = (1/V) dE/dε_αβ` in eV/Å³ (ASE sign convention:
+    /// negative under compression). Present for periodic conservative evaluations with forces.
+    pub stress_ev_per_ang3: Option<[[f64; 3]; 3]>,
+}
+
+/// eV/Å³ → GPa.
+pub const EV_PER_ANG3_TO_GPA: f64 = 160.217_663_4;
+
+impl EvalOutput {
+    /// [`Self::stress_ev_per_ang3`] in GPa.
+    pub fn stress_gpa(&self) -> Option<[[f64; 3]; 3]> {
+        self.stress_ev_per_ang3
+            .map(|s| s.map(|row| row.map(|v| v * EV_PER_ANG3_TO_GPA)))
+    }
+
+    /// Hydrostatic pressure `P = -tr(σ)/3` in GPa (positive under compression).
+    pub fn pressure_gpa(&self) -> Option<f64> {
+        self.stress_gpa()
+            .map(|s| -(s[0][0] + s[1][1] + s[2][2]) / 3.0)
+    }
+}
+
+/// `|det(cell)|`, the unit-cell volume in Å³ (rows are lattice vectors).
+fn cell_volume(cell: [[f64; 3]; 3]) -> f64 {
+    let [a, b, c] = cell;
+    (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0]))
+        .abs()
 }
 
 /// Result of a batched central-difference Hessian evaluation.
@@ -1675,6 +1703,7 @@ impl OrbModel {
         let mut ref_energies = Vec::with_capacity(b_len);
         let mut zbl_energies = Vec::with_capacity(b_len);
         let mut zbl_forces_all = Vec::with_capacity(b_len);
+        let mut zbl_virials = Vec::with_capacity(b_len);
 
         for (m, item) in items.iter().enumerate() {
             let n0 = ws.node_offsets[m];
@@ -1687,7 +1716,7 @@ impl OrbModel {
             }
             ref_energies.push(ref_e);
 
-            let (ze, zf) = zbl_energy_and_forces_offset(
+            let (ze, zf, zw) = zbl_energy_and_forces_offset(
                 &self.weights.config,
                 &self.weights.zbl_covalent_radii,
                 item.atomic_numbers,
@@ -1700,6 +1729,7 @@ impl OrbModel {
             );
             zbl_energies.push(ze);
             zbl_forces_all.push(zf);
+            zbl_virials.push(zw);
         }
 
         // 6. Direct model (orbmol-v1-direct)
@@ -1784,6 +1814,7 @@ impl OrbModel {
                     forces_ev_per_ang: forces,
                     latent_charges: None,
                     n_edges: ws.edge_offsets[m + 1] - ws.edge_offsets[m],
+                    stress_ev_per_ang3: None,
                 });
             }
             return Ok(results);
@@ -1992,6 +2023,7 @@ impl OrbModel {
                     forces_ev_per_ang: Vec::new(),
                     latent_charges: latent_charges_all[m].take(),
                     n_edges: ws.edge_offsets[m + 1] - ws.edge_offsets[m],
+                    stress_ev_per_ang3: None,
                 });
             }
             return Ok(results);
@@ -2207,54 +2239,69 @@ impl OrbModel {
             }
         }
 
-        // 9. Backward through edge featurization
+        // 9. Backward through edge featurization, accumulating the per-structure
+        // edge virial W_αβ = Σ_e v_α ∂E/∂v_β for periodic items.
         let mut d_pos = vec![[0.0_f64; 3]; n_tot];
-        for e in 0..n_edges {
-            let dist = ws.lengths[e];
-            let c = ws.cutoffs[e];
-            let dc_dr = ws.d_cutoffs_dr[e];
-            let b = &ws.saved_bessel[e];
-            let db = &ws.saved_dbessel[e];
-            let sh = &ws.saved_sh[e];
-            let u = ws.unit_vecs[e];
-            let df = &ws.d_edge_in[e * 128..(e + 1) * 128];
+        let mut virials = zbl_virials;
+        for (m, item) in items.iter().enumerate() {
+            let periodic = item.cell_ang.is_some();
+            for e in ws.edge_offsets[m]..ws.edge_offsets[m + 1] {
+                let dist = ws.lengths[e];
+                let c = ws.cutoffs[e];
+                let dc_dr = ws.d_cutoffs_dr[e];
+                let b = &ws.saved_bessel[e];
+                let db = &ws.saved_dbessel[e];
+                let sh = &ws.saved_sh[e];
+                let u = ws.unit_vecs[e];
+                let df = &ws.d_edge_in[e * 128..(e + 1) * 128];
 
-            let mut d_c = ws.d_cutoffs[e];
-            let mut d_b = [0.0_f32; 8];
-            let mut d_sh = [0.0_f32; 16];
+                let mut d_c = ws.d_cutoffs[e];
+                let mut d_b = [0.0_f32; 8];
+                let mut d_sh = [0.0_f32; 16];
 
-            for k in 0..8 {
-                let bk = b[k];
-                let mut sum_m = 0.0_f32;
-                for m in 0..16 {
-                    let df_km = df[k * 16 + m];
-                    sum_m += df_km * sh[m];
-                    d_sh[m] += df_km * (c * bk);
+                for k in 0..8 {
+                    let bk = b[k];
+                    let mut sum_m = 0.0_f32;
+                    for m in 0..16 {
+                        let df_km = df[k * 16 + m];
+                        sum_m += df_km * sh[m];
+                        d_sh[m] += df_km * (c * bk);
+                    }
+                    d_c += sum_m * bk;
+                    d_b[k] = c * sum_m;
                 }
-                d_c += sum_m * bk;
-                d_b[k] = c * sum_m;
+
+                let mut d_dist = d_c * dc_dr;
+                for k in 0..8 {
+                    d_dist += d_b[k] * db[k];
+                }
+
+                let d_u = spherical_harmonics_l3_bwd(u[0], u[1], u[2], &d_sh);
+                let dot_du_u = d_u[0] * u[0] + d_u[1] * u[1] + d_u[2] * u[2];
+                let inv_d = 1.0 / dist;
+                let dvx = (d_dist * u[0] + (d_u[0] - dot_du_u * u[0]) * inv_d) as f64;
+                let dvy = (d_dist * u[1] + (d_u[1] - dot_du_u * u[1]) * inv_d) as f64;
+                let dvz = (d_dist * u[2] + (d_u[2] - dot_du_u * u[2]) * inv_d) as f64;
+
+                let s = ws.senders[e];
+                let r = ws.receivers[e];
+                d_pos[r][0] += dvx;
+                d_pos[r][1] += dvy;
+                d_pos[r][2] += dvz;
+                d_pos[s][0] -= dvx;
+                d_pos[s][1] -= dvy;
+                d_pos[s][2] -= dvz;
+
+                if periodic {
+                    let v = ws.vectors[e];
+                    let dv = [dvx, dvy, dvz];
+                    for (row, &v_a) in virials[m].iter_mut().zip(&v) {
+                        for (w, &dv_b) in row.iter_mut().zip(&dv) {
+                            *w += (v_a as f64) * dv_b;
+                        }
+                    }
+                }
             }
-
-            let mut d_dist = d_c * dc_dr;
-            for k in 0..8 {
-                d_dist += d_b[k] * db[k];
-            }
-
-            let d_u = spherical_harmonics_l3_bwd(u[0], u[1], u[2], &d_sh);
-            let dot_du_u = d_u[0] * u[0] + d_u[1] * u[1] + d_u[2] * u[2];
-            let inv_d = 1.0 / dist;
-            let dvx = (d_dist * u[0] + (d_u[0] - dot_du_u * u[0]) * inv_d) as f64;
-            let dvy = (d_dist * u[1] + (d_u[1] - dot_du_u * u[1]) * inv_d) as f64;
-            let dvz = (d_dist * u[2] + (d_u[2] - dot_du_u * u[2]) * inv_d) as f64;
-
-            let s = ws.senders[e];
-            let r = ws.receivers[e];
-            d_pos[r][0] += dvx;
-            d_pos[r][1] += dvy;
-            d_pos[r][2] += dvz;
-            d_pos[s][0] -= dvx;
-            d_pos[s][1] -= dvy;
-            d_pos[s][2] -= dvz;
         }
 
         let mut results = Vec::with_capacity(b_len);
@@ -2281,6 +2328,13 @@ impl OrbModel {
                 forces_ev_per_ang: forces,
                 latent_charges: latent_charges_all[m].take(),
                 n_edges: ws.edge_offsets[m + 1] - ws.edge_offsets[m],
+                stress_ev_per_ang3: items[m].cell_ang.map(|cell| {
+                    let w = virials[m];
+                    let inv_v = 1.0 / cell_volume(cell);
+                    std::array::from_fn(|a| {
+                        std::array::from_fn(|b| 0.5 * (w[a][b] + w[b][a]) * inv_v)
+                    })
+                }),
             });
         }
         Ok(results)
@@ -2433,6 +2487,110 @@ mod pbc_tests {
                     (fc[k] - fg[k]).abs() < 2e-3,
                     "GPU vs CPU PBC force mismatch: {fc:?} vs {fg:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn orb_v3_omat_pbc_analytical_stress_matches_finite_difference_strain() {
+        let Some(entry) = find_catalog("orb-v3-conservative-20-omat") else {
+            return;
+        };
+        let Some(path) = entry.installed_path().filter(|p| p.is_file()) else {
+            return;
+        };
+        let weights = OrbWeights::load(&path).expect("load orb-v3-omat weights");
+        let cpu = OrbModel::from_device(weights.clone(), ComputeDevice::Cpu, 2, MemoryMode::Fast);
+        let gpu = OrbModel::from_device(weights, ComputeDevice::Auto, 2, MemoryMode::Fast);
+
+        // Displaced CsPbI3 perovskite in fractional coordinates (ties broken so the
+        // k-nearest-neighbour graph is stable under ±1e-4 strain).
+        let numbers = [55u8, 82, 53, 53, 53];
+        let frac = [
+            [0.008, 0.003, -0.005],
+            [0.513, 0.494, 0.503],
+            [0.5, 0.502, 0.006],
+            [0.497, 0.004, 0.5],
+            [0.007, 0.5, 0.493],
+        ];
+        let a = 6.05; // compressed from ~6.4 Å, so the cell is under clear pressure
+        let cubic = [[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]];
+        let triclinic = [[6.3, 0.0, 0.0], [0.85, 6.2, 0.0], [0.45, -0.38, 6.4]];
+        let cart = |cell: [[f64; 3]; 3]| -> Vec<[f64; 3]> {
+            frac.iter()
+                .map(|f| std::array::from_fn(|b| (0..3).map(|k| f[k] * cell[k][b]).sum()))
+                .collect()
+        };
+        // Row-vector homogeneous deformation x' = x (I + D).
+        let deform = |rows: &[[f64; 3]], d: [[f64; 3]; 3]| -> Vec<[f64; 3]> {
+            rows.iter()
+                .map(|x| {
+                    std::array::from_fn(|b| x[b] + (0..3).map(|k| x[k] * d[k][b]).sum::<f64>())
+                })
+                .collect()
+        };
+
+        let eps = 1e-4;
+        for (label, cell) in [("cubic", cubic), ("triclinic", triclinic)] {
+            let pos = cart(cell);
+            let out = cpu
+                .evaluate_periodic(&numbers, &pos, cell, 0.0, 1.0)
+                .expect("PBC eval");
+            let stress = out.stress_ev_per_ang3.expect("periodic stress");
+            let volume = cell_volume(cell);
+            for (i, j) in [(0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1)] {
+                let energy = |sign: f64| {
+                    let mut d = [[0.0; 3]; 3];
+                    if i == j {
+                        d[i][i] = sign * eps;
+                    } else {
+                        d[i][j] = sign * 0.5 * eps;
+                        d[j][i] = sign * 0.5 * eps;
+                    }
+                    let strained: [[f64; 3]; 3] =
+                        deform(&cell, d).try_into().expect("3 lattice rows");
+                    cpu.evaluate_periodic_energy_only(
+                        &numbers,
+                        &deform(&pos, d),
+                        strained,
+                        0.0,
+                        1.0,
+                    )
+                    .expect("strained eval")
+                    .energy_ev
+                };
+                let fd = (energy(1.0) - energy(-1.0)) / (2.0 * eps * volume);
+                assert!(
+                    (stress[i][j] - fd).abs() < 2e-4,
+                    "{label} σ[{i}][{j}] analytical {:.6} vs FD {fd:.6} eV/Å³",
+                    stress[i][j]
+                );
+            }
+            if label == "cubic" {
+                let p = out.pressure_gpa().expect("pressure");
+                assert!(
+                    p > 0.5,
+                    "compressed CsPbI3 should be under pressure, got {p} GPa"
+                );
+            }
+
+            // Molecular evaluations and energy-only evaluations carry no stress.
+            assert!(
+                cpu.evaluate_periodic_energy_only(&numbers, &pos, cell, 0.0, 1.0)
+                    .unwrap()
+                    .stress_ev_per_ang3
+                    .is_none()
+            );
+
+            let gpu_stress = gpu
+                .evaluate_periodic(&numbers, &pos, cell, 0.0, 1.0)
+                .expect("GPU PBC eval")
+                .stress_ev_per_ang3
+                .expect("GPU periodic stress");
+            for (rc, rg) in stress.iter().zip(&gpu_stress) {
+                for (c, g) in rc.iter().zip(rg) {
+                    assert!((c - g).abs() < 1e-3, "{label} GPU vs CPU stress {c} vs {g}");
+                }
             }
         }
     }
@@ -2649,6 +2807,7 @@ mod dipole_fd_tests {
             forces_ev_per_ang: forces,
             latent_charges: charges,
             n_edges: 0,
+            stress_ev_per_ang3: None,
         }
     }
 
