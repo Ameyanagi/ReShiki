@@ -2,7 +2,7 @@
  "format": "reshiki-piece",
  "format_version": 0,
  "id": "reshiki/beaker",
- "revision": 1,
+ "revision": 2,
  "family": "beaker",
  "variant": {},
  "names": {
@@ -12,7 +12,10 @@
  "category": "vessel",
  "keywords": [
   "beaker",
-  "other"
+  "other",
+  "low form",
+  "Griffin",
+  "pouring spout"
  ],
  "credits": {
   "author": "ReShiki"
@@ -20,46 +23,40 @@
  "units": "mm",
  "shapes": [
   {
+   "id": "body",
    "layer": "body",
    "material": "glass",
    "role": "glass",
-   "id": "shape-1",
-   "path": "M-30 -3Q-26 -2 -25 2L-25 66A4 4 0 0 0 -21 70L21 70A4 4 0 0 0 25 66L25 0Q26 -2 27 -2L27 0L-28 0Z"
+   "path": "M-33 -4Q-26 -4 -21 -2H25Q28 -2 27 1L25 4V64Q25 70 19 70H-19Q-25 70 -25 64V9Q-25 4 -33 -2Z"
   },
   {
+   "id": "pouring-lip",
    "layer": "body",
-   "material": "glass",
+   "material": "ink",
    "role": "detail",
-   "id": "shape-2",
-   "path": "M13 18L19 18"
+   "path": "M-32 -3Q-23 4 -16 3H25"
   },
   {
+   "id": "graduations",
    "layer": "body",
-   "material": "glass",
+   "material": "ink",
    "role": "detail",
-   "id": "shape-3",
-   "path": "M13 28L19 28"
+   "path": "M9 15H20M14 20H20M9 25H20M14 30H20M9 35H20M14 40H20M9 45H20M14 50H20M9 55H20"
   },
   {
+   "id": "base",
    "layer": "body",
-   "material": "glass",
+   "material": "ink",
    "role": "detail",
-   "id": "shape-4",
-   "path": "M13 38L19 38"
+   "path": "M-24 64Q0 67 24 64"
   },
   {
+   "id": "inside-wall",
    "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-5",
-   "path": "M13 48L19 48"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "detail",
-   "id": "shape-6",
-   "path": "M13 58L19 58"
+   "material": "ink",
+   "role": "fine",
+   "path": "M-22 12V59Q-22 63 -18 63M22 53V60Q22 63 18 63",
+   "detail": "full"
   }
  ],
  "params": [
@@ -89,7 +86,7 @@
  "liquids": [
   {
    "id": "body",
-   "region": "M -23.7 0 L -23.7 64.7 L -23.67809 65.11811 L -23.61259 65.53165 L -23.50423 65.93607 L -23.35418 66.32695 L -23.1641 66.7 L -22.93607 67.05114 L -22.67258 67.37652 L -22.37652 67.67258 L -22.05114 67.93607 L -21.7 68.1641 L -21.32695 68.35418 L -20.93607 68.50423 L -20.53165 68.61259 L -20.11811 68.67809 L -19.7 68.7 L 19.7 68.7 L 20.11811 68.67809 L 20.53165 68.61259 L 20.93607 68.50423 L 21.32695 68.35418 L 21.7 68.1641 L 22.05114 67.93607 L 22.37652 67.67258 L 22.67258 67.37652 L 22.93607 67.05114 L 23.1641 66.7 L 23.35418 66.32695 L 23.50423 65.93607 L 23.61259 65.53165 L 23.67809 65.11811 L 23.7 64.7 L 23.7 0 Z"
+   "region": "M-23.6 4H23.6V63Q0 66 -23.6 63Z"
   }
  ]
 }

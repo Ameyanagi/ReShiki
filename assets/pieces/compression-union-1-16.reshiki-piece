@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-1-16",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-union",
   "variant": {
     "connection": "1/16 in compression",
@@ -124,7 +124,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fine",
-      "path": "M-7.516 4L-7.516 -4M-11.484 4L-11.484 2.08M-11.484 -2.08L-11.484 -4",
+      "path": "M-11.484 -2L-7.516 -2M-11.484 2L-7.516 2",
       "when": {
         "view": [
           "exterior"
@@ -244,7 +244,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fine",
-      "path": "M7.516 -4L7.516 4M11.484 -4L11.484 -2.08M11.484 2.08L11.484 4",
+      "path": "M7.516 -2L11.484 -2M7.516 2L11.484 2",
       "when": {
         "view": [
           "exterior"
@@ -403,6 +403,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-11.484 2L-7.516 2L-7.516 4L-11.484 4ZM7.516 2L11.484 2L11.484 4L7.516 4Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

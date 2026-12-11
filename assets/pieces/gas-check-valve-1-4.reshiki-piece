@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-check-valve-1-4",
-  "revision": 2,
+  "revision": 3,
   "family": "gas-check-valve",
   "variant": {
     "connection": "1/4 in compression"
@@ -121,8 +121,8 @@
       "id": "inlet-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-18 7.6 L-18 -7.6 M-24.5 7.6 L-24.5 3.9 M-24.5 -3.9 L-24.5 -7.6",
+      "role": "fine",
+      "path": "M-24.5 -3.8L-18 -3.8M-24.5 3.8L-18 3.8",
       "when": {
         "view": [
           "exterior"
@@ -253,8 +253,8 @@
       "id": "outlet-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M18 -7.6 L18 7.6 M24.5 -7.6 L24.5 -3.9 M24.5 3.9 L24.5 7.6",
+      "role": "fine",
+      "path": "M18 -3.8L24.5 -3.8M18 3.8L24.5 3.8",
       "when": {
         "view": [
           "exterior"
@@ -386,7 +386,7 @@
       "layer": "front",
       "material": "ink",
       "role": "detail",
-      "path": "M-11.8 -8.2L-11.8 8.2M10.6 -8.2L10.6 8.2M12.2 -6.9L12.2 6.9",
+      "path": "M-11 -8V8M10.6 -8V8M-11 5.6H10.6",
       "depth": 3,
       "when": {
         "view": [
@@ -497,7 +497,7 @@
       "layer": "front",
       "material": "ink",
       "role": "outline",
-      "path": "M-6 0L5.5 0",
+      "path": "M-8 0H3",
       "depth": 6,
       "when": {
         "view": [
@@ -510,7 +510,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fill",
-      "path": "M5.5 0L1.8 -1.7L1.8 1.7Z",
+      "path": "M8 0L1 -3.6V3.6Z",
       "depth": 6,
       "when": {
         "view": [
@@ -541,6 +541,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-24.5 3.8L-18 3.8L-18 7.6L-24.5 7.6ZM18 3.8L24.5 3.8L24.5 7.6L18 7.6Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

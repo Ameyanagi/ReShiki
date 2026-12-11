@@ -1370,7 +1370,7 @@ fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out
     let gas = |id: &str| gas_line(&builtin::find(id).unwrap());
     let gas_count = builtin::catalogue().iter().filter(|d| gas_line(d)).count();
     let glassware_count = builtin::catalogue().len() - gas_count;
-    assert_eq!((glassware_count, gas_count), (190, 103));
+    assert_eq!((glassware_count, gas_count), (195, 103));
     for d in builtin::catalogue()
         .iter()
         .filter(|d| d.family == "compression-bulkhead-union-bored-through")
@@ -1393,6 +1393,11 @@ fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out
     for id in [
         "reshiki/rbf-100-15",
         "reshiki/liebig-29",
+        "reshiki/flat-bottom-flask-250-15",
+        "reshiki/filter-funnel-75",
+        "reshiki/reagent-bottle-250-29",
+        "reshiki/crystallizing-dish-100",
+        "reshiki/watch-glass-90",
         "reshiki/hose-7",
         "reshiki/stir-bar",
         "reshiki/jy-storage-flask-25",

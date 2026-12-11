@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-reducing-union-6-mm-1-4",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-reducing-union",
   "variant": {
     "connection": "6 mm × 1/4 in compression",
@@ -128,8 +128,8 @@
       "id": "left-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-8.71 7.4L-8.71 -7.4M-14.79 7.4L-14.79 3.848M-14.79 -3.848L-14.79 -7.4",
+      "role": "fine",
+      "path": "M-14.79 -3.7L-8.71 -3.7M-14.79 3.7L-8.71 3.7",
       "when": {
         "view": [
           "exterior"
@@ -248,8 +248,8 @@
       "id": "right-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M8.8 -7.6L8.8 7.6M15.2 -7.6L15.2 -3.952M15.2 3.952L15.2 7.6",
+      "role": "fine",
+      "path": "M8.8 -3.8L15.2 -3.8M8.8 3.8L15.2 3.8",
       "when": {
         "view": [
           "exterior"
@@ -408,6 +408,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-14.79 3.7L-8.71 3.7L-8.71 7.4L-14.79 7.4ZM8.8 3.8L15.2 3.8L15.2 7.6L8.8 7.6Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

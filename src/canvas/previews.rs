@@ -180,6 +180,24 @@ pub(crate) fn equipment_thumbnail_camera(
     }
 }
 
+/// Use the same screen weight on a tiny fitting and a tall condenser.
+/// Scale all pens together so a glass outline (half covered by its fill)
+/// still matches a solid outline, and fine graduations stay lighter.
+fn equipment_card_strokes(prims: &mut [reshiki::scene::Primitive], zoom: f32) {
+    use reshiki::scene::Primitive;
+    // 0.6 pt outlines become 1.5 logical pixels.
+    let scale = 2.5 * reshiki::style::DEFAULT.points_per_world() / zoom;
+    for p in prims {
+        let mut path = p;
+        while let Primitive::Opacity { primitive, .. } = path {
+            path = primitive;
+        }
+        if let Primitive::Path { style, .. } = path {
+            style.width_pt *= scale;
+        }
+    }
+}
+
 impl<Message> canvas::Program<Message> for EquipmentThumbnail<'_> {
     type State = PreviewState;
     fn draw(
@@ -194,9 +212,10 @@ impl<Message> canvas::Program<Message> for EquipmentThumbnail<'_> {
             let mut frame =
                 layered::Frame::new(renderer, bounds.size()).with_canvas(self.0.canvas_theme);
             frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::WHITE);
-            let prims = equipment_card_primitives(self.0);
+            let mut prims = equipment_card_primitives(self.0);
             let camera = equipment_thumbnail_camera(&prims, bounds);
-            draw_primitives(&mut frame, &prims, camera, bounds, 0.8);
+            equipment_card_strokes(&mut prims, camera.zoom);
+            draw_primitives(&mut frame, &prims, camera, bounds, 0.);
             frame.finish()
         })
     }
@@ -1777,6 +1796,40 @@ mod equipment_thumbnail_tests {
     fn aspect(prims: &[reshiki::scene::Primitive]) -> (f32, f32) {
         let (lo, hi) = super::tight_card_bounds(prims);
         ((hi.x - lo.x).max(0.01), (hi.y - lo.y).max(0.01))
+    }
+
+    #[test]
+    fn card_pens_match_across_scales_without_changing_the_placed_drawing() {
+        use reshiki::scene::Primitive;
+
+        let bounds = Rectangle::new(iced::Point::ORIGIN, Size::new(76., 92.));
+        for id in [
+            "reshiki/keck-clip-10",
+            "reshiki/beaker",
+            "reshiki/liebig-29",
+        ] {
+            let doc = piece_doc(id);
+            let before = reshiki::scene::svg(&doc);
+            let mut card = equipment_card_primitives(&doc);
+            let camera = equipment_thumbnail_camera(&card, bounds);
+            super::equipment_card_strokes(&mut card, camera.zoom);
+            let mut outlines = 0;
+            for p in card {
+                if let Primitive::Path { style, .. } = p {
+                    let width = style.width() * camera.zoom;
+                    // Glass fills cover the inner half of their outline.
+                    if width > 1.1 {
+                        outlines += 1;
+                        assert!(
+                            (width - 1.5).abs() < 0.01 || (width - 3.).abs() < 0.01,
+                            "{id}"
+                        );
+                    }
+                }
+            }
+            assert!(outlines > 0, "{id}");
+            assert_eq!(reshiki::scene::svg(&doc), before);
+        }
     }
 
     #[test]

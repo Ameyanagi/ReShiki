@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-cap-6-mm",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-cap",
   "variant": {
     "connection": "6 mm compression",
@@ -122,8 +122,8 @@
       "id": "tube-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-3.21 7.4L-3.21 -7.4M-9.29 7.4L-9.29 3.848M-9.29 -3.848L-9.29 -7.4",
+      "role": "fine",
+      "path": "M-9.29 -3.7L-3.21 -3.7M-9.29 3.7L-3.21 3.7",
       "when": {
         "view": [
           "exterior"
@@ -248,6 +248,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-9.29 3.7L-3.21 3.7L-3.21 7.4L-9.29 7.4Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

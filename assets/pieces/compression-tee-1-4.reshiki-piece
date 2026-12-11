@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-tee-1-4",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-tee",
   "variant": {
     "connection": "1/4 in compression",
@@ -148,8 +148,8 @@
       "id": "left-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-18.5 7.6L-18.5 -7.6M-25 7.6L-25 3.9M-25 -3.9L-25 -7.6",
+      "role": "fine",
+      "path": "M-25 -3.8L-18.5 -3.8M-25 3.8L-18.5 3.8",
       "when": {
         "view": [
           "exterior"
@@ -276,8 +276,8 @@
       "id": "right-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M18.5 -7.6L18.5 7.6M25 -7.6L25 -3.9M25 3.9L25 7.6",
+      "role": "fine",
+      "path": "M18.5 -3.8L25 -3.8M18.5 3.8L25 3.8",
       "when": {
         "view": [
           "exterior"
@@ -404,8 +404,8 @@
       "id": "branch-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M7.6 18.5L-7.6 18.5M7.6 25L3.9 25M-3.9 25L-7.6 25",
+      "role": "fine",
+      "path": "M-3.8 18.5L-3.8 25M3.8 18.5L3.8 25",
       "when": {
         "view": [
           "exterior"
@@ -559,6 +559,24 @@
         ]
       },
       "depth": 6
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-25 3.8L-18.5 3.8L-18.5 7.6L-25 7.6ZM18.5 3.8L25 3.8L25 7.6L18.5 7.6ZM3.8 18.5L3.8 25L7.6 25L7.6 18.5Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [

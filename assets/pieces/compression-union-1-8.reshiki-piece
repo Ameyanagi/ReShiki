@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-1-8",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-union",
   "variant": {
     "connection": "1/8 in compression",
@@ -123,8 +123,8 @@
       "id": "left-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-11.24 5.6L-11.24 -5.6M-16.36 5.6L-16.36 2.912M-16.36 -2.912L-16.36 -5.6",
+      "role": "fine",
+      "path": "M-16.36 -2.8L-11.24 -2.8M-16.36 2.8L-11.24 2.8",
       "when": {
         "view": [
           "exterior"
@@ -243,8 +243,8 @@
       "id": "right-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M11.24 -5.6L11.24 5.6M16.36 -5.6L16.36 -2.912M16.36 2.912L16.36 5.6",
+      "role": "fine",
+      "path": "M11.24 -2.8L16.36 -2.8M11.24 2.8L16.36 2.8",
       "when": {
         "view": [
           "exterior"
@@ -403,6 +403,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-16.36 2.8L-11.24 2.8L-11.24 5.6L-16.36 5.6ZM11.24 2.8L16.36 2.8L16.36 5.6L11.24 5.6Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

@@ -492,8 +492,9 @@ pub fn matches(d: &Definition, query: &str) -> bool {
         .all(|word| fields.iter().any(|field| field.contains(word)))
 }
 
-/// A card in the Equipment browser: a portrait drawing over its name.
-const CARD_WIDTH: f32 = 84.;
+// Three portrait cards fit in the inspector with room for the scrollbar.
+const CARD_WIDTH: f32 = 88.;
+const CARD_INSET: f32 = 6.;
 const CARD_PREVIEW: f32 = 92.;
 
 /// Compression, NPT and work-tube parts, and through-bore holders (tube
@@ -1558,30 +1559,43 @@ impl App {
             let shown = (sizes.iter().copied().find(|e| is_armed(e)))
                 .or_else(|| closest(sizes, &wanted))?;
             let on = sizes.iter().any(|e| is_armed(e));
+            let caption = label(shown);
             let preview: Element<'_, Message> =
                 canvas(crate::canvas::EquipmentThumbnail(shown.thumbnail(theme)))
-                    .width(CARD_WIDTH - 8.)
+                    .width(CARD_WIDTH - 2. * CARD_INSET)
                     .height(CARD_PREVIEW)
                     .into();
             Some(
                 hover_hint(
                     reshiki::accessibility::button(
                         format!("equipment-{}", shown.key),
-                        label(shown),
+                        caption.clone(),
                         column![
                             preview,
-                            text(label(shown))
-                                .size(11)
-                                .center()
-                                .width(Length::Fill)
-                                .height(44),
+                            // Reserve three lines, but allow longer library names to wrap.
+                            row![
+                                iced::widget::Space::new().height(39),
+                                text(caption)
+                                    .size(11)
+                                    .align_x(Alignment::Center)
+                                    .line_height(1.15)
+                                    .width(Length::Fill),
+                            ],
                         ]
-                        .spacing(2),
+                        .spacing(6),
                     )
                     .checked(on)
-                    .padding(4)
+                    .padding(CARD_INSET)
                     .width(CARD_WIDTH)
-                    .style(control(on))
+                    .style(move |theme, status| {
+                        let mut style = control(on)(theme, status);
+                        if !on {
+                            let colors = crate::appearance::panel_colors(theme);
+                            style.background.get_or_insert(colors.card.into());
+                            style.border.color = colors.border;
+                        }
+                        style
+                    })
                     .on_press(Message::Equipment(Action::Arm(shown.key.clone()))),
                     named(&shown.definition),
                     tooltip::Position::Bottom,
@@ -1589,7 +1603,7 @@ impl App {
                 .into(),
             )
         });
-        body = body.push(row(cards).spacing(6).wrap().vertical_spacing(6));
+        body = body.push(row(cards).spacing(8).wrap().vertical_spacing(8));
         if families.is_empty() {
             body = body.push(
                 text("No matching equipment. Try another search, category or library.")

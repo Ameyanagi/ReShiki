@@ -1,0 +1,96 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/filter-funnel-75",
+  "revision": 1,
+  "family": "filter-funnel",
+  "variant": {
+    "diameter": "75 mm"
+  },
+  "names": {
+    "en": "Glass filter funnel, 75 mm",
+    "ja": "ガラスろうと 75 mm"
+  },
+  "category": "filtration",
+  "keywords": [
+    "gravity filtration",
+    "conical funnel",
+    "漏斗",
+    "ロート"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "body",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-37.5 -62H37.5Q39 -62 38 -60L6 -5Q4 -2 4 2V65L-4 71V2Q-4 -2 -6 -5L-38 -60Q-39 -62 -37.5 -62Z"
+    },
+    {
+      "id": "rolled-rim",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-37 -58H37"
+    },
+    {
+      "id": "inner-cone",
+      "layer": "inner",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-31 -54L-3 -5Q-2 0 -2 4V66M31 -54L3 -5Q2 0 2 4V63",
+      "detail": "full",
+      "depth": -1
+    }
+  ],
+  "joints": [
+    {
+      "id": "stem",
+      "kind": "plug",
+      "family": "stopper",
+      "gender": "M",
+      "size_mm": 8,
+      "at": [
+        0,
+        18
+      ],
+      "dir": [
+        0,
+        1
+      ]
+    }
+  ],
+  "holds": [
+    {
+      "id": "neck-grip",
+      "kind": "grip",
+      "diameter_mm": 8,
+      "from": [
+        0,
+        4
+      ],
+      "to": [
+        0,
+        15
+      ]
+    },
+    {
+      "id": "ring-seat",
+      "kind": "grip",
+      "diameter_mm": 63.4,
+      "from": [
+        0,
+        -49.37
+      ],
+      "to": [
+        0,
+        -48.97
+      ]
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/filter-flask",
-  "revision": 2,
+  "revision": 3,
   "family": "filter-flask",
   "variant": {},
   "names": {
@@ -12,7 +12,11 @@
   "category": "filtration",
   "keywords": [
     "filter flask",
-    "filtration"
+    "filtration",
+    "Büchner flask",
+    "Kitasato",
+    "vacuum flask",
+    "suction flask"
   ],
   "credits": {
     "author": "ReShiki"
@@ -20,18 +24,11 @@
   "units": "mm",
   "shapes": [
     {
+      "id": "body",
       "layer": "body",
       "material": "glass",
       "role": "glass",
-      "id": "shape-1",
-      "path": "M-20.5 -6L20.5 -6A2.5 2.5 0 0 1 23 -3.5L23 -0.5A2.5 2.5 0 0 1 20.5 2L-20.5 2A2.5 2.5 0 0 1 -23 -0.5L-23 -3.5A2.5 2.5 0 0 1 -20.5 -6Z"
-    },
-    {
-      "layer": "body",
-      "material": "glass",
-      "role": "glass",
-      "id": "shape-2",
-      "path": "M-19 -2L-19 30L-52 160L52 160L19 30L19 -2Z"
+      "path": "M-20 -6H20Q23 -6 23 -3V0Q23 2 19 2V27Q19 33 24 43L54 145Q58 160 43 160H-43Q-58 160 -54 145L-24 43Q-19 33 -19 27V2Q-23 2 -23 0V-3Q-23 -6 -20 -6Z"
     },
     {
       "layer": "body",
@@ -46,6 +43,46 @@
       "role": "glass",
       "id": "shape-5",
       "path": "M24 18L34 18L34 19.3L38.5 18L38.5 19.3L43 18L43 19.2L47 17.8L47 10.2L43 8.8L43 10L38.5 8.7L38.5 10L34 8.7L34 10L24 10Z"
+    },
+    {
+      "id": "rim",
+      "layer": "inner",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-21 2H21",
+      "depth": -1
+    },
+    {
+      "id": "heavy-base",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-54 148Q0 153 54 148"
+    },
+    {
+      "id": "scale",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M10 65H24M17 75H27M10 85H30M22 95H33M10 105H36M27 115H39M10 125H42"
+    },
+    {
+      "id": "barb-bore",
+      "layer": "inner",
+      "material": "ink",
+      "role": "detail",
+      "path": "M16 12H46M16 16H46",
+      "detail": "full",
+      "depth": -1
+    },
+    {
+      "id": "inside-wall",
+      "layer": "inner",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-15 6V27Q-15 33 -20 43L-50 145M15 23V27Q15 33 20 43L50 145",
+      "detail": "full",
+      "depth": -1
     }
   ],
   "joints": [
@@ -122,7 +159,7 @@
   "liquids": [
     {
       "id": "body",
-      "region": "M -16 -2 L -16 30 L -49 157 L 49 157 L 16 30 L 16 -2 Z"
+      "region": "M-15 -2H15V27Q15 33 20 43L50 145Q0 151 -50 145L-20 43Q-15 33 -15 27Z"
     }
   ]
 }

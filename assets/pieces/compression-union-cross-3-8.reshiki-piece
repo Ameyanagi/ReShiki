@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-cross-3-8",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-union-cross",
   "variant": {
     "connection": "3/8 in compression"
@@ -229,8 +229,8 @@
       "id": "right-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M20.58 -9.3L20.58 9.3M28.68 9.3L28.68 5.4125M28.68 -9.3L28.68 -5.4125",
+      "role": "fine",
+      "path": "M20.58 -4.65L28.68 -4.65M20.58 4.65L28.68 4.65",
       "when": {
         "view": [
           "exterior"
@@ -400,8 +400,8 @@
       "id": "down-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M9.3 20.58L-9.3 20.58M-9.3 28.68L-5.4125 28.68M9.3 28.68L5.4125 28.68",
+      "role": "fine",
+      "path": "M-4.65 20.58L-4.65 28.68M4.65 20.58L4.65 28.68",
       "when": {
         "view": [
           "exterior"
@@ -571,8 +571,8 @@
       "id": "left-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-20.58 9.3L-20.58 -9.3M-28.68 -9.3L-28.68 -5.4125M-28.68 9.3L-28.68 5.4125",
+      "role": "fine",
+      "path": "M-28.68 -4.65L-20.58 -4.65M-28.68 4.65L-20.58 4.65",
       "when": {
         "view": [
           "exterior"
@@ -742,8 +742,8 @@
       "id": "up-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-9.3 -20.58L9.3 -20.58M9.3 -28.68L5.4125 -28.68M-9.3 -28.68L-5.4125 -28.68",
+      "role": "fine",
+      "path": "M-4.65 -28.68L-4.65 -20.58M4.65 -28.68L4.65 -20.58",
       "when": {
         "view": [
           "exterior"
@@ -794,6 +794,24 @@
         ]
       },
       "depth": 5
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M20.58 4.65L28.68 4.65L28.68 9.3L20.58 9.3ZM4.65 20.58L4.65 28.68L9.3 28.68L9.3 20.58ZM-28.68 4.65L-20.58 4.65L-20.58 9.3L-28.68 9.3ZM4.65 -28.68L4.65 -20.58L9.3 -20.58L9.3 -28.68Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [

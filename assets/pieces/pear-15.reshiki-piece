@@ -2,7 +2,7 @@
  "format": "reshiki-piece",
  "format_version": 0,
  "id": "reshiki/pear-15",
- "revision": 1,
+ "revision": 2,
  "family": "pear",
  "variant": {
   "joint": "15/25"
@@ -22,25 +22,18 @@
  "units": "mm",
  "shapes": [
   {
+   "id": "pear-body",
    "layer": "body",
    "material": "glass",
    "role": "glass",
-   "id": "shape-1",
-   "path": "M-6.5 -1L6.5 -1C6.5 14 27 23.65 27 52A27 27 0 0 1 -27 52C-27 23.65 -6.5 14 -6.5 -1Z"
+   "path": "M-6.5 -13V-1C-6.5 14 -27 23.65 -27 52A27 27 0 0 0 27 52C27 23.65 6.5 14 6.5 -1V-13Z"
   },
   {
+   "id": "wall",
    "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-2",
-   "path": "M6.5 0L6.5 -13L-6.5 -13L-6.5 0Z"
-  },
-  {
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-3",
-   "path": "M-6.5 -12.2L-6.5 -10L6.5 -10L6.5 -12.2Z"
+   "material": "ink",
+   "role": "fine",
+   "path": "M-14 22L-17 27M-20 33Q-25 45 -23 56"
   }
  ],
  "joints": [

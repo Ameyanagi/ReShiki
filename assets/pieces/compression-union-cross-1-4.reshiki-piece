@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-cross-1-4",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-union-cross",
   "variant": {
     "connection": "1/4 in compression"
@@ -229,8 +229,8 @@
       "id": "right-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M17.025 -7.6L17.025 7.6M25.125 7.6L25.125 3.825M25.125 -7.6L25.125 -3.825",
+      "role": "fine",
+      "path": "M17.025 -3.8L25.125 -3.8M17.025 3.8L25.125 3.8",
       "when": {
         "view": [
           "exterior"
@@ -400,8 +400,8 @@
       "id": "down-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M7.6 17.025L-7.6 17.025M-7.6 25.125L-3.825 25.125M7.6 25.125L3.825 25.125",
+      "role": "fine",
+      "path": "M-3.8 17.025L-3.8 25.125M3.8 17.025L3.8 25.125",
       "when": {
         "view": [
           "exterior"
@@ -571,8 +571,8 @@
       "id": "left-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-17.025 7.6L-17.025 -7.6M-25.125 -7.6L-25.125 -3.825M-25.125 7.6L-25.125 3.825",
+      "role": "fine",
+      "path": "M-25.125 -3.8L-17.025 -3.8M-25.125 3.8L-17.025 3.8",
       "when": {
         "view": [
           "exterior"
@@ -742,8 +742,8 @@
       "id": "up-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-7.6 -17.025L7.6 -17.025M7.6 -25.125L3.825 -25.125M-7.6 -25.125L-3.825 -25.125",
+      "role": "fine",
+      "path": "M-3.8 -25.125L-3.8 -17.025M3.8 -25.125L3.8 -17.025",
       "when": {
         "view": [
           "exterior"
@@ -794,6 +794,24 @@
         ]
       },
       "depth": 5
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M17.025 3.8L25.125 3.8L25.125 7.6L17.025 7.6ZM3.8 17.025L3.8 25.125L7.6 25.125L7.6 17.025ZM-25.125 3.8L-17.025 3.8L-17.025 7.6L-25.125 7.6ZM3.8 -25.125L3.8 -17.025L7.6 -17.025L7.6 -25.125Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [

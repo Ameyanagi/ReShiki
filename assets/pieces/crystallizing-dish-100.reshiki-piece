@@ -1,0 +1,89 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/crystallizing-dish-100",
+  "revision": 1,
+  "family": "crystallizing-dish",
+  "variant": {
+    "diameter": "100 mm"
+  },
+  "names": {
+    "en": "Crystallizing dish, 100 mm",
+    "ja": "結晶皿 100 mm"
+  },
+  "category": "vessel",
+  "keywords": [
+    "crystallising dish",
+    "evaporation",
+    "結晶化"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "body",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-55 -3Q-51 -3 -47 -1Q0 -4 49 -1Q52 -1 50 3V42Q50 50 42 50H-42Q-50 50 -50 42V6Q-50 2 -55 -3Z"
+    },
+    {
+      "id": "rim",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-52 0Q-45 5 0 5Q36 5 50 2"
+    },
+    {
+      "id": "heel",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-49 43Q0 48 49 43"
+    },
+    {
+      "id": "inner-wall",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-46 9V39M46 9V39",
+      "detail": "full"
+    }
+  ],
+  "params": [
+    {
+      "id": "fill",
+      "names": {
+        "en": "Liquid level",
+        "ja": "液面"
+      },
+      "kind": "fill",
+      "liquid": "body",
+      "default": 0
+    },
+    {
+      "id": "liquid_color",
+      "names": {
+        "en": "Liquid colour",
+        "ja": "液の色"
+      },
+      "kind": "color",
+      "liquid": "body",
+      "default": [
+        79,
+        143,
+        208
+      ]
+    }
+  ],
+  "liquids": [
+    {
+      "id": "body",
+      "region": "M-48 5H48V41Q0 46 -48 41Z",
+      "meniscus": "concave"
+    }
+  ]
+}

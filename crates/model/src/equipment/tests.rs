@@ -968,6 +968,34 @@ fn card_mode_uses_flat_joints_and_icon_level_interiors() {
 }
 
 #[test]
+fn measuring_glassware_keeps_dense_scales_off_cards_and_on_the_drawing() {
+    for d in super::builtin::catalogue().iter().filter(|d| {
+        matches!(
+            d.family.as_str(),
+            "burette" | "graduated-cylinder" | "graduated-pipette" | "volumetric-pipette"
+        )
+    }) {
+        let instance = Instance::new(d, Affine::scale(SCALE, [0., 0.]));
+        let plan = |card| {
+            paint_plan(
+                std::slice::from_ref(&instance),
+                Settings {
+                    card,
+                    ..Settings::default()
+                },
+            )
+            .unwrap()
+        };
+        let card = plan(true);
+        let full = plan(false);
+        let points = |paths: &[PlanPath]| paths.iter().map(|p| p.path.len()).sum::<usize>();
+        assert!(points(&card) < points(&full), "{}", d.id);
+        assert!(card.iter().any(|p| p.pass == Pass::Glass), "{}", d.id);
+        assert!(card.iter().any(|p| p.material == Material::Ink), "{}", d.id);
+    }
+}
+
+#[test]
 fn drip_tip_extends_unseated_cone_and_rejects_sockets() {
     let dimroth = super::builtin::find("reshiki/dimroth-15").unwrap();
     let mut inst = Instance::new(&dimroth, Affine::scale(SCALE, [0., 0.]));

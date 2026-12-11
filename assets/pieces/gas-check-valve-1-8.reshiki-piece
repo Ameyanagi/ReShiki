@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-check-valve-1-8",
-  "revision": 2,
+  "revision": 3,
   "family": "gas-check-valve",
   "variant": {
     "connection": "1/8 in compression"
@@ -121,8 +121,8 @@
       "id": "inlet-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-14.4 6.08 L-14.4 -6.08 M-19.6 6.08 L-19.6 3.12 M-19.6 -3.12 L-19.6 -6.08",
+      "role": "fine",
+      "path": "M-19.6 -3.04L-14.4 -3.04M-19.6 3.04L-14.4 3.04",
       "when": {
         "view": [
           "exterior"
@@ -253,8 +253,8 @@
       "id": "outlet-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M14.4 -6.08 L14.4 6.08 M19.6 -6.08 L19.6 -3.12 M19.6 3.12 L19.6 6.08",
+      "role": "fine",
+      "path": "M14.4 -3.04L19.6 -3.04M14.4 3.04L19.6 3.04",
       "when": {
         "view": [
           "exterior"
@@ -386,7 +386,7 @@
       "layer": "front",
       "material": "ink",
       "role": "detail",
-      "path": "M-9.44 -6.56L-9.44 6.56M8.48 -6.56L8.48 6.56M9.76 -5.52L9.76 5.52",
+      "path": "M-8.8 -6.4V6.4M8.48 -6.4V6.4M-8.8 4.48H8.48",
       "depth": 3,
       "when": {
         "view": [
@@ -497,7 +497,7 @@
       "layer": "front",
       "material": "ink",
       "role": "outline",
-      "path": "M-4.8 0L4.4 0",
+      "path": "M-6.4 0H2.4",
       "depth": 6,
       "when": {
         "view": [
@@ -510,7 +510,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fill",
-      "path": "M4.4 0L1.44 -1.36L1.44 1.36Z",
+      "path": "M6.4 0L0.8 -2.88V2.88Z",
       "depth": 6,
       "when": {
         "view": [
@@ -541,6 +541,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-19.6 3.04L-14.4 3.04L-14.4 6.08L-19.6 6.08ZM14.4 3.04L19.6 3.04L19.6 6.08L14.4 6.08Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

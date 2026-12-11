@@ -1,0 +1,123 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/reagent-bottle-250-29",
+  "revision": 1,
+  "family": "reagent-bottle",
+  "variant": {
+    "volume_ml": "250",
+    "joint": "29/42"
+  },
+  "names": {
+    "en": "Reagent bottle, 250 mL",
+    "ja": "試薬瓶 250 mL"
+  },
+  "category": "vessel",
+  "keywords": [
+    "storage",
+    "stock bottle",
+    "ground glass",
+    "試薬びん"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "body",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-13 -16V-7C-13 2 -32 0 -32 17V88Q-32 96 -24 96H24Q32 96 32 88V17C32 0 13 2 13 -7V-16Z"
+    },
+    {
+      "id": "heel",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-31 87Q0 91 31 87"
+    },
+    {
+      "id": "writing-panel",
+      "layer": "body",
+      "material": "frosted",
+      "role": "detail",
+      "path": "M-19 31H19V66H-19Z"
+    },
+    {
+      "id": "shoulder",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-28 27V18Q-28 10 -20 7M28 27V18Q28 10 20 7",
+      "detail": "full"
+    }
+  ],
+  "joints": [
+    {
+      "id": "neck",
+      "kind": "taper",
+      "gender": "F",
+      "size": "29/42",
+      "at": [
+        0,
+        -61
+      ],
+      "dir": [
+        0,
+        -1
+      ],
+      "draw": "standard"
+    }
+  ],
+  "holds": [
+    {
+      "id": "neck-grip",
+      "kind": "grip",
+      "diameter_mm": 26,
+      "from": [
+        0,
+        -8
+      ],
+      "to": [
+        0,
+        -15
+      ]
+    }
+  ],
+  "params": [
+    {
+      "id": "fill",
+      "names": {
+        "en": "Liquid level",
+        "ja": "液面"
+      },
+      "kind": "fill",
+      "liquid": "body",
+      "default": 0
+    },
+    {
+      "id": "liquid_color",
+      "names": {
+        "en": "Liquid colour",
+        "ja": "液の色"
+      },
+      "kind": "color",
+      "liquid": "body",
+      "default": [
+        79,
+        143,
+        208
+      ]
+    }
+  ],
+  "liquids": [
+    {
+      "id": "body",
+      "region": "M-11 -15V-7C-11 4 -30 2 -30 17V86Q0 90 30 86V17C30 2 11 4 11 -7V-15Z",
+      "meniscus": "concave"
+    }
+  ]
+}

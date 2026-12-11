@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-tee-1-16",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-tee",
   "variant": {
     "connection": "1/16 in compression",
@@ -124,7 +124,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fine",
-      "path": "M-12.716 4L-12.716 -4M-16.684 4L-16.684 2.08M-16.684 -2.08L-16.684 -4",
+      "path": "M-16.684 -2L-12.716 -2M-16.684 2L-12.716 2",
       "when": {
         "view": [
           "exterior"
@@ -244,7 +244,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fine",
-      "path": "M12.716 -4L12.716 4M16.684 -4L16.684 -2.08M16.684 2.08L16.684 4",
+      "path": "M12.716 -2L16.684 -2M12.716 2L16.684 2",
       "when": {
         "view": [
           "exterior"
@@ -364,7 +364,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fine",
-      "path": "M4 12.716L-4 12.716M4 16.684L2.08 16.684M-2.08 16.684L-4 16.684",
+      "path": "M-2 12.716L-2 16.684M2 12.716L2 16.684",
       "when": {
         "view": [
           "exterior"
@@ -557,6 +557,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-16.684 2L-12.716 2L-12.716 4L-16.684 4ZM12.716 2L16.684 2L16.684 4L12.716 4ZM2 12.716L2 16.684L4 16.684L4 12.716Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

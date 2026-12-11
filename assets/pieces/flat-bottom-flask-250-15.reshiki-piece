@@ -1,0 +1,131 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/flat-bottom-flask-250-15",
+  "revision": 1,
+  "family": "flat-bottom-flask",
+  "variant": {
+    "volume_ml": "250",
+    "joint": "15/25"
+  },
+  "names": {
+    "en": "Flat-bottom flask, 250 mL",
+    "ja": "平底フラスコ 250 mL"
+  },
+  "category": "flask",
+  "keywords": [
+    "Florence",
+    "boiling flask",
+    "flat bottom",
+    "平底"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "body",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-6.5 -60V-44C-6.5 -38 -10 -37 -16 -34C-31 -27 -41 -14 -41 3C-41 18 -33 30 -22 36Q-19 38 -15 38H15Q19 38 22 36C33 30 41 18 41 3C41 -14 31 -27 16 -34C10 -37 6.5 -38 6.5 -44V-60Z"
+    },
+    {
+      "id": "foot",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-22 35Q0 32 22 35"
+    },
+    {
+      "id": "inner-wall",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-35 14Q-40 -3 -30 -17M-27 -21L-24 -24",
+      "detail": "full"
+    }
+  ],
+  "joints": [
+    {
+      "id": "neck",
+      "kind": "taper",
+      "gender": "F",
+      "size": "15/25",
+      "at": [
+        0,
+        -88
+      ],
+      "dir": [
+        0,
+        -1
+      ],
+      "draw": "standard"
+    },
+    {
+      "id": "stir",
+      "kind": "plug",
+      "family": "stir",
+      "gender": "F",
+      "size_mm": 24,
+      "at": [
+        0,
+        32
+      ],
+      "dir": [
+        0,
+        -1
+      ]
+    }
+  ],
+  "holds": [
+    {
+      "id": "neck-grip",
+      "kind": "grip",
+      "diameter_mm": 13,
+      "from": [
+        0,
+        -45
+      ],
+      "to": [
+        0,
+        -58
+      ]
+    }
+  ],
+  "params": [
+    {
+      "id": "fill",
+      "names": {
+        "en": "Liquid level",
+        "ja": "液面"
+      },
+      "kind": "fill",
+      "liquid": "body",
+      "default": 0
+    },
+    {
+      "id": "liquid_color",
+      "names": {
+        "en": "Liquid colour",
+        "ja": "液の色"
+      },
+      "kind": "color",
+      "liquid": "body",
+      "default": [
+        79,
+        143,
+        208
+      ]
+    }
+  ],
+  "liquids": [
+    {
+      "id": "body",
+      "region": "M-5 -59V-44C-5 -37 -9 -36 -15 -33C-30 -26 -39.5 -13 -39.5 3C-39.5 17 -32 28 -20 34Q0 31 20 34C32 28 39.5 17 39.5 3C39.5 -13 30 -26 15 -33C9 -36 5 -37 5 -44V-59Z",
+      "meniscus": "concave"
+    }
+  ]
+}

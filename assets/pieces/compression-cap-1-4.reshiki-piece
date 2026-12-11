@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-cap-1-4",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-cap",
   "variant": {
     "connection": "1/4 in compression",
@@ -148,8 +148,8 @@
       "id": "tube-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-2.5 7.6L-2.5 -7.6M-9 7.6L-9 3.9M-9 -3.9L-9 -7.6",
+      "role": "fine",
+      "path": "M-9 -3.8L-2.5 -3.8M-9 3.8L-2.5 3.8",
       "when": {
         "view": [
           "exterior"
@@ -251,6 +251,24 @@
         ]
       },
       "depth": 6
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-9 3.8L-2.5 3.8L-2.5 7.6L-9 7.6Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [

@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-cross-1-2",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-union-cross",
   "variant": {
     "connection": "1/2 in compression"
@@ -229,8 +229,8 @@
       "id": "right-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M26.17 -11.3L26.17 11.3M34.27 11.3L34.27 7M34.27 -11.3L34.27 -7",
+      "role": "fine",
+      "path": "M26.17 -5.65L34.27 -5.65M26.17 5.65L34.27 5.65",
       "when": {
         "view": [
           "exterior"
@@ -400,8 +400,8 @@
       "id": "down-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M11.3 26.17L-11.3 26.17M-11.3 34.27L-7 34.27M11.3 34.27L7 34.27",
+      "role": "fine",
+      "path": "M-5.65 26.17L-5.65 34.27M5.65 26.17L5.65 34.27",
       "when": {
         "view": [
           "exterior"
@@ -571,8 +571,8 @@
       "id": "left-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-26.17 11.3L-26.17 -11.3M-34.27 -11.3L-34.27 -7M-34.27 11.3L-34.27 7",
+      "role": "fine",
+      "path": "M-34.27 -5.65L-26.17 -5.65M-34.27 5.65L-26.17 5.65",
       "when": {
         "view": [
           "exterior"
@@ -742,8 +742,8 @@
       "id": "up-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-11.3 -26.17L11.3 -26.17M11.3 -34.27L7 -34.27M-11.3 -34.27L-7 -34.27",
+      "role": "fine",
+      "path": "M-5.65 -34.27L-5.65 -26.17M5.65 -34.27L5.65 -26.17",
       "when": {
         "view": [
           "exterior"
@@ -794,6 +794,24 @@
         ]
       },
       "depth": 5
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M26.17 5.65L34.27 5.65L34.27 11.3L26.17 11.3ZM5.65 26.17L5.65 34.27L11.3 34.27L11.3 26.17ZM-34.27 5.65L-26.17 5.65L-26.17 11.3L-34.27 11.3ZM5.65 -34.27L5.65 -26.17L11.3 -26.17L11.3 -34.27Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [

@@ -2,7 +2,7 @@
  "format": "reshiki-piece",
  "format_version": 0,
  "id": "reshiki/erlenmeyer",
- "revision": 1,
+ "revision": 2,
  "family": "erlenmeyer",
  "variant": {},
  "names": {
@@ -12,7 +12,9 @@
  "category": "vessel",
  "keywords": [
   "erlenmeyer",
-  "other"
+  "other",
+  "conical flask",
+  "graduated"
  ],
  "credits": {
   "author": "ReShiki"
@@ -20,18 +22,40 @@
  "units": "mm",
  "shapes": [
   {
+   "id": "body",
    "layer": "body",
    "material": "glass",
    "role": "glass",
-   "id": "shape-1",
-   "path": "M-11 -5L11 -5A2 2 0 0 1 13 -3L13 -1A2 2 0 0 1 11 1L-11 1A2 2 0 0 1 -13 -1L-13 -3A2 2 0 0 1 -11 -5Z"
+   "path": "M-12 -5H12Q15 -5 14 -2L11 2V20C11 27 14 30 16 36L34 89Q38 100 27 100H-27Q-38 100 -34 89L-16 36C-14 30 -11 27 -11 20V2L-14 -2Q-15 -5 -12 -5Z"
   },
   {
+   "id": "rim",
    "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "id": "shape-2",
-   "path": "M-11 -2L-11 24L-32 100L32 100L11 24L11 -2Z"
+   "material": "ink",
+   "role": "detail",
+   "path": "M-12 1H12"
+  },
+  {
+   "id": "base",
+   "layer": "body",
+   "material": "ink",
+   "role": "detail",
+   "path": "M-34 93Q0 96 34 93"
+  },
+  {
+   "id": "scale",
+   "layer": "body",
+   "material": "ink",
+   "role": "detail",
+   "path": "M5 43H14M9 50H16M5 57H18M12 64H21M5 71H23M16 78H25M5 85H27"
+  },
+  {
+   "id": "inside-wall",
+   "layer": "body",
+   "material": "ink",
+   "role": "fine",
+   "path": "M-8 6V20C-8 27 -12 33 -14 40L-30 87Q-32 92 -27 92",
+   "detail": "full"
   }
  ],
  "params": [
@@ -61,7 +85,7 @@
  "liquids": [
   {
    "id": "body",
-   "region": "M -9.7 -2 L -9.7 24 L -30.7 98.7 L 30.7 98.7 L 9.7 24 L 9.7 -2 Z"
+   "region": "M-9.5 -2H9.5V20C9.5 27 12.5 30 14.5 36L32 89Q33 92 29 92Q0 95 -29 92Q-33 92 -32 89L-14.5 36C-12.5 30 -9.5 27 -9.5 20Z"
   }
  ]
 }

@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-reducing-union-1-8-1-16",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-reducing-union",
   "variant": {
     "connection": "1/8 in × 1/16 in compression",
@@ -130,7 +130,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fine",
-      "path": "M-7.44 5.6L-7.44 -5.6M-12.56 5.6L-12.56 2.912M-12.56 -2.912L-12.56 -5.6",
+      "path": "M-12.56 -2.8L-7.44 -2.8M-12.56 2.8L-7.44 2.8",
       "when": {
         "view": [
           "exterior"
@@ -250,7 +250,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fine",
-      "path": "M5.416 -4L5.416 4M9.384 -4L9.384 -2.08M9.384 2.08L9.384 4",
+      "path": "M5.416 -2L9.384 -2M5.416 2L9.384 2",
       "when": {
         "view": [
           "exterior"
@@ -409,6 +409,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-12.56 2.8L-7.44 2.8L-7.44 5.6L-12.56 5.6ZM5.416 2L9.384 2L9.384 4L5.416 4Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

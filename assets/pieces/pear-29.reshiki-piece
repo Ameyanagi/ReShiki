@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/pear-29",
-  "revision": 2,
+  "revision": 3,
   "family": "pear",
   "variant": {
     "joint": "29/42"
@@ -27,6 +27,13 @@
       "material": "glass",
       "role": "glass",
       "path": "M-13 -13L-13 -1C-13 15 -35 28 -35 58A35 35 0 0 0 35 58C35 28 13 15 13 -1L13 -13Z"
+    },
+    {
+      "id": "wall",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-21 22L-24 27M-27 33Q-33 45 -31 62"
     }
   ],
   "joints": [

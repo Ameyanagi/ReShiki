@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-cross-1-8",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-union-cross",
   "variant": {
     "connection": "1/8 in compression"
@@ -229,8 +229,8 @@
       "id": "right-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M14.95 -5.6L14.95 5.6M20.55 5.6L20.55 2.2375M20.55 -5.6L20.55 -2.2375",
+      "role": "fine",
+      "path": "M14.95 -2.8L20.55 -2.8M14.95 2.8L20.55 2.8",
       "when": {
         "view": [
           "exterior"
@@ -400,8 +400,8 @@
       "id": "down-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M5.6 14.95L-5.6 14.95M-5.6 20.55L-2.2375 20.55M5.6 20.55L2.2375 20.55",
+      "role": "fine",
+      "path": "M-2.8 14.95L-2.8 20.55M2.8 14.95L2.8 20.55",
       "when": {
         "view": [
           "exterior"
@@ -571,8 +571,8 @@
       "id": "left-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-14.95 5.6L-14.95 -5.6M-20.55 -5.6L-20.55 -2.2375M-20.55 5.6L-20.55 2.2375",
+      "role": "fine",
+      "path": "M-20.55 -2.8L-14.95 -2.8M-20.55 2.8L-14.95 2.8",
       "when": {
         "view": [
           "exterior"
@@ -742,8 +742,8 @@
       "id": "up-exterior-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-5.6 -14.95L5.6 -14.95M5.6 -20.55L2.2375 -20.55M-5.6 -20.55L-2.2375 -20.55",
+      "role": "fine",
+      "path": "M-2.8 -20.55L-2.8 -14.95M2.8 -20.55L2.8 -14.95",
       "when": {
         "view": [
           "exterior"
@@ -794,6 +794,24 @@
         ]
       },
       "depth": 5
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M14.95 2.8L20.55 2.8L20.55 5.6L14.95 5.6ZM2.8 14.95L2.8 20.55L5.6 20.55L5.6 14.95ZM-20.55 2.8L-14.95 2.8L-14.95 5.6L-20.55 5.6ZM2.8 -20.55L2.8 -14.95L5.6 -14.95L5.6 -20.55Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [

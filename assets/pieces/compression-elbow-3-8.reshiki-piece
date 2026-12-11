@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-elbow-3-8",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-elbow",
   "variant": {
     "connection": "3/8 in compression",
@@ -123,8 +123,8 @@
       "id": "left-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-21 9L-21 -9M-28.7 9L-28.7 5.1625M-28.7 -5.1625L-28.7 -9",
+      "role": "fine",
+      "path": "M-28.7 -4.5L-21 -4.5M-28.7 4.5L-21 4.5",
       "when": {
         "view": [
           "exterior"
@@ -243,8 +243,8 @@
       "id": "down-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M9 21L-9 21M9 28.7L5.1625 28.7M-5.1625 28.7L-9 28.7",
+      "role": "fine",
+      "path": "M-4.5 21L-4.5 28.7M4.5 21L4.5 28.7",
       "when": {
         "view": [
           "exterior"
@@ -403,6 +403,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-28.7 4.5L-21 4.5L-21 9L-28.7 9ZM4.5 21L4.5 28.7L9 28.7L9 21Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

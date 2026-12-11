@@ -35,7 +35,11 @@ fn the_fixed_support_ring_accepts_only_its_bore_and_still_mounts_on_a_rod() {
     let stand = add(&mut doc, "reshiki/stand", Point::default());
     let jaw = port(&doc, ring, "ring");
     assert!(!solve::mates(&jaw, &port(&doc, tube, "body")));
-    for id in ["reshiki/sep-funnel-15", "reshiki/sep-funnel-29"] {
+    for id in [
+        "reshiki/sep-funnel-15",
+        "reshiki/sep-funnel-29",
+        "reshiki/filter-funnel-75",
+    ] {
         let mut assembly = doc.clone();
         let funnel = add(&mut assembly, id, Point::new(80., 100.));
         solve::connect(

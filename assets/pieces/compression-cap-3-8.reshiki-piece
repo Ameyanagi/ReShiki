@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-cap-3-8",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-cap",
   "variant": {
     "connection": "3/8 in compression",
@@ -123,8 +123,8 @@
       "id": "tube-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-3.5 9L-3.5 -9M-11.2 9L-11.2 5.1625M-11.2 -5.1625L-11.2 -9",
+      "role": "fine",
+      "path": "M-11.2 -4.5L-3.5 -4.5M-11.2 4.5L-3.5 4.5",
       "when": {
         "view": [
           "exterior"
@@ -249,6 +249,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-11.2 4.5L-3.5 4.5L-3.5 9L-11.2 9Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

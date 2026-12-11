@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/rbf-100-29",
-  "revision": 3,
+  "revision": 4,
   "family": "rbf",
   "variant": {
     "volume_ml": "100",
@@ -31,14 +31,14 @@
       "layer": "body",
       "material": "glass",
       "role": "glass",
-      "path": "M28.794 0A28.794 28.794 0 0 1 -28.794 0A28.794 28.794 0 0 1 28.794 0Z"
+      "path": "M-13 -37V-25.8A0.176 0.176 0 0 1 -13.096 -25.644A28.794 28.794 0 1 0 13.096 -25.644A0.176 0.176 0 0 1 13 -25.8V-37Z"
     },
     {
-      "id": "neck",
+      "id": "wall",
       "layer": "body",
-      "material": "glass",
-      "role": "glass",
-      "path": "M-13 -24.692V-37H13V-24.692Z"
+      "material": "ink",
+      "role": "fine",
+      "path": "M-18.339 -17.71A25.494 25.494 0 0 0 -20.883 -14.623M-23.105 -10.774A25.494 25.494 0 0 0 -24.937 5.301"
     }
   ],
   "joints": [

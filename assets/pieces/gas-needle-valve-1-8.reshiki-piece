@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-needle-valve-1-8",
-  "revision": 2,
+  "revision": 3,
   "family": "gas-needle-valve",
   "variant": {
     "connection": "1/8 in compression"
@@ -118,8 +118,8 @@
       "id": "inlet-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-12.8 6.08 L-12.8 -6.08 M-18 6.08 L-18 3.12 M-18 -3.12 L-18 -6.08",
+      "role": "fine",
+      "path": "M-18 -3.04L-12.8 -3.04M-18 3.04L-12.8 3.04",
       "when": {
         "view": [
           "exterior"
@@ -250,8 +250,8 @@
       "id": "outlet-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M12.8 -6.08 L12.8 6.08 M18 -6.08 L18 -3.12 M18 3.12 L18 6.08",
+      "role": "fine",
+      "path": "M12.8 -3.04L18 -3.04M12.8 3.04L18 3.04",
       "when": {
         "view": [
           "exterior"
@@ -383,7 +383,7 @@
       "layer": "front",
       "material": "ink",
       "role": "detail",
-      "path": "M-8.64 -6.96L-8.64 6.96M8.64 -6.96L8.64 6.96",
+      "path": "M-8 -6.4V6.4M8 -6.4V6.4M-8 4.8H8",
       "depth": 2,
       "when": {
         "view": [
@@ -587,12 +587,12 @@
       "layer": "front",
       "material": "plastic",
       "role": "solid",
-      "path": "M-6.08 -25.6L6.08 -25.6Q6.8 -25.6 6.8 -24.88L6.8 -21.6Q6.8 -20.8 6 -20.8L-6 -20.8Q-6.8 -20.8 -6.8 -21.6L-6.8 -24.88Q-6.8 -25.6 -6.08 -25.6Z",
+      "path": "M-7.2 -26.4H7.2Q8.8 -26.4 8.8 -24.8V-21.6Q8.8 -20.8 7.2 -20.8H4L2.4 -19.2H-2.4L-4 -20.8H-7.2Q-8.8 -20.8 -8.8 -21.6V-24.8Q-8.8 -26.4 -7.2 -26.4Z",
       "depth": 6,
       "color": [
-        52,
-        61,
-        70
+        54,
+        82,
+        100
       ],
       "part": "handle"
     },
@@ -600,10 +600,11 @@
       "id": "handwheel-grip",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-4.8 -23.84L-4.8 -21.44M-3.2 -23.84L-3.2 -21.44M-1.6 -23.84L-1.6 -21.44M0 -23.84L0 -21.44M1.6 -23.84L1.6 -21.44M3.2 -23.84L3.2 -21.44M4.8 -23.84L4.8 -21.44",
+      "role": "fine",
+      "path": "M-6.4 -24.8V-21.6M-4 -24.8V-21.6M-1.6 -24.8V-21.6M1.6 -24.8V-21.6M4 -24.8V-21.6M6.4 -24.8V-21.6",
       "depth": 7,
-      "part": "handle"
+      "part": "handle",
+      "detail": "full"
     },
     {
       "id": "section-material-hatching",
@@ -615,6 +616,34 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "wheel-flutes",
+      "layer": "front",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-5.6 -24.8V-21.6M-2.4 -24.8V-21.6M2.4 -24.8V-21.6M5.6 -24.8V-21.6",
+      "depth": 7,
+      "part": "handle",
+      "detail": "card"
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-18 3.04L-12.8 3.04L-12.8 6.08L-18 6.08ZM12.8 3.04L18 3.04L18 6.08L12.8 6.08Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

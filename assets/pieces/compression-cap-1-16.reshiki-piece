@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-cap-1-16",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-cap",
   "variant": {
     "connection": "1/16 in compression",
@@ -124,7 +124,7 @@
       "layer": "front",
       "material": "ink",
       "role": "fine",
-      "path": "M-2.416 4L-2.416 -4M-6.384 4L-6.384 2.08M-6.384 -2.08L-6.384 -4",
+      "path": "M-6.384 -2L-2.416 -2M-6.384 2L-2.416 2",
       "when": {
         "view": [
           "exterior"
@@ -249,6 +249,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-6.384 2L-2.416 2L-2.416 4L-6.384 4Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

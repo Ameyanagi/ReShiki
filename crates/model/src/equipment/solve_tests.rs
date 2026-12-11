@@ -760,6 +760,41 @@ fn connect_lists_nearest_fitting_joints_and_seats_the_chosen_one() {
 }
 
 #[test]
+fn glassware_ports_stay_seated_after_filling_and_reopening() {
+    use super::eval::Value;
+    for (vessel, socket, accessory, plug) in [
+        ("flat-bottom-flask-250-15", "neck", "stopper-15", "bottom"),
+        ("reagent-bottle-250-29", "neck", "stopper-29", "bottom"),
+        ("filter-flask", "mouth", "rubber-stopper", "bottom"),
+    ] {
+        let mut doc = Document::default();
+        let base = add(&mut doc, &format!("reshiki/{vessel}"), Point::default());
+        let cap = add(&mut doc, &format!("reshiki/{accessory}"), Point::default());
+        let mut pairs = vec![(joint(base, socket), joint(cap, plug))];
+        if vessel == "filter-flask" {
+            let funnel = add(&mut doc, "reshiki/filter-funnel-75", Point::default());
+            pairs.push((joint(cap, "top"), joint(funnel, "stem")));
+        }
+        for (target, moving) in &pairs {
+            let snap = solve::connect(&mut doc, &[moving.piece], target, moving).unwrap();
+            assert!(matches!(snap.offer, Offer::Seat), "{vessel}");
+        }
+        for level in [0.1, 0.5, 1.] {
+            let released =
+                solve::adjust::set(&mut doc, base, "fill", Value::Number(level)).unwrap();
+            assert!(released.is_empty(), "{vessel}");
+        }
+        let back = Document::from_json(&doc.file_json().unwrap()).unwrap();
+        assert_eq!(back.seats, doc.seats);
+        for (target, moving) in pairs {
+            assert_eq!(solve::partner(&back, &target).as_ref(), Some(&moving));
+            let (gap, angle) = residual(&port(&back, &target), &port(&back, &moving));
+            assert!(gap < 0.01 && angle < 0.01, "{vessel}");
+        }
+    }
+}
+
+#[test]
 fn the_w_septum_seats_on_compatible_hose_barbs_throughout_the_catalogue() {
     use super::format::{Gender, Joint, PlugFamily};
 

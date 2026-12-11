@@ -1,0 +1,50 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/watch-glass-90",
+  "revision": 1,
+  "family": "watch-glass",
+  "variant": {
+    "diameter": "90 mm"
+  },
+  "names": {
+    "en": "Watch glass, 90 mm",
+    "ja": "時計皿 90 mm"
+  },
+  "category": "vessel",
+  "keywords": [
+    "evaporating",
+    "cover",
+    "weighing",
+    "時計ざら"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "body",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-45 0C-45 -5 45 -5 45 0C30 18 -30 18 -45 0Z"
+    },
+    {
+      "id": "rim",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-45 0C-37 6 37 6 45 0"
+    },
+    {
+      "id": "inner-curve",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-30 7Q-15 13 8 11",
+      "detail": "full"
+    }
+  ]
+}

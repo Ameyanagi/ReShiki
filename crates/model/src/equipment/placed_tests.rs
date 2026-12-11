@@ -65,10 +65,19 @@ fn a_drawing_without_the_definition_it_uses_does_not_open() {
 
 #[test]
 fn the_flask_paints_glass_hatching_and_liquid_and_is_hit_inside_its_bulb() {
-    let doc = with_flask();
+    use super::plan::{Ink, Pass, Weight};
+
+    let mut doc = with_flask();
+    let id = doc.graphics[0].id;
+    super::solve::adjust::set(&mut doc, id, "fill", super::eval::Value::Number(0.4)).unwrap();
     let g = &doc.graphics[0];
-    let primitives = crate::scene::primitives(&doc);
-    assert!(primitives.len() > 10, "{}", primitives.len());
+    let plan = placed::plan(g);
+    // A continuous bulb and neck need fewer paths than overlapping shapes.
+    for pass in [Pass::Outline, Pass::Glass, Pass::Liquid] {
+        assert!(plan.iter().any(|p| p.pass == pass), "missing {pass:?}");
+    }
+    assert!(plan.iter().any(|p| p.ink == Ink::Stroke(Weight::Hatch)));
+    assert_eq!(crate::scene::primitives(&doc).len(), plan.len());
     let (lo, hi) = g.shape_bounds();
     // A 100 mL flask is about 58 mm across: 23 pt at 0.4 pt per mm.
     let width_pt = (hi.x - lo.x) * doc.drawing_style.points_per_world();

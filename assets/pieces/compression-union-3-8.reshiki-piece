@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/compression-union-3-8",
-  "revision": 2,
+  "revision": 3,
   "family": "compression-union",
   "variant": {
     "connection": "3/8 in compression",
@@ -123,8 +123,8 @@
       "id": "left-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-13 9L-13 -9M-20.7 9L-20.7 5.1625M-20.7 -5.1625L-20.7 -9",
+      "role": "fine",
+      "path": "M-20.7 -4.5L-13 -4.5M-20.7 4.5L-13 4.5",
       "when": {
         "view": [
           "exterior"
@@ -243,8 +243,8 @@
       "id": "right-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M13 -9L13 9M20.7 -9L20.7 -5.1625M20.7 5.1625L20.7 9",
+      "role": "fine",
+      "path": "M13 -4.5L20.7 -4.5M13 4.5L20.7 4.5",
       "when": {
         "view": [
           "exterior"
@@ -403,6 +403,24 @@
       "when": {
         "view": [
           "section"
+        ]
+      }
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-20.7 4.5L-13 4.5L-13 9L-20.7 9ZM13 4.5L20.7 4.5L20.7 9L13 9Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
         ]
       }
     }

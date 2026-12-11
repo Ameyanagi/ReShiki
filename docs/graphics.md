@@ -360,6 +360,12 @@ ground-glass joints, or use an adapter to connect two sizes.
    return to **Select** and **Properties**, with the piece selected. Turn on
    **Keep placing** to place several copies, then press Esc to stop.
 
+The cards simplify long pipettes and burettes so you can see the bulb,
+scale or stopcock. Placing one restores its full length and markings.
+For a gravity filtration drawing, choose **Glassware → Filtration**. Place
+the glass filter funnel on the support ring or seat its 8 mm stem in the
+holed rubber stopper. The stopper fits the filter flask.
+
 Gas-line valves, regulators and instruments offer **Exterior** and **Section**
 views. Ball and needle valves have selectable positions; check and relief valves
 show their spring and seat construction. Compression connections match the same

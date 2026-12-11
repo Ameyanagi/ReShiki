@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/gas-ball-valve-1-4",
-  "revision": 2,
+  "revision": 3,
   "family": "gas-ball-valve",
   "variant": {
     "connection": "1/4 in compression"
@@ -118,8 +118,8 @@
       "id": "inlet-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M-16 7.6 L-16 -7.6 M-22.5 7.6 L-22.5 3.9 M-22.5 -3.9 L-22.5 -7.6",
+      "role": "fine",
+      "path": "M-22.5 -3.8L-16 -3.8M-22.5 3.8L-16 3.8",
       "when": {
         "view": [
           "exterior"
@@ -250,8 +250,8 @@
       "id": "outlet-nut-flats",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M16 -7.6 L16 7.6 M22.5 -7.6 L22.5 -3.9 M22.5 3.9 L22.5 7.6",
+      "role": "fine",
+      "path": "M16 -3.8L22.5 -3.8M16 3.8L22.5 3.8",
       "when": {
         "view": [
           "exterior"
@@ -383,7 +383,7 @@
       "layer": "front",
       "material": "ink",
       "role": "detail",
-      "path": "M-10.5 -9.3L-10.5 9.3M10.5 -9.3L10.5 9.3",
+      "path": "M-10 -9.4V9.4M10 -9.4V9.4M-9.8 6H9.8",
       "depth": 3,
       "when": {
         "view": [
@@ -595,12 +595,12 @@
       "layer": "front",
       "material": "plastic",
       "role": "solid",
-      "path": "M-3 -18L21.5 -18Q24 -18 24 -16Q24 -14 21.5 -14L-3 -14Z",
+      "path": "M-3 -18Q-4 -16 -3 -14H7L10 -13H22Q25 -13 25 -16Q25 -19 22 -19H10L7 -18Z",
       "depth": 6,
       "color": [
-        54,
-        109,
-        164
+        46,
+        115,
+        166
       ],
       "part": "handle"
     },
@@ -608,10 +608,11 @@
       "id": "lever-end-mark",
       "layer": "front",
       "material": "ink",
-      "role": "detail",
-      "path": "M20.5 -17L20.5 -15",
+      "role": "fine",
+      "path": "M10 -18.6V-13.4M21 -17.5V-14.5",
       "depth": 7,
-      "part": "handle"
+      "part": "handle",
+      "detail": "full"
     },
     {
       "id": "handle-pivot",
@@ -632,7 +633,26 @@
       "material": "ink",
       "role": "detail",
       "path": "M-0.9 -16L0.9 -16",
-      "depth": 8
+      "depth": 8,
+      "detail": "full"
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-22.5 3.8L-16 3.8L-16 7.6L-22.5 7.6ZM16 3.8L22.5 3.8L22.5 7.6L16 7.6Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
     }
   ],
   "joints": [

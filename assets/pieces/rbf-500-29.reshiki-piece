@@ -2,7 +2,7 @@
  "format": "reshiki-piece",
  "format_version": 0,
  "id": "reshiki/rbf-500-29",
- "revision": 2,
+ "revision": 3,
  "family": "rbf",
  "variant": {
   "volume_ml": "500",
@@ -27,25 +27,18 @@
  "units": "mm",
  "shapes": [
   {
-   "id": "s0",
+   "id": "bulb",
    "layer": "body",
    "material": "glass",
    "role": "glass",
-   "path": "M49.24 0A49.24 49.24 0 0 1 -49.24 0A49.24 49.24 0 0 1 49.24 0Z"
+   "path": "M-13 -62.237V-49.237A2.328 2.328 0 0 1 -14.636 -47.015A49.24 49.24 0 1 0 14.636 -47.015A2.328 2.328 0 0 1 13 -49.237V-62.237Z"
   },
   {
-   "id": "s1",
+   "id": "wall",
    "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M13 -47.09L13 -62.24L-13 -62.24L-13 -47.09Z"
-  },
-  {
-   "id": "s2",
-   "layer": "body",
-   "material": "glass",
-   "role": "glass",
-   "path": "M-13 -61.24L-13 -59.24L13 -59.24L13 -61.24Z"
+   "material": "ink",
+   "role": "fine",
+   "path": "M-33.046 -31.913A45.94 45.94 0 0 0 -37.632 -26.35M-41.636 -19.415A45.94 45.94 0 0 0 -44.936 9.551"
   }
  ],
  "joints": [
