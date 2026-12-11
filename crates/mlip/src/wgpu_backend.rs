@@ -809,24 +809,33 @@ impl WgpuRunner {
             backends: wgpu::Backends::PRIMARY,
             ..Default::default()
         });
+        let auto = device_pref == crate::gemm::ComputeDevice::Auto;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: None,
             force_fallback_adapter: false,
         }))
-        .map_err(|e| OrbError::Gpu(format!("no compatible wgpu GPU adapter: {e}")))?;
+        .map_err(|e| {
+            if auto {
+                crate::gpu_probe::store_auto_hint(cpu_threads, false, None);
+            }
+            OrbError::Gpu(format!("no compatible wgpu GPU adapter: {e}"))
+        })?;
 
         let info = adapter.get_info();
         if matches!(
             info.device_type,
             wgpu::DeviceType::Cpu | wgpu::DeviceType::VirtualGpu
         ) {
+            if auto {
+                crate::gpu_probe::store_auto_hint(cpu_threads, false, Some(&info.name));
+            }
             return Err(OrbError::Gpu(
                 "skipping software/virtual wgpu adapter (CPU faer is faster)".into(),
             ));
         }
 
-        if device_pref == crate::gemm::ComputeDevice::Auto {
+        if auto {
             let verdict = crate::gpu_probe::evaluate_wgpu_adapter(&adapter, cpu_threads);
             if !verdict.prefer_gpu {
                 return Err(OrbError::Gpu(format!(

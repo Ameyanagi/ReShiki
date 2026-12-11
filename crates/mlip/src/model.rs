@@ -321,22 +321,23 @@ impl OrbModel {
         // Cross-platform wgpu (DX12 / Vulkan / Metal) for Windows, Linux, and fallback.
         // In `Auto`, `new_for_device` runs a cached SGEMM micro-probe first and skips
         // onboard/slow GPUs before compiling full GNN shaders or uploading weights.
+        // A fresh remembered CPU verdict skips creating a `wgpu` instance at all.
         #[cfg(feature = "wgpu")]
+        if !(auto_route && crate::gpu_probe::cached_auto_prefers_cpu(threads))
+            && let Ok(runner) = WgpuRunner::new_for_device(&weights, device, threads)
         {
-            if let Ok(runner) = WgpuRunner::new_for_device(&weights, device, threads) {
-                return Self {
-                    weights,
-                    backend: Backend::WgpuFp32,
-                    threads,
-                    memory_mode,
-                    auto_route_small_cpu: auto_route,
-                    runtime_force_cpu: AtomicBool::new(false),
-                    workspace: Mutex::new(OrbWorkspace::default()),
-                    #[cfg(all(target_os = "macos", feature = "metal"))]
-                    metal: Mutex::new(None),
-                    wgpu: Mutex::new(Some(runner)),
-                };
-            }
+            return Self {
+                weights,
+                backend: Backend::WgpuFp32,
+                threads,
+                memory_mode,
+                auto_route_small_cpu: auto_route,
+                runtime_force_cpu: AtomicBool::new(false),
+                workspace: Mutex::new(OrbWorkspace::default()),
+                #[cfg(all(target_os = "macos", feature = "metal"))]
+                metal: Mutex::new(None),
+                wgpu: Mutex::new(Some(runner)),
+            };
         }
 
         Self::with_memory_mode(weights, Backend::default_cpu(), threads, memory_mode)

@@ -90,9 +90,104 @@ pub fn should_prefer_gpu(device_type: &str, gpu_ms: f64, cpu_ms: f64) -> bool {
     cpu_ms >= gpu_ms * required_speedup_for(device_type)
 }
 
-/// Default CPU thread count used by `Auto` (matches `reshiki-xtb-jobs::threads(0)`).
+/// Default MLIP CPU thread count: one per physical core. SMT siblings share the FMA
+/// units and the memory bandwidth that bound the GNN, so they only add contention.
 pub fn default_auto_threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+    physical_cores()
+}
+
+/// Physical CPU cores available to this process (logical CPUs when unknown).
+pub fn physical_cores() -> usize {
+    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CORES.get_or_init(|| {
+        let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+        num_cpus::get_physical().clamp(1, logical)
+    })
+}
+
+/// How long a remembered "Auto uses CPU" verdict skips GPU adapter enumeration.
+pub const AUTO_HINT_TTL_SECS: u64 = 24 * 60 * 60;
+
+/// Last resolved `Auto` choice, so a CPU verdict opens without creating a `wgpu`
+/// instance. Every full adapter evaluation (Settings, or an expired hint) rewrites it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoHint {
+    pub probe_version: u32,
+    pub cpu_threads: usize,
+    pub prefer_gpu: bool,
+    pub written_unix_secs: u64,
+    #[serde(default)]
+    pub adapter: Option<String>,
+}
+
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Sibling of the probe cache holding the last `Auto` choice.
+pub fn auto_hint_path() -> Option<PathBuf> {
+    let cache = probe_cache_path()?;
+    let stem = cache.file_stem()?.to_string_lossy().into_owned();
+    Some(cache.with_file_name(format!("{stem}.auto.json")))
+}
+
+fn hint_is_fresh_cpu(hint: &AutoHint, cpu_threads: usize, now: u64) -> bool {
+    hint.probe_version == PROBE_VERSION
+        && hint.cpu_threads == cpu_threads.max(1)
+        && !hint.prefer_gpu
+        && now >= hint.written_unix_secs
+        && now - hint.written_unix_secs < AUTO_HINT_TTL_SECS
+}
+
+/// Whether a fresh remembered verdict says `Auto` should run on CPU with `cpu_threads`.
+pub fn cached_auto_prefers_cpu(cpu_threads: usize) -> bool {
+    if std::env::var("RESHIKI_MLIP_SKIP_GPU_PROBE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+    {
+        return false;
+    }
+    auto_hint_path().is_some_and(|path| cached_auto_prefers_cpu_at(&path, cpu_threads))
+}
+
+fn cached_auto_prefers_cpu_at(path: &Path, cpu_threads: usize) -> bool {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<AutoHint>(&bytes).ok())
+        .is_some_and(|hint| hint_is_fresh_cpu(&hint, cpu_threads, unix_secs()))
+}
+
+/// Remember the `Auto` choice for `cpu_threads` (best effort, atomic replace).
+pub fn store_auto_hint(cpu_threads: usize, prefer_gpu: bool, adapter: Option<&str>) {
+    if let Some(path) = auto_hint_path() {
+        store_auto_hint_at(&path, cpu_threads, prefer_gpu, adapter);
+    }
+}
+
+fn store_auto_hint_at(path: &Path, cpu_threads: usize, prefer_gpu: bool, adapter: Option<&str>) {
+    let hint = AutoHint {
+        probe_version: PROBE_VERSION,
+        cpu_threads: cpu_threads.max(1),
+        prefer_gpu,
+        written_unix_secs: unix_secs(),
+        adapter: adapter.map(str::to_owned),
+    };
+    let (Some(parent), Ok(json)) = (path.parent(), serde_json::to_vec_pretty(&hint)) else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let tmp = parent.join(format!(
+        ".mlip-auto-hint.{}.{:?}.tmp",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    if fs::write(&tmp, json).is_err() || fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
 }
 
 /// Path to the on-disk probe cache (`RESHIKI_MLIP_PROBE_CACHE` overrides for tests).
@@ -619,6 +714,7 @@ fn k_sgemm_nt(
         if let Some(ref path) = cache_path
             && let Some(cached) = lookup_cached_verdict_at(path, &key)
         {
+            store_auto_hint(threads, cached.prefer_gpu, Some(&info.name));
             return cached;
         }
 
@@ -650,6 +746,7 @@ fn k_sgemm_nt(
             && let Some(ref path) = cache_path
         {
             store_cached_verdict_at(path, &verdict);
+            store_auto_hint(threads, verdict.prefer_gpu, Some(&info.name));
         }
         verdict
     }
@@ -674,6 +771,55 @@ mod tests {
             driver_info: driver_info.into(),
             cpu_threads,
         }
+    }
+
+    #[test]
+    fn auto_hint_skips_gpu_only_for_fresh_matching_cpu_verdicts() {
+        let dir = std::env::temp_dir().join(format!(
+            "reshiki-mlip-hint-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let path = dir.join("probe.auto.json");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!cached_auto_prefers_cpu_at(&path, 8));
+
+        store_auto_hint_at(&path, 8, false, Some("iGPU"));
+        assert!(cached_auto_prefers_cpu_at(&path, 8));
+        // A different thread count was never measured.
+        assert!(!cached_auto_prefers_cpu_at(&path, 4));
+
+        store_auto_hint_at(&path, 8, true, Some("dGPU"));
+        assert!(!cached_auto_prefers_cpu_at(&path, 8));
+
+        let now = unix_secs();
+        let mut hint = AutoHint {
+            probe_version: PROBE_VERSION,
+            cpu_threads: 8,
+            prefer_gpu: false,
+            written_unix_secs: now - AUTO_HINT_TTL_SECS - 1,
+            adapter: None,
+        };
+        assert!(
+            !hint_is_fresh_cpu(&hint, 8, now),
+            "expired hints re-check the GPU"
+        );
+        hint.written_unix_secs = now + 60;
+        assert!(
+            !hint_is_fresh_cpu(&hint, 8, now),
+            "clock skew re-checks the GPU"
+        );
+        hint.written_unix_secs = now;
+        hint.probe_version += 1;
+        assert!(!hint_is_fresh_cpu(&hint, 8, now));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn physical_cores_is_positive_and_bounded_by_logical_cpus() {
+        let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert!((1..=logical).contains(&physical_cores()));
+        assert_eq!(default_auto_threads(), physical_cores());
     }
 
     #[test]

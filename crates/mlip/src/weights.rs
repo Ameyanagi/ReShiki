@@ -477,31 +477,6 @@ fn validate_config(cfg: &ModelConfig) -> Result<(), LoadError> {
 
 /// Exact IEEE-754 binary16 (`u16`) to `f32` conversion (zero external dependencies).
 #[inline]
-fn f16_to_f32(bits: u16) -> f32 {
-    let sign = ((bits >> 15) as u32) << 31;
-    let exp = ((bits >> 10) & 0x1f) as u32;
-    let frac = (bits & 0x03ff) as u32;
-    let out_bits = if exp == 0 {
-        if frac == 0 {
-            sign
-        } else {
-            // Subnormal binary16 -> normal binary32
-            let mut f = frac;
-            let mut e = 127 - 14;
-            while (f & 0x0400) == 0 {
-                f <<= 1;
-                e -= 1;
-            }
-            sign | (e << 23) | ((f & 0x03ff) << 13)
-        }
-    } else if exp == 0x1f {
-        sign | (0xff << 23) | (frac << 13)
-    } else {
-        sign | ((exp + (127 - 15)) << 23) | (frac << 13)
-    };
-    f32::from_bits(out_bits)
-}
-
 fn read_f32_storage(
     file_buf: &Arc<Vec<u8>>,
     st: &ParsedSafeTensors<'_>,
@@ -547,15 +522,10 @@ fn read_f32_storage(
                 Ok((shape, FloatStorage::Owned(values)))
             }
         }
-        TensorDtype::F16 => {
-            let values = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| f16_to_f32(u16::from_le_bytes(*c)))
-                .collect();
-            Ok((shape, FloatStorage::Owned(values)))
-        }
+        TensorDtype::F16 => Ok((
+            shape,
+            FloatStorage::Owned(crate::simd::f16_bytes_to_f32(bytes)),
+        )),
         TensorDtype::F64 => {
             let values = bytes
                 .as_chunks::<8>()
@@ -808,20 +778,39 @@ fn validate_shapes(w: &OrbWeights) -> Result<(), LoadError> {
     Ok(())
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
 impl OrbWeights {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, LoadError> {
         // Read the full checkpoint into an immutable memory buffer so concurrent edits,
         // truncation, or cloud-drive syncing can never cause SIGBUS/UB, and hash the
         // exact loaded bytes for provenance verification.
-        let raw = std::fs::read(path)?;
-        let digest = Sha256::digest(&raw);
-        let mut sha256 = String::with_capacity(64);
-        for byte in digest {
-            use std::fmt::Write as _;
-            let _ = write!(&mut sha256, "{byte:02x}");
-        }
-        let mmap = Arc::new(raw);
+        let mmap = Arc::new(std::fs::read(path)?);
+        // Hash on a second thread while the header is parsed and the FP16 tensors are
+        // widened, so provenance verification adds no latency to opening a session.
+        std::thread::scope(|scope| {
+            let hasher = scope.spawn(|| sha256_hex(&mmap));
+            let weights = Self::from_buffer(&mmap);
+            let sha256 = hasher
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            weights.map(|mut w| {
+                w.sha256 = sha256;
+                w
+            })
+        })
+    }
 
+    fn from_buffer(mmap: &Arc<Vec<u8>>) -> Result<Self, LoadError> {
+        let mmap = Arc::clone(mmap);
         let st = ParsedSafeTensors::deserialize(&mmap)?;
         let config_json = st
             .metadata
@@ -981,7 +970,7 @@ impl OrbWeights {
 
         let weights = Self {
             config,
-            sha256,
+            sha256: String::new(),
             atom_emb,
             charge_w,
             spin_w,

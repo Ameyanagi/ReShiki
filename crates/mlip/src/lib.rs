@@ -13,6 +13,7 @@ pub mod ops;
 pub mod physics;
 #[cfg(feature = "engine")]
 pub mod potential;
+pub mod simd;
 #[cfg(feature = "engine")]
 pub mod vibrational;
 pub mod weights;
