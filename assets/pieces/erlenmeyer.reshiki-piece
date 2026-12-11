@@ -2,7 +2,7 @@
  "format": "reshiki-piece",
  "format_version": 0,
  "id": "reshiki/erlenmeyer",
- "revision": 2,
+ "revision": 3,
  "family": "erlenmeyer",
  "variant": {},
  "names": {
@@ -39,8 +39,8 @@
    "id": "base",
    "layer": "body",
    "material": "ink",
-   "role": "detail",
-   "path": "M-34 93Q0 96 34 93"
+   "role": "fine",
+   "path": "M-34 94.5Q0 97.5 34 94.5"
   },
   {
    "id": "scale",
@@ -54,7 +54,7 @@
    "layer": "body",
    "material": "ink",
    "role": "fine",
-   "path": "M-8 6V20C-8 27 -12 33 -14 40L-30 87Q-32 92 -27 92",
+   "path": "M-8 6V20C-8 27 -12 33 -14 40L-30 87Q-32 93.5 -27 93.5",
    "detail": "full"
   }
  ],
@@ -85,7 +85,7 @@
  "liquids": [
   {
    "id": "body",
-   "region": "M-9.5 -2H9.5V20C9.5 27 12.5 30 14.5 36L32 89Q33 92 29 92Q0 95 -29 92Q-33 92 -32 89L-14.5 36C-12.5 30 -9.5 27 -9.5 20Z"
+   "region": "M-9.5 -2H9.5V20C9.5 27 12.5 30 14.5 36L32 89Q33 93.5 29 93.5Q0 96.5 -29 93.5Q-33 93.5 -32 89L-14.5 36C-12.5 30 -9.5 27 -9.5 20Z"
   }
  ]
 }

@@ -92,6 +92,30 @@ fn the_flask_paints_glass_hatching_and_liquid_and_is_hit_inside_its_bulb() {
 }
 
 #[test]
+fn new_glassware_controls_change_the_artwork_and_survive_reopening() {
+    use super::eval::Value;
+    for (piece, param, value) in [
+        ("tlc-chamber", "lid", Value::State("off".into())),
+        ("petri-dish", "lid", Value::State("off".into())),
+        ("quartz-cuvette", "fill", Value::Number(0.3)),
+        ("tlc-plate", "stage", Value::State("blank".into())),
+        ("tlc-plate", "stage", Value::State("spotted".into())),
+    ] {
+        let mut doc = Document::default();
+        let def = builtin::find(&format!("reshiki/{piece}")).unwrap();
+        let id = doc.next_id();
+        doc.graphics
+            .push(placed::graphic(id, def, Point::default(), 1.));
+        let initial = crate::scene::svg(&doc);
+        super::solve::adjust::set(&mut doc, id, param, value).unwrap();
+        let changed = crate::scene::svg(&doc);
+        assert_ne!(initial, changed, "{piece}");
+        let back = Document::from_json(&doc.file_json().unwrap()).unwrap();
+        assert_eq!(crate::scene::svg(&back), changed, "{piece}");
+    }
+}
+
+#[test]
 fn copying_carries_the_definitions_and_deleting_the_last_piece_drops_them() {
     let doc = with_flask();
     let part = crate::editing::selection(&doc, &[doc.graphics[0].id]);

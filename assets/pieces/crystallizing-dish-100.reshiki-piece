@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/crystallizing-dish-100",
-  "revision": 1,
+  "revision": 2,
   "family": "crystallizing-dish",
   "variant": {
     "diameter": "100 mm"
@@ -41,15 +41,15 @@
       "id": "heel",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
-      "path": "M-49 43Q0 48 49 43"
+      "role": "fine",
+      "path": "M-49 44.5Q0 49 49 44.5"
     },
     {
       "id": "inner-wall",
       "layer": "body",
       "material": "ink",
       "role": "fine",
-      "path": "M-46 9V39M46 9V39",
+      "path": "M-46 9V41M46 9V41",
       "detail": "full"
     }
   ],
@@ -82,7 +82,7 @@
   "liquids": [
     {
       "id": "body",
-      "region": "M-48 5H48V41Q0 46 -48 41Z",
+      "region": "M-48 5H48V43Q0 47.5 -48 43Z",
       "meniscus": "concave"
     }
   ]

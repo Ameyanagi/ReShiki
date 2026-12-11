@@ -1,0 +1,155 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/tlc-chamber",
+  "revision": 1,
+  "family": "tlc-chamber",
+  "variant": {},
+  "names": {
+    "en": "TLC developing chamber",
+    "ja": "TLC展開槽"
+  },
+  "category": "chromatography",
+  "keywords": [
+    "TLC",
+    "tank",
+    "jar",
+    "developing chamber",
+    "thin layer chromatography",
+    "薄層クロマトグラフィー",
+    "展開槽"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "body",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-38 -2H38V2H36V107Q36 111 32 111H-32Q-36 111 -36 107V2H-38Z"
+    },
+    {
+      "id": "rim",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-36 2H36"
+    },
+    {
+      "id": "inner-walls",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-33 3V104Q-33 107 -30 107H30Q33 107 33 104V3"
+    },
+    {
+      "id": "back-edge",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-33 3L-28 9H28L33 3M28 9V102L33 107M-28 9V102L-33 107M-28 102H28",
+      "detail": "full"
+    },
+    {
+      "id": "lid",
+      "layer": "front",
+      "material": "glass",
+      "role": "solid",
+      "path": "M-41 -2V-7Q-41 -9 -39 -9H-9Q-6 -9 -6 -12V-14Q-11 -15 -11 -19Q-11 -24 0 -24Q11 -24 11 -19Q11 -15 6 -14V-12Q6 -9 9 -9H39Q41 -9 41 -7V-2Z",
+      "when": {
+        "lid": [
+          "on"
+        ]
+      }
+    },
+    {
+      "id": "lid-edge",
+      "layer": "front",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-41 -6H41M-6 -14H6",
+      "when": {
+        "lid": [
+          "on"
+        ]
+      },
+      "depth": 1
+    },
+    {
+      "id": "handle-highlight",
+      "layer": "front",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-8 -19Q-7 -22 0 -22",
+      "when": {
+        "lid": [
+          "on"
+        ]
+      },
+      "depth": 1,
+      "detail": "full"
+    }
+  ],
+  "params": [
+    {
+      "id": "lid",
+      "kind": "states",
+      "names": {
+        "en": "Lid",
+        "ja": "ふた"
+      },
+      "states": [
+        {
+          "id": "on",
+          "names": {
+            "en": "On",
+            "ja": "あり"
+          }
+        },
+        {
+          "id": "off",
+          "names": {
+            "en": "Off",
+            "ja": "なし"
+          }
+        }
+      ],
+      "default": "on"
+    },
+    {
+      "id": "fill",
+      "names": {
+        "en": "Liquid level",
+        "ja": "液面"
+      },
+      "kind": "fill",
+      "liquid": "body",
+      "default": 0.09
+    },
+    {
+      "id": "liquid_color",
+      "names": {
+        "en": "Liquid colour",
+        "ja": "液の色"
+      },
+      "kind": "color",
+      "liquid": "body",
+      "default": [
+        79,
+        143,
+        208
+      ]
+    }
+  ],
+  "liquids": [
+    {
+      "id": "body",
+      "region": "M-33 3H33V104Q33 107 30 107H-30Q-33 107 -33 104Z",
+      "meniscus": "concave"
+    }
+  ]
+}

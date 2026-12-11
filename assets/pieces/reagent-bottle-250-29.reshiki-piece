@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/reagent-bottle-250-29",
-  "revision": 1,
+  "revision": 2,
   "family": "reagent-bottle",
   "variant": {
     "volume_ml": "250",
@@ -36,8 +36,8 @@
       "id": "heel",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
-      "path": "M-31 87Q0 91 31 87"
+      "role": "fine",
+      "path": "M-31 89Q0 93 31 89"
     },
     {
       "id": "writing-panel",
@@ -116,7 +116,7 @@
   "liquids": [
     {
       "id": "body",
-      "region": "M-11 -15V-7C-11 4 -30 2 -30 17V86Q0 90 30 86V17C30 2 11 4 11 -7V-15Z",
+      "region": "M-11 -15V-7C-11 4 -30 2 -30 17V88Q0 92 30 88V17C30 2 11 4 11 -7V-15Z",
       "meniscus": "concave"
     }
   ]

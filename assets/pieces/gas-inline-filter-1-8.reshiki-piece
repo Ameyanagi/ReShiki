@@ -1,0 +1,588 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/gas-inline-filter-1-8",
+  "revision": 1,
+  "family": "gas-inline-filter",
+  "variant": {
+    "connection": "1/8 in compression"
+  },
+  "names": {
+    "en": "Inline gas filter",
+    "ja": "インラインガスフィルター"
+  },
+  "category": "other",
+  "grounded": false,
+  "keywords": [
+    "inline filter",
+    "in-line",
+    "gas line",
+    "particulate",
+    "compression tube fitting",
+    "フィルター",
+    "1/8 in"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "inlet-neck",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M-15.6 3.84 L-19.6 3.84 L-19.6 -3.84 L-15.6 -3.84 Z",
+      "color": [
+        199,
+        209,
+        217
+      ],
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      },
+      "depth": 2
+    },
+    {
+      "id": "inlet-neck-section-material",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M-15.6 3.84 L-19.6 3.84 L-19.6 1.5875 L-16.8 1.5875 L-16.8 1.26 L-15.6 1.26 ZM-15.6 -1.26 L-16.8 -1.26 L-16.8 -1.5875 L-19.6 -1.5875 L-19.6 -3.84 L-15.6 -3.84 Z",
+      "color": [
+        199,
+        209,
+        217
+      ],
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 2
+    },
+    {
+      "id": "inlet-nut-metal",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-19.6 4.64 L-20.8 6.08 L-26 6.08 L-27.6 4.64 L-27.6 -4.64 L-26 -6.08 L-20.8 -6.08 L-19.6 -4.64 Z",
+      "color": [
+        224,
+        230,
+        234
+      ],
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      },
+      "depth": 2
+    },
+    {
+      "id": "inlet-nut-metal-section-material",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-19.6 4.64 L-20.8 6.08 L-26 6.08 L-27.6 4.64 L-27.6 1.5875 L-19.6 1.5875 ZM-26 -6.08 L-20.8 -6.08 L-19.6 -4.64 L-19.6 -1.5875 L-27.6 -1.5875 L-27.6 -4.64 Z",
+      "color": [
+        224,
+        230,
+        234
+      ],
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 2
+    },
+    {
+      "id": "inlet-nut-outline",
+      "layer": "front",
+      "material": "ink",
+      "role": "outline",
+      "path": "M-19.6 4.64 L-20.8 6.08 L-26 6.08 L-27.6 4.64 L-27.6 1.5875 M-27.6 -1.5875 L-27.6 -4.64 L-26 -6.08 L-20.8 -6.08 L-19.6 -4.64",
+      "depth": 6
+    },
+    {
+      "id": "inlet-rim",
+      "layer": "front",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-26.16 1.5875 L-27.6 1.5875 M-26.16 -1.5875 L-27.6 -1.5875",
+      "depth": 6
+    },
+    {
+      "id": "inlet-nut-flats",
+      "layer": "front",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-26 -3.04L-20.8 -3.04M-26 3.04L-20.8 3.04",
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      },
+      "depth": 5
+    },
+    {
+      "id": "inlet-section-ferrules",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M-21.6 1.5875 L-23.76 1.5875 L-26.16 4.56 L-23.28 4.56 ZM-21.6 -1.5875 L-23.76 -1.5875 L-26.16 -4.56 L-23.28 -4.56 Z",
+      "color": [
+        174,
+        188,
+        199
+      ],
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 5
+    },
+    {
+      "id": "inlet-section-thread",
+      "layer": "front",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-20.4 4.88 L-21.36 4.16 L-22.32 4.88 L-23.28 4.16 M-20.4 -4.88 L-21.36 -4.16 L-22.32 -4.88 L-23.28 -4.16",
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 5
+    },
+    {
+      "id": "outlet-neck",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M15.6 -3.84 L19.6 -3.84 L19.6 3.84 L15.6 3.84 Z",
+      "color": [
+        199,
+        209,
+        217
+      ],
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      },
+      "depth": 2
+    },
+    {
+      "id": "outlet-neck-section-material",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M16.8 1.5875 L19.6 1.5875 L19.6 3.84 L15.6 3.84 L15.6 1.26 L16.8 1.26 ZM19.6 -1.5875 L16.8 -1.5875 L16.8 -1.26 L15.6 -1.26 L15.6 -3.84 L19.6 -3.84 Z",
+      "color": [
+        199,
+        209,
+        217
+      ],
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 2
+    },
+    {
+      "id": "outlet-nut-metal",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M19.6 -4.64 L20.8 -6.08 L26 -6.08 L27.6 -4.64 L27.6 4.64 L26 6.08 L20.8 6.08 L19.6 4.64 Z",
+      "color": [
+        224,
+        230,
+        234
+      ],
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      },
+      "depth": 2
+    },
+    {
+      "id": "outlet-nut-metal-section-material",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M27.6 4.64 L26 6.08 L20.8 6.08 L19.6 4.64 L19.6 1.5875 L27.6 1.5875 ZM27.6 -4.64 L27.6 -1.5875 L19.6 -1.5875 L19.6 -4.64 L20.8 -6.08 L26 -6.08 Z",
+      "color": [
+        224,
+        230,
+        234
+      ],
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 2
+    },
+    {
+      "id": "outlet-nut-outline",
+      "layer": "front",
+      "material": "ink",
+      "role": "outline",
+      "path": "M19.6 -4.64 L20.8 -6.08 L26 -6.08 L27.6 -4.64 L27.6 -1.5875 M27.6 1.5875 L27.6 4.64 L26 6.08 L20.8 6.08 L19.6 4.64",
+      "depth": 6
+    },
+    {
+      "id": "outlet-rim",
+      "layer": "front",
+      "material": "ink",
+      "role": "detail",
+      "path": "M26.16 -1.5875 L27.6 -1.5875 M26.16 1.5875 L27.6 1.5875",
+      "depth": 6
+    },
+    {
+      "id": "outlet-nut-flats",
+      "layer": "front",
+      "material": "ink",
+      "role": "fine",
+      "path": "M20.8 -3.04L26 -3.04M20.8 3.04L26 3.04",
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      },
+      "depth": 5
+    },
+    {
+      "id": "outlet-section-ferrules",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M21.6 -1.5875 L23.76 -1.5875 L26.16 -4.56 L23.28 -4.56 ZM21.6 1.5875 L23.76 1.5875 L26.16 4.56 L23.28 4.56 Z",
+      "color": [
+        174,
+        188,
+        199
+      ],
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 5
+    },
+    {
+      "id": "outlet-section-thread",
+      "layer": "front",
+      "material": "ink",
+      "role": "fine",
+      "path": "M20.4 -4.88 L21.36 -4.16 L22.32 -4.88 L23.28 -4.16 M20.4 4.88 L21.36 4.16 L22.32 4.88 L23.28 4.16",
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 5
+    },
+    {
+      "id": "inlet-exterior-back-seam",
+      "layer": "front",
+      "material": "ink",
+      "role": "outline",
+      "path": "M-19.6 4.64 L-19.6 -4.64",
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      },
+      "depth": 6
+    },
+    {
+      "id": "inlet-section-back-seam",
+      "layer": "front",
+      "material": "ink",
+      "role": "outline",
+      "path": "M-19.6 4.64 L-19.6 1.5875 M-19.6 -1.5875 L-19.6 -4.64",
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 6
+    },
+    {
+      "id": "outlet-exterior-back-seam",
+      "layer": "front",
+      "material": "ink",
+      "role": "outline",
+      "path": "M19.6 -4.64 L19.6 4.64",
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      },
+      "depth": 6
+    },
+    {
+      "id": "outlet-section-back-seam",
+      "layer": "front",
+      "material": "ink",
+      "role": "outline",
+      "path": "M19.6 -4.64 L19.6 -1.5875 M19.6 1.5875 L19.6 4.64",
+      "when": {
+        "view": [
+          "section"
+        ]
+      },
+      "depth": 6
+    },
+    {
+      "id": "nut-facets",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-26 3.04L-20.8 3.04L-20.8 6.08L-26 6.08ZM20.8 3.04L26 3.04L26 6.08L20.8 6.08Z",
+      "color": [
+        162,
+        180,
+        193
+      ],
+      "depth": 4,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
+    },
+    {
+      "id": "housing",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M-16.8 -4L-12.8 -8H12.8L16.8 -4V4L12.8 8H-12.8L-16.8 4Z",
+      "depth": 0,
+      "color": [
+        210,
+        221,
+        228
+      ],
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
+    },
+    {
+      "id": "shade",
+      "layer": "front",
+      "material": "metal",
+      "role": "fill",
+      "path": "M-12 4.8H12V7.2H-12Z",
+      "depth": 1,
+      "color": [
+        172,
+        190,
+        203
+      ],
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
+    },
+    {
+      "id": "end-caps",
+      "layer": "front",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-11.2 -8V8M11.2 -8V8M-13.6 -6.4V6.4M13.6 -6.4V6.4",
+      "depth": 3,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
+    },
+    {
+      "id": "filter-mark",
+      "layer": "front",
+      "material": "ink",
+      "role": "outline",
+      "path": "M-5.6 0L0 -4.8L5.6 0L0 4.8Z",
+      "depth": 3,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
+    },
+    {
+      "id": "filter-center",
+      "layer": "front",
+      "material": "ink",
+      "role": "detail",
+      "path": "M0 -4V-2.4M0 -0.8V0.8M0 2.4V4",
+      "depth": 3,
+      "when": {
+        "view": [
+          "exterior"
+        ]
+      }
+    },
+    {
+      "id": "cutaway-top",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M-16.8 -4L-12.8 -8H12.8L16.8 -4V-1.5875H16V-1.26H10.4V-5.6H-10.4V-1.26H-16V-1.5875H-16.8Z",
+      "depth": 0,
+      "color": [
+        205,
+        218,
+        226
+      ],
+      "when": {
+        "view": [
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "cutaway-bottom",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M-16.8 4L-12.8 8H12.8L16.8 4V1.5875H16V1.26H10.4V5.6H-10.4V1.26H-16V1.5875H-16.8Z",
+      "depth": 0,
+      "color": [
+        205,
+        218,
+        226
+      ],
+      "when": {
+        "view": [
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "porous-element",
+      "layer": "front",
+      "material": "metal",
+      "role": "solid",
+      "path": "M-2.4 -5.6H2.4V5.6H-2.4Z",
+      "depth": 3,
+      "color": [
+        237,
+        237,
+        224
+      ],
+      "when": {
+        "view": [
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "medium",
+      "layer": "front",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-2.4 -2.4L0.8 -5.6M-2.4 0.8L2.4 -4M-2.4 4L2.4 -0.8M-0.8 5.6L2.4 2.4",
+      "depth": 4,
+      "when": {
+        "view": [
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "cutaway-caps",
+      "layer": "front",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-11.2 -8V-2.4M11.2 -8V-2.4M-11.2 8V2.4M11.2 8V2.4",
+      "depth": 3,
+      "when": {
+        "view": [
+          "section"
+        ]
+      }
+    }
+  ],
+  "joints": [
+    {
+      "id": "inlet",
+      "kind": "plug",
+      "family": "compression",
+      "gender": "F",
+      "size_mm": 3.175,
+      "at": [
+        -27.6,
+        0
+      ],
+      "dir": [
+        -1,
+        0
+      ],
+      "insertion_mm": 10.8
+    },
+    {
+      "id": "outlet",
+      "kind": "plug",
+      "family": "compression",
+      "gender": "F",
+      "size_mm": 3.175,
+      "at": [
+        27.6,
+        0
+      ],
+      "dir": [
+        1,
+        0
+      ],
+      "insertion_mm": 10.8
+    }
+  ],
+  "params": [
+    {
+      "id": "view",
+      "kind": "states",
+      "names": {
+        "en": "View"
+      },
+      "states": [
+        {
+          "id": "exterior",
+          "names": {
+            "en": "Exterior"
+          }
+        },
+        {
+          "id": "section",
+          "names": {
+            "en": "Section"
+          }
+        }
+      ],
+      "default": "exterior"
+    }
+  ],
+  "labels": [
+    {
+      "id": "body",
+      "at": [
+        0,
+        0
+      ]
+    }
+  ]
+}

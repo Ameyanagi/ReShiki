@@ -366,7 +366,12 @@ For a gravity filtration drawing, choose **Glassware → Filtration**. Place
 the glass filter funnel on the support ring or seat its 8 mm stem in the
 holed rubber stopper. The stopper fits the filter flask.
 
-Gas-line valves, regulators and instruments offer **Exterior** and **Section**
+Search for **TLC** to place a developing chamber or plate. In **Properties**,
+switch the plate between **Blank**, **Spotted** and **Developed**. The spots
+are illustrative. The chamber and Petri dish each have a removable lid.
+Use **Liquid level** to change the fill in either vessel or the quartz cuvette.
+
+Gas-line valves, inline filters, regulators and instruments offer **Exterior** and **Section**
 views. Ball and needle valves have selectable positions; check and relief valves
 show their spring and seat construction. Compression connections match the same
 1/8-inch or 1/4-inch tubing OD. The initial threaded instrument and regulator

@@ -1,0 +1,145 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/petri-dish",
+  "revision": 1,
+  "family": "petri-dish",
+  "variant": {},
+  "names": {
+    "en": "Petri dish",
+    "ja": "シャーレ"
+  },
+  "category": "vessel",
+  "keywords": [
+    "petri",
+    "dish",
+    "shallow",
+    "glass dish",
+    "シャーレ"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "body",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-45 0Q0 -3 45 0V12Q45 15 42 15H-42Q-45 15 -45 12Z"
+    },
+    {
+      "id": "lip",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-45 0Q0 4 45 0"
+    },
+    {
+      "id": "floor",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-43 11.5Q0 14 43 11.5"
+    },
+    {
+      "id": "cover",
+      "layer": "front",
+      "material": "glass",
+      "role": "solid",
+      "path": "M-48 7V-1Q-48 -3 -45 -3Q0 -7 45 -3Q48 -3 48 -1V7Q0 10 -48 7Z",
+      "when": {
+        "lid": [
+          "on"
+        ]
+      }
+    },
+    {
+      "id": "cover-rim",
+      "layer": "front",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-48 -1Q0 3 48 -1",
+      "when": {
+        "lid": [
+          "on"
+        ]
+      },
+      "depth": 1
+    },
+    {
+      "id": "cover-glint",
+      "layer": "front",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-43 1.5V5M43 1.5V5",
+      "when": {
+        "lid": [
+          "on"
+        ]
+      },
+      "depth": 1,
+      "detail": "full"
+    }
+  ],
+  "params": [
+    {
+      "id": "lid",
+      "kind": "states",
+      "names": {
+        "en": "Lid",
+        "ja": "ふた"
+      },
+      "states": [
+        {
+          "id": "on",
+          "names": {
+            "en": "On",
+            "ja": "あり"
+          }
+        },
+        {
+          "id": "off",
+          "names": {
+            "en": "Off",
+            "ja": "なし"
+          }
+        }
+      ],
+      "default": "on"
+    },
+    {
+      "id": "fill",
+      "names": {
+        "en": "Liquid level",
+        "ja": "液面"
+      },
+      "kind": "fill",
+      "liquid": "body",
+      "default": 0
+    },
+    {
+      "id": "liquid_color",
+      "names": {
+        "en": "Liquid colour",
+        "ja": "液の色"
+      },
+      "kind": "color",
+      "liquid": "body",
+      "default": [
+        79,
+        143,
+        208
+      ]
+    }
+  ],
+  "liquids": [
+    {
+      "id": "body",
+      "region": "M-43 2H43V11Q0 13 -43 11Z",
+      "meniscus": "concave"
+    }
+  ]
+}

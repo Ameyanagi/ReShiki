@@ -760,6 +760,34 @@ fn connect_lists_nearest_fitting_joints_and_seats_the_chosen_one() {
 }
 
 #[test]
+fn both_filter_ports_keep_their_tubes_when_view_changes_and_the_drawing_reopens() {
+    for size in ["1-8", "1-4"] {
+        let mut doc = Document::default();
+        let filter = add(
+            &mut doc,
+            &format!("reshiki/gas-inline-filter-{size}"),
+            Point::default(),
+        );
+        for end in ["inlet", "outlet"] {
+            let tube = add(
+                &mut doc,
+                &format!("reshiki/compression-tube-60-{size}"),
+                Point::default(),
+            );
+            let snap =
+                solve::connect(&mut doc, &[tube], &joint(filter, end), &joint(tube, "a")).unwrap();
+            assert!(matches!(snap.offer, Offer::Seat));
+        }
+        let seats = doc.seats.clone();
+        let view = super::eval::Value::State("section".into());
+        solve::adjust::set(&mut doc, filter, "view", view).unwrap();
+        let back = Document::from_json(&doc.file_json().unwrap()).unwrap();
+        assert_eq!(back.seats, seats);
+        assert_eq!(back.seats.len(), 2);
+    }
+}
+
+#[test]
 fn glassware_ports_stay_seated_after_filling_and_reopening() {
     use super::eval::Value;
     for (vessel, socket, accessory, plug) in [

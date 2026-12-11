@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/flat-bottom-flask-250-15",
-  "revision": 1,
+  "revision": 2,
   "family": "flat-bottom-flask",
   "variant": {
     "volume_ml": "250",
@@ -36,8 +36,8 @@
       "id": "foot",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
-      "path": "M-22 35Q0 32 22 35"
+      "role": "fine",
+      "path": "M-21 36Q0 33.5 21 36"
     },
     {
       "id": "inner-wall",
@@ -124,7 +124,7 @@
   "liquids": [
     {
       "id": "body",
-      "region": "M-5 -59V-44C-5 -37 -9 -36 -15 -33C-30 -26 -39.5 -13 -39.5 3C-39.5 17 -32 28 -20 34Q0 31 20 34C32 28 39.5 17 39.5 3C39.5 -13 30 -26 15 -33C9 -36 5 -37 5 -44V-59Z",
+      "region": "M-5 -59V-44C-5 -37 -9 -36 -15 -33C-30 -26 -39.5 -13 -39.5 3C-39.5 17 -32 28 -20 35Q0 32.5 20 35C32 28 39.5 17 39.5 3C39.5 -13 30 -26 15 -33C9 -36 5 -37 5 -44V-59Z",
       "meniscus": "concave"
     }
   ]

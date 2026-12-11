@@ -1,0 +1,91 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/quartz-cuvette",
+  "revision": 1,
+  "family": "quartz-cuvette",
+  "variant": {},
+  "names": {
+    "en": "Quartz cuvette, 10 mm",
+    "ja": "石英セル 10 mm"
+  },
+  "category": "vessel",
+  "keywords": [
+    "cuvette",
+    "quartz cell",
+    "optical cell",
+    "UV-Vis",
+    "spectroscopy",
+    "absorbance",
+    "キュベット",
+    "分光"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "body",
+      "layer": "body",
+      "material": "glass",
+      "role": "glass",
+      "path": "M-6.25 0H6.25V44Q6.25 45 5.25 45H-5.25Q-6.25 45 -6.25 44Z"
+    },
+    {
+      "id": "optical-window",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-5 1.25V41.5Q-5 42.5 -4 42.5H4Q5 42.5 5 41.5V1.25"
+    },
+    {
+      "id": "rim",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-6.25 1.25H6.25"
+    },
+    {
+      "id": "orientation",
+      "layer": "body",
+      "material": "ink",
+      "role": "detail",
+      "path": "M-2 6H2M0.5 4.5L2 6L0.5 7.5"
+    }
+  ],
+  "params": [
+    {
+      "id": "fill",
+      "names": {
+        "en": "Liquid level",
+        "ja": "液面"
+      },
+      "kind": "fill",
+      "liquid": "body",
+      "default": 0.6
+    },
+    {
+      "id": "liquid_color",
+      "names": {
+        "en": "Liquid colour",
+        "ja": "液の色"
+      },
+      "kind": "color",
+      "liquid": "body",
+      "default": [
+        79,
+        143,
+        208
+      ]
+    }
+  ],
+  "liquids": [
+    {
+      "id": "body",
+      "region": "M-5 1.5H5V41.5Q5 42.5 4 42.5H-4Q-5 42.5 -5 41.5Z",
+      "meniscus": "concave"
+    }
+  ]
+}

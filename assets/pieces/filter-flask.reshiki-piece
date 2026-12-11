@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/filter-flask",
-  "revision": 3,
+  "revision": 4,
   "family": "filter-flask",
   "variant": {},
   "names": {
@@ -56,8 +56,8 @@
       "id": "heavy-base",
       "layer": "body",
       "material": "ink",
-      "role": "detail",
-      "path": "M-54 148Q0 153 54 148"
+      "role": "fine",
+      "path": "M-54 151Q0 156 54 151"
     },
     {
       "id": "scale",
@@ -80,7 +80,7 @@
       "layer": "inner",
       "material": "ink",
       "role": "fine",
-      "path": "M-15 6V27Q-15 33 -20 43L-50 145M15 23V27Q15 33 20 43L50 145",
+      "path": "M-15 6V27Q-15 33 -20 43L-50 148M15 23V27Q15 33 20 43L50 148",
       "detail": "full",
       "depth": -1
     }
@@ -159,7 +159,7 @@
   "liquids": [
     {
       "id": "body",
-      "region": "M-15 -2H15V27Q15 33 20 43L50 145Q0 151 -50 145L-20 43Q-15 33 -15 27Z"
+      "region": "M-15 -2H15V27Q15 33 20 43L50 149Q0 154 -50 149L-20 43Q-15 33 -15 27Z"
     }
   ]
 }

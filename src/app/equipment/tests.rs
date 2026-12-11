@@ -1370,7 +1370,7 @@ fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out
     let gas = |id: &str| gas_line(&builtin::find(id).unwrap());
     let gas_count = builtin::catalogue().iter().filter(|d| gas_line(d)).count();
     let glassware_count = builtin::catalogue().len() - gas_count;
-    assert_eq!((glassware_count, gas_count), (195, 103));
+    assert_eq!((glassware_count, gas_count), (199, 105));
     for d in builtin::catalogue()
         .iter()
         .filter(|d| d.family == "compression-bulkhead-union-bored-through")
@@ -1382,6 +1382,8 @@ fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out
         "reshiki/compression-bulkhead-union-bored-through-1-4",
         "reshiki/gas-needle-valve-1-4",
         "reshiki/gas-pressure-gauge-1-4-npt",
+        "reshiki/gas-inline-filter-1-8",
+        "reshiki/gas-inline-filter-1-4",
         "reshiki/mass-flow-controller",
         "reshiki/quartz-work-tube-600-32",
         "reshiki/tube-furnace-32",
@@ -1398,6 +1400,10 @@ fn the_gas_line_shelf_holds_fittings_valves_and_furnaces_and_glassware_stays_out
         "reshiki/reagent-bottle-250-29",
         "reshiki/crystallizing-dish-100",
         "reshiki/watch-glass-90",
+        "reshiki/petri-dish",
+        "reshiki/quartz-cuvette",
+        "reshiki/tlc-chamber",
+        "reshiki/tlc-plate",
         "reshiki/hose-7",
         "reshiki/stir-bar",
         "reshiki/jy-storage-flask-25",

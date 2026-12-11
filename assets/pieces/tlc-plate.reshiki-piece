@@ -1,0 +1,135 @@
+{
+  "format": "reshiki-piece",
+  "format_version": 0,
+  "id": "reshiki/tlc-plate",
+  "revision": 1,
+  "family": "tlc-plate",
+  "variant": {},
+  "names": {
+    "en": "TLC plate",
+    "ja": "TLCプレート"
+  },
+  "category": "chromatography",
+  "keywords": [
+    "TLC",
+    "thin layer chromatography",
+    "silica gel",
+    "chromatogram",
+    "薄層クロマトグラフィー",
+    "薄層板"
+  ],
+  "credits": {
+    "author": "ReShiki",
+    "license": "CC0-1.0"
+  },
+  "units": "mm",
+  "shapes": [
+    {
+      "id": "plate",
+      "layer": "body",
+      "material": "silica",
+      "role": "solid",
+      "path": "M-25 0H25V100H-25Z",
+      "color": [
+        248,
+        248,
+        242
+      ]
+    },
+    {
+      "id": "backing",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-25 97.5H25",
+      "depth": 1
+    },
+    {
+      "id": "origin",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-22 87H22M-14 85V89M0 85V89M14 85V89",
+      "depth": 1,
+      "when": {
+        "stage": [
+          "spotted",
+          "developed"
+        ]
+      }
+    },
+    {
+      "id": "solvent-front",
+      "layer": "body",
+      "material": "ink",
+      "role": "fine",
+      "path": "M-22 11H-15M-12 11H-5M-2 11H5M8 11H15M18 11H22",
+      "depth": 1,
+      "when": {
+        "stage": [
+          "developed"
+        ]
+      }
+    },
+    {
+      "id": "applied",
+      "layer": "body",
+      "material": "ink",
+      "role": "fill",
+      "path": "M-16.2 87a2.2 2.7 0 1 0 4.4 0a2.2 2.7 0 1 0 -4.4 0ZM-2.2 87a2.2 2.7 0 1 0 4.4 0a2.2 2.7 0 1 0 -4.4 0ZM11.8 87a2.2 2.7 0 1 0 4.4 0a2.2 2.7 0 1 0 -4.4 0Z",
+      "depth": 2,
+      "when": {
+        "stage": [
+          "spotted"
+        ]
+      }
+    },
+    {
+      "id": "spots",
+      "layer": "body",
+      "material": "ink",
+      "role": "fill",
+      "path": "M-17 31a3 3.5 0 1 0 6 0a3 3.5 0 1 0 -6 0ZM-3 31a3 3.5 0 1 0 6 0a3 3.5 0 1 0 -6 0ZM-3 64a3 3.5 0 1 0 6 0a3 3.5 0 1 0 -6 0ZM11 64a3 3.5 0 1 0 6 0a3 3.5 0 1 0 -6 0Z",
+      "depth": 2,
+      "when": {
+        "stage": [
+          "developed"
+        ]
+      }
+    }
+  ],
+  "params": [
+    {
+      "id": "stage",
+      "kind": "states",
+      "names": {
+        "en": "Plate",
+        "ja": "展開状態"
+      },
+      "states": [
+        {
+          "id": "developed",
+          "names": {
+            "en": "Developed",
+            "ja": "展開後"
+          }
+        },
+        {
+          "id": "spotted",
+          "names": {
+            "en": "Spotted",
+            "ja": "展開前"
+          }
+        },
+        {
+          "id": "blank",
+          "names": {
+            "en": "Blank",
+            "ja": "未使用"
+          }
+        }
+      ],
+      "default": "developed"
+    }
+  ]
+}

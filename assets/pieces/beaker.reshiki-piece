@@ -2,7 +2,7 @@
  "format": "reshiki-piece",
  "format_version": 0,
  "id": "reshiki/beaker",
- "revision": 2,
+ "revision": 3,
  "family": "beaker",
  "variant": {},
  "names": {
@@ -47,15 +47,15 @@
    "id": "base",
    "layer": "body",
    "material": "ink",
-   "role": "detail",
-   "path": "M-24 64Q0 67 24 64"
+   "role": "fine",
+   "path": "M-24 65.5Q0 68 24 65.5"
   },
   {
    "id": "inside-wall",
    "layer": "body",
    "material": "ink",
    "role": "fine",
-   "path": "M-22 12V59Q-22 63 -18 63M22 53V60Q22 63 18 63",
+   "path": "M-22 12V60Q-22 64.5 -18 64.5M22 53V61Q22 64.5 18 64.5",
    "detail": "full"
   }
  ],
@@ -86,7 +86,7 @@
  "liquids": [
   {
    "id": "body",
-   "region": "M-23.6 4H23.6V63Q0 66 -23.6 63Z"
+   "region": "M-23.6 4H23.6V64.5Q0 67 -23.6 64.5Z"
   }
  ]
 }

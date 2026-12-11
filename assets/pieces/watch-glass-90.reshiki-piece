@@ -2,7 +2,7 @@
   "format": "reshiki-piece",
   "format_version": 0,
   "id": "reshiki/watch-glass-90",
-  "revision": 1,
+  "revision": 2,
   "family": "watch-glass",
   "variant": {
     "diameter": "90 mm"
@@ -29,7 +29,7 @@
       "layer": "body",
       "material": "glass",
       "role": "glass",
-      "path": "M-45 0C-45 -5 45 -5 45 0C30 18 -30 18 -45 0Z"
+      "path": "M-45 0C-45 -5 45 -5 45 0C30 16 -30 16 -45 0Z"
     },
     {
       "id": "rim",
@@ -43,7 +43,7 @@
       "layer": "body",
       "material": "ink",
       "role": "fine",
-      "path": "M-30 7Q-15 13 8 11",
+      "path": "M-30 6.5Q-15 11.5 8 10",
       "detail": "full"
     }
   ]
