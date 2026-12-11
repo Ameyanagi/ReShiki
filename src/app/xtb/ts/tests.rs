@@ -813,7 +813,7 @@ async fn narrow_reaction_card_shows_endpoint_energies_in_the_selected_unit() {
         // the method without a text operation, so find the caption.
         let level = displayed("Level");
         for value in ["GFN2-xTB Barrier ΔE‡", barrier, reaction, unit.label()] {
-            assert!(displayed(value) < level);
+            assert!(displayed(&crate::app::widgets::no_break(value)) < level);
         }
         assert!(card.semantics.duplicate_ids.is_empty());
     }

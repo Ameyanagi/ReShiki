@@ -191,7 +191,7 @@ impl App {
     }
 
     /// Edit setup holds while its target stays selected.
-    fn xtb_editing_setup(&self) -> bool {
+    pub(super) fn xtb_editing_setup(&self) -> bool {
         self.tab.xtb.editing_setup == Some(self.xtb_setup_key())
     }
 
@@ -325,7 +325,7 @@ impl App {
         self.inspector_section(
             Section::Xtb,
             "Calculation",
-            self.xtb_setup_subtitle(setup),
+            crate::app::widgets::no_break(&self.xtb_setup_subtitle(setup)),
             true,
             body,
         )
@@ -418,6 +418,7 @@ impl App {
                     .into(),
             ),
         };
+        let missing = purpose.is_none();
         let mut section = column![molecule_line(
             Level {
                 method: settings.method,
@@ -426,13 +427,11 @@ impl App {
             setup
                 .fixed_method
                 .then(|| format!("Set by the {} minimizer", settings.method.label())),
+            purpose.map(|purpose| (purpose, Tone::Muted)),
             idle && !self.tab.busy,
         )]
-        .spacing(6);
-        section = section.push(match purpose {
-            Some(purpose) => line(purpose, Tone::Muted),
-            None => super::level::mlip_missing_notice(MLIP_SETTINGS),
-        });
+        .spacing(6)
+        .push(missing.then(|| super::level::mlip_missing_notice(MLIP_SETTINGS)));
         if settings.method != XtbMethod::Mlip || ready.is_empty() {
             return section.into();
         }
@@ -636,7 +635,8 @@ impl App {
         Some(run_footer(
             "xtb-run",
             format!("Run calculation: {task}"),
-            format!("Run · {task}"),
+            // Spelled as its Task segment, "Opt+freq".
+            format!("Run · {}", task.replace(" + ", "+")),
             (!self.xtb_running() && !self.tab.busy).then_some(Message::Xtb(Action::Run)),
             setup.blocked,
         ))

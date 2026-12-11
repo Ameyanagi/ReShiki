@@ -191,7 +191,7 @@ async fn the_molecule_line_stacks_in_a_narrow_inspector() {
     let mut bounds = |width: f32| {
         let size = Size::new(width, 200.);
         let mut ui = UserInterface::build(
-            molecule_line(level, None, true),
+            molecule_line(level, None, None, true),
             size,
             Cache::new(),
             &mut renderer,

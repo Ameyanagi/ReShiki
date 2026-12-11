@@ -566,6 +566,8 @@ impl App {
         self.tabs.temporary_depth == 0
             && palette.view == View::Vibrations
             && self.xtb_palette_body_visible()
+            // Edit setup takes the inspector's Results' place.
+            && !(self.xtb.dock.inspector && self.xtb_editing_setup())
             && self.xtb_failed().is_none()
     }
 

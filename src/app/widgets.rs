@@ -206,6 +206,24 @@ pub(in crate::app) fn place_button<'a>(
         .style(crate::appearance::outline)
 }
 
+/// `label` for display, with its scientific tokens glued so a line never
+/// breaks inside them: hyphens become non-breaking ("GFN2‑xTB"), word joiners
+/// hold `/` and `–` to their neighbours ("kcal/mol", "C1–C2"), and σ or π keeps
+/// its bond label on the same line. Copied and spoken text stays plain.
+pub(in crate::app) fn no_break(label: &str) -> String {
+    let mut out = String::with_capacity(label.len() + 8);
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '-' => out.push('\u{2011}'),
+            '/' | '–' => out.extend(['\u{2060}', c, '\u{2060}']),
+            'σ' | 'π' if chars.next_if_eq(&' ').is_some() => out.extend([c, '\u{a0}']),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// A quiet "← {label}" command back to where the panel came from.
 pub(in crate::app) fn back_link<'a>(
     id: impl Into<String>,
@@ -785,5 +803,13 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn no_break_glues_methods_units_and_bond_labels() {
+        assert_eq!(no_break("GFN2-xTB"), "GFN2\u{2011}xTB");
+        assert_eq!(no_break("1.5 kcal/mol"), "1.5 kcal\u{2060}/\u{2060}mol");
+        assert_eq!(no_break("σ C1–C2"), "σ\u{a0}C1\u{2060}–\u{2060}C2");
+        assert_eq!(no_break("π* · −3.2 eV"), "π* · −3.2 eV");
     }
 }

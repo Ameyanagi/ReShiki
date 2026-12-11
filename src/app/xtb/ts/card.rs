@@ -1,5 +1,6 @@
 //! Predict controls and results for a single selected reaction arrow.
 use super::{Action as TsAction, Live, StepState, energy::EndpointResult, review, view};
+use crate::app::widgets::no_break;
 use crate::app::workspace::{
     accessible_checkbox, accessible_command, horizontal_line, hover_hint, muted_text,
 };
@@ -967,7 +968,7 @@ impl App {
                                 gibbs,
                             ),
                             line(
-                                format!("From the encounter complex: {complex}"),
+                                no_break(&format!("From the encounter complex: {complex}")),
                                 Tone::Muted
                             ),
                         ]
@@ -1064,11 +1065,11 @@ impl App {
                 }));
             if let Some(highest) = view.highest_path_kcal {
                 content = content.push(line(
-                    format!(
+                    no_break(&format!(
                         "{} highest point on the path: about {} above the reactants.",
                         view.method,
                         unit.format(highest)
-                    ),
+                    )),
                     Tone::Muted,
                 ));
             }
@@ -1621,8 +1622,9 @@ fn energy_number(
     gibbs_label: &'static str,
     gibbs: Option<f64>,
 ) -> Element<'static, Message> {
-    let with_method =
-        |label: &str| method.map_or_else(|| label.to_owned(), |method| format!("{method} {label}"));
+    let with_method = |label: &str| {
+        no_break(&method.map_or_else(|| label.to_owned(), |method| format!("{method} {label}")))
+    };
     let mut number = row![
         text(energy.map_or_else(|| "—".into(), |value| unit.number(value)))
             .size(22)
@@ -1634,7 +1636,7 @@ fn energy_number(
     .spacing(4)
     .align_y(iced::Alignment::Center);
     if energy.is_some() {
-        number = number.push(text(unit.label()).size(10).style(muted_text));
+        number = number.push(text(no_break(unit.label())).size(10).style(muted_text));
     }
     column![
         line(with_method(label), Tone::Muted),
@@ -1643,7 +1645,11 @@ fn energy_number(
             .filter(|_| energy.is_some())
             .map(|reference| line(reference, Tone::Muted)),
         gibbs.map(|value| line(
-            format!("{} {}", with_method(gibbs_label), unit.format(value)),
+            format!(
+                "{} {}",
+                with_method(gibbs_label),
+                no_break(&unit.format(value))
+            ),
             Tone::Muted
         )),
     ]

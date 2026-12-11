@@ -53,6 +53,10 @@ impl App {
         }
         self.tab.keyboard_drawing.marker_point(&self.tab.doc)?;
         Some(match self.tab.keyboard_drawing.target() {
+            // A selected arrow or figure, not the blank spot under the marker.
+            Target::Blank(_) if !self.tab.selected.is_empty() && !self.selection_has_atoms() => {
+                self.selection_summary()
+            }
             Target::Blank(_) => "Empty position".into(),
             Target::Atom(id) => self.tab.doc.atom(id).map_or_else(
                 || "Empty position".into(),
@@ -60,6 +64,10 @@ impl App {
             ),
             Target::Bond(a, b) => format!("Bond {a}–{b}"),
         })
+    }
+
+    fn selection_has_atoms(&self) -> bool {
+        (self.tab.selected.iter()).any(|id| self.tab.doc.atom(*id).is_some())
     }
 
     pub(super) fn selection_summary(&self) -> String {
@@ -1281,8 +1289,11 @@ impl App {
                     enabled: true,
                 });
             }
-            commands.extend(self.selected_join_commands());
-            commands.extend(self.selected_attach_commands());
+            // Joining and attaching need atoms; an arrow or a figure has none.
+            if self.selection_has_atoms() {
+                commands.extend(self.selected_join_commands());
+                commands.extend(self.selected_attach_commands());
+            }
             commands.extend(self.path_head_commands());
             commands.push(RowCommand {
                 label: "Group",

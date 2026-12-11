@@ -1,6 +1,6 @@
 //! The card's Conformers fields, the Conformers tab and its footer.
 use super::{Action, Diversity, Format, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Row};
-use crate::app::widgets::{Fit, Segment, segmented};
+use crate::app::widgets::{Fit, Segment, no_break, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line, toned_text};
@@ -266,7 +266,7 @@ impl App {
                         on(Action::Window)
                     ))
                     .width(70),
-                    line("kcal/mol above the lowest start", Tone::Muted),
+                    line(no_break("kcal/mol above the lowest start"), Tone::Muted),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -375,7 +375,7 @@ impl App {
         };
         let header = row(headers
             .iter()
-            .map(|(label, width)| cell(label.clone(), *width).into()))
+            .map(|(label, width)| cell(no_break(label), *width).into()))
         .spacing(8);
         let header = container(header).padding([2, 8]);
         let list = Column::with_children(rows.iter().enumerate().map(|(index, r)| {
@@ -445,10 +445,10 @@ impl App {
         })
         .width(Length::Fill)
         .height(84);
-        // The run's statistics and the footnote, folded under Details.
+        // The run's statistics and the footnote, folded under Search details.
         let open = self.tab.xtb.palette.ensemble.details;
         let mut notes_below = column![
-            crate::app::workspace::disclosure("xtb-conformer-details", "Details", open)
+            crate::app::workspace::disclosure("xtb-conformer-details", "Search details", open)
                 .on_press(Action::Details(!open).into())
         ]
         .spacing(4);
@@ -577,7 +577,7 @@ impl App {
             }
             None => String::new(),
         };
-        side.push(line(about, Tone::Muted))
+        side.push(line(no_break(&about), Tone::Muted))
             .push(line(
                 if live {
                     "Click a row or use the list to preview a conformer on the 3D model. Esc returns."

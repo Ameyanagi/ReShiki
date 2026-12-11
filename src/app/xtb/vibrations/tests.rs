@@ -1112,11 +1112,14 @@ fn peak_labels_clear_labels_leaders_and_curve() {
     check_peak_label_layouts(acetic_acid(), |case, peaks| {
         let mut peaks = peaks.to_vec();
         peaks.sort_unstable();
-        assert_eq!(
-            peaks,
-            [657, 1159, 1243, 1381, 1436, 1803, 3082, 3448],
-            "{case}"
-        );
+        // One column of vertical labels leaves 1436 only a leader that
+        // grazes the 1381 band's tip, so it goes unlabelled there.
+        let grazing = case.starts_with("One ") && case.ends_with("vertical=true");
+        let expected: Vec<u32> = [657, 1159, 1243, 1381, 1436, 1803, 3082, 3448]
+            .into_iter()
+            .filter(|&peak| !(grazing && peak == 1436))
+            .collect();
+        assert_eq!(peaks, expected, "{case}");
     });
 }
 
@@ -1136,6 +1139,51 @@ fn aspirin_peak_labels_clear_labels_leaders_and_curve() {
             "{case}: missing C–H stretch label"
         );
     });
+}
+
+/// A leader never grazes another band's tip: past its own tip it keeps
+/// 1.5 pt from every other outward extreme of the curve.
+#[test]
+fn peak_label_leaders_clear_neighbouring_peak_tips() {
+    let doc = Document::default();
+    let gap = doc.drawing_style.world(1.5) * 0.99;
+    for mut ir in [aspirin(), acetic_acid()] {
+        for (columns, y, vertical) in [Columns::One, Columns::Two].into_iter().flat_map(|c| {
+            [YAxis::Transmittance, YAxis::Absorbance]
+                .into_iter()
+                .flat_map(move |y| [false, true].map(|v| (c, y, v)))
+        }) {
+            (ir.columns, ir.y, ir.vertical_labels) = (columns, y, vertical);
+            let case = format!("{} {columns:?} {y:?} vertical={vertical}", ir.name);
+            let chart = figure::spectrum(&doc, &ir, Point::default());
+            let curve: Vec<_> = (chart.graphics[0].commands().iter())
+                .map(|command| command.points()[0])
+                .collect();
+            let outward = |p: Point| if y == YAxis::Transmittance { p.y } else { -p.y };
+            let tips: Vec<_> = (1..curve.len() - 1)
+                .filter(|&i| {
+                    outward(curve[i]) > outward(curve[i - 1])
+                        && outward(curve[i]) >= outward(curve[i + 1])
+                })
+                .map(|i| curve[i])
+                .collect();
+            let leaders = &chart.graphics[chart.graphics.len() - chart.labelled_peaks.len()..];
+            for leader in leaders {
+                let a = leader.origin;
+                let b = a.offset(leader.axis_x.x, leader.axis_x.y);
+                let own = (tips.iter().copied())
+                    .min_by(|p, q| p.distance(a).total_cmp(&q.distance(a)))
+                    .unwrap();
+                let clear_start = a.lerp(b, doc.drawing_style.world(0.7) / a.distance(b));
+                for &tip in tips.iter().filter(|&&tip| tip != own) {
+                    assert!(
+                        figure::segment_distance(tip, clear_start, b) >= gap,
+                        "{case}: a leader passes {tip:?} too closely"
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn check_peak_label_layouts(mut ir: IrFigure, check_peaks: impl Fn(&str, &[u32])) {

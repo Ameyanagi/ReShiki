@@ -807,7 +807,7 @@ async fn restore_buttons_and_the_not_default_hint_show_only_when_they_differ() {
 
     let _ = app.update(Message::Inspector(InspectorTab::Export));
     let (texts, _) = rendered(&app, &mut renderer);
-    assert!(texts.iter().any(|t| t == "Default: on"));
+    assert!(texts.iter().any(|t| t == "Settings default: on"));
     assert!(node(&app, &mut renderer, "export-editable-restore").is_none());
     let _ = app.update(Message::InspectorAction(Inspector::ExportEditable(Some(
         false,

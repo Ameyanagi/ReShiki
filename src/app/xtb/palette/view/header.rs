@@ -3,7 +3,7 @@
 use super::super::{Action, Details, PathKind, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::popover::popover;
-use crate::app::widgets::{Fit, Segment, dense_segmented, segmented};
+use crate::app::widgets::{Fit, Segment, dense_segmented, no_break, segmented};
 use crate::app::workspace::{hover_hint, muted_text};
 use crate::app::xtb::results::{self, View};
 use crate::app::xtb::ts;
@@ -59,11 +59,14 @@ pub(super) fn subtitle<'a>(
     caveat: Option<&'static str>,
     open: bool,
 ) -> Element<'a, Message> {
-    let headline = text(results::headline(&shown.stored.result, shown.frame))
-        .size(12)
-        .style(muted_text)
-        .width(Length::Fill)
-        .wrapping(text::Wrapping::WordOrGlyph);
+    let headline = text(no_break(&results::headline(
+        &shown.stored.result,
+        shown.frame,
+    )))
+    .size(12)
+    .style(muted_text)
+    .width(Length::Fill)
+    .wrapping(text::Wrapping::WordOrGlyph);
     row![headline]
         .push(caveat.map(|caveat| {
             // ASCII in a ring: every bundled interface font draws it. A fixed

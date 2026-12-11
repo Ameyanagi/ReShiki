@@ -2715,15 +2715,26 @@ impl App {
             .push(
                 column![
                     section("Chemistry input"),
-                    row![panel_action(
-                        "Calculation input…",
-                        Message::QcExport(super::qc_export::Action::Open),
-                    )]
-                    .push(reaction.then(|| panel_action(
-                        "Reaction roles…",
-                        Message::Reaction(super::reactions::Action::Open),
-                    )))
-                    .spacing(6),
+                    // Content-width, like the Calculation & animation commands.
+                    row![
+                        accessible_command(
+                            "export-calc-input",
+                            "Calculation input…",
+                            "Calculation input…"
+                        )
+                        .on_press(Message::QcExport(super::qc_export::Action::Open))
+                    ]
+                    .push(reaction.then(|| {
+                        accessible_command(
+                            "export-reaction-roles",
+                            "Reaction roles…",
+                            "Reaction roles…",
+                        )
+                        .on_press(Message::Reaction(super::reactions::Action::Open))
+                    }))
+                    .spacing(6)
+                    .wrap()
+                    .vertical_spacing(6),
                 ]
                 .spacing(6),
             )
@@ -3014,14 +3025,17 @@ impl App {
                 ),
             ]
             .align_y(Alignment::Center),
-            text(background.map_or_else(
-                || format!(
-                    "Copy: {} · Picture: {}",
+            text(
+                match (
+                    background,
                     self.appearance.copy_background.label(),
                     self.appearance.export_background.label()
-                ),
-                |chosen| format!("{} · Copy and picture files", chosen.label()),
-            ))
+                ) {
+                    (Some(chosen), _, _) => format!("{} · Copy and picture files", chosen.label()),
+                    (None, copy, file) if copy == file => format!("{copy} · Settings default"),
+                    (None, copy, file) => format!("Settings default · Copy {copy} · Files {file}"),
+                }
+            )
             .size(11)
             .style(muted_text),
             super::settings_page::background_choices(
@@ -3048,9 +3062,12 @@ impl App {
                 )),
             ]
             .align_y(Alignment::Center),
-            text(format!("Default: {}", if default { "on" } else { "off" }))
-                .size(11)
-                .style(muted_text),
+            text(format!(
+                "Settings default: {}",
+                if default { "on" } else { "off" }
+            ))
+            .size(11)
+            .style(muted_text),
         ]
         .spacing(6);
         if figure == FigureFormat::Svg {

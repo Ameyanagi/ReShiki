@@ -2,6 +2,7 @@
 //! orbital tables, and the ESP surface's controls.
 use super::super::{Action, BondHover, Shown, hover};
 use super::greyed;
+use crate::app::widgets::no_break;
 use crate::app::workspace::{hover_hint, muted_text};
 use crate::app::xtb::level::Level;
 use crate::app::xtb::results;
@@ -23,12 +24,14 @@ impl App {
         let idle = self.xtb_drawing_idle();
         let numbers = |energy, gibbs: Option<f64>, stale| {
             row![
-                text(format!("ΔE {}", unit.format(energy)))
+                text(no_break(&format!("ΔE {}", unit.format(energy))))
                     .size(22)
                     .style(greyed(stale)),
-                gibbs.map(|gibbs| text(format!("ΔG {}", unit.format(gibbs)))
-                    .size(22)
-                    .style(greyed(stale))),
+                gibbs.map(
+                    |gibbs| text(no_break(&format!("ΔG {}", unit.format(gibbs))))
+                        .size(22)
+                        .style(greyed(stale))
+                ),
             ]
             .spacing(18)
             .wrap()
@@ -42,7 +45,10 @@ impl App {
                     .push(shown.stale.then(|| self.xtb_stale_banner(&shown)))
                     .push(numbers(energy, gibbs, shown.stale))
                     .push(line(label, Tone::Muted))
-                    .push(self.xtb_place_profile_button(arrow, !shown.stale && idle))
+                    .push(
+                        (!shown.unverified_path())
+                            .then(|| self.xtb_place_profile_button(arrow, !shown.stale && idle)),
+                    )
                     .spacing(6)
                     .into();
             }
@@ -183,19 +189,24 @@ pub(super) fn summary<'a>(
     // left, and a conversion such as ZPVE's kcal/mol sits quietly below.
     let column_of = move |rows: Vec<results::SummaryRow>| {
         Column::with_children(rows.into_iter().map(|row| {
-            let align = if row.numeric {
-                Alignment::End
+            // Numbers keep their units whole; prose wraps where it likes.
+            let (align, value, secondary) = if row.numeric {
+                (
+                    Alignment::End,
+                    no_break(&row.value),
+                    row.secondary.as_deref().map(no_break),
+                )
             } else {
-                Alignment::Start
+                (Alignment::Start, row.value, row.secondary)
             };
             let value = column![
-                text(row.value)
+                text(value)
                     .size(12)
                     .width(Length::Fill)
                     .align_x(align)
                     .style(greyed(stale))
             ]
-            .push(row.secondary.map(|secondary| {
+            .push(secondary.map(|secondary| {
                 text(secondary)
                     .size(11)
                     .width(Length::Fill)

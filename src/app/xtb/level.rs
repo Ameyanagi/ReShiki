@@ -139,10 +139,7 @@ pub(crate) fn block<'a>(
         )),
         (None, XtbMethod::Gfn2Xtb) => None,
     };
-    column![molecule_line(level, None, idle)]
-        .push(note.map(|(note, tone)| line(note, tone)))
-        .spacing(4)
-        .into()
+    molecule_line(level, None, note, idle)
 }
 
 /// Settings → Calculations, where ML potentials are downloaded and chosen.
@@ -214,16 +211,26 @@ impl std::fmt::Display for Method {
 }
 
 /// The Level and Solvent menus, in Setup above the pinned Run. `locked`
-/// explains a fixed method.
+/// explains a fixed method and `note` what it is for or why it cannot run;
+/// both sit right under the Level menu.
 /// Method and Solvent share one row when there is room, and stack in a narrow
 /// inspector so each keeps its full name.
-pub(crate) fn molecule_line<'a>(
+pub(super) fn molecule_line<'a>(
     level: Level,
     locked: Option<String>,
+    note: Option<(String, Tone)>,
     idle: bool,
 ) -> Element<'a, Message> {
     let fixed = locked.is_some();
-    let menus = responsive(move |size| {
+    let notes = (locked.map(|reason| (reason, Tone::Muted)).into_iter())
+        .chain(note)
+        .collect::<Vec<_>>();
+    responsive(move |size| {
+        let notes = || {
+            (!notes.is_empty()).then(|| {
+                column(notes.iter().map(|(note, tone)| line(note.clone(), *tone))).spacing(2)
+            })
+        };
         let method: Element<'a, Message> = if idle && !fixed {
             let choose = |m: Method| Message::Xtb(Action::Method(m.0));
             reshiki::accessibility::select(
@@ -250,30 +257,29 @@ pub(crate) fn molecule_line<'a>(
             line("Gas phase", Tone::Muted)
         };
         if size.width >= LINE_ROW_MIN_WIDTH {
-            row![
-                text("Level").size(12),
-                container(method).width(Length::FillPortion(3)),
-                container(solvent_view).width(Length::FillPortion(2)),
+            column![
+                row![
+                    text("Level").size(12),
+                    container(method).width(Length::FillPortion(3)),
+                    container(solvent_view).width(Length::FillPortion(2)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
             ]
-            .spacing(6)
-            .align_y(Alignment::Center)
+            .push(notes())
+            .spacing(4)
             .into()
         } else {
             let caption = |name| text(name).size(12).width(CAPTION_WIDTH);
-            column![
-                row![caption("Level"), method].align_y(Alignment::Center),
-                row![caption("Solvent"), solvent_view].align_y(Alignment::Center),
-            ]
-            .spacing(4)
-            .into()
+            column![row![caption("Level"), method].align_y(Alignment::Center)]
+                .push(notes().map(|notes| row![caption(""), notes]))
+                .push(row![caption("Solvent"), solvent_view].align_y(Alignment::Center))
+                .spacing(4)
+                .into()
         }
     })
-    .height(Length::Shrink);
-    let mut column = column![menus].spacing(2);
-    if let Some(reason) = locked {
-        column = column.push(line(reason, Tone::Muted));
-    }
-    column.into()
+    .height(Length::Shrink)
+    .into()
 }
 
 #[cfg(test)]

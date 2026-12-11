@@ -127,7 +127,7 @@ impl App {
             tooltip::Position::Top,
         );
         let expanded = self.tab.xtb.palette.details == Some(Details::Storage);
-        let details = accessible_command("xtb-storage-details", "Storage details", "Details")
+        let details = accessible_command("xtb-storage-details", "Storage details", "Storage…")
             .padding([2, 6])
             .expanded(expanded)
             .on_press(Action::Details((!expanded).then_some(Details::Storage)).into());

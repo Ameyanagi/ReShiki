@@ -300,6 +300,13 @@ impl Shown<'_> {
         results::method_line(&self.stored.result, self.frame)
     }
 
+    /// A transition-state search that found no reliable saddle, whose path
+    /// is no energy profile to place.
+    pub(super) fn unverified_path(&self) -> bool {
+        ts::is_ts(&self.stored.result)
+            && !ts::view::presentation(&self.stored.result, self.ts).reliable()
+    }
+
     pub(super) fn rows(&self, unit: Option<super::EnergyUnit>) -> Vec<(String, String)> {
         let result = &self.stored.result;
         let mut rows = results::summary_rows(result, self.input, self.frame, self.info);
@@ -684,11 +691,11 @@ impl App {
             .then_some((result, *view))
     }
 
-    /// "← Back to calculation results", atop the placed figure's Properties.
+    /// "← Back to results", atop the placed figure's Properties.
     pub(in crate::app) fn xtb_back_to_results(&self) -> Option<iced::Element<'_, Message>> {
         self.xtb_back_target()?;
         Some(
-            crate::app::widgets::back_link("xtb-back-to-results", "Back to calculation results")
+            crate::app::widgets::back_link("xtb-back-to-results", "Back to results")
                 .on_press(Action::BackToResults.into())
                 .into(),
         )

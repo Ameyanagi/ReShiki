@@ -1,7 +1,7 @@
 //! Transition-state path profile and the saved saddle's details.
 use super::irc::Profile;
 use super::{Action, Session, irc};
-use crate::app::widgets::{Fit, Segment, back_link, segmented};
+use crate::app::widgets::{Fit, Segment, back_link, no_break, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, panel};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line};
@@ -843,7 +843,9 @@ impl App {
         let mut profile = column![].spacing(6);
         // The inspector places the profile under its header, above the
         // plots and the 3D box; the dock's card beside the plot has it.
+        // A search without a reliable saddle has no profile worth placing.
         let mut place_profile = (shown.arrow)
+            .filter(|_| !shown.unverified_path())
             .map(|arrow| self.xtb_place_profile_button(arrow, interactive && !shown.stale));
         if inspector {
             profile = profile
@@ -923,7 +925,7 @@ impl App {
         }
         profile = profile.push(chart);
         if !is_irc && let Some(delta) = selected.and_then(|index| deltas.get(index).copied()) {
-            profile = profile.push(text(selection_label(delta, unit)).size(12));
+            profile = profile.push(text(no_break(&selection_label(delta, unit))).size(12));
         }
         if !is_irc && !deltas.is_empty() {
             // The buttons also make every canvas point keyboard accessible.
@@ -982,7 +984,7 @@ impl App {
         }
         if (!is_irc && selected.is_some()) || reached {
             profile = profile.push(
-                back_link("xtb-ts-back", "Back to result")
+                back_link("xtb-ts-back", "Back to results")
                     .on_press(Message::Xtb(XtbAction::Palette(PaletteAction::StepBack))),
             );
         }

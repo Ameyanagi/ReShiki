@@ -501,7 +501,7 @@ async fn caption_copy_reports_the_clipboard_result() {
 }
 
 /// Edits rebuild a placed spectrum's members; the figure keeps its group,
-/// so "Back to calculation results" stays with it through Undo and Redo.
+/// so "Back to results" stays with it through Undo and Redo.
 #[test]
 fn a_spectrum_placed_from_vibrations_leads_back_through_edits_and_undo() {
     use crate::app::xtb::{Action as XtbAction, View, vibrations};

@@ -348,6 +348,7 @@ impl App {
         }
         // Path shows this beside its barrier.
         if matches!(view, View::Reaction | View::Summary)
+            && !shown.unverified_path()
             && let Some(arrow) = shown.arrow
         {
             content = content.push(

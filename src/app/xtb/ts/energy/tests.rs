@@ -1062,16 +1062,10 @@ mod execution {
                 "{:?}",
                 snapshot.texts
             );
-            assert!(
-                snapshot
-                    .texts
-                    .contains(&format!("ΔE {}", unit.format(energy)))
-            );
-            assert!(
-                !snapshot
-                    .texts
-                    .contains(&format!("ΔE {}", unit.format(previous.energy)))
-            );
+            let shown =
+                |energy| crate::app::widgets::no_break(&format!("ΔE {}", unit.format(energy)));
+            assert!(snapshot.texts.contains(&shown(energy)));
+            assert!(!snapshot.texts.contains(&shown(previous.energy)));
             assert!(
                 snapshot
                     .semantics

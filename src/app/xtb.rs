@@ -631,6 +631,11 @@ impl App {
             Action::Page(page) => self.xtb.page = page,
             Action::Setup(editing) => {
                 self.tab.xtb.editing_setup = editing.then(|| self.xtb_setup_key());
+                // Setup plays no vibration, so it shows no "animating" status.
+                self.xtb_vibrations_sync();
+                if !self.xtb_vibrations_visible() {
+                    self.xtb_clear_palette_status(Some(palette::StatusKind::Mode));
+                }
                 if !editing && !self.xtb_results_mode() && self.xtb_can_show() {
                     return self.xtb_action(Action::Palette(palette::Action::Show));
                 }
