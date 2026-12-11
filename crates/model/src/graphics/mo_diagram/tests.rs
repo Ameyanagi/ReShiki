@@ -377,13 +377,14 @@ fn assert_crowded_degenerate_arrows(mode: MoLayout) {
                     .iter()
                     .filter(|(level, _)| *level == Some((c.index, index)))
                     .map(|(_, part)| part)
-                    .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
+                    .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.78)
                     .filter_map(|p| match p.commands.as_slice() {
                         [PathCommand::Move(tail), PathCommand::Line(tip)]
                             if tail.x == tip.x
                                 && bar_lo.x < tail.x
                                 && tail.x < bar_hi.x
-                                && ((tail.y + tip.y) / 2. - bar_lo.y).abs() < 0.001 =>
+                                && tail.y.min(tip.y) < bar_lo.y
+                                && tail.y.max(tip.y) > bar_lo.y =>
                         {
                             assert!((tail.y - tip.y).abs() >= em * 0.25);
                             Some((tail.x, tip.y > tail.y))
@@ -527,13 +528,14 @@ fn grouped_arrows_stay_above_bar_in_a_cluster() {
         .iter()
         .filter(|(level, _)| *level == Some((0, 2)))
         .map(|(_, part)| part)
-        .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
+        .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.78)
         .filter_map(|p| match p.commands.as_slice() {
             [PathCommand::Move(tail), PathCommand::Line(tip)]
                 if tail.x == tip.x
                     && bar_lo.x < tail.x
                     && tail.x < bar_hi.x
-                    && ((tail.y + tip.y) / 2. - bar_lo.y).abs() < 0.001 =>
+                    && tail.y.min(tip.y) < bar_lo.y
+                    && tail.y.max(tip.y) > bar_lo.y =>
             {
                 assert!((tail.y - tip.y).abs() >= em * 0.25);
                 Some((tail.x, tip.y > tail.y))
@@ -575,13 +577,14 @@ fn frontier_labels_keep_arrows_above_bars_for_a_hidden_group() {
             .iter()
             .filter(|(level, _)| *level == Some((0, index)))
             .map(|(_, part)| part)
-            .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.75)
+            .filter(|p| p.style.width_pt == graphic.style.width_pt * 0.78)
             .filter_map(|p| match p.commands.as_slice() {
                 [PathCommand::Move(tail), PathCommand::Line(tip)]
                     if tail.x == tip.x
                         && bar_lo.x < tail.x
                         && tail.x < bar_hi.x
-                        && ((tail.y + tip.y) / 2. - bar_lo.y).abs() < 0.001 =>
+                        && tail.y.min(tip.y) < bar_lo.y
+                        && tail.y.max(tip.y) > bar_lo.y =>
                 {
                     assert!((tail.y - tip.y).abs() >= em * 0.25);
                     Some((tail.x, (0_u8, index), tip.y > tail.y))
@@ -1490,17 +1493,12 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
             let heads: Vec<_> = parts
                 .iter()
                 .filter_map(|part| match part.commands.as_slice() {
-                    [
-                        PathCommand::Move(a),
-                        PathCommand::Line(tip),
-                        PathCommand::Line(b),
-                    ] => {
-                        let (a, tip, b) = (local(*a), local(*tip), local(*b));
-                        ((a.y - b.y).abs() < 1e-3
-                            && (a.y - tip.y).abs() > 1e-3
-                            && a.x < tip.x
-                            && tip.x < b.x)
-                            .then_some((a, tip, b))
+                    [PathCommand::Move(barb), PathCommand::Line(tip)] => {
+                        let (barb, tip) = (local(*barb), local(*tip));
+                        ((barb.x - tip.x).abs() > 1e-3
+                            && (barb.y - tip.y).abs() > 1e-3
+                            && bars.iter().any(|(l, r)| tip.x > l.x && tip.x < r.x))
+                        .then_some((barb, tip))
                     }
                     _ => None,
                 })
@@ -1542,7 +1540,7 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
                         assert_eq!(
                             heads
                                 .iter()
-                                .filter(|(_, tip, _)| on.iter().any(|(_, end)| same(*tip, *end)))
+                                .filter(|(_, tip)| on.iter().any(|(_, end)| same(*tip, *end)))
                                 .count(),
                             expected,
                             "{context}: heads on this bar"
@@ -1559,7 +1557,7 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
                             } else {
                                 c.index == 1
                             };
-                            // Local screen y grows downward: ↑ has its tip above its tail.
+                            // Local screen y grows downward: ↿ has its tip above its tail.
                             assert_eq!(tip.y > tail.y, down, "{context}: arrow direction");
                             if expected == 1 {
                                 assert!(
@@ -1571,25 +1569,20 @@ fn electrons_cross_their_bar_up_left_and_down_right() {
                             }
                             let attached: Vec<_> = heads
                                 .iter()
-                                .filter(|(_, head_tip, _)| same(*head_tip, *tip))
+                                .filter(|(_, head_tip)| same(*head_tip, *tip))
                                 .collect();
-                            assert_eq!(attached.len(), 1, "{context}: one head at each shaft tip");
-                            let (a, _, b) = attached[0];
+                            assert_eq!(attached.len(), 1, "{context}: one barb at each shaft tip");
+                            let (barb, _) = attached[0];
                             assert!(
-                                left < a.x && a.x < tip.x && tip.x < b.x && b.x < right,
-                                "{context}: head flanks its shaft inside the bar"
+                                left < barb.x && barb.x < right,
+                                "{context}: barb stays inside the bar"
                             );
-                            assert!((a.y - b.y).abs() < 1e-3, "{context}: level head wings");
+                            // Up-spin harpoon barb points left; down-spin barb points right.
+                            assert_eq!(barb.x > tip.x, down, "{context}: outward harpoon barb");
                             assert!(
-                                ((a.x + b.x) / 2. - tip.x).abs() < 1e-3,
-                                "{context}: symmetric head"
+                                barb.y > tail.y.min(tip.y) && barb.y < tail.y.max(tip.y),
+                                "{context}: barb points back along the shaft"
                             );
-                            for wing in [a, b] {
-                                assert!(
-                                    wing.y > tail.y.min(tip.y) && wing.y < tail.y.max(tip.y),
-                                    "{context}: head wings point back along the shaft"
-                                );
-                            }
                         }
                         if let [(up_tail, _), (down_tail, _)] = on.as_slice() {
                             assert!(
@@ -2453,7 +2446,7 @@ fn crowded_aligned_electron_arrows_never_overlap_each_other() {
     let (parts, _) = layout.ink(&graphic, &mo);
     let shafts: Vec<_> = parts
         .iter()
-        .filter(|(_, p)| p.style.width_pt == graphic.style.width_pt * 0.75)
+        .filter(|(_, p)| p.style.width_pt == graphic.style.width_pt * 0.78)
         .filter_map(|(level, p)| match p.commands.as_slice() {
             [PathCommand::Move(a), PathCommand::Line(b)] if (a.x - b.x).abs() < 1e-3 => {
                 Some((level.unwrap(), a.x, a.y.min(b.y), a.y.max(b.y)))
@@ -2478,4 +2471,68 @@ fn crowded_aligned_electron_arrows_never_overlap_each_other() {
             }
         }
     }
+}
+
+#[test]
+fn centered_degenerate_bars_and_dotted_bridges_keep_harpoons_clear() {
+    // Scenario 1: 2-fold HOMO & LUMO+1 with close 1-fold HOMO-2 & LUMO.
+    let two_fold = MoDiagram::new(
+        1,
+        "two-fold".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-11.34, -11.13, -11.13, 2.53, 2.78, 2.78],
+            3,
+        )],
+    );
+    let layout = Layout::new(&two_fold, &style::DEFAULT);
+    let em = layout.font.size();
+    let c = &layout.columns[0];
+    let homo_group = c.groups.iter().find(|g| g.levels == (1..=2)).unwrap();
+    let homo2_group = c.groups.iter().find(|g| g.levels == (0..=0)).unwrap();
+    let (_, h_left0, h_right0) = c.bars(homo_group, em).next().unwrap();
+    let (_, h_left1, h_right1) = c.bars(homo_group, em).nth(1).unwrap();
+    let (_, s_left, s_right) = c.bars(homo2_group, em).next().unwrap();
+    // Generous 1.00 em degenerate gap and centered 1-fold bar.
+    assert!(((h_left1 - h_right0) - em * 1.00).abs() < 1e-3);
+    let pair_mid = (h_left0 + h_right1) / 2.;
+    let single_mid = (s_left + s_right) / 2.;
+    assert!((pair_mid - single_mid).abs() < 1e-3);
+    // All three occupied bars stay centred at 50% (no collision inside the 1.0 em gap).
+    assert_eq!(homo_group.arrow_x_frac(1), 0.5);
+    assert_eq!(homo_group.arrow_x_frac(2), 0.5);
+    assert_eq!(homo2_group.arrow_x_frac(0), 0.5);
+
+    // Scenario 3: 3-fold HOMO + close 1-fold HOMO-3 + 2-fold LUMO + 1-fold LUMO+2.
+    let mut three_fold = MoDiagram::new(
+        1,
+        "three-fold".into(),
+        vec![column(
+            Spin::Alpha,
+            "",
+            &[-12.25, -11.95, -11.95, -11.95, -7.10, -7.10, -4.60],
+            4,
+        )],
+    );
+    three_fold.below = 3;
+    let g3 = placed(three_fold.clone(), &style::DEFAULT);
+    let layout3 = Layout::new(&three_fold, &style::DEFAULT);
+    let c3 = &layout3.columns[0];
+    // Centered same-y indented bars (LUMO+2, LUMO) use dotted bridges instead of solid lines.
+    assert!(
+        layout3.leader_dotted.iter().any(|&d| d),
+        "indented same-y levels should use dotted bridge hairlines"
+    );
+    let (parts3, _) = layout3.ink(&g3, &three_fold);
+    assert!(
+        parts3
+            .iter()
+            .any(|(_, p)| p.style.pattern == LinePattern::Dotted),
+        "expected dotted bridge part in ink output"
+    );
+    // Middle 3-fold HOMO bar (index 2) and centered HOMO-3 (index 0) stagger horizontally.
+    let t2g = c3.groups.iter().find(|g| g.levels == (1..=3)).unwrap();
+    let a1g = c3.groups.iter().find(|g| g.levels == (0..=0)).unwrap();
+    assert!((t2g.arrow_x_frac(2) - a1g.arrow_x_frac(0)).abs() > 0.4);
 }

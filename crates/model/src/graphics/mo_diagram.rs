@@ -635,10 +635,13 @@ struct Group {
     row: usize,
     label_y: f32,
     first_slot: usize,
-    /// Horizontal position of overlayed electron arrows as a fraction of the
-    /// bar width (0.5 = centred; offset across the bar when occupied levels
-    /// are vertically closer than the arrow height).
-    arrow_x_frac: f32,
+    /// Horizontal position of overlayed electron arrows per bar in this group
+    /// as a fraction of the bar width (0.5 = centred; only bars whose own
+    /// horizontal slot is vertically crowded are offset).
+    arrow_x_fracs: Vec<f32>,
+    /// Whether each bar's electron arrows sit in a vertically crowded stack
+    /// (uses compact harpoon height so adjacent levels stay legible).
+    arrow_crowded: Vec<bool>,
     bar_ys: Vec<f32>,
     above: f32,
     below: f32,
@@ -659,9 +662,35 @@ impl Group {
         self.bar_ys[index - self.levels.start()]
     }
 
-    /// Half-height of an electron arrow overlayed across this group's bar.
+    fn arrow_x_frac(&self, index: usize) -> f32 {
+        self.arrow_x_fracs
+            .get(index.saturating_sub(*self.levels.start()))
+            .copied()
+            .unwrap_or(0.5)
+    }
+
+    fn arrow_is_crowded(&self, index: usize) -> bool {
+        self.arrow_crowded
+            .get(index.saturating_sub(*self.levels.start()))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Half-height of an electron harpoon overlayed across a bar in this group.
     fn arrow_half(&self, em: f32) -> f32 {
-        em * 0.24
+        if self.arrow_crowded.iter().any(|&c| c) {
+            em * 0.27
+        } else {
+            em * 0.33
+        }
+    }
+
+    fn arrow_half_for(&self, index: usize, em: f32) -> f32 {
+        if self.arrow_is_crowded(index) {
+            em * 0.27
+        } else {
+            em * 0.33
+        }
     }
 
     fn hit_padding(&self, em: f32) -> (f32, f32) {
@@ -683,15 +712,21 @@ impl Group {
 
 const LEGACY_SLOT_CLEARANCE_EM: f32 = 0.85;
 /// Vertical clearance below which adjacent occupied bars offset their electron
-/// arrows horizontally along the bar so arrows never overlap each other.
-const ARROW_OVERLAP_CLEARANCE_EM: f32 = 0.62;
+/// harpoons horizontally along the bar and use compact height so pairs never
+/// overlap each other.
+const ARROW_OVERLAP_CLEARANCE_EM: f32 = 0.78;
 
 struct PlacedColumn {
     index: u8,
     groups: Vec<Group>,
     left: f32,
     bar_space: f32,
+    /// Width of the widest degenerate group in this column, used to centre
+    /// non-degenerate bars beneath 2-fold / 3-fold degenerate sets in aligned
+    /// layouts without shifting bars when `Grouped` widens `bar_space`.
+    degenerate_space: f32,
     bar_width: f32,
+    bar_gap: f32,
     label_space: f32,
     beta: bool,
     picture_x: f32,
@@ -790,92 +825,165 @@ impl PlacedColumn {
             let left = self.left + group.first_slot as f32 * em * CLUSTER_SLOT_EM;
             return (left, left + em * CLUSTER_BAR_EM);
         }
-        let step = self.bar_width + em * 0.22;
-        let left = self.left + group.first_slot as f32 * step + offset as f32 * step;
+        let gap = self.bar_gap;
+        let step = self.bar_width + gap;
+        let count = level_count(&group.levels);
+        let group_w = count as f32 * self.bar_width + count.saturating_sub(1) as f32 * gap;
+        let base = if group.first_slot == 0 && self.degenerate_space > group_w + 1e-3 {
+            self.left + (self.degenerate_space - group_w) / 2.
+        } else {
+            self.left + group.first_slot as f32 * step
+        };
+        let left = base + offset as f32 * step;
         (left, left + self.bar_width)
     }
 }
 
-/// Offset electron arrows horizontally along crowded occupied bars so every
-/// bar stays full-width and aligned in its column while no two electron arrows
-/// overlap each other.
+/// Offset electron harpoons horizontally along crowded occupied bars whose
+/// centred positions would collide in x and y, and flag bars in crowded
+/// vertical bands so they render with compact harpoon height.
 fn spread_crowded_arrows(column: &mut PlacedColumn, source: &Column, em: f32) {
     let clearance = em * ARROW_OVERLAP_CLEARANCE_EM;
-    let occupied = |g: &Group| {
-        g.cluster_label_y.is_none()
-            && g.levels
-                .clone()
-                .any(|i| source.drawn_occupation(i).is_some())
-    };
-    let indices: Vec<usize> = column
-        .groups
-        .iter()
-        .enumerate()
-        .filter_map(|(i, g)| occupied(g).then_some(i))
-        .collect();
-    let mut start = 0;
-    while start < indices.len() {
-        let mut end = start + 1;
-        while let (Some(&prev_i), Some(&curr_i)) = (indices.get(end - 1), indices.get(end)) {
-            let (Some(prev), Some(curr)) = (column.groups.get(prev_i), column.groups.get(curr_i))
-            else {
-                break;
-            };
-            let gap = (curr.bar_y(*curr.levels.end()) - prev.bar_y(*prev.levels.start())).max(0.);
-            if gap < clearance {
-                end += 1;
-            } else {
-                break;
-            }
+    for group in &mut column.groups {
+        let count = level_count(&group.levels);
+        group.arrow_x_fracs = vec![0.5; count];
+        group.arrow_crowded = vec![false; count];
+    }
+    struct BarInfo {
+        gi: usize,
+        offset: usize,
+        left: f32,
+        right: f32,
+        y: f32,
+        occ: bool,
+    }
+    let mut bars = Vec::<BarInfo>::new();
+    for (gi, group) in column.groups.iter().enumerate() {
+        if group.cluster_label_y.is_some() {
+            continue;
         }
-        if let Some(band) = indices.get(start..end)
-            && band.len() > 1
-        {
-            // Greedy slot packing along the bar width: reuse a horizontal lane
-            // once vertically clear of the previous bar in that lane.
-            let mut lane_bottoms = Vec::<f32>::new();
-            let mut lanes = Vec::with_capacity(band.len());
-            for &idx in band {
-                let Some(g) = column.groups.get(idx) else {
-                    continue;
+        for (offset, level) in group.levels.clone().enumerate() {
+            let (left, right) = column.bar_span(group, offset, em);
+            let y = group.bar_y(level);
+            let occ = source.drawn_occupation(level).is_some();
+            bars.push(BarInfo {
+                gi,
+                offset,
+                left,
+                right,
+                y,
+                occ,
+            });
+        }
+    }
+    // Group occupied bars by their default centred x coordinate (rounded to
+    // 0.75 em buckets): bars centred at distinct x (e.g. a 1-fold bar centred
+    // beneath a 2-fold pair with a 1.0 em gap) never collide and stay at 50%.
+    let mut by_center = std::collections::BTreeMap::<i32, Vec<usize>>::new();
+    for (bi, bar) in bars.iter().enumerate() {
+        if !bar.occ {
+            continue;
+        }
+        let cx = (bar.left + bar.right) / 2.;
+        let bucket = (cx / (em * 0.75).max(1e-3)).round() as i32;
+        by_center.entry(bucket).or_default().push(bi);
+    }
+    for group_bars in by_center.values_mut() {
+        group_bars.sort_by(|&a, &b| {
+            let ya = bars.get(a).map_or(0., |bar| bar.y);
+            let yb = bars.get(b).map_or(0., |bar| bar.y);
+            ya.total_cmp(&yb)
+        });
+        let mut start = 0;
+        while start < group_bars.len() {
+            let mut end = start + 1;
+            while let (Some(&pi), Some(&ci)) = (group_bars.get(end - 1), group_bars.get(end)) {
+                let (Some(prev), Some(curr)) = (bars.get(pi), bars.get(ci)) else {
+                    break;
                 };
-                let top = g.bar_y(*g.levels.end());
-                let bottom = g.bar_y(*g.levels.start());
-                let lane = if let Some(lane) = lane_bottoms
-                    .iter()
-                    .position(|&prev_bottom| top - prev_bottom >= clearance)
-                {
-                    if let Some(slot) = lane_bottoms.get_mut(lane) {
-                        *slot = bottom;
-                    }
-                    lane
+                if (curr.y - prev.y).max(0.) < clearance {
+                    end += 1;
                 } else {
-                    lane_bottoms.push(bottom);
-                    lane_bottoms.len() - 1
-                };
-                lanes.push((idx, lane));
+                    break;
+                }
             }
-            let total = lane_bottoms.len();
-            if total > 1 {
-                for (idx, lane) in lanes {
-                    let frac = match (total, lane) {
-                        (2, 0) => 0.33,
-                        (2, _) => 0.67,
-                        (3, 0) => 0.22,
-                        (3, 1) => 0.50,
-                        (3, _) => 0.78,
-                        _ => {
-                            let t = lane as f32 / (total - 1) as f32;
-                            0.18 + t * 0.64
-                        }
+            if let Some(band) = group_bars.get(start..end)
+                && band.len() > 1
+            {
+                let mut lane_bottoms = Vec::<f32>::new();
+                let mut lanes = Vec::with_capacity(band.len());
+                for &bi in band {
+                    let Some(bar) = bars.get(bi) else {
+                        continue;
                     };
-                    if let Some(group) = column.groups.get_mut(idx) {
-                        group.arrow_x_frac = frac;
+                    if let Some(group) = column.groups.get_mut(bar.gi)
+                        && let Some(crowded) = group.arrow_crowded.get_mut(bar.offset)
+                    {
+                        *crowded = true;
+                    }
+                    let lane = if let Some(lane) = lane_bottoms
+                        .iter()
+                        .position(|&prev_y| bar.y - prev_y >= clearance)
+                    {
+                        if let Some(slot) = lane_bottoms.get_mut(lane) {
+                            *slot = bar.y;
+                        }
+                        lane
+                    } else {
+                        lane_bottoms.push(bar.y);
+                        lane_bottoms.len() - 1
+                    };
+                    lanes.push((bar.gi, bar.offset, lane));
+                }
+                let total = lane_bottoms.len();
+                if total > 1 {
+                    for (gi, offset, lane) in lanes {
+                        let frac = match (total, lane) {
+                            (2, 0) => 0.27,
+                            (2, _) => 0.73,
+                            (3, 0) => 0.20,
+                            (3, 1) => 0.50,
+                            (3, _) => 0.80,
+                            _ => {
+                                let t = lane as f32 / (total - 1) as f32;
+                                0.16 + t * 0.68
+                            }
+                        };
+                        if let Some(group) = column.groups.get_mut(gi)
+                            && let Some(x_frac) = group.arrow_x_fracs.get_mut(offset)
+                        {
+                            *x_frac = frac;
+                        }
                     }
                 }
             }
+            start = end;
         }
-        start = end;
+    }
+    // Also mark a bar crowded if any other bar (occupied or empty) sits within
+    // 0.55 em vertically across its arrow's horizontal footprint.
+    let arrow_half_w = em * 0.26;
+    for (bi, bar) in bars.iter().enumerate() {
+        if !bar.occ {
+            continue;
+        }
+        let frac = column
+            .groups
+            .get(bar.gi)
+            .and_then(|g| g.arrow_x_fracs.get(bar.offset))
+            .copied()
+            .unwrap_or(0.5);
+        let ax = bar.left + (bar.right - bar.left) * frac;
+        let (ax0, ax1) = (ax - arrow_half_w, ax + arrow_half_w);
+        let close_neighbor = bars.iter().enumerate().any(|(oi, other)| {
+            oi != bi && other.right > ax0 && ax1 > other.left && (other.y - bar.y).abs() < em * 0.55
+        });
+        if close_neighbor
+            && let Some(group) = column.groups.get_mut(bar.gi)
+            && let Some(crowded) = group.arrow_crowded.get_mut(bar.offset)
+        {
+            *crowded = true;
+        }
     }
 }
 
@@ -905,6 +1013,10 @@ struct Layout {
     labels: Vec<Label>,
     lines: Vec<Vec<Point>>,
     label_leaders: Vec<Vec<Point>>,
+    /// Parallel to `label_leaders`: true for same-y horizontal dotted bridge
+    /// hairlines from centred/indented bars (so they are never misread as
+    /// additional degenerate orbital bars).
+    leader_dotted: Vec<bool>,
     /// The level each leader leads from, as `(column, index)`.
     leader_levels: Vec<(u8, usize)>,
     pictures: Vec<PictureSlot>,
@@ -994,7 +1106,9 @@ impl Layout {
                     groups,
                     left: 0.,
                     bar_space: 0.,
+                    degenerate_space: 0.,
                     bar_width: em * if aligned { 4.25 } else { 2.5 },
+                    bar_gap: em * 0.22,
                     label_space,
                     beta: column.label == "β" || (column.label.is_empty() && i == 1),
                     picture_x: 0.,
@@ -1159,15 +1273,32 @@ impl Layout {
                     group.below = previous.map_or(f32::INFINITY, |next| (next - bottom).max(0.));
                     previous = Some(top);
                 }
-                c.groups
+                let max_fold = c
+                    .groups
                     .iter()
                     .map(|group| level_count(&group.levels))
                     .max()
-                    .unwrap_or(1) as f32
+                    .unwrap_or(1);
+                match max_fold {
+                    0 | 1 => {
+                        c.bar_width = em * 4.25;
+                        c.bar_gap = em * 0.22;
+                    }
+                    2 => {
+                        c.bar_width = em * 2.30;
+                        c.bar_gap = em * 1.00;
+                    }
+                    _ => {
+                        c.bar_width = em * 2.00;
+                        c.bar_gap = em * 0.95;
+                    }
+                }
+                max_fold as f32
             } else {
                 slot_bottoms.len().max(1) as f32
             };
-            c.bar_space = em * (if aligned { 4.25 } else { 2.5 } * slots + 0.22 * (slots - 1.));
+            c.bar_space = c.bar_width * slots + c.bar_gap * (slots - 1.);
+            c.degenerate_space = if aligned { c.bar_space } else { 0. };
             if grouped {
                 let clustered = cluster_levels(c, source, &mo.pictures, em, height);
                 c.bar_space = c.bar_space.max(clustered);
@@ -1294,6 +1425,7 @@ impl Layout {
 
         let mut pictures = vec![];
         let mut label_leaders = vec![];
+        let mut leader_dotted = vec![];
         let mut leader_levels = vec![];
         let step = picture_side + em * 0.25;
         for (c, source) in columns.iter().zip(&mo.columns) {
@@ -1356,16 +1488,19 @@ impl Layout {
                 }
                 if let Some(index) = g.labels.first().map(|&(index, _)| index) {
                     let bar_y = g.bar_y(index);
+                    let same_y = (bar_y - g.label_y).abs() <= 0.5;
                     let nearby = aligned && label_x - right <= em * 0.85;
-                    if (bar_y - g.label_y).abs() > 0.5 || (!nearby && label_x - right > em * 0.7) {
-                        let from = Point::new(right + em * 0.12, bar_y);
+                    if !same_y || (!nearby && label_x - right > em * 0.7) {
                         let to = Point::new(label_x - em * 0.22, g.label_y);
+                        let dotted = aligned && same_y && !nearby;
+                        let from = Point::new(right + em * if dotted { 0.38 } else { 0.14 }, bar_y);
                         let leader = if nearby {
                             vec![from, to]
                         } else {
-                            route_label_leader(c, em, from, to, &label_leaders)
+                            route_label_leader(c, em, aligned, from, to, &label_leaders)
                         };
                         label_leaders.push(leader);
+                        leader_dotted.push(dotted);
                         leader_levels.push((c.index, index));
                     }
                 }
@@ -1415,6 +1550,7 @@ impl Layout {
             labels,
             lines,
             label_leaders,
+            leader_dotted,
             leader_levels,
             pictures,
             picture_side,
@@ -1618,27 +1754,33 @@ impl Layout {
                 .collect::<Vec<_>>()
         };
         let em = self.font.size();
-        let mut parts: Vec<_> =
-            self.lines
-                .iter()
-                .enumerate()
-                .map(|(index, line)| {
-                    let weight = if self.aligned && self.gap_line == Some(index) {
-                        0.7
-                    } else {
-                        1.
-                    };
-                    (None, line_part(g, path(line), LinePattern::Solid, weight))
-                })
-                .chain(self.label_leaders.iter().zip(&self.leader_levels).map(
-                    |(leader, &level)| {
-                        (
-                            Some(level),
-                            line_part(g, path(leader), LinePattern::Solid, 0.55),
-                        )
-                    },
-                ))
-                .collect();
+        let mut parts: Vec<_> = self
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let weight = if self.aligned && self.gap_line == Some(index) {
+                    0.65
+                } else {
+                    1.
+                };
+                (None, line_part(g, path(line), LinePattern::Solid, weight))
+            })
+            .chain(
+                self.label_leaders
+                    .iter()
+                    .zip(&self.leader_dotted)
+                    .zip(&self.leader_levels)
+                    .map(|((leader, &dotted), &level)| {
+                        let pattern = if dotted {
+                            LinePattern::Dotted
+                        } else {
+                            LinePattern::Solid
+                        };
+                        (Some(level), line_part(g, path(leader), pattern, 0.55))
+                    }),
+            )
+            .collect();
         for (c, column) in self.columns.iter().zip(&mo.columns) {
             for group in &c.groups {
                 for (i, left, right) in c.bars(group, em) {
@@ -1648,32 +1790,34 @@ impl Layout {
                         g,
                         path(&[Point::new(left, y), Point::new(right, y)]),
                         LinePattern::Solid,
-                        if self.aligned && frontier { 1.25 } else { 1. },
+                        if self.aligned {
+                            if frontier { 1.30 } else { 0.95 }
+                        } else {
+                            1.
+                        },
                     );
                     bar.style.flat_caps = true;
                     let level = Some((c.index, i));
                     parts.push((level, bar));
                     if let Some(n) = column.drawn_occupation(i) {
                         // Electrons overlay their energy bar, centred on it:
-                        // a pair as ↑ on the left and ↓ on the right, one
+                        // a pair as ↿ on the left and ⇂ on the right (IUPAC
+                        // single-barbed harpoons in aligned layouts; classic
+                        // double-barbed ↑/↓ in legacy diagrams), or one
                         // electron at the centre with its column's spin.
                         let pair = self.closed && n >= 1.5;
                         let width = right - left;
-                        let centre = left + width * group.arrow_x_frac;
+                        let centre = left + width * group.arrow_x_frac(i);
+                        let crowded = group.arrow_is_crowded(i);
                         let half = if self.aligned {
-                            group.arrow_half(em)
+                            group.arrow_half_for(i, em)
                         } else {
                             em * 0.38
                         };
                         let apart = if self.aligned {
-                            (em * 0.17).min(width * 0.2)
+                            (em * if crowded { 0.135 } else { 0.145 }).min(width * 0.2)
                         } else {
                             width * 0.2
-                        };
-                        let head = if self.aligned {
-                            (em * 0.085).min(half * 0.45)
-                        } else {
-                            (width * 0.09).min(em * 0.2)
                         };
                         let arrows = if pair {
                             vec![(centre - apart, false), (centre + apart, true)]
@@ -1686,20 +1830,41 @@ impl Layout {
                             } else {
                                 (y + half, y - half)
                             };
-                            let back = tip + head * 1.4 * if down { -1. } else { 1. };
-                            for points in [
-                                vec![Point::new(x, tail), Point::new(x, tip)],
-                                vec![
-                                    Point::new(x - head, back),
-                                    Point::new(x, tip),
-                                    Point::new(x + head, back),
-                                ],
-                            ] {
-                                let weight = if self.aligned { 0.75 } else { 1. };
-                                parts.push((
-                                    level,
-                                    line_part(g, path(&points), LinePattern::Solid, weight),
-                                ));
+                            if self.aligned {
+                                // Single-barbed harpoon: up-spin barb points left,
+                                // down-spin barb points right, drawn as two clean
+                                // segments to avoid acute miter spikes in export.
+                                let head_len =
+                                    (em * if crowded { 0.145 } else { 0.165 }).min(half * 0.55);
+                                let head_w =
+                                    (em * if crowded { 0.115 } else { 0.125 }).min(apart * 0.92);
+                                let back = tip + head_len * if down { -1. } else { 1. };
+                                let barb_x = x + head_w * if down { 1. } else { -1. };
+                                for points in [
+                                    vec![Point::new(x, tail), Point::new(x, tip)],
+                                    vec![Point::new(barb_x, back), Point::new(x, tip)],
+                                ] {
+                                    parts.push((
+                                        level,
+                                        line_part(g, path(&points), LinePattern::Solid, 0.78),
+                                    ));
+                                }
+                            } else {
+                                let head = (width * 0.09).min(em * 0.2);
+                                let back = tip + head * 1.4 * if down { -1. } else { 1. };
+                                for points in [
+                                    vec![Point::new(x, tail), Point::new(x, tip)],
+                                    vec![
+                                        Point::new(x - head, back),
+                                        Point::new(x, tip),
+                                        Point::new(x + head, back),
+                                    ],
+                                ] {
+                                    parts.push((
+                                        level,
+                                        line_part(g, path(&points), LinePattern::Solid, 1.),
+                                    ));
+                                }
                             }
                         }
                     }
@@ -1725,6 +1890,7 @@ type Ink = (Vec<(Level, Part)>, Vec<(Level, Annotation)>);
 fn route_label_leader(
     column: &PlacedColumn,
     em: f32,
+    aligned: bool,
     from: Point,
     to: Point,
     prior: &[Vec<Point>],
@@ -1734,12 +1900,21 @@ fn route_label_leader(
     let clearance = em * 0.055;
     let mut first_turn_limit = to.x + clearance * 1.5;
     let mut blocked_rows = vec![];
+    let mut bar_rects = vec![];
     for group in &column.groups {
-        for (index, left, _) in column.bars(group, em) {
+        for (index, left, right) in column.bars(group, em) {
+            let y = group.bar_y(index);
             if left > from.x {
                 first_turn_limit = first_turn_limit.min(left - clearance);
-                let y = group.bar_y(index);
                 blocked_rows.push((y - em * 0.5, y + em * 0.5));
+            } else if right > from.x && (y - from.y).abs() > 1e-3 {
+                blocked_rows.push((y - em * 0.5, y + em * 0.5));
+            }
+            if right > from.x && (y - from.y).abs() > 1e-3 {
+                bar_rects.push((
+                    Point::new(left - clearance, y - em * 0.45),
+                    Point::new(right + clearance, y + em * 0.45),
+                ));
             }
         }
     }
@@ -1772,8 +1947,42 @@ fn route_label_leader(
             })
         })
     };
+    let avoids_bars = |path: &[Point]| {
+        path.windows(2).all(|pair| {
+            let [a, b] = pair else { return true };
+            bar_rects
+                .iter()
+                .all(|&(lo, hi)| !segment_hits_rect(*a, *b, lo, hi))
+        })
+    };
     if (to.y - from.y).abs() < 0.01 && blocked_rows.is_empty() && avoids_leaders(&[from, to]) {
         return vec![from, to];
+    }
+    // For aligned centred/indented bars with a vertical offset, prefer a crisp
+    // steep chamfer + horizontal shelf (`\___`) that clears neighboring bars
+    // and prior leaders instead of dropping a 90° line beside an arrow shaft.
+    if aligned && (to.y - from.y).abs() > 0.5 && to.x - from.x > em * 0.45 {
+        for &row in &rows {
+            let chamfer_dx = (em * 0.28)
+                .min((row - from.y).abs() * 0.55)
+                .min((to.x - from.x) * 0.45);
+            if chamfer_dx < em * 0.05 {
+                continue;
+            }
+            let path = if (row - to.y).abs() < 1e-3 {
+                vec![from, Point::new(from.x + chamfer_dx, row), to]
+            } else {
+                vec![
+                    from,
+                    Point::new(from.x + chamfer_dx, row),
+                    Point::new(to.x - em * 0.15, row),
+                    to,
+                ]
+            };
+            if avoids_bars(&path) && avoids_leaders(&path) {
+                return path;
+            }
+        }
     }
     let first_turns = [from.x, (from.x + first_turn_limit) / 2., first_turn_limit];
     let last_turns = [to.x - em * 0.2, to.x - em * 0.1, to.x + clearance * 1.5];
@@ -1928,7 +2137,8 @@ fn group(
         row: 0,
         label_y: 0.,
         first_slot: 0,
-        arrow_x_frac: 0.5,
+        arrow_x_fracs: Vec::new(),
+        arrow_crowded: Vec::new(),
         bar_ys: Vec::new(),
         above: f32::INFINITY,
         below: f32::INFINITY,
