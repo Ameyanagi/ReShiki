@@ -1,7 +1,7 @@
 //! Properties for a placed IR figure; every edit applies as it is made.
 use super::*;
 use crate::app::widgets::{BandWidth, Fit, NumberField, Segment, SpectrumEditor, segmented};
-use crate::app::workspace::{accessible_checkbox, accessible_command, muted_text, section};
+use crate::app::workspace::{accessible_checkbox, accessible_command, muted_text};
 use crate::app::xtb::vibrations::{FWHM_SLIDER, band_shape};
 use iced::widget::{column, row, text, toggler};
 use iced::{Alignment, Element, Length};
@@ -12,7 +12,6 @@ impl App {
         let target = self.tab.ir_figure.target?;
         let (figure, _) = self.current_ir_figure(target)?;
         let mut body = column![
-            section("IR spectrum"),
             choices(
                 target,
                 "Y axis",

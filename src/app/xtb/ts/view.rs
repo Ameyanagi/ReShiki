@@ -1106,8 +1106,9 @@ impl App {
                     .on_press_maybe(interactive.then(|| Action::FollowOrbitals(arrow).into())),
                 );
         }
-        if !presentation.reliable() && crate::app::xtb::available() {
-            let command = presentation
+        // A failed search leads with its recovery, above the plot.
+        let recovery = (!presentation.reliable() && crate::app::xtb::available()).then(|| {
+            presentation
                 .recovery
                 .button(
                     self,
@@ -1118,9 +1119,8 @@ impl App {
                     has_reached_endpoint(result),
                     Action::ReachedEndpoint,
                 )
-                .unwrap_or_else(|| line(finer_path_limit_note(), Tone::Muted));
-            details = details.push(command);
-        }
+                .unwrap_or_else(|| line(finer_path_limit_note(), Tone::Muted))
+        });
         details = details.push(line(
             "Semi-empirical barriers are rough estimates. Refine with DFT before quoting them.",
             Tone::Muted,
@@ -1137,7 +1137,7 @@ impl App {
             .padding(12)
             .width(Length::Fill)
             .style(panel);
-        if inspector {
+        let body: Element<'_, Message> = if inspector {
             column![profile, card].spacing(12).into()
         } else {
             row![
@@ -1146,7 +1146,8 @@ impl App {
             ]
             .spacing(18)
             .into()
-        }
+        };
+        column![recovery, body].spacing(12).into()
     }
 
     /// Compare the saved optimized endpoints, so reopened results use the same

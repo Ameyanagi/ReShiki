@@ -45,6 +45,7 @@ impl App {
                 }
             }
             Action::ExportFormat(format) => self.tab.xtb.palette.ensemble.export = format,
+            Action::Details(open) => self.tab.xtb.palette.ensemble.details = open,
             Action::Export(format) => return self.xtb_export_conformers(format),
         }
         Task::none()

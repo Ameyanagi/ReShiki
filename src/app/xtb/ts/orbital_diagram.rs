@@ -1656,6 +1656,7 @@ impl App {
                     label,
                     text(label).size(12),
                 )
+                .style(crate::appearance::secondary)
                 .on_press(Action::MoreCanonical(!view.more_canonical).into()),
             );
         }

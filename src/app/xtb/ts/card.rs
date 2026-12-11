@@ -936,6 +936,9 @@ impl App {
             content
                 .push(container(linked_barriers(pair, separated, encounter, unit)).style(faint))
                 .push(container(reaction_number).style(faint))
+        } else if barrier.is_none() && reaction.is_none() && barrier_refusal.is_none() {
+            // No result yet: no empty placeholders.
+            content
         } else if unreliable && barrier_refusal.is_none() {
             content.push(container(reaction_number).style(faint))
         } else {

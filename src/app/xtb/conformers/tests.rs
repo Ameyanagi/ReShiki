@@ -78,9 +78,9 @@ fn conformer_table_converts_relative_energies_to_kilojoules() {
         true,
     );
     let values = view::row_values(&rows[1], 2, false, true, EnergyUnit::KjPerMol);
-    assert_eq!(&values[..4], ["2", "2.63", "0.26", "25.7 %"]);
+    assert_eq!(&values[..4], ["2", "2.63", "0.26", "25.7%"]);
     let inspector = view::row_values(&rows[1], 2, true, false, EnergyUnit::KjPerMol);
-    assert_eq!(inspector, ["2", "2.63", "25.7 %"]);
+    assert_eq!(inspector, ["2", "2.63", "25.7%"]);
 }
 
 #[test]
@@ -397,9 +397,9 @@ fn saved_fixture_keeps_the_existing_table_display() {
     assert_eq!(
         display,
         [
-            ("0.00".into(), "0.00".into(), "74.0 %".into(), "12".into()),
-            ("0.63".into(), "0.06".into(), "25.7 %".into(), "5".into()),
-            ("3.14".into(), "0.31".into(), "0.4 %".into(), "1".into()),
+            ("0.00".into(), "0.00".into(), "74.0%".into(), "12".into()),
+            ("0.63".into(), "0.06".into(), "25.7%".into(), "5".into()),
+            ("3.14".into(), "0.31".into(), "0.4%".into(), "1".into()),
         ]
     );
     #[cfg(not(target_arch = "wasm32"))]
@@ -1443,13 +1443,12 @@ mod app {
             })
             .count();
         assert!((5..9).contains(&fully_visible), "{fully_visible} full rows");
-        for (id, label) in [
-            ("xtb-export-conformers-sdf", "SDF"),
-            ("xtb-export-conformers-csv", "CSV"),
-            ("xtb-export-conformers", "Export all 9 as SDF…"),
-        ] {
-            assert!(nodes.iter().any(|node| node.id == id && node.name == label));
-        }
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.id == "xtb-export-conformers"
+                    && node.name == "Export all 9 as SDF…")
+        );
         eprintln!("{fully_visible} full conformer rows at 1440×900");
     }
 }

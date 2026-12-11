@@ -826,7 +826,9 @@ impl App {
     /// Export's "Calculation & animation" shortcuts, through the Results'
     /// own messages: the animation that can play now, then the result's data
     /// file. The Results tab in view need not be the one that animates.
-    pub(in crate::app) fn xtb_export_shortcuts(&self) -> (Option<Message>, Option<Message>) {
+    pub(in crate::app) fn xtb_export_shortcuts(
+        &self,
+    ) -> (Option<Message>, Option<(String, Message)>) {
         let shown = self.xtb_shown();
         #[cfg(not(target_arch = "wasm32"))]
         let animation = {
@@ -857,10 +859,13 @@ impl App {
         let animation = None;
         let data = shown.map(|shown| {
             if shown.stored.result.task == reshiki::qcdata::Task::Conformers {
-                super::super::conformers::Action::Export(self.tab.xtb.palette.ensemble.export)
-                    .into()
+                let format = self.tab.xtb.palette.ensemble.export;
+                (
+                    format!("Export conformers ({format})…"),
+                    super::super::conformers::Action::Export(format).into(),
+                )
             } else {
-                Action::Export.into()
+                ("Export calculation data…".into(), Action::Export.into())
             }
         });
         (animation, data)

@@ -1131,9 +1131,9 @@ impl App {
             return;
         }
         self.status = format!(
-            "{} · {:.2} eV",
+            "{} · {} eV",
             spectrum.name(index),
-            spectrum.energies_ev[index]
+            super::state::signed(spectrum.energies_ev[index], 2)
         );
         self.error = false;
         // Choosing again retries a recomputation that failed.

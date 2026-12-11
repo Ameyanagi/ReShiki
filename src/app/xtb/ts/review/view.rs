@@ -234,7 +234,6 @@ impl App {
         content = content.push(
             row![
                 container(line(dialog.state_summary(), Tone::Muted)).width(Length::Fill),
-                text("·").size(11),
                 accessible_command(
                     "ts.review.state",
                     "Edit charges and unpaired electrons",

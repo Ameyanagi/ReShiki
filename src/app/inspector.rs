@@ -2697,6 +2697,7 @@ impl App {
     pub(super) fn export_panel(&self) -> Element<'_, Message> {
         let figure = self.tab.inspector_ui.figure;
         let editable = self.export_editable();
+        let reaction = self.tab.doc.arrows.iter().any(|a| a.purpose.is_chemistry());
         column![text("Export").size(18)]
             .extend(self.export_notices())
             .push(self.export_destinations(figure, editable))
@@ -2712,18 +2713,19 @@ impl App {
             .extend(self.model_export_controls())
             .extend(self.export_calculation())
             .push(
-                row![
-                    panel_action(
+                column![
+                    section("Chemistry input"),
+                    row![panel_action(
                         "Calculation input…",
                         Message::QcExport(super::qc_export::Action::Open),
-                    ),
-                    panel_action(
+                    )]
+                    .push(reaction.then(|| panel_action(
                         "Reaction roles…",
                         Message::Reaction(super::reactions::Action::Open),
-                    ),
+                    )))
+                    .spacing(6),
                 ]
-                .spacing(6)
-                .align_y(Alignment::Center),
+                .spacing(6),
             )
             .push(self.export_options(figure, editable))
             .extend(
@@ -2972,25 +2974,18 @@ impl App {
             return None;
         }
         let idle = !self.tab.busy;
-        let command = |id, label, message: Option<Message>| {
-            message.map(|message| {
-                accessible_command(id, label, label).on_press_maybe(idle.then_some(message))
-            })
+        let command = |id, (label, message): (String, Message)| {
+            accessible_command(id, label.clone(), label).on_press_maybe(idle.then_some(message))
         };
         Some(
             column![
                 section("Calculation & animation"),
                 row![]
-                    .push(command(
+                    .push(animation.map(|message| command(
                         "export-calc-animation",
-                        "Export animation…",
-                        animation
-                    ))
-                    .push(command(
-                        "export-calc-data",
-                        "Export calculation data…",
-                        data
-                    ))
+                        ("Export animation…".into(), message)
+                    )))
+                    .push(data.map(|data| command("export-calc-data", data)))
                     .spacing(6)
                     .wrap()
                     .vertical_spacing(6),
@@ -3007,12 +3002,12 @@ impl App {
         let mut options = column![
             super::workspace::horizontal_line(),
             row![
-                text("Background").size(12).width(Length::Fill),
+                container(section("Background")).width(Length::Fill),
                 // A quiet reset, never shown as a chosen background.
                 super::settings_page::text_button(
                     "export-background-default",
                     "Use Settings background defaults",
-                    "Settings defaults",
+                    "Restore default",
                     background
                         .is_some()
                         .then_some(Message::InspectorAction(Action::ExportBackground(None))),
@@ -3053,12 +3048,9 @@ impl App {
                 )),
             ]
             .align_y(Alignment::Center),
-            text(format!(
-                "Default: {} · Settings → Copy & export",
-                if default { "on" } else { "off" }
-            ))
-            .size(11)
-            .style(muted_text),
+            text(format!("Default: {}", if default { "on" } else { "off" }))
+                .size(11)
+                .style(muted_text),
         ]
         .spacing(6);
         if figure == FigureFormat::Svg {
@@ -3215,7 +3207,6 @@ impl App {
             row![text("Not linked: reruns leave it unchanged").size(11)]
         };
         let mut body = column![
-            section("MO diagram"),
             stepper(
                 "Levels below HOMO",
                 ["mo-diagram-below-less", "mo-diagram-below-more"],
@@ -3246,12 +3237,13 @@ impl App {
             use reshiki::graphics::MoLayout;
             body = body.push(
                 row![
-                    text("Layout").size(11).width(Length::Fill),
+                    text("Layout").size(12).width(Length::Fill),
                     crate::appearance::pick_list(
                         [MoLayout::Aligned, MoLayout::Grouped, MoLayout::Frontier],
                         Some(mo.layout),
                         move |layout| send(DiagramEdit::Restyle(layout)),
-                    ),
+                    )
+                    .text_size(12),
                 ]
                 .spacing(4)
                 .align_y(Alignment::Center),

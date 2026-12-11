@@ -64,7 +64,7 @@ pub(super) fn row_values(
             row.start_kcal
                 .map_or_else(|| "—".into(), |e| format!("{:.2}", unit.convert_kcal(e)))
         }),
-        Some(format!("{:.1} %", row.percent)),
+        Some(format!("{:.1}%", row.percent)),
         (!inspector).then(|| row.rmsd.map_or_else(|| "—".into(), |x| format!("{x:.2}"))),
         (!inspector).then(|| row.cluster.map_or_else(|| "—".into(), |c| c.to_string())),
     ]
@@ -388,7 +388,8 @@ impl App {
                 unit.convert_kcal(r.delta_kcal),
                 unit.label()
             );
-            if stereo != "—" {
+            // An achiral molecule never announces "Stereo as drawn".
+            if stereo_shown && stereo != "—" {
                 name.push_str(&format!(" · Stereo {stereo}"));
             }
             let unassigned = stereo.contains('?');
@@ -443,18 +444,25 @@ impl App {
         })
         .width(Length::Fill)
         .height(84);
-        let mut notes_below = column![].spacing(4);
-        if let Some(funnel) = search_funnel(result) {
-            notes_below = notes_below.push(line(funnel, Tone::Muted));
+        // The run's statistics and the footnote, folded under Details.
+        let open = self.tab.xtb.palette.ensemble.details;
+        let mut notes_below = column![
+            crate::app::workspace::disclosure("xtb-conformer-details", "Details", open)
+                .on_press(Action::Details(!open).into())
+        ]
+        .spacing(4);
+        if open {
+            notes_below = notes_below
+                .push(search_funnel(result).map(|funnel| line(funnel, Tone::Muted)))
+                .push(line(
+                    if inspector {
+                        FOOTNOTE.to_owned()
+                    } else {
+                        format!("{FOOTNOTE}{RMSD_FOOTNOTE}")
+                    },
+                    Tone::Muted,
+                ));
         }
-        notes_below = notes_below.push(line(
-            if inspector {
-                FOOTNOTE.to_owned()
-            } else {
-                format!("{FOOTNOTE}{RMSD_FOOTNOTE}")
-            },
-            Tone::Muted,
-        ));
         let rows_view = column![header, list].spacing(4);
         // Which stereoisomer the rows are leads the side column, in view
         // without scrolling the table.
@@ -472,8 +480,8 @@ impl App {
         }
         let side = self.xtb_conformer_side(shown, rows, current, live);
         if inspector {
-            // Use, Back and Overlay right under the table, before the chart.
-            return column![notes, rows_view, side, notes_below, plot]
+            // Use, Back and Overlay right under the table, then the chart.
+            return column![notes, rows_view, side, plot, notes_below]
                 .spacing(10)
                 .into();
         }
@@ -798,30 +806,13 @@ fn duration(seconds: f64) -> String {
 /// The Conformers tab's footer: a file type, then export every kept conformer.
 pub(crate) fn footer(result: &CalcResult, chosen: Format) -> Element<'_, Message> {
     let count = result.trajectory.as_ref().map_or(0, |path| path.steps());
-    let formats = [
-        (Format::Sdf, "sdf", "SDF"),
-        (Format::Xyz, "xyz", "XYZ"),
-        (Format::Tsv, "tsv", "TSV"),
-        (Format::Csv, "csv", "CSV"),
-    ];
-    let picker = segmented(
-        formats.map(|(format, id, name)| {
-            Segment::new(
-                format!("xtb-export-conformers-{id}"),
-                name,
-                format == chosen,
-                Some(Action::ExportFormat(format).into()),
-            )
-        }),
-        Fit::Compact,
-    );
-    let name = formats
-        .iter()
-        .find_map(|&(format, _, name)| (format == chosen).then_some(name))
-        .unwrap_or("SDF");
+    let picker = crate::appearance::pick_list(Format::ALL, Some(chosen), |format| {
+        Action::ExportFormat(format).into()
+    })
+    .text_size(12);
     let export = accessible_command(
         "xtb-export-conformers",
-        format!("Export all {count} as {name}…"),
+        format!("Export all {count} as {chosen}…"),
         format!("Export all {count}…"),
     )
     .on_press_maybe((count > 0).then(|| Action::Export(chosen).into()));

@@ -1,6 +1,6 @@
 //! The Predict tab's NMR · Calculations switch, and Calculations' Setup or
 //! Results: one at a time, with Run pinned below Setup.
-use super::level::{Level, molecule_line, solvent_name};
+use super::level::{Level, molecule_line};
 use super::state::{self, Settings};
 use super::tone::{Tone, line};
 use super::{Action, CalcTask, Outcome, Page};
@@ -201,9 +201,8 @@ impl App {
             || self.xtb_can_show()
     }
 
-    /// One line above Results: the level, Edit setup and Rerun.
+    /// Edit setup and Rerun above Results, whose headline names the level.
     fn xtb_results_bar(&self) -> Element<'_, Message> {
-        let level = self.xtb_level();
         let rerun = match self.xtb_selected_reaction() {
             _ if self.xtb_scheme_selection() || self.xtb_scheme_selected() => None,
             Some(arrow) => Some(self.xtb_can_calculate_reaction(arrow)),
@@ -213,15 +212,6 @@ impl App {
         };
         let keys = super::rerun_keys();
         row![
-            container(line(
-                format!(
-                    "{} · {}",
-                    level.method.label(),
-                    solvent_name(level.solvent())
-                ),
-                Tone::Muted,
-            ))
-            .width(Length::Fill),
             accessible_command("xtb-edit-setup", "Edit the calculation setup", "Edit setup")
                 .on_press(Message::Xtb(Action::Setup(true))),
         ]
@@ -237,8 +227,6 @@ impl App {
         }))
         .spacing(6)
         .align_y(Alignment::Center)
-        .wrap()
-        .vertical_spacing(4)
         .into()
     }
 
@@ -373,12 +361,14 @@ impl App {
         let tasks = track(
             column(CalcTask::ALL.chunks(3).map(|three| {
                 row(three.iter().map(|&(choice, name)| {
+                    // "Opt+freq" keeps the row on one line at 260 pt.
                     Segment::new(
                         format!("xtb-task-{}", name.to_lowercase()),
-                        name,
+                        name.replace(" + ", "+"),
                         task == choice,
                         idle.then_some(Message::Xtb(Action::Task(choice))),
                     )
+                    .name(name)
                     .view(Fit::Fill)
                 }))
                 .spacing(2)
@@ -540,7 +530,9 @@ impl App {
                     Action::Unpaired
                 ),
             ]
-            .spacing(8),
+            .spacing(8)
+            // A wrapped label keeps the fields on one line.
+            .align_y(Alignment::End),
             check,
         ]
         .spacing(6)
@@ -759,7 +751,8 @@ impl App {
                 Action::Iterations
             ),
         ]
-        .spacing(8);
+        .spacing(8)
+        .align_y(Alignment::End);
         let scf_note = if !electronic {
             Some(line("No SCF settings with GFN-FF.", Tone::Muted))
         } else {

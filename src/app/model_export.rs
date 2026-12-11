@@ -147,7 +147,7 @@ impl App {
                     text(label).size(12).width(Length::Fill),
                     button(
                         "export-model-glb",
-                        model_export::GLB_LABEL,
+                        "GLB…",
                         model_export::GLB_LABEL,
                         "Color 3D model for PowerPoint and other viewers",
                         enabled.then(|| export(Format::Glb))

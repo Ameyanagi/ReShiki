@@ -245,6 +245,8 @@ pub(crate) enum Action {
     /// The file type Export all writes.
     ExportFormat(Format),
     Export(Format),
+    /// Show the run's statistics and the population footnote.
+    Details(bool),
 }
 
 /// Files "Export" writes.
@@ -257,11 +259,23 @@ pub(crate) enum Format {
     Csv,
 }
 
+impl Format {
+    pub const ALL: [Self; 4] = [Self::Sdf, Self::Xyz, Self::Tsv, Self::Csv];
+}
+
+impl std::fmt::Display for Format {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // "SDF", "XYZ", "TSV", "CSV".
+        f.write_str(&format!("{self:?}").to_uppercase())
+    }
+}
+
 /// The Conformers tab's state in one document's palette.
 #[derive(Default)]
 pub(crate) struct Ensemble {
     pub overlay: bool,
     pub export: Format,
+    pub details: bool,
     /// Rows for one result and document state; the stereo check and the
     /// symmetry-aware RMSDs are too slow for every frame.
     table: std::cell::RefCell<Table>,

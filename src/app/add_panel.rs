@@ -3,7 +3,7 @@ use super::engine_jobs::InsertPlacement;
 use super::icons::{Glyph, Icon};
 use super::naming;
 use super::template_library::Action;
-use super::workspace::{accessible_checkbox, accessible_command, control, muted_text};
+use super::workspace::{accessible_checkbox, accessible_command, control, muted_text, section};
 use super::{App, InspectorTab, Job, Message};
 use iced::advanced::widget::{Id, Operation, operation::Focusable};
 use iced::widget::{column, row, text};
@@ -149,7 +149,7 @@ impl App {
         });
         Some(
             column![
-                text("From calculations").size(12).style(muted_text),
+                section("From calculations"),
                 iced::widget::Row::with_children(buttons)
                     .spacing(4)
                     .wrap()
