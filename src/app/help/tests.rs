@@ -730,7 +730,8 @@ fn dialogs_keep_the_workspace_widget_state() {
     let mut tree = Tree::new(app.view().as_widget());
     let mut workspace = Vec::new();
     states(&tree, &mut workspace);
-    let toggles: [(&str, fn(&mut App, bool)); 3] = [
+    type Toggle = fn(&mut App, bool);
+    let toggles: [(&str, Toggle); 3] = [
         ("Updates", |app, open| app.updates.open = open),
         ("Settings", |app, open| app.settings.open = open),
         ("QC export", |app, open| {

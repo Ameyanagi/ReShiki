@@ -247,9 +247,9 @@ async fn the_card_level_names_gxtb_and_its_note_at_narrow_width() {
             .iter()
             .any(|text| text == "More accurate, slower")
     );
-    let footer = ui.inspect(app.xtb_reaction_run_footer(arrow));
+    let footer = ui.inspect(app.xtb_reaction_parts(arrow).1.unwrap());
     assert!(
-        footer.texts.iter().any(|text| text == "Run · ΔE + barrier"),
+        footer.texts.iter().any(|text| text == "Run · ΔE"),
         "{:?}",
         footer.texts
     );
@@ -584,7 +584,10 @@ async fn predict_view_switches_reaction_controls_with_the_selected_chemistry_arr
     }
     // Run is pinned below the reaction's Setup.
     app.inspector_tab = crate::app::InspectorTab::Predict;
-    let footer = app.xtb_run_footer().map(|footer| ui.inspect(footer));
+    let footer = app
+        .predict_inspector_parts()
+        .1
+        .map(|footer| ui.inspect(footer));
     assert_eq!(
         footer.is_some_and(|footer| footer
             .semantics
@@ -665,7 +668,7 @@ async fn the_level_fits_the_inspector_width() {
     }
     let card = ui.inspect(app.xtb_reaction_card(arrow));
     fits(&card, &["xtb-level-method", "xtb-level-solvent"]);
-    let footer = ui.inspect(app.xtb_reaction_run_footer(arrow));
+    let footer = ui.inspect(app.xtb_reaction_parts(arrow).1.unwrap());
     fits(&footer, &["xtb-ts-calculate"]);
     assert!(
         footer.texts.iter().any(|text| text == "Run · ΔE + barrier"),
@@ -683,7 +686,7 @@ async fn the_level_fits_the_inspector_width() {
         method: XtbMethod::Gfn2Xtb,
         solvent: Some("acetonitrile"),
     });
-    let footer = ui.inspect(app.xtb_run_footer().expect("Run footer"));
+    let footer = ui.inspect(app.predict_inspector_parts().1.expect("Run footer"));
     fits(&footer, &["xtb-run"]);
     let setup = ui.inspect(app.predict_inspector());
     fits(&setup, &["xtb-level-more"]);

@@ -699,7 +699,7 @@ fn saving_keeps_the_grids_if_the_result_cannot_rebuild_them() {
 #[test]
 fn missing_results_or_rows_keep_the_picture_and_explain_why_it_cannot_rebuild() {
     let mut app = summary();
-    let (_, bytes) = saved_surface(&mut app);
+    let (original, bytes) = saved_surface(&mut app);
     let saved = Document::from_native_file(&bytes).unwrap();
     for (results, expected) in [
         (
@@ -729,7 +729,26 @@ fn missing_results_or_rows_keep_the_picture_and_explain_why_it_cannot_rebuild() 
             expected,
         );
         assert!(reopened.xtb_esp_rebuild_controls(0).is_some());
-        assert!(reshiki::scene::svg(&reopened.tab.doc).contains("kcal/mol"));
+        let picture = reshiki::scene::svg(&reopened.tab.doc);
+        assert!(picture.contains("kcal/mol"));
+
+        // Only the first model has grids. Its range can change without
+        // invalidating the saved inline and panel pictures on the second.
+        let saved = reopened.tab.doc.models[0].clone();
+        reopened.tab.doc.models.push(saved.clone());
+        reopened.tab.doc.models[0].volume = Some(original.clone());
+        reopened.set_selection(saved.linked_ids(&reopened.tab.doc));
+        for limit in [Some(0.07), None] {
+            drop(reopened.update(Message::Cube(cube::Action::Edit(
+                0,
+                cube::Edit::Scale(limit),
+            ))));
+            let doc = &reopened.tab.doc;
+            assert_eq!(cube::computed_limit(doc), limit);
+            assert_eq!(doc.models[1].volume, saved.volume);
+        }
+        reopened.tab.doc.models.remove(0);
+        assert_eq!(reshiki::scene::svg(&reopened.tab.doc), picture);
     }
 }
 

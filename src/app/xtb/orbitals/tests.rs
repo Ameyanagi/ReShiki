@@ -250,9 +250,7 @@ fn the_tab_previews_the_homo_without_changing_the_drawing() {
     assert!(app.display_document().models[0].surface.is_none());
 }
 
-#[test]
-fn the_orbital_preview_follows_the_selected_molecule() {
-    let mut app = tab();
+fn append_copy(app: &mut App) -> Vec<u64> {
     let before = app.tab.doc.clone();
     // Appending a copy gives the second molecule its own attachment but shares the result Arc.
     let copied = reshiki::editing::append(
@@ -266,6 +264,13 @@ fn the_orbital_preview_follows_the_selected_molecule() {
     };
     assert!(Arc::ptr_eq(&first.result, &second.result));
     assert_ne!(first.attachment, second.attachment);
+    copied
+}
+
+#[test]
+fn the_orbital_preview_follows_the_selected_molecule() {
+    let mut app = tab();
+    let copied = append_copy(&mut app);
 
     answer(&mut app);
     let preview = app.xtb_orbital_preview().expect("first molecule's preview");
@@ -283,6 +288,59 @@ fn the_orbital_preview_follows_the_selected_molecule() {
         .expect("second molecule's preview");
     assert!(preview.models[0].surface.is_none());
     assert!(preview.models[1].surface.is_some());
+}
+
+#[cfg(feature = "xtb")]
+#[test]
+fn queued_orbitals_do_not_follow_selection_to_a_copy() {
+    let mut app = tab();
+    let copied = append_copy(&mut app);
+    let frames = app.tab.history.frames();
+    let pick = Pick::Level(0, 1);
+    act(&mut app, Action::Panel(pick, true));
+    act(
+        &mut app,
+        Action::PlaceDiagram {
+            for_selection: false,
+        },
+    );
+    let queued = app.tab.xtb.orbitals.queued.as_ref().unwrap();
+    assert_eq!(queued.panels, [pick]);
+    assert!(queued.diagram);
+
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(copied)));
+    let target = app.xtb_orbital_target().unwrap();
+    assert_eq!(target.model, Some(1));
+    assert!(!app.xtb_pick_queued(&target, pick));
+    computed(&mut app);
+
+    assert!(app.tab.xtb.orbitals.queued.is_none());
+    assert!(app.tab.doc.models.iter().all(|m| m.panels.is_empty()));
+    assert!(app.tab.doc.graphics.is_empty());
+    assert_eq!(app.tab.history.frames(), frames);
+}
+
+#[cfg(feature = "xtb")]
+#[test]
+fn a_copy_queues_its_own_panels_and_diagram() {
+    let mut app = tab();
+    let copied = append_copy(&mut app);
+    act(&mut app, Action::Panel(Pick::Level(0, 1), true));
+    let _ = app.update(Message::Canvas(crate::canvas::Edit::Select(copied)));
+    act(&mut app, Action::PlaceFrontier);
+    act(
+        &mut app,
+        Action::PlaceDiagram {
+            for_selection: false,
+        },
+    );
+    computed(&mut app);
+
+    assert!(app.tab.doc.models[0].panels.is_empty());
+    let copy = &app.tab.doc.models[1];
+    assert_eq!(copy.panels.len(), 2);
+    let mo = app.tab.doc.graphics[0].mo.as_ref().unwrap();
+    assert!(copy.linked_atoms.contains(&mo.molecule.unwrap()));
 }
 
 #[test]

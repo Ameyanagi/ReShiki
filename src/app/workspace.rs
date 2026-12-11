@@ -2502,15 +2502,11 @@ impl App {
             // The 3D preview is modal: Tab cycles its controls, Cancel and Apply last.
             return self.inspector_frame(reshiki::accessibility::focus_scope(content));
         }
-        // The xTB Path tab's Play and slider stay in view however far it
-        // scrolls; a hairline ends the scrolled content above them.
+        // Keep Run or the path transport visible below the scrolling body.
         if let Some(transport) = pinned {
             content = content
                 .push(hairline())
                 .push(container(transport).padding([8, 16]));
-        }
-        if let Some(footer) = self.xtb_run_footer() {
-            content = content.push(container(footer).padding([10, 16]));
         }
         self.inspector_frame(content)
     }

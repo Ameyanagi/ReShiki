@@ -819,7 +819,15 @@ impl App {
         self.xtb_vibrations_sync();
     }
 
+    #[cfg(test)]
     pub(in crate::app::xtb) fn xtb_reaction_card(&self, arrow: u64) -> Element<'_, Message> {
+        self.xtb_reaction_parts(arrow).0
+    }
+
+    pub(in crate::app::xtb) fn xtb_reaction_parts(
+        &self,
+        arrow: u64,
+    ) -> (Element<'_, Message>, Option<Element<'_, Message>>) {
         let doc = &self.tab.doc;
         let preview = reshiki::reactions::preview(doc, arrow).ok();
         let plan = review::scheme_plan(doc, arrow);
@@ -898,8 +906,21 @@ impl App {
         if !(self.xtb.dock.inspector && self.xtb_results_to_show()) {
             content = self.xtb_reaction_results_body(content, &card);
         }
-        let content = self.xtb_reaction_setup_body(content, &card, &plan, preview.as_ref());
-        crate::app::inspector::card(container(content).padding(10).width(Length::Fill))
+        let supports_barrier = self.xtb_reaction_supports_barrier(arrow);
+        let barrier =
+            supports_barrier && self.tab.xtb.ts_card.barrier && card.barrier_refusal.is_none();
+        let content = self.xtb_reaction_setup_body(
+            content,
+            &card,
+            &plan,
+            preview.as_ref(),
+            supports_barrier,
+            barrier,
+        );
+        (
+            crate::app::inspector::card(container(content).padding(10).width(Length::Fill)),
+            xtb::available().then(|| self.xtb_reaction_run_footer(arrow, barrier)),
+        )
     }
 
     /// The outcome: energies, why a search failed, the diagram and its
@@ -1168,6 +1189,8 @@ impl App {
         card: &Card<'a>,
         plan: &Result<TsPlan, TsPlanError>,
         preview: Option<&Reaction>,
+        supports_barrier: bool,
+        barrier: bool,
     ) -> Column<'a, Message> {
         let doc = &self.tab.doc;
         let (arrow, search, idle) = (card.arrow, card.search, card.idle);
@@ -1277,7 +1300,6 @@ impl App {
 
         let dock_controls = self.xtb_live_path_controls_visible();
         content = content.push(self.xtb_reaction_progress(arrow, card.live, dock_controls));
-        let supports_barrier = self.xtb_reaction_supports_barrier(arrow);
         if supports_barrier && let Some(reaction) = preview {
             let note = self.xtb_target_stereo_note(reaction, card.label.shape());
             content = content.push(note.map(|note| line(note, Tone::Muted)));
@@ -1286,12 +1308,7 @@ impl App {
             .push(self.xtb_scheme_ignored(arrow))
             .push(self.xtb_energy_feedback(arrow, batch.is_some(), other_levels.clone()))
             .push(horizontal_line())
-            .push(self.xtb_reaction_setup(
-                idle,
-                card.live.is_some(),
-                supports_barrier,
-                card.barrier_refusal.is_some(),
-            ))
+            .push(self.xtb_reaction_setup(idle, card.live.is_some(), supports_barrier, barrier))
     }
 
     /// The reaction's name, medium and atom map.
@@ -1480,11 +1497,10 @@ impl App {
         idle: bool,
         running: bool,
         supports_barrier: bool,
-        barrier_refused: bool,
+        barrier: bool,
     ) -> Element<'_, Message> {
         let state = &self.tab.xtb.ts_card;
         let level = self.xtb_level();
-        let barrier = supports_barrier && state.barrier && !barrier_refused;
         let tick = |id, label, checked, action: Action| {
             accessible_checkbox(id, label, checked, idle.then(|| Message::from(action)))
         };
@@ -1543,10 +1559,9 @@ impl App {
     }
 
     /// The reaction Setup's pinned Run, with why it cannot run.
-    pub(in crate::app::xtb) fn xtb_reaction_run_footer(&self, arrow: u64) -> Element<'_, Message> {
+    fn xtb_reaction_run_footer(&self, arrow: u64, barrier: bool) -> Element<'_, Message> {
         let choices = &self.tab.xtb.ts_card;
         let level = self.xtb_level();
-        let barrier = choices.barrier && self.xtb_reaction_supports_barrier(arrow);
         let task = if barrier {
             LevelUse::Barrier
         } else {

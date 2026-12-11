@@ -1510,12 +1510,18 @@ fn setup_and_results_take_turns_and_each_opens_at_its_top() {
     app.xtb.page = super::super::Page::Xtb;
     // A molecule run's progress and Cancel stay in Setup.
     assert!(!app.xtb_results_mode());
-    assert!(app.xtb_run_footer().is_some(), "Cancel in Run's place");
+    assert!(
+        app.predict_inspector_parts().1.is_some(),
+        "Cancel in Run's place"
+    );
     let serial = app.tab.xtb.run.as_ref().expect("a run").serial;
     let finished = app.xtb_action(XtbAction::Event(serial, optimized(&START, &MOVED)));
     assert!(app.xtb_results_mode());
     assert!(finished.units() > 0, "the new results open at their top");
-    assert!(app.xtb_run_footer().is_none(), "no Run footer over Results");
+    assert!(
+        app.predict_inspector_parts().1.is_none(),
+        "no Run footer over Results"
+    );
 
     assert_eq!(app.xtb_action(XtbAction::Setup(true)).units(), 1);
     assert!(!app.xtb_results_mode());
@@ -1523,14 +1529,14 @@ fn setup_and_results_take_turns_and_each_opens_at_its_top() {
         app.xtb_palette_visible(),
         "Edit setup keeps the results open"
     );
-    assert!(app.xtb_run_footer().is_some());
+    assert!(app.predict_inspector_parts().1.is_some());
     // Advanced opens in place inside Setup, with no jump to the end.
     assert_eq!(app.xtb_action(XtbAction::Advanced).units(), 0);
     assert!(app.xtb.settings.advanced);
 
     assert_eq!(app.xtb_action(XtbAction::Setup(false)).units(), 1);
     assert!(app.xtb_results_mode());
-    assert!(app.xtb_run_footer().is_none());
+    assert!(app.predict_inspector_parts().1.is_none());
 
     // A new run leaves Edit setup; its results replace Setup again.
     send(&mut app, XtbAction::Setup(true));

@@ -119,11 +119,19 @@ type Pin = (usize, Spin, u32);
 #[derive(Clone, Debug, PartialEq)]
 struct Queued {
     key: String,
+    /// Copies share the calculation key, but each has its own stored row.
+    row: u64,
     panels: Vec<Pick>,
     diagram: bool,
     /// The picks whose rows the running recomputation asked for; `None`
     /// while none asked. Picks ticked since wait for the next one.
     asked: Option<Vec<Pick>>,
+}
+
+impl Queued {
+    fn matches(&self, target: &Target) -> bool {
+        self.row == target.row && self.key == target.key
+    }
 }
 
 /// Built meshes in a message; debug output shows their size only.
@@ -365,6 +373,7 @@ impl Drop for Computing {
 /// What the tab shows for the palette's result.
 pub(in crate::app::xtb) struct Target {
     pub key: String,
+    row: u64,
     pub columns: Vec<Column>,
     /// The result's current 3D model, by index, when it shows the
     /// result's geometry.
@@ -492,6 +501,7 @@ impl App {
         };
         Some(Target {
             key,
+            row: shown.stored.row,
             columns,
             model: model.filter(|_| shows),
             problem,
@@ -711,6 +721,7 @@ impl App {
             && state.computing.is_none()
             && let Some(queued) = &state.queued
             && let Some((_, stored)) = self.xtb_orbital_stored()
+            && stored.row == queued.row
             && science::result_key(&stored.result) == queued.key
             && let Some(frame) = self.tab.doc.science.frame(&stored.result.frame)
         {
@@ -1079,10 +1090,12 @@ impl App {
                     },
                 );
                 match (on, at) {
-                    (true, None) => self.xtb_orbital_add_panels(&[pick]),
+                    (true, None) => self.xtb_orbital_add_panels(&target, &[pick]),
                     (false, Some((model, at))) => self.xtb_orbital_remove_panels(model, Some(at)),
                     (false, None) => {
-                        if let Some(queued) = &mut self.tab.xtb.orbitals.queued {
+                        if let Some(queued) = &mut self.tab.xtb.orbitals.queued
+                            && queued.matches(&target)
+                        {
                             queued.panels.retain(|&queued| queued != pick);
                         }
                     }
@@ -1096,10 +1109,10 @@ impl App {
                 let column = self.xtb_orbital_choice(&target).column;
                 let spectrum = &target.columns[column];
                 if let (Some(homo), Some(lumo)) = (spectrum.homo(), spectrum.lumo()) {
-                    self.xtb_orbital_add_panels(&[
-                        Pick::Level(column, homo),
-                        Pick::Level(column, lumo),
-                    ]);
+                    self.xtb_orbital_add_panels(
+                        &target,
+                        &[Pick::Level(column, homo), Pick::Level(column, lumo)],
+                    );
                 }
             }
             Action::RemovePanels(model, panel) => self.xtb_orbital_remove_panels(model, panel),
@@ -1291,28 +1304,23 @@ impl App {
 
     /// Add those of `picks` the canvas does not show yet as captioned
     /// panels under the molecule, keeping their rows: one Undo step.
-    fn xtb_orbital_add_panels(&mut self, picks: &[Pick]) {
-        let Some(target) = self.xtb_orbital_target().filter(|t| t.problem.is_none()) else {
-            return;
-        };
-        let Some(model) = target.model else {
+    fn xtb_orbital_add_panels(&mut self, target: &Target, picks: &[Pick]) {
+        let Some(model) = target.model.filter(|_| target.problem.is_none()) else {
             return;
         };
         // Rows the session lacks come first; the panels follow them.
-        if picks
-            .iter()
-            .any(|&pick| !self.xtb_pick_ready(&target, pick))
+        if picks.iter().any(|&pick| !self.xtb_pick_ready(target, pick))
             && picks
                 .iter()
-                .all(|&pick| self.xtb_pick_recoverable(&target, pick))
+                .all(|&pick| self.xtb_pick_recoverable(target, pick))
         {
-            self.xtb_orbital_queue(&target, picks, false);
+            self.xtb_orbital_queue(target, picks, false);
             return;
         }
         let mut panels: Vec<Panel> = vec![];
         for panel in picks
             .iter()
-            .filter_map(|&pick| self.xtb_pick_panel(&target, pick))
+            .filter_map(|&pick| self.xtb_pick_panel(target, pick))
         {
             let orbital = &panel.figure.orbital;
             if !target.panels.contains(orbital)
@@ -1334,7 +1342,7 @@ impl App {
                 undo_key()
             ),
             _ => format!(
-                "Placed {} orbitals under the molecule · {} removes them",
+                "Placed {} orbital panels · {} removes them",
                 panels.len(),
                 undo_key()
             ),
@@ -1353,9 +1361,10 @@ impl App {
     fn xtb_orbital_queue(&mut self, target: &Target, panels: &[Pick], diagram: bool) {
         let queued = &mut self.tab.xtb.orbitals.queued;
         let queued = match queued {
-            Some(queued) if queued.key == target.key => queued,
+            Some(queued) if queued.matches(target) => queued,
             _ => queued.insert(Queued {
                 key: target.key.clone(),
+                row: target.row,
                 panels: vec![],
                 diagram: false,
                 asked: None,
@@ -1379,7 +1388,7 @@ impl App {
         let Some(mut queued) = self.tab.xtb.orbitals.queued.take_if(|q| q.key == key) else {
             return;
         };
-        let Some(target) = self.xtb_orbital_target().filter(|t| t.key == key) else {
+        let Some(target) = self.xtb_orbital_target().filter(|t| queued.matches(t)) else {
             return;
         };
         let asked = queued.asked.take();
@@ -1398,7 +1407,8 @@ impl App {
             self.xtb_mo_place(false);
         }
         if !ready.is_empty() {
-            self.xtb_orbital_add_panels(&ready);
+            // Placing the diagram selects it, which can change the shown result.
+            self.xtb_orbital_add_panels(&target, &ready);
         }
         if lost {
             self.status = "Could not compute the orbital".into();
@@ -1412,7 +1422,7 @@ impl App {
     /// Whether `pick` is queued for the canvas, its rows still computing.
     pub(super) fn xtb_pick_queued(&self, target: &Target, pick: Pick) -> bool {
         (self.tab.xtb.orbitals.queued.as_ref())
-            .is_some_and(|q| q.key == target.key && q.panels.contains(&pick))
+            .is_some_and(|q| q.matches(target) && q.panels.contains(&pick))
     }
 
     /// The shown xTB result can recompute the rows of `pick` this session

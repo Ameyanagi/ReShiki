@@ -1192,39 +1192,67 @@ fn unsupported_barrier_falls_back_to_energy_and_no_effective_output_blocks_calcu
 }
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+fn unchanged_chain(carbons: u32, mapped: bool) -> (Document, u64) {
+    use reshiki::reactions::Role;
+    let (mut doc, arrow) = ions(false);
+    doc.atoms.clear();
+    for side in [Role::Reactant, Role::Product] {
+        let mut atoms = Vec::new();
+        for i in 0..carbons {
+            let id = doc.add_atom("C", Point::new(i as f32 * 24., 0.));
+            if mapped {
+                doc.atom_mut(id).unwrap().map_num = i + 1;
+            }
+            if let Some(&previous) = atoms.last() {
+                doc.add_bond(previous, id, 1, "plain");
+            }
+            atoms.push(id);
+        }
+        let participants = match side {
+            Role::Reactant => &mut doc.reactions[0].reactants,
+            Role::Product => &mut doc.reactions[0].products,
+            Role::Agent => unreachable!(),
+        };
+        *participants = vec![Participant {
+            atoms,
+            coefficient: 1,
+        }];
+    }
+    (doc, arrow)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
+#[tokio::test]
+#[ignore = "Opt-in renderer check: needs a graphics adapter"]
+async fn refused_barrier_keeps_the_gfn_ff_endpoint_button_enabled() {
+    use crate::app::xtb::{level::Level, ts::card::tests::ViewHarness};
+    use reshiki::qcdata::XtbMethod;
+
+    let (doc, arrow) = unchanged_chain(41, true);
+    let mut app = app(doc, arrow);
+    app.xtb_set_level(Level::gas(XtbMethod::GfnFf));
+    assert!(app.tab.xtb.ts_card.barrier);
+    let ui = ViewHarness::new().await;
+    let footer = ui.inspect(app.xtb_reaction_parts(arrow).1.unwrap());
+    assert!(footer.texts.iter().any(|text| text == "Run · ΔE"));
+    assert!(
+        footer
+            .semantics
+            .nodes
+            .iter()
+            .any(|node| node.id == "xtb-ts-calculate" && node.enabled)
+    );
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "xtb"))]
 #[test]
 fn refused_barrier_runs_the_energy_batch_from_calculate_and_rerun() {
-    use reshiki::reactions::Role;
-
     for (carbons, mapped, reason) in [
         (2, true, "no bonds forming or breaking"),
         (41, true, "up to 120 atoms"),
         (129, false, "up to 120 atoms"),
     ] {
-        let (mut doc, arrow) = ions(false);
-        doc.atoms.clear();
-        for side in [Role::Reactant, Role::Product] {
-            let mut atoms = Vec::new();
-            for i in 0..carbons {
-                let id = doc.add_atom("C", Point::new(i as f32 * 24., 0.));
-                if mapped {
-                    doc.atom_mut(id).unwrap().map_num = i + 1;
-                }
-                if let Some(&previous) = atoms.last() {
-                    doc.add_bond(previous, id, 1, "plain");
-                }
-                atoms.push(id);
-            }
-            let participants = match side {
-                Role::Reactant => &mut doc.reactions[0].reactants,
-                Role::Product => &mut doc.reactions[0].products,
-                Role::Agent => unreachable!(),
-            };
-            *participants = vec![Participant {
-                atoms,
-                coefficient: 1,
-            }];
-        }
+        let (doc, arrow) = unchanged_chain(carbons, mapped);
         assert!(
             barrier_refusal(&ts_plan::plan_for_review(&doc, arrow))
                 .unwrap()

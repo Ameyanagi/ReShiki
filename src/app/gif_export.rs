@@ -512,7 +512,7 @@ impl App {
             self.status = if matches!(action, Action::OpenProfile) {
                 "Select an energy profile to export."
             } else {
-                "Animation export requires saved frames and a matching 3D model."
+                "Export needs saved frames and a matching 3D model."
             }
             .into();
             self.error = true;

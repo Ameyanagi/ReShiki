@@ -104,9 +104,8 @@ pub(crate) struct State {
     pub selected: Option<usize>,
     /// A placed figure's range fields as typed: its curve ID, From and To.
     pub card: (u64, String, String),
-    /// The revision a typed range or width left; the next such edit
-    /// continues its Undo step.
-    live: Option<u64>,
+    /// Only live edits to the same rebuilt curve and revision share Undo.
+    live: Option<(u64, u64)>,
     /// What an opened output said about its orbital companions, this session.
     companions: Vec<(Weak<CalcResult>, Vec<String>)>,
     pub(crate) keys: Keys,
@@ -1181,7 +1180,7 @@ impl App {
         let mut from = None;
         let typed = matches!(edit, FigureEdit::From(_) | FigureEdit::To(_));
         let live = typed || matches!(edit, FigureEdit::Width(_));
-        let continuing = live && self.tab.xtb.uv_vis.live == Some(self.tab.revision);
+        let continuing = live && self.tab.xtb.uv_vis.live == Some((curve, self.tab.revision));
         match edit {
             FigureEdit::Energy(on) => figure.energy_axis = on,
             FigureEdit::Shape(shape) => figure.shape = shape,
@@ -1240,10 +1239,13 @@ impl App {
         if self.error {
             return;
         }
-        self.tab.xtb.uv_vis.live = live.then_some(self.tab.revision);
-        // The rebuilt figure keeps the range as it is being typed.
-        if typed && let Some((curve, ..)) = self.selected_uv_figure() {
-            self.tab.xtb.uv_vis.card.0 = curve;
+        // Rebuilding assigns a new curve ID even within the same drag.
+        self.tab.xtb.uv_vis.live = None;
+        if live && let Some((curve, ..)) = self.selected_uv_figure() {
+            self.tab.xtb.uv_vis.live = Some((curve, self.tab.revision));
+            if typed {
+                self.tab.xtb.uv_vis.card.0 = curve;
+            }
         }
         if let Some(from) = from {
             self.status = format!(

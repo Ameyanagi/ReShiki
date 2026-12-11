@@ -103,7 +103,7 @@ impl App {
         self.predict_inspector_parts().0
     }
 
-    /// The Predict page, and the xTB Path tab's Play and slider for the
+    /// The Predict page and its transport or Run controls for the
     /// inspector to pin below its scroll area.
     pub(in crate::app) fn predict_inspector_parts(
         &self,
@@ -144,19 +144,22 @@ impl App {
                 transport,
             );
         }
-        let setup = if self.xtb_scheme_selection() || self.xtb_scheme_selected() {
-            self.xtb_scheme_card()
+        let (setup, footer) = if self.xtb_scheme_selection() || self.xtb_scheme_selected() {
+            (self.xtb_scheme_card(), None)
         } else {
             match self.xtb_selected_reaction() {
-                Some(arrow) => self.xtb_reaction_card(arrow),
-                None => self.xtb_card(&self.xtb_setup()),
+                Some(arrow) => self.xtb_reaction_parts(arrow),
+                None => {
+                    let setup = self.xtb_setup();
+                    (self.xtb_card(&setup), self.xtb_run_footer(setup))
+                }
             }
         };
         let back = self.xtb_results_available().then(|| {
             back_link("xtb-show-results", "Back to results")
                 .on_press(Message::Xtb(Action::Setup(false)))
         });
-        (content.push(back).push(setup).into(), None)
+        (content.push(back).push(setup).into(), footer)
     }
 
     /// Whether Calculations shows Results alone, Setup hidden until Edit setup.
@@ -592,7 +595,7 @@ impl App {
 
     /// Run with this Setup, or Cancel while it runs: pinned below the
     /// inspector's scroll area, never while it shows Results.
-    pub(in crate::app) fn xtb_run_footer(&self) -> Option<Element<'_, Message>> {
+    fn xtb_run_footer(&self, setup: Setup<'_>) -> Option<Element<'_, Message>> {
         if !super::available()
             || self.inspector_tab != InspectorTab::Predict
             || self.xtb.page != Page::Xtb
@@ -602,9 +605,6 @@ impl App {
             || self.xtb_results_mode()
         {
             return None;
-        }
-        if let Some(arrow) = self.xtb_selected_reaction() {
-            return Some(self.xtb_reaction_run_footer(arrow));
         }
         if self
             .tab
@@ -625,7 +625,6 @@ impl App {
                 .into(),
             );
         }
-        let setup = self.xtb_setup();
         let task = setup.settings.task;
         Some(run_footer(
             "xtb-run",

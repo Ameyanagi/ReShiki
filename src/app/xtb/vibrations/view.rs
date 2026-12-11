@@ -542,7 +542,10 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
 }
 
 /// The FWHM slider's range, cm⁻¹, in the tab and a placed figure alike.
-pub(crate) const FWHM_SLIDER: std::ops::RangeInclusive<f32> = 5.0..=60.;
+pub(crate) const FWHM_SLIDER: std::ops::RangeInclusive<f32> = {
+    let range = reshiki::graphics::IrFigure::FWHM_RANGE;
+    *range.start() as f32..=*range.end() as f32
+};
 
 /// The shape the editor's Lorentzian choice names.
 pub(crate) fn band_shape(lorentzian: bool) -> BandShape {

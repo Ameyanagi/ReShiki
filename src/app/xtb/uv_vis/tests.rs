@@ -456,6 +456,25 @@ fn placed(app: &mut App) -> (u64, UvFigure) {
 }
 
 #[test]
+fn width_drags_on_different_spectra_undo_separately() {
+    let mut app = opened();
+    let (first, _) = placed(&mut app);
+    app.duplicate_selection();
+    let second = app.tab.selected.clone();
+    app.set_selection(app.uv_figure(first).unwrap().1);
+    uv(&mut app, Action::Figure(first, FigureEdit::Width(0.21)));
+    let after_first = app.tab.doc.clone();
+    app.set_selection(second);
+    for width in [0.26, 0.28] {
+        let (curve, ..) = app.selected_uv_figure().unwrap();
+        uv(&mut app, Action::Figure(curve, FigureEdit::Width(width)));
+    }
+    assert_ne!(app.tab.doc, after_first);
+    let _ = app.update(Message::Undo);
+    assert_eq!(app.tab.doc, after_first);
+}
+
+#[test]
 fn a_placed_figure_has_both_axes_and_follows_its_calculation() {
     let mut app = opened();
     let before = app.tab.doc.clone();

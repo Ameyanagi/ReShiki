@@ -92,7 +92,7 @@ pub enum Edit {
     Unmap,
     /// A cube ESP's symmetric range in its own units; `None` is automatic.
     Range(Option<f32>),
-    /// Every computed ESP's symmetric range (a.u.) in one Undo step, so
+    /// Every editable computed ESP's symmetric range (a.u.) in one Undo step, so
     /// molecules compare on one scale; `None` returns each to its own.
     Scale(Option<f32>),
     Release,
@@ -334,7 +334,7 @@ impl App {
         Task::none()
     }
 
-    /// Edit model `index`'s surface; a Scale edits every computed ESP.
+    /// Edit model `index`'s surface; Scale edits all redrawable computed ESPs.
     /// Typing, like sliding, continues one Undo step.
     fn edit_cube(&mut self, index: usize, edit: Edit, typed: bool) {
         let slider = match edit {
@@ -360,7 +360,6 @@ impl App {
             return;
         }
         let before = self.tab.doc.clone();
-        let scale = computed_limit(&self.tab.doc);
         let targets = if matches!(edit, Edit::Scale(_)) {
             0..self.tab.doc.models.len()
         } else {
@@ -373,7 +372,7 @@ impl App {
             else {
                 continue;
             };
-            apply(volume, edit, scale);
+            apply(volume, edit, &before);
             let old = before.models.get(target).and_then(|m| m.volume.as_ref());
             added_panel |= old.is_some_and(|v| v.panels.len() < volume.panels.len());
             if old.and_then(|v| v.placed) != volume.placed {
@@ -785,12 +784,12 @@ fn control_id(summary: bool, key: &str) -> String {
     }
 }
 
-/// One volume's part of `edit`; `scale` is the range computed ESPs share.
-fn apply(volume: &mut Volume, edit: Edit, scale: Option<f32>) {
+/// Apply one volume's part of `edit` using the document before the edit.
+fn apply(volume: &mut Volume, edit: Edit, before: &Document) {
     match edit {
         Edit::Field(field) => {
             volume.placed = volume.placement(field);
-            set_computed_limit(volume, scale);
+            set_computed_limit(volume, computed_limit(before));
         }
         Edit::Hide => volume.placed = None,
         Edit::Panel => {
@@ -835,17 +834,24 @@ fn apply(volume: &mut Volume, edit: Edit, scale: Option<f32>) {
                 esp.limit = limit;
             }
         }
-        Edit::Scale(limit) => set_computed_limit(volume, limit),
+        Edit::Scale(limit) if can_rescale(before, volume) => set_computed_limit(volume, limit),
         _ => {}
     }
 }
 
-/// The Fixed range (a.u.) every shown computed ESP or placed panel shares;
+/// Changing the range invalidates both the picture and its legend. Without
+/// grids or a usable calculation, the saved picture must keep its own scale.
+fn can_rescale(doc: &Document, volume: &Volume) -> bool {
+    !volume.needs_esp_fields() || doc.science.esp_result(volume).is_ok()
+}
+
+/// The Fixed range (a.u.) editable computed ESPs and their panels share;
 /// `None` is Auto.
 pub(super) fn computed_limit(doc: &Document) -> Option<f32> {
     doc.models
         .iter()
         .filter_map(|model| model.volume.as_ref())
+        .filter(|volume| can_rescale(doc, volume))
         .find_map(|volume| {
             let potential = volume.computed.as_ref()?.potential;
             volume
