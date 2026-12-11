@@ -11,7 +11,7 @@ use reshiki::scene::Primitive;
 use reshiki_xtb_worker::protocol::Method;
 
 fn act(app: &mut App, action: Action) {
-    let _ = app.update(send(action));
+    let _ = app.update(action.into());
 }
 
 /// Water's levels: four doubly occupied, two empty.

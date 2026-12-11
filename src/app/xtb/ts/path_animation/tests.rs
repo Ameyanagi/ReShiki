@@ -6,7 +6,7 @@ use crate::app::xtb::ts::orbital_diagram::tests::{
 use reshiki::graphics::GraphicKind;
 
 fn place(app: &mut App) -> u64 {
-    let _ = app.update(send(Action::Place));
+    let _ = app.update(Action::Place.into());
     let g = app
         .tab
         .doc
@@ -86,18 +86,18 @@ fn playback_ticks_change_only_the_overlay() {
     let id = place(&mut app);
     let doc = app.tab.doc.clone();
     let revision = app.tab.revision;
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     let view = app.path_animation_overlay().expect("playing overlay");
     assert!(view.playing && !view.ink.is_empty());
     let start = view.frame;
     assert_eq!(start, animation(&app, id).ts);
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Tick.into());
     let next = app.path_animation_overlay().unwrap().frame;
     assert_ne!(next, start);
     assert_eq!(app.tab.doc, doc, "ticks never edit the drawing");
     assert_eq!(app.tab.revision, revision);
     // Scrubbing pauses at the chosen frame.
-    let _ = app.update(send(Action::Seek(id, 0)));
+    let _ = app.update(Action::Seek(id, 0).into());
     let view = app.path_animation_overlay().unwrap();
     assert_eq!((view.frame, view.playing), (0, false));
     assert!(app.path_animation_readout(id).0.contains("frame 1 of 3"));
@@ -119,9 +119,9 @@ fn a_default_light_save_reopens_current_and_plays_from_its_own_frames() {
         "the default save is light"
     );
     assert!(app.outdated_figures().is_empty(), "saving is not a change");
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     let start = app.path_animation_overlay().expect("plays").frame;
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Tick.into());
     assert_ne!(app.path_animation_overlay().unwrap().frame, start);
     assert!(app.path_animation_readout(id).1.unwrap().contains("ΔE"));
 }
@@ -130,15 +130,15 @@ fn a_default_light_save_reopens_current_and_plays_from_its_own_frames() {
 fn an_outdated_object_stops_and_does_not_start() {
     let (mut app, _) = shown_app();
     let id = place(&mut app);
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     assert!(app.path_animation_overlay().is_some());
     let before = app.tab.doc.clone();
     let atom = app.tab.doc.reactions[0].reactants[0].atoms[0];
     app.tab.doc.atom_mut(atom).unwrap().charge += 1;
     app.changed(before);
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Tick.into());
     assert!(app.path_animation_overlay().is_none(), "the session ended");
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     assert!(app.path_animation_overlay().is_none());
     assert_eq!(app.status, OUTDATED);
 }
@@ -147,7 +147,7 @@ fn an_outdated_object_stops_and_does_not_start() {
 fn the_live_frame_also_shows_over_the_irc_preview() {
     let (mut app, _) = super::super::tests::irc_profile::finished();
     let id = place(&mut app);
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     // Back to the xTB panel's Path tab, where Animate IRC is.
     app.inspector_tab = crate::app::InspectorTab::Predict;
     let _ = app.update(Message::Xtb(XtbAction::Ts(super::super::Action::PlayIrc)));
@@ -157,7 +157,7 @@ fn the_live_frame_also_shows_over_the_irc_preview() {
         "Animate IRC plays in the Path tab's box, not in the drawing"
     );
     let frame = app.path_animation_overlay().expect("live frame").frame;
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Tick.into());
     assert_ne!(app.path_animation_overlay().unwrap().frame, frame);
 }
 
@@ -166,12 +166,12 @@ fn arrow_keys_step_and_a_minimized_window_holds_the_timer() {
     let (mut app, _) = shown_app();
     let id = place(&mut app);
     let ts = animation(&app, id).ts;
-    let _ = app.update(send(Action::Step(-1)));
+    let _ = app.update(Action::Step(-1).into());
     assert_eq!(app.path_animation_frame(id), Some((ts - 1, false)));
-    let _ = app.update(send(Action::Toggle(id)));
-    let _ = app.update(send(Action::Hidden(true)));
+    let _ = app.update(Action::Toggle(id).into());
+    let _ = app.update(Action::Hidden(true).into());
     assert!(app.path_animation.as_ref().unwrap().hidden);
-    let _ = app.update(send(Action::Hidden(false)));
+    let _ = app.update(Action::Hidden(false).into());
     assert!(!app.path_animation.as_ref().unwrap().hidden);
 }
 
@@ -183,10 +183,7 @@ fn an_orbital_chosen_with_a_cold_cache_is_kept_and_built_on_demand() {
     with_coefficients(&mut d);
     path.orbitals.publish(Arc::new(d));
     let id = place(&mut app);
-    let _ = app.update(send(Action::Edit(
-        id,
-        Edit::Orbital(Some(PathOrbital::Canonical(HOMO))),
-    )));
+    let _ = app.update(Action::Edit(id, Edit::Orbital(Some(PathOrbital::Canonical(HOMO)))).into());
     let a = animation(&app, id);
     let iso = app.tab.xtb.orbitals.appearance().0;
     let key = sample_key(&path.orbitals.get().unwrap(), path, HOMO, a.ts, iso);
@@ -237,11 +234,8 @@ fn a_full_save_keeps_the_still_frames_orbital() {
     with_coefficients(&mut d);
     path.orbitals.publish(Arc::new(d));
     let id = place(&mut app);
-    let _ = app.update(send(Action::Edit(id, Edit::Still(StillFrame::Reactant))));
-    let _ = app.update(send(Action::Edit(
-        id,
-        Edit::Orbital(Some(PathOrbital::Canonical(HOMO))),
-    )));
+    let _ = app.update(Action::Edit(id, Edit::Still(StillFrame::Reactant)).into());
+    let _ = app.update(Action::Edit(id, Edit::Orbital(Some(PathOrbital::Canonical(HOMO)))).into());
     let chosen = animation(&app, id).surface.expect("still orbital");
     app.tab.doc.science.results[0].keep_full = true;
     let json = app.tab.doc.file_json().unwrap();
@@ -285,7 +279,7 @@ fn frames_that_differ_from_the_result_read_outdated() {
     assert!(app.tab.doc.validate().is_ok());
     app.changed(before);
     assert_eq!(app.outdated_figures(), vec![id]);
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     assert!(app.path_animation_overlay().is_none());
 }
 
@@ -320,7 +314,7 @@ fn a_file_with_damaged_frames_opens_with_a_warning_and_does_not_play() {
     app.tab.selected = vec![id];
     let menu = app.path_animation_menu().unwrap();
     assert_eq!((menu[0].0, menu[0].2), ("Play", false));
-    let _ = app.update(send(Action::Toggle(id)));
+    let _ = app.update(Action::Toggle(id).into());
     assert!(app.path_animation_overlay().is_none());
     assert_eq!(app.status, NOT_LINKED);
 }
@@ -333,10 +327,7 @@ fn a_repaired_still_offers_and_draws_no_orbital() {
     with_coefficients(&mut d);
     path.orbitals.publish(Arc::new(d));
     let id = place(&mut app);
-    let _ = app.update(send(Action::Edit(
-        id,
-        Edit::Orbital(Some(PathOrbital::Canonical(HOMO))),
-    )));
+    let _ = app.update(Action::Edit(id, Edit::Orbital(Some(PathOrbital::Canonical(HOMO)))).into());
     let placed = animation(&app, id);
     assert!(placed.orbital.is_some() && placed.surface.is_some());
     let mut json: serde_json::Value =
@@ -356,10 +347,7 @@ fn a_repaired_still_offers_and_draws_no_orbital() {
     assert_eq!((a.ts, a.still_index()), (placed.ts, placed.still_index()));
     assert_eq!((a.orbital, a.surface.as_ref()), (None, None));
     assert!(app.path_animation_orbitals(id).is_none(), "no selector");
-    let _ = app.update(send(Action::Edit(
-        id,
-        Edit::Orbital(Some(PathOrbital::Canonical(HOMO))),
-    )));
+    let _ = app.update(Action::Edit(id, Edit::Orbital(Some(PathOrbital::Canonical(HOMO)))).into());
     // With no orbital, the mesh builder has nothing to build for it.
     assert_eq!(animation(&app, id).orbital, None);
 }
@@ -370,10 +358,10 @@ fn turning_and_resetting_the_view_are_undoable_edits() {
     let id = place(&mut app);
     let opening = animation(&app, id).rotation;
     let turned = reshiki::models3d::turn(opening, 40., 10., false);
-    let _ = app.update(send(Action::Edit(id, Edit::View(turned))));
+    let _ = app.update(Action::Edit(id, Edit::View(turned)).into());
     assert_eq!(animation(&app, id).rotation, turned);
     // Reset view turns it to the saddle's broadest side.
-    let _ = app.update(send(Action::Edit(id, Edit::ResetView)));
+    let _ = app.update(Action::Edit(id, Edit::ResetView).into());
     let a = animation(&app, id);
     assert_eq!(a.rotation, opening_view(&a.still_geometry));
     let _ = app.update(Message::Undo);
@@ -385,7 +373,7 @@ fn still_frame_is_what_export_and_save_show() {
     let (mut app, result) = shown_app();
     let id = place(&mut app);
     let path = irc::saved(&result).unwrap();
-    let _ = app.update(send(Action::Edit(id, Edit::Still(StillFrame::Reactant))));
+    let _ = app.update(Action::Edit(id, Edit::Still(StillFrame::Reactant)).into());
     let a = animation(&app, id);
     assert_eq!(a.still, StillFrame::Reactant);
     assert_eq!(
@@ -406,8 +394,8 @@ fn still_frame_is_what_export_and_save_show() {
     assert_eq!(inside, a.still_geometry.frame.numbers.len());
     // A playing frame never reaches export.
     let still = reshiki::export::drawing(&app.tab.doc, "svg").unwrap();
-    let _ = app.update(send(Action::Toggle(id)));
-    let _ = app.update(send(Action::Tick));
+    let _ = app.update(Action::Toggle(id).into());
+    let _ = app.update(Action::Tick.into());
     assert_eq!(
         reshiki::export::drawing(&app.tab.doc, "svg").unwrap(),
         still
@@ -443,7 +431,7 @@ fn clicking_a_diagram_line_shows_it_on_the_path_animation() {
         animation(&app, id).orbital,
         Some(PathOrbital::Canonical(HOMO))
     );
-    let _ = app.update(send(Action::Edit(id, Edit::Orbital(None))));
+    let _ = app.update(Action::Edit(id, Edit::Orbital(None)).into());
     assert_eq!(animation(&app, id).orbital, None);
 }
 
@@ -629,7 +617,7 @@ fn a_path_and_a_profile_animation_never_play_at_once() {
     };
     play_profile(&mut app);
     assert!(app.profile_animation_overlay().is_some());
-    let _ = app.update(send(Action::Toggle(path)));
+    let _ = app.update(Action::Toggle(path).into());
     assert!(app.path_animation_overlay().is_some());
     assert!(
         app.profile_animation_overlay().is_none(),

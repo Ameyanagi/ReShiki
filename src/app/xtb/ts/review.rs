@@ -1235,7 +1235,7 @@ impl Dialog {
                 .map_err(|e| RemapError::Invalid(format!("Atom mapping failed: {e}")))?
                 .map(Arc::new)
             },
-            move |result| send(Action::Remapped(id, seq, result)),
+            move |result| Action::Remapped(id, seq, result).into(),
         )
     }
 
@@ -1398,9 +1398,9 @@ fn hydrogen_chips(
     chips
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(XtbAction::Ts(TsAction::ReviewSheet(action)))
-}
+message_from!(Action, |action| Message::Xtb(XtbAction::Ts(
+    TsAction::ReviewSheet(action)
+)));
 
 pub(super) fn scheme_plan(doc: &Document, arrow: u64) -> Result<TsPlan, TsPlanError> {
     let source = with_roles(doc, arrow).map_err(|_| TsPlanError::NotReaction)?;
@@ -1427,8 +1427,8 @@ pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Messa
     crate::app::widgets::standard_modal_key(
         key,
         modifiers,
-        send(Action::Cancel),
-        Some(send(Action::Accept)),
+        Action::Cancel.into(),
+        Some(Action::Accept.into()),
     )
 }
 
@@ -1793,7 +1793,7 @@ impl App {
         }
         let map_task = dialog.mapping.missing_map(|| {
             Task::perform(calculate(source.into_owned(), arrow), move |result| {
-                send(Action::Ready(id, result))
+                Action::Ready(id, result).into()
             })
         });
         Ok((dialog, map_task.unwrap_or_else(Task::none)))

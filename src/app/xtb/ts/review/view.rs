@@ -1,7 +1,5 @@
 //! Review both reaction sides while keeping uncommon calculation settings folded.
-use super::{
-    Action, ENDPOINT_WARNING, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, send, species,
-};
+use super::{Action, ENDPOINT_WARNING, Mapping, Mode, NO_CHANGE_NOTE, Notice, Tone, line, species};
 
 /// Beside an enabled scan button.
 const SCAN_HINT: &str = "Orbital symmetry along a rigid approach · no barrier";
@@ -15,11 +13,11 @@ use reshiki::qcdata::{MAX_TS_IMAGES, XtbMethod};
 use reshiki::reactions::review::{DEFAULT_PATH_POINTS, MIN_PATH_POINTS};
 
 fn pin(atom: u64) -> Message {
-    send(Action::Pin(atom))
+    Action::Pin(atom).into()
 }
 
 fn pin_hydrogen(donor: Option<u64>) -> Message {
-    send(Action::PinHydrogen(donor))
+    Action::PinHydrogen(donor).into()
 }
 
 impl App {
@@ -33,11 +31,11 @@ impl App {
                 line(ENDPOINT_WARNING, Tone::Warning),
                 row![
                     accessible_command("ts.review.cancel", "Cancel", "Cancel")
-                        .on_press(send(Action::Cancel)),
+                        .on_press(Action::Cancel.into()),
                     Space::new().width(Length::Fill),
                     accessible_command("ts.review.accept", "Continue", "Continue")
                         .style(crate::appearance::primary)
-                        .on_press(send(Action::Accept)),
+                        .on_press(Action::Accept.into()),
                 ]
                 .spacing(8),
             ]
@@ -48,7 +46,7 @@ impl App {
                 510.,
                 260.,
                 Placement::Fit,
-                send(Action::Cancel),
+                Action::Cancel.into(),
             );
         }
         let Some(dialog) = &self.tab.xtb.ts_review else {
@@ -135,7 +133,7 @@ impl App {
                             label.as_str(),
                         )
                         .on_press_maybe(
-                            pinnable.then(|| send(Action::PinTransfer(*donor, *acceptor))),
+                            pinnable.then(|| Action::PinTransfer(*donor, *acceptor).into()),
                         ),
                     );
                 }
@@ -155,7 +153,7 @@ impl App {
                             format!("{label} ×"),
                         )
                         .style(iced::widget::button::text)
-                        .on_press_maybe(pinnable.then(|| send(Action::UnpinHydrogen(index)))),
+                        .on_press_maybe(pinnable.then(|| Action::UnpinHydrogen(index).into())),
                     );
                 }
                 picture = picture.push(pinned);
@@ -166,9 +164,9 @@ impl App {
                         row![
                             container(line(question, Tone::Error)).width(Length::Fill),
                             accessible_command("ts.review.replace-imported", "Replace", "Replace")
-                                .on_press(send(Action::ReplaceImported)),
+                                .on_press(Action::ReplaceImported.into()),
                             accessible_command("ts.review.keep-imported", "Cancel pin", "Cancel")
-                                .on_press(send(Action::KeepImported)),
+                                .on_press(Action::KeepImported.into()),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center),
@@ -244,7 +242,7 @@ impl App {
                     if dialog.edit_species { "Done" } else { "Edit" },
                 )
                 .checked(dialog.edit_species)
-                .on_press_maybe(dialog.scheme.is_none().then(|| send(Action::EditSpecies))),
+                .on_press_maybe(dialog.scheme.is_none().then(|| Action::EditSpecies.into())),
             ]
             .spacing(4)
             .align_y(Alignment::Center),
@@ -265,7 +263,7 @@ impl App {
                             .size(13)
                             .padding(5)
                             .width(94)
-                            .on_input(move |value| send(action(index, value)))
+                            .on_input(move |value| action(index, value).into())
                         ]
                         .spacing(3)
                     };
@@ -289,7 +287,7 @@ impl App {
                     "Advanced",
                     dialog.advanced,
                 )
-                .on_press(send(Action::Advanced)),
+                .on_press(Action::Advanced.into()),
             );
             if dialog.advanced {
                 content = content.push(
@@ -305,7 +303,7 @@ impl App {
                         .size(13)
                         .padding(5)
                         .width(94)
-                        .on_input(|value| send(Action::PathPoints(value))),
+                        .on_input(|value| Action::PathPoints(value).into()),
                     ]
                     .spacing(10)
                     .align_y(Alignment::Center),
@@ -384,7 +382,7 @@ impl App {
                 "Skip barrier for this step",
                 "Skip barrier for this step",
             )
-            .on_press_maybe(current.then(|| send(Action::SkipBarrier)))
+            .on_press_maybe(current.then(|| Action::SkipBarrier.into()))
         } else {
             accessible_command(
                 "ts.review.edit",
@@ -398,7 +396,7 @@ impl App {
             .style(iced::widget::button::text)
             .on_press_maybe(
                 (current && !matches!(dialog.mapping, Mapping::Finding))
-                    .then(|| send(Action::EditMap)),
+                    .then(|| Action::EditMap.into()),
             )
         };
         // The actions stay below the scrolling review, so Run is always
@@ -407,13 +405,13 @@ impl App {
             edit,
             Space::new().width(Length::Fill),
             accessible_command("ts.review.cancel", "Cancel", "Cancel")
-                .on_press(send(Action::Cancel)),
+                .on_press(Action::Cancel.into()),
         ]
         .spacing(8);
         let accept = accessible_command("ts.review.accept", run.clone(), run)
             .width(Length::Fill)
             .style(crate::appearance::primary)
-            .on_press_maybe(valid.is_ok().then(|| send(Action::Accept)));
+            .on_press_maybe(valid.is_ok().then(|| Action::Accept.into()));
         // The second action: an orbital-symmetry scan of the same map.
         let scan = dialog.scan_ready().map(|ready| {
             let level = self.xtb_level();
@@ -436,7 +434,7 @@ impl App {
                 label,
             )
             .style(crate::appearance::secondary)
-            .on_press_maybe(ready.is_ok().then(|| send(Action::Scan)));
+            .on_press_maybe(ready.is_ok().then(|| Action::Scan.into()));
             let mut actions = row![button].spacing(8).align_y(Alignment::Center);
             actions = actions.push(
                 container(line(
@@ -478,7 +476,7 @@ impl App {
             720.,
             700.,
             Placement::Center,
-            send(Action::Cancel),
+            Action::Cancel.into(),
         )
     }
 }

@@ -118,13 +118,13 @@ fn completion_checks_the_serial_epoch_and_result() {
     let volume = sample(&app);
     let before = app.tab.doc.clone();
     let serial = stage(&mut app);
-    let _ = app.update(send(Action::Done(serial + 1, completion(volume.clone()))));
+    let _ = app.update(Action::Done(serial + 1, completion(volume.clone())).into());
     assert_eq!(app.tab.doc, before);
     assert!(app.tab.xtb.esp.is_some());
 
     let serial = stage(&mut app);
     app.tab.file_epoch += 1;
-    let _ = app.update(send(Action::Done(serial, completion(volume.clone()))));
+    let _ = app.update(Action::Done(serial, completion(volume.clone())).into());
     assert_eq!(app.tab.doc, before);
     assert!(app.tab.xtb.esp.is_none());
 
@@ -132,7 +132,7 @@ fn completion_checks_the_serial_epoch_and_result() {
     let shown = app.xtb_shown().unwrap();
     let index = shown.index;
     app.tab.doc.science.results[index].result = Arc::new((*shown.stored.result).clone());
-    let _ = app.update(send(Action::Done(serial, completion(volume.clone()))));
+    let _ = app.update(Action::Done(serial, completion(volume.clone())).into());
     assert_eq!(app.tab.doc, before);
     assert!(app.tab.xtb.esp.is_none());
 
@@ -143,7 +143,7 @@ fn completion_checks_the_serial_epoch_and_result() {
     assert!(cancel.is_cancelled());
     let _ = app.update(Message::Tab(
         tab,
-        Box::new(send(Action::Done(serial, completion(volume)))),
+        Box::new(Action::Done(serial, completion(volume)).into()),
     ));
     app.select_tab(0);
     assert_eq!(app.tab.doc, before);
@@ -186,7 +186,7 @@ fn completion_during_an_open_edit_is_dropped() {
     assert!(app.tab.xtb.esp.is_some());
 
     let before = app.tab.doc.clone();
-    let _ = app.update(send(Action::Done(serial, completion(volume))));
+    let _ = app.update(Action::Done(serial, completion(volume)).into());
     assert!(app.tab.xtb.esp.is_none());
     assert_eq!(app.tab.doc, before);
     assert_eq!(
@@ -211,7 +211,7 @@ fn an_imported_result_can_finish_while_the_reaction_view_is_open() {
     app.tab.xtb.palette.view = View::Reaction;
     assert!(app.xtb_shown().is_none());
     drop(app.xtb_esp_sync());
-    let _ = app.update(send(Action::Done(serial, completion(volume))));
+    let _ = app.update(Action::Done(serial, completion(volume)).into());
     assert_eq!(app.status, "Placed the ESP surface");
     assert!(app.tab.doc.models[0].volume.is_some());
 }
@@ -252,7 +252,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     let before = app.tab.doc.clone();
     let key = science::result_key(&app.xtb_shown().unwrap().stored.result);
     let frames = app.tab.history.frames();
-    let work = app.update(send(Action::Toggle));
+    let work = app.update(Action::Toggle.into());
     assert!(app.tab.xtb.esp.is_some(), "{}", app.status);
     assert_eq!(app.tab.doc, before);
     let mut work = into_stream(work).unwrap();
@@ -346,7 +346,7 @@ async fn the_summary_job_places_and_removes_a_serialized_surface_in_one_step_eac
     let volume = app.tab.doc.models[0].volume.clone().unwrap();
     assert_eq!(volume.placed.unwrap().iso, ISO / 2.);
     let frames = app.tab.history.frames();
-    let _ = app.update(send(Action::Toggle));
+    let _ = app.update(Action::Toggle.into());
     assert!(app.tab.doc.models[0].volume.is_none());
     assert_eq!(app.tab.history.frames(), frames + 1);
     let _ = app.update(Message::Undo);
@@ -569,7 +569,7 @@ async fn place_save_and_rebuild(
     let steps = app.tab.history.frames();
     let original = volume.fields.clone();
     let outcome = Ok(Output::Place(Box::new((volume, Some(rows)))));
-    drop(app.update(send(Action::Done(serial, outcome))));
+    drop(app.update(Action::Done(serial, outcome).into()));
     assert!(has_complete_rows(
         app.tab.doc.science.results[index]
             .result
@@ -705,9 +705,9 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
     let active = reopened.tab.xtb.esp.as_ref().unwrap();
     let serial = active.serial;
     let cancel = active.cancel.clone();
-    drop(reopened.update(send(Action::Cancel)));
+    drop(reopened.update(Action::Cancel.into()));
     assert!(cancel.is_cancelled());
-    drop(reopened.update(send(Action::Done(serial, late()))));
+    drop(reopened.update(Action::Done(serial, late()).into()));
     assert!(reopened.tab.xtb.esp.is_none());
     let volume = reopened.tab.doc.models[0].volume.as_ref().unwrap();
     assert!(volume.needs_esp_fields());
@@ -715,13 +715,10 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
         reopened.esp_rebuild_note(0, volume),
         Some("ESP rebuild canceled.")
     );
-    drop(reopened.update(send(Action::Rebuild(0))));
+    drop(reopened.update(Action::Rebuild(0).into()));
     let retry = reopened.tab.xtb.esp.as_ref().unwrap().serial;
     assert_ne!(retry, serial);
-    drop(reopened.update(send(Action::Done(
-        retry,
-        Err("test rebuild failure".into()),
-    ))));
+    drop(reopened.update(Action::Done(retry, Err("test rebuild failure".into())).into()));
     let volume = reopened.tab.doc.models[0].volume.as_ref().unwrap();
     assert!(
         reopened
@@ -729,7 +726,7 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
             .unwrap()
             .contains("test rebuild failure")
     );
-    drop(reopened.update(send(Action::Rebuild(0))));
+    drop(reopened.update(Action::Rebuild(0).into()));
     assert!(reopened.tab.xtb.esp.is_some());
 
     let mut reopened = App::new().0;
@@ -745,7 +742,7 @@ fn canceled_and_stale_rebuilds_leave_the_picture_in_place() {
         .as_mut()
         .unwrap()
         .step *= 1.25;
-    drop(reopened.update(send(Action::Done(serial, late()))));
+    drop(reopened.update(Action::Done(serial, late()).into()));
     assert!(cancel.is_cancelled());
     assert_ne!(reopened.tab.xtb.esp.as_ref().unwrap().serial, serial);
     assert!(
@@ -771,7 +768,7 @@ fn legends_use_the_field_units_and_cancel_stops_a_job() {
     let mut app = summary();
     stage(&mut app);
     let cancel = app.tab.xtb.esp.as_ref().unwrap().cancel.clone();
-    let _ = app.update(send(Action::Cancel));
+    let _ = app.update(Action::Cancel.into());
     assert!(cancel.is_cancelled());
     let shown = app.xtb_shown().unwrap();
     let error = calculate(

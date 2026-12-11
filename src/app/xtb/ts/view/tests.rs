@@ -365,7 +365,7 @@ mod presentation_tests {
     #[test]
     fn path_output_uses_the_app_energy_unit_setting() {
         let mut app = path_app(result());
-        let _ = app.update(send(Action::Image(1)));
+        let _ = app.update(Action::Image(1).into());
         for (unit, title, saddle, selected, product) in [
             (EnergyUnit::KjPerMol, "kJ/mol", "110.9", "126.4", "−34.3"),
             (EnergyUnit::Ev, "eV", "1.15", "1.31", "−0.36"),

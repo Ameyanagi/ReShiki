@@ -59,11 +59,9 @@ pub(crate) enum Edit {
     ResetView,
 }
 
-pub(crate) fn send(action: Action) -> Message {
-    Message::Xtb(crate::app::xtb::Action::Ts(super::Action::Animation(
-        action,
-    )))
-}
+message_from!(Action, |action| Message::Xtb(crate::app::xtb::Action::Ts(
+    super::Action::Animation(action)
+)));
 
 /// The object's width and height in bond lengths, as in the approved mock (36:28).
 const SIZE: (f32, f32) = (9., 7.);
@@ -435,7 +433,7 @@ impl App {
                         Some(window) => iced::window::is_minimized(window),
                         None => Task::done(None),
                     })
-                    .map(|minimized| send(Action::Hidden(minimized == Some(true))));
+                    .map(|minimized| Action::Hidden(minimized == Some(true)).into());
             }
             Action::Hidden(hidden) => {
                 if let Some(session) = &mut self.path_animation {
@@ -601,10 +599,10 @@ impl App {
         let window = iced::event::listen_with(|event, _, _| {
             use iced::{Event, window};
             match event {
-                Event::Window(window::Event::Unfocused) => Some(send(Action::Unfocused)),
-                Event::Window(window::Event::Focused) => Some(send(Action::Hidden(false))),
+                Event::Window(window::Event::Unfocused) => Some(Action::Unfocused.into()),
+                Event::Window(window::Event::Focused) => Some(Action::Hidden(false).into()),
                 Event::Window(window::Event::Resized(size)) => {
-                    Some(send(Action::Hidden(size.width < 1. || size.height < 1.)))
+                    Some(Action::Hidden(size.width < 1. || size.height < 1.).into())
                 }
                 _ => None,
             }
@@ -615,7 +613,7 @@ impl App {
         let seconds = PATH_FRAME_SECONDS / self.appearance.playback_speed.factor();
         Subscription::batch([
             window,
-            iced::time::every(Duration::from_secs_f32(seconds)).map(|_| send(Action::Tick)),
+            iced::time::every(Duration::from_secs_f32(seconds)).map(|_| Action::Tick.into()),
         ])
     }
 

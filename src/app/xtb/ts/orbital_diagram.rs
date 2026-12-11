@@ -90,11 +90,9 @@ impl PartialEq for Shown {
     }
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(crate::app::xtb::Action::Ts(TsAction::OrbitalDiagram(
-        action,
-    )))
-}
+message_from!(Action, |action| Message::Xtb(crate::app::xtb::Action::Ts(
+    TsAction::OrbitalDiagram(action)
+)));
 
 /// The same update sent by the Path tab's animation checkboxes.
 #[cfg(not(target_arch = "wasm32"))]
@@ -102,7 +100,7 @@ pub(in crate::app) fn select_for_export(
     orbital: reshiki::graphics::PathOrbital,
     selected: bool,
 ) -> Message {
-    send(Action::ExportSelection(orbital, selected))
+    Action::ExportSelection(orbital, selected).into()
 }
 
 /// What the Path tab shows for one path's diagram. A different path starts
@@ -918,7 +916,7 @@ impl canvas::Program<Message> for Chart {
                             f64::from(dy / axes.plot.height) * (drag.range.1 - drag.range.0);
                         let range =
                             clamped((drag.range.0 + shift, drag.range.1 + shift), self.full);
-                        return Some(canvas::Action::publish(send(Action::Range(Some(range)))));
+                        return Some(canvas::Action::publish(Action::Range(Some(range)).into()));
                     }
                 }
                 Some(canvas::Action::request_redraw())
@@ -943,7 +941,7 @@ impl canvas::Program<Message> for Chart {
                     axes.energy(at.y),
                     0.85_f64.powf(lines),
                 );
-                Some(canvas::Action::publish(send(Action::Range(range))).and_capture())
+                Some(canvas::Action::publish(Action::Range(range).into()).and_capture())
             }
             // Movement decides: a drag pans; a click selects a line or seeks.
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
@@ -963,7 +961,7 @@ impl canvas::Program<Message> for Chart {
                 }
                 let message = match self.pick(&axes, drag.start) {
                     Some(Hit::Track(id)) => {
-                        send(Action::Select((self.selected != Some(id)).then_some(id)))
+                        Action::Select((self.selected != Some(id)).then_some(id)).into()
                     }
                     Some(Hit::Crossing(_)) => return Some(canvas::Action::capture()),
                     None => Message::Xtb(crate::app::xtb::Action::Ts(TsAction::IrcSeek(
@@ -1305,7 +1303,7 @@ impl App {
                 #[cfg(target_arch = "wasm32")]
                 work()
             },
-            move |labels| send(Action::Labels(key.clone(), labels)),
+            move |labels| Action::Labels(key.clone(), labels).into(),
         )
     }
 
@@ -1381,7 +1379,7 @@ impl App {
             accessible_command(id, name, label)
                 .padding([2, 6])
                 .style(crate::app::workspace::control(false))
-                .on_press_maybe(interactive.then(|| send(action)))
+                .on_press_maybe(interactive.then(|| Message::from(action)))
         };
         let mut title = String::from("Orbitals");
         if chart.plot.unrestricted() && !view.localized {
@@ -1393,7 +1391,7 @@ impl App {
                 .padding([2, 6])
                 .checked(active)
                 .style(crate::app::workspace::control(active))
-                .on_press(send(Action::Localized(on)))
+                .on_press(Action::Localized(on).into())
         };
         // Two short rows fit the 320 pt inspector.
         let switch = row![
@@ -1453,13 +1451,13 @@ impl App {
                 .padding([2, 6])
                 .checked(frontier)
                 .style(crate::app::workspace::control(frontier))
-                .on_press(send(Action::Frontier)),
+                .on_press(Action::Frontier.into()),
                 crate::app::widgets::place_button(
                     "xtb-orbitals-place",
                     "Place the orbital diagram in the drawing",
                     "Place orbital correlation diagram"
                 )
-                .on_press_maybe(interactive.then(|| send(Action::Place))),
+                .on_press_maybe(interactive.then(|| Action::Place.into())),
                 command(
                     "xtb-orbitals-export-svg",
                     "Export the orbital diagram as SVG",
@@ -1580,7 +1578,7 @@ impl App {
                         button
                     )
                     .padding([2, 6])
-                    .on_press(send(if pinned {
+                    .on_press(Message::from(if pinned {
                         Action::Unpin
                     } else {
                         Action::Pin
@@ -1643,7 +1641,7 @@ impl App {
                         .checked(selected)
                         .style(crate::app::workspace::control(selected))
                         .on_press_maybe(
-                            interactive.then(|| send(Action::Select((!selected).then_some(id)))),
+                            interactive.then(|| Action::Select((!selected).then_some(id)).into()),
                         ),
                     )
                     .spacing(4)
@@ -1662,7 +1660,7 @@ impl App {
                     label,
                     text(label).size(12),
                 )
-                .on_press(send(Action::MoreCanonical(!view.more_canonical))),
+                .on_press(Action::MoreCanonical(!view.more_canonical).into()),
             );
         }
         Some(section.into())

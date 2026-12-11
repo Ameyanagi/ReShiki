@@ -41,9 +41,9 @@ const COMPUTED: usize = 4;
 /// Empty orbitals recomputed above the frontier, with every occupied one.
 const AROUND: u32 = 8;
 
-fn send(action: Action) -> Message {
-    Message::Xtb(super::Action::Orbitals(action))
-}
+message_from!(Action, |action| Message::Xtb(super::Action::Orbitals(
+    action
+)));
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -1408,7 +1408,7 @@ fn levels_hold(result: &CalcResult, spin: Spin, index: usize) -> bool {
 
 /// A reply for the tab that started the work, wherever the user is now.
 fn routed(tab: crate::app::document_tab::TabId, action: Action) -> Message {
-    Message::Tab(tab, Box::new(send(action)))
+    Message::Tab(tab, Box::new(action.into()))
 }
 
 /// Run `work` on its own thread; the UI thread only waits for the answer.

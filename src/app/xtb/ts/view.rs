@@ -68,7 +68,7 @@ impl Recovery {
         let command: Element<'static, Message> = accessible_command(id, label, label)
             .style(crate::appearance::primary)
             .on_press_maybe(arrow.filter(|_| enabled && !missing_endpoint).map(|arrow| {
-                send(match self {
+                Message::from(match self {
                     Self::CheckMap => Action::ReviewMap(arrow),
                     Self::RefineHighest => Action::Retry(arrow, super::Retry::RefineHighest),
                     Self::ShowWhere => show_where,
@@ -357,9 +357,7 @@ pub(in crate::app::xtb) fn search_log(
     lines.join("\n")
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(XtbAction::Ts(action))
-}
+message_from!(Action, |action| Message::Xtb(XtbAction::Ts(action)));
 
 fn climbing_image(energies: &[f64], remembered: Option<usize>) -> usize {
     remembered
@@ -679,7 +677,7 @@ impl App {
             accessible_command(id, label, label)
                 .checked(profile == choice)
                 .style(control(profile == choice))
-                .on_press_maybe(enabled.then(|| send(Action::Profile(choice))))
+                .on_press_maybe(enabled.then(|| Action::Profile(choice).into()))
         };
         let irc_tab = tab("xtb-path-irc", "IRC", Profile::Irc, path.is_some());
         let hint = match path {
@@ -719,7 +717,7 @@ impl App {
                         .checked(active)
                         .style(control(active))
                         .on_press_maybe((!self.xtb_running()).then(|| {
-                            send(Action::Card(super::card::Action::Result(saved.clone())))
+                            Action::Card(super::card::Action::Result(saved.clone())).into()
                         }))
                         .into()
                     }))
@@ -730,7 +728,7 @@ impl App {
         if profile == Profile::Irc && path.is_some_and(|p| p.has_frames()) {
             controls = controls.push(
                 accessible_command("xtb-export-irc", "Export IRC (XYZ)", "Export IRC (XYZ)…")
-                    .on_press(send(Action::ExportIrc)),
+                    .on_press(Action::ExportIrc.into()),
             );
             #[cfg(not(target_arch = "wasm32"))]
             {
@@ -771,14 +769,12 @@ impl App {
             sample,
             self.appearance.energy_unit,
             irc::controls::Actions {
-                toggle: send(Action::PlayIrc),
-                place: Some(send(Action::Animation(
-                    super::path_animation::Action::Place,
-                ))),
-                seek: |frame| send(Action::IrcSeek(frame)),
-                step: |direction| send(Action::IrcStep(direction)),
-                mode: |mode| send(Action::IrcMode(mode)),
-                speed: |speed| send(Action::IrcSpeed(speed)),
+                toggle: Action::PlayIrc.into(),
+                place: Some(Action::Animation(super::path_animation::Action::Place).into()),
+                seek: |frame| Action::IrcSeek(frame).into(),
+                step: |direction| Action::IrcStep(direction).into(),
+                mode: |mode| Action::IrcMode(mode).into(),
+                speed: |speed| Action::IrcSpeed(speed).into(),
             },
         ))
     }
@@ -848,7 +844,7 @@ impl App {
             chart = irc::focus::scope(
                 "xtb-animate-irc-plots",
                 !self.xtb_irc_playing() && interactive && !shown.stale,
-                |direction| send(Action::IrcStep(direction)),
+                |direction| Action::IrcStep(direction).into(),
                 chart,
             );
         }
@@ -899,7 +895,7 @@ impl App {
                 .padding([3, 6])
                 .checked(selected == Some(index))
                 .style(control(selected == Some(index)))
-                .on_press_maybe(interactive.then(|| send(Action::Image(index))))
+                .on_press_maybe(interactive.then(|| Action::Image(index).into()))
                 .into()
             }))
             .spacing(2)
@@ -923,7 +919,7 @@ impl App {
                 .checked(reached)
                 .style(control(reached))
                 .on_press_maybe(
-                    (interactive && !shown.stale).then(|| send(Action::ReachedEndpoint)),
+                    (interactive && !shown.stale).then(|| Action::ReachedEndpoint.into()),
                 ),
             );
         } else if presentation.recovery == Recovery::ShowWhere {
@@ -992,7 +988,7 @@ impl App {
                     shown
                         .arrow
                         .filter(|_| !shown.stale && interactive)
-                        .map(|arrow| send(Action::RefineGxtb(arrow, result.clone()))),
+                        .map(|arrow| Action::RefineGxtb(arrow, result.clone()).into()),
                 ),
             );
         }
@@ -1064,7 +1060,7 @@ impl App {
                         "Orbitals along the path",
                     )
                     .style(crate::appearance::secondary)
-                    .on_press_maybe(interactive.then(|| send(Action::FollowOrbitals(arrow)))),
+                    .on_press_maybe(interactive.then(|| Action::FollowOrbitals(arrow).into())),
                 );
         }
         if !presentation.reliable() && crate::app::xtb::available() {
@@ -1094,7 +1090,7 @@ impl App {
             )
             .padding([6, 10])
             .style(control(false))
-            .on_press(send(Action::Export)),
+            .on_press(Action::Export.into()),
         );
         let card = container(details)
             .padding(12)
@@ -1462,7 +1458,7 @@ impl canvas::Program<Message> for PathChart {
             self.nearest(point.x, bounds)
         }?;
         Some(
-            canvas::Action::publish(send(if self.irc {
+            canvas::Action::publish(Message::from(if self.irc {
                 Action::IrcSeek(image)
             } else {
                 Action::Image(image)

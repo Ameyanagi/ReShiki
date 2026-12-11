@@ -47,9 +47,7 @@ const RANGE_ERROR: &str = "Use 0–10000 cm⁻¹ with From at least 200 above To
 const SCALE_ERROR: &str = "Use a scale factor from 0.5 to 1.5.";
 const WAVENUMBER_TITLE: &str = "Wavenumber (cm⁻¹)";
 
-pub(super) fn send(action: Action) -> Message {
-    Message::Xtb(XtbAction::Vibrations(action))
-}
+message_from!(Action, |action| Message::Xtb(XtbAction::Vibrations(action)));
 
 /// "1590 cm⁻¹", or "−212i cm⁻¹" for an imaginary mode.
 pub(super) fn wavenumber(frequency: f64) -> String {
@@ -201,7 +199,7 @@ impl App {
         )
         .padding([6, 12])
         .style(crate::appearance::secondary)
-        .on_press_maybe(can_push.then(|| send(Action::Push)));
+        .on_press_maybe(can_push.then(|| Action::Push.into()));
         Some(super::super::palette::alert(
             true,
             title,
@@ -249,7 +247,7 @@ impl App {
         )
         .padding([6, 12])
         .style(crate::appearance::secondary)
-        .on_press_maybe(live.then(|| send(Action::Play(!settings.playing))));
+        .on_press_maybe(live.then(|| Action::Play(!settings.playing).into()));
         controls = controls.push(
             row![
                 play,
@@ -257,7 +255,7 @@ impl App {
                     "xtb-vibration-arrows",
                     "Show arrows",
                     settings.arrows,
-                    live.then(|| send(Action::Arrows(!settings.arrows))),
+                    live.then(|| Action::Arrows(!settings.arrows).into()),
                 ),
                 place_button(
                     "xtb-vibration-place-arrows",
@@ -266,7 +264,7 @@ impl App {
                 )
                 .on_press_maybe(
                     (live && settings.arrows && self.xtb_model_at_result(shown))
-                        .then(|| send(Action::PlaceArrows)),
+                        .then(|| Action::PlaceArrows.into()),
                 ),
             ]
             .spacing(10)
@@ -279,13 +277,13 @@ impl App {
             "xtb-vibration-amplitude-track",
             "Amplitude",
             format!("{amplitude:.2} Å"),
-            move || slider(0.1..=0.6, amplitude, |v| send(Action::Amplitude(v))).step(0.05_f32),
+            move || slider(0.1..=0.6, amplitude, |v| Action::Amplitude(v).into()).step(0.05_f32),
         ));
         controls = controls.push(labelled_slider(
             "xtb-vibration-speed-track",
             "Speed",
             format!("{speed:.2}×"),
-            move || slider(0.25..=2., speed, |v| send(Action::Speed(v))).step(0.25_f32),
+            move || slider(0.25..=2., speed, |v| Action::Speed(v).into()).step(0.25_f32),
         ));
         controls = controls.push(
             accessible_command(
@@ -293,7 +291,7 @@ impl App {
                 "Export the selected mode as a multi-frame XYZ movie",
                 "Export mode as XYZ movie…",
             )
-            .on_press_maybe(modes.then(|| send(Action::ExportXyz))),
+            .on_press_maybe(modes.then(|| Action::ExportXyz.into())),
         );
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -318,7 +316,7 @@ fn thermochemistry<'a>(
         "Thermochemistry",
         settings.thermo,
     )
-    .on_press(send(Action::Thermo));
+    .on_press(Action::Thermo.into());
     if !settings.thermo {
         return toggle.into();
     }
@@ -331,7 +329,7 @@ fn thermochemistry<'a>(
         row![
             text(name).size(12).width(24),
             reshiki::accessibility::text_input(id, name, "", value)
-                .on_input(move |value| send(on(value)))
+                .on_input(move |value| on(value).into())
                 .size(12)
                 .padding(4)
                 .width(80),
@@ -444,7 +442,7 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
                 format!("xtb-ir-{id}"),
                 name,
                 settings.y == axis,
-                Some(send(Action::Y(axis))),
+                Some(Action::Y(axis).into()),
             )
         }),
         Fit::Compact,
@@ -459,7 +457,7 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
                 format!("xtb-ir-{}", name.to_lowercase()),
                 name,
                 settings.shape == shape,
-                Some(send(Action::Shape(shape))),
+                Some(Action::Shape(shape).into()),
             )
             .name(format!("{name} bands"))
         }),
@@ -473,7 +471,7 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
             "4000",
             &settings.from
         )
-        .on_input(|value| send(Action::From(value)))
+        .on_input(|value| Action::From(value).into())
         .size(12)
         .padding(2)
         .width(56),
@@ -484,7 +482,7 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
             "400",
             &settings.to
         )
-        .on_input(|value| send(Action::To(value)))
+        .on_input(|value| Action::To(value).into())
         .size(12)
         .padding(2)
         .width(56),
@@ -497,7 +495,7 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
         "xtb-ir-fwhm-track",
         "FWHM",
         format!("{fwhm:.0} cm⁻¹"),
-        move || slider(5.0..=60., fwhm, |v| send(Action::Fwhm(v))).step(1_f32),
+        move || slider(5.0..=60., fwhm, |v| Action::Fwhm(v).into()).step(1_f32),
     );
     let scale = row![
         text("Scale").size(12),
@@ -507,14 +505,14 @@ fn spectrum_controls(settings: &State, enabled: bool) -> Element<'_, Message> {
             "1.000",
             &settings.scale
         )
-        .on_input(|value| send(Action::Scale(value)))
+        .on_input(|value| Action::Scale(value).into())
         .size(12)
         .padding(2)
         .width(56),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
-    let on = |action| enabled.then(|| send(action));
+    let on = |action| enabled.then(|| Message::from(action));
     let mut controls = column![axes, shapes, range].spacing(4);
     if settings.range().is_none() {
         controls = controls.push(line(RANGE_ERROR, Tone::Error));
@@ -887,7 +885,7 @@ impl canvas::Program<Message> for Spectrum {
                 })
                 .then_with(|| b.2.total_cmp(&a.2))
         })?;
-        Some(canvas::Action::publish(send(Action::Mode(*index))).and_capture())
+        Some(canvas::Action::publish(Action::Mode(*index).into()).and_capture())
     }
 
     fn mouse_interaction(

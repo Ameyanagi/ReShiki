@@ -69,20 +69,20 @@ pub(crate) enum Action {
     Event(Box<run::Event>),
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(xtb::Action::Ts(TsAction::Scheme(action)))
-}
+message_from!(Action, |action| Message::Xtb(xtb::Action::Ts(
+    TsAction::Scheme(action)
+)));
 
 pub(in crate::app) fn open_message() -> Message {
-    send(Action::Open)
+    Action::Open.into()
 }
 
 pub(in crate::app) fn modal_key(key: &Key, modifiers: Modifiers) -> Option<Message> {
     crate::app::widgets::standard_modal_key(
         key,
         modifiers,
-        send(Action::Close),
-        Some(send(Action::Run)),
+        Action::Close.into(),
+        Some(Action::Run.into()),
     )
 }
 
@@ -1083,7 +1083,7 @@ impl App {
             .into();
             self.xtb_reveal_results_dock();
             self.error = false;
-            return Task::run(events, |event| send(Action::Event(Box::new(event))));
+            return Task::run(events, |event| Action::Event(Box::new(event)).into());
         }
         state.reviews = None;
         Task::none()
@@ -1167,7 +1167,7 @@ impl App {
             return self.xtb_scheme_action(Action::Cancel);
         };
         *entry = input;
-        Task::done(send(Action::Next(reviews.id)))
+        Task::done(Action::Next(reviews.id).into())
     }
 }
 

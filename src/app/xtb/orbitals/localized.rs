@@ -3,7 +3,7 @@
 //! from them, and placed localized figures, rebuilt from the occupied rows
 //! a save keeps.
 use super::levels::Column;
-use super::{Action, COMPUTED, Target, off_thread, routed, send};
+use super::{Action, COMPUTED, Target, off_thread, routed};
 use crate::app::workspace::control;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
@@ -335,11 +335,11 @@ impl App {
                 .width(Length::Fill)
                 .checked(on)
                 .style(control(on))
-                .on_press_maybe(live.then(|| send(Action::ChooseIbo(rank))));
+                .on_press_maybe(live.then(|| Action::ChooseIbo(rank).into()));
                 list = list.push(
                     mouse_area(button)
-                        .on_enter(send(Action::HoverIbo(rank, true)))
-                        .on_exit(send(Action::HoverIbo(rank, false))),
+                        .on_enter(Action::HoverIbo(rank, true).into())
+                        .on_exit(Action::HoverIbo(rank, false).into()),
                 );
             }
         }

@@ -53,9 +53,7 @@ pub(crate) enum Output {
     Rebuild([Arc<Field>; 2]),
 }
 
-pub(super) fn send(action: Action) -> Message {
-    Message::Xtb(super::Action::Esp(action))
-}
+message_from!(Action, |action| Message::Xtb(super::Action::Esp(action)));
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Progress {
@@ -474,7 +472,7 @@ impl App {
                     .await
                     .map(Output::Rebuild)
                 },
-                move |outcome| send(Action::Done(serial, outcome)),
+                move |outcome| Action::Done(serial, outcome).into(),
             )
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -513,7 +511,7 @@ impl App {
                 }
                 rx
             });
-            Task::run(events.flatten(), send)
+            Task::run(events.flatten(), Message::from)
         }
     }
 
@@ -606,7 +604,7 @@ impl App {
                         .xtb
                         .esp
                         .is_none()
-                        .then_some(send(Action::Rebuild(index))),
+                        .then_some(Action::Rebuild(index).into()),
                 )
         });
         Some(
@@ -650,7 +648,7 @@ impl App {
                     },
                     "Cancel"
                 )
-                .on_press(send(Action::Cancel)),
+                .on_press(Action::Cancel.into()),
             ]
             .spacing(8)
             .align_y(Alignment::Center)

@@ -3,7 +3,7 @@
 // Column and level indices come from the choice made for these columns.
 #![allow(clippy::indexing_slicing)]
 use super::levels::{Diagram, window};
-use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS, send};
+use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS};
 use crate::app::widgets::{
     Fit, Segment, labelled_slider, padded_scrollable, place_button, segmented,
 };
@@ -48,7 +48,7 @@ impl App {
                         format!("xtb-orbital-{id}"),
                         label,
                         localized == on,
-                        Some(send(Action::Localized(on))),
+                        Some(Action::Localized(on).into()),
                     )
                     .name(format!("Show {id} orbitals"))
                 }),
@@ -97,7 +97,7 @@ impl App {
                 format!("xtb-orbital-{}", label.to_lowercase()),
                 label,
                 index == Some(choice.index),
-                live.then(|| send(action)),
+                live.then(|| action.into()),
             )
             .name(format!("Show the {label}"))
         });
@@ -111,7 +111,7 @@ impl App {
                         format!("xtb-orbital-spin-{index}"),
                         column.label.clone(),
                         index == choice.column,
-                        Some(send(Action::Column(index))),
+                        Some(Action::Column(index).into()),
                     )
                     .name(format!("{} spin orbitals", column.label))
                 }),
@@ -151,7 +151,7 @@ impl App {
                 .width(Length::Fill)
                 .checked(on)
                 .style(control(on))
-                .on_press_maybe(live.then(|| send(Action::Choose(choice.column, index)))),
+                .on_press_maybe(live.then(|| Action::Choose(choice.column, index).into())),
             );
         }
         list = list.push(line(
@@ -175,7 +175,7 @@ impl App {
                     format!("xtb-orbital-iso-{preset}"),
                     format!("{preset:.2}"),
                     (iso - preset).abs() < 1e-4,
-                    live.then(|| send(Action::Preset(preset))),
+                    live.then(|| Action::Preset(preset).into()),
                 )
                 .name(format!("Isovalue {preset:.2}"))
             }),
@@ -188,14 +188,14 @@ impl App {
                 format!("{iso:.3}"),
                 move || {
                     slider(ISO_RANGE, iso, move |iso| {
-                        send(if live {
+                        Message::from(if live {
                             Action::Iso(iso)
                         } else {
                             Action::Settle
                         })
                     })
                     .step(0.005_f32)
-                    .on_release(send(Action::Settle))
+                    .on_release(Action::Settle.into())
                 },
             ),
             row![
@@ -216,7 +216,7 @@ impl App {
                     format!("xtb-orbital-look-{}", choice.name().to_lowercase()),
                     choice.name(),
                     choice == chosen,
-                    live.then(|| send(Action::Look(choice))),
+                    live.then(|| Action::Look(choice).into()),
                 )
                 .name(format!("{} look", choice.name()))
             }),
@@ -229,21 +229,21 @@ impl App {
             format!("{opacity_value}%"),
             move || {
                 slider(20_f32..=100., f32::from(opacity_value), move |v| {
-                    send(if live {
+                    Message::from(if live {
                         Action::Opacity(v.round() as u8)
                     } else {
                         Action::Settle
                     })
                 })
                 .step(1_f32)
-                .on_release(send(Action::Settle))
+                .on_release(Action::Settle.into())
             },
         );
         let mesh_lines = accessible_checkbox(
             "xtb-orbital-mesh-lines",
             "Mesh lines",
             look.mesh,
-            (live && chosen != LookChoice::Mesh).then(|| send(Action::MeshLines(!look.mesh))),
+            (live && chosen != LookChoice::Mesh).then(|| Action::MeshLines(!look.mesh).into()),
         );
         let dark = self.tab.doc.canvas_theme.is_dark();
         let swatch = |rgb: [u8; 3]| {
@@ -277,7 +277,7 @@ impl App {
                 "Remove the HOMO and LUMO figure",
                 "Remove HOMO + LUMO figure",
             )
-            .on_press(send(Action::RemoveFrontier))
+            .on_press(Action::RemoveFrontier.into())
             .into()
         } else {
             place_button(
@@ -287,7 +287,7 @@ impl App {
             )
             .on_press_maybe(
                 (live && self.xtb_orbital_frontier_ready(target))
-                    .then(|| send(Action::PlaceFrontier)),
+                    .then(|| Action::PlaceFrontier.into()),
             )
             .into()
         };
@@ -299,7 +299,7 @@ impl App {
                     "Remove the orbital from the model",
                     "Remove"
                 )
-                .on_press(send(Action::Remove)),
+                .on_press(Action::Remove.into()),
             ]
             .spacing(10)
             .align_y(Alignment::Center)
@@ -311,7 +311,7 @@ impl App {
                 "Place orbital",
             )
             .on_press_maybe(
-                (live && self.xtb_orbital_ready(target, choice)).then(|| send(Action::Place)),
+                (live && self.xtb_orbital_ready(target, choice)).then(|| Action::Place.into()),
             )
             .into()
         };
@@ -321,7 +321,7 @@ impl App {
                 "Remove MO diagram",
                 "Remove MO diagram",
             )
-            .on_press(send(Action::EditDiagram(id, DiagramEdit::Remove)))
+            .on_press(Action::EditDiagram(id, DiagramEdit::Remove).into())
         } else {
             place_button(
                 "xtb-orbital-place-diagram",
@@ -330,9 +330,10 @@ impl App {
             )
             .on_press_maybe((live && self.xtb_orbital_frontier_ready(target)).then(
                 || {
-                    send(Action::PlaceDiagram {
+                    Action::PlaceDiagram {
                         for_selection: false,
-                    })
+                    }
+                    .into()
                 },
             ))
         };
@@ -340,7 +341,7 @@ impl App {
         if let Some((id, column, index, label)) = self.xtb_diagram_toggle(target, choice) {
             chosen = chosen.push(
                 accessible_command("xtb-orbital-toggle-diagram-picture", label, label)
-                    .on_press(send(Action::ToggleDiagramPicture(id, column, index))),
+                    .on_press(Action::ToggleDiagramPicture(id, column, index).into()),
             );
         }
         let mut controls = column![
@@ -375,7 +376,7 @@ impl App {
                         "Show the degenerate partner",
                         "Show partner"
                     )
-                    .on_press_maybe(live.then(|| send(Action::Choose(choice.column, partner)))),
+                    .on_press_maybe(live.then(|| Action::Choose(choice.column, partner).into())),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -385,7 +386,7 @@ impl App {
         let open = self.tab.xtb.orbitals.appearance;
         controls = controls.push(
             crate::app::workspace::disclosure("xtb-orbital-appearance", "Appearance", open)
-                .on_press(send(Action::Appearance(!open))),
+                .on_press(Action::Appearance(!open).into()),
         );
         if open {
             controls = controls.push(

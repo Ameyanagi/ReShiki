@@ -19,14 +19,14 @@ fn continuing_a_scheme_warning_starts_the_energy_jobs() {
     app.tab.doc = doc;
     app.tab.selected = arrows;
 
-    let _ = app.update(send(Action::Open));
+    let _ = app.update(Action::Open.into());
     assert!(app.scheme_sheet_visible(), "{}", app.status);
     assert!(app.tab.xtb.scheme.as_ref().unwrap().endpoint_warning);
     assert!(!app.xtb_scheme_running());
     for step in 0..2 {
-        let _ = app.update(send(Action::Toggle(step, Quantity::Barrier)));
+        let _ = app.update(Action::Toggle(step, Quantity::Barrier).into());
     }
-    let _ = app.update(send(Action::Run));
+    let _ = app.update(Action::Run.into());
     assert!(!app.scheme_sheet_visible());
     assert!(
         app.tab.xtb.scheme.as_ref().unwrap().work.running(),
@@ -60,8 +60,8 @@ fn the_selected_scheme_reviews_only_the_step_requesting_a_barrier() {
         .unwrap();
     assert!(entry.enabled);
     let _ = app.update(entry.message);
-    let _ = app.update(send(Action::Toggle(0, Quantity::Barrier)));
-    let _ = app.update(send(Action::Run));
+    let _ = app.update(Action::Toggle(0, Quantity::Barrier).into());
+    let _ = app.update(Action::Run.into());
     assert!(app.ts_review_visible(), "{}", app.status);
     let reviews = app
         .tab
@@ -90,7 +90,7 @@ fn the_selected_scheme_reviews_only_the_step_requesting_a_barrier() {
     assert!(reviews.inputs[1].as_ref().unwrap().is_some());
     assert!(!app.ts_review_open());
     assert_eq!(app.tab.doc, doc);
-    let _ = app.update(send(Action::Cancel));
+    let _ = app.update(Action::Cancel.into());
     assert!(!app.xtb_scheme_running());
     app.tab.selected = vec![first];
     assert!(!app.xtb_scheme_selected());
@@ -106,8 +106,8 @@ fn selecting_atoms_with_former_arrow_ids_shows_the_molecule() {
     app.tab.busy = false;
     app.tab.doc = doc;
     app.tab.selected = plan.arrows.clone();
-    let _ = app.update(send(Action::Open));
-    let _ = app.update(send(Action::Close));
+    let _ = app.update(Action::Open.into());
+    let _ = app.update(Action::Close.into());
     assert!(app.xtb_scheme_selected());
 
     let mut molecule = reshiki::document::Document::default();
@@ -191,9 +191,9 @@ fn command_palette_opens_the_scheme_with_its_balance_notes() {
     let state = app.tab.xtb.scheme.as_ref().unwrap();
     assert_eq!(state.plan.arrows, plan.arrows);
     assert!(state.plan.notes.iter().any(|note| note.contains("H₂O")));
-    let _ = app.update(send(Action::Toggle(0, Quantity::Barrier)));
-    let _ = app.update(send(Action::Close));
-    let _ = app.update(send(Action::Open));
+    let _ = app.update(Action::Toggle(0, Quantity::Barrier).into());
+    let _ = app.update(Action::Close.into());
+    let _ = app.update(Action::Open.into());
     assert!(app.tab.xtb.scheme.as_ref().unwrap().options[0].barrier);
 }
 
@@ -204,12 +204,12 @@ fn skipping_a_barrier_preserves_endpoint_choices_and_continues_the_map_queue() {
     app.tab.busy = false;
     app.tab.doc = doc.clone();
     app.tab.selected = plan.arrows;
-    let _ = app.update(send(Action::Open));
-    let _ = app.update(send(Action::Toggle(0, Quantity::Energy)));
+    let _ = app.update(Action::Open.into());
+    let _ = app.update(Action::Toggle(0, Quantity::Energy).into());
     for quantity in [Quantity::FreeEnergy, Quantity::FreeBarrier] {
-        let _ = app.update(send(Action::Toggle(0, quantity)));
+        let _ = app.update(Action::Toggle(0, quantity).into());
     }
-    let _ = app.update(send(Action::Run));
+    let _ = app.update(Action::Run.into());
     let _ = app.update(Message::Xtb(xtb::Action::Ts(TsAction::ReviewSheet(
         review::Action::SkipBarrier,
     ))));
@@ -229,7 +229,7 @@ fn skipping_a_barrier_preserves_endpoint_choices_and_continues_the_map_queue() {
     assert_eq!(reviews.active, None);
     assert_eq!(reviews.pending.iter().copied().collect::<Vec<_>>(), [1]);
     let next = reviews.id;
-    let _ = app.update(send(Action::Next(next)));
+    let _ = app.update(Action::Next(next).into());
     assert_eq!(
         app.tab
             .xtb
@@ -254,14 +254,14 @@ fn a_late_event_after_cancel_cannot_replace_status_after_a_chemistry_edit() {
     app.tab.doc = doc;
     app.tab.selected = plan.arrows;
     app.tab.busy = false;
-    let _ = app.update(send(Action::Open));
+    let _ = app.update(Action::Open.into());
     let work = &mut app.tab.xtb.scheme.as_mut().unwrap().work;
     let late = work.completion_event();
     work.cancel();
     app.tab.doc.atoms[0].charge += 1;
     app.tab.revision += 1;
     app.status = "The user's next action".into();
-    let _ = app.update(send(Action::Event(Box::new(late))));
+    let _ = app.update(Action::Event(Box::new(late)).into());
     assert_eq!(app.status, "The user's next action");
 }
 
@@ -304,7 +304,7 @@ fn retry_after_a_stereo_failure_recaptures_the_replacement_conformer() {
     app.tab.busy = false;
     app.tab.doc = doc;
     app.tab.selected = plan.arrows;
-    let _ = app.update(send(Action::Open));
+    let _ = app.update(Action::Open.into());
     let state = app.tab.xtb.scheme.as_mut().unwrap();
     let launch = |state: &State| {
         science::launch(&state.plan.species[index].calculation, left, 0, 1).unwrap()
@@ -324,7 +324,7 @@ fn retry_after_a_stereo_failure_recaptures_the_replacement_conformer() {
     assert_ne!(old.frame.hash(), current.frame.hash());
     assert!(app.xtb_scheme_current());
 
-    let _ = app.update(send(Action::Retry(0)));
+    let _ = app.update(Action::Retry(0).into());
     let state = app.tab.xtb.scheme.as_ref().unwrap();
     assert_eq!(state.reviews.as_ref().unwrap().retry, Some(0));
     assert_eq!(launch(state).frame.hash(), current.frame.hash());
@@ -336,8 +336,8 @@ fn finish_scheme_with_skips(reasons: [&str; 2]) -> App {
     app.tab.busy = false;
     app.tab.doc = doc;
     app.tab.selected = plan.arrows;
-    let _ = app.update(send(Action::Open));
-    let _ = app.update(send(Action::Run));
+    let _ = app.update(Action::Open.into());
+    let _ = app.update(Action::Run.into());
     for (index, reason) in reasons.into_iter().enumerate() {
         let _ = app.xtb_scheme_reviewed(index, Err(reason.into()));
         app.tab.xtb.ts_review = None;
@@ -351,12 +351,12 @@ fn finish_scheme_with_skips(reasons: [&str; 2]) -> App {
             .as_ref()
             .unwrap()
             .id;
-        let _ = app.update(send(Action::Next(id)));
+        let _ = app.update(Action::Next(id).into());
     }
     let state = app.tab.xtb.scheme.as_mut().unwrap();
     state.work.steps.fill(run::StepStatus::Done);
     let finish = state.work.completion_event();
-    let _ = app.update(send(Action::Event(Box::new(finish))));
+    let _ = app.update(Action::Event(Box::new(finish)).into());
     app
 }
 
@@ -409,8 +409,8 @@ fn finish_two_arrow_scheme(app: &mut App, first: u64) {
     std::mem::swap(&mut reverse.reactants, &mut reverse.products);
     doc.reactions.push(reverse);
     app.tab.selected = vec![first, second];
-    let _ = app.update(send(Action::Open));
-    let _ = app.update(send(Action::Close));
+    let _ = app.update(Action::Open.into());
+    let _ = app.update(Action::Close.into());
     let scheme = app.tab.xtb.scheme.as_mut().unwrap();
     assert_eq!(scheme.plan.steps.len(), 2);
     for &arrow in &scheme.plan.arrows {
@@ -663,7 +663,7 @@ fn continuing_a_cycle_warning_opens_its_setup_error_card() {
 async fn cycle_setup_notice_appears_in_the_calculate_card() {
     use crate::app::xtb::ts::card::tests::ViewHarness;
     let (mut app, _, _) = cycle_with_text_intermediate();
-    let _ = app.update(send(Action::Open));
+    let _ = app.update(Action::Open.into());
     let ui = ViewHarness::new().await.at_width(320.);
     let snapshot = ui.inspect(app.predict_inspector());
     assert!(snapshot.texts.iter().any(|text| text == CYCLE_TEXT_NOTICE));

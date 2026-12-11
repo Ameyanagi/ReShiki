@@ -14,7 +14,8 @@ use std::borrow::Cow;
 
 const WIDE: Length = Length::Fill;
 
-fn label<'a>(content: &'a str) -> Element<'a, Message> {
+/// A field caption shared by the Calculations cards.
+pub(super) fn label<'a>(content: &'a str) -> Element<'a, Message> {
     text(content).size(12).into()
 }
 

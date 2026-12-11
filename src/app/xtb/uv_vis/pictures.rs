@@ -5,7 +5,7 @@
 //! registry (`surface::draw::register_path`), which the Path tab's pictures
 //! share; the pictures are drawn off the UI thread too and kept per orbital.
 #[cfg(not(target_arch = "wasm32"))]
-use super::{Action, send};
+use super::Action;
 use crate::app::models3d::thumbnail::{Parts, Thumbnail};
 use crate::app::xtb::orbitals::compute;
 use crate::app::xtb::results::View;
@@ -319,7 +319,7 @@ impl App {
             crate::app::xtb::orbitals::off_thread(move || {
                 compute::meshes_on(&basis, &row, &points, iso, THREADS)
             }),
-            move |built| Message::Tab(tab, Box::new(send(Action::Surface(key.clone(), built)))),
+            move |built| Message::Tab(tab, Box::new(Action::Surface(key.clone(), built).into())),
         ))
     }
 
@@ -369,7 +369,7 @@ impl App {
                     .collect();
                 Ok(Drawn(Arc::new(Mutex::new(Some(parts)))))
             }),
-            move |drawn| Message::Tab(tab, Box::new(send(Action::Drawn(drawn)))),
+            move |drawn| Message::Tab(tab, Box::new(Action::Drawn(drawn).into())),
         ))
     }
 

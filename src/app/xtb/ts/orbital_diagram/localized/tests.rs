@@ -516,7 +516,7 @@ async fn manual_claisen_localized_panel_and_arrows() {
         draw::register_path(key, meshes.0);
     }
     eprintln!("three localized meshes: {:?}", started.elapsed());
-    let task = app.update(send(Action::SelectLocalized(Some(1))));
+    let task = app.update(Action::SelectLocalized(Some(1)).into());
     let ready = |app: &App| {
         app.tab
             .xtb
@@ -1312,7 +1312,7 @@ async fn manual_irc_box_drag_with_a_real_orbital() {
         .collect();
     let meshes = crate::app::xtb::orbitals::compute::meshes(basis, &row, &points, iso).unwrap();
     draw::register_path(key, meshes.0);
-    let _ = app.update(send(Action::SelectLocalized(Some(1))));
+    let _ = app.update(Action::SelectLocalized(Some(1)).into());
     assert_eq!(app.xtb_irc_frame(), Some(path.ts_index));
     assert!(path_surface(&mut app).is_some(), "the box has the orbital");
     let renderer = <Renderer as Headless>::new(

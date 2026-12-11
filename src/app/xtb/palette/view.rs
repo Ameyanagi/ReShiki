@@ -57,7 +57,7 @@ impl App {
                 .padding([2, 6])
                 .checked(active)
                 .style(control(active))
-                .on_press_maybe((!active).then(|| send(Action::Path(target))))
+                .on_press_maybe((!active).then(|| Action::Path(target).into()))
         };
         Some(
             row![
@@ -82,9 +82,7 @@ impl App {
     }
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(XtbAction::Palette(action))
-}
+message_from!(Action, |action| Message::Xtb(XtbAction::Palette(action)));
 
 fn header_command(
     id: &'static str,
@@ -102,7 +100,7 @@ fn header_command(
     let mut button = reshiki::accessibility::button(id, hint, content)
         .padding([2, 5])
         .style(crate::appearance::secondary)
-        .on_press(send(action));
+        .on_press(action.into());
     if let Some(expanded) = expanded {
         button = button.expanded(expanded);
     }
@@ -117,7 +115,7 @@ fn toggle<'a>(
     action: Action,
     inspector: bool,
 ) -> reshiki::accessibility::Button<'a, Message> {
-    let message = send(action);
+    let message = Message::from(action);
     reshiki::accessibility::button(
         id,
         label.clone(),
@@ -559,7 +557,7 @@ impl App {
             .padding([5, 10])
             .checked(active)
             .style(control(active))
-            .on_press(send(Action::View(choice)))
+            .on_press(Action::View(choice).into())
             .into()
         }))
         .spacing(4);
@@ -718,7 +716,7 @@ impl App {
                 .padding([5, 8])
                 .width(Length::Fill)
                 .style(crate::app::workspace::control(false))
-                .on_press(send(Action::ReactionSpecies(arrow, index)))
+                .on_press(Action::ReactionSpecies(arrow, index).into())
                 .into()
             } else {
                 Element::from(container(values).padding([5, 8]))
@@ -823,7 +821,7 @@ impl App {
         }
         let mut previous = column![
             crate::app::workspace::disclosure("xtb-results-previous", label, expanded)
-                .on_press(send(Action::Previous))
+                .on_press(Action::Previous.into())
         ]
         .spacing(6);
         if expanded {
@@ -912,7 +910,7 @@ impl App {
                 )
                 .padding([6, 12])
                 .style(crate::appearance::secondary)
-                .on_press(send(Action::Recalculate))
+                .on_press(Action::Recalculate.into())
                 .into(),
             ),
         };
@@ -985,7 +983,7 @@ impl App {
             .width(Length::Fill)
             .checked(active)
             .style(control(active))
-            .on_press_maybe(live.then(|| send(Action::Step(index))))
+            .on_press_maybe(live.then(|| Action::Step(index).into()))
             .into()
         }))
         .spacing(1);
@@ -1009,7 +1007,7 @@ impl App {
                 )
                 .padding([6, 12])
                 .style(crate::appearance::primary)
-                .on_press_maybe(usable.then(|| send(Action::UseStep))),
+                .on_press_maybe(usable.then(|| Action::UseStep.into())),
             );
             if selected.is_some() {
                 side = side.push(
@@ -1018,7 +1016,7 @@ impl App {
                         "Show the result's geometry again",
                         "Back to result",
                     )
-                    .on_press(send(Action::StepBack)),
+                    .on_press(Action::StepBack.into()),
                 );
             }
             side = side.push(line(
@@ -1042,9 +1040,9 @@ impl App {
                     )
                     .padding([6, 12])
                     .style(crate::appearance::primary)
-                    .on_press(send(Action::UseStepAnyway)),
+                    .on_press(Action::UseStepAnyway.into()),
                     accessible_command("xtb-keep-model", "Keep the 3D model", "Keep model")
-                        .on_press(send(Action::KeepModel)),
+                        .on_press(Action::KeepModel.into()),
                 ]
                 .spacing(8),
             );
@@ -1075,8 +1073,7 @@ impl App {
         let enabled = self.xtb_drawing_idle() && self.tab.xtb.esp.is_none();
         let button = crate::app::widgets::place_button("xtb-esp-surface", label, label)
             .on_press_maybe(
-                (enabled && problem.is_none())
-                    .then(|| super::super::esp::send(super::super::esp::Action::Toggle)),
+                (enabled && problem.is_none()).then(|| super::super::esp::Action::Toggle.into()),
             );
         if let Some(problem) = problem {
             hover_hint(
@@ -1109,7 +1106,7 @@ impl App {
                             "Copy methods text",
                             "Copy methods text",
                         )
-                        .on_press(send(Action::CopyMethods)),
+                        .on_press(Action::CopyMethods.into()),
                     )
                     .push(
                         accessible_command(
@@ -1117,7 +1114,7 @@ impl App {
                             "Copy the results table",
                             "Copy table",
                         )
-                        .on_press(send(Action::CopyTable)),
+                        .on_press(Action::CopyTable.into()),
                     )
                     .push(
                         accessible_command(
@@ -1125,7 +1122,7 @@ impl App {
                             "Export the results table as TSV",
                             "Export…",
                         )
-                        .on_press(send(Action::Export)),
+                        .on_press(Action::Export.into()),
                     )
                     .push(toggle(
                         "xtb-labels",
@@ -1142,7 +1139,7 @@ impl App {
                         )
                         .on_press_maybe(
                             (!shown.stale && !shown.stored.result.charges.is_empty())
-                                .then(|| send(Action::PlaceCharges)),
+                                .then(|| Action::PlaceCharges.into()),
                         ),
                     );
             }
@@ -1157,7 +1154,7 @@ impl App {
             View::Log => {
                 actions = actions.push(
                     accessible_command("xtb-copy-log", "Copy the log", "Copy")
-                        .on_press(send(Action::CopyLog)),
+                        .on_press(Action::CopyLog.into()),
                 );
             }
         }
@@ -1213,7 +1210,7 @@ impl App {
         let details = accessible_command("xtb-storage-details", "Storage details", "Details")
             .padding([2, 6])
             .expanded(expanded)
-            .on_press(send(Action::StorageDetails(!expanded)));
+            .on_press(Action::StorageDetails(!expanded).into());
         let popup = expanded.then(|| {
             container(text(storage_details).size(12))
                 .width(260)
@@ -1222,7 +1219,7 @@ impl App {
                 .into()
         });
         let details =
-            Element::new(popover(details, popup, send(Action::StorageDetails(false))).align_end());
+            Element::new(popover(details, popup, Action::StorageDetails(false).into()).align_end());
         let sizes = row![toggle, details].spacing(8).align_y(Alignment::Center);
         let note = shown.stored.result.omitted_bytes.map(|bytes| {
             // Imported results whose heavy data did not fit; the import lane
@@ -1575,7 +1572,7 @@ impl canvas::Program<Message> for StepChart {
                 .abs()
                 .total_cmp(&(self.x(b, bounds) - point.x).abs())
         })?;
-        Some(canvas::Action::publish(send(Action::Step(nearest))).and_capture())
+        Some(canvas::Action::publish(Action::Step(nearest).into()).and_capture())
     }
 
     fn mouse_interaction(

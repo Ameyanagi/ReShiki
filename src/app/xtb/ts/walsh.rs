@@ -21,9 +21,9 @@ pub(crate) enum Action {
     Done(u64, Result<Arc<WalshDiagram>, String>),
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(super::super::Action::Ts(super::Action::Walsh(action)))
-}
+message_from!(Action, |action| Message::Xtb(super::super::Action::Ts(
+    super::Action::Walsh(action)
+)));
 
 struct Owner {
     cache: OrbitalCache,
@@ -155,7 +155,7 @@ impl Jobs {
             }
             rx
         }));
-        Task::run(events, send)
+        Task::run(events, Message::from)
     }
 }
 
@@ -297,7 +297,7 @@ impl App {
                 row![
                     text(status).size(12),
                     accessible_command(id, "Cancel path orbitals", "Cancel")
-                        .on_press(send(Action::Cancel(path.orbitals.clone())))
+                        .on_press(Action::Cancel(path.orbitals.clone()).into())
                 ]
                 .spacing(8)
                 .into(),
@@ -314,7 +314,7 @@ impl App {
                     "Cancel queued path orbitals",
                     "Cancel queued path orbitals",
                 )
-                .on_press(send(Action::Cancel(path.orbitals.clone())))
+                .on_press(Action::Cancel(path.orbitals.clone()).into())
                 .into(),
             );
         }
@@ -343,7 +343,7 @@ impl App {
             controls
                 .push(
                     accessible_command(id, "Compute path orbitals", "Compute path orbitals")
-                        .on_press(send(Action::Compute(result.clone()))),
+                        .on_press(Action::Compute(result.clone()).into()),
                 )
                 .into(),
         )

@@ -4,6 +4,7 @@ use crate::app::widgets::{Fit, Segment, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line, toned_text};
+use crate::app::xtb::view::label;
 use crate::app::xtb::{Action as XtbAction, EnergyUnit};
 use crate::app::{App, Message};
 use iced::widget::{Column, column, container, row, text, tooltip};
@@ -110,17 +111,7 @@ pub(super) fn search_funnel(result: &CalcResult) -> Option<String> {
     Some(summary)
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(XtbAction::Conformers(action))
-}
-
-fn palette(action: PaletteAction) -> Message {
-    Message::Xtb(XtbAction::Palette(action))
-}
-
-fn label<'a>(content: &'a str) -> Element<'a, Message> {
-    text(content).size(12).into()
-}
+message_from!(Action, |action| Message::Xtb(XtbAction::Conformers(action)));
 
 /// A number field of the card.
 fn number<'a>(
@@ -130,7 +121,7 @@ fn number<'a>(
     on: Option<fn(String) -> Action>,
 ) -> Element<'a, Message> {
     reshiki::accessibility::text_input(id, name, "", value)
-        .on_input_maybe(on.map(|on| move |value| send(on(value))))
+        .on_input_maybe(on.map(|on| move |value| on(value).into()))
         .on_submit_maybe(on.map(|_| Message::Xtb(XtbAction::Run)))
         .size(12)
         .padding(6)
@@ -148,14 +139,14 @@ impl App {
     ) -> Element<'_, Message> {
         let settings = &self.xtb.conformers;
         let method = self.xtb_level().method;
-        let set = |action: Action| idle.then(|| send(action));
+        let set = |action: Action| idle.then(|| action.into());
         let on = |f: fn(String) -> Action| idle.then_some(f);
 
         let minimizer: Element<'_, Message> = if idle {
             crate::appearance::pick_list(
                 Minimizer::ALL.to_vec(),
                 Some(settings.minimizer),
-                |m: Minimizer| send(Action::Minimizer(m)),
+                |m: Minimizer| Action::Minimizer(m).into(),
             )
             .text_size(12)
             .width(Length::Fill)
@@ -289,7 +280,7 @@ impl App {
                     format!("xtb-conformer-per-cluster-{}", if three { 3 } else { 1 }),
                     name,
                     settings.three == three,
-                    rerank.then(|| send(Action::Three(three))),
+                    rerank.then(|| Action::Three(three).into()),
                 )
             }),
             Fit::Fill,
@@ -417,7 +408,7 @@ impl App {
                 .width(Length::Fill)
                 .checked(active)
                 .style(control(active))
-                .on_press_maybe(live.then(|| palette(PaletteAction::Step(r.step))))
+                .on_press_maybe(live.then(|| PaletteAction::Step(r.step).into()))
                 .into()
         }))
         .spacing(1);
@@ -430,7 +421,7 @@ impl App {
             selected: current,
             notes: rows.iter().map(|r| format!("{:.1}%", r.percent)).collect(),
             select: live
-                .then_some((|step| palette(PaletteAction::Step(step))) as fn(usize) -> Message),
+                .then_some((|step| PaletteAction::Step(step).into()) as fn(usize) -> Message),
             steps: rows.iter().map(|r| r.step).collect(),
         })
         .width(Length::Fill)
@@ -504,7 +495,7 @@ impl App {
                     format!("xtb-conformer-overlay-{}", if on { "all" } else { "off" }),
                     name,
                     overlay == on,
-                    (live && rows.len() > 1).then(|| send(Action::Overlay(on))),
+                    (live && rows.len() > 1).then(|| Action::Overlay(on).into()),
                 )
             }),
             Fit::Fill,
@@ -532,7 +523,7 @@ impl App {
                 )
                 .padding([6, 12])
                 .style(crate::appearance::primary)
-                .on_press_maybe(usable.then(|| palette(PaletteAction::UseStep))),
+                .on_press_maybe(usable.then(|| PaletteAction::UseStep.into())),
             ]
             .spacing(8);
             if selected.is_some() {
@@ -542,7 +533,7 @@ impl App {
                         "Show the 3D model's geometry again",
                         "Back to model",
                     )
-                    .on_press(palette(PaletteAction::StepBack)),
+                    .on_press(PaletteAction::StepBack.into()),
                 );
             }
             side = side.push(actions);
@@ -598,9 +589,9 @@ impl App {
                     )
                     .padding([6, 12])
                     .style(crate::appearance::primary)
-                    .on_press(palette(PaletteAction::UseStepAnyway)),
+                    .on_press(PaletteAction::UseStepAnyway.into()),
                     accessible_command("xtb-conformer-keep", "Keep the 3D model", "Keep model")
-                        .on_press(palette(PaletteAction::KeepModel)),
+                        .on_press(PaletteAction::KeepModel.into()),
                 ]
                 .spacing(8),
             );
@@ -835,7 +826,7 @@ pub(crate) fn footer(result: &CalcResult) -> Element<'_, Message> {
     .map(|(format, id, name)| {
         let label = format!("Export all {count} as {name}…");
         accessible_command(format!("xtb-export-conformers-{id}"), label.clone(), label)
-            .on_press_maybe((count > 0).then(|| send(Action::Export(format))))
+            .on_press_maybe((count > 0).then(|| Action::Export(format).into()))
             .into()
     }))
     .spacing(10)

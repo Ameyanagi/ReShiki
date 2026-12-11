@@ -156,9 +156,9 @@ pub(in crate::app::xtb) fn imaginary_mode(result: &CalcResult) -> Option<(usize,
         .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-fn send(action: Action) -> Message {
-    Message::Xtb(XtbAction::Ts(TsAction::Card(action)))
-}
+message_from!(Action, |action| Message::Xtb(XtbAction::Ts(
+    TsAction::Card(action)
+)));
 
 use reshiki::xtb_data::species::drawn_name;
 pub(in crate::app::xtb) use reshiki::xtb_data::species::molecule_name;
@@ -901,7 +901,7 @@ impl App {
                     )
                     .padding([1, 4])
                     .style(iced::widget::button::text)
-                    .on_press(send(Action::ShowPath)),
+                    .on_press(Action::ShowPath.into()),
                 );
         }
         let endpoint_energy = search_energies.map(|(_, energy)| energy);
@@ -1170,7 +1170,7 @@ impl App {
                             "Show path",
                         )
                         .style(crate::appearance::secondary)
-                        .on_press(send(Action::ShowPath)),
+                        .on_press(Action::ShowPath.into()),
                     )
                     .push(
                         accessible_command(
@@ -1181,7 +1181,7 @@ impl App {
                         .style(crate::appearance::secondary)
                         .on_press_maybe(
                             (idle && imaginary_mode(result).is_some())
-                                .then(|| send(Action::Animate)),
+                                .then(|| Action::Animate.into()),
                         ),
                     );
             }
@@ -1194,7 +1194,7 @@ impl App {
                             "Export TS input…",
                         )
                         .style(crate::appearance::outline)
-                        .on_press(send(Action::Export)),
+                        .on_press(Action::Export.into()),
                     )
                     .wrap()
                     .vertical_spacing(5),
@@ -1211,7 +1211,7 @@ impl App {
                         "Refine with g-xTB",
                     )
                     .style(crate::appearance::secondary)
-                    .on_press_maybe((idle && !stale).then(|| send(Action::Refine))),
+                    .on_press_maybe((idle && !stale).then(|| Action::Refine.into())),
                 );
             }
         } else if self.xtb_scan_for(arrow).is_some() {
@@ -1219,7 +1219,7 @@ impl App {
             content = content.push(
                 accessible_command("xtb-ts-card-path", "Show the reaction path", "Show path")
                     .style(crate::appearance::secondary)
-                    .on_press(send(Action::ShowPath)),
+                    .on_press(Action::ShowPath.into()),
             );
         }
 
@@ -1290,7 +1290,7 @@ impl App {
             .push(self.xtb_energy_feedback(arrow, batch.is_some(), other_levels.clone()))
             .push(horizontal_line());
         let tick = |id, label, checked, action| {
-            accessible_checkbox(id, label, checked, idle.then(|| send(action)))
+            accessible_checkbox(id, label, checked, idle.then(|| Message::from(action)))
         };
         content = content.push(tick(
             "xtb-ts-reaction-energy",
@@ -1630,7 +1630,7 @@ fn failure_actions(
                 "Show what was found"
             )
             .style(crate::appearance::secondary)
-            .on_press(send(Action::ShowPath)),
+            .on_press(Action::ShowPath.into()),
         ]
         .spacing(5)
         .wrap()

@@ -1,5 +1,5 @@
 use super::super::state::signed;
-use super::view::{send, wavenumber};
+use super::view::wavenumber;
 use super::{Action, State};
 use crate::app::Message;
 use crate::app::widgets::{Fit, Segment, padded_scrollable, segmented};
@@ -73,7 +73,7 @@ pub(super) fn mode_list<'a>(
                     format!("xtb-vibration-sort-{id}"),
                     label,
                     settings.sort == sort,
-                    Some(send(Action::Sort(sort))),
+                    Some(Action::Sort(sort).into()),
                 )
             }),
             Fit::Fill,
@@ -147,7 +147,7 @@ pub(super) fn mode_list<'a>(
                     .height(ROW_HEIGHT)
                     .checked(active)
                     .style(control(active))
-                    .on_press(send(Action::Mode(index)))
+                    .on_press(Action::Mode(index).into())
                     .into(),
                 )
             }),

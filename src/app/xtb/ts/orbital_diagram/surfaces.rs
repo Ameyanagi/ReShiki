@@ -1,9 +1,9 @@
 //! The selected orbital on the 3D path animation and in reactant, TS and product thumbnails.
 //! Each frame shows the nearest computed sample's phase-aligned orbital; meshes are
 //! built lazily, one at a time, off the UI thread.
-use super::Plot;
 #[cfg(not(target_arch = "wasm32"))]
-use super::{Action, send};
+use super::Action;
+use super::Plot;
 use crate::app::models3d::thumbnail::{Parts, Thumbnail};
 use crate::app::{App, Message};
 use iced::Task;
@@ -330,7 +330,7 @@ impl App {
             let tab = self.tab.id;
             tasks.push(Task::perform(
                 async { tokio::time::sleep(SETTLE).await },
-                move |()| Message::Tab(tab, Box::new(send(Action::Settle))),
+                move |()| Message::Tab(tab, Box::new(Action::Settle.into())),
             ));
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -388,7 +388,7 @@ impl App {
                         parts: Arc::new(std::sync::Mutex::new(Some(parts))),
                     })
                 }),
-                move |pictures| Message::Tab(tab, Box::new(send(Action::Pictures(pictures)))),
+                move |pictures| Message::Tab(tab, Box::new(Action::Pictures(pictures).into())),
             ));
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -430,7 +430,9 @@ impl App {
                     )
                     .map(|m| Built(m.0))
                 }),
-                move |built| Message::Tab(tab, Box::new(send(Action::Surface(key.clone(), built)))),
+                move |built| {
+                    Message::Tab(tab, Box::new(Action::Surface(key.clone(), built).into()))
+                },
             ));
         }
         Task::batch(tasks)
@@ -530,7 +532,7 @@ impl App {
                 )
                 .map(|m| Built(m.0))
             }),
-            move |built| Message::Tab(tab, Box::new(send(Action::Surface(key.clone(), built)))),
+            move |built| Message::Tab(tab, Box::new(Action::Surface(key.clone(), built).into())),
         ))
     }
 

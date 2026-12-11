@@ -1,6 +1,6 @@
 //! A single setup sheet and the multistep reaction's progress and Path result.
 use super::run::{StepOptions, StepStatus, StepValue, minimum_label};
-use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State, send};
+use super::{Action, BARRIER_SKIPPED, PathSource, Quantity, State};
 use crate::app::energy_plot::profile::{Marker, Profile, Sample, Side, Style, relaxation_stroke};
 use crate::app::help::{Placement, modal};
 use crate::app::models3d::thumbnail::Thumbnail;
@@ -249,7 +249,7 @@ impl App {
                         id,
                         label,
                         checked,
-                        idle.then(|| send(Action::Toggle(index, quantity))),
+                        idle.then(|| Action::Toggle(index, quantity).into()),
                     )
                 });
             let mut step = column![
@@ -309,7 +309,7 @@ impl App {
         content = content.push(
             row![
                 accessible_command("xtb-scheme-cancel-setup", "Cancel scheme setup", "Cancel")
-                    .on_press(send(Action::Close)),
+                    .on_press(Action::Close.into()),
                 Space::new().width(Length::Fill),
                 accessible_command("xtb-scheme-calculate", run.clone(), run)
                     .style(crate::appearance::primary)
@@ -321,7 +321,7 @@ impl App {
                             && level::Use::Scheme.refusal(level.method).is_none()
                             && (level.method != reshiki::qcdata::XtbMethod::Mlip
                                 || mlip_model.is_some()))
-                        .then(|| send(Action::Run))
+                        .then(|| Action::Run.into())
                     ),
             ]
             .spacing(8)
@@ -333,7 +333,7 @@ impl App {
             720.,
             700.,
             Placement::Fit,
-            send(Action::Close),
+            Action::Close.into(),
         )
     }
 
@@ -471,7 +471,7 @@ impl App {
                         "Cancel the scheme and keep finished results",
                         "Cancel (keep finished)",
                     )
-                    .on_press(send(Action::Cancel)),
+                    .on_press(Action::Cancel.into()),
                 );
             } else if self.xtb_scheme_current() && self.xtb_scheme_profile_available() {
                 content = content.push(
@@ -599,7 +599,7 @@ impl App {
             "Place the scheme energy profile in the drawing",
             "Place energy profile",
         )
-        .on_press(send(Action::Place(source)))
+        .on_press(Action::Place(source).into())
         .into()
     }
 
@@ -640,7 +640,7 @@ impl App {
         if let Some(profile) = profile {
             let controls = (!state.busy()).then(|| {
                 super::super::profile::zero_controls(&profile, "xtb-path", |index| {
-                    send(Action::SetZero(source, index))
+                    Action::SetZero(source, index).into()
                 })
             });
             if !state.busy() && state.plan.reference.is_some() && profile.reference.is_none() {
@@ -811,7 +811,7 @@ impl App {
                         )
                         .on_press_maybe(
                             (!self.xtb_running() && current && xtb::available())
-                                .then(|| send(Action::Retry(index))),
+                                .then(|| Action::Retry(index).into()),
                         ),
                     );
                 }
@@ -852,7 +852,7 @@ impl App {
                     "Cancel the scheme and keep finished results",
                     "Cancel (keep finished)",
                 )
-                .on_press(send(Action::Cancel)),
+                .on_press(Action::Cancel.into()),
             );
         } else if current {
             if has_profile {
@@ -865,7 +865,7 @@ impl App {
                         "Place a separate editable drawing of the discovered reaction steps",
                         "Place discovered scheme",
                     )
-                    .on_press(send(Action::PlaceDiscovered(source))),
+                    .on_press(Action::PlaceDiscovered(source).into()),
                 );
             }
         }

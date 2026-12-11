@@ -36,9 +36,7 @@ const MAX_PAIRS: usize = 6;
 /// NTO pairs shown for a state.
 const MAX_NTOS: usize = 3;
 
-fn send(action: Action) -> Message {
-    Message::Xtb(super::Action::UvVis(action))
-}
+message_from!(Action, |action| Message::Xtb(super::Action::UvVis(action)));
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
@@ -1017,7 +1015,7 @@ impl App {
                 self.copy_pictures(None),
                 text,
             ),
-            move |result| send(Action::Copied(epoch, note.clone(), result)),
+            move |result| Action::Copied(epoch, note.clone(), result).into(),
         )
     }
 
@@ -1273,7 +1271,7 @@ impl App {
                 .map_err(|e| e.to_string())?
                 .map(|update| Some(Box::new(update)))
             },
-            move |update| Message::Tab(tab, Box::new(send(Action::FileChosen(request, update)))),
+            move |update| Message::Tab(tab, Box::new(Action::FileChosen(request, update).into())),
         )
     }
 

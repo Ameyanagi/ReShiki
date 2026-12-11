@@ -11,6 +11,19 @@ use reshiki::{
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+
+/// `impl From<$action> for Message` that wraps the action on its way up, so
+/// panels write `Action::Foo.into()` instead of a per-module `send`.
+macro_rules! message_from {
+    ($action:ty, $wrap:expr) => {
+        impl From<$action> for crate::app::Message {
+            fn from(action: $action) -> Self {
+                ($wrap)(action)
+            }
+        }
+    };
+}
+
 mod abbreviations;
 mod accessibility;
 #[cfg(not(target_arch = "wasm32"))]

@@ -1,5 +1,5 @@
 //! Properties and the right-click menu of a placed path animation.
-use super::{Action, Edit, ORBITALS, send};
+use super::{Action, Edit, ORBITALS};
 use crate::app::animation::{PlaybackMode, PlaybackSpeed};
 use crate::app::profile_animation::{field, select};
 use crate::app::workspace::accessible_command;
@@ -129,7 +129,7 @@ impl App {
             )
             .value(description)
             .style(crate::appearance::primary)
-            .on_press_maybe(playable.then(|| send(Action::Toggle(id)))),
+            .on_press_maybe(playable.then(|| Action::Toggle(id).into())),
             accessible_command(
                 "path-animation-export",
                 unavailable.map_or_else(
@@ -139,7 +139,7 @@ impl App {
                 "Export animation…"
             )
             .on_press_maybe(
-                (playable && cfg!(not(target_arch = "wasm32"))).then(|| send(Action::Export(id)))
+                (playable && cfg!(not(target_arch = "wasm32"))).then(|| Action::Export(id).into())
             ),
         ]
         .spacing(6)
@@ -151,7 +151,7 @@ impl App {
                 slider(
                     0..=(animation.frames() - 1) as u32,
                     frame as u32,
-                    move |f| send(Action::Seek(id, f as usize)),
+                    move |f| Action::Seek(id, f as usize).into(),
                 )
                 .step(1_u32)
                 .width(Length::Fill),
@@ -172,7 +172,7 @@ impl App {
         let timeline = crate::app::xtb::ts::irc::focus::scope(
             "path-animation-timeline",
             playable && !playing,
-            |direction| send(Action::Step(direction)),
+            |direction| Action::Step(direction).into(),
             timeline,
         );
         let repeat = select(
@@ -180,19 +180,19 @@ impl App {
             "Repeat",
             PlaybackMode::ALL.to_vec(),
             self.appearance.playback_mode,
-            |mode| send(Action::Repeat(mode)),
+            |mode| Action::Repeat(mode).into(),
         );
         let speed = select(
             "path-animation-speed",
             "Speed",
             PlaybackSpeed::ALL.to_vec(),
             self.appearance.playback_speed,
-            |speed| send(Action::Speed(speed)),
+            |speed| Action::Speed(speed).into(),
         );
         let turn = checkbox(animation.turn)
             .label("Turn while playing")
             .text_size(12)
-            .on_toggle(move |on| send(Action::Edit(id, Edit::Turn(on))));
+            .on_toggle(move |on| Action::Edit(id, Edit::Turn(on)).into());
         let mut card = column![
             text("Reaction path").size(13),
             text(format!("{summary}\n{linked}")).size(11),
@@ -222,10 +222,10 @@ impl App {
                     choices.clone(),
                     current.to_string(),
                     move |choice: Labeled<Option<PathOrbital>>| {
-                        send(Action::Edit(id, Edit::Orbital(choice.value)))
+                        Action::Edit(id, Edit::Orbital(choice.value)).into()
                     },
                     crate::appearance::pick_list(choices, Some(current), move |choice| {
-                        send(Action::Edit(id, Edit::Orbital(choice.value)))
+                        Action::Edit(id, Edit::Orbital(choice.value)).into()
                     })
                     .text_size(12)
                     .padding([4, 6]),
@@ -263,9 +263,9 @@ impl App {
             "Still frame",
             still_choices.clone(),
             still_current.to_string(),
-            move |choice: Labeled<StillFrame>| send(Action::Edit(id, Edit::Still(choice.value))),
+            move |choice: Labeled<StillFrame>| Action::Edit(id, Edit::Still(choice.value)).into(),
             crate::appearance::pick_list(still_choices, Some(still_current), move |choice| {
-                send(Action::Edit(id, Edit::Still(choice.value)))
+                Action::Edit(id, Edit::Still(choice.value)).into()
             })
             .text_size(12)
             .padding([4, 6]),
@@ -280,9 +280,9 @@ impl App {
             "Style",
             styles.clone(),
             style_current.to_string(),
-            move |choice: Labeled<Style>| send(Action::Edit(id, Edit::Style(choice.value))),
+            move |choice: Labeled<Style>| Action::Edit(id, Edit::Style(choice.value)).into(),
             crate::appearance::pick_list(styles, Some(style_current), move |choice| {
-                send(Action::Edit(id, Edit::Style(choice.value)))
+                Action::Edit(id, Edit::Style(choice.value)).into()
             })
             .text_size(12)
             .padding([4, 6]),
@@ -298,9 +298,9 @@ impl App {
             "Background",
             backgrounds.clone(),
             background_current.to_string(),
-            move |choice: Labeled<bool>| send(Action::Edit(id, Edit::Card(choice.value))),
+            move |choice: Labeled<bool>| Action::Edit(id, Edit::Card(choice.value)).into(),
             crate::appearance::pick_list(backgrounds, Some(background_current), move |choice| {
-                send(Action::Edit(id, Edit::Card(choice.value)))
+                Action::Edit(id, Edit::Card(choice.value)).into()
             })
             .text_size(12)
             .padding([4, 6]),
@@ -317,7 +317,7 @@ impl App {
             .push(field("Background", background.into()))
             .push(
                 accessible_command("path-animation-reset", "Reset the 3D view", "Reset view")
-                    .on_press(send(Action::Edit(id, Edit::ResetView))),
+                    .on_press(Action::Edit(id, Edit::ResetView).into()),
             );
         Some(card.into())
     }
@@ -332,16 +332,16 @@ impl App {
         Some([
             (
                 if playing { "Pause" } else { "Play" },
-                send(Action::Toggle(id)),
+                Action::Toggle(id).into(),
                 !animation.still_only,
             ),
             (
                 "Export animation…",
-                send(Action::Export(id)),
+                Action::Export(id).into(),
                 cfg!(not(target_arch = "wasm32"))
                     && self.path_animation_unavailable(animation).is_none(),
             ),
-            ("Reset view", send(Action::Edit(id, Edit::ResetView)), true),
+            ("Reset view", Action::Edit(id, Edit::ResetView).into(), true),
         ])
     }
 }

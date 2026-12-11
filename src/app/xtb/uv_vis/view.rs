@@ -2,7 +2,7 @@
 //! oscillator strength on the right, its controls and the chosen state's
 //! orbital pairs; and the Properties card of a placed figure.
 use super::plot::tick_text;
-use super::{Action, Chart, FigureEdit, Link, send};
+use super::{Action, Chart, FigureEdit, Link};
 use crate::app::widgets::{Fit, Segment, labelled_slider, segmented};
 use crate::app::workspace::{accessible_command, hover_hint, muted_text, section};
 use crate::app::xtb::palette::Shown;
@@ -122,7 +122,7 @@ impl App {
     fn xtb_uv_controls(&self, chart: &Chart) -> Element<'_, Message> {
         let settings = &self.tab.xtb.uv_vis;
         let toggle = |id: &'static str, name: &'static str, active: bool, action| {
-            Segment::new(id, name, active, Some(send(action)))
+            Segment::new(id, name, active, Some(Message::from(action)))
         };
         let axis = row![
             segmented(
@@ -159,7 +159,7 @@ impl App {
             "xtb-uv-width-track",
             "Width",
             format!("{width_value:.2} eV"),
-            move || slider(0.1..=1.0, width_value, |v| send(Action::Width(v))).step(0.05_f32),
+            move || slider(0.1..=1.0, width_value, |v| Action::Width(v).into()).step(0.05_f32),
         );
         let (auto_from, auto_to) = (
             format!("{:.0}", chart.figure.from_nm),
@@ -167,7 +167,7 @@ impl App {
         );
         let input = |id, name, placeholder: &str, value, action: fn(String) -> Action| {
             reshiki::accessibility::text_input(id, name, placeholder, value)
-                .on_input(move |v| send(action(v)))
+                .on_input(move |v| action(v).into())
                 .size(12)
                 .padding(2)
                 .width(52)
@@ -197,7 +197,7 @@ impl App {
         let command = |id: &'static str, name: &'static str, label: &'static str, action| {
             accessible_command(id, name, label)
                 .padding([2, 6])
-                .on_press_maybe(enabled.then(|| send(action)))
+                .on_press_maybe(enabled.then(|| Message::from(action)))
         };
         let mut controls = column![axis, width, range].spacing(4);
         if let Some(error) = chart.range_error {
@@ -231,7 +231,7 @@ impl App {
                         "Place UV–vis spectrum",
                         "Place UV–vis spectrum"
                     )
-                    .on_press_maybe(enabled.then(|| send(Action::Place))),
+                    .on_press_maybe(enabled.then(|| Action::Place.into())),
                 ]
                 .spacing(4),
             )
@@ -249,7 +249,7 @@ impl App {
                         format!("{label}…"),
                     )
                     .padding([2, 6])
-                    .on_press_maybe(enabled.then(|| send(Action::Export(format))))
+                    .on_press_maybe(enabled.then(|| Action::Export(format).into()))
                     .into()
                 }))
                 .spacing(4),
@@ -260,7 +260,7 @@ impl App {
     /// The selected placed figure's link, axis, band shape and range.
     pub(in crate::app) fn uv_figure_card(&self) -> Option<Element<'_, Message>> {
         let (id, figure, _) = self.selected_uv_figure()?;
-        let edit = move |edit| send(Action::Figure(id, edit));
+        let edit = move |edit| Action::Figure(id, edit).into();
         let mut link = Column::new().spacing(4);
         match super::link(&self.tab.doc, figure, &self.tab.xtb.uv_vis.keys) {
             Link::Current(warning) => {
@@ -375,7 +375,7 @@ impl App {
                     "Update from file…"
                 )
                 .padding([3, 8])
-                .on_press(send(Action::UpdateFromFile(id))),
+                .on_press(Action::UpdateFromFile(id).into()),
                 text(format!("Width {:.2} eV", figure.width_ev))
                     .size(11)
                     .style(muted_text),
@@ -503,7 +503,7 @@ impl canvas::Program<Message> for ChartView {
             }
             mouse::Event::ButtonPressed(mouse::Button::Left) => {
                 let state = self.clicked(band?)?;
-                Some(canvas::Action::publish(send(Action::Pick(state))).and_capture())
+                Some(canvas::Action::publish(Action::Pick(state).into()).and_capture())
             }
             _ => None,
         }
