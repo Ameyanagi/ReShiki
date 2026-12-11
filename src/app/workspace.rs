@@ -168,7 +168,8 @@ impl App {
                 } else if self.tab.doc.annotations.iter().any(|text| text.id == *id) {
                     parts.push("Text".into());
                 } else if self.tab.doc.arrows.iter().any(|arrow| arrow.id == *id) {
-                    parts.push("Arrow".into());
+                    let reaction = self.tab.doc.reactions.iter().any(|r| r.arrow == *id);
+                    parts.push(if reaction { "Reaction arrow" } else { "Arrow" }.into());
                 } else {
                     parts.push("1 other".into());
                 }

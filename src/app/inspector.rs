@@ -3033,14 +3033,17 @@ impl App {
                 ) {
                     (Some(chosen), _, _) => format!("{} · Copy and picture files", chosen.label()),
                     (None, copy, file) if copy == file => format!("{copy} · Settings default"),
-                    (None, copy, file) => format!("Settings default · Copy {copy} · Files {file}"),
+                    (None, copy, file) => {
+                        format!("Settings default (Copy: {copy} · Export: {file})")
+                    }
                 }
             )
             .size(11)
             .style(muted_text),
+            // Without a choice of its own, picture files' default shows active.
             super::settings_page::background_choices(
                 "export-background",
-                background,
+                background.unwrap_or(self.appearance.export_background),
                 self.appearance.custom_background,
                 |background| Message::InspectorAction(Action::ExportBackground(Some(background))),
                 true

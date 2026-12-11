@@ -3,8 +3,8 @@
 //! a stored result and what this session still knows about its run.
 use super::EnergyUnit;
 use super::state::{
-    Config, NEAR_DEGENERATE, SOLVENTS, Task as CardTask, capitalized, formula, scientific, signed,
-    symbol,
+    Config, NEAR_DEGENERATE, SOLVENTS, Task as CardTask, capitalized, formula, quantity,
+    scientific, signed, symbol, unbroken,
 };
 use crate::app::files::{nonblank, program_label};
 use reshiki::qcdata;
@@ -342,6 +342,7 @@ pub(crate) fn headline(result: &CalcResult, frame: &Frame) -> String {
                 .as_ref()
                 .map(|m| m.model_name.clone())
                 .unwrap_or_else(|| settings.method.label().to_owned());
+            let label = unbroken(&label);
             let medium = if settings.solvent.is_some() {
                 format!("in {}", solvent(result))
             } else {
@@ -519,12 +520,14 @@ impl SummaryRow {
         }
     }
 
-    /// "value (secondary)", for copying and saving.
+    /// "value (secondary)", plain, for copying and saving.
     pub(crate) fn joined(&self) -> String {
         match &self.secondary {
             Some(secondary) => format!("{} ({secondary})", self.value),
             None => self.value.clone(),
         }
+        .replace('\u{a0}', " ")
+        .replace('\u{2060}', "")
     }
 }
 
@@ -534,18 +537,21 @@ pub(super) fn key_numbers(result: &CalcResult, info: Option<&RunInfo>) -> Vec<Su
     if let Some(energy) = result.energy_hartree {
         numbers.push(SummaryRow {
             full_label: Some("Total energy"),
-            ..SummaryRow::number("Energy", format!("{} Eh", signed(energy, 6)))
+            ..SummaryRow::number("Energy", quantity(signed(energy, 6), "Eh"))
         });
     }
     if let Some(gap) = gap_ev(result, info) {
         numbers.push(SummaryRow {
             full_label: Some("HOMO–LUMO gap"),
-            ..SummaryRow::number("Gap", format!("{gap:.2} eV"))
+            ..SummaryRow::number("Gap", quantity(format_args!("{gap:.2}"), "eV"))
         });
     }
     if let Some(dipole) = result.dipole_e_bohr {
         let debye = dipole.iter().map(|x| x * x).sum::<f64>().sqrt() * DEBYE_PER_E_BOHR;
-        numbers.push(SummaryRow::number("Dipole", format!("{debye:.2} D")));
+        numbers.push(SummaryRow::number(
+            "Dipole",
+            quantity(format_args!("{debye:.2}"), "D"),
+        ));
     }
     numbers
 }
@@ -591,7 +597,6 @@ pub(super) fn summary_grid_rows(
 ) -> Vec<SummaryRow> {
     let mut rows = Vec::new();
     if let Some(charges) = result.charges.first() {
-        let scheme = format!("{:?}", charges.scheme);
         let values = &charges.values;
         let text = if values.len() <= 4 {
             values
@@ -608,10 +613,15 @@ pub(super) fn summary_grid_rows(
                 });
             format!("{} to {}", signed_charge(low, 3), signed_charge(high, 3))
         };
-        rows.push(SummaryRow::text(
-            "Charges",
-            format!("{text} ({})", scheme.to_lowercase()),
-        ));
+        let scheme = match &charges.scheme {
+            qcdata::ChargeScheme::Mulliken => "Mulliken",
+            qcdata::ChargeScheme::Eeq => "EEQ",
+            qcdata::ChargeScheme::Cm5 => "CM5",
+            qcdata::ChargeScheme::Hirshfeld => "Hirshfeld",
+            qcdata::ChargeScheme::Loewdin => "Löwdin",
+            qcdata::ChargeScheme::Other(name) => name,
+        };
+        rows.push(SummaryRow::text("Charges", format!("{text} ({scheme})")));
     }
     if result.task == Task::Optimize {
         let mut outcome = optimization_outcome(result).to_ascii_lowercase();
@@ -645,7 +655,7 @@ pub(super) fn summary_grid_rows(
         let rms = (gradient.iter().map(|g| g * g).sum::<f64>() / gradient.len() as f64).sqrt();
         rows.push(SummaryRow::number(
             "RMS gradient",
-            format!("{} Eh/bohr", scientific(rms)),
+            quantity(scientific(rms), "Eh/bohr"),
         ));
     }
     if let Some(vibrations) = &result.vibrations {
@@ -668,17 +678,17 @@ pub(super) fn summary_grid_rows(
     if let Some(thermo) = &result.thermo {
         let zpve = thermo.zero_point_energy_hartree;
         rows.push(SummaryRow {
-            secondary: Some(format!("{} kcal/mol", signed(zpve * KCAL_PER_HARTREE, 2))),
-            ..SummaryRow::number("ZPVE", format!("{} Eh", signed(zpve, 6)))
+            secondary: Some(quantity(signed(zpve * KCAL_PER_HARTREE, 2), "kcal/mol")),
+            ..SummaryRow::number("ZPVE", quantity(signed(zpve, 6), "Eh"))
         });
         if let Some(energy) = result.energy_hartree {
-            for (quantity, correction) in [
+            for (symbol, correction) in [
                 ("H", thermo.enthalpy_correction_hartree),
                 ("G", thermo.gibbs_correction_hartree),
             ] {
                 rows.push(SummaryRow::number(
-                    format!("{quantity} ({:.2} K)", thermo.temperature_k),
-                    format!("{} Eh", signed(energy + correction, 6)),
+                    format!("{symbol} ({:.2} K)", thermo.temperature_k),
+                    quantity(signed(energy + correction, 6), "Eh"),
                 ));
             }
         }
@@ -697,12 +707,12 @@ pub(super) fn summary_grid_rows(
     rows
 }
 
-/// "C2v", "D∞h": the engine's label as chemists write it.
+/// "C₂v", "D∞h": the engine's label as chemists write it.
 pub(crate) fn point_group(group: &str) -> String {
     match group.to_ascii_lowercase().as_str() {
         "cinfv" | "c∞v" => "C∞v".into(),
         "dinfh" | "d∞h" => "D∞h".into(),
-        _ => capitalized(group),
+        _ => display_formula(&capitalized(group)),
     }
 }
 

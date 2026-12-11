@@ -1062,8 +1062,7 @@ mod execution {
                 "{:?}",
                 snapshot.texts
             );
-            let shown =
-                |energy| crate::app::widgets::no_break(&format!("ΔE {}", unit.format(energy)));
+            let shown = |energy| format!("ΔE {}", crate::app::xtb::state::energy(unit, energy));
             assert!(snapshot.texts.contains(&shown(energy)));
             assert!(!snapshot.texts.contains(&shown(previous.energy)));
             assert!(

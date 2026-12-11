@@ -71,13 +71,31 @@ fn display_formula_subscripts_the_counts() {
 
 #[test]
 fn scientific_notation_uses_superscripts_and_a_real_minus() {
-    assert_eq!(scientific(-2.1e-5), "−2.1 × 10⁻⁵");
-    assert_eq!(scientific(3.0e-7), "3.0 × 10⁻⁷");
+    assert_eq!(scientific(-2.1e-5), "−2.1\u{a0}×\u{a0}10⁻⁵");
+    assert_eq!(scientific(3.0e-7), "3.0\u{a0}×\u{a0}10⁻⁷");
     // Rounding up to the next decade moves the exponent.
-    assert_eq!(scientific(9.96e-3), "1.0 × 10⁻²");
-    assert_eq!(scientific(12.0), "1.2 × 10¹");
+    assert_eq!(scientific(9.96e-3), "1.0\u{a0}×\u{a0}10⁻²");
+    assert_eq!(scientific(12.0), "1.2\u{a0}×\u{a0}10¹");
     assert_eq!(scientific(0.0), "0");
     assert_eq!(signed(-5.0701764, 6), "−5.070176");
+}
+
+#[test]
+fn shown_quantities_and_names_never_break_inside() {
+    use crate::appearance::EnergyUnit;
+    assert_eq!(
+        energy(EnergyUnit::KcalPerMol, 0.78),
+        "0.8\u{a0}kcal/\u{2060}mol"
+    );
+    assert_eq!(energy(EnergyUnit::Ev, -1.), "−0.04\u{a0}eV");
+    assert_eq!(
+        quantity(scientific(3.7e-7), "Eh/bohr"),
+        "3.7\u{a0}×\u{a0}10⁻⁷\u{a0}Eh/\u{2060}bohr"
+    );
+    assert_eq!(unbroken("GFN2-xTB"), "GFN2\u{2011}xTB");
+    assert_eq!(unbroken("σ C1–C2"), "σ\u{a0}C1\u{2060}–\u{2060}C2");
+    assert_eq!(unbroken("α n O3 (2)"), "α n\u{a0}O3\u{a0}(2)");
+    assert_eq!(unbroken("HOMO (-3.2 eV)"), "HOMO\u{a0}(-3.2 eV)");
 }
 
 #[test]
@@ -96,7 +114,7 @@ fn progress_line_follows_the_steps_and_replaces_repeats() {
     assert_eq!(progress.step(), 2);
     assert_eq!(
         progress.line_for(Task::Optimize, "xTB", 3.21),
-        "Optimizing · step 2 · ΔE −2.1 × 10⁻⁵ Eh · 3.2 s"
+        "Optimizing · step 2 · ΔE −2.1\u{a0}×\u{a0}10⁻⁵ Eh · 3.2 s"
     );
     // A batch that starts at an earlier step replaces what followed it.
     progress.push(2, &[-5.0101]);
@@ -110,7 +128,7 @@ fn progress_line_follows_the_steps_and_replaces_repeats() {
     );
     assert_eq!(
         progress.line_for(Task::Optimize, "OrbMol-v2", 0.42),
-        "Optimizing · step 2 · ΔE −1.0 × 10⁻⁴ Eh · 0.4 s"
+        "Optimizing · step 2 · ΔE −1.0\u{a0}×\u{a0}10⁻⁴ Eh · 0.4 s"
     );
     let empty = Progress::default();
     assert_eq!(

@@ -2,7 +2,6 @@
 //! orbital tables, and the ESP surface's controls.
 use super::super::{Action, BondHover, Shown, hover};
 use super::greyed;
-use crate::app::widgets::no_break;
 use crate::app::workspace::{hover_hint, muted_text};
 use crate::app::xtb::level::Level;
 use crate::app::xtb::results;
@@ -24,14 +23,12 @@ impl App {
         let idle = self.xtb_drawing_idle();
         let numbers = |energy, gibbs: Option<f64>, stale| {
             row![
-                text(no_break(&format!("ΔE {}", unit.format(energy))))
+                text(format!("ΔE {}", state::energy(unit, energy)))
                     .size(22)
                     .style(greyed(stale)),
-                gibbs.map(
-                    |gibbs| text(no_break(&format!("ΔG {}", unit.format(gibbs))))
-                        .size(22)
-                        .style(greyed(stale))
-                ),
+                gibbs.map(|gibbs| text(format!("ΔG {}", state::energy(unit, gibbs)))
+                    .size(22)
+                    .style(greyed(stale))),
             ]
             .spacing(18)
             .wrap()
@@ -189,24 +186,19 @@ pub(super) fn summary<'a>(
     // left, and a conversion such as ZPVE's kcal/mol sits quietly below.
     let column_of = move |rows: Vec<results::SummaryRow>| {
         Column::with_children(rows.into_iter().map(|row| {
-            // Numbers keep their units whole; prose wraps where it likes.
-            let (align, value, secondary) = if row.numeric {
-                (
-                    Alignment::End,
-                    no_break(&row.value),
-                    row.secondary.as_deref().map(no_break),
-                )
+            let align = if row.numeric {
+                Alignment::End
             } else {
-                (Alignment::Start, row.value, row.secondary)
+                Alignment::Start
             };
             let value = column![
-                text(value)
+                text(row.value)
                     .size(12)
                     .width(Length::Fill)
                     .align_x(align)
                     .style(greyed(stale))
             ]
-            .push(secondary.map(|secondary| {
+            .push(row.secondary.map(|secondary| {
                 text(secondary)
                     .size(11)
                     .width(Length::Fill)

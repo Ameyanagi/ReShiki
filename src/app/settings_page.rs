@@ -1700,7 +1700,15 @@ pub(super) fn background_choices<'a>(
             reshiki::accessibility::button(format!("{id}-{}", label.to_lowercase()), name, content)
                 .checked(current)
                 .padding(if tiles { [6, 0] } else { [4, 10] })
-                .style(segment(current))
+                .style(move |theme: &iced::Theme, status| {
+                    // The chosen swatch is ringed in the accent color.
+                    let mut style = segment(current)(theme, status);
+                    if current {
+                        style.border.color = theme.palette().primary;
+                        style.border.width = 1.5;
+                    }
+                    style
+                })
                 .on_press(message(background));
         let item: Element<'a, Message> = if tiles {
             super::workspace::hover_hint(

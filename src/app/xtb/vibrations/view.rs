@@ -112,8 +112,10 @@ impl App {
                     self.xtb_box_owner(1),
                 )
             });
+            // Headed, so the chart never reads as Thermochemistry's content.
             return body
                 .push(left)
+                .push(text("IR spectrum").size(12))
                 .push(chart.height(CHART_HEIGHT))
                 .push(reveal)
                 .push(spectrum_controls)
@@ -189,14 +191,14 @@ impl App {
     }
 
     /// What the Vibrations tab pins below its scroll area: why nothing
-    /// moves, when nothing can, the arrows and amplitude, then playback.
-    /// Arrows, amplitude and the transport, pinned under the tab's body; the
-    /// short, wide bottom dock keeps the settings on one row.
+    /// moves, when nothing can, then playback. The short, wide bottom dock
+    /// pins the arrows and amplitude on one row above it; the inspector
+    /// keeps its footer compact and returns them for the scrolled body.
     pub(in crate::app::xtb) fn xtb_vibration_transport<'a>(
         &'a self,
         shown: &Shown<'a>,
         inspector: bool,
-    ) -> Element<'a, Message> {
+    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
         let settings = &self.tab.xtb.vibrations;
         let result = &shown.stored.result;
         let modes = self.xtb_modes(result).is_some();
@@ -271,16 +273,19 @@ impl App {
             format!("{amplitude:.2} Å"),
             move || slider(0.1..=0.6, amplitude, |v| Action::Amplitude(v).into()).step(0.05_f32),
         );
-        pinned = if inspector {
-            pinned
-                .push(arrows.wrap().vertical_spacing(4))
-                .push(amplitude)
+        let motion = if inspector {
+            Some(
+                column![arrows.wrap().vertical_spacing(4), amplitude]
+                    .spacing(6)
+                    .into(),
+            )
         } else {
-            pinned.push(
+            pinned = pinned.push(
                 row![arrows, amplitude]
                     .spacing(16)
                     .align_y(Alignment::Center),
-            )
+            );
+            None
         };
         let vibrations = result.vibrations.as_ref();
         let count = vibrations.map_or(0, |v| v.frequencies_cm1.len());
@@ -314,7 +319,7 @@ impl App {
             export: Some(export),
             more: None,
         };
-        pinned.push(transport.view()).into()
+        (pinned.push(transport.view()).into(), motion)
     }
 }
 

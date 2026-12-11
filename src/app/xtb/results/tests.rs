@@ -193,7 +193,7 @@ fn the_headline_names_the_outcome_medium_and_electronic_state() {
     let mut output = frame(&END);
     assert_eq!(
         headline(&result, &output),
-        "Converged in 2 steps · GFN2-xTB · in water (ALPB) · neutral singlet"
+        "Converged in 2 steps · GFN2\u{2011}xTB · in water (ALPB) · neutral singlet"
     );
     result.trajectory.as_mut().unwrap().energies_hartree.pop();
     assert!(headline(&result, &output).starts_with("Converged in 1 step ·"));
@@ -225,7 +225,7 @@ fn the_headline_names_the_outcome_medium_and_electronic_state() {
         output.multiplicity = multiplicity;
         assert_eq!(
             headline(&result, &output),
-            format!("Single-point energy · GFN2-xTB · gas phase · {state}")
+            format!("Single-point energy · GFN2\u{2011}xTB · gas phase · {state}")
         );
     }
 }
@@ -241,7 +241,7 @@ fn unverified_gxtb_candidates_are_not_named_found_transition_states() {
     result.provenance.method = Some("GFN2-xTB".into());
     assert!(
         headline(&result, &frame(&END))
-            .starts_with("Transition-state search · no reliable saddle · g-xTB")
+            .starts_with("Transition-state search · no reliable saddle · g\u{2011}xTB")
     );
     assert!(method_line(&result, &frame(&END)).starts_with("g-xTB ·"));
     assert!(previous_result(&result).ends_with("g-xTB transition-state candidate"));
@@ -756,9 +756,9 @@ fn stored_properties_show_without_run_information() {
             .map(|row| (row.label.as_str(), row.value.as_str(), row.numeric))
             .collect::<Vec<_>>(),
         [
-            ("Energy", "−5.070176 Eh", true),
-            ("Gap", "14.01 eV", true),
-            ("Dipole", "2.16 D", true),
+            ("Energy", "−5.070176\u{a0}Eh", true),
+            ("Gap", "14.01\u{a0}eV", true),
+            ("Dipole", "2.16\u{a0}D", true),
         ]
     );
     assert!(
@@ -781,7 +781,7 @@ fn stored_properties_show_without_run_information() {
     assert_eq!(row("Dipole"), Some("2.16 D"));
     assert_eq!(
         row("Charges"),
-        Some("O −0.561 · H +0.281 · H +0.281 (mulliken)")
+        Some("O −0.561 · H +0.281 · H +0.281 (Mulliken)")
     );
     assert_eq!(
         bond_orders(&result, &output),
@@ -954,7 +954,11 @@ fn the_summary_and_log_show_imaginary_modes_and_stored_thermochemistry() {
     let zpve = grid.iter().find(|row| row.label == "ZPVE").unwrap();
     assert_eq!(
         (zpve.value.as_str(), zpve.secondary.as_deref(), zpve.numeric),
-        ("0.019453 Eh", Some("12.21 kcal/mol"), true)
+        (
+            "0.019453\u{a0}Eh",
+            Some("12.21\u{a0}kcal/\u{2060}mol"),
+            true
+        )
     );
     let gradient = grid.iter().find(|row| row.label == "RMS gradient");
     assert!(gradient.is_none_or(|row| row.numeric && row.secondary.is_none()));

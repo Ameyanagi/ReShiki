@@ -325,7 +325,7 @@ impl App {
         self.inspector_section(
             Section::Xtb,
             "Calculation",
-            crate::app::widgets::no_break(&self.xtb_setup_subtitle(setup)),
+            self.xtb_setup_subtitle(setup),
             true,
             body,
         )
@@ -335,7 +335,7 @@ impl App {
     /// heavy atoms: hydrogens are only counted once the model adds them.
     pub(super) fn xtb_setup_subtitle(&self, setup: &Setup<'_>) -> String {
         let settings = &setup.settings;
-        let method = setup.mlip.map_or(settings.method.label(), |m| &m.name);
+        let method = state::unbroken(setup.mlip.map_or(settings.method.label(), |m| &m.name));
         match (&setup.target, &setup.numbers) {
             (None, _) => self.xtb_selection_hint().0,
             (Some(_), Some(numbers)) => format!(
@@ -361,10 +361,9 @@ impl App {
         let tasks = track(
             column(CalcTask::ALL.chunks(3).map(|three| {
                 row(three.iter().map(|&(choice, name)| {
-                    // "Opt+freq" keeps the row on one line at 260 pt.
                     Segment::new(
                         format!("xtb-task-{}", name.to_lowercase()),
-                        name.replace(" + ", "+"),
+                        choice.short_label(),
                         task == choice,
                         idle.then_some(Message::Xtb(Action::Task(choice))),
                     )
@@ -628,15 +627,15 @@ impl App {
             );
         }
         let setup = self.xtb_setup();
-        let task = CalcTask::ALL
+        let task = setup.settings.task;
+        let name = CalcTask::ALL
             .iter()
-            .find(|(task, _)| *task == setup.settings.task)
+            .find(|(choice, _)| *choice == task)
             .map_or("", |(_, name)| name);
         Some(run_footer(
             "xtb-run",
-            format!("Run calculation: {task}"),
-            // Spelled as its Task segment, "Opt+freq".
-            format!("Run · {}", task.replace(" + ", "+")),
+            format!("Run calculation: {name}"),
+            format!("Run · {}", task.short_label()),
             (!self.xtb_running() && !self.tab.busy).then_some(Message::Xtb(Action::Run)),
             setup.blocked,
         ))

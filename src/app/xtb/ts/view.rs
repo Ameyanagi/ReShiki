@@ -1,7 +1,7 @@
 //! Transition-state path profile and the saved saddle's details.
 use super::irc::Profile;
 use super::{Action, Session, irc};
-use crate::app::widgets::{Fit, Segment, back_link, no_break, segmented};
+use crate::app::widgets::{Fit, Segment, back_link, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, panel};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line};
@@ -925,7 +925,8 @@ impl App {
         }
         profile = profile.push(chart);
         if !is_irc && let Some(delta) = selected.and_then(|index| deltas.get(index).copied()) {
-            profile = profile.push(text(no_break(&selection_label(delta, unit))).size(12));
+            let shown = super::super::state::energy(unit, delta);
+            profile = profile.push(text(format!("ΔE {shown}")).size(12));
         }
         if !is_irc && !deltas.is_empty() {
             // The buttons also make every canvas point keyboard accessible.

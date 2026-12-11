@@ -1,12 +1,11 @@
 //! Predict controls and results for a single selected reaction arrow.
 use super::{Action as TsAction, Live, StepState, energy::EndpointResult, review, view};
-use crate::app::widgets::no_break;
 use crate::app::workspace::{
     accessible_checkbox, accessible_command, horizontal_line, hover_hint, muted_text,
 };
 use crate::app::xtb::level::Use as LevelUse;
 use crate::app::xtb::tone::{Tone, line, toned_text};
-use crate::app::xtb::{self, Action as XtbAction, EnergyUnit, Failed, Outcome};
+use crate::app::xtb::{self, Action as XtbAction, EnergyUnit, Failed, Outcome, state};
 use crate::app::{App, Message};
 use crate::canvas::{BondChangeKind, BondChangeMark};
 use iced::widget::{
@@ -994,10 +993,10 @@ impl App {
             let barrier_number = if let Some(refusal) = barrier_refusal {
                 line(refusal.to_string(), Tone::Muted)
             } else if let Some((energy, gibbs)) = separated {
-                let complex = unit.format(barrier.unwrap_or_default());
+                let complex = state::energy(unit, barrier.unwrap_or_default());
                 let complex = barrier_gibbs.map_or_else(
                     || format!("ΔE‡ {complex}"),
-                    |g| format!("ΔE‡ {complex} · ΔG‡ {}", unit.format(g)),
+                    |g| format!("ΔE‡ {complex} · ΔG‡ {}", state::energy(unit, g)),
                 );
                 column![
                     energy_number(
@@ -1010,7 +1009,7 @@ impl App {
                         gibbs,
                     ),
                     line(
-                        no_break(&format!("From the encounter complex: {complex}")),
+                        format!("From the encounter complex: {complex}"),
                         Tone::Muted
                     ),
                 ]
@@ -1108,11 +1107,11 @@ impl App {
                 }));
             if let Some(highest) = view.highest_path_kcal {
                 content = content.push(line(
-                    no_break(&format!(
+                    format!(
                         "{} highest point on the path: about {} above the reactants.",
-                        view.method,
-                        unit.format(highest)
-                    )),
+                        state::unbroken(&view.method),
+                        state::energy(unit, highest)
+                    ),
                     Tone::Muted,
                 ));
             }
@@ -1711,7 +1710,10 @@ fn energy_number(
     gibbs: Option<f64>,
 ) -> Element<'static, Message> {
     let with_method = |label: &str| {
-        no_break(&method.map_or_else(|| label.to_owned(), |method| format!("{method} {label}")))
+        method.map_or_else(
+            || label.to_owned(),
+            |method| format!("{} {label}", state::unbroken(method)),
+        )
     };
     let mut number = row![
         text(energy.map_or_else(|| "—".into(), |value| unit.number(value)))
@@ -1724,7 +1726,7 @@ fn energy_number(
     .spacing(4)
     .align_y(iced::Alignment::Center);
     if energy.is_some() {
-        number = number.push(text(no_break(unit.label())).size(10).style(muted_text));
+        number = number.push(text(state::unit(unit.label())).size(10).style(muted_text));
     }
     column![
         line(with_method(label), Tone::Muted),
@@ -1736,7 +1738,7 @@ fn energy_number(
             format!(
                 "{} {}",
                 with_method(gibbs_label),
-                no_break(&unit.format(value))
+                state::energy(unit, value)
             ),
             Tone::Muted
         )),

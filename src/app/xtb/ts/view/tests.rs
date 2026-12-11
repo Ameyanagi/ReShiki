@@ -456,7 +456,7 @@ mod presentation_tests {
             "107.1",
             "110.9",
         ] {
-            let expected = crate::app::widgets::no_break(expected);
+            let expected = crate::app::xtb::state::unbroken(expected);
             assert!(both.texts.contains(&expected), "{expected}");
         }
         for frequency in ["315i", "387i"] {
@@ -482,7 +482,10 @@ mod presentation_tests {
             EnergyUnit::KcalPerMol,
         ));
         for heading in ["GFN2-xTB Barrier ΔE‡", "g-xTB Barrier ΔE‡"] {
-            assert!(view.texts.contains(&crate::app::widgets::no_break(heading)));
+            assert!(
+                view.texts
+                    .contains(&crate::app::xtb::state::unbroken(heading))
+            );
         }
         assert!(view.texts.iter().any(|text| text == "25.6"));
         assert!(!view.texts.iter().any(|text| text == "26.5"));
@@ -1026,7 +1029,7 @@ mod presentation_tests {
         ));
         let _ = app.update(action);
         let snapshot = ui.inspect(app.xtb_bottom_palette().expect("selected Path image"));
-        let delta = crate::app::widgets::no_break("ΔE 30.2 kcal/mol");
+        let delta = "ΔE 30.2\u{a0}kcal/\u{2060}mol".to_owned();
         assert!(snapshot.texts.contains(&delta));
         assert!(
             profile(&snapshot)

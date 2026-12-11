@@ -828,11 +828,16 @@ impl App {
                     content = content.push(text("White only for MP4").size(12).style(muted_text));
                 }
                 content = content.push(fps_choice(options.fps));
+                // An MP4 carries no loop: it plays its one cycle.
+                let mode = match dialog.source.mode {
+                    PlaybackMode::Loop if !gif => "1 cycle".to_owned(),
+                    mode => mode.to_string(),
+                };
                 let summary = match &dialog.source.motion {
                     Motion::Profile { motion, .. } => {
-                        format!("{motion} · {} · {}", dialog.source.mode, dialog.timing())
+                        format!("{motion} · {mode} · {}", dialog.timing())
                     }
-                    _ => format!("{} · {}", dialog.source.mode, dialog.timing()),
+                    _ => format!("{mode} · {}", dialog.timing()),
                 };
                 content = content.push(text(summary).size(12).style(muted_text));
                 true

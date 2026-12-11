@@ -27,11 +27,25 @@ pub(in crate::app) const SLIDER_ROW_MIN_WIDTH: f32 =
 /// A [`Fit::Dense`] segment's padding left and right: five result tabs
 /// fit one row of a 320 pt inspector.
 const DENSE_PADDING: f32 = 4.;
-/// A [`Fit::Dense`] track's scrollbar, under its segments only while they
-/// overflow it.
-const DENSE_SCROLLBAR: f32 = 2.;
 /// How far one [`dense_segmented`] chevron scrolls its options.
-pub(in crate::app) const DENSE_STEP: f32 = 96.;
+const DENSE_STEP: f32 = 96.;
+
+/// Whether a [`dense_segmented`] track can scroll further back and forward;
+/// a new track starts at its left edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Reach {
+    back: bool,
+    forward: bool,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Self {
+            back: false,
+            forward: true,
+        }
+    }
+}
 
 /// How a [`segmented`] control uses its width.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -129,12 +143,16 @@ pub(in crate::app) fn segmented<'a>(
 }
 
 /// [`Fit::Dense`] options in one row scrolled sideways under `id`. When they
-/// overflow the width, ‹ and › on either side step them by
-/// [`DENSE_STEP`]: `scroll` makes that message from the signed step.
+/// overflow the width, ‹ and › on either side, the only scroll affordance,
+/// step them by [`DENSE_STEP`] while `reach` has further to go: `scroll`
+/// makes that message from the signed step, and `scrolled` reports the
+/// track's new [`Reach`].
 pub(in crate::app) fn dense_segmented<'a>(
     id: &'static str,
     segments: Vec<Segment<'a>>,
+    reach: Reach,
     scroll: fn(f32) -> Message,
+    scrolled: fn(Reach) -> Message,
 ) -> Element<'a, Message> {
     // The track's padding and the gaps between segments, as laid out.
     let natural = segments
@@ -149,25 +167,42 @@ pub(in crate::app) fn dense_segmented<'a>(
         )
         .id(id)
         .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new()
-                .width(DENSE_SCROLLBAR)
-                .scroller_width(DENSE_SCROLLBAR)
-                .spacing(DENSE_SCROLLBAR),
-        ));
+            scrollable::Scrollbar::hidden(),
+        ))
+        .on_scroll(move |viewport| {
+            let x = viewport.absolute_offset().x;
+            let end = viewport.content_bounds().width - viewport.bounds().width;
+            scrolled(Reach {
+                back: x > 0.5,
+                forward: x < end - 0.5,
+            })
+        });
         if size.width >= natural {
             return track(options, Fit::Dense);
         }
-        let chevron = |key: &str, glyph, name: &str, step| {
+        let chevron = |key: &str, glyph, name: &str, step, more: bool| {
             reshiki::accessibility::button(format!("{id}-{key}"), name, text(glyph).size(12))
                 .padding([4., DENSE_PADDING])
                 .style(segment(false))
-                .on_press(scroll(step))
+                .on_press_maybe(more.then(|| scroll(step)))
         };
         track(
             row![
-                chevron("previous", "‹", "Scroll the tabs back", -DENSE_STEP),
+                chevron(
+                    "previous",
+                    "‹",
+                    "Scroll the tabs back",
+                    -DENSE_STEP,
+                    reach.back
+                ),
                 options.width(Length::Fill),
-                chevron("next", "›", "Scroll to more tabs", DENSE_STEP),
+                chevron(
+                    "next",
+                    "›",
+                    "Scroll to more tabs",
+                    DENSE_STEP,
+                    reach.forward
+                ),
             ]
             .spacing(2),
             Fit::Fill,
@@ -204,24 +239,6 @@ pub(in crate::app) fn place_button<'a>(
     reshiki::accessibility::button(id, name, text(label).size(12))
         .padding([4, 8])
         .style(crate::appearance::outline)
-}
-
-/// `label` for display, with its scientific tokens glued so a line never
-/// breaks inside them: hyphens become non-breaking ("GFN2‑xTB"), word joiners
-/// hold `/` and `–` to their neighbours ("kcal/mol", "C1–C2"), and σ or π keeps
-/// its bond label on the same line. Copied and spoken text stays plain.
-pub(in crate::app) fn no_break(label: &str) -> String {
-    let mut out = String::with_capacity(label.len() + 8);
-    let mut chars = label.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '-' => out.push('\u{2011}'),
-            '/' | '–' => out.extend(['\u{2060}', c, '\u{2060}']),
-            'σ' | 'π' if chars.next_if_eq(&' ').is_some() => out.extend([c, '\u{a0}']),
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 /// A quiet "← {label}" command back to where the panel came from.
@@ -605,6 +622,8 @@ mod tests {
             RESULT_TABS
                 .map(|label| Segment::new(label.to_lowercase(), label, label == "Summary", None))
                 .into(),
+            Reach::default(),
+            |_| Message::Escape,
             |_| Message::Escape,
         )
     }
@@ -622,9 +641,10 @@ mod tests {
         assert!(width <= TABS_320, "{width} px");
     }
 
-    /// Dense tabs keep one row at every width: whole at 320 pt, and at the
-    /// 260 pt resize floor scrolled sideways between ‹ and › that reach the
-    /// clipped tabs, rather than wrapped.
+    /// Dense tabs keep one row at every width: whole at 320 pt with no
+    /// chevrons, and at the 260 pt resize floor scrolled sideways between ‹
+    /// and › that reach the clipped tabs, rather than wrapped. A new track
+    /// starts at its left edge: ‹ disabled, › enabled.
     #[tokio::test]
     async fn dense_tabs_keep_one_row_and_scroll_in_a_260_pt_inspector() {
         let mut renderer = renderer().await;
@@ -648,7 +668,7 @@ mod tests {
             if overflows {
                 assert_eq!(chevrons.len(), 2, "{width}");
                 let [previous, next] = [chevrons[0], chevrons[1]];
-                assert!(previous.enabled && next.enabled);
+                assert!(!previous.enabled && next.enabled);
                 assert!(previous.bounds.x + previous.bounds.width <= tabs[0].x);
                 assert!(next.bounds.x + next.bounds.width <= width + 0.5);
                 assert!(next.visible_bounds.is_some(), "{next:?}");
@@ -803,13 +823,5 @@ mod tests {
             )
             .is_none()
         );
-    }
-
-    #[test]
-    fn no_break_glues_methods_units_and_bond_labels() {
-        assert_eq!(no_break("GFN2-xTB"), "GFN2\u{2011}xTB");
-        assert_eq!(no_break("1.5 kcal/mol"), "1.5 kcal\u{2060}/\u{2060}mol");
-        assert_eq!(no_break("σ C1–C2"), "σ\u{a0}C1\u{2060}–\u{2060}C2");
-        assert_eq!(no_break("π* · −3.2 eV"), "π* · −3.2 eV");
     }
 }

@@ -848,7 +848,7 @@ fn a_reopened_light_optfreq_result_shows_the_vibrations_tab() {
         ("Frequencies", "lowest 1590 cm⁻¹"),
         ("ZPVE", "0.019453 Eh (12.21 kcal/mol)"),
         ("G (298.15 K)", "−5.068407 Eh"),
-        ("Point group", "C2v"),
+        ("Point group", "C₂v"),
     ] {
         assert!(
             rows.iter().any(|(l, v)| l == label && v == value),

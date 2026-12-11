@@ -812,8 +812,10 @@ async fn narrow_reaction_card_shows_endpoint_energies_in_the_selected_unit() {
         // The energies lead; the Setup's level follows them. Its menu draws
         // the method without a text operation, so find the caption.
         let level = displayed("Level");
-        for value in ["GFN2-xTB Barrier ΔE‡", barrier, reaction, unit.label()] {
-            assert!(displayed(&crate::app::widgets::no_break(value)) < level);
+        let method = crate::app::xtb::state::unbroken("GFN2-xTB Barrier ΔE‡");
+        let shown_unit = crate::app::xtb::state::unit(unit.label());
+        for value in [&*method, barrier, reaction, &shown_unit] {
+            assert!(displayed(value) < level);
         }
         assert!(card.semantics.duplicate_ids.is_empty());
     }

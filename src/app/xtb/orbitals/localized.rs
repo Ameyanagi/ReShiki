@@ -4,7 +4,7 @@
 //! a save keeps.
 use super::levels::Column;
 use super::{Action, COMPUTED, Pick, Target, off_thread, routed};
-use crate::app::widgets::no_break;
+use crate::app::xtb::state;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
 use iced::widget::{Column as Stack, Space, container, mouse_area, row, text};
@@ -309,7 +309,7 @@ impl App {
                 let button = reshiki::accessibility::button(
                     format!("xtb-ibo-{rank}"),
                     format!("Show {label}"),
-                    text(no_break(&label)).size(12),
+                    text(state::unbroken(&label)).size(12),
                 )
                 .padding([3, 8])
                 .width(Length::Fill)
@@ -392,7 +392,7 @@ impl App {
             Stack::new()
                 .spacing(2)
                 .push(bar)
-                .push(text(no_break(&words)).size(11))
+                .push(text(state::unbroken(&words)).size(11))
                 .into(),
         )
     }

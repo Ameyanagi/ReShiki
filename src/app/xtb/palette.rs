@@ -59,6 +59,8 @@ pub(crate) enum Action {
     EspControls(bool),
     /// Step the result tabs sideways by this many points.
     ScrollTabs(f32),
+    /// The result tabs scrolled; how much further they go each way.
+    TabsScrolled(crate::app::widgets::Reach),
     /// Save as `name` after the large-results question.
     SaveNamed(String),
     /// From a placed figure's Properties back to the result tab it came from.
@@ -142,6 +144,8 @@ pub(crate) struct Palette {
     details: Option<Details>,
     /// Summary's ESP controls are folded away.
     pub(super) esp_folded: bool,
+    /// How far the result tabs can scroll each way.
+    pub(super) tabs: crate::app::widgets::Reach,
     /// File sizes for one document state; serializing is too slow per frame.
     sizes: RefCell<Option<Sizes>>,
     /// The path headline this palette last wrote to the status line: the tag that
@@ -1542,6 +1546,7 @@ impl App {
             }
             Action::Details(open) => self.tab.xtb.palette.details = open,
             Action::EspControls(open) => self.tab.xtb.palette.esp_folded = !open,
+            Action::TabsScrolled(reach) => self.tab.xtb.palette.tabs = reach,
             Action::ScrollTabs(step) => {
                 return iced::widget::operation::scroll_by(
                     view::header::TABS,

@@ -3,7 +3,7 @@
 use super::super::{Action, Details, PathKind, Shown};
 use crate::app::icons::{Glyph, Icon};
 use crate::app::popover::popover;
-use crate::app::widgets::{Fit, Segment, dense_segmented, no_break, segmented};
+use crate::app::widgets::{Fit, Reach, Segment, dense_segmented, segmented};
 use crate::app::workspace::{hover_hint, muted_text};
 use crate::app::xtb::results::{self, View};
 use crate::app::xtb::ts;
@@ -33,7 +33,7 @@ fn header_command(
 pub(in crate::app::xtb::palette) const TABS: &str = "xtb-results-tabs";
 
 /// The result tabs in one recessed track, scrolled sideways when narrow.
-fn result_tabs(views: Vec<View>, view: View) -> Element<'static, Message> {
+fn result_tabs(views: Vec<View>, view: View, reach: Reach) -> Element<'static, Message> {
     dense_segmented(
         TABS,
         views
@@ -48,7 +48,9 @@ fn result_tabs(views: Vec<View>, view: View) -> Element<'static, Message> {
                 .name(format!("{} tab", choice.name()))
             })
             .collect(),
+        reach,
         |step| Action::ScrollTabs(step).into(),
+        |reach| Action::TabsScrolled(reach).into(),
     )
 }
 
@@ -59,14 +61,11 @@ pub(super) fn subtitle<'a>(
     caveat: Option<&'static str>,
     open: bool,
 ) -> Element<'a, Message> {
-    let headline = text(no_break(&results::headline(
-        &shown.stored.result,
-        shown.frame,
-    )))
-    .size(12)
-    .style(muted_text)
-    .width(Length::Fill)
-    .wrapping(text::Wrapping::WordOrGlyph);
+    let headline = text(results::headline(&shown.stored.result, shown.frame))
+        .size(12)
+        .style(muted_text)
+        .width(Length::Fill)
+        .wrapping(text::Wrapping::WordOrGlyph);
     row![headline]
         .push(caveat.map(|caveat| {
             // ASCII in a ring: every bundled interface font draws it. A fixed
@@ -162,7 +161,7 @@ impl App {
         inspector: bool,
     ) -> Element<'a, Message> {
         let collapsed = !inspector && self.tab.xtb.palette.collapsed;
-        let tabs = (!views.is_empty()).then(|| result_tabs(views, view));
+        let tabs = (!views.is_empty()).then(|| result_tabs(views, view, self.tab.xtb.palette.tabs));
         let mut commands = row![header_command(
             "xtb-results-dock",
             if inspector {

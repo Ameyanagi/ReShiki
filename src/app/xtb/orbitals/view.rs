@@ -5,11 +5,12 @@
 use super::levels::{Diagram, window};
 use super::{Action, DiagramEdit, ISO_RANGE, LookChoice, PRESETS, Pick};
 use crate::app::widgets::{
-    Fit, Segment, labelled_slider, no_break, padded_scrollable, place_button, segmented,
+    Fit, Segment, labelled_slider, padded_scrollable, place_button, segmented,
 };
 use crate::app::workspace::{
     accessible_checkbox, accessible_command, control, muted_text, named_checkbox,
 };
+use crate::app::xtb::state;
 use crate::app::xtb::tone::{Tone, line};
 use crate::app::{App, Message};
 use iced::widget::{Column, Space, canvas, column, container, row, slider, text};
@@ -135,7 +136,7 @@ impl App {
             );
             let mut content = Column::new().push(
                 row![
-                    text(no_break(&name)).size(12).width(Length::Fill),
+                    text(state::unbroken(&name)).size(12).width(Length::Fill),
                     text(energy.clone()).size(12).align_x(Alignment::End),
                 ]
                 .spacing(8),
@@ -285,7 +286,7 @@ impl App {
         let ready = live && pick.is_some_and(|pick| self.xtb_pick_ready(target, pick));
         let mut controls = Column::new().spacing(8).max_width(400);
         if let Some(current) = &current {
-            controls = controls.push(text(no_break(&current.caption)).size(13));
+            controls = controls.push(text(state::unbroken(&current.caption)).size(13));
         }
         let frontier = place_button(
             "xtb-orbital-place-frontier",
@@ -452,7 +453,9 @@ impl App {
         for (at, panel) in panels.iter().enumerate() {
             body = body.push(
                 row![
-                    text(no_break(&panel.caption)).size(12).width(Length::Fill),
+                    text(state::unbroken(&panel.caption))
+                        .size(12)
+                        .width(Length::Fill),
                     accessible_command(
                         format!("model-orbital-panel-remove-{at}"),
                         format!("Remove the {} panel", panel.caption),

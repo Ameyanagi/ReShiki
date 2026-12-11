@@ -368,8 +368,12 @@ impl App {
             View::Reaction => summary(&shown, inspector, false, None),
             View::Summary => summary(&shown, inspector, false, Some(self.xtb_surfaces(&shown))),
             View::Vibrations => {
-                transport = Some(self.xtb_vibration_transport(&shown, inspector));
-                self.xtb_vibrations(&shown, inspector)
+                let (pinned, motion) = self.xtb_vibration_transport(&shown, inspector);
+                transport = Some(pinned);
+                column![self.xtb_vibrations(&shown, inspector)]
+                    .push(motion)
+                    .spacing(8)
+                    .into()
             }
             View::UvVis => self.xtb_uv_vis(&shown, inspector),
             View::Steps => self.xtb_steps(&shown, inspector),

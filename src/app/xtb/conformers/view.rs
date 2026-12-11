@@ -1,11 +1,11 @@
 //! The card's Conformers fields, the Conformers tab and its footer.
 use super::{Action, Diversity, Format, MAX_REPRESENTATIVES, MAX_STARTS, Minimizer, Row};
-use crate::app::widgets::{Fit, Segment, no_break, segmented};
+use crate::app::widgets::{Fit, Segment, segmented};
 use crate::app::workspace::{accessible_command, control, hover_hint, muted_text};
 use crate::app::xtb::palette::{Action as PaletteAction, Shown};
 use crate::app::xtb::tone::{Tone, line, toned_text};
 use crate::app::xtb::view::label;
-use crate::app::xtb::{Action as XtbAction, EnergyUnit};
+use crate::app::xtb::{Action as XtbAction, EnergyUnit, state};
 use crate::app::{App, Message};
 use iced::widget::{Column, column, container, row, text, tooltip};
 use iced::{Alignment, Element, Length};
@@ -266,7 +266,7 @@ impl App {
                         on(Action::Window)
                     ))
                     .width(70),
-                    line(no_break("kcal/mol above the lowest start"), Tone::Muted),
+                    line("kcal/\u{2060}mol above the lowest start", Tone::Muted),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
@@ -375,7 +375,7 @@ impl App {
         };
         let header = row(headers
             .iter()
-            .map(|(label, width)| cell(no_break(label), *width).into()))
+            .map(|(label, width)| cell(label.clone(), *width).into()))
         .spacing(8);
         let header = container(header).padding([2, 8]);
         let list = Column::with_children(rows.iter().enumerate().map(|(index, r)| {
@@ -559,14 +559,18 @@ impl App {
                 if let (Some(field), Some(start)) =
                     (super::start_field(&shown.stored.result), r.start_kcal)
                 {
+                    let unit = self.appearance.energy_unit;
                     text.push_str(&format!(
-                        " · ΔE {field} {:.2} {}",
-                        self.appearance.energy_unit.convert_kcal(start),
-                        self.appearance.energy_unit.label()
+                        " · ΔE {field} {}",
+                        state::quantity(
+                            format_args!("{:.2}", unit.convert_kcal(start)),
+                            unit.label()
+                        )
                     ));
                 }
                 if let Some(rmsd) = r.rmsd.filter(|_| index > 0) {
-                    text.push_str(&format!(" · RMSD to #1 {rmsd:.2} Å"));
+                    let rmsd = state::quantity(format_args!("{rmsd:.2}"), "Å");
+                    text.push_str(&format!(" · RMSD to #1 {rmsd}"));
                 }
                 if !r.undefined().is_empty() {
                     text.push_str(&format!(" · Stereo {}", stereo_text(r).0));
@@ -577,7 +581,7 @@ impl App {
             }
             None => String::new(),
         };
-        side.push(line(no_break(&about), Tone::Muted))
+        side.push(line(about, Tone::Muted))
             .push(line(
                 if live {
                     "Click a row or use the list to preview a conformer on the 3D model. Esc returns."

@@ -36,6 +36,17 @@ impl CalcTask {
         (Self::Conformers, "Conformers"),
     ];
 
+    /// The Task segment's label: "Opt+freq" keeps three on a 260 pt row.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Energy => "Energy",
+            Self::Optimize => "Optimize",
+            Self::OptFreq => "Opt+freq",
+            Self::Frequencies => "Frequencies",
+            Self::Conformers => "Conformers",
+        }
+    }
+
     pub fn optimizes(self) -> bool {
         matches!(self, Self::Optimize | Self::OptFreq)
     }
