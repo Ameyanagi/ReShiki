@@ -534,11 +534,6 @@ impl ComputeConfig {
                     "OrbMol-v2 is molecular — switch to Orb-v3 OMat for periodic crystals & slabs.",
                 );
             }
-            if is_periodic && self.task == ComputeTask::CellOpt {
-                return Some(
-                    "Native Orb-v3 OMat supports fixed-cell Single point & Optimize atoms — use Local preview or external worker for Cell + ions.",
-                );
-            }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 if !reshiki_xtb_worker::MLIP_INCLUDED {
@@ -553,13 +548,18 @@ impl ComputeConfig {
             #[cfg(target_arch = "wasm32")]
             return Some("Native MLIP runs in the desktop app.");
         }
+        let native_md_ready = !force_local
+            && matches!(self.family, BackendFamily::Mlip | BackendFamily::Xtb)
+            && self.native_engine_ready(is_periodic);
         if self.task == ComputeTask::MolecularDynamics
-            && (force_local || !self.worker_is_available())
+            && (force_local || (!native_md_ready && !self.worker_is_available()))
         {
             return Some(if force_local {
-                "NVT MD requires an external MLIP/xTB worker (not available in Local preview)."
+                "NVT MD requires a native MLIP/xTB engine or external worker (not available in Local preview)."
+            } else if self.family == BackendFamily::ForceField {
+                "NVT MD requires native MLIP, xTB, or an external worker — switch from Force Field."
             } else {
-                "NVT MD requires an external MLIP/xTB worker (use ASE / MLIP in Input tab or connect worker)."
+                "NVT MD requires native MLIP/xTB weights or an external worker."
             });
         }
         None
@@ -593,6 +593,8 @@ pub(super) struct TrajectoryFrame {
     /// Measured maximum Cartesian force component `max_{i,α} |F_{i,α}|` (eV/Å), matching `reshiki-optimize`.
     pub fmax_comp_ev_a: Option<f64>,
     pub pressure_gpa: Option<f64>,
+    pub temperature_k: Option<f64>,
+    pub time_fs: Option<f64>,
     pub scan_value: Option<f64>,
     pub scan_unit: Option<String>,
     pub coords: Vec<[f64; 3]>,
@@ -900,6 +902,8 @@ pub(super) fn try_run_stdio_worker_cancellable(
             fmax_ev_a: Some(fmax),
             fmax_comp_ev_a: None,
             pressure_gpa: wf.pressure_gpa.filter(|p| p.is_finite()),
+            temperature_k: None,
+            time_fs: None,
             scan_value: None,
             scan_unit: None,
             coords,
@@ -1034,6 +1038,8 @@ pub(super) fn run_native_forcefield(
             fmax_ev_a: fmax0,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            temperature_k: None,
+            time_fs: None,
             scan_value: None,
             scan_unit: None,
             coords: coords0,
@@ -1046,6 +1052,8 @@ pub(super) fn run_native_forcefield(
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            temperature_k: None,
+            time_fs: None,
             scan_value: None,
             scan_unit: None,
             coords: final_coords,
@@ -1063,6 +1071,8 @@ pub(super) fn run_native_forcefield(
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
             pressure_gpa: None,
+            temperature_k: None,
+            time_fs: None,
             scan_value: None,
             scan_unit: None,
             coords: final_coords,
@@ -1581,6 +1591,119 @@ pub(super) fn run_native_xtb_or_mlip(
     let exe =
         std::env::current_exe().map_err(|e| format!("Could not locate ReShiki binary: {e}"))?;
 
+    if config.task == ComputeTask::CellOpt {
+        let opts = reshiki_xtb_jobs::periodic::CellOptOptions {
+            is_slab: original.is_slab(),
+            fmax_ev_per_ang: config.fmax(),
+            smax_gpa: 0.1,
+            max_steps: config.max_steps(),
+        };
+        let report = reshiki_xtb_jobs::periodic::run_cell_opt(&exe, job, opts, cancel, |_| {})
+            .map_err(|f| f.to_string())?;
+        let resolved_backend_tag = format_native_backend_tag(
+            &backend_tag,
+            &report.backend_label,
+            config.family,
+            original.cell.is_some(),
+        );
+        let e0_ev = report.frames.first().map_or(0.0, |f| f.energy_ev);
+        let frames: Vec<TrajectoryFrame> = report
+            .frames
+            .into_iter()
+            .map(|f| TrajectoryFrame {
+                energy_ev: f.energy_ev,
+                delta_e_ev: f.energy_ev - e0_ev,
+                fmax_ev_a: Some(f.fmax_ev_per_ang),
+                fmax_comp_ev_a: None,
+                pressure_gpa: Some(f.pressure_gpa),
+                temperature_k: None,
+                time_fs: None,
+                scan_value: None,
+                scan_unit: None,
+                coords: f.positions_ang,
+                cell: Some(Lattice {
+                    vectors: f.cell_ang,
+                }),
+                forces: f.forces_ev_per_ang,
+            })
+            .collect();
+        if frames.is_empty() {
+            return Err("Cell + ions optimization returned no frames.".into());
+        }
+        let active_frame = frames.len().saturating_sub(1);
+        return Ok(ComputeResult {
+            executed_backend: resolved_backend_tag,
+            target_engine,
+            task: config.task,
+            fmax_target: opts.fmax_ev_per_ang,
+            fmax_is_component: false,
+            converged: report.converged,
+            frames,
+            modes: Vec::new(),
+            zpe_ev: None,
+            enthalpy_correction_ev: None,
+            gibbs_correction_ev: None,
+            active_frame,
+            applied_frame: None,
+        });
+    }
+
+    if config.task == ComputeTask::MolecularDynamics {
+        let opts = reshiki_xtb_jobs::periodic::MdOptions {
+            temperature_k: config.temp_k(),
+            timestep_fs: 1.0,
+            friction_per_fs: 0.01,
+            steps: config.max_steps(),
+            seed: 42,
+        };
+        let report = reshiki_xtb_jobs::periodic::run_nvt_md(&exe, job, opts, cancel, |_| {})
+            .map_err(|f| f.to_string())?;
+        let resolved_backend_tag = format_native_backend_tag(
+            &backend_tag,
+            &report.backend_label,
+            config.family,
+            original.cell.is_some(),
+        );
+        let e0_ev = report.frames.first().map_or(0.0, |f| f.potential_ev);
+        let frames: Vec<TrajectoryFrame> = report
+            .frames
+            .into_iter()
+            .map(|f| TrajectoryFrame {
+                energy_ev: f.potential_ev,
+                delta_e_ev: f.potential_ev - e0_ev,
+                fmax_ev_a: Some(f.fmax_ev_per_ang),
+                fmax_comp_ev_a: None,
+                pressure_gpa: f.pressure_gpa,
+                temperature_k: Some(f.temperature_k),
+                time_fs: Some(f.time_fs),
+                scan_value: None,
+                scan_unit: None,
+                coords: f.positions_ang,
+                cell: original.cell,
+                forces: f.forces_ev_per_ang,
+            })
+            .collect();
+        if frames.is_empty() {
+            return Err("Molecular dynamics returned no frames.".into());
+        }
+        let active_frame = frames.len().saturating_sub(1);
+        return Ok(ComputeResult {
+            executed_backend: resolved_backend_tag,
+            target_engine,
+            task: config.task,
+            fmax_target: config.fmax(),
+            fmax_is_component: false,
+            converged: true,
+            frames,
+            modes: Vec::new(),
+            zpe_ev: None,
+            enthalpy_correction_ev: None,
+            gibbs_correction_ev: None,
+            active_frame,
+            applied_frame: None,
+        });
+    }
+
     let (report, step_gradients) =
         reshiki_xtb_jobs::run::run_with_step_gradients(&exe, job, cancel, |_| {})
             .map_err(|f| f.to_string())?;
@@ -1652,6 +1775,11 @@ pub(super) fn run_native_xtb_or_mlip(
         .as_deref()
         .map(convert_grad)
         .unwrap_or_else(|| (Vec::new(), None));
+    let final_pressure_gpa = report
+        .computed
+        .stress_gpa
+        .map(|s| -(s[0][0] + s[1][1] + s[2][2]) / 3.0)
+        .filter(|p| p.is_finite());
 
     let mut frames = Vec::new();
     let e0_ev = report.energies.first().copied().unwrap_or(report.energy) * HARTREE_TO_EV;
@@ -1699,7 +1827,9 @@ pub(super) fn run_native_xtb_or_mlip(
                 delta_e_ev: e_ev - e0_ev,
                 fmax_ev_a: fmax,
                 fmax_comp_ev_a: opt_proj_comp,
-                pressure_gpa: None,
+                pressure_gpa: if is_last { final_pressure_gpa } else { None },
+                temperature_k: None,
+                time_fs: None,
                 scan_value: None,
                 scan_unit: None,
                 coords,
@@ -1719,7 +1849,9 @@ pub(super) fn run_native_xtb_or_mlip(
             delta_e_ev: 0.0,
             fmax_ev_a: final_fmax,
             fmax_comp_ev_a: None,
-            pressure_gpa: None,
+            pressure_gpa: final_pressure_gpa,
+            temperature_k: None,
+            time_fs: None,
             scan_value: None,
             scan_unit: None,
             coords,
@@ -1774,6 +1906,30 @@ pub(super) fn run_native_xtb_or_mlip(
         active_frame,
         applied_frame: None,
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn format_native_backend_tag(
+    backend_tag: &str,
+    resolved_dev: &str,
+    family: BackendFamily,
+    is_periodic: bool,
+) -> String {
+    if family == BackendFamily::Mlip {
+        let short_model = backend_tag
+            .split(" (")
+            .next()
+            .unwrap_or(backend_tag)
+            .trim_start_matches("Native ");
+        let pbc_suffix = if is_periodic { " · PBC" } else { "" };
+        if resolved_dev.trim().is_empty() {
+            format!("{short_model}{pbc_suffix}")
+        } else {
+            format!("{short_model} · {resolved_dev}{pbc_suffix}")
+        }
+    } else {
+        backend_tag.to_owned()
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1862,8 +2018,9 @@ fn native_job(
 
     let tight = config.native_tight;
     let frequencies = config.task == ComputeTask::Frequencies;
+    let need_masses = frequencies || config.task == ComputeTask::MolecularDynamics;
     let (masses, isotope_labels) =
-        if frequencies && let Some(mut frame) = original.to_qc_frame(charge, uhf + 1) {
+        if need_masses && let Some(mut frame) = original.to_qc_frame(charge, uhf + 1) {
             frame.isotopes = original
                 .atoms
                 .iter()
@@ -2333,6 +2490,8 @@ pub(super) fn run_local_calculation_cancellable(
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
         pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+        temperature_k: None,
+        time_fs: None,
         scan_value: None,
         scan_unit: None,
         coords: work.atoms.iter().map(|a| a.xyz).collect(),
@@ -2394,6 +2553,8 @@ pub(super) fn run_local_calculation_cancellable(
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
                 pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+                temperature_k: None,
+                time_fs: None,
                 scan_value: None,
                 scan_unit: None,
                 coords: wrap_frame_coords(&work),
@@ -2459,6 +2620,8 @@ pub(super) async fn run_local_calculation_async(
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
         pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+        temperature_k: None,
+        time_fs: None,
         scan_value: None,
         scan_unit: None,
         coords: work.atoms.iter().map(|a| a.xyz).collect(),
@@ -2517,6 +2680,8 @@ pub(super) async fn run_local_calculation_async(
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
                 pressure_gpa: local_pressure(&work, virial, is_slab, config.task),
+                temperature_k: None,
+                time_fs: None,
                 scan_value: None,
                 scan_unit: None,
                 coords: wrap_frame_coords(&work),

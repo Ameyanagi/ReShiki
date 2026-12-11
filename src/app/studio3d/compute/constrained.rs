@@ -247,6 +247,8 @@ fn relax_point(
             fmax_ev_a: Some(fmax),
             fmax_comp_ev_a: Some(projected),
             pressure_gpa: None,
+            temperature_k: None,
+            time_fs: None,
             scan_value: None,
             scan_unit: None,
             coords,

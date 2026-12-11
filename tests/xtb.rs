@@ -1711,6 +1711,7 @@ mod protocol_v2 {
             energy: -5.125,
             energy_terms: Default::default(),
             gradient: None,
+            stress_gpa: None,
             extra_charges: Vec::new(),
             charges: Some(AtomicCharges {
                 scheme: if gfnff {

@@ -3682,7 +3682,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 let sites = studio.structure.enumerated_adsorption_sites(h);
                 let free = sites.iter().filter(|s| !s.occupied).count();
                 studio.status = format!(
-                    "Showing {} surface sites ({free} free) — click any free marker to place {}",
+                    "{} sites ({free} free) — click marker to place {}",
                     sites.len(),
                     studio.adsorbate_kind.label()
                 );
@@ -3730,7 +3730,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                         .camera
                         .fit(&studio.structure, studio.repeat, studio.viewport_size);
                     studio.status = format!(
-                        "Stacked interface ({}×{} / {}×{} · strain {:.2}%)",
+                        "Interface ({}×{}/{}×{} · {:.2}% strain)",
                         bot_rep[0], bot_rep[1], top_rep[0], top_rep[1], strain
                     );
                 }
@@ -6568,5 +6568,147 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
             .unwrap_err(),
             "Canceled"
         );
+    }
+
+    #[test]
+    fn native_cell_opt_and_md_availability_gate_correctly() {
+        let mut cfg = ComputeConfig {
+            family: super::compute::BackendFamily::Mlip,
+            mlip_model: super::compute::MlipModel::OrbV3Omat,
+            task: ComputeTask::CellOpt,
+            ..ComputeConfig::default()
+        };
+        // CellOpt requires periodic unit cell.
+        assert!(cfg.unavailability_reason(false, false).is_some());
+        // With periodic cell, Orb-v3 OMat is no longer blocked by task (only by missing weights if uninstalled).
+        if cfg.mlip_model.installed_checkpoint().is_some() {
+            assert!(cfg.unavailability_reason(true, false).is_none());
+        } else {
+            assert_eq!(
+                cfg.unavailability_reason(true, false),
+                Some("Model weights required.")
+            );
+        }
+        // Native NVT MD is rejected for ForceField and Local preview, but allowed for native xTB.
+        cfg.task = ComputeTask::MolecularDynamics;
+        cfg.family = super::compute::BackendFamily::ForceField;
+        assert!(cfg.unavailability_reason(false, false).is_some());
+        assert!(cfg.unavailability_reason(false, true).is_some());
+        cfg.family = super::compute::BackendFamily::Xtb;
+        if reshiki_xtb_worker::INCLUDED {
+            assert!(cfg.unavailability_reason(false, false).is_none());
+        }
+        assert!(cfg.unavailability_reason(false, true).is_some());
+    }
+
+    #[test]
+    fn materials3d_studio_actions_reduce_sites_interface_and_kabsch_align() {
+        let (mut app, _) = crate::app::App::new();
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Pt111Slab));
+        // Shear cell slightly then Minkowski-reduce it.
+        {
+            let studio = app.tab.studio3d.as_mut().unwrap();
+            let lat = studio.structure.cell.as_mut().unwrap();
+            let a = lat.vectors[0];
+            lat.vectors[1][0] += 2.0 * a[0];
+            lat.vectors[1][1] += 2.0 * a[1];
+            lat.vectors[1][2] += 2.0 * a[2];
+        }
+        let b_before = app
+            .tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .structure
+            .cell
+            .unwrap()
+            .parameters()[1];
+        let _ = app.studio3d_action(super::Action::ReduceCellMinkowski);
+        let b_after = app
+            .tab
+            .studio3d
+            .as_ref()
+            .unwrap()
+            .structure
+            .cell
+            .unwrap()
+            .parameters()[1];
+        assert!(
+            b_after < b_before - 0.1,
+            "Minkowski should shorten b ({b_before} -> {b_after})"
+        );
+
+        // Toggle adsorption sites and click site 0 to place adsorbate.
+        let n_before = app.tab.studio3d.as_ref().unwrap().structure.atoms.len();
+        let _ = app.studio3d_action(super::Action::ToggleAdsorptionSites);
+        assert!(app.tab.studio3d.as_ref().unwrap().show_adsorption_sites);
+        let _ = app.studio3d_action(super::Action::Viewport(
+            super::viewport::ViewportEvent::ClickAdsorptionSite(0),
+        ));
+        assert!(app.tab.studio3d.as_ref().unwrap().structure.atoms.len() > n_before);
+
+        // Build heterojunction interface from preset.
+        let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Pt111Slab));
+        let _ = app.studio3d_action(super::Action::BuildInterfaceSlab);
+        let iface = &app.tab.studio3d.as_ref().unwrap().structure;
+        assert!(iface.cell.is_some());
+        assert!(iface.atoms.len() >= 12);
+
+        // Kabsch-align a rotated trajectory frame back to frame 0 orientation.
+        let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Caffeine));
+        {
+            let studio = app.tab.studio3d.as_mut().unwrap();
+            let coords0: Vec<[f64; 3]> = studio.structure.atoms.iter().map(|a| a.xyz).collect();
+            // Rotate frame 1 by 90 degrees about Z + translate.
+            let coords1: Vec<[f64; 3]> = coords0
+                .iter()
+                .map(|p| [-p[1] + 5.0, p[0] - 2.0, p[2] + 1.0])
+                .collect();
+            let make_frame = |coords| super::compute::TrajectoryFrame {
+                energy_ev: 0.0,
+                delta_e_ev: 0.0,
+                fmax_ev_a: Some(0.01),
+                fmax_comp_ev_a: None,
+                pressure_gpa: None,
+                temperature_k: None,
+                time_fs: None,
+                scan_value: None,
+                scan_unit: None,
+                coords,
+                cell: None,
+                forces: Vec::new(),
+            };
+            studio.compute_result = Some(super::compute::ComputeResult {
+                executed_backend: "Test".into(),
+                target_engine: "Test".into(),
+                task: ComputeTask::GeometryOpt,
+                fmax_target: 0.05,
+                fmax_is_component: false,
+                converged: true,
+                frames: vec![make_frame(coords0.clone()), make_frame(coords1)],
+                modes: Vec::new(),
+                zpe_ev: None,
+                enthalpy_correction_ev: None,
+                gibbs_correction_ev: None,
+                active_frame: 1,
+                applied_frame: None,
+            });
+            studio.compute_source_state_id = Some(studio.geometry_state_id);
+        }
+        let _ = app.studio3d_action(super::Action::AlignFrameToStart);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        let res = studio.compute_result.as_ref().unwrap();
+        let aligned =
+            reshiki::materials3d::kabsch_align(&res.frames[1].coords, &res.frames[0].coords)
+                .unwrap();
+        assert!(aligned.rmsd_ang < 1e-6);
+        for (a, b) in res.frames[1].coords.iter().zip(res.frames[0].coords.iter()) {
+            let d = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            assert!(
+                d < 1e-6,
+                "Aligned frame should coincide with frame 0, got d={d}"
+            );
+        }
     }
 }

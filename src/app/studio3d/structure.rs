@@ -5485,6 +5485,8 @@ impl Structure {
                     fmax_ev_a,
                     fmax_comp_ev_a: None,
                     pressure_gpa: None,
+                    temperature_k: None,
+                    time_fs: None,
                     scan_value: None,
                     scan_unit: None,
                     coords,

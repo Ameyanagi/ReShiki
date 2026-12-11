@@ -2826,53 +2826,60 @@ fn compute_page<'a>(
     .spacing(3);
 
     let native_ready = cfg.native_engine_ready(is_periodic);
-    let uses_native_preset =
-        native_ready && matches!(cfg.family, BackendFamily::Mlip | BackendFamily::Xtb);
-    let mut params_row = if uses_native_preset {
-        let tol_ctrl = column![
-            text("Tolerance (|Fα|)").size(10.5).style(muted_text),
-            segmented_pair_fill(
-                ("Normal", !cfg.native_tight, Action::SetNativeTight(false)),
-                ("Tight", cfg.native_tight, Action::SetNativeTight(true)),
-            ),
-        ]
-        .spacing(3)
-        .width(Length::FillPortion(3));
-        row![
-            tol_ctrl,
-            container(labeled_input(
-                "Max steps",
-                &cfg.steps_input,
-                Action::SetStepsInput
-            ))
-            .width(Length::FillPortion(2)),
-        ]
-        .spacing(6)
-        .align_y(Alignment::End)
-    } else {
-        row![
-            labeled_input("Fmax (eV/Å)", &cfg.fmax_input, Action::SetFmaxInput),
-            labeled_input("Max steps", &cfg.steps_input, Action::SetStepsInput),
-        ]
-        .spacing(6)
-    };
-    if cfg.task == ComputeTask::MolecularDynamics {
-        params_row = params_row.push(labeled_input(
-            "T (K)",
-            &cfg.temp_k_input,
-            Action::SetTempInput,
-        ));
-    }
+    let uses_native_preset = native_ready
+        && cfg.task == ComputeTask::GeometryOpt
+        && matches!(cfg.family, BackendFamily::Mlip | BackendFamily::Xtb);
 
     let mut engine_card = column![family_track, engine_picker, task_section].spacing(7);
-    if cfg.task == ComputeTask::Frequencies {
-        engine_card = engine_card.push(labeled_input(
-            "T (K)",
-            &cfg.temp_k_input,
-            Action::SetTempInput,
-        ));
-    } else {
-        engine_card = engine_card.push(params_row);
+    match cfg.task {
+        ComputeTask::SinglePoint => {}
+        ComputeTask::Frequencies => {
+            engine_card = engine_card.push(labeled_input(
+                "T (K)",
+                &cfg.temp_k_input,
+                Action::SetTempInput,
+            ));
+        }
+        ComputeTask::MolecularDynamics => {
+            engine_card = engine_card.push(
+                row![
+                    labeled_input("Max steps", &cfg.steps_input, Action::SetStepsInput),
+                    labeled_input("T (K)", &cfg.temp_k_input, Action::SetTempInput),
+                ]
+                .spacing(6),
+            );
+        }
+        ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
+            let params_row = if uses_native_preset {
+                let tol_ctrl = column![
+                    text("Tolerance (|Fα|)").size(10.5).style(muted_text),
+                    segmented_pair_fill(
+                        ("Normal", !cfg.native_tight, Action::SetNativeTight(false)),
+                        ("Tight", cfg.native_tight, Action::SetNativeTight(true)),
+                    ),
+                ]
+                .spacing(3)
+                .width(Length::FillPortion(3));
+                row![
+                    tol_ctrl,
+                    container(labeled_input(
+                        "Max steps",
+                        &cfg.steps_input,
+                        Action::SetStepsInput
+                    ))
+                    .width(Length::FillPortion(2)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::End)
+            } else {
+                row![
+                    labeled_input("Fmax (eV/Å)", &cfg.fmax_input, Action::SetFmaxInput),
+                    labeled_input("Max steps", &cfg.steps_input, Action::SetStepsInput),
+                ]
+                .spacing(6)
+            };
+            engine_card = engine_card.push(params_row);
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     let missing_checkpoint = cfg.family == BackendFamily::Mlip
@@ -3208,6 +3215,21 @@ fn compute_page<'a>(
                 text("Stress / P").size(11.5).style(muted_text),
                 Space::new().width(Length::Fill),
                 text(format!("{p:+.2} GPa")).size(12).font(Font::MONOSPACE),
+            ]);
+        }
+        if let Some(t_k) = frame.temperature_k {
+            let time_suffix = frame
+                .time_fs
+                .map(|t| format!(" · {t:.1} fs"))
+                .unwrap_or_default();
+            res_col = res_col.push(row![
+                text(format!("Temperature ({frame_tag})"))
+                    .size(11.5)
+                    .style(muted_text),
+                Space::new().width(Length::Fill),
+                text(format!("{t_k:.0} K{time_suffix}"))
+                    .size(12)
+                    .font(Font::MONOSPACE),
             ]);
         }
 
