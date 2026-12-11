@@ -359,6 +359,34 @@ fn the_engine_verdict_is_shown_with_its_mark() {
     );
 }
 
+/// A line's label, hovered near the smallest gap, keeps off its bracket and value.
+#[test]
+fn a_line_label_keeps_off_the_gap_marker() {
+    use iced::{Point, Size};
+    let (app, result) = scanned(ScanExample::DielsAlder);
+    let chart = app
+        .xtb_orbital_chart(&result, app.xtb_irc_frame(), true, false)
+        .unwrap()
+        .0;
+    let bounds = Size::new(560., 300.);
+    let axes = chart.axes(bounds);
+    let gap = chart.gap_box(&axes).expect("the smallest gap is marked");
+    // Along the bracket's lower end, the HOMO line, on both sides of it.
+    let (x, y) = (gap.x + gap.width / 2., gap.y + gap.height);
+    let tips: Vec<_> = (-24..=24)
+        .flat_map(|dx| (-30..=30).map(move |dy| Point::new(x + dx as f32 * 2., y + dy as f32)))
+        .filter_map(|point| {
+            chart
+                .hover_tip(bounds, point, Some(gap))
+                .map(|tip| (point, tip.0))
+        })
+        .collect();
+    assert!(!tips.is_empty(), "the lines near the gap are hovered");
+    for (point, tip) in tips {
+        assert!(!tip.intersects(&gap), "{point:?}: {tip:?} covers {gap:?}");
+    }
+}
+
 #[test]
 fn lines_are_colored_by_mirror_label() {
     let (_, result) = scanned(ScanExample::Cycloaddition);
@@ -1487,4 +1515,336 @@ pub(in crate::app) fn assert_blank_space_selects_nothing(chart: &orbital_diagram
     for p in blank {
         assert_eq!(chart.pick(&axes, p), None, "{p:?}");
     }
+}
+
+/// Clicking a line previews the scan in 3D from the scan's own geometry; the
+/// drawing gains no model.
+fn assert_previews_in_3d(app: &mut App, atoms: &[Option<u64>]) {
+    let models = app.tab.doc.models.len();
+    send(app, TsAction::PlayIrc);
+    let preview = app
+        .xtb_irc_preview()
+        .unwrap_or_else(|| panic!("no 3D preview: {}", app.status));
+    assert!(
+        preview.models.iter().any(|m| m.frame_sources() == atoms),
+        "the preview holds every scan atom in scan order"
+    );
+    // A file-only atom order would not survive the preview's own checks.
+    assert!(
+        preview
+            .models
+            .iter()
+            .all(|m| m.frame_atom_order.is_empty() || m.is_file_derived())
+    );
+    assert_eq!(
+        app.tab.doc.models.len(),
+        models,
+        "the drawing gains no model"
+    );
+}
+
+/// A Diels–Alder scan finished on a drawing with no 3D model, as drawn by
+/// hand, so only the scan holds geometry; `draw` adds to it before the end.
+fn flat_scan(draw: impl FnOnce(&mut App, &[Option<u64>])) -> (App, Vec<Option<u64>>) {
+    let mut app = opened(ScanExample::DielsAlder);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().expect("scan running").serial;
+    let scan = replay(&app.tab.doc, ScanExample::DielsAlder);
+    let atoms = scan.launch.atoms.clone();
+    app.tab.doc.models.clear();
+    draw(&mut app, &atoms);
+    send(
+        &mut app,
+        TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
+    );
+    assert!(!app.error, "{}", app.status);
+    (app, atoms)
+}
+
+#[test]
+fn a_scan_on_a_flat_drawing_previews_in_3d() {
+    let (mut app, atoms) = flat_scan(|_, _| {});
+    assert_previews_in_3d(&mut app, &atoms);
+}
+
+/// Clicking a line on a flat drawing's scan opens the path's 3D box.
+#[test]
+fn a_selected_line_on_a_flat_drawing_opens_the_3d_box() {
+    let (mut app, _) = flat_scan(|_, _| {});
+    let result = app.xtb_scan_for(app.tab.doc.reactions[0].arrow).unwrap();
+    let plot = Plot::of(&result).unwrap();
+    let homo = plot.track_at(0, plot.diagram.scan_homo().unwrap()).unwrap();
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Select(Some(homo))),
+    );
+    assert!(!app.error, "{}", app.status);
+    assert!(app.xtb_irc_preview().is_some(), "{}", app.status);
+    assert!(
+        app.xtb_irc_model()
+            .and_then(|m| m.surface.as_ref())
+            .is_some(),
+        "the selected orbital is on the preview"
+    );
+    assert!(app.tab.doc.models.is_empty(), "the drawing gains no model");
+}
+
+/// A drawn model of part of the scan does not style the path's 3D box.
+#[test]
+fn a_partial_model_leaves_the_3d_box_its_default_view() {
+    let (mut app, _) = flat_scan(|app, atoms| {
+        let first = atoms.iter().flatten().copied().next().unwrap();
+        let mut part = reshiki::models3d::Model3d::new(
+            &app.tab.doc,
+            vec![reshiki::models3d::Placed {
+                id: first,
+                xyz: [0.; 3],
+            }],
+            vec![],
+            Default::default(),
+        );
+        part.style = reshiki::models3d::Style::Wireframe;
+        app.tab.doc.models.push(part);
+    });
+    let result = app.xtb_scan_for(app.tab.doc.reactions[0].arrow).unwrap();
+    let plot = Plot::of(&result).unwrap();
+    let homo = plot.track_at(0, plot.diagram.scan_homo().unwrap()).unwrap();
+    send(
+        &mut app,
+        TsAction::OrbitalDiagram(DiagramAction::Select(Some(homo))),
+    );
+    assert!(!app.error, "{}", app.status);
+    let view = app.xtb_irc_view().expect("the 3D box");
+    assert_eq!(view.style, reshiki::models3d::Style::default());
+}
+
+/// A model of part of the scan, listed before the full one, gives way to it.
+#[test]
+fn the_full_model_wins_over_a_partial_one() {
+    let mut app = opened(ScanExample::DielsAlder);
+    send(&mut app, TsAction::ReviewSheet(review::Action::Scan));
+    let serial = app.tab.xtb.scan.as_ref().expect("scan running").serial;
+    let scan = replay(&app.tab.doc, ScanExample::DielsAlder);
+    let atoms = scan.launch.atoms.clone();
+    assert!(
+        app.tab
+            .doc
+            .models
+            .iter()
+            .any(|m| m.frame_sources() == atoms),
+        "the example has the full model"
+    );
+    let stick = reshiki::models3d::Style::Stick;
+    for model in &mut app.tab.doc.models {
+        model.style = stick;
+    }
+    let first = atoms.iter().flatten().copied().next().unwrap();
+    let mut part = reshiki::models3d::Model3d::new(
+        &app.tab.doc,
+        vec![reshiki::models3d::Placed {
+            id: first,
+            xyz: [0.; 3],
+        }],
+        vec![],
+        Default::default(),
+    );
+    part.style = reshiki::models3d::Style::Wireframe;
+    app.tab.doc.models.insert(0, part);
+    send(
+        &mut app,
+        TsAction::Scan(Action::Done(serial, Ok(Arc::new(scan)))),
+    );
+    assert!(!app.error, "{}", app.status);
+    assert_previews_in_3d(&mut app, &atoms);
+    // The drawn full model plays, in its own style; the box opens with it.
+    assert_eq!(app.xtb_irc_model().map(|m| m.style), Some(stick));
+    assert_eq!(app.xtb_irc_view().map(|v| v.style), Some(stick));
+}
+
+#[test]
+fn a_two_to_two_scan_previews_in_3d() {
+    let (mut app, atoms) = two_to_two_scan();
+    assert_previews_in_3d(&mut app, &atoms);
+}
+
+/// Seeking a 2 → 2 preview shows that frame's elements and coordinates in
+/// scan order, and leaves the drawing, its Undo and its saved state alone.
+#[test]
+fn seeking_a_two_to_two_preview_shows_the_frame_and_leaves_the_drawing() {
+    let (mut app, _) = two_to_two_scan();
+    let doc = app.tab.doc.clone();
+    let (undo, dirty) = (app.tab.history.undo_frames().len(), app.tab.dirty());
+    send(&mut app, TsAction::IrcSeek(2));
+    assert!(!app.error, "{}", app.status);
+    let result = app.xtb_scan_for(doc.reactions[0].arrow).unwrap();
+    let frame = super::super::irc::saved(&result).unwrap().frame(2).unwrap();
+    let model = app.xtb_irc_model().expect("the preview model");
+    assert_eq!(
+        model.generated.as_ref().map(|g| g.elements.clone()),
+        Some(["C", "Cl", "H", "H", "H", "Br"].map(String::from).to_vec())
+    );
+    let shown = model.frame_positions();
+    assert_eq!(shown.len(), frame.positions_angstrom.len());
+    for (a, b) in shown.iter().zip(&frame.positions_angstrom) {
+        assert!(
+            a.iter()
+                .zip(b)
+                .all(|(a, b)| (f64::from(*a) - b).abs() < 1e-4),
+            "{a:?} != {b:?}"
+        );
+    }
+    assert!(app.tab.doc == doc, "the drawing is unchanged");
+    assert_eq!(app.tab.history.undo_frames().len(), undo);
+    assert_eq!(app.tab.dirty(), dirty);
+}
+
+/// Cl⁻ + CH₃Br → CH₃Cl + Br⁻ scanned on a flat drawing. The scan runs on both
+/// products, CH₃Cl's implicit hydrogens between its atoms and Br⁻.
+fn two_to_two_scan() -> (App, Vec<Option<u64>>) {
+    let (doc, arrow, _) = super::super::tests::sn2();
+    let products: Vec<u64> = doc.reactions[0]
+        .products
+        .iter()
+        .flat_map(|p| p.atoms.clone())
+        .collect();
+    let [c, cl, br] = [products[0], products[1], products[2]];
+    let atoms = vec![Some(c), Some(cl), None, None, None, Some(br)];
+    let numbers = vec![6, 17, 1, 1, 1, 35];
+    let at = |cl_z: f64, br_z: f64, h_z: f64| -> Vec<[f64; 3]> {
+        let h = |k: f64| {
+            let a = k * std::f64::consts::TAU / 3.;
+            [1.03 * a.cos(), 1.03 * a.sin(), h_z]
+        };
+        vec![[0.; 3], [0., 0., cl_z], h(0.), h(1.), h(2.), [0., 0., br_z]]
+    };
+    let (start, end) = (at(-3.6, 1.97, -0.36), at(-1.80, 3.6, 0.36));
+    let masses: Vec<f64> = numbers
+        .iter()
+        .map(|&z| reshiki::chemistry::ELEMENTS[usize::from(z)].average_mass_amu())
+        .collect();
+    let frame = reshiki::qcdata::Frame {
+        numbers: numbers.clone(),
+        positions_angstrom: end.clone(),
+        isotopes: vec![],
+        masses_amu: masses.clone(),
+        charge: -1,
+        multiplicity: 1,
+        drawing_atoms: vec![],
+    };
+    let launch = reshiki::science::Launch {
+        frame: Arc::new(frame),
+        atoms: atoms.clone(),
+        baseline: reshiki::science::baseline(&doc, &products),
+    };
+    let samples = 3;
+    let positions = (0..samples)
+        .flat_map(|k| {
+            let t = k as f64 / (samples - 1) as f64;
+            start
+                .iter()
+                .zip(&end)
+                .flat_map(move |(a, b)| (0..3).map(move |i| (1. - t) * a[i] + t * b[i]))
+        })
+        .collect();
+    let trajectory = Trajectory {
+        numbers,
+        isotopes: vec![],
+        masses_amu: masses,
+        charge: -1,
+        multiplicity: 1,
+        positions_angstrom: positions,
+        energies_hartree: vec![-1., -0.9, -1.1],
+        labels: vec![],
+        minimizer_energies_hartree: vec![],
+        cluster_sizes: vec![],
+        rmsd_to_best_angstrom: vec![],
+    };
+    let path = IrcPath {
+        arc_lengths_sqrt_amu_bohr: IrcPath::geometric_arc_lengths(&trajectory, 1).unwrap(),
+        trajectory,
+        neb_arc_lengths_sqrt_amu_bohr: vec![],
+        forming_distances_angstrom: vec![3.6, 2.7, 1.8],
+        product_projection_angstrom: None,
+        orbitals: Default::default(),
+        orbital_geometries: vec![],
+        ts_index: 1,
+        reached: [IrcEndpoint::Reactant, IrcEndpoint::Product],
+        completed: [true; 2],
+        relaxed_ends: None,
+    };
+    let frames: Vec<_> = [1, 0, 2].map(|k| path.frame(k).unwrap()).into();
+    let mapped = |id: u64| {
+        let atom = doc.atom(id).unwrap();
+        MappedAtom {
+            element: atom.element.clone(),
+            number: atom.map_num,
+        }
+    };
+    let metadata = TransitionStateRun {
+        independent_endpoints: None,
+        separated_reactants_hartree: None,
+        method: XtbMethod::Gfn2Xtb,
+        arrow: Some(arrow),
+        refined_from: None,
+        context: None,
+        free_energy: false,
+        endpoint_energies_hartree: Some([-1., -1.1]),
+        endpoint_thermo: None,
+        reached_positions_angstrom: vec![],
+        saddle_converged: false,
+        imaginary: 0,
+        imaginary_cm1: None,
+        climbing_image: 0,
+        mapping: TransitionStateMapping {
+            formed: vec![[mapped(cl), mapped(c)]],
+            broken: vec![[mapped(c), mapped(br)]],
+            hydrogen_moves: vec![],
+            automatic: false,
+        },
+        forming_bonds: vec![[1, 0]],
+        breaking_bonds: vec![[0, 5]],
+        diagnostics: vec![],
+        irc: Some(path),
+    };
+    let mut computed = reshiki_xtb_jobs::run::example_computed(-0.9, 1.);
+    computed.settings.charge = -1;
+    let mut result = computed
+        .to_calc_result(
+            &frames[0],
+            CalcTask::Energy,
+            &reshiki_xtb_jobs::run::example_engine(),
+            None,
+        )
+        .unwrap();
+    result.settings = Settings::Xtb(reshiki_xtb_jobs::wh::settings());
+    result.status = Status::Converged;
+    result.input_frame = Some(launch.frame.hash());
+    result.task = CalcTask::FormingBondScan;
+    result.endpoints = Some(reshiki::qcdata::Endpoints {
+        reactant: frames[1].hash(),
+        product: frames[2].hash(),
+    });
+    result.run = Some(RunSummary {
+        seconds: 1.,
+        scf_iterations: vec![],
+        finished: None,
+        search: None,
+        transition_state: Some(Box::new(metadata)),
+    });
+    let scan = Scan {
+        launch,
+        frames,
+        result,
+    };
+
+    let (mut app, _) = App::new();
+    app.tab.busy = false;
+    app.tab.doc = doc;
+    reselect_arrow(&mut app);
+    // The drawn arrow and map the scan ran for, as when Scan is clicked.
+    let identity = app.xtb_path_identity(arrow);
+    assert!(identity.is_some());
+    app.xtb_scan_store(&scan, identity);
+    assert!(!app.error, "{}", app.status);
+    (app, atoms)
 }

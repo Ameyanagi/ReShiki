@@ -248,7 +248,6 @@ impl App {
         };
         let result = shown.stored.result.clone();
         let key = (shown.stored.row, PATH);
-        let atom = shown.atoms.iter().flatten().next().copied();
         // Shown: the Path view of an IRC, in an open dock or inspector.
         let visible = self.tab.xtb.palette.view == crate::app::xtb::results::View::Path
             && self.xtb_profile(&result) == super::Profile::Irc
@@ -290,21 +289,37 @@ impl App {
                     kept: Arc::default(),
                 });
         }
-        // The view the drawing shows: the model the path used to play in.
-        let model = atom.and_then(|atom| {
-            self.tab
-                .doc
-                .models
-                .iter()
-                .find(|m| m.linked_atoms.contains(&atom))
-        });
+        let state = &self.tab.xtb.palette.irc_viewer;
+        let Some(frames) = state.frames.as_ref() else {
+            return;
+        };
+        // Until the box opens, it opens as the drawing shows the model the
+        // path plays in, holding every atom it ran on. A model of only some
+        // of them, such as one product of a scan, is not the path's, so the
+        // box opens as default.
+        let initial = match state.opening(key) {
+            Some(view) => Some(view),
+            None => frames.geometries.get(frames.ts).map(|g| {
+                let atoms = self
+                    .xtb_shown()
+                    .map(|s| s.atoms.to_vec())
+                    .unwrap_or_default();
+                let model = atoms.iter().flatten().next().and_then(|atom| {
+                    self.tab
+                        .doc
+                        .models
+                        .iter()
+                        .find(|m| m.linked_atoms.contains(atom) && m.frame_sources() == atoms)
+                });
+                initial_view(model, g)
+            }),
+        };
         let state = &mut self.tab.xtb.palette.irc_viewer;
-        let opening = state.opening(key);
         let Some(frames) = state.frames.as_mut() else {
             return;
         };
-        if let Some(g) = frames.geometries.get(frames.ts) {
-            frames.initial = opening.unwrap_or_else(|| initial_view(model, g));
+        if let Some(initial) = initial {
+            frames.initial = initial;
         }
         let initial = frames.initial;
         if visible {

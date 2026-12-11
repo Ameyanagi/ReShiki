@@ -1,7 +1,7 @@
 //! Woodward–Hoffmann forming-bond scans from the reaction review, shown on the Path tab.
 use crate::app::xtb::palette::Shown;
 use crate::app::{App, Message};
-use iced::widget::{column, text};
+use iced::widget::{column, row, text};
 use iced::{Element, Length};
 use reshiki::qcdata::{CalcResult, Task as CalcTask};
 use std::sync::Arc;
@@ -51,6 +51,31 @@ impl App {
                 shown.stale,
             )
             .unwrap_or_else(|| text("This path has no orbital diagram").size(12).into());
-        column![note, diagram].spacing(6).width(Length::Fill).into()
+        // The selected orbital along the path, in its own 3D box as on an
+        // IRC's Path tab: beside the diagram in a wide dock, else under it.
+        // Beside it, the box and its hint line fit in the plot's height, which
+        // leaves room under the diagram's controls.
+        let body = match self.xtb_irc_viewer() {
+            Some(viewer) => {
+                let wide = !inspector && self.canvas_column_width() >= 780.;
+                let model = super::irc::viewer::element(
+                    viewer,
+                    if wide {
+                        Length::Fixed(240.)
+                    } else {
+                        Length::Fill
+                    },
+                    if wide { (height - 24.).min(236.) } else { 200. },
+                    self.xtb_box_owner(0),
+                );
+                if wide {
+                    row![diagram, model].spacing(8).into()
+                } else {
+                    column![diagram, model].spacing(8).into()
+                }
+            }
+            None => diagram,
+        };
+        column![note, body].spacing(6).width(Length::Fill).into()
     }
 }
