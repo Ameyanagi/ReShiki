@@ -1167,9 +1167,18 @@ fn labeled_input<'a>(
     value: &'a str,
     on_input: impl Fn(String) -> Action + 'a,
 ) -> Element<'a, Action> {
+    labeled_input_with_hint(label, "", value, on_input)
+}
+
+fn labeled_input_with_hint<'a>(
+    label: &'static str,
+    hint: &str,
+    value: &str,
+    on_input: impl Fn(String) -> Action + 'a,
+) -> Element<'a, Action> {
     column![
         text(label).size(10.5).style(muted_text),
-        text_input("", value)
+        text_input(hint, value)
             .on_input(on_input)
             .style(crate::appearance::input_style)
             .size(11.5)

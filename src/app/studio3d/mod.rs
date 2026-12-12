@@ -632,7 +632,12 @@ impl Studio {
 
     fn restore_snapshot(&mut self, snap: StudioSnapshot) {
         let structure_changed = self.structure != snap.structure;
+        let periodicity_changed = self.structure.cell.is_some() != snap.structure.cell.is_some();
         self.structure = snap.structure;
+        if periodicity_changed {
+            self.compute.sync_for_structure(&self.structure);
+            self.input.sync_format(&self.structure);
+        }
         self.repeat = snap.repeat;
         self.copy_opacity = snap.copy_opacity;
         self.show_cell = snap.show_cell;
@@ -751,6 +756,10 @@ impl Studio {
     fn try_edit<T>(&mut self, edit: impl FnOnce(&mut Structure) -> Result<T, String>) -> Option<T> {
         let before = self.snapshot();
         match edit(&mut self.structure) {
+            Ok(_) if self.structure == before.structure => {
+                self.status = "No change".into();
+                None
+            }
             Ok(value) => {
                 self.record_undo(before, true, true);
                 Some(value)
@@ -801,13 +810,18 @@ impl Studio {
         self.cell_inputs = format_cell_inputs(self.structure.cell.as_ref());
     }
 
+    fn select_atom(&mut self, index: usize) {
+        self.selection = vec![index];
+        self.sync_selection_inputs();
+    }
+
     fn sync_selection_inputs(&mut self) {
         if self.selection.len() == 1
             && let Some(&idx) = self.selection.first()
             && let Some(atom) = self.structure.atoms.get(idx)
         {
             self.atom_coord_inputs = atom.xyz.map(format_atom_coord);
-            self.atom_magmom_input = format!("{:.1}", atom.magmom);
+            self.atom_magmom_input = atom.magmom.to_string();
             self.atom_isotope_input = atom.isotope.map_or_else(String::new, |m| m.to_string());
         }
         if self.selection.len() == 2
@@ -1770,6 +1784,7 @@ impl App {
                 studio.atom_table_fractional = is_periodic;
                 studio.sync_cell_inputs();
                 studio.input.sync_from_structure(&studio.structure);
+                studio.compute.sync_for_structure(&studio.structure);
                 studio.camera = Camera3d::for_structure(&studio.structure);
                 studio
                     .camera
@@ -2462,8 +2477,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                     let kind = studio.active_fragment;
                     studio.push_undo();
                     let new_idx = studio.structure.attach_fragment(Some(anchor), kind);
-                    studio.selection = vec![new_idx];
-                    studio.sync_selection_inputs();
+                    studio.select_atom(new_idx);
                     studio.status = format!("Attached {} fragment", kind.label());
                 }
             }
@@ -2549,6 +2563,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::SetAtomCharge(q) => {
+            let q = q.clamp(-4, 4);
             if studio.selection.len() == 1
                 && let Some(&idx) = studio.selection.first()
                 && studio
@@ -2559,9 +2574,8 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             {
                 studio.push_undo();
                 if let Some(atom) = studio.structure.atoms.get_mut(idx) {
-                    atom.charge = q.clamp(-4, 4);
+                    atom.charge = q;
                 }
-                studio.input.sync_from_structure(&studio.structure);
                 studio.status = format!("Set atom #{} charge to {q:+}", idx + 1);
             }
         }
@@ -2589,12 +2603,18 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                         .map(Some)
                 };
                 if let (Some(mag), Some(iso)) = (mag, iso) {
-                    studio.push_undo();
-                    if let Some(atom) = studio.structure.atoms.get_mut(idx) {
-                        atom.magmom = mag;
-                        atom.isotope = iso;
+                    if studio
+                        .try_edit(|s| {
+                            let atom = s.atoms.get_mut(idx).ok_or("Select an atom first")?;
+                            atom.magmom = mag;
+                            atom.isotope = iso;
+                            Ok(())
+                        })
+                        .is_some()
+                    {
+                        studio.status = format!("Updated spin/isotope on #{}", idx + 1);
                     }
-                    studio.status = format!("Updated spin/isotope on #{}", idx + 1);
+                    studio.atom_magmom_input = mag.to_string();
                 } else {
                     studio.status = "Enter finite spin (μB) and isotope mass".into();
                 }
@@ -2753,8 +2773,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::Viewport(ev) => handle_viewport_event(studio, ev),
         Action::SelectAtomFromList(idx) => {
             if idx < studio.structure.atoms.len() {
-                studio.selection = vec![idx];
-                studio.sync_selection_inputs();
+                studio.select_atom(idx);
             }
         }
         Action::SetAtomFilter(v) => studio.atom_filter = v,
@@ -2789,7 +2808,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 for ((coord, field), value) in
                     xyz.iter_mut().zip(&studio.atom_coord_inputs).zip([x, y, z])
                 {
-                    if *field != format_atom_coord(*coord) {
+                    if field.trim() != format_atom_coord(*coord) {
                         *coord = value;
                     }
                 }
@@ -2799,12 +2818,12 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                         return;
                     };
                     atom.xyz = xyz;
-                    studio.status = format!(
-                        "Moved {} #{} to ({x:.3}, {y:.3}, {z:.3}) Å",
-                        atom.element,
-                        idx + 1
-                    );
+                    let [x, y, z] = xyz.map(format_atom_coord);
+                    studio.status =
+                        format!("Moved {} #{} to ({x}, {y}, {z}) Å", atom.element, idx + 1);
                     studio.record_undo(before, true, true);
+                } else {
+                    studio.status = "Coordinates unchanged".into();
                 }
                 studio.sync_selection_inputs();
             } else {
@@ -2846,8 +2865,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                     Ok(h_idx) => {
                         studio.push_undo();
                         studio.structure = next;
-                        studio.selection = vec![index];
-                        studio.sync_selection_inputs();
+                        studio.select_atom(index);
                         studio.status = format!(
                             "Added H #{} to {} #{}",
                             h_idx + 1,
@@ -3077,20 +3095,28 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             studio.pending_slider_constraint = None;
         }
         Action::SetSelectedBond(order) => {
-            if studio.selection.len() == 2
-                && let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
+            if let [a, b] = studio.selection[..]
+                && studio
+                    .try_edit(|s| {
+                        s.set_bond_order(a, b, order)
+                            .then_some(())
+                            .ok_or_else(|| "Bond order unchanged".into())
+                    })
+                    .is_some()
             {
-                studio.push_undo();
-                studio.structure.set_bond_order(a, b, order);
                 studio.status = format!("Set bond #{}-#{} order to {order}", a + 1, b + 1);
             }
         }
         Action::RemoveSelectedBond => {
-            if studio.selection.len() == 2
-                && let (Some(&a), Some(&b)) = (studio.selection.first(), studio.selection.get(1))
+            if let [a, b] = studio.selection[..]
+                && studio
+                    .try_edit(|s| {
+                        s.remove_bond(a, b)
+                            .then_some(())
+                            .ok_or_else(|| "No bond to remove".into())
+                    })
+                    .is_some()
             {
-                studio.push_undo();
-                studio.structure.remove_bond(a, b);
                 studio.status = format!("Removed bond #{}-#{}", a + 1, b + 1);
             }
         }
@@ -3107,34 +3133,49 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::AddHydrogens => {
-            studio.push_undo();
-            let added = studio.structure.add_hydrogens();
-            studio.compute_result = None;
-            studio.status = format!("Added {} hydrogen", plural(added, "atom", "atoms"));
+            if let Some(added) = studio.try_edit(|s| Ok(s.add_hydrogens())) {
+                studio.status =
+                    format!("Added {}", plural(added, "hydrogen atom", "hydrogen atoms"));
+            }
         }
         Action::RemoveHydrogens => {
-            studio.push_undo();
-            let removed = studio.structure.remove_hydrogens();
-            studio.selection.clear();
-            studio.compute_result = None;
-            studio.status = format!("Removed {} hydrogen", plural(removed, "atom", "atoms"));
+            if let Some(removed) = studio.try_edit(|s| Ok(s.remove_hydrogens())) {
+                studio.selection.clear();
+                studio.bond_anchor = None;
+                studio.status = format!(
+                    "Removed {}",
+                    plural(removed, "hydrogen atom", "hydrogen atoms")
+                );
+            }
         }
         Action::DetectBonds => {
-            studio.push_undo();
-            studio.structure.detect_bonds();
-            studio.status = format!(
-                "Detected {}",
-                plural(studio.structure.bonds.len(), "bond", "bonds")
-            );
+            if studio
+                .try_edit(|s| {
+                    s.detect_bonds();
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.status = format!(
+                    "Detected {}",
+                    plural(studio.structure.total_bond_count(), "bond", "bonds")
+                );
+            }
         }
         Action::CenterStructure => {
-            studio.push_undo();
-            studio.structure.center_in_cell_or_origin();
-            studio.sync_selection_inputs();
+            if studio
+                .try_edit(|s| {
+                    s.center_in_cell_or_origin();
+                    Ok(())
+                })
+                .is_some()
+            {
+                studio.sync_selection_inputs();
+                studio.status = "Centered structure".into();
+            }
             studio
                 .camera
                 .fit(&studio.structure, studio.repeat, studio.viewport_size);
-            studio.status = "Centered structure".into();
         }
         Action::LoadPreset(preset) => {
             studio.push_undo();
@@ -3169,6 +3210,9 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             studio.status = format!("Loaded {}", preset.label());
         }
         Action::SetPeriodic(enabled) => {
+            if enabled == studio.structure.cell.is_some() {
+                return;
+            }
             studio.push_undo();
             if enabled {
                 studio.structure.enable_default_cell();
@@ -3188,7 +3232,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
             studio.sync_selection_inputs();
             studio.sync_cell_inputs();
-            studio.input.sync_from_structure(&studio.structure);
+            studio.input.sync_format(&studio.structure);
             studio.compute.sync_for_structure(&studio.structure);
             studio
                 .camera
@@ -3391,11 +3435,16 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::SetInterfaceTopPreset(preset) => studio.interface_top_preset = preset,
         Action::SetInterfaceGap(v) => studio.interface_gap_input = v,
         Action::BuildInterfaceSlab => {
-            let gap = studio
+            let Some(gap) = studio
                 .interface_gap_input
                 .trim()
                 .parse::<f64>()
-                .unwrap_or(2.6);
+                .ok()
+                .filter(|v| (1.2..=6.0).contains(v))
+            else {
+                studio.status = "Enter an interface gap from 1.2 to 6 Å".into();
+                return;
+            };
             match studio
                 .structure
                 .build_interface_with(studio.interface_top_preset, gap)
@@ -3408,7 +3457,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                     studio.show_adsorption_sites = false;
                     studio.sync_cell_inputs();
                     studio.compute.sync_for_structure(&studio.structure);
-                    studio.input.sync_from_structure(&studio.structure);
+                    studio.input.sync_format(&studio.structure);
                     studio
                         .camera
                         .fit(&studio.structure, studio.repeat, studio.viewport_size);
@@ -3463,17 +3512,20 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::SetDopeTo(v) => studio.dope_to_input = v,
         Action::SetDopeCount(v) => studio.dope_count_input = v,
         Action::ApplyDoping => {
-            let count = studio
+            let Some(count) = studio
                 .dope_count_input
                 .trim()
                 .parse::<usize>()
-                .unwrap_or(1)
-                .max(1);
+                .ok()
+                .filter(|v| *v > 0)
+            else {
+                studio.status = "Enter a positive whole number for the dopant count".into();
+                return;
+            };
             let from = studio.dope_from_input.clone();
             let to = studio.dope_to_input.clone();
 
             if let Some(n) = studio.try_edit(|s| s.substitute_doping(&from, &to, count)) {
-                studio.input.sync_from_structure(&studio.structure);
                 studio.status = format!("Substituted {n} {from} → {to}");
             }
         }
@@ -3482,7 +3534,6 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
 
             if let Some(idx) = studio.try_edit(|s| s.create_vacancy(&el)) {
                 studio.selection.clear();
-                studio.input.sync_from_structure(&studio.structure);
                 studio.status = format!("Created {el} vacancy (removed #{})", idx + 1);
             }
         }
@@ -3491,26 +3542,29 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             let el = studio.interstitial_element_input.clone();
 
             if let Some(idx) = studio.try_edit(|s| s.insert_interstitial(&el)) {
-                studio.selection = vec![idx];
-                studio.sync_selection_inputs();
-                studio.input.sync_from_structure(&studio.structure);
+                studio.select_atom(idx);
                 studio.status = format!("Inserted interstitial {el} (#{})", idx + 1);
             }
         }
         Action::SetSolventKind(kind) => studio.solvent_kind = kind,
         Action::SetSolventCount(v) => studio.solvent_count_input = v,
         Action::PackSolvent => {
-            let count = studio
+            let Some(count) = studio
                 .solvent_count_input
                 .trim()
                 .parse::<usize>()
-                .unwrap_or(6)
-                .clamp(1, 64);
+                .ok()
+                .filter(|v| (1..=64).contains(v))
+            else {
+                studio.status = "Enter a solvent count from 1 to 64".into();
+                return;
+            };
             let kind = studio.solvent_kind;
             if let Some(placed) = studio.try_edit(|s| s.pack_solvent(kind, count)) {
                 studio.sync_selection_inputs();
                 studio.sync_cell_inputs();
-                studio.input.sync_from_structure(&studio.structure);
+                studio.input.sync_format(&studio.structure);
+                studio.compute.sync_for_structure(&studio.structure);
                 studio
                     .camera
                     .fit(&studio.structure, studio.repeat, studio.viewport_size);
@@ -3739,8 +3793,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                 && idx < studio.structure.atoms.len()
                 && !studio.selection.contains(&idx)
             {
-                studio.selection = vec![idx];
-                studio.sync_selection_inputs();
+                studio.select_atom(idx);
             }
             studio.context_menu = Some(ContextMenuState { pos });
         }
@@ -3767,7 +3820,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
         ViewportEvent::BeginAtomDrag { index } => {
             studio.dragging_snapshot = Some(studio.snapshot());
             if !studio.selection.contains(&index) {
-                studio.selection = vec![index];
+                studio.select_atom(index);
             }
         }
         ViewportEvent::DragAtom { index, delta_world } => {
@@ -3799,9 +3852,8 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
         ViewportEvent::EndAtomDrag => {
             if let Some(before) = studio.dragging_snapshot.take() {
                 if before.structure != studio.structure {
-                    studio.undo_stack.push(before);
-                    studio.redo_stack.clear();
-                    studio.allocate_state_id(true);
+                    // DragAtom already invalidated calculations while moving.
+                    studio.record_undo(before, true, false);
                     studio.status = format!(
                         "Moved {} in 3D",
                         plural(studio.selection.len().max(1), "atom", "atoms")
@@ -3895,8 +3947,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                         Ok(h_idx) => {
                             studio.push_undo();
                             studio.structure = next;
-                            studio.selection = vec![index];
-                            studio.sync_selection_inputs();
+                            studio.select_atom(index);
                             studio.status = format!(
                                 "Added H #{} to {} #{}",
                                 h_idx + 1,
@@ -3944,8 +3995,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                         Ok(new_idx) => {
                             studio.push_undo();
                             studio.structure = next;
-                            studio.selection = vec![new_idx];
-                            studio.sync_selection_inputs();
+                            studio.select_atom(new_idx);
                             studio.status = desc;
                         }
                         Err(err) => {
@@ -3958,8 +4008,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                 studio.push_undo();
                 let kind = studio.active_fragment;
                 let new_idx = studio.structure.attach_fragment(Some(index), kind);
-                studio.selection = vec![new_idx];
-                studio.sync_selection_inputs();
+                studio.select_atom(new_idx);
                 studio.status = format!("Attached {} fragment", kind.label());
             }
             Tool::Bond => {
@@ -3972,7 +4021,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                     }
                 } else {
                     studio.bond_anchor = Some(index);
-                    studio.selection = vec![index];
+                    studio.select_atom(index);
                     studio.status = format!("Bond from #{} — click a second atom", index + 1);
                 }
             }
@@ -4076,8 +4125,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                     Ok(new_idx) => {
                         studio.push_undo();
                         studio.structure = next;
-                        studio.selection = vec![new_idx];
-                        studio.sync_selection_inputs();
+                        studio.select_atom(new_idx);
                         studio.status = desc;
                     }
                     Err(err) => {
@@ -4091,8 +4139,7 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                 let new_idx = studio
                     .structure
                     .attach_fragment_at(snap_anchor, world, kind);
-                studio.selection = vec![new_idx];
-                studio.sync_selection_inputs();
+                studio.select_atom(new_idx);
                 studio.status = format!("Placed {} fragment", kind.label());
             }
             _ => {

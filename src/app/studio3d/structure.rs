@@ -1311,17 +1311,21 @@ impl Structure {
         self.atoms.iter().map(|a| i32::from(a.charge)).sum()
     }
 
-    pub(super) fn total_electrons(&self) -> i32 {
-        let z_sum: i32 = self
+    pub(super) fn electrons_at_charge(&self, charge: i32) -> i64 {
+        let z_sum: i64 = self
             .atoms
             .iter()
-            .map(|a| i32::from(element_info(&a.element).0))
+            .map(|a| i64::from(element_info(&a.element).0))
             .sum();
-        z_sum - self.total_charge()
+        z_sum - i64::from(charge)
     }
 
     pub(super) fn recommended_multiplicity(&self) -> u32 {
-        if self.total_electrons() % 2 == 0 {
+        self.multiplicity_at_charge(self.total_charge())
+    }
+
+    pub(super) fn multiplicity_at_charge(&self, charge: i32) -> u32 {
+        if self.electrons_at_charge(charge) % 2 == 0 {
             1
         } else {
             2
@@ -1471,11 +1475,12 @@ impl Structure {
     }
 
     pub(super) fn cycle_bond_order(&mut self, a: usize, b: usize) -> u8 {
-        self.edit_bond(a, b, |order| order % 3 + 1)
+        self.edit_bond(a, b, |order| order % 3 + 1).1
     }
 
-    pub(super) fn set_bond_order(&mut self, a: usize, b: usize, order: u8) {
-        self.edit_bond(a, b, |_| order.clamp(1, 3));
+    pub(super) fn set_bond_order(&mut self, a: usize, b: usize, order: u8) -> bool {
+        let (old, new) = self.edit_bond(a, b, |_| order.clamp(1, 3));
+        old != new
     }
 
     #[cfg(test)]
@@ -1489,8 +1494,8 @@ impl Structure {
         });
     }
 
-    pub(super) fn remove_bond(&mut self, a: usize, b: usize) {
-        self.edit_bond(a, b, |_| 0);
+    pub(super) fn remove_bond(&mut self, a: usize, b: usize) -> bool {
+        self.edit_bond(a, b, |_| 0).0 != 0
     }
 
     pub(super) fn delete_atoms(&mut self, indices: &[usize]) {

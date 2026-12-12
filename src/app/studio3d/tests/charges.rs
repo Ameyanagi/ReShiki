@@ -165,3 +165,54 @@ fn isotope_labels_survive_both_import_paths_and_linked_edits() {
     assert_eq!(app.tab.doc.atom(c).unwrap().isotope, 13);
     assert_eq!(app.tab.doc.atom(o).unwrap().isotope, 0);
 }
+
+#[test]
+fn molecular_exports_follow_charge_edits_undo_redo_and_overrides() {
+    use super::super::{InputField, handle_studio_local_action};
+    use super::{InputFormat, Preset, Structure, Studio, generate_files};
+
+    let mut tab = Studio::new(None, Structure::preset(Preset::Ethanol), None, None, [1; 3]);
+    let check = |tab: &mut Studio, charge: i32, mult: u32| {
+        for (format, expected) in [
+            (InputFormat::Gaussian, format!("\n{charge} {mult}\n")),
+            (InputFormat::Orca, format!("* xyz {charge} {mult}\n")),
+            (InputFormat::Gamess, format!("ICHARG={charge} MULT={mult} ")),
+        ] {
+            handle_studio_local_action(tab, Action::SetInputFormat(format));
+            let files = generate_files(&tab.structure, &tab.input, &tab.compute).unwrap();
+            assert!(
+                files[0].text.contains(&expected),
+                "expected {expected:?} in {}",
+                files[0].text
+            );
+        }
+    };
+    check(&mut tab, 0, 1);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
+    handle_studio_local_action(&mut tab, Action::SetAtomCharge(1));
+    check(&mut tab, 1, 2);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    check(&mut tab, 0, 1);
+    handle_studio_local_action(&mut tab, Action::Redo);
+    check(&mut tab, 1, 2);
+    handle_studio_local_action(&mut tab, Action::InputField(InputField::Charge, "0".into()));
+    check(&mut tab, 0, 1);
+    handle_studio_local_action(
+        &mut tab,
+        Action::InputField(InputField::Multiplicity, "3".into()),
+    );
+    handle_studio_local_action(&mut tab, Action::Undo);
+    check(&mut tab, 0, 3);
+    handle_studio_local_action(&mut tab, Action::Redo);
+    check(&mut tab, 0, 3);
+    for field in [InputField::Charge, InputField::Multiplicity] {
+        handle_studio_local_action(&mut tab, Action::InputField(field, String::new()));
+    }
+    check(&mut tab, 1, 2);
+    for (field, invalid) in [(InputField::Charge, "+"), (InputField::Multiplicity, "0")] {
+        handle_studio_local_action(&mut tab, Action::InputField(field, invalid.into()));
+        assert!(generate_files(&tab.structure, &tab.input, &tab.compute).is_err());
+        handle_studio_local_action(&mut tab, Action::LoadPreset(Preset::Ethanol));
+        check(&mut tab, 0, 1);
+    }
+}

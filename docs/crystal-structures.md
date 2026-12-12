@@ -173,7 +173,14 @@ open with 50% probability, Molecule only off and Include solvent on.
 Choose **Open in ReShiki 3D…** on a model to edit it in a linked tab.
 **Apply cell** keeps fractional positions and bond orders. In Build,
 editing one Cartesian coordinate preserves the full precision of the
-other two.
+other two. Reapplying the same bond order, wrapping a cell whose atoms
+are already inside or adding hydrogens to a saturated molecule keeps
+Redo, results and running calculations intact.
+
+Enter an interface gap of 1.2 to 6 Å and a solvent count of 1 to 64
+molecules. For doping, choose a positive count no greater than the
+number of atoms of the element being replaced. Studio reports invalid
+values before changing the structure.
 
 For **Cleave (hkl) slab**, enter three integer Miller indices with at
 least one nonzero value, 1 to 12 layers and 4 to 30 Å of vacuum.
@@ -298,6 +305,14 @@ Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
 
 ### Exporting a calculation
+
+For Gaussian, ORCA and GAMESS, leave **Charge** and **Multiplicity**
+blank for **Auto**. Studio sums the current formal charges and suggests
+a singlet for an even electron count or a doublet for an odd count.
+Check the spin state before running the calculation. If you enter a
+charge, Auto uses that charge to suggest the multiplicity. Explicit
+values survive edits, Undo and Redo. Clear a field to restore Auto.
+Opening a file or loading a preset resets both fields to Auto.
 
 VASP and Quantum ESPRESSO (QE) inputs keep frozen atom flags. Studio blocks
 optimizations and dynamics exports that would lose internal coordinate

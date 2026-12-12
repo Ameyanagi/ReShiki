@@ -1203,6 +1203,57 @@ fn new_3d_tab_starts_empty_and_context_menu_does_not_mutate_atoms() {
     assert!(app.tab.studio3d.as_ref().unwrap().context_menu.is_none());
 }
 
+fn check_single_atom_pick(tool: super::Tool, events: &[super::ViewportEvent]) {
+    use super::{Action, handle_studio_local_action};
+
+    let mut structure = Structure::empty();
+    structure.add_atom("C", [0.; 3], None);
+    let [x, y, z] = [1.235678, 0.7, -0.365432];
+    structure.add_atom("C", [x, y, z], None);
+    structure.atoms[1].isotope = Some(13);
+    structure.atoms[1].magmom = 1.5;
+    let mut tab = Studio::new(None, structure, None, None, [1; 3]);
+    handle_studio_local_action(&mut tab, Action::SelectAtomFromList(0));
+    handle_studio_local_action(&mut tab, Action::SetTool(tool));
+    for event in events {
+        handle_studio_local_action(&mut tab, Action::Viewport(event.clone()));
+    }
+    assert_eq!(tab.selection, [1]);
+    assert_eq!(tab.atom_isotope_input, "13");
+    assert_eq!(tab.atom_magmom_input, "1.5");
+    assert!(!tab.can_undo());
+    handle_studio_local_action(&mut tab, Action::SetAtomCoord(1, "2".into()));
+    handle_studio_local_action(&mut tab, Action::ApplyAtomCoords);
+    assert_eq!(tab.structure.atoms[1].xyz, [x, 2., z]);
+    assert_eq!(tab.structure.atoms[0].xyz, [0.; 3]);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure.atoms[1].xyz, [x, y, z]);
+    assert!(!tab.can_undo());
+}
+
+#[test]
+fn bond_anchor_refreshes_the_selected_atom_fields() {
+    check_single_atom_pick(
+        super::Tool::Bond,
+        &[super::ViewportEvent::ClickAtom {
+            index: 1,
+            additive: false,
+            alt: false,
+        }],
+    );
+}
+
+#[test]
+fn move_click_without_drag_refreshes_the_selected_atom_fields() {
+    check_single_atom_pick(
+        super::Tool::Move,
+        &[
+            super::ViewportEvent::BeginAtomDrag { index: 1 },
+            super::ViewportEvent::EndAtomDrag,
+        ],
+    );
+}
+
 #[test]
 fn box_and_lasso_selection_region_and_shortcuts_work() {
     use iced::Point;

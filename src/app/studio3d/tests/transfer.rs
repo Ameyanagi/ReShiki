@@ -380,3 +380,50 @@ fn large_crystal_keeps_explicit_images_across_frame_reordering_and_atom_deletion
     let (_, remaining) = s.drawing_bonds(s.cell, |_, atom| atom.xyz, |i| s.atoms[i].source);
     assert_eq!(remaining, edges[1..]);
 }
+
+#[test]
+fn periodic_import_and_history_switch_models_and_input_formats() {
+    use super::super::compute::MlipModel;
+    use super::{InputFormat, Studio};
+    let salt = Studio::new(None, Structure::preset(Preset::NaCl), None, None, [1; 3]);
+    let text = StudioDocument::from_studio(&salt).to_json_pretty().unwrap();
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let _ = app.studio3d_action(Action::LoadPreset(Preset::Ethanol));
+    let _ = app.studio3d_action(Action::SetMlipModel(MlipModel::OrbMolV2Fp16));
+    let name = "salt.rsk3d.json";
+    for (action, periodic) in [
+        (
+            Action::ImportedFile(app.tab.id, Ok(Some((name.into(), name.into(), text)))),
+            true,
+        ),
+        (Action::SetPeriodic(false), false),
+        (Action::Undo, true),
+        (Action::Redo, false),
+    ] {
+        let _ = app.studio3d_action(action);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(
+            studio.structure.cell.is_some(),
+            periodic,
+            "{}",
+            studio.status
+        );
+        assert_eq!(
+            studio.compute.mlip_model,
+            if periodic {
+                studio.compute.periodic_mlip_model
+            } else {
+                MlipModel::OrbMolV2Fp16
+            }
+        );
+        assert_eq!(
+            studio.input.format,
+            if periodic {
+                InputFormat::Vasp
+            } else {
+                InputFormat::Gaussian
+            }
+        );
+    }
+}

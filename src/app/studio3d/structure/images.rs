@@ -147,6 +147,9 @@ impl Structure {
             wrapped.push(cell.cartesian(sub3(frac, shift).map(|f| f.max(0.))));
             shifts.push(shift);
         }
+        if old == cell && shifts.iter().all(|&shift| shift == [0.; 3]) {
+            return Ok(());
+        }
         if self.crossings.is_some() {
             let (direct, crossings) = self.shifted_bonds(|bond, image| {
                 let offset = cell.fractional(old.cartesian(image))?;
@@ -243,12 +246,18 @@ impl Structure {
             .map(|n| n.round() as i8)
     }
 
-    /// A zero order means the edge is absent. Selection can be reversed,
-    /// but the image is always the translation from the first site to the second.
-    pub(super) fn edit_bond(&mut self, a: usize, b: usize, update: impl FnOnce(u8) -> u8) -> u8 {
+    /// Return the previous and new orders, with zero for an absent edge.
+    /// Selection can be reversed, but the image always translates the first
+    /// site to the second.
+    pub(super) fn edit_bond(
+        &mut self,
+        a: usize,
+        b: usize,
+        update: impl FnOnce(u8) -> u8,
+    ) -> (u8, u8) {
         let (a, b) = (a.min(b), a.max(b));
         if a == b || b >= self.atoms.len() {
-            return 1;
+            return (0, 0);
         }
         self.store_periodic_bonds();
         let direct = self.bonds.iter_mut().find(|bond| bond.connects(a, b));
@@ -279,13 +288,14 @@ impl Structure {
                 }
             }
             if let Some((i, edge)) = crossing {
-                let order = update(edge.order);
+                let old = edge.order;
+                let order = update(old);
                 if order == 0 {
                     edges.remove(i);
                 } else {
                     edge.order = order;
                 }
-                return order;
+                return (old, order);
             }
             if direct.is_none() {
                 let image = Self::nearest_image(cell, left.xyz, right.xyz);
@@ -294,23 +304,24 @@ impl Structure {
                     if order != 0 {
                         edges.push(ImageBond { a, b, image, order });
                     }
-                    return order;
+                    return (0, order);
                 }
             }
         }
         if let Some(bond) = direct {
-            let order = update(bond.order);
+            let old = bond.order;
+            let order = update(old);
             *bond = Bond3 { a, b, order };
             if order == 0 {
                 self.bonds.retain(|edge| edge.order != 0);
             }
-            return order;
+            return (old, order);
         }
         let order = update(0);
         if order != 0 {
             self.bonds.push(Bond3 { a, b, order });
         }
-        order
+        (0, order)
     }
 
     fn inferred_bonds(

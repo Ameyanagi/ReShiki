@@ -3,7 +3,8 @@ use super::super::compute::ComputeTask;
 use super::super::input::{InputFormat, generate_files, vasp_potcar_order};
 use super::super::{Action, InputField, Studio};
 use super::{
-    code_surface, labeled_input, notice_surface, section_card, segmented_pair_fill, slim_scrollbar,
+    code_surface, labeled_input, labeled_input_with_hint, notice_surface, section_card,
+    segmented_pair_fill, slim_scrollbar,
 };
 use crate::app::workspace::{error_text, muted_text, segment, segment_track};
 use crate::appearance::{primary, secondary};
@@ -162,12 +163,18 @@ pub(super) fn input_page(studio: &Studio) -> Element<'_, Action> {
                 ]
                 .spacing(6),
             );
+            let mult_hint = inp
+                .electronic_state(&studio.structure)
+                .map_or_else(|_| "Auto".to_owned(), |(_, mult)| format!("Auto ({mult})"));
             cfg_col = cfg_col.push(
                 row![
-                    labeled_input("Charge", &inp.charge, |v| {
-                        Action::InputField(InputField::Charge, v)
-                    }),
-                    labeled_input("Multiplicity", &inp.multiplicity, |v| {
+                    labeled_input_with_hint(
+                        "Charge",
+                        &format!("Auto ({})", studio.structure.total_charge()),
+                        &inp.charge,
+                        |v| { Action::InputField(InputField::Charge, v) }
+                    ),
+                    labeled_input_with_hint("Multiplicity", &mult_hint, &inp.multiplicity, |v| {
                         Action::InputField(InputField::Multiplicity, v)
                     }),
                 ]

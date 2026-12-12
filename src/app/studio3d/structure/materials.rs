@@ -412,7 +412,7 @@ impl Structure {
             &bottom_atoms,
             top_cell.vectors,
             &top_atoms,
-            gap_ang.clamp(1.2, 6.0),
+            gap_ang,
             12.0,
             3,
             8.0,
@@ -483,13 +483,18 @@ impl Structure {
         if candidates.is_empty() {
             return Err(format!("No `{from_clean}` atoms in structure"));
         }
-        let target = count.clamp(1, candidates.len());
+        if count > candidates.len() {
+            return Err(format!(
+                "Only {} {from_clean} sites are available for doping",
+                candidates.len()
+            ));
+        }
         // Greedy farthest-point selection so dopants distribute evenly across the cell.
-        let mut chosen = Vec::with_capacity(target);
+        let mut chosen = Vec::with_capacity(count);
         if let Some(&first) = candidates.first() {
             chosen.push(first);
         }
-        while chosen.len() < target {
+        while chosen.len() < count {
             let next = candidates
                 .iter()
                 .copied()
@@ -643,8 +648,7 @@ impl Structure {
             ),
         };
         let n_per_mol = template.0.len();
-        let target = count.clamp(1, 64);
-        if self.atoms.len() + target * n_per_mol > MAX_STUDIO_ATOMS {
+        if self.atoms.len() + count * n_per_mol > MAX_STUDIO_ATOMS {
             return Err(format!(
                 "Packing exceeds the {MAX_STUDIO_ATOMS}-atom limit."
             ));
@@ -662,9 +666,9 @@ impl Structure {
         };
 
         let mut placed = 0_usize;
-        let max_trials = target * 40;
+        let max_trials = count * 40;
         for trial in 1..=max_trials {
-            if placed >= target {
+            if placed >= count {
                 break;
             }
             let frac = [halton(trial, 2), halton(trial, 3), halton(trial, 5)];

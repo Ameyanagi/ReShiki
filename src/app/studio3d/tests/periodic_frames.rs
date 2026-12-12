@@ -706,3 +706,115 @@ fn incomplete_slab_fields_do_not_substitute_a_different_cut() {
     handle_studio_local_action(&mut tab, Action::Undo);
     assert_eq!(tab.structure, original);
 }
+
+#[test]
+fn unchanged_bond_hydrogen_and_wrap_actions_keep_redo_and_active_jobs() {
+    use super::Preset;
+    let mut saturated = Structure::preset(Preset::Ethanol);
+    saturated.detect_bonds();
+    let mut periodic = Structure::empty();
+    periodic.cell = Lattice::from_parameters(7., 8., 9., 90., 90., 103.);
+    periodic.add_atom("C", [1.2345678, 0.654321, 1.23], None);
+    periodic.add_atom("C", [2.6, 0.654321, 1.23], Some(0));
+    // Editing an inferred bond can materialize image offsets even if the order is unchanged.
+    periodic.detect_bonds();
+    for (s, actions) in [
+        (
+            saturated,
+            vec![
+                Action::AddHydrogens,
+                Action::DetectBonds,
+                Action::SetSelectedBond(1),
+            ],
+        ),
+        (
+            periodic,
+            vec![
+                Action::WrapToCell,
+                Action::RemoveHydrogens,
+                Action::SetSelectedBond(1),
+            ],
+        ),
+    ] {
+        let mut tab = super::Studio::new(None, s.clone(), None, None, [1; 3]);
+        handle_studio_local_action(&mut tab, Action::CenterStructure);
+        handle_studio_local_action(&mut tab, Action::Undo);
+        tab.selection = vec![0, 1];
+        tab.compute_running = true;
+        for action in actions {
+            handle_studio_local_action(&mut tab, action);
+            assert!(
+                tab.compute_running && tab.can_redo() && !tab.can_undo(),
+                "{}",
+                tab.status
+            );
+            assert_eq!(tab.structure, s);
+            assert_eq!(tab.selection, [0, 1]);
+        }
+        handle_studio_local_action(&mut tab, Action::RemoveSelectedBond);
+        assert!(tab.can_undo() && !tab.can_redo() && !tab.compute_running);
+        tab.compute_running = true;
+        handle_studio_local_action(&mut tab, Action::RemoveSelectedBond);
+        assert!(tab.compute_running);
+        handle_studio_local_action(&mut tab, Action::Undo);
+        assert_eq!(tab.structure, s);
+    }
+}
+
+#[test]
+fn invalid_counts_and_interface_gaps_never_apply_a_substitute_value() {
+    use super::{Preset, Studio};
+    let original = Structure::preset(Preset::Pt111Slab);
+    let mut tab = Studio::new(None, original.clone(), None, None, [1; 3]);
+    tab.dope_from_input = "Pt".into();
+    tab.dope_to_input = "Ni".into();
+    tab.interface_top_preset = Preset::Pt111Slab;
+    tab.compute_running = true;
+    for (field, action, message) in [
+        (
+            Action::SetDopeCount("".into()),
+            Action::ApplyDoping,
+            "dopant",
+        ),
+        (
+            Action::SetDopeCount("0".into()),
+            Action::ApplyDoping,
+            "dopant",
+        ),
+        (Action::SetDopeCount("13".into()), Action::ApplyDoping, "Pt"),
+        (
+            Action::SetSolventCount("six".into()),
+            Action::PackSolvent,
+            "solvent",
+        ),
+        (
+            Action::SetSolventCount("65".into()),
+            Action::PackSolvent,
+            "solvent",
+        ),
+        (
+            Action::SetInterfaceGap("".into()),
+            Action::BuildInterfaceSlab,
+            "gap",
+        ),
+        (
+            Action::SetInterfaceGap("NaN".into()),
+            Action::BuildInterfaceSlab,
+            "gap",
+        ),
+        (
+            Action::SetInterfaceGap("7".into()),
+            Action::BuildInterfaceSlab,
+            "gap",
+        ),
+    ] {
+        handle_studio_local_action(&mut tab, field);
+        handle_studio_local_action(&mut tab, action);
+        assert!(
+            tab.compute_running && !tab.can_undo() && tab.status.contains(message),
+            "{}",
+            tab.status
+        );
+        assert_eq!(tab.structure, original);
+    }
+}

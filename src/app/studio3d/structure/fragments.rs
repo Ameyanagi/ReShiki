@@ -1013,7 +1013,6 @@ impl Structure {
     }
 
     pub(in super::super) fn add_hydrogens(&mut self) -> usize {
-        self.display_formula = None;
         let orig_len = self.atoms.len();
         let mut added = 0usize;
         for i in 0..orig_len {

@@ -93,8 +93,8 @@ impl Default for InputConfig {
             qc_job: QcJob::OptFreq,
             method: "B3LYP".into(),
             basis: "6-311+G(d,p)".into(),
-            charge: "0".into(),
-            multiplicity: "1".into(),
+            charge: String::new(),
+            multiplicity: String::new(),
             kspacing: "0.25".into(),
             encut_ev: "520".into(),
             direct_coords: true,
@@ -113,8 +113,12 @@ impl InputConfig {
     }
 
     pub(super) fn sync_from_structure(&mut self, structure: &Structure) {
-        self.charge = structure.total_charge().to_string();
-        self.multiplicity = structure.recommended_multiplicity().to_string();
+        self.charge.clear();
+        self.multiplicity.clear();
+        self.sync_format(structure);
+    }
+
+    pub(super) fn sync_format(&mut self, structure: &Structure) {
         if structure.cell.is_some()
             && !self.format.is_periodic_code()
             && self.format != InputFormat::AseMlip
@@ -128,32 +132,33 @@ impl InputConfig {
         }
     }
 
-    pub(super) fn parsed_charge(&self, structure: &Structure) -> i32 {
-        self.charge
-            .trim()
-            .parse::<i32>()
-            .unwrap_or_else(|_| structure.total_charge())
-    }
-
-    pub(super) fn parsed_mult(&self, structure: &Structure) -> u32 {
-        self.multiplicity
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|&m| m >= 1)
-            .unwrap_or_else(|| structure.recommended_multiplicity())
+    // Store only explicit overrides. Derived values follow the current geometry
+    // even when Undo or Redo restores a different set of atoms or charges.
+    pub(super) fn electronic_state(
+        &self,
+        structure: &Structure,
+    ) -> Result<(i32, u32), &'static str> {
+        let charge = match self.charge.trim() {
+            "" => structure.total_charge(),
+            value => value
+                .parse()
+                .map_err(|_| "Enter an integer charge or clear it for Auto.")?,
+        };
+        let mult = match self.multiplicity.trim() {
+            "" => structure.multiplicity_at_charge(charge),
+            value => value
+                .parse::<u32>()
+                .ok()
+                .filter(|&m| m > 0)
+                .ok_or("Enter a positive integer multiplicity or clear it for Auto.")?,
+        };
+        Ok((charge, mult))
     }
 
     /// Validate spin multiplicity against total electron count parity.
     pub(super) fn parity_warning(&self, structure: &Structure) -> Option<String> {
-        let charge = self.parsed_charge(structure);
-        let mult = self.parsed_mult(structure);
-        let z_sum: i32 = structure
-            .atoms
-            .iter()
-            .map(|a| i32::from(super::structure::element_info(&a.element).0))
-            .sum();
-        let electrons = z_sum - charge;
+        let (charge, mult) = self.electronic_state(structure).ok()?;
+        let electrons = structure.electrons_at_charge(charge);
         if electrons <= 0 {
             return Some(format!(
                 "Invalid electron count ({electrons}) for charge {charge:+}"
@@ -290,8 +295,14 @@ fn generate_qc_input(
         InputFormat::Xyz => QcProgram::Xyz,
         _ => QcProgram::Gaussian,
     };
-    let charge = input.parsed_charge(structure);
-    let multiplicity = input.parsed_mult(structure);
+    let (charge, multiplicity) = if input.format.is_molecular_qc() {
+        input.electronic_state(structure)?
+    } else {
+        (
+            structure.total_charge(),
+            structure.recommended_multiplicity(),
+        )
+    };
     let Some(frame) = structure.to_qc_frame(charge, multiplicity) else {
         return Err("Could not build a valid molecular frame for QC export.".into());
     };
