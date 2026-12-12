@@ -267,6 +267,30 @@ fn fcc100_has_four_fold_hollows_and_no_three_fold_ones() {
 }
 
 #[test]
+fn hollow_registry_uses_the_spacing_of_the_island_across_the_cell_face() {
+    let cell = [[24., 0., 0.], [0., 14., 0.], [0., 0., 20.]];
+    let dy = 2.88 / (2. * 3_f64.sqrt());
+    let positions = [
+        [10., 7., 4.],
+        [12.45, 7., 4.],
+        [24. - 1.44, 7. - dy, 4.],
+        [1.44, 7. - dy, 4.],
+        [0., 7. + 2. * dy, 4.],
+        // Within 30% of the local edge length, but not of the shorter pair.
+        [0.8, 7., 2.],
+    ];
+    let sites = adsorption_sites_on_substrate(&positions, &[true; 6], cell, 1.5);
+    assert_eq!(count(&sites, SurfaceSiteKind::Bridge), 4);
+    assert_eq!(count(&sites, SurfaceSiteKind::HollowFcc), 0);
+    assert_eq!(count(&sites, SurfaceSiteKind::HollowHcp), 1);
+    assert!(
+        sites
+            .iter()
+            .any(|s| s.kind == SurfaceSiteKind::HollowHcp && s.anchor_atoms == [2, 3, 4])
+    );
+}
+
+#[test]
 fn isolated_site_has_no_bridge_to_a_distant_copy() {
     let cell = [[8., 0., 0.], [0., 8., 0.], [0., 0., 20.]];
     let sites = adsorption_sites_on_substrate(&[[0., 0., 1.]], &[true], cell, 1.5);

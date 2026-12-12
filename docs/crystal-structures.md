@@ -189,6 +189,8 @@ supported metal cluster can still provide sites.
 **Show sites** checks whether the selected molecule fits at each marker
 on slabs of up to 260 atoms. Automatic placement and the markers share
 bridge and hollow sites, including fourfold hollows on square surfaces.
+Studio measures neighbor distances around each surface atom, so a
+closely spaced island does not hide sites on a more widely spaced island.
 Enter a finite height and tilt for placement. The preview and the placed molecule use the
 same limits of 0.8 to 5 Å and −75° to 75°. Placement stops if a
 periodic copy of the molecule would fall within Auto-bond range.

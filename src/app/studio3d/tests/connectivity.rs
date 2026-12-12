@@ -312,6 +312,44 @@ fn tilted_ooh_must_clear_its_own_periodic_copies() {
 }
 
 #[test]
+fn occupied_nickel_island_leaves_gold_bridges_and_hollows_available() {
+    use super::super::structure::{AdsorbateKind::H, AdsorbateSite};
+    use reshiki::materials3d::SurfaceSiteKind;
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(20., 12., 18., 90., 90., 90.);
+    for (element, x, spacing) in [("Ni", 5., 2.45), ("Au", 15., 2.88)] {
+        let dy = spacing / (2. * 3_f64.sqrt());
+        for (dx, y) in [(-spacing / 2., -dy), (spacing / 2., -dy), (0., 2. * dy)] {
+            slab.add_atom(element, [x + dx, 6. + y, 3.], None);
+        }
+    }
+    // The Ni hollow and all three adjacent bridges are blocked.
+    slab.add_atom("H", [5., 6., 4.8], None);
+    let sites = slab.enumerated_adsorption_sites(1.8, H, 0.).unwrap();
+    for (site, kind, count) in [
+        (AdsorbateSite::Bridge, SurfaceSiteKind::Bridge, 3),
+        (AdsorbateSite::Hollow, SurfaceSiteKind::HollowFcc, 1),
+    ] {
+        let free: Vec<_> = sites
+            .iter()
+            .filter(|s| s.kind == kind && !s.occupied)
+            .collect();
+        assert_eq!(free.len(), count, "{site:?}");
+        assert!(free.iter().all(|s| {
+            s.anchor_atoms
+                .iter()
+                .all(|&i| slab.atoms[i].element == "Au")
+        }));
+        let mut placed = slab.clone();
+        let added = placed.place_adsorbate_on_slab(site, H, 1.8, 0.).unwrap();
+        assert!(
+            free.iter()
+                .any(|s| s.position == placed.atoms[added[0]].xyz)
+        );
+    }
+}
+
+#[test]
 fn square_surface_hollow_placement_uses_the_fourfold_marker() {
     use super::super::structure::{AdsorbateKind, AdsorbateSite};
     use reshiki::materials3d::SurfaceSiteKind;

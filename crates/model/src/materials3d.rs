@@ -578,23 +578,6 @@ fn surface_sites(
         .iter()
         .flat_map(|i| lateral.iter().map(move |t| (*i, add(position(*i), *t))))
         .collect();
-    let nearest = top
-        .iter()
-        .flat_map(|i| images.iter().map(move |(_, q)| norm(sub(*q, position(*i)))))
-        .filter(|d| *d > 0.1)
-        .fold(f64::INFINITY, f64::min);
-    // Don't bridge a vacuum gap or span distant supported clusters.
-    let cutoff = (nearest * NEIGHBOR_FACTOR).min(5.);
-    let neighbors = |p: V3| -> Vec<(usize, V3)> {
-        images
-            .iter()
-            .filter(|(_, q)| {
-                let d = norm(sub(*q, p));
-                d > 0.1 && d <= cutoff
-            })
-            .copied()
-            .collect()
-    };
 
     let mut sites: Vec<SurfaceSite> = Vec::new();
     let mut push = |kind: SurfaceSiteKind, anchors: &[(usize, V3)]| {
@@ -624,40 +607,50 @@ fn surface_sites(
     for i in &top {
         push(SurfaceSiteKind::Top, &[(*i, position(*i))]);
     }
-    if !nearest.is_finite() {
-        return sites;
-    }
     for i in &top {
         let p = position(*i);
-        for (j, q) in neighbors(p) {
+        // Islands on the same terrace can have different lattice spacings.
+        // Find this anchor's first shell, still limiting contacts to 5 Å.
+        let mut around: Vec<_> = images
+            .iter()
+            .filter_map(|&(j, q)| {
+                let d = norm(sub(q, p));
+                (d > 0.1 && d <= 5.).then_some((j, q, d))
+            })
+            .collect();
+        let nearest = around
+            .iter()
+            .map(|&(_, _, d)| d)
+            .fold(f64::INFINITY, f64::min);
+        let cutoff = (nearest * NEIGHBOR_FACTOR).min(5.);
+        around.retain(|&(_, _, d)| d <= cutoff);
+        for &(j, q, _) in &around {
             push(SurfaceSiteKind::Bridge, &[(*i, p), (j, q)]);
         }
-    }
-    for i in &top {
-        let p = position(*i);
-        let around = neighbors(p);
-        for (k, (j, q)) in around.iter().enumerate() {
-            for (l, r) in around.iter().skip(k + 1) {
-                let (u, v) = (sub(*q, p), sub(*r, p));
-                let side = norm(sub(*r, *q));
+        for (k, &(j, q, pq)) in around.iter().enumerate() {
+            for &(l, r, pr) in around.iter().skip(k + 1) {
+                let (u, v) = (sub(q, p), sub(r, p));
+                let side = norm(sub(r, q));
                 if side > 0.1 && side <= cutoff {
-                    let center = scale(add(add(p, *q), *r), 1. / 3.);
+                    let center = scale(add(add(p, q), r), 1. / 3.);
+                    // The same hollow must have the same registry from all three anchors.
+                    let shortest_edge = pq.min(pr).min(side);
                     let hcp = second
                         .iter()
-                        .any(|s| surface.lateral_distance(*s, center) < 0.3 * nearest);
+                        .any(|s| surface.lateral_distance(*s, center) < 0.3 * shortest_edge);
                     let kind = if hcp {
                         SurfaceSiteKind::HollowHcp
                     } else {
                         SurfaceSiteKind::HollowFcc
                     };
-                    push(kind, &[(*i, p), (*j, *q), (*l, *r)]);
-                } else if (dot(u, v) / (norm(u) * norm(v))).abs() < 0.2 {
+                    push(kind, &[(*i, p), (j, q), (l, r)]);
+                } else if (dot(u, v) / (pq * pr)).abs() < 0.2 {
                     // A right angle: the fourth corner closes a square.
-                    let corner = add(*q, v);
+                    let corner = add(q, v);
                     if let Some((m, s)) = images.iter().find(|(_, s)| norm(sub(*s, corner)) < 0.3) {
                         push(
                             SurfaceSiteKind::Hollow4Fold,
-                            &[(*i, p), (*j, *q), (*l, *r), (*m, *s)],
+                            &[(*i, p), (j, q), (l, r), (*m, *s)],
                         );
                     }
                 }
