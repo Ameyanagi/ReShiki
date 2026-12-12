@@ -249,7 +249,7 @@ async fn overlapping_reaction_imports_keep_labels_and_analysis_with_their_drawin
         }
     }
     let request = Request::import_smiles("N[C@@H](C)C(=O)O");
-    assert_response_matches(
+    assert_import_response_matches(
         local
             .execute(request.clone())
             .await
@@ -258,6 +258,7 @@ async fn overlapping_reaction_imports_keep_labels_and_analysis_with_their_drawin
             .execute(request)
             .await
             .map_err(anyhow::Error::msg)?,
+        "smiles",
     )
 }
 
@@ -286,7 +287,9 @@ async fn overlapping_imports_keep_their_own_layout_and_recover_after_errors() ->
     }
     while let Some(result) = tasks.join_next().await {
         match result? {
-            (Ok(actual), Ok(expected)) => assert_response_matches(actual, expected)?,
+            (Ok(actual), Ok(expected)) => {
+                assert_import_response_matches(actual, expected, "smiles")?
+            }
             (Err(_), Err(_)) => (),
             // Enhanced stereo groups import since #766.
             (Ok(actual), Err(expected)) if expected.contains(STEREO_GROUPS_REFUSAL) => {
@@ -303,7 +306,7 @@ async fn overlapping_imports_keep_their_own_layout_and_recover_after_errors() ->
         }
     }
     let request = Request::import_smiles("F[C@](Cl)(Br)I");
-    assert_response_matches(
+    assert_import_response_matches(
         local
             .execute(request.clone())
             .await
@@ -312,6 +315,7 @@ async fn overlapping_imports_keep_their_own_layout_and_recover_after_errors() ->
             .execute(request)
             .await
             .map_err(anyhow::Error::msg)?,
+        "smiles",
     )
 }
 
@@ -396,7 +400,11 @@ async fn import_responses(format: &str, script: &str) -> TestResult {
                     "Generic extension legacy reason changed"
                 );
                 let expected: Response = serde_json::from_value(extension["expected"].clone())?;
-                assert_response_matches(actual.map_err(anyhow::Error::msg)?, expected)
+                assert_import_response_matches(
+                    actual.map_err(anyhow::Error::msg)?,
+                    expected,
+                    format,
+                )
             })();
             if let Err(error) = result {
                 *categories
@@ -892,7 +900,7 @@ async fn rust_properties_match_reference_across_editor_operations() -> TestResul
         "CS(=O)(=O)N",        // Sulfur and nitrogen descriptor rules.
     ] {
         let request = Request::import_smiles(smiles);
-        assert_response_matches(
+        assert_import_response_matches(
             local
                 .execute(request.clone())
                 .await
@@ -901,6 +909,7 @@ async fn rust_properties_match_reference_across_editor_operations() -> TestResul
                 .execute(request)
                 .await
                 .map_err(anyhow::Error::msg)?,
+            "smiles",
         )?;
     }
     let document = reference
