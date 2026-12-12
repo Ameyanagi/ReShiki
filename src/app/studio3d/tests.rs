@@ -2120,9 +2120,9 @@ fn separate_molecular_and_periodic_mlip_models_auto_switch_and_filter() {
     cfg.sync_for_structure(&slab);
     assert_eq!(cfg.mlip_model, MlipModel::OrbV3Omat);
     assert!(cfg.mlip_model.supports_periodic());
-    assert!(
-        cfg.unavailability_reason(true, false).is_none()
-            || cfg.mlip_model.installed_checkpoint().is_none()
+    assert_eq!(
+        cfg.unavailability_reason(true, false).is_none(),
+        cfg.native_engine_ready(true)
     );
 
     cfg.sync_for_structure(&mol);
@@ -2423,6 +2423,7 @@ fn relaxed_scan_records_each_increment_and_holds_other_constraints() {
     );
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn native_cell_opt_and_md_availability_gate_correctly() {
     let mut cfg = ComputeConfig {
@@ -2433,24 +2434,25 @@ fn native_cell_opt_and_md_availability_gate_correctly() {
     };
     // CellOpt requires periodic unit cell.
     assert!(cfg.unavailability_reason(false, false).is_some());
-    // With periodic cell, Orb-v3 OMat is no longer blocked by task (only by missing weights if uninstalled).
-    if cfg.mlip_model.installed_checkpoint().is_some() {
-        assert!(cfg.unavailability_reason(true, false).is_none());
+    // A desktop build without MLIP cannot use even an installed checkpoint.
+    let expected = if !reshiki_xtb_worker::MLIP_INCLUDED {
+        Some("Native MLIP engine requires a desktop build with --features xtb.")
+    } else if cfg.mlip_model.installed_checkpoint().is_none() {
+        Some("Model weights required.")
     } else {
-        assert_eq!(
-            cfg.unavailability_reason(true, false),
-            Some("Model weights required.")
-        );
-    }
-    // Native NVT MD is rejected for ForceField and Local preview, but allowed for native xTB.
+        None
+    };
+    assert_eq!(cfg.unavailability_reason(true, false), expected);
+    // Native NVT MD requires an engine and cannot run as a local preview.
     cfg.task = ComputeTask::MolecularDynamics;
     cfg.family = super::compute::BackendFamily::ForceField;
     assert!(cfg.unavailability_reason(false, false).is_some());
     assert!(cfg.unavailability_reason(false, true).is_some());
     cfg.family = super::compute::BackendFamily::Xtb;
-    if reshiki_xtb_worker::INCLUDED {
-        assert!(cfg.unavailability_reason(false, false).is_none());
-    }
+    assert_eq!(
+        cfg.unavailability_reason(false, false).is_none(),
+        reshiki_xtb_worker::INCLUDED
+    );
     assert!(cfg.unavailability_reason(false, true).is_some());
 }
 
