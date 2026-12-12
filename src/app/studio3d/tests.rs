@@ -2411,7 +2411,12 @@ fn materials3d_studio_actions_reduce_sites_interface_and_kabsch_align() {
     // Site placement must reject clashing low height (0.8 Å) and non-finite tilt.
     {
         let studio = app.tab.studio3d.as_mut().unwrap();
-        let site0 = studio.structure.enumerated_adsorption_sites(0.8)[0].clone();
+        let site0 = studio
+            .structure
+            .enumerated_adsorption_sites(0.8, super::AdsorbateKind::Co, 0.)
+            .unwrap()[0]
+            .clone();
+        assert!(site0.occupied);
         assert!(
             studio
                 .structure
@@ -2424,7 +2429,11 @@ fn materials3d_studio_actions_reduce_sites_interface_and_kabsch_align() {
                 .is_err(),
             "0.8 Å Pt-C contact must be rejected as a clash"
         );
-        let site_ok = studio.structure.enumerated_adsorption_sites(1.95)[0].clone();
+        let site_ok = studio
+            .structure
+            .enumerated_adsorption_sites(1.95, super::AdsorbateKind::Co, 0.)
+            .unwrap()[0]
+            .clone();
         assert!(
             studio
                 .structure
@@ -2448,8 +2457,8 @@ fn materials3d_studio_actions_reduce_sites_interface_and_kabsch_align() {
         .studio3d
         .as_ref()
         .unwrap()
-        .structure
-        .enumerated_adsorption_sites(1.95)
+        .adsorption_markers()
+        .unwrap()
         .iter()
         .position(|s| !s.occupied)
         .unwrap();

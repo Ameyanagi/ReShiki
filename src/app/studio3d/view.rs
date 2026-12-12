@@ -358,10 +358,7 @@ pub(super) fn viewport(
         .flatten();
     let adsorption_sites =
         if studio.show_adsorption_sites && studio.structure.is_slab() && preview_coords.is_none() {
-            studio
-                .adsorbate_inputs()
-                .map(|(h, _)| studio.structure.enumerated_adsorption_sites(h))
-                .unwrap_or_default()
+            studio.adsorption_markers().unwrap_or_default()
         } else {
             Vec::new()
         };

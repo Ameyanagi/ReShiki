@@ -176,10 +176,20 @@ cuts the bonds across the faces you separate. For an existing slab, it
 opens the widest gap, keeping the slab together even when it crosses a
 cell boundary. Adsorption markers, automatic placement, interface
 stacking and layer selection use the same gap to find the exposed face.
+Layer selection includes all substrate species in the layer, so selecting
+a layer of NaCl from either Na or Cl includes both ions.
+
 Studio remembers which atoms you place with the adsorbate tool in
-`.rsk3d.json` files. Auto-bond and site markers use this information
-even when one adsorbate has more atoms than the surface cell. Enter a finite height
-and tilt for placement. The preview and the placed molecule use the
+`.rsk3d.json` files. Smart Select, Auto-bond, placement and site markers
+use this information even when one adsorbate has more atoms than the
+surface cell. On metallic slabs, Smart Select and placement also recognize
+exposed nonmetal groups such as adsorbed chlorine. A metal dopant or
+supported metal cluster can still provide sites.
+
+**Show sites** checks whether the selected molecule fits at each marker
+on slabs of up to 260 atoms. Automatic placement and the markers share
+bridge and hollow sites, including fourfold hollows on square surfaces.
+Enter a finite height and tilt for placement. The preview and the placed molecule use the
 same limits of 0.8 to 5 Å and −75° to 75°. Placement stops if a
 periodic copy of the molecule would fall within Auto-bond range.
 Change the tilt or bake a larger supercell to separate the copies.

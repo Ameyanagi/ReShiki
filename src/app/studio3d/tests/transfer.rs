@@ -141,7 +141,9 @@ fn primitive_slab_import_restores_missing_self_images_only_once() {
         assert_eq!(metal_count(&s), 3);
         assert_eq!(s.bonds, direct);
         if with_co {
-            let sites = s.enumerated_adsorption_sites(1.86);
+            let sites = s
+                .enumerated_adsorption_sites(1.86, super::super::AdsorbateKind::H, 0.)
+                .unwrap();
             assert!(sites.iter().all(|site| site.anchor_atoms == [0]));
             assert!(sites.iter().any(|site| site.occupied));
         }

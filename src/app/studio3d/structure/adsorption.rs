@@ -1,18 +1,28 @@
 //! Surface layers, adsorption sites and periodic clearance for molecular templates.
 use super::{
     AdsorbateKind, AdsorbateSite, Lattice, Structure, add3, bfs_component, cross3, dot3,
-    element_info, images::images_within, len3, pair_bond_cutoff, scale3, sub3,
+    element_info, images::images_within, is_metal_element, len3, pair_bond_cutoff, scale3, sub3,
 };
 
+use reshiki::materials3d::{self, SurfaceSite, SurfaceSiteKind};
 use std::collections::HashSet;
 
 pub(super) struct SlabSurface<'a> {
     pub(super) atoms: Vec<(&'a str, [f64; 3])>,
     pub(super) adsorbates: HashSet<usize>,
-    pub(super) metallic: bool,
 }
 
 impl SlabSurface<'_> {
+    fn sites(&self, cell: Lattice, height: f64) -> Vec<SurfaceSite> {
+        let (positions, substrate): (Vec<_>, Vec<_>) = self
+            .atoms
+            .iter()
+            .enumerate()
+            .map(|(i, &(_, p))| (p, !self.adsorbates.contains(&i)))
+            .unzip();
+        materials3d::adsorption_sites_on_substrate(&positions, &substrate, cell.vectors, height)
+    }
+
     fn substrate_positions(&self) -> impl Iterator<Item = [f64; 3]> + Clone + '_ {
         self.atoms
             .iter()
@@ -26,43 +36,34 @@ impl Structure {
     // Keep lattice O on ionic slabs. Even one template can outnumber the
     // substrate on a primitive metal surface.
     pub(super) fn slab_surface(&self, cell: Lattice) -> SlabSurface<'_> {
-        let has_metals = self.has_metals();
-        let coordination =
-            has_metals.then(|| self.coordination(self.bonded_images().map(|(b, _)| b)));
-        let metallic = coordination
-            .as_ref()
-            .is_some_and(|c| c.ionic_metals.is_empty());
         let mut indices: HashSet<_> = self
             .atoms
             .iter()
             .enumerate()
-            .filter_map(|(i, a)| {
-                (a.adsorbate || (metallic && super::is_template_element(&a.element))).then_some(i)
-            })
+            .filter_map(|(i, a)| a.adsorbate.then_some(i))
             .collect();
-        if let Some(c) = coordination
-            && !metallic
-            && !c.molecular.is_empty()
-            && let Some(exposed) = self.outside_metal_layers(cell)
-        {
-            // Imported molecules have no template tags. Include their hydrogens,
-            // but keep the whole group on the lattice if any heavy atom is a
-            // coordinating anion (for example, oxygen in a carbonate).
+        if let Some(exposed) = self.outside_metal_layers(cell) {
+            let coordination = self.coordination(self.bonded_images().map(|(b, _)| b));
+            let metallic = coordination.ionic_metals.is_empty();
+            // On metals an exposed ligand can include elements beyond the
+            // template palette. On salts, require a complete neutral molecule
+            // so lattice oxygen and oxyanions remain part of the substrate.
             let graph = self.nonmetal_adjacency(self.adjacency());
             let mut seen = HashSet::new();
-            for &i in &c.molecular {
-                if seen.contains(&i) {
+            for (i, atom) in self.atoms.iter().enumerate() {
+                if is_metal_element(&atom.element) || seen.contains(&i) || !exposed(atom.xyz) {
                     continue;
                 }
                 let group = bfs_component(&graph, i, None);
                 seen.extend(group.iter().copied());
-                if group.iter().all(|&j| {
-                    self.atoms.get(j).is_some_and(|a| {
-                        a.charge == 0 && (a.element == "H" || c.molecular.contains(&j))
-                    })
-                }) && group
-                    .iter()
-                    .any(|&j| self.atoms.get(j).is_some_and(|a| exposed(a.xyz)))
+                if metallic
+                    || (group.len() > 1
+                        && group.iter().all(|&j| {
+                            self.atoms.get(j).is_some_and(|a| {
+                                a.charge == 0
+                                    && (a.element == "H" || coordination.molecular.contains(&j))
+                            })
+                        }))
                 {
                     indices.extend(group);
                 }
@@ -76,7 +77,6 @@ impl Structure {
         let mut surface = SlabSurface {
             atoms,
             adsorbates: indices,
-            metallic,
         };
         // Unwrap the stack around the displayed top substrate image.
         // A whole c shift also preserves lateral shear in tilted cells.
@@ -123,13 +123,6 @@ impl Structure {
             .clone()
             .map(|p| dot3(p, n_hat))
             .fold(f64::NEG_INFINITY, f64::max);
-        let top_atoms: Vec<_> = substrate
-            .filter(|p| max_h - dot3(*p, n_hat) <= 0.65)
-            .collect();
-        if top_atoms.is_empty() {
-            return Err("Could not detect top surface layer.".into());
-        }
-
         let cell_mid = cell.center();
         let lateral_dist_to_mid = |pt: [f64; 3]| -> f64 {
             len3(sub3(
@@ -137,113 +130,42 @@ impl Structure {
                 sub3(cell_mid, scale3(n_hat, dot3(cell_mid, n_hat))),
             ))
         };
+        let image = materials3d::minimum_image_search(Some(cell.vectors));
         let site_clashes = |pt: [f64; 3]| -> bool {
             let base = add3(pt, scale3(n_hat, h));
-            Self::adsorbate_clash(&surface.atoms, &cell, n_hat, max_h, template.at(base)).is_some()
+            Self::adsorbate_clash(&surface.atoms, &image, n_hat, max_h, template.at(base)).is_some()
         };
 
-        let mut sorted_top = top_atoms.clone();
-        sorted_top.sort_by(|a, b| lateral_dist_to_mid(*a).total_cmp(&lateral_dist_to_mid(*b)));
-
-        let candidates: Vec<[f64; 3]> = match site {
-            AdsorbateSite::Top => sorted_top,
-            AdsorbateSite::Bridge => {
-                let mut cands: Vec<[f64; 3]> = Vec::new();
-                for &anchor in &sorted_top {
-                    let mut min_d = f64::INFINITY;
-                    let mut nbs: Vec<([f64; 3], f64)> = Vec::new();
-                    for &p in &top_atoms {
-                        for ix in -1..=1 {
-                            for iy in -1..=1 {
-                                let shift = cell.cartesian([f64::from(ix), f64::from(iy), 0.0]);
-                                let cand = add3(p, shift);
-                                let d = len3(sub3(cand, anchor));
-                                if d > 0.5 && d < 5.0 {
-                                    min_d = min_d.min(d);
-                                    nbs.push((cand, d));
-                                }
-                            }
-                        }
-                    }
-                    let cutoff = min_d * 1.15;
-                    for (cand, d) in nbs {
-                        if d <= cutoff {
-                            let mid = scale3(add3(anchor, cand), 0.5);
-                            if !cands
-                                .iter()
-                                .any(|&c| len3(cell.minimum_image(c, mid)) < 0.35)
-                            {
-                                cands.push(mid);
-                            }
-                        }
-                    }
-                }
-                if cands.is_empty() {
-                    return Err(
-                        "Bridge site requires at least one neighboring surface atom within 5 Å."
-                            .into(),
-                    );
-                }
-                cands
-            }
-            AdsorbateSite::Hollow => {
-                let mut cands: Vec<[f64; 3]> = Vec::new();
-                for &anchor in &sorted_top {
-                    let mut nbs: Vec<([f64; 3], f64)> = Vec::new();
-                    for &p in &top_atoms {
-                        for ix in -1..=1 {
-                            for iy in -1..=1 {
-                                let shift = cell.cartesian([f64::from(ix), f64::from(iy), 0.0]);
-                                let cand = add3(p, shift);
-                                let d = len3(sub3(cand, anchor));
-                                if d > 0.5 && d < 5.0 {
-                                    nbs.push((cand, d));
-                                }
-                            }
-                        }
-                    }
-                    nbs.sort_by(|a, b| a.1.total_cmp(&b.1));
-                    let max_edge = nbs.first().map_or(5.0, |&(_, d0)| d0 * 1.35);
-                    for i in 0..nbs.len().min(8) {
-                        let Some(&(p1, d1)) = nbs.get(i) else {
-                            continue;
-                        };
-                        if d1 > max_edge {
-                            break;
-                        }
-                        for j in (i + 1)..nbs.len().min(8) {
-                            let Some(&(p2, d2)) = nbs.get(j) else {
-                                continue;
-                            };
-                            if d2 > max_edge {
-                                break;
-                            }
-                            let d12 = len3(sub3(p2, p1));
-                            let area2 = len3(cross3(sub3(p1, anchor), sub3(p2, anchor)));
-                            // Require a genuine non-collinear nearest-neighbor triangle.
-                            if d12 <= max_edge && area2 > 0.35 * d1 * d2 {
-                                let cen = scale3(add3(anchor, add3(p1, p2)), 1.0 / 3.0);
-                                if !cands
-                                    .iter()
-                                    .any(|&c| len3(cell.minimum_image(c, cen)) < 0.35)
-                                {
-                                    cands.push(cen);
-                                }
-                            }
-                        }
-                    }
-                }
-                if cands.is_empty() {
-                    return Err(
-                        "Hollow site requires a non-collinear nearest-neighbor surface triangle."
-                            .into(),
-                    );
-                }
-                cands
-            }
+        // Top sites only need a linear scan. Bridge and hollow placement
+        // use the same periodic neighbors and centers as the clickable markers.
+        let mut ordered: Vec<_> = match site {
+            AdsorbateSite::Top => substrate
+                .filter(|p| max_h - dot3(*p, n_hat) < materials3d::LAYER_TOLERANCE)
+                .collect(),
+            AdsorbateSite::Bridge | AdsorbateSite::Hollow => surface
+                .sites(cell, h)
+                .into_iter()
+                .filter(|candidate| {
+                    matches!(
+                        (site, candidate.kind),
+                        (AdsorbateSite::Bridge, SurfaceSiteKind::Bridge)
+                            | (
+                                AdsorbateSite::Hollow,
+                                SurfaceSiteKind::HollowFcc
+                                    | SurfaceSiteKind::HollowHcp
+                                    | SurfaceSiteKind::Hollow4Fold
+                            )
+                    )
+                })
+                .map(|candidate| sub3(candidate.position, scale3(n_hat, h)))
+                .collect(),
         };
-
-        let mut ordered = candidates;
+        if ordered.is_empty() {
+            return Err(format!(
+                "No {} sites found on the surface.",
+                site.label().to_ascii_lowercase()
+            ));
+        }
         ordered.sort_by(|a, b| lateral_dist_to_mid(*a).total_cmp(&lateral_dist_to_mid(*b)));
         let Some(site_surf) = ordered.into_iter().find(|&p| !site_clashes(p)) else {
             return Err(format!(
@@ -261,7 +183,7 @@ impl Structure {
     /// adsorbate-adsorbate contacts above the top metal plane require at least `max(2.15 Å, 0.85 * (r_i + r_j))`.
     fn adsorbate_clash(
         surface: &[(&str, [f64; 3])],
-        cell: &Lattice,
+        image: &impl Fn([f64; 3]) -> [f64; 3],
         n_hat: [f64; 3],
         max_surface_h: f64,
         proposed: impl Iterator<Item = AdsorbateAtomSeed>,
@@ -270,7 +192,7 @@ impl Structure {
             let ri = f64::from(element_info(el).1);
             for &(element, xyz) in surface {
                 let rj = f64::from(element_info(element).1);
-                let d = len3(cell.minimum_image(xyz, pos));
+                let d = len3(image(sub3(pos, xyz)));
                 let is_upper_adsorbate =
                     dot3(xyz, n_hat) > max_surface_h + Self::SURFACE_TOLERANCE_ANG;
                 let min_allowed = if is_upper_adsorbate {
@@ -333,7 +255,7 @@ impl Structure {
             .fold(f64::NEG_INFINITY, f64::max);
         if let Some((el, dist)) = Self::adsorbate_clash(
             &surface.atoms,
-            &cell,
+            &materials3d::minimum_image_search(Some(cell.vectors)),
             n_hat,
             ref_surface_h,
             template.at(base),
@@ -372,27 +294,37 @@ impl Structure {
         added
     }
 
-    /// Enumerate surface Top / Bridge / Hollow adsorption sites on a periodic slab.
+    /// Only offer a site if the selected template would fit there.
     pub(in super::super) fn enumerated_adsorption_sites(
         &self,
         height_ang: f64,
-    ) -> Vec<reshiki::materials3d::SurfaceSite> {
-        let Some(cell) = self.cell else {
-            return Vec::new();
-        };
-        if !self.is_slab() || self.atoms.len() > 260 {
-            return Vec::new();
+        kind: AdsorbateKind,
+        tilt_deg: f64,
+    ) -> Result<Vec<SurfaceSite>, String> {
+        let cell = self.cell.ok_or("Enable a periodic slab to show sites.")?;
+        if self.atoms.len() > 260 {
+            return Err("Show sites supports slabs with up to 260 atoms.".into());
         }
+        let normal = cell.surface_normal()?;
+        let template = OrientedAdsorbate::new(cell, normal, kind, tilt_deg)?;
         let surface = self.slab_surface(cell);
-        let (elements, positions): (Vec<_>, Vec<_>) = surface.atoms.into_iter().unzip();
-        let adsorbates: Vec<_> = surface.adsorbates.into_iter().collect();
-        reshiki::materials3d::enumerate_adsorption_sites(
-            &elements,
-            &positions,
-            &adsorbates,
-            cell.vectors,
-            height_ang.clamp(0.8, 5.),
-        )
+        let max_h = surface
+            .substrate_positions()
+            .map(|p| dot3(p, normal))
+            .fold(f64::NEG_INFINITY, f64::max);
+        let image = materials3d::minimum_image_search(Some(cell.vectors));
+        let mut sites = surface.sites(cell, height_ang.clamp(0.8, 5.));
+        for site in &mut sites {
+            site.occupied = Self::adsorbate_clash(
+                &surface.atoms,
+                &image,
+                normal,
+                max_h,
+                template.at(site.position),
+            )
+            .is_some();
+        }
+        Ok(sites)
     }
 }
 

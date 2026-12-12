@@ -158,7 +158,9 @@ fn wrapped_slab_uses_the_exposed_terrace_for_markers_and_placement() {
             .0,
         [0]
     );
-    let sites = slab.enumerated_adsorption_sites(1.86);
+    let sites = slab
+        .enumerated_adsorption_sites(1.86, AdsorbateKind::H, 0.)
+        .unwrap();
     assert!(!sites.is_empty());
     for site in sites {
         assert_eq!(site.anchor_atoms, [1]);
@@ -211,7 +213,9 @@ fn primitive_surface_markers_stay_on_platinum_for_every_template() {
         slab.detect_bonds();
         slab.place_adsorbate_on_slab(AdsorbateSite::Top, kind, 2.1, 0.)
             .unwrap();
-        let sites = slab.enumerated_adsorption_sites(2.3);
+        let sites = slab
+            .enumerated_adsorption_sites(2.3, AdsorbateKind::H, 0.)
+            .unwrap();
         assert!(sites.iter().any(|s| s.occupied), "{kind}");
         for site in sites {
             assert_eq!(site.anchor_atoms, [0], "{kind}");
@@ -253,7 +257,9 @@ fn placed_oxygen_and_hydroxyl_stay_above_the_metal_after_auto_bond() {
                     .filter(|(_, a)| a.element == "Pt")
                     .max_by(|(_, a), (_, b)| a.xyz[2].total_cmp(&b.xyz[2]))
                     .unwrap();
-                let sites = s.enumerated_adsorption_sites(height);
+                let sites = s
+                    .enumerated_adsorption_sites(height, AdsorbateKind::H, 0.)
+                    .unwrap();
                 assert!(!sites.is_empty());
                 assert!(
                     sites.iter().all(|s| s.anchor_atoms == [metal]),
@@ -280,6 +286,11 @@ fn tilted_ooh_must_clear_its_own_periodic_copies() {
     let original = slab.clone();
     for tilt in [30., 75.] {
         assert!(slab.resolve_adsorbate_site(Top, Ooh, 2.1, tilt).is_err());
+        assert!(
+            slab.enumerated_adsorption_sites(2.1, Ooh, tilt)
+                .unwrap_err()
+                .contains("periodic copy")
+        );
         for result in [
             slab.place_adsorbate_on_slab(Top, Ooh, 2.1, tilt),
             slab.place_adsorbate_at_position([0., 0., 2.1], [0., 0., 1.], Ooh, tilt),
@@ -301,13 +312,58 @@ fn tilted_ooh_must_clear_its_own_periodic_copies() {
 }
 
 #[test]
-fn adsorbate_selection_includes_non_template_elements_on_metals() {
+fn square_surface_hollow_placement_uses_the_fourfold_marker() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    use reshiki::materials3d::SurfaceSiteKind;
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(2.55, 2.55, 16., 90., 90., 90.);
+    slab.add_atom("Cu", [0., 0., 3.], None);
+    let sites = slab
+        .enumerated_adsorption_sites(1.4, AdsorbateKind::O, 0.)
+        .unwrap();
+    let hollow = sites
+        .iter()
+        .find(|s| s.kind == SurfaceSiteKind::Hollow4Fold)
+        .unwrap();
+    let added = slab
+        .place_adsorbate_on_slab(AdsorbateSite::Hollow, AdsorbateKind::O, 1.4, 0.)
+        .unwrap();
+    assert_eq!(slab.atoms[added[0]].xyz, hollow.position);
+    assert_eq!(
+        slab.bonded_images()
+            .filter(|(b, _)| b.connects(0, added[0]))
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn non_template_adsorbates_on_metals_are_selected_and_excluded_from_placement() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
     let mut slab = Structure::preset(Preset::Pt111Slab);
     slab.delete_atoms(&[12, 13]);
+    slab.atoms[9].element = "Ni".into();
     let [x, y, z] = slab.atoms[8].xyz;
     let chlorine = slab.add_atom("Cl", [x, y, z + 2.3], Some(8));
     let (selection, _) = slab.smart_select(&[], SmartSelectKind::Adsorbate).unwrap();
     assert_eq!(selection, [chlorine]);
+    let (anchor, _, _) = slab
+        .resolve_adsorbate_site(AdsorbateSite::Top, AdsorbateKind::H, 1.8, 0.)
+        .unwrap();
+    assert!(
+        (anchor[2] - z).abs() < 1e-6,
+        "anchor {anchor:?}, Pt height {z}"
+    );
+    assert_ne!(anchor, slab.atoms[8].xyz);
+    let sites = slab
+        .enumerated_adsorption_sites(1.8, AdsorbateKind::H, 0.)
+        .unwrap();
+    assert!(sites.iter().any(|s| s.anchor_atoms == [9]), "Ni dopant");
+    assert!(
+        sites
+            .iter()
+            .all(|site| !site.anchor_atoms.contains(&chlorine))
+    );
 }
 
 #[test]
@@ -676,11 +732,16 @@ fn imported_molecules_do_not_raise_the_rutile_surface() {
         .map(|a| a.xyz[2])
         .reduce(f64::max)
         .unwrap();
-    for kind in [AdsorbateKind::H2o, AdsorbateKind::Nh3] {
+    for kind in [AdsorbateKind::H2o, AdsorbateKind::Nh3, AdsorbateKind::H] {
         let mut slab = oxide.clone();
-        let placed = slab
+        let mut placed = slab
             .place_adsorbate_on_slab(AdsorbateSite::Top, kind, 2.1, 0.)
             .unwrap();
+        // Molecular hydrogen has no heavy atom to seed selection.
+        if kind == AdsorbateKind::H {
+            let [x, y, z] = slab.atoms[placed[0]].xyz;
+            placed.push(slab.add_atom("H", [x, y, z + 0.74], Some(placed[0])));
+        }
         let input = InputConfig {
             format: InputFormat::Vasp,
             ..Default::default()
@@ -704,7 +765,9 @@ fn imported_molecules_do_not_raise_the_rutile_surface() {
             let (selected, _) = s.smart_select(&[], SmartSelectKind::Adsorbate).unwrap();
             assert_eq!(selected.len(), placed.len());
             assert!(selected.iter().all(|&i| s.atoms[i].xyz[2] > top + 1.));
-            let sites = s.enumerated_adsorption_sites(1.8);
+            let sites = s
+                .enumerated_adsorption_sites(1.8, AdsorbateKind::H, 0.)
+                .unwrap();
             assert!(!sites.is_empty());
             assert!(
                 sites
@@ -718,6 +781,7 @@ fn imported_molecules_do_not_raise_the_rutile_surface() {
 
 #[test]
 fn supported_metal_cluster_keeps_its_bonds_without_linking_oxide_cations() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
     let mut slab = Structure::preset(Preset::TiO2Rutile);
     slab.add_vacuum_slab(2, 16.).unwrap();
     let z = slab
@@ -734,6 +798,54 @@ fn supported_metal_cluster_keeps_its_bonds_without_linking_oxide_cations() {
     assert!(slab.bonded_images().all(|(edge, _)| {
         slab.atoms[edge.a].element != "Ti" || slab.atoms[edge.b].element != "Ti"
     }));
+    let (anchor, _, _) = slab
+        .resolve_adsorbate_site(AdsorbateSite::Top, AdsorbateKind::H, 1.8, 0.)
+        .unwrap();
+    assert!((anchor[2] - z).abs() < 1e-6);
+    let sites = slab
+        .enumerated_adsorption_sites(1.8, AdsorbateKind::H, 0.)
+        .unwrap();
+    for pt in [a, b] {
+        assert!(sites.iter().any(|site| site.anchor_atoms == [pt]));
+    }
+}
+
+#[test]
+fn ionic_layer_selection_includes_both_species_and_excludes_placed_atoms() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    let mut slab = Structure::preset(Preset::NaCl);
+    slab.add_vacuum_slab(2, 10.).unwrap();
+    let added = slab
+        .place_adsorbate_on_slab(AdsorbateSite::Top, AdsorbateKind::H2o, 2.1, 0.)
+        .unwrap();
+    for seed in [0, 4] {
+        let (mut layer, _) = slab.smart_select(&[seed], SmartSelectKind::Layer).unwrap();
+        layer.sort_unstable();
+        assert_eq!(layer, [0, 3, 4, 5]);
+    }
+    let (mut through_top, _) = slab
+        .smart_select(&[6], SmartSelectKind::LayersBelow)
+        .unwrap();
+    through_top.sort_unstable();
+    assert_eq!(through_top, (0..8).collect::<Vec<_>>());
+    assert!(slab.smart_select(&added, SmartSelectKind::Layer).is_err());
+}
+
+#[test]
+fn a_placed_hydrogen_is_not_a_silicon_layer() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    let mut slab = Structure::preset(Preset::Silicon);
+    slab.cleave_miller_slab(1, 1, 1, 2, 12.).unwrap();
+    let added = slab
+        .place_adsorbate_on_slab(AdsorbateSite::Top, AdsorbateKind::H, 1.5, 0.)
+        .unwrap();
+    assert!(slab.smart_select(&added, SmartSelectKind::Layer).is_err());
+    assert_eq!(
+        slab.smart_select(&[], SmartSelectKind::Adsorbate)
+            .unwrap()
+            .0,
+        added
+    );
 }
 
 #[test]
@@ -802,7 +914,9 @@ fn polar_oxide_excludes_metal_self_images_without_halides_or_charge_labels() {
         .resolve_adsorbate_site(AdsorbateSite::Top, AdsorbateKind::H, 1.5, 0.)
         .unwrap();
     assert!((base[2] - 2.7).abs() < 1e-9);
-    let sites = slab.enumerated_adsorption_sites(1.5);
+    let sites = slab
+        .enumerated_adsorption_sites(1.5, AdsorbateKind::H, 0.)
+        .unwrap();
     assert!(!sites.is_empty());
     assert!(sites.iter().all(|s| s.anchor_atoms == [1]));
     assert!(slab.smart_select(&[], SmartSelectKind::Adsorbate).is_err());

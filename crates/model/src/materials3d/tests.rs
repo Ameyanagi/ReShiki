@@ -267,6 +267,14 @@ fn fcc100_has_four_fold_hollows_and_no_three_fold_ones() {
 }
 
 #[test]
+fn isolated_site_has_no_bridge_to_a_distant_copy() {
+    let cell = [[8., 0., 0.], [0., 8., 0.], [0., 0., 20.]];
+    let sites = adsorption_sites_on_substrate(&[[0., 0., 1.]], &[true], cell, 1.5);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].kind, SurfaceSiteKind::Top);
+}
+
+#[test]
 fn site_enumeration_rejects_bad_input() {
     let flat = [[1., 0., 0.], [2., 0., 0.], [0., 0., 1.]];
     assert!(enumerate_adsorption_sites(&["Pt"], &[[0.; 3]], &[], flat, 1.).is_empty());

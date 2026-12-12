@@ -39,39 +39,7 @@ impl Structure {
                 let Some(cell) = self.cell else {
                     return Err("Adsorbate selection requires a periodic slab".into());
                 };
-                let exposed = self.outside_metal_layers(cell);
-                let surface = self.slab_surface(cell);
-                // Imported ligands can include elements outside the template
-                // palette. On an oxide, avoid traversing the lattice instead.
-                let candidate = |i| {
-                    surface.adsorbates.contains(&i)
-                        || (surface.metallic
-                            && self
-                                .atoms
-                                .get(i)
-                                .is_some_and(|a| !is_metal_element(&a.element)))
-                };
-                let mut set = HashSet::new();
-                let mut queue = VecDeque::new();
-                for (i, atom) in self.atoms.iter().enumerate() {
-                    if atom.adsorbate
-                        || (candidate(i)
-                            && exposed.as_ref().is_some_and(|outside| outside(atom.xyz)))
-                    {
-                        set.insert(i);
-                        queue.push_back(i);
-                    }
-                }
-                while let Some(u) = queue.pop_front() {
-                    if let Some(nbs) = adj.get(u) {
-                        for &v in nbs {
-                            if candidate(v) && !set.contains(&v) {
-                                set.insert(v);
-                                queue.push_back(v);
-                            }
-                        }
-                    }
-                }
+                let set = self.slab_surface(cell).adsorbates;
                 if set.is_empty() {
                     return Err("No surface adsorbates found".into());
                 }
@@ -436,13 +404,12 @@ impl Structure {
     /// Cluster substrate atoms of a periodic slab into bottom-to-top atomic layers along `a × b`.
     fn slab_layers(&self, cell: Lattice) -> Result<Vec<Vec<usize>>, String> {
         let n_hat = cell.surface_normal()?;
-        let has_metal = self.has_metals();
-        let mut ordered: Vec<_> = self
-            .slab_surface(cell)
+        let surface = self.slab_surface(cell);
+        let mut ordered: Vec<_> = surface
             .atoms
             .into_iter()
             .enumerate()
-            .filter(|(_, (el, _))| !has_metal || is_metal_element(el))
+            .filter(|(i, _)| !surface.adsorbates.contains(i))
             .map(|(i, (_, p))| (i, dot3(p, n_hat)))
             .collect();
         ordered.sort_by(|a, b| a.1.total_cmp(&b.1));

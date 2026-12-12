@@ -766,6 +766,12 @@ impl Studio {
         Ok((height.clamp(0.8, 5.), tilt.clamp(-75., 75.)))
     }
 
+    fn adsorption_markers(&self) -> Result<Vec<reshiki::materials3d::SurfaceSite>, String> {
+        let (h, tilt) = self.adsorbate_inputs()?;
+        self.structure
+            .enumerated_adsorption_sites(h, self.adsorbate_kind, tilt)
+    }
+
     fn sync_cell_inputs(&mut self) {
         self.cell_inputs = format_cell_inputs(self.structure.cell.as_ref());
     }
@@ -3337,15 +3343,14 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::ToggleAdsorptionSites => {
             studio.show_adsorption_sites = !studio.show_adsorption_sites;
             if studio.show_adsorption_sites {
-                let h = match studio.adsorbate_inputs() {
-                    Ok((h, _)) => h,
+                let sites = match studio.adsorption_markers() {
+                    Ok(sites) => sites,
                     Err(reason) => {
                         studio.show_adsorption_sites = false;
-                        studio.status = reason.into();
+                        studio.status = reason;
                         return;
                     }
                 };
-                let sites = studio.structure.enumerated_adsorption_sites(h);
                 let free = sites.iter().filter(|s| !s.occupied).count();
                 studio.status = format!(
                     "{} sites ({free} free) — click marker to place {}",
@@ -4010,7 +4015,17 @@ fn handle_viewport_event(studio: &mut Studio, ev: ViewportEvent) {
                     return;
                 }
             };
-            let sites = studio.structure.enumerated_adsorption_sites(h);
+            let sites =
+                match studio
+                    .structure
+                    .enumerated_adsorption_sites(h, studio.adsorbate_kind, tilt)
+                {
+                    Ok(sites) => sites,
+                    Err(reason) => {
+                        studio.status = reason;
+                        return;
+                    }
+                };
             if let Some(site) = sites.get(site_idx)
                 && !site.occupied
             {

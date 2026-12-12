@@ -357,7 +357,7 @@ pub struct SurfaceSite {
 }
 
 /// Atoms closer than this along the normal belong to the same layer.
-const LAYER_TOLERANCE: f64 = 0.7;
+pub const LAYER_TOLERANCE: f64 = 0.7;
 /// Neighbors are up to this factor of the nearest-neighbor distance apart.
 const NEIGHBOR_FACTOR: f64 = 1.15;
 /// An adsorbate within this lateral distance occupies a site.
@@ -404,28 +404,12 @@ pub fn enumerate_adsorption_sites(
     cell: [[f64; 3]; 3],
     height_ang: f64,
 ) -> Vec<SurfaceSite> {
-    let n = cross(cell[0], cell[1]);
-    let length = norm(n);
-    if positions.is_empty()
-        || elements.len() != positions.len()
-        || !length.is_finite()
-        || length < 1e-9
-        || fractional(cell, [0.; 3]).is_none()
-    {
+    if elements.len() != positions.len() {
         return Vec::new();
     }
-    let mut normal = scale(n, 1. / length);
-    if dot(normal, cell[2]) < 0. {
-        normal = scale(normal, -1.);
-    }
-    let lateral = LATERAL_SHIFTS.map(|(i, j)| add(scale(cell[0], i), scale(cell[1], j)));
-    let surface = Surface {
-        cell,
-        normal,
-        lateral,
+    let Some((surface, heights)) = slab_geometry(positions, cell) else {
+        return Vec::new();
     };
-    let heights: Vec<f64> = positions.iter().map(|p| dot(*p, normal)).collect();
-
     // Substrate elements: those present in the lower half of the slab.
     let mut substrate: Vec<_> = (0..positions.len())
         .map(|i| !known_adsorbates.contains(&i))
@@ -501,10 +485,64 @@ pub fn enumerate_adsorption_sites(
             break;
         }
     }
+    surface_sites(surface, positions, &heights, &substrate, height_ang)
+}
+
+/// Use an explicit substrate mask from a structure with known bonding.
+/// Supported clusters and low-coverage terraces are valid surface sites.
+pub fn adsorption_sites_on_substrate(
+    positions: &[V3],
+    substrate: &[bool],
+    cell: M3,
+    height_ang: f64,
+) -> Vec<SurfaceSite> {
+    if substrate.len() != positions.len() {
+        return Vec::new();
+    }
+    let Some((surface, heights)) = slab_geometry(positions, cell) else {
+        return Vec::new();
+    };
+    surface_sites(surface, positions, &heights, substrate, height_ang)
+}
+
+fn slab_geometry(positions: &[V3], cell: M3) -> Option<(Surface, Vec<f64>)> {
+    let n = cross(cell[0], cell[1]);
+    let length = norm(n);
+    if positions.is_empty()
+        || !length.is_finite()
+        || length < 1e-9
+        || fractional(cell, [0.; 3]).is_none()
+    {
+        return None;
+    }
+    let mut normal = scale(n, 1. / length);
+    if dot(normal, cell[2]) < 0. {
+        normal = scale(normal, -1.);
+    }
+    let lateral = LATERAL_SHIFTS.map(|(i, j)| add(scale(cell[0], i), scale(cell[1], j)));
+    let surface = Surface {
+        cell,
+        normal,
+        lateral,
+    };
+    let heights: Vec<f64> = positions.iter().map(|p| dot(*p, normal)).collect();
+
+    Some((surface, heights))
+}
+
+fn surface_sites(
+    surface: Surface,
+    positions: &[V3],
+    heights: &[f64],
+    substrate: &[bool],
+    height_ang: f64,
+) -> Vec<SurfaceSite> {
+    let normal = surface.normal;
+    let lateral = &surface.lateral;
     let substrate_heights = || {
         heights
             .iter()
-            .zip(&substrate)
+            .zip(substrate)
             .filter(|(_, s)| **s)
             .map(|(h, _)| *h)
     };
@@ -522,14 +560,14 @@ pub fn enumerate_adsorption_sites(
         .fold(f64::NEG_INFINITY, f64::max);
     let second: Vec<V3> = positions
         .iter()
-        .zip(&heights)
-        .zip(&substrate)
+        .zip(heights)
+        .zip(substrate)
         .filter(|((_, h), s)| **s && (second_height - **h).abs() < LAYER_TOLERANCE)
         .map(|((p, _), _)| *p)
         .collect();
     let adsorbates: Vec<V3> = positions
         .iter()
-        .zip(&substrate)
+        .zip(substrate)
         .filter(|(_, s)| !**s)
         .map(|(p, _)| *p)
         .collect();
@@ -545,7 +583,8 @@ pub fn enumerate_adsorption_sites(
         .flat_map(|i| images.iter().map(move |(_, q)| norm(sub(*q, position(*i)))))
         .filter(|d| *d > 0.1)
         .fold(f64::INFINITY, f64::min);
-    let cutoff = nearest * NEIGHBOR_FACTOR;
+    // Don't bridge a vacuum gap or span distant supported clusters.
+    let cutoff = (nearest * NEIGHBOR_FACTOR).min(5.);
     let neighbors = |p: V3| -> Vec<(usize, V3)> {
         images
             .iter()
