@@ -753,6 +753,7 @@ impl App {
     fn command_bar_at(&self, width: f32, search_keys: &str) -> Element<'_, Message> {
         // The browser build updates with its page and has no local assistant.
         let browser = cfg!(target_arch = "wasm32");
+        let drawing = !self.active_is_studio3d();
         let settings = Message::Settings(super::settings_page::Action::Open(None));
         let search = Message::Commands(super::command_palette::Action::Open);
         let bar = row![
@@ -844,8 +845,8 @@ impl App {
                 keyed("Search commands, structures and names", &search),
                 tooltip::Position::Bottom,
             ),
-            self.check_button(),
-            self.cleanup_button(),
+            drawing.then(|| self.check_button()),
+            drawing.then(|| self.cleanup_button()),
             hover_hint(
                 reshiki::accessibility::button(
                     "header-studio-3d",
@@ -866,7 +867,7 @@ impl App {
                 tooltip::Position::Bottom,
             ),
             divider(),
-            (!browser).then(|| icon_button(
+            (drawing && !browser).then(|| icon_button(
                 Icon::Assistant(self.assistant.busy),
                 if self.assistant.busy {
                     "Assistant · Working"
@@ -882,12 +883,12 @@ impl App {
                 Some(settings.clone()),
                 self.settings.open
             ),
-            icon_button(
+            drawing.then(|| icon_button(
                 Icon::Inspector,
                 "Show/hide side panel",
                 Some(Message::ToggleInspector),
                 self.inspector_open
-            )
+            ))
         ]
         // Keep three ordinary tabs beside Search at the minimum window size,
         // including the longer Ctrl+K hint on Windows and Linux.

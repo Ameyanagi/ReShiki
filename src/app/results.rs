@@ -18,7 +18,7 @@ enum Completion {
     Optimization,
     /// Models3d(Generated | Refined | ParentNamed).
     Models3d,
-    /// Studio3d async completions (ImportedFile | ComputeFinished | SavedInput).
+    /// Studio3d async completions (ImportedFile | CleanFinished | ComputeFinished | SavedInput).
     Studio3d,
     /// Studio3d document save completion (SavedStudioDoc).
     Studio3dSave,
@@ -516,13 +516,173 @@ fn completion(message: &Message) -> Option<Completion> {
                 | super::models3d::Action::Layout(..) => None,
             }
         }
-        Message::Studio3d(action) => match action {
-            super::studio3d::Action::ImportedFile(..)
-            | super::studio3d::Action::ComputeFinished(..)
-            | super::studio3d::Action::SavedInput(..) => Some(Completion::Studio3d),
-            super::studio3d::Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
-            _ => None,
-        },
+        Message::Studio3d(action) => {
+            use super::studio3d::Action;
+            match action {
+                Action::ImportedFile(..)
+                | Action::CleanFinished(..)
+                | Action::ComputeFinished(..)
+                | Action::SavedInput(..) => Some(Completion::Studio3d),
+                Action::SavedStudioDoc(..) => Some(Completion::Studio3dSave),
+                #[cfg(not(target_arch = "wasm32"))]
+                Action::RunScan(..) | Action::DownloadMlip(..) => None,
+                Action::OpenNewTab
+                | Action::OpenLinkedFromSelection
+                | Action::SendTo2d
+                | Action::OpenHelp
+                | Action::Undo
+                | Action::Redo
+                | Action::SelectPage(..)
+                | Action::SetTool(..)
+                | Action::SetActiveElement(..)
+                | Action::SetElementGeometry(..)
+                | Action::TogglePeriodicPicker
+                | Action::PickPeriodicElement(..)
+                | Action::SetBuildPalette(..)
+                | Action::SelectFragmentCategory(..)
+                | Action::SelectFragmentKind(..)
+                | Action::AttachActiveFragmentToSelected
+                | Action::QuickCleanGeometry
+                | Action::CancelClean
+                | Action::ToggleRelaxAfterEdit
+                | Action::RelaxNow
+                | Action::SmartSelect(..)
+                | Action::ReverseSelection
+                | Action::DuplicateSelected
+                | Action::RotateSelected(..)
+                | Action::InvertStereocenter
+                | Action::SymmetrizeStructure
+                | Action::SetAtomCharge(..)
+                | Action::SetAtomMagmomInput(..)
+                | Action::SetAtomIsotopeInput(..)
+                | Action::ApplyAtomProperties
+                | Action::ToggleInternalFreeze
+                | Action::SetScanStepsInput(..)
+                | Action::SetScanStepSizeInput(..)
+                | Action::AddInternalScan
+                | Action::RemoveInternalConstraint(..)
+                | Action::SelectClashPair(..)
+                | Action::SetRenderStyle(..)
+                | Action::CycleLabelMode
+                | Action::ToggleHydrogens
+                | Action::TogglePolyhedra
+                | Action::ToggleLook
+                | Action::ToggleShowCell
+                | Action::ToggleCanvasTheme
+                | Action::SetColorTheme(..)
+                | Action::TogglePerspective
+                | Action::LookAlong(..)
+                | Action::FitCamera
+                | Action::ViewportSize(..)
+                | Action::Viewport(..)
+                | Action::SelectAtomFromList(..)
+                | Action::SetAtomFilter(..)
+                | Action::SetAtomTableFractional(..)
+                | Action::ToggleShowAllAtoms
+                | Action::SetAtomCoord(..)
+                | Action::ApplyAtomCoords
+                | Action::SetNudgeStep(..)
+                | Action::ClearSelection
+                | Action::SelectAllAtoms
+                | Action::CloseContextMenu
+                | Action::CopySelectedXyz
+                | Action::ContextAddValence
+                | Action::ResetView
+                | Action::SubstituteSelected(..)
+                | Action::ToggleFreezeSelected
+                | Action::NudgeSelected(..)
+                | Action::BondLengthInput(..)
+                | Action::ApplyBondLength
+                | Action::BondAngleInput(..)
+                | Action::ApplyBondAngle
+                | Action::DihedralInput(..)
+                | Action::ApplyDihedral
+                | Action::SetCoordEnd1Mode(..)
+                | Action::SetCoordEnd2Mode(..)
+                | Action::SlideBondLength(..)
+                | Action::SlideBondAngle(..)
+                | Action::SlideDihedral(..)
+                | Action::EndSliderDrag
+                | Action::SetSelectedBond(..)
+                | Action::RemoveSelectedBond
+                | Action::DeleteSelected
+                | Action::AddHydrogens
+                | Action::RemoveHydrogens
+                | Action::DetectBonds
+                | Action::CenterStructure
+                | Action::LoadPreset(..)
+                | Action::ImportFile
+                | Action::SetPeriodic(..)
+                | Action::CellField(..)
+                | Action::ApplyCellParameters
+                | Action::SetRepeat(..)
+                | Action::ResetRepeat
+                | Action::SetCopyOpacity(..)
+                | Action::BakeSupercell
+                | Action::SetMiller(..)
+                | Action::SetMillerPreset(..)
+                | Action::SetSlabLayers(..)
+                | Action::CleaveMillerSlab
+                | Action::ToggleMillerPreview
+                | Action::SetAdsorbateSite(..)
+                | Action::SetAdsorbateKind(..)
+                | Action::SetAdsorbateHeight(..)
+                | Action::SetAdsorbateTilt(..)
+                | Action::PlaceAdsorbate
+                | Action::ToggleAdsorptionSites
+                | Action::ReduceCellMinkowski
+                | Action::SetInterfaceTopPreset(..)
+                | Action::SetInterfaceGap(..)
+                | Action::BuildInterfaceSlab
+                | Action::AlignFrameToStart
+                | Action::SetDopeFrom(..)
+                | Action::SetDopeTo(..)
+                | Action::SetDopeCount(..)
+                | Action::ApplyDoping
+                | Action::CreateVacancy
+                | Action::SetInterstitialElement(..)
+                | Action::InsertInterstitial
+                | Action::SetSolventKind(..)
+                | Action::SetSolventCount(..)
+                | Action::PackSolvent
+                | Action::SetVacuumInput(..)
+                | Action::AddVacuumSlab
+                | Action::WrapToCell
+                | Action::SetBackendFamily(..)
+                | Action::SetMlipModel(..)
+                | Action::SetForceField(..)
+                | Action::SetXtbMethod(..)
+                | Action::SetComputeTask(..)
+                | Action::SetDevice(..)
+                | Action::SetNativeTight(..)
+                | Action::SetFmaxInput(..)
+                | Action::SetStepsInput(..)
+                | Action::SetTempInput(..)
+                | Action::SetWorkerCmd(..)
+                | Action::TestMlipWorker
+                | Action::CopyWorkerCmd
+                | Action::ToggleProtocolPreview
+                | Action::ToggleForceVectors
+                | Action::ScrubTrajectory(..)
+                | Action::ApplyTrajectoryFrame
+                | Action::RevertTrajectory
+                | Action::RunCompute
+                | Action::SelectMode(..)
+                | Action::ToggleModeAnimation
+                | Action::SetModeAmplitude(..)
+                | Action::ModeTick(..)
+                | Action::RunLocalPreview
+                | Action::CancelCompute
+                | Action::SetInputFormat(..)
+                | Action::SetQcJob(..)
+                | Action::InputField(..)
+                | Action::SetDirectCoords(..)
+                | Action::SelectInputFile(..)
+                | Action::CopyActiveInput
+                | Action::SaveActiveInput
+                | Action::SaveInputBundle => None,
+            }
+        }
         Message::Optimization(action) => {
             use super::optimization::Action;
             match action {

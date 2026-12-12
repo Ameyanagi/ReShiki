@@ -147,6 +147,8 @@ fn studio_gradients_match_each_accepted_geometry_without_model_weights() {
         thermo: Default::default(),
     };
     let cancel = Cancel::default();
+    let (mut session, _) = Session::start(executable(), limits(), &cancel).unwrap();
+    session.open(&water, &cancel).unwrap();
     let (report, gradients) = run_with_step_gradients(executable(), job, &cancel, |_| {}).unwrap();
     assert!(report.converged);
     assert!(gradients.len() > 2);
@@ -157,9 +159,7 @@ fn studio_gradients_match_each_accepted_geometry_without_model_weights() {
         report.computed.gradient.as_ref().unwrap()
     );
 
-    let (mut session, _) = Session::start(executable(), limits(), &cancel).unwrap();
-    session.open(&water, &cancel).unwrap();
-    for (step, xyz) in gradients.iter().zip(report.path.chunks_exact(9)) {
+    for (step, xyz) in gradients.iter().zip(report.path.as_chunks::<9>().0) {
         assert_eq!(step.gradient.len(), 3);
         assert!(step.max_projected_gradient.is_finite());
         let request = compute(Some(xyz.as_chunks::<3>().0.to_vec()), true);

@@ -279,8 +279,10 @@ impl Session {
         if let Err(message) = remember_gfnff_topology(&mut self.gfnff, &computed) {
             return Err(self.protocol_error(message));
         }
-        // Only successful calculations advance the geometry used for admission.
-        if let Some(positions) = &compute.positions {
+        // A cell override and its coordinates apply only to this request.
+        if compute.cell_ang.is_none()
+            && let Some(positions) = &compute.positions
+        {
             self.geometry = Some((positions.clone(), compute.units));
         }
         Ok(computed)

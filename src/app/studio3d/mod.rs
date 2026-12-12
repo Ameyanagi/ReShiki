@@ -1021,6 +1021,7 @@ impl App {
             | Message::KeyboardDrawing(_)
             | Message::InlineText(_)
             | Message::Printing(_)
+            | Message::Assistant(super::assistant::Action::Open)
             | Message::Inspector(_) => Some(Task::none()),
             _ => None,
         }
@@ -1764,6 +1765,18 @@ impl App {
             } else {
                 structure.atoms.iter().map(|a| a.xyz).collect()
             };
+            // Orbital figures belong to the original molecular coordinates. Keep
+            // them on camera/style edits, but never on a different geometry.
+            if structure.cell.is_some()
+                || model
+                    .frame_positions()
+                    .iter()
+                    .copied()
+                    .ne(positions.iter().map(|p| p.map(|x| x as f32)))
+            {
+                model.panels.clear();
+                model.surface = None;
+            }
             let _ = model.set_frame_positions(&positions);
             model.rotation = rotation;
             model.style = render_style.to_model3d_style();
@@ -2425,6 +2438,13 @@ impl App {
         self.finish_studio3d_save(tab_id, saved_state_id, res)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn studio3d_job_settings(&self, mut config: ComputeConfig) -> ComputeConfig {
+        config.low_memory = self.appearance.mlip.low_memory;
+        config.threads = self.xtb.settings.threads();
+        config
+    }
+
     fn run_studio3d_compute(
         &mut self,
         force_local: bool,
@@ -2525,6 +2545,8 @@ impl App {
         }
         let structure = studio.structure.clone();
         let config = studio.compute.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let config = self.studio3d_job_settings(config);
 
         #[cfg(not(target_arch = "wasm32"))]
         let future = async move {
@@ -2640,6 +2662,8 @@ impl App {
 
         let structure = studio.structure.clone();
         let config = studio.compute.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let config = self.studio3d_job_settings(config);
 
         #[cfg(not(target_arch = "wasm32"))]
         let future = async move {
@@ -6207,6 +6231,51 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
     }
 
     #[test]
+    fn background_clean_is_a_document_result_even_while_a_modal_is_open() {
+        use crate::app::{
+            Message,
+            results::{self, Modal, Owner},
+        };
+        let (mut app, _) = crate::app::App::new();
+        let drawing = app.tab.id;
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let id = app.tab.id;
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.clean_running = true;
+        let result = Message::Studio3d(super::Action::CleanFinished(
+            id,
+            studio.clean_job_id,
+            studio.geometry_state_id,
+            false,
+            Err("Canceled".into()),
+        ));
+        assert_eq!(results::async_result(&result), Some(Owner::Document));
+        for modal in [
+            Modal::AtomText,
+            Modal::Preview,
+            Modal::Optimization,
+            Modal::UpdatesDialog,
+        ] {
+            assert!(results::admitted(modal, &result));
+        }
+        app.select_tab(app.tab_index(drawing).unwrap());
+        let _ = app.background_result(id, result);
+        assert_eq!(app.tab.id, drawing);
+        assert!(!app.studio3d_for_tab_mut(id).unwrap().clean_running);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn studio_jobs_use_current_worker_preferences() {
+        let (mut app, _) = crate::app::App::new();
+        app.appearance.mlip.low_memory = true;
+        app.xtb.settings.threads = 3;
+        let cfg = app.studio3d_job_settings(ComputeConfig::default());
+        assert!(cfg.low_memory);
+        assert_eq!(cfg.threads, 3);
+    }
+
+    #[test]
     fn second_send_to_2d_preserves_frame_order_display_and_reparents_hydrogens() {
         let (mut app, _) = crate::app::App::new();
         let _ = app.studio3d_action(super::Action::OpenNewTab);
@@ -6231,6 +6300,28 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
         let c2_doc_id = app.tab.doc.models[0].atoms[1].id;
         assert_eq!(app.tab.doc.models[0].hydrogens[0].parent, c1_doc_id);
 
+        use reshiki::models3d::surface::{Figure, OrbitalRef, Panel};
+        let figure = Figure {
+            orbital: OrbitalRef {
+                result: "orbital".into(),
+                spin: reshiki::qcdata::Spin::Alpha,
+                index: 0,
+                localized: false,
+            },
+            iso: 0.04,
+            look: Default::default(),
+            snapshot: None,
+        };
+        app.tab.doc.models[0].surface = Some(figure.clone());
+        app.tab.doc.models[0].panels.push(Panel {
+            figure,
+            caption: "HOMO".into(),
+        });
+        app.select_tab(studio_tab_idx);
+        let _ = app.studio3d_action(super::Action::SendTo2d);
+        assert_eq!(app.tab.doc.models[0].panels.len(), 1);
+        assert!(app.tab.doc.models[0].surface.is_some());
+
         // Edit coordinates AND reparent H1 from C1 to C2 in 3D, then send a second time.
         app.select_tab(studio_tab_idx);
         if let Some(st) = app.tab.studio3d.as_deref_mut() {
@@ -6245,6 +6336,8 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
             app.tab.doc.models[0].display,
             reshiki::models3d::Display::TwoD
         );
+        assert!(app.tab.doc.models[0].panels.is_empty());
+        assert!(app.tab.doc.models[0].surface.is_none());
         let pos_after = app.tab.doc.models[0].frame_positions();
         assert_eq!(app.tab.doc.models[0].atoms.len(), 2);
         assert_eq!(app.tab.doc.models[0].hydrogens.len(), 2);

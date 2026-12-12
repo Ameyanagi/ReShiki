@@ -740,7 +740,9 @@ impl MlipSession {
                     .join(" + "),
             );
         }
-        self.positions_ang = pos_ang;
+        if compute.cell_ang.is_none() {
+            self.positions_ang = pos_ang;
+        }
         Ok(Computed {
             method: Method::Mlip,
             conventions: self.open.conventions,
@@ -858,7 +860,12 @@ mod tests {
         // Compression raises the pressure; the opened cell still applies without an override.
         let pressure = |s: [[f64; 3]; 3]| -(s[0][0] + s[1][1] + s[2][2]) / 3.0;
         assert!(pressure(got) > pressure(at_open.stress_gpa.unwrap()));
-        let again = session.compute(gradient).unwrap();
+        let again = session
+            .compute(Compute {
+                positions: None,
+                ..gradient
+            })
+            .unwrap();
         assert!((again.energy - at_open.energy).abs() < 1e-12);
 
         // Energy-only requests carry no stress.

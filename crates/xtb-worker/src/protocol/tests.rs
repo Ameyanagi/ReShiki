@@ -750,6 +750,20 @@ fn open_and_compute_cells_are_mlip_only_finite_and_non_degenerate() {
         cell_ang: None,
     });
     mlip.admit(Some(&compute), None, MAX_ATOMS).unwrap();
+    let mut hybrid = mlip.clone();
+    hybrid.mlip.as_mut().unwrap().electronic_properties = Some(reshiki_qcdata::XtbMethod::Gfn2Xtb);
+    assert_eq!(
+        hybrid
+            .admit(Some(&compute), None, MAX_ATOMS)
+            .unwrap_err()
+            .kind,
+        ErrorKind::Unsupported
+    );
+    hybrid.mlip.as_mut().unwrap().cell_ang = Some(cubic);
+    assert_eq!(
+        hybrid.admit(None, None, MAX_ATOMS).unwrap_err().kind,
+        ErrorKind::Unsupported
+    );
     for bad in [
         [[5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 5.0]],
         [[f64::NAN, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],

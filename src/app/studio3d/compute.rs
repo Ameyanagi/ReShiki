@@ -266,6 +266,10 @@ pub(super) struct ComputeConfig {
     pub device: Device,
     /// Native MLIP / xTB optimizer preset (`false` = Level::Normal 0.023 eV/Å, `true` = Level::Tight 0.0008 eV/Å).
     pub native_tight: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub low_memory: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub threads: u32,
     pub fmax_input: String,
     pub steps_input: String,
     pub temp_k_input: String,
@@ -306,6 +310,10 @@ impl Default for ComputeConfig {
             task: ComputeTask::GeometryOpt,
             device: Device::Auto,
             native_tight: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            low_memory: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            threads: reshiki_xtb_jobs::threads(0),
             fmax_input: "0.05".into(),
             steps_input: "40".into(),
             temp_k_input: "300".into(),
@@ -1786,13 +1794,10 @@ pub(super) fn run_native_xtb_or_mlip(
         && report.path.len() >= report.energies.len() * n_atoms * 3
     {
         let total_frames = report.energies.len();
-        for (k, &eh) in report.energies.iter().enumerate() {
+        let path = report.path.as_chunks::<3>().0.chunks_exact(n_atoms);
+        for (k, (&eh, xyz)) in report.energies.iter().zip(path).enumerate() {
             let e_ev = eh * HARTREE_TO_EV;
-            let start = k * n_atoms * 3;
-            let coords = report.path[start..start + n_atoms * 3]
-                .as_chunks::<3>()
-                .0
-                .to_vec();
+            let coords = xyz.to_vec();
             let is_last = k + 1 == total_frames;
             // Only populate `fmax_comp_ev_a` from the optimizer's actual projected `step.max_gradient`;
             // never substitute raw unprojected Cartesian gradients or vector norms under `max |Fα|`.
@@ -1975,7 +1980,7 @@ fn native_job(
                 model_name: entry.name.to_owned(),
                 weights_sha256: Some(entry.sha256.to_owned()),
                 device,
-                low_memory: false,
+                low_memory: config.low_memory,
                 electronic_properties: None,
                 cell_ang: original.cell.map(|c| c.vectors),
             };
@@ -2058,7 +2063,7 @@ fn native_job(
         conventions: Conventions::Axtb,
         scf: ScfSettings::default(),
         solvent: None,
-        threads: reshiki_xtb_jobs::threads(0),
+        threads: config.threads,
         fixed,
         tight,
         topology: None,

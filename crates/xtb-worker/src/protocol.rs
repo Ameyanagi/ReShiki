@@ -410,10 +410,15 @@ impl Open {
             let cfg = self.mlip.as_ref().ok_or_else(|| {
                 ResponseError::new(ErrorKind::Input, "ML Potential requires MLIP configuration")
             })?;
-            if compute.is_none()
-                && let Some(cell) = cfg.cell_ang
-            {
+            // Validate a cell when it enters the session or overrides a request.
+            if let Some(cell) = compute.map_or(cfg.cell_ang, |request| request.cell_ang) {
                 validate_cell(cell)?;
+                if cfg.electronic_properties.is_some() {
+                    return Err(ResponseError::new(
+                        ErrorKind::Unsupported,
+                        "Periodic ML Potential calculations cannot use molecular xTB electronic properties",
+                    ));
+                }
             }
             Some(MlipSettings {
                 model_id: cfg.model_id.clone(),
@@ -441,14 +446,11 @@ impl Open {
         let mut task = Task::Energy;
         let mut orbital_request = OrbitalRequest::None;
         if let Some(compute) = compute {
-            if let Some(cell) = compute.cell_ang {
-                if self.method != Method::Mlip {
-                    return Err(ResponseError::new(
-                        ErrorKind::Input,
-                        "only ML Potential accepts a periodic cell",
-                    ));
-                }
-                validate_cell(cell)?;
+            if compute.cell_ang.is_some() && self.method != Method::Mlip {
+                return Err(ResponseError::new(
+                    ErrorKind::Input,
+                    "only ML Potential accepts a periodic cell",
+                ));
             }
             if compute.hessian.is_some() {
                 task = Task::Hessian;
@@ -635,7 +637,7 @@ pub struct Compute {
     #[serde(default)]
     pub orbitals: OrbitalOutput,
     /// ML Potential only: lattice (rows `a`, `b`, `c` in Å) for this evaluation,
-    /// overriding the session's opened cell so one session can evaluate strained cells.
+    /// overriding the opened cell. Coordinates supplied with an override are also temporary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_ang: Option<[[f64; 3]; 3]>,
 }

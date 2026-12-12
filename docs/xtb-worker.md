@@ -122,6 +122,7 @@ computes leave the session open at its last successful geometry.
   object. Optional fields include `weights_sha256`, `device` (`auto`, `cpu` or
   `gpu`), `low_memory`, `electronic_properties` and `cell_ang`. The cell has
   three lattice vectors as rows in Å. Omit it for an isolated molecule.
+  Periodic cells cannot use molecular xTB electronic properties.
 - `compute` requires a successful open.
   A failed `compute` (for example an SCF that did not converge, or a refused
   task) keeps the session open at the last successful geometry.
@@ -131,7 +132,7 @@ computes leave the session open at its last successful geometry.
 | Field         | Values                                                                                                                                                                                                 |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `positions`   | Optional replacement geometry, one finite row per atom, in `units`.                                                                                                                                    |
-| `cell_ang`    | Optional MLIP cell override in Å for this request only. The next request defaults to the cell from `open`. Periodic Hessians are unsupported.                                                          |
+| `cell_ang`    | Optional MLIP cell override in Å for this request only. Coordinates supplied with an override are temporary too. Periodic Hessians are unsupported.                                                    |
 | `gradient`    | `true` adds the gradient (Eh/bohr).                                                                                                                                                                    |
 | `hessian`     | `null` (default) or an object with optional `masses_amu` and `thermo`. At most 200 atoms. Adds the gradient, the Hessian, dipole derivatives when available, vibrational analysis and thermochemistry. |
 | `bond_orders` | `true` adds Mayer–Wiberg bond orders (SCF methods).                                                                                                                                                    |
