@@ -1,6 +1,6 @@
 [package]
 name = "reshiki"
-version = "0.17.1"
+version = "0.18.0"
 edition = "2024"
 default-run = "reshiki"
 # The [[test]] targets below list every integration test binary.
@@ -63,7 +63,7 @@ default-members = [
 
 # Public language packages follow the application release version.
 [workspace.package]
-version = "0.17.1"
+version = "0.18.0"
 
 [workspace.dependencies]
 # Pin axtb only here. The dependency audit checks the recorded copies.
@@ -287,11 +287,8 @@ debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 
-# Published builds only (scripts/build_release.py): the whole program as one
-# optimized unit. It makes a smaller executable and a much slower build, so
-# tests and local runs keep the release profile. release.yml uses thin LTO on
-# macOS and no LTO across crates (lto = false) with 16 codegen units on Linux
-# and Windows x64, whose runners have less memory than the fat-LTO link needs.
+# The packaging profile keeps symbols separate from local builds. CI uses
+# parallel codegen and no cross-crate LTO on all six targets.
 [profile.dist]
 inherits = "release"
 lto = "fat"
