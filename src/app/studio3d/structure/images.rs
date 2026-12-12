@@ -319,7 +319,7 @@ impl Structure {
         xyz: impl Fn(usize, &Atom3) -> [f64; 3],
         has_id: impl Fn(usize) -> bool,
     ) -> (Vec<Bond3>, Vec<ImageBond>) {
-        let ionic = self.ionic_metals(self.bonds.iter().copied());
+        let ionic = self.coordination(self.bonds.iter().copied()).ionic_metals;
         let sites = (0..self.atoms.len()).filter(|i| !ionic.contains(i));
         self.resolve_images(cell, &self.bonds, sites, xyz, has_id)
     }

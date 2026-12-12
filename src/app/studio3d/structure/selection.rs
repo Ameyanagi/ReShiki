@@ -21,18 +21,6 @@ impl Structure {
                 .get(i)
                 .is_some_and(|a| is_metal_element(&a.element))
         };
-        let nonmetal_adjacency = || {
-            let mut graph = adj.clone();
-            for (i, neighbors) in graph.iter_mut().enumerate() {
-                if is_metal(i) {
-                    neighbors.clear();
-                } else {
-                    neighbors.retain(|&j| !is_metal(j));
-                }
-            }
-            graph
-        };
-
         let preserve_order = |set: &HashSet<usize>| -> Vec<usize> {
             let mut out = Vec::with_capacity(set.len());
             for &i in &valid_seed {
@@ -277,7 +265,7 @@ impl Structure {
                 let Some(&anchor) = valid_seed.last() else {
                     return Err("Pick a ligand or metal atom first".into());
                 };
-                let nm_adj = nonmetal_adjacency();
+                let nm_adj = self.nonmetal_adjacency(adj.clone());
                 if is_metal(anchor) {
                     // From a metal center, select all directly coordinated nonmetal ligands.
                     let mut set = HashSet::new();
@@ -330,7 +318,7 @@ impl Structure {
                 let ring_adj = if is_metal(anchor) {
                     adj
                 } else {
-                    nonmetal_adjacency()
+                    self.nonmetal_adjacency(adj)
                 };
                 let comp = bfs_component(&ring_adj, anchor, None);
                 let bridges = tarjan_bridges(&ring_adj, &comp);

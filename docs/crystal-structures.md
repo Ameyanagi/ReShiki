@@ -227,7 +227,12 @@ without charge labels. Studio reserves C≡O for short terminal CO units.
 The two C–O bonds in the CO₂ solvent template remain double bonds.
 
 Coordinate files such as POSCAR and extXYZ lack Studio's adsorbate
-labels. On neutral group 8–11 metal surfaces, Studio treats bare oxygen
+labels. On ionic slabs, Studio uses molecular bonds to recognize exposed
+neutral groups such as water and ammonia. Smart Select includes their
+hydrogens, and placement and site markers stay on the underlying surface.
+Lattice oxygen, hydroxide, carbonate and nitrate remain part of the slab.
+
+On neutral group 8–11 metal surfaces, Studio treats bare oxygen
 and OH as adsorbates if all the nonmolecular oxygen contacts lie more
 than 0.45 Å outside the metal layers. For multilayer slabs, this
 includes both faces. For a single metal layer, Studio only uses the

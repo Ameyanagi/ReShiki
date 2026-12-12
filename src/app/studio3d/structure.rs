@@ -1430,6 +1430,23 @@ impl Structure {
         adj
     }
 
+    /// Remove metal contacts so separate ligands stay in separate components.
+    fn nonmetal_adjacency(&self, mut graph: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
+        let is_metal = |i: usize| {
+            self.atoms
+                .get(i)
+                .is_some_and(|a| is_metal_element(&a.element))
+        };
+        for (i, neighbors) in graph.iter_mut().enumerate() {
+            if is_metal(i) {
+                neighbors.clear();
+            } else {
+                neighbors.retain(|&j| !is_metal(j));
+            }
+        }
+        graph
+    }
+
     /// Whether this structure contains at least one metal atom (organometallic / slab / crystal).
     pub(super) fn has_metals(&self) -> bool {
         self.atoms.iter().any(|a| is_metal_element(&a.element))

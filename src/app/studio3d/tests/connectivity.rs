@@ -565,7 +565,7 @@ fn neutral_carbonate_and_nitrate_oxygens_coordinate_the_metal() {
                 }
             }
         }
-        for s in auto_bond_and_reimport(crystal) {
+        for mut s in auto_bond_and_reimport(crystal) {
             let mut contacts = 0;
             for (b, _) in s.bonded_images() {
                 let (left, right) = (&s.atoms[b.a].element, &s.atoms[b.b].element);
@@ -575,6 +575,8 @@ fn neutral_carbonate_and_nitrate_oxygens_coordinate_the_metal() {
                 }
             }
             assert_eq!(contacts, 36, "{metal}–O");
+            s.add_vacuum_slab(2, 14.).unwrap();
+            assert!(s.smart_select(&[], SmartSelectKind::Adsorbate).is_err());
         }
     }
 }
@@ -593,7 +595,7 @@ fn uncharged_hydroxide_keeps_oxygen_coordination_on_import_and_auto_bond() {
             s.add_atom(element, xyz, None);
         }
     }
-    for crystal in auto_bond_and_reimport(s) {
+    for mut crystal in auto_bond_and_reimport(s) {
         let mut mg_o = 0;
         let mut o_h = 0;
         for (b, _) in crystal.bonded_images() {
@@ -608,6 +610,12 @@ fn uncharged_hydroxide_keeps_oxygen_coordination_on_import_and_auto_bond() {
             }
         }
         assert_eq!((mg_o, o_h), (6, 2));
+        crystal.add_vacuum_slab(2, 14.).unwrap();
+        assert!(
+            crystal
+                .smart_select(&[], SmartSelectKind::Adsorbate)
+                .is_err()
+        );
     }
 }
 
@@ -651,6 +659,60 @@ fn uncharged_li2o_has_no_metal_contacts_after_import_or_auto_bond() {
             s.bonded_images()
                 .all(|(b, _)| s.atoms[b.a].element != s.atoms[b.b].element)
         );
+    }
+}
+
+#[test]
+fn imported_molecules_do_not_raise_the_rutile_surface() {
+    use super::super::input::{InputFormat, write_extxyz};
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    use super::{ComputeConfig, InputConfig, generate_files};
+    let mut oxide = Structure::preset(Preset::TiO2Rutile);
+    oxide.add_vacuum_slab(2, 16.).unwrap();
+    oxide.bake_supercell([2, 2, 1]).unwrap();
+    let top = oxide
+        .atoms
+        .iter()
+        .map(|a| a.xyz[2])
+        .reduce(f64::max)
+        .unwrap();
+    for kind in [AdsorbateKind::H2o, AdsorbateKind::Nh3] {
+        let mut slab = oxide.clone();
+        let placed = slab
+            .place_adsorbate_on_slab(AdsorbateSite::Top, kind, 2.1, 0.)
+            .unwrap();
+        let input = InputConfig {
+            format: InputFormat::Vasp,
+            ..Default::default()
+        };
+        let poscar = generate_files(&slab, &input, &ComputeConfig::default())
+            .unwrap()
+            .remove(0)
+            .text;
+        for (format, text) in [("xyz", write_extxyz(&slab)), ("poscar", poscar)] {
+            let (doc, _) = reshiki::crystal::read(format, &text).unwrap();
+            let mut s = Structure::from_document_model(&doc, 0).unwrap();
+            s.restore_imported_metal_contacts();
+            assert!(s.atoms.iter().all(|a| !a.adsorbate));
+            let (anchor, _, _) = s
+                .resolve_adsorbate_site(AdsorbateSite::Top, AdsorbateKind::H, 1.8, 0.)
+                .unwrap();
+            assert!(
+                (anchor[2] - top).abs() < 1e-4,
+                "{kind} {format}: {anchor:?}, top {top}"
+            );
+            let (selected, _) = s.smart_select(&[], SmartSelectKind::Adsorbate).unwrap();
+            assert_eq!(selected.len(), placed.len());
+            assert!(selected.iter().all(|&i| s.atoms[i].xyz[2] > top + 1.));
+            let sites = s.enumerated_adsorption_sites(1.8);
+            assert!(!sites.is_empty());
+            assert!(
+                sites
+                    .iter()
+                    .flat_map(|site| &site.anchor_atoms)
+                    .all(|&i| !selected.contains(&i))
+            );
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! Surface layers, adsorption sites and periodic clearance for molecular templates.
 use super::{
-    AdsorbateKind, AdsorbateSite, Lattice, Structure, add3, cross3, dot3, element_info,
-    images::images_within, len3, pair_bond_cutoff, scale3, sub3,
+    AdsorbateKind, AdsorbateSite, Lattice, Structure, add3, bfs_component, cross3, dot3,
+    element_info, images::images_within, len3, pair_bond_cutoff, scale3, sub3,
 };
 
 use std::collections::HashSet;
@@ -27,10 +27,11 @@ impl Structure {
     // substrate on a primitive metal surface.
     pub(super) fn slab_surface(&self, cell: Lattice) -> SlabSurface<'_> {
         let has_metals = self.has_metals();
-        let metallic = has_metals
-            && self
-                .ionic_metals(self.bonded_images().map(|(b, _)| b))
-                .is_empty();
+        let coordination =
+            has_metals.then(|| self.coordination(self.bonded_images().map(|(b, _)| b)));
+        let metallic = coordination
+            .as_ref()
+            .is_some_and(|c| c.ionic_metals.is_empty());
         let mut indices: HashSet<_> = self
             .atoms
             .iter()
@@ -39,8 +40,33 @@ impl Structure {
                 (a.adsorbate || (metallic && super::is_template_element(&a.element))).then_some(i)
             })
             .collect();
-        if !metallic && has_metals {
-            indices.extend(self.surface_co(cell).into_iter().flat_map(|b| [b.a, b.b]));
+        if let Some(c) = coordination
+            && !metallic
+            && !c.molecular.is_empty()
+            && let Some(exposed) = self.outside_metal_layers(cell)
+        {
+            // Imported molecules have no template tags. Include their hydrogens,
+            // but keep the whole group on the lattice if any heavy atom is a
+            // coordinating anion (for example, oxygen in a carbonate).
+            let graph = self.nonmetal_adjacency(self.adjacency());
+            let mut seen = HashSet::new();
+            for &i in &c.molecular {
+                if seen.contains(&i) {
+                    continue;
+                }
+                let group = bfs_component(&graph, i, None);
+                seen.extend(group.iter().copied());
+                if group.iter().all(|&j| {
+                    self.atoms.get(j).is_some_and(|a| {
+                        a.charge == 0 && (a.element == "H" || c.molecular.contains(&j))
+                    })
+                }) && group
+                    .iter()
+                    .any(|&j| self.atoms.get(j).is_some_and(|a| exposed(a.xyz)))
+                {
+                    indices.extend(group);
+                }
+            }
         }
         let atoms: Vec<_> = self
             .atoms

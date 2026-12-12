@@ -5,6 +5,12 @@ use super::{
 };
 use std::collections::{HashMap, HashSet};
 
+#[derive(Default)]
+pub(super) struct Coordination {
+    pub(super) ionic_metals: HashSet<usize>,
+    pub(super) molecular: HashSet<usize>,
+}
+
 fn inferred_order(a: &str, b: &str, distance: f64) -> u8 {
     if matches!((a, b), ("C", "O") | ("O", "C")) && distance < 1.24 {
         if distance < 1.17 { 3 } else { 2 }
@@ -55,7 +61,9 @@ impl Structure {
                 }
             }
         }
-        let ionic = self.ionic_metals(existing().chain(bonds.iter().copied()));
+        let ionic = self
+            .coordination(existing().chain(bonds.iter().copied()))
+            .ionic_metals;
         if !ionic.is_empty() {
             bonds.retain(|b| !ionic.contains(&b.a) || !ionic.contains(&b.b));
         }
@@ -65,11 +73,13 @@ impl Structure {
     /// Classify each cation from its own coordination, so a metal
     /// cluster and its oxide support can have different bonding rules.
     /// Inferred pairs may only list the nearest contact to a repeated site.
-    pub(super) fn ionic_metals(&self, pairs: impl Iterator<Item = Bond3>) -> HashSet<usize> {
+    pub(super) fn coordination(&self, pairs: impl Iterator<Item = Bond3>) -> Coordination {
         let mut ionic = HashSet::new();
-        let Some(cell) = self.cell else { return ionic };
+        let Some(cell) = self.cell else {
+            return Coordination::default();
+        };
         let Some(reciprocal) = cell.reciprocal() else {
-            return ionic;
+            return Coordination::default();
         };
         let mut light_neighbors: HashMap<usize, HashSet<usize>> = HashMap::new();
         let mut contacts = Vec::new();
@@ -184,7 +194,10 @@ impl Structure {
                 ionic.insert(i);
             }
         }
-        ionic
+        Coordination {
+            ionic_metals: ionic,
+            molecular,
+        }
     }
 
     /// Measure from the vacuum gap so the whole metal stack is continuous.
@@ -233,7 +246,7 @@ impl Structure {
 
     /// Find short, neutral CO units on a metal surface. Each end can
     /// contact several metal images, but no other nonmetal atom.
-    pub(super) fn surface_co(&self, cell: Lattice) -> Vec<Bond3> {
+    fn surface_co(&self, cell: Lattice) -> Vec<Bond3> {
         let degree = self.nonmetal_degrees(self.bonded_images().map(|(b, _)| b));
         let mut candidates = Vec::new();
         for (bond, image) in self.bonded_images() {
