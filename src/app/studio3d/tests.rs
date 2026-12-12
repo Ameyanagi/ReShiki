@@ -86,9 +86,16 @@ fn mlip_worker_protocol_validates_frames_and_excludes_frozen_forces() {
     assert_eq!(res.frames[1].fmax_ev_a, Some(0.03));
     assert_eq!(res.frames[1].delta_e_ev, -0.25);
 
-    let err = parse(r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2.1],[0,0,4]],"forces_ev_per_angstrom":[[0,0,0],[0,0,0]]}"#)
-        .expect_err("a worker cannot move a frozen atom during optimization");
-    assert!(err.contains("frozen atom drifted"));
+    let drift = r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2.1],[0,0,4]],"forces_ev_per_angstrom":[[0,0,0],[0,0,0]]}"#;
+    for task in [ComputeTask::GeometryOpt, ComputeTask::MolecularDynamics] {
+        let config = ComputeConfig {
+            task,
+            ..cfg.clone()
+        };
+        let err = super::compute::parse_worker_output(&s, &config, drift)
+            .expect_err("a fixed-cell worker cannot move a frozen atom");
+        assert!(err.contains("frozen atom drifted"), "{task:?}: {err}");
+    }
 
     let err = parse(
         r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2],[0,0,4]],"forces_ev_per_angstrom":[]}"#,

@@ -967,7 +967,14 @@ pub(super) fn parse_worker_output(
             .zip(&coords)
             .zip(wf.forces_ev_per_angstrom)
         {
-            if atom.frozen && config.task == ComputeTask::GeometryOpt {
+            // NVT and fixed-cell relaxation keep frozen Cartesian coordinates.
+            // Cell relaxation can rescale them along with the lattice.
+            if atom.frozen
+                && matches!(
+                    config.task,
+                    ComputeTask::GeometryOpt | ComputeTask::MolecularDynamics
+                )
+            {
                 check_frozen_position(atom.xyz, position)
                     .map_err(|message| format!("Frame {frame_idx}: {message}"))?;
             }
