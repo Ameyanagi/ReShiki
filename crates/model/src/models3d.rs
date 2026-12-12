@@ -329,6 +329,9 @@ pub struct Model3d {
     /// it is let go. A morph keeps full detail. Never saved.
     #[serde(skip)]
     pub turning: bool,
+    /// Hide only the 3D cell outline and axis labels, keeping periodic bonds and copies.
+    #[serde(skip)]
+    pub hide_cell_outline: bool,
     /// Other geometries of the same atoms drawn faint behind the model, such as
     /// the kept conformers of a conformer search: each holds one position per
     /// atom, in calculation frame order. Set only on the
@@ -801,6 +804,7 @@ impl Model3d {
             drawn: None,
             morph: None,
             turning: false,
+            hide_cell_outline: false,
             overlay: vec![],
         };
         model.freeze_generated(doc);
@@ -4816,7 +4820,7 @@ fn model_cell_ink(
     let Some((cell, whole)) = model
         .cell
         .as_ref()
-        .filter(|_| !model.molecule_only)
+        .filter(|_| !model.molecule_only && !model.hide_cell_outline)
         .zip(model.whole_cell())
     else {
         return (vec![], vec![]);

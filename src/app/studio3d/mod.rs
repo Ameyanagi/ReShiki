@@ -2867,6 +2867,8 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                     studio.status = format!("Set distance #{}–#{} to {target:.3} Å", a + 1, b + 1);
                 } else if !(0.4..=12.0).contains(&target) {
                     studio.status = "Distance must be between 0.4 and 12.0 Å".into();
+                } else if studio.structure.cell.is_some() {
+                    studio.status = "Cannot set this distance. Check frozen atoms or choose a shorter distance within the nearest periodic image.".into();
                 } else {
                     studio.status = "Cannot move frozen atoms — unfreeze or hold that side".into();
                 }
@@ -3124,6 +3126,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Enabled periodic unit cell".into();
             } else {
                 studio.structure.cell = None;
+                studio.structure.crossings.clear();
                 studio.structure.space_group = None;
                 studio.repeat = [1, 1, 1];
                 studio.show_polyhedra = false;
@@ -3253,6 +3256,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             let layers = studio.slab_layers_input.trim().parse::<u8>().unwrap_or(3);
             let vac = studio.vacuum_input.trim().parse::<f64>().unwrap_or(12.0);
             studio.push_undo();
+            let had_constraints = !studio.structure.constraints.is_empty();
             match studio.structure.cleave_miller_slab(h, k, l, layers, vac) {
                 Ok(n) => {
                     studio.repeat = [1, 1, 1];
@@ -3268,6 +3272,10 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                         plural(n, "atom", "atoms"),
                         studio.structure.frozen_count()
                     );
+                    if had_constraints {
+                        studio.status.push(' ');
+                        studio.status.push_str(structure::CLEAVE_CONSTRAINT_NOTICE);
+                    }
                 }
                 Err(err) => {
                     studio.rollback_last_undo();
@@ -3526,9 +3534,16 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             }
         }
         Action::WrapToCell => {
-            studio.push_undo();
-            studio.structure.wrap_into_cell();
-            studio.status = "Wrapped atoms into primary unit cell [0, 1)³".into();
+            if let Some(cell) = studio.structure.cell {
+                studio.push_undo();
+                match studio.structure.wrap_into_cell(cell) {
+                    Ok(()) => studio.status = "Wrapped atoms into primary unit cell [0, 1)³".into(),
+                    Err(err) => {
+                        studio.rollback_last_undo();
+                        studio.status = err;
+                    }
+                }
+            }
         }
         Action::SetBackendFamily(fam) => studio.compute.family = fam,
         Action::SetMlipModel(model) => {

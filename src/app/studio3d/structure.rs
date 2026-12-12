@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Maximum atoms allowed when baking a supercell or slab in the POC.
 pub(super) const MAX_STUDIO_ATOMS: usize = 2_000;
+pub(super) const CLEAVE_CONSTRAINT_NOTICE: &str =
+    "Cleared internal freezes and scans because cleaving changed the slab sites.";
 
 /// Elements shown in the Periodic Table picker popover.
 pub(super) const PERIODIC_PICKER_ROWS: [&[&str]; 5] = [
@@ -823,6 +825,15 @@ impl CoordMoveMode {
     }
 }
 
+/// An explicit crystal bond in Studio atom order. Multiple images of the
+/// same pair (and an atom bonded to its own image) are distinct edges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub(super) struct ImageBond {
+    a: usize,
+    b: usize,
+    image: [i8; 3],
+}
+
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Structure {
     pub name: String,
@@ -830,6 +841,8 @@ pub(super) struct Structure {
     pub space_group: Option<String>,
     pub atoms: Vec<Atom3>,
     pub bonds: Vec<Bond3>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) crossings: Vec<ImageBond>,
     pub cell: Option<Lattice>,
     pub notes: Vec<String>,
     #[serde(default)]
@@ -905,6 +918,7 @@ impl Structure {
             bonds: Vec::new(),
             cell: None,
             notes: Vec::new(),
+            crossings: Vec::new(),
             constraints: Vec::new(),
         }
     }
@@ -945,6 +959,15 @@ impl Structure {
             }
         }
         self.bonds = normalized;
+        let mut images = std::collections::HashSet::new();
+        self.crossings.retain(|edge| {
+            self.cell.is_some()
+                && edge.a < n
+                && edge.b < n
+                && edge.image != [0; 3]
+                && edge.image.iter().all(|v| (-3..=3).contains(v))
+                && images.insert(*edge)
+        });
     }
 
     /// Detect whether this periodic structure is a surface slab with a vacuum gap along `c`.
@@ -1105,6 +1128,18 @@ impl Structure {
         }
 
         let cell = model.cell.as_ref().map(Lattice::from_cell);
+        let crossings = model
+            .cell
+            .iter()
+            .flat_map(|cell| &cell.crossing)
+            .filter_map(|edge| {
+                Some(ImageBond {
+                    a: *source_to_frame.get(&edge.a)?,
+                    b: *source_to_frame.get(&edge.b)?,
+                    image: edge.image,
+                })
+            })
+            .collect();
         let preserved_name = model
             .notes
             .iter()
@@ -1118,6 +1153,7 @@ impl Structure {
             bonds,
             cell,
             notes: model.notes.clone(),
+            crossings,
             constraints: Vec::new(),
         };
         if s.name.is_empty() {
@@ -1127,7 +1163,7 @@ impl Structure {
                 s.formula_unicode()
             };
         }
-        if s.bonds.is_empty() && s.atoms.len() > 1 {
+        if s.bonds.is_empty() && s.crossings.is_empty() && s.atoms.len() > 1 {
             s.detect_bonds();
         }
         Some(s)
@@ -1195,6 +1231,7 @@ impl Structure {
             bonds,
             cell: None,
             notes: vec!["Lifted from 2D drawing — run Optimize to relax 3D geometry.".into()],
+            crossings: Vec::new(),
             constraints: Vec::new(),
         };
         s.name = s.formula_unicode();
@@ -1305,6 +1342,7 @@ impl Structure {
 
     pub(super) fn detect_bonds(&mut self) {
         self.bonds.clear();
+        self.crossings.clear();
         let n = self.atoms.len();
         for i in 0..n {
             let Some(ai) = self.atoms.get(i) else {
@@ -1407,8 +1445,8 @@ impl Structure {
             return self.bonds.len();
         };
         let n = self.atoms.len();
-        if n > 400 {
-            return self.bonds.len();
+        if n > 400 || !self.crossings.is_empty() {
+            return self.bonds.len() + self.crossings.len();
         }
         let mut count = 0usize;
         for i in 0..n {
@@ -1509,12 +1547,15 @@ impl Structure {
         polyhedra
     }
 
-    pub(super) fn distance_between(&self, p: [f64; 3], q: [f64; 3]) -> f64 {
-        let d = match &self.cell {
+    fn displacement(&self, p: [f64; 3], q: [f64; 3]) -> [f64; 3] {
+        match &self.cell {
             Some(cell) => cell.minimum_image(p, q),
             None => sub3(q, p),
-        };
-        len3(d)
+        }
+    }
+
+    pub(super) fn distance_between(&self, p: [f64; 3], q: [f64; 3]) -> f64 {
+        len3(self.displacement(p, q))
     }
 
     pub(super) fn measure_distance(&self, i: usize, j: usize) -> Option<f64> {
@@ -1625,12 +1666,18 @@ impl Structure {
         ) else {
             return false;
         };
-        let d = sub3(pb, pa);
+        let d = self.displacement(pa, pb);
         let cur = len3(d);
-        if cur < 1e-6 {
+        if !cur.is_finite() || cur < 1e-6 {
             return false;
         }
         let delta = scale3(d, (target_angstrom - cur) / cur);
+        // Stretching past an image boundary would leave a different, shorter bond.
+        if self.cell.is_some()
+            && (self.distance_between(pa, add3(pb, delta)) - target_angstrom).abs() > 1e-6
+        {
+            return false;
+        }
         let mut frag1 = match end1 {
             CoordMoveMode::Fixed => Vec::new(),
             CoordMoveMode::Atom => vec![a],
@@ -3591,6 +3638,11 @@ impl Structure {
         if slab_atoms.is_empty() {
             return Err("No atoms landed inside that slab slice — try increasing layers.".into());
         }
+        // Replication, deduplication and the new vacuum gap break bulk site mappings.
+        if !self.constraints.is_empty() {
+            self.constraints.clear();
+            self.notes.push(CLEAVE_CONSTRAINT_NOTICE.into());
+        }
         self.atoms = slab_atoms;
         self.display_formula = None;
         self.cell = Some(new_cell);
@@ -3630,19 +3682,51 @@ impl Structure {
         Ok(())
     }
 
-    pub(super) fn wrap_into_cell(&mut self) {
-        let Some(cell) = self.cell else {
-            return;
-        };
-        for atom in &mut self.atoms {
-            if let Some(frac) = cell.fractional(atom.xyz) {
-                let wrapped = frac.map(|f| {
-                    let w = f.rem_euclid(1.0);
-                    if w > 0.999_999 { 0.0 } else { w }
-                });
-                atom.xyz = cell.cartesian(wrapped);
+    /// Wrap into the current or a reduced basis. When just one endpoint
+    /// wraps, the image index must change to keep the same physical bond.
+    pub(super) fn wrap_into_cell(&mut self, cell: Lattice) -> Result<(), String> {
+        let old = self
+            .cell
+            .ok_or("Enable a periodic unit cell before wrapping.")?;
+        let fractional = |xyz| cell.fractional(xyz).ok_or("Degenerate unit cell.");
+        let mut wrapped = Vec::with_capacity(self.atoms.len());
+        for atom in &self.atoms {
+            let frac = fractional(atom.xyz)?;
+            let shift = frac.map(|f| (f + 1e-6).floor());
+            let xyz = cell.cartesian(sub3(frac, shift).map(|f| f.max(0.)));
+            wrapped.push((xyz, shift));
+        }
+        let mut crossings = Vec::with_capacity(self.crossings.len());
+        let mut direct = Vec::new();
+        for edge in &self.crossings {
+            let (Some(&(_, a)), Some(&(_, b))) = (wrapped.get(edge.a), wrapped.get(edge.b)) else {
+                return Err("Invalid crystal bond.".into());
+            };
+            let offset = fractional(old.cartesian(edge.image.map(f64::from)))?;
+            let image = add3(offset, sub3(b, a)).map(f64::round);
+            if image.iter().any(|x| x.abs() > 3.) {
+                return Err(
+                    "Wrapping would move a bonded image beyond the supported cell range.".into(),
+                );
+            }
+            let mut image = image.map(|x| x as i8);
+            if image == [0; 3] {
+                direct.push(Bond3::normalized(edge.a, edge.b, 1));
+            } else {
+                if edge.a == edge.b && image < [0; 3] {
+                    image = image.map(|n| -n);
+                }
+                crossings.push(ImageBond { image, ..*edge });
             }
         }
+        for (atom, (xyz, _)) in self.atoms.iter_mut().zip(wrapped) {
+            atom.xyz = xyz;
+        }
+        self.cell = Some(cell);
+        self.crossings = crossings;
+        self.bonds.extend(direct);
+        self.normalize_bonds();
+        Ok(())
     }
 
     pub(super) fn center_in_cell_or_origin(&mut self) {
@@ -3780,6 +3864,8 @@ impl Structure {
 
     pub(super) fn remove_bond(&mut self, a: usize, b: usize) {
         self.bonds.retain(|bond| !bond.connects(a, b));
+        self.crossings
+            .retain(|edge| (edge.a, edge.b) != (a, b) && (edge.a, edge.b) != (b, a));
     }
 
     pub(super) fn delete_atoms(&mut self, indices: &[usize]) {
@@ -3817,6 +3903,14 @@ impl Structure {
                 })
             })
             .collect();
+        self.crossings.retain_mut(|edge| {
+            let (Some(&Some(a)), Some(&Some(b))) = (remap.get(edge.a), remap.get(edge.b)) else {
+                return false;
+            };
+            edge.a = a;
+            edge.b = b;
+            true
+        });
         let new_constraints = self
             .constraints
             .iter()
@@ -4843,8 +4937,7 @@ impl Structure {
         } else {
             reshiki::materials3d::reduce_cell_minkowski(cell.vectors)
         };
-        self.cell = Some(Lattice { vectors: reduced });
-        self.wrap_into_cell();
+        self.wrap_into_cell(Lattice { vectors: reduced })?;
         Ok(reshiki::materials3d::detect_crystal_system(
             reduced, 0.05, 0.5,
         ))
@@ -4944,6 +5037,7 @@ impl Structure {
                 iface.top_repeat[1],
                 iface.strain_percent
             )],
+            crossings: Vec::new(),
             constraints: Vec::new(),
         };
         out.detect_bonds();
@@ -5580,9 +5674,24 @@ impl Structure {
         let Some(cell) = cell else {
             return (std::borrow::Cow::Borrowed(&self.bonds), Vec::new());
         };
+        let oriented = |a, b, image: [i8; 3]| {
+            if a <= b {
+                Crossing { a, b, image }
+            } else {
+                Crossing {
+                    a: b,
+                    b: a,
+                    image: image.map(|n| -n),
+                }
+            }
+        };
         let mut direct = Vec::new();
-        let mut crossing = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut crossing: Vec<_> = self
+            .crossings
+            .iter()
+            .filter_map(|edge| Some(oriented(id(edge.a)?, id(edge.b)?, edge.image)))
+            .collect();
+        let mut seen: std::collections::HashSet<_> = crossing.iter().copied().collect();
         let mut add_images = |i: usize, j: usize, pa: [f64; 3], pb: [f64; 3], cutoff: f64| {
             let (Some(a), Some(b)) = (id(i), id(j)) else {
                 return;
@@ -5597,15 +5706,7 @@ impl Structure {
                         let shift = cell.cartesian(image.map(f64::from));
                         let d = len3(sub3(add3(pb, shift), pa));
                         if d > 0.4 && d <= cutoff {
-                            let edge = if a <= b {
-                                Crossing { a, b, image }
-                            } else {
-                                Crossing {
-                                    a: b,
-                                    b: a,
-                                    image: image.map(|n| -n),
-                                }
-                            };
+                            let edge = oriented(a, b, image);
                             if seen.insert(edge) {
                                 crossing.push(edge);
                             }
@@ -5634,8 +5735,8 @@ impl Structure {
                 );
             }
         }
-        // Bound the quadratic search for additional neighbors, including self-images.
-        if self.atoms.len() <= 400 {
+        // Only infer additional images for cells without stored connectivity.
+        if self.crossings.is_empty() && self.atoms.len() <= 400 {
             for (i, a) in self.atoms.iter().enumerate() {
                 for (j, b) in self.atoms.iter().enumerate().skip(i) {
                     if !should_skip_ionic_pair(&a.element, &b.element) {
@@ -5693,9 +5794,8 @@ impl Structure {
                 xyz: xyz.map(|v| v as f32),
             });
         }
-        let effective_cell = opts.show_cell.then_some(active_cell).flatten();
         let id = |i: usize| placed.get(i).map(|a| a.id);
-        let (direct, crossing) = self.drawing_bonds(effective_cell, xyz_of, id);
+        let (direct, crossing) = self.drawing_bonds(active_cell, xyz_of, id);
         for bond in direct.iter() {
             if let (Some(a), Some(b)) = (id(bond.a), id(bond.b)) {
                 doc.add_bond(a, b, bond.order.clamp(1, 3), "plain");
@@ -5703,11 +5803,12 @@ impl Structure {
         }
 
         let mut model = Model3d::new(&doc, placed, Vec::new(), ForceField::Mmff94s);
-        if let Some(lattice) = effective_cell {
+        if let Some(lattice) = active_cell {
             // `with_cell` restores 1-based document atom IDs so `cell.crossing` and periodic
             // copy bonds resolve to the exact right atoms.
             model = model.with_cell(&doc, Some(lattice.to_cell(crossing)), Vec::new());
             model.repeat = opts.repeat.map(|r| r.clamp(1, 4));
+            model.hide_cell_outline = !opts.show_cell;
         }
         model.display = Display::ThreeD;
         model.rotation = opts.rotation;
@@ -6303,6 +6404,7 @@ fn preset_benzene() -> Structure {
         bonds,
         cell: None,
         notes: vec!["Ideal D6h aromatic ring (r_CC = 1.395 Å).".into()],
+        crossings: Vec::new(),
         constraints: Vec::new(),
     }
 }
@@ -6369,6 +6471,7 @@ fn preset_ethanol() -> Structure {
         bonds,
         cell: None,
         notes: vec!["Anti conformer of ethanol.".into()],
+        crossings: Vec::new(),
         constraints: Vec::new(),
     }
 }
@@ -6417,6 +6520,7 @@ fn preset_ferrocene() -> Structure {
         bonds,
         cell: None,
         notes: vec!["Eclipsed D5h organometallic sandwich complex.".into()],
+        crossings: Vec::new(),
         constraints: Vec::new(),
     }
 }
@@ -6585,6 +6689,7 @@ fn preset_caffeine() -> Structure {
         bonds,
         cell: None,
         notes: vec!["Purine alkaloid scaffold with Kekulé bond orders.".into()],
+        crossings: Vec::new(),
         constraints: Vec::new(),
     }
 }
@@ -6625,6 +6730,7 @@ fn preset_nacl() -> Structure {
         bonds: Vec::new(),
         cell: Some(cell),
         notes: vec!["Rock-salt conventional cubic cell, a = 5.640 Å.".into()],
+        crossings: Vec::new(),
         constraints: Vec::new(),
     }
 }
@@ -6656,6 +6762,7 @@ fn preset_silicon() -> Structure {
         bonds: Vec::new(),
         cell: Some(cell),
         notes: vec!["Diamond-cubic Silicon conventional cell, a = 5.431 Å.".into()],
+        crossings: Vec::new(),
         constraints: Vec::new(),
     }
 }
@@ -6689,6 +6796,7 @@ fn preset_tio2() -> Structure {
         bonds: Vec::new(),
         cell: Some(cell),
         notes: vec!["Tetragonal rutile cell, a = 4.594 Å, c = 2.959 Å.".into()],
+        crossings: Vec::new(),
         constraints: Vec::new(),
     }
 }
@@ -6713,6 +6821,7 @@ fn preset_perovskite() -> Structure {
         bonds: Vec::new(),
         cell: Some(cell),
         notes: vec!["Cubic halide perovskite unit cell, a = 6.290 Å.".into()],
+        crossings: Vec::new(),
         constraints: Vec::new(),
     }
 }
@@ -6762,6 +6871,7 @@ fn preset_pt111_slab() -> Structure {
             "3-layer Pt(111) slab with ~11 Å vacuum, bottom layer frozen, and atop CO adsorbate."
                 .into(),
         ],
+        crossings: Vec::new(),
         constraints: Vec::new(),
     };
     s.detect_bonds();

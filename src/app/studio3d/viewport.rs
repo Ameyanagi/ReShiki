@@ -1697,9 +1697,7 @@ impl canvas::Program<ViewportEvent> for Viewport<'_> {
             }
 
             // Live translucent Miller (hkl) cleavage plane preview over the bulk unit cell.
-            if let Some(hkl) = self.miller_preview
-                && self.show_cell
-            {
+            if let Some(hkl) = self.miller_preview {
                 draw_miller_plane_preview(
                     &mut frame,
                     self,
@@ -2926,6 +2924,48 @@ fn draw_adsorption_sites(
 mod tests {
     use super::*;
     use crate::app::studio3d::{Studio, structure::Preset, view};
+
+    #[test]
+    fn hiding_cell_keeps_crossing_bonds_and_repeat_copies() {
+        use reshiki::scene::Primitive;
+
+        let mut structure = Structure::empty();
+        structure.cell = Lattice::from_parameters(6., 6., 6., 90., 90., 90.);
+        structure.add_atom("C", [0.75, 3., 3.], None);
+        structure.add_atom("C", [5.25, 3., 3.], Some(0));
+        let doc = structure.to_reshiki_document(RenderSceneOptions {
+            coords_override: None,
+            cell_override: None,
+            rotation: [1., 0., 0., 0.],
+            repeat: [2, 1, 1],
+            copy_opacity: 0.34,
+            show_cell: false,
+            show_hydrogens: true,
+            style: models3d::Style::BallStick,
+            look: models3d::Look::Flat,
+            labels: models3d::Labels::None,
+            perspective: 0.,
+            turning: false,
+            canvas_theme: CanvasTheme::Light,
+            color_theme: ColorTheme::default(),
+        });
+        let model = &doc.models[0];
+        assert!(doc.bonds.is_empty(), "no long stick across the cell");
+        assert_eq!(model.cell.as_ref().unwrap().crossing[0].image, [-1, 0, 0]);
+        assert_eq!(models3d::shown_sites(&doc, model).len(), 4);
+
+        let parts = models3d::primitives(&doc);
+        assert!(parts.iter().any(|p| matches!(p, Primitive::Opacity { .. })));
+        assert!(
+            parts
+                .iter()
+                .any(|p| matches!(p, Primitive::Wire { dash, .. } if *dash > 0.))
+        );
+        assert!(!parts.iter().any(|p| matches!(
+            p,
+            Primitive::Wire { dash: 0., .. } | Primitive::Text { .. } | Primitive::Halo { .. }
+        )));
+    }
 
     #[test]
     fn switching_tabs_rebuilds_the_cached_scene_and_pick_positions() {

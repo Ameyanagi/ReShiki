@@ -1,5 +1,5 @@
 use super::super::Action;
-use super::{Lattice, Preset, Structure};
+use super::{Lattice, Preset, Structure, StudioDocument};
 use crate::app::App;
 use reshiki::document::{Document, Point};
 
@@ -84,4 +84,75 @@ fn periodic_bond_edits_keep_the_original_and_send_a_new_crystal() {
         reopened.bonds.iter().map(|b| b.order).collect::<Vec<_>>(),
         [1, 2]
     );
+}
+
+#[test]
+fn large_crystal_keeps_explicit_images_across_frame_reordering_and_atom_deletion() {
+    use reshiki::models3d::{Crossing, ForceField, Model3d, Placed};
+    let (mut app, _) = App::new();
+    let placed: Vec<_> = (0..401)
+        .map(|i| {
+            let x = (i % 20) as f32 * 2.;
+            let y = (i / 20) as f32 * 2.;
+            Placed {
+                id: app.tab.doc.add_atom("C", Point::new(x, y)),
+                xyz: [x, y, 0.],
+            }
+        })
+        .collect();
+    app.tab.doc.add_bond(placed[0].id, placed[1].id, 1, "plain");
+    let edges = vec![
+        Crossing {
+            a: placed[0].id,
+            b: placed[19].id,
+            image: [-1, 0, 0],
+        },
+        Crossing {
+            a: placed[1].id,
+            b: placed[1].id,
+            image: [0, 0, 1],
+        },
+    ];
+    let lattice = Lattice::from_parameters(40., 42., 1.5, 90., 90., 90.).unwrap();
+    let mut model = Model3d::new(&app.tab.doc, placed, vec![], ForceField::Mmff94s).with_cell(
+        &app.tab.doc,
+        Some(lattice.to_cell(edges.clone())),
+        vec![],
+    );
+    model.frame_atom_order = (0..401).rev().collect();
+    app.tab.doc.models.push(model);
+    reshiki::models3d::require_version(&mut app.tab.doc);
+    let _ = app.studio3d_action(Action::OpenLinkedFromSelection);
+    let studio = app.tab.studio3d.as_ref().unwrap();
+    let saved = StudioDocument::from_studio(studio)
+        .to_json_pretty()
+        .unwrap();
+    let mut s = StudioDocument::from_json(&saved).unwrap().structure;
+    assert_eq!(s.crossings, studio.structure.crossings);
+    assert_eq!(s.total_bond_count(), 3);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(doc.models.len(), 1);
+    assert_eq!(doc.bonds.len(), 1);
+    assert_eq!(doc.models[0].cell.as_ref().unwrap().crossing, edges);
+
+    // Translate the whole crystal, then wrap just the far sites. The
+    // original boundary pair now lies together inside the primary cell.
+    let mut wrapped = s.clone();
+    for atom in &mut wrapped.atoms {
+        atom.xyz[0] += 3.;
+    }
+    wrapped.wrap_into_cell(lattice).unwrap();
+    let (direct, remaining) = wrapped.drawing_bonds(
+        wrapped.cell,
+        |_, atom| atom.xyz,
+        |i| wrapped.atoms[i].source,
+    );
+    assert_eq!(direct.len(), 2);
+    assert_eq!(remaining, edges[1..]);
+
+    s.delete_atoms(&[0, 381]);
+    let (_, remaining) = s.drawing_bonds(s.cell, |_, atom| atom.xyz, |i| s.atoms[i].source);
+    assert_eq!(remaining, edges[1..]);
 }

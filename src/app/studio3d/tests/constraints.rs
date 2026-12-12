@@ -1,9 +1,67 @@
 use super::super::compute::{self, BackendFamily};
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::compute::{InternalConstraint, MlipModel};
-use super::{ComputeConfig, ComputeTask, Preset, Structure};
+use super::super::structure::CoordMoveMode;
+use super::{ComputeConfig, ComputeTask, Lattice, Preset, Structure};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::AtomicBool;
+
+#[test]
+fn slab_cleave_clears_bulk_freezes_and_scans_only_on_success() {
+    let mut structure = Structure::preset(Preset::CsPbI3Perovskite);
+    assert!(structure.toggle_internal_freeze(&[1, 2]));
+    assert!(structure.set_internal_scan(&[2, 1, 3], 3, 1.0));
+    let bulk = structure.clone();
+    assert!(structure.cleave_miller_slab(0, 0, 0, 2, 10.0).is_err());
+    assert_eq!(structure, bulk);
+
+    structure.cleave_miller_slab(0, 0, 1, 2, 10.0).unwrap();
+    // The original Pb index now identifies the second Cs image.
+    assert_eq!(structure.atoms[1].element, "Cs");
+    assert!(structure.constraints.is_empty());
+    assert!(
+        structure
+            .notes
+            .last()
+            .unwrap()
+            .contains("freezes and scans")
+    );
+    assert_eq!(structure.frozen_count(), bulk.atoms.len());
+}
+
+#[test]
+fn periodic_bond_edits_move_atoms_and_groups_along_the_measured_image() {
+    use CoordMoveMode::{Atom, Fixed, Group};
+
+    let mut base = Structure::preset(Preset::Ethanol);
+    base.cell = Lattice::from_parameters(10.0, 10.0, 10.0, 90.0, 90.0, 90.0);
+    base.atoms[0].xyz = [0.7, 0.0, 0.0];
+    base.atoms[1].xyz = [9.3, 0.0, 0.0];
+    assert!((base.measure_distance(0, 1).unwrap() - 1.4).abs() < 1e-9);
+
+    for (left, right, x0, x1, oxygen_shift) in [
+        (Fixed, Atom, 0.7, 9.1, 0.0),
+        (Fixed, Group, 0.7, 9.1, -0.2),
+        (Group, Group, 0.8, 9.2, -0.1),
+    ] {
+        let mut edited = base.clone();
+        assert!(edited.set_bond_length_with_modes(0, 1, 1.6, left, right));
+        assert!((edited.measure_distance(0, 1).unwrap() - 1.6).abs() < 1e-9);
+        assert!((edited.atoms[0].xyz[0] - x0).abs() < 1e-9);
+        assert!((edited.atoms[1].xyz[0] - x1).abs() < 1e-9);
+        let shift = edited.atoms[2].xyz[0] - base.atoms[2].xyz[0];
+        assert!((shift - oxygen_shift).abs() < 1e-9);
+    }
+
+    base.atoms[2].frozen = true;
+    let mut edited = base.clone();
+    assert!(!edited.set_bond_length_with_modes(0, 1, 1.6, Fixed, Group));
+    assert!(!edited.set_bond_length_with_modes(0, 1, 6.0, Fixed, Atom));
+    assert_eq!(edited, base);
+    assert!(edited.set_bond_length_with_modes(0, 1, 1.6, Group, Group));
+    assert!((edited.atoms[0].xyz[0] - 0.9).abs() < 1e-9);
+    assert_eq!(edited.atoms[1..=2], base.atoms[1..=2]);
+}
 
 fn constrained_ethanol() -> Structure {
     let mut structure = Structure::preset(Preset::Ethanol);
