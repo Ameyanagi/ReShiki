@@ -168,6 +168,8 @@ Coefficients greater than one export as repeated chemical participants. Repeated
 
 CDXML and CDX files keep reaction roles the way ChemDraw does: each arrow with a reaction becomes a reaction step that lists its reactants, products, plus signs, reagents and conditions above and below the arrow, and atom maps. An arrow without roles set by hand gets the roles **Preview reaction** shows. Opening a CDXML or CDX file turns the steps ReShiki can represent back into reaction roles. Coefficients, and reactions on arrows that ChemDraw gets as shapes, are not kept; export says so. Molecular MOL/SMILES/InChI do not retain reaction roles. The native clipboard representation preserves them when pasting a complete reaction into ReShiki. Save `.rsk` alongside an exchange file to retain the full scheme.
 
+For calculations, select the reaction arrow and open **Predict → Calculations**. The barrier review lets you correct the atom map and resolve ambiguous hydrogen transfers before running the search. If the only missing element is hydrogen, the calculation can include H₂ from the arrow conditions. This does not add a drawn reactant for exchange. See [Calculate a reaction](https://reshiki.com/guide/reactions/#calculate-a-reaction).
+
 ## Atom mapping and label placement
 
 Atom maps number the atoms that correspond between reactants and products. You

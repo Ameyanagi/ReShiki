@@ -940,7 +940,7 @@ fn saved_arrow_with_an_unrelated_attachment_stays_unbound() {
 #[tokio::test]
 #[ignore = "Opt-in desktop capture with a replayed geometry failure"]
 async fn capture_invalid_saddle_geometry_failure() {
-    let (mut app, arrow) = start();
+    let (mut app, _) = start();
     finish_model(&mut app);
     let serial = app.tab.xtb.run.as_ref().unwrap().serial;
     let reason = "Saddle refinement produced an unphysical geometry: atoms 5 and 6 are 0.164 Å apart. Try a finer path with more images.";
@@ -953,13 +953,17 @@ async fn capture_invalid_saddle_geometry_failure() {
     );
     assert!(app.tab.doc.science.results.is_empty());
     let ui = card::tests::ViewHarness::new().await;
-    let texts = ui.inspect(app.xtb_reaction_card(arrow)).texts;
+    assert!(app.xtb_results_mode());
+    let texts = ui.inspect(app.predict_inspector()).texts;
+    // With no endpoint energy the failure card gives the reason directly.
+    // Results still offers the finer-path retry above it.
+    assert!(texts.iter().any(|line| line == reason), "{texts:?}");
     assert!(
         texts
             .iter()
-            .any(|line| line == "No reliable transition state found.")
+            .any(|line| line == "Try again with a finer path"),
+        "{texts:?}"
     );
-    assert!(texts.iter().any(|line| line == reason));
     assert!(texts.iter().all(|line| line != "Transition state found"));
 
     if let Some(output) = std::env::var_os("RESHIKI_INVALID_SADDLE_CAPTURE") {

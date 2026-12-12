@@ -1,6 +1,6 @@
 # Drawing with the assistant
 
-Open **Assistant** in the toolbar and describe a molecule or chemical scheme. ReShiki uses your existing local Codex sign-in. Start with [Set up Codex for the assistant](assistant-setup.md) for installation, sign-in, costs, and how the connection works. The model menu lists the Codex catalog; account access is checked when a request runs. Model, reasoning, service tier and Review/Accept-all preferences are saved. `RESHIKI_CODEX` can point to a specific executable. See the [illustrated 0.8 changes](changes-0.8.md) for screenshots of ligand, clipboard and drawing improvements.
+Open **Assistant** in the toolbar and describe a molecule or chemical scheme. ReShiki uses your existing local Codex sign-in. Start with [Set up Codex for the assistant](assistant-setup.md) for installation, sign-in, costs, and how the connection works. The model menu lists the Codex catalog; account access is checked when a request runs. Model, reasoning, service tier and edit mode are saved. `RESHIKI_CODEX` can point to a specific executable. See the [illustrated 0.8 changes](changes-0.8.md) for screenshots of ligand, clipboard and drawing improvements.
 
 ## Draw from an image
 
@@ -10,7 +10,7 @@ The image is passed to the AI agent with your request. Transparent images are co
 
 Projected organometallic drawings, such as the ferrocene sandwich illustration on [Organometallic chemistry](https://en.wikipedia.org/wiki/Organometallic_chemistry), can use an editable diagram with atoms, bonds, ring circles and contact lines. These objects stay grouped during layout review. Ring-centre contacts use editable centroid anchors and dashed drawing bonds, not validated multicentre chemical bonds; these diagrams always require explicit review before application and should not be treated as validated molecular data for chemistry export. Unreadable structures should produce a clarification rather than a guessed drawing.
 
-The normal **Review edits** / **Accept all edits** preference still controls application. **Apply** remains undoable.
+**Try example image · ethanol** starts a practice exercise that always waits for **Apply**. Choose the usual edit mode beside the prompt or in **Settings → Assistant**. **Scope → Replace selection** limits replacements to the selection.
 
 ## Activity and drafts
 
@@ -49,9 +49,9 @@ At most two correction rounds are allowed, followed by a final verification when
 
 ## Applying and undoing
 
-**Review edits** is the initial mode. **Apply** inserts the editable proposal below existing content, or replaces its targeted objects. **Discard** removes only the draft.
+**Review first** is the initial mode. **Apply** inserts the editable proposal below existing content, or replaces its targeted objects. **Discard** removes only the draft.
 
-**Accept all edits** applies a proposal automatically only after its exact final version passes visual review with no unresolved issues. A draft that replaces objects outside your selection always waits for **Apply**. Turning this preference on does not bypass warnings on an existing draft. A draft with warnings can still be inspected and applied explicitly. Every application is one Undo step; Redo restores it.
+**Apply automatically** applies a proposal automatically only after its exact final version passes visual review with no unresolved issues. A draft that replaces objects outside your selection always waits for **Apply**. Turning this preference on does not bypass warnings on an existing draft. A draft with warnings can still be inspected and applied explicitly. Every application is one Undo step; Redo restores it.
 
 Additions use the current drawing, preserving edits made during generation. Replacements require the original drawing revision and cannot target objects outside an explicitly selected replacement scope. Switching documents invalidates either kind of result. Application waits for an active text edit or attachment operation to finish. Stopped jobs and late results cannot overwrite newer work.
 
@@ -59,7 +59,7 @@ Additions use the current drawing, preserving edits made during generation. Repl
 
 The request, conversation, prior proposal, attached source image and drawing context are shared with Codex. The assistant can inspect the current canvas and prepare optional early previews. The required review also receives overview and close-up images plus editable drawing data. Images are temporary, bounded in pixel dimensions, and scoped to the drawing. Tools cannot control other apps or execute commands. Ordinary drawing and local chemistry do not require a connection.
 
-Proposals support up to 32 molecules, eight reaction steps, 300 atoms per molecule and 1,500 atoms overall. Generation supports forward, equilibrium and retrosynthesis arrows. Explicit reaction roles remain available through **Properties → Labels & chemistry → Reaction roles…** and reaction exchange; see [reaction workflow and exchange limits](reactions.md).
+Proposals support up to 32 molecules, eight reaction steps, 300 atoms per molecule and 1,500 atoms overall. Generation supports forward, equilibrium and retrosynthesis arrows. Explicit reaction roles remain available through the selected arrow’s **Properties → Reaction roles…** and reaction exchange; see [reaction workflow and exchange limits](reactions.md).
 
 The integration follows the official [Codex app-server protocol](https://learn.chatgpt.com/docs/app-server), using structured output, public progress summaries, bounded drawing tools and local image inputs. `cargo run --example assistant_smoke -- --generate --prompt '…' --output artifacts/assistant-qa` exercises generation and mandatory review with the local sign-in. `--generate --image source.png --output artifacts/image-qa` exercises image reconstruction and source comparison. `--render drawing.rsk --output artifacts/assistant-qa/render` renders an existing drawing and its close-ups without a model request.
 

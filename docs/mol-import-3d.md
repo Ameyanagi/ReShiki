@@ -54,7 +54,7 @@ Existing 2D inputs without removable explicit H retain their current drawing.
 `.rsk` save/reopen retains XYZ and the stereo controls.
 
 MOL export keeps the 3D coordinates of drawings that have depth, such as
-imported 3D MOL files and **3D optimize…** results, and marks the file as 3D.
+imported 3D MOL files and applied force-field preview results, and marks the file as 3D.
 A drawing qualifies when an exported atom has a depth above 0.001 Å.
 2D drawings export as 2D, unchanged. Haworth drawings export as 2D because their
 depth is drawing perspective. RXN export keeps the 3D coordinates of

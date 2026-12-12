@@ -9,29 +9,39 @@ import Screenshot from "../../../components/Screenshot.astro";
 
 ReShiki opens with a blank canvas.
 
-Use **Import** to start from a chemical name or SMILES, **Open…** to open a
-drawing, **Paste** to use the clipboard, or the **Add** panel to insert a
-template. You can also draw directly on the canvas.
+For this exercise, draw two bonds and change the last carbon to oxygen. If you make a mistake, press **⌘/Ctrl+Z** to undo it.
 
-1. Press **1** for a single bond. Choose **New** first if a drawing is already open.
+1. Choose **New** if a drawing is already open. Choose **Single** (the single-line bond icon) in the toolbar.
 2. Drag a bond. Drag from its endpoint to add a second bond.
-3. Select the last atom and press **o**. Its label becomes **OH**.
-4. Click empty space to clear the selection, then **Check**. Ethanol should read **C2H6O**.
+3. Choose **Select**. The green **Keyboard** label (or **Keys** in a narrow window) means keyboard drawing is on. If it’s off, press **F8** once. Move the pointer to one end of the chain. When the orange marker sits on that carbon, press lowercase **o** to make **OH**.
+4. Double-click the carbon at the **opposite end** to select the whole molecule. The orange marker moves there, as shown below. In the right-hand inspector, open **Properties → Identity** and check for **C₂H₆O**.
 
 <Screenshot
   src="/manual/first-molecule.webp"
-  alt="A two-bond ethanol drawing with its formula and properties checked."
+  alt="Ethanol selected with three atoms and two bonds. The orange marker is on the carbon opposite OH. Identity shows C₂H₆O, 46.069 g/mol and SMILES CCO."
 />
 
-Click an atom with a bond tool, or point at it and press **1**, to add a bond in its widest free direction. From a ring atom, including one shared by fused rings, the new bond always points out of the rings.
+To compare your drawing, <a href="/examples/ethanol.rsk" download>download the ethanol example (.rsk)</a>.
 
-Press **⌘S** on Mac or **Ctrl+S** elsewhere to save an editable `.rsk` file. **⌘/Ctrl+Z** undoes an edit.
+[Run a calculation](/guide/calculations/#run-a-calculation) · [Export a figure](/guide/sharing/#choose-an-export)
 
-**Molecular properties** follows the selected atoms and bonds automatically. With nothing selected, it shows the **Whole drawing**. A partial selection is treated as a separate fragment, with implicit hydrogens recalculated at cut bonds. Selecting only artwork shows no molecular values. **Copy SMILES** uses the same scope as the displayed properties.
+## Save and explore your drawing
 
-The **Examples** menu under **Import** inserts into the existing drawing. Each inserted molecule stays selected: drag it to position it, or use Delete or Undo to remove it.
+Press **⌘S** on Mac or **Ctrl+S** elsewhere to save an editable `.rsk` file. **Open…** reopens it.
+
+To check the whole drawing, click empty space, press **⌘/Ctrl+K** and choose **Molecular formula and properties**. A partial selection is treated as a separate fragment, with implicit hydrogens recalculated at cut bonds. Selecting only artwork shows no molecular values. Click the SMILES value to copy it. Use **Check drawing** to look for chemistry errors.
+
+You can also use **Add** to insert a structure from a name, SMILES or [template](/guide/templates/). The **Examples** menu under **Add → ⋯ → More import options…** inserts into the existing drawing. Each inserted molecule stays selected: drag it to position it, or use Delete or Undo to remove it.
+
+To see ethanol in 3D, double-click an atom to select the molecule and choose **Properties → Structure → Both**. Click the model and drag inside its frame to turn it. [Adjust the model](/guide/editing/#show-a-molecule-as-a-3d-model) or [save a rotatable GLB](/guide/sharing/#export-a-3d-model).
+
+## Find a shortcut
+
+Press **⌘/Ctrl+K** to search for a command or **F1** to search by key. In **Select** and **Lasso**, keyboard drawing starts on. The orange marker shows where your next key will act. Move the pointer to change the target. After a keypress the marker can move while the pointer stays still. Press **F8** to switch to classic shortcuts in this tab. With keyboard drawing off and the pointer on empty canvas, **1** selects the single-bond tool. [Try the editable shortcut examples](/guide/shortcuts/).
 
 ## Choose an element
+
+For a common element, click its symbol in the **Atoms** grid at the bottom of the left toolbar. Click an atom to replace it, or click empty space to place a new atom.
 
 Click **C** in the toolbar to reuse the current element. Hold the button or click its lower-right triangle to choose another element, then click an atom to replace it or empty space to place it.
 
@@ -45,6 +55,8 @@ To add the chosen element with a new bond, **drag from an existing atom**. Click
 For common labels, hover an atom and press **c, n, o, s, p, f, or h** (lowercase). ReShiki adds the appropriate hydrogen count.
 
 ## Change a bond
+
+Click an atom with a bond tool, or point at it and press **1**, to add a bond in its widest free direction. From a ring atom, including one shared by fused rings, the new bond always points out of the rings.
 
 Click **Single**, **Double**, or **Triple** to select a bond immediately. Click **Other bonds** for wedges, dashed bonds, and the remaining styles. Choose a style, then draw or click an existing bond.
 
@@ -83,7 +95,7 @@ Straight and snaking chains have separate one-click toolbar buttons. **Shift+x**
 
 <Screenshot
   src="/manual/chain.webp"
-  alt="Straight and snaking chains, with atom-count and angle controls."
+  alt="A zigzag carbon chain beside the Snaking chain settings for Max atoms and Angle."
 />
 
 - Leave **Atoms** at **Auto** to size a straight chain by dragging; a click places six atoms.
@@ -103,4 +115,4 @@ Choose **Benzene** for alternating bonds, or **Aromatic circle** for the circle 
 
 [Attach a template →](/guide/templates/)
 
-[Open the ethanol example](/examples/ethanol.rsk) · [Add captions and atom labels](/guide/labels/)
+[Add captions and atom labels](/guide/labels/)

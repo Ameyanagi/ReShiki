@@ -39,7 +39,7 @@ Select only captions and drag the rotate handle, or type an angle in the **°** 
 
 ## Number atoms
 
-For atom numbers, hydrogen placement, and stereochemistry labels, use **Properties → Labels & chemistry → Atom labels & numbering…**. Select an atom to change charge, isotope, radical electrons, or the singlet/triplet spin state of a two-electron atom under **Atom details**.
+For atom numbers, hydrogen placement, and stereochemistry labels, press **⌘/Ctrl+K** and choose **Atom labels panel**. Select an atom to change charge, isotope, radical electrons, or the singlet/triplet spin state of a two-electron atom under **Atom details**.
 
 Atom numbers are placed automatically on the open side of their atom, clear of bonds, labels and captions. A longer custom number, such as `12a` or `Cα`, starts beside the atom and extends away from the structure. Drag a number with **Position numbers & stereo labels** to place it yourself; that position is kept.
 
@@ -67,7 +67,7 @@ The labels appear next to the centres; turn them off with **Show stereo groups**
 You can choose which side of an oxygen atom displays its hydrogen—for example, to change **OH** to **HO**.
 
 1. With **Select / move**, click the oxygen atom you want to adjust.
-2. Open **Properties → Labels & chemistry → Atom labels & numbering…**.
+2. Press **⌘/Ctrl+K** and choose **Atom labels panel**.
 3. Set the scope to **Selected atoms** and check that only one atom is in scope.
 4. Under **Hydrogen position**, choose **Left** for **HO** or **Right** for **OH**.
 
@@ -80,14 +80,14 @@ The screenshots show the same sugar drawing with only the selected hydroxyl's hy
 **Right: OH**
 
 <Screenshot
-  src="/doc-images/hydrogen-placement/oh-right.png"
+  src="/manual/hydrogen-right.webp"
   alt="A sugar drawing with one hydroxyl oxygen selected, Selected atoms scope, and Hydrogen position set to Right, displaying OH."
 />
 
 **Left: HO**
 
 <Screenshot
-  src="/doc-images/hydrogen-placement/ho-left.png"
+  src="/manual/hydrogen-left.webp"
   alt="The same sugar drawing and selected oxygen with Hydrogen position set to Left, displaying HO while the other hydroxyl labels remain unchanged."
 />
 
@@ -101,27 +101,22 @@ A group's reverse spelling also makes the group: **MeO** gives OMe and **BnO** g
 
 Free text labels such as `M2+`, `R1` or `L2` are drawn with subscripted counts and a superscripted trailing charge, as in ChemDraw: `R1` appears as R₁, `M2+` as M²⁺, and `SO4 2-` as SO₄²⁻. The label keeps the text you typed, and the styling adds no chemical meaning.
 
-Use **Properties → Labels & chemistry → Chemical abbreviations…** to replace a terminal group with a preset such as **OMe**, or contract a selected fragment. **Expand selected** restores its atoms for editing.
+Choose **Abbreviations panel** in the command palette (**⌘/Ctrl+K**) to replace a terminal group with a preset such as **OMe**, or contract a selected fragment. **Expand selected** restores its atoms for editing.
 
 Defined groups such as **Boc** retain their full atom/bond graph for composition. **Cp** is cyclopentadienyl (C5H5−); **Cp\*** is pentamethylcyclopentadienyl (C10H15−). Their attachment handles are not counted as atoms. Metal charge still needs the correct explicit assignment.
 
-Group labels default to **Automatic** alignment. Select groups and use the existing top **Left / Center / Right** buttons; the adjacent menu restores **Automatic** or selects **Above**. Captions share those buttons, and mixed selections update together. Alignment never changes the group's atoms or bonds. Above positions one nickname above its anchor rather than stacking arbitrary formula tokens.
+Select a group and open the alignment menu in the top toolbar. Choose **Automatic** (the default), **Left**, **Center**, **Right** or **Stacked above**. The last option places one nickname above its anchor. If your selection includes a caption, the menu shows text alignment choices instead. Alignment leaves the group's atoms and bonds unchanged.
 
 <Screenshot
-  src="/doc-images/pr17/group-alignment-toolbar.png"
-  alt="Chemical group alignment uses the existing top text-alignment buttons and the adjacent Automatic/Above menu."
+  src="/manual/group-alignment.webp"
+  alt="Anisole with the OMe group selected. The alignment menu offers Automatic, Left, Center, Right and Stacked above."
 />
 
 ## Type formulas and explicit hydrogens
 
-In the atom label editor, type a supported formula such as **C2H5** or **OCH3**. Automatic mode creates a chemical group with real atoms; its digits display as subscripts. Select several atoms and press **Enter** to give that fragment a group name. Use Text label only when you want literal, chemically unspecified text.
+In the atom label editor, type a supported formula such as **C2H5** or **OCH3**. Automatic mode creates a chemical group with real atoms; its digits display as subscripts. To name a fragment with **Enter**, turn off keyboard drawing with **F8** first and select several atoms. Use Text label only when you want literal, chemically unspecified text.
 
 An explicit **NH3** label retains three hydrogens. At a metal, its donor contact can be represented without changing it into NH2. These explicit hydrogens participate in molecular properties; labels are not merely decorative. This does not turn off chemical validation.
-
-<Screenshot
-  src="/doc-images/pr-reviews/pr25-nh3.png"
-  alt="Explicit NH3 retains its hydrogens at a metal contact."
-/>
 
 Group and template definitions may be revised in future releases. [Open the shortcut examples](/guide/shortcuts/) to try the current groups in one editable document.
 
@@ -171,7 +166,7 @@ middle of the label:
   always attach at their real anchor atom and switch to their reverse spelling
   (AcO, MeO2C) as needed.
 
-To choose differently, select the atom and open **Properties → Labels & chemistry → Atom labels & numbering…**. With **Selected atoms** as the scope, use **Bond attachment (text labels)**:
+To choose differently, select the atom and choose **Atom labels panel** in the command palette. With **Selected atoms** as the scope, use **Bond attachment (text labels)**:
 
 - **Automatic** follows the bonds.
 - **Flush left** attaches at the first atom of the label; **Flush right** at the last.

@@ -291,8 +291,8 @@ fn methods_text_describes_a_gas_phase_optimization() {
     assert_eq!(
         methods_text(&result, &frame(&END)),
         concat!(
-            "Geometries were optimized with GFN2-xTB [Bannwarth2019GFN2] as implemented in ",
-            "ReShiki [ReShiki] (axtb 0.2.0 [Axtb]) in the gas phase to the normal convergence criteria using the TRIC optimizer ",
+            "Geometries were optimized with GFN2-xTB [Bannwarth2019GFN2] using ",
+            "axtb 0.2.0 [Axtb] in the gas phase to the normal convergence criteria using the TRIC optimizer ",
             "[Wang2016TRIC; Baker1996DLC; Lindh1995Hessian; Banerjee1985PRFO] with 1 atom held fixed.",
         )
     );
@@ -307,11 +307,61 @@ fn methods_text_credits_the_recorded_axtb_version_and_counts_held_atoms() {
     };
     settings.fixed_atoms = vec![0, 2];
     let text = methods_text(&result, &frame(&END));
+    assert!(text.contains("using axtb 0.1.3 [Axtb]"), "{text}");
+    assert!(text.ends_with(" with 2 atoms held fixed."), "{text}");
+}
+
+#[test]
+fn methods_text_credits_the_model_and_only_completed_xtb_properties() {
+    let mut result = optimized(false);
+    result.provenance.program = "Orb".into();
+    result.provenance.program_version = None;
+    let Settings::Xtb(settings) = &mut result.settings else {
+        unreachable!()
+    };
+    settings.solvent = None;
+    settings.method = qcdata::XtbMethod::Mlip;
+    settings.mlip = Some(Box::new(qcdata::MlipSettings {
+        model_id: "orbmol-v2-fp16".into(),
+        model_name: "OrbMol-v2".into(),
+        weights_sha256: None,
+        backend: None,
+        electronic_properties: Some(qcdata::XtbMethod::Gfn2Xtb),
+    }));
+    let text = methods_text(&result, &frame(&END));
     assert!(
-        text.contains("ReShiki [ReShiki] (axtb 0.1.3 [Axtb])"),
+        text.contains("OrbMol-v2 [OrbMolV2; Rhodes2025OrbV3]"),
         "{text}"
     );
-    assert!(text.ends_with(" with 2 atoms held fixed."), "{text}");
+    assert!(
+        !text.contains("[ReShiki") && !text.contains("[Axtb]") && !text.contains("Bannwarth2019")
+    );
+
+    result.bond_orders.push(qcdata::BondOrder {
+        a: 0,
+        b: 1,
+        order: 1.0,
+    });
+    let text = methods_text(&result, &frame(&END));
+    assert!(
+        text.contains("OrbMolV2")
+            && text.contains("GFN2-xTB [Bannwarth2019GFN2]")
+            && text.contains("[Axtb]"),
+        "{text}"
+    );
+
+    for (id, expected) in [
+        ("orb-v3-conservative-20-omat", true),
+        ("local-custom", false),
+    ] {
+        let Settings::Xtb(settings) = &mut result.settings else {
+            unreachable!()
+        };
+        settings.mlip.as_mut().unwrap().model_id = id.into();
+        let text = methods_text(&result, &frame(&END));
+        assert_eq!(text.contains("Rhodes2025OrbV3"), expected, "{text}");
+        assert!(!text.contains("OrbMolV2"), "{text}");
+    }
 }
 
 #[test]
@@ -541,6 +591,7 @@ fn imported_methods_describe_an_unknown_molden_writer_as_a_file_source() {
     );
     assert!(text.contains("MoldenFormat; Schaftenaar2000Molden"));
     assert!(!text.contains("computed with Molden"));
+    assert!(!text.contains("[ReShiki"));
     let mut result = job.result.as_ref().unwrap().clone();
     result.energy_hartree = Some(-75.);
     assert!(
@@ -573,7 +624,7 @@ fn imported_methods_credit_a_named_molden_writer_as_the_exporter() {
         text.contains("read from water.molden (Molden format, written by Multiwfn)"),
         "{text}"
     );
-    assert!(text.contains("imported into ReShiki [ReShiki; MoldenFormat; Schaftenaar2000Molden]"));
+    assert!(text.contains("[MoldenFormat; Schaftenaar2000Molden]"));
     assert!(!text.contains("computed with"));
 }
 

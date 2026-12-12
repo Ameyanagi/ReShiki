@@ -74,14 +74,19 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         text.push_str(&format!(" {thermo} were calculated"));
     }
     let method = settings.method;
-    let citation = method_citation(method);
+    let citation = match &settings.mlip {
+        Some(model) if model.model_id.starts_with("orbmol-v2") => " [OrbMolV2; Rhodes2025OrbV3]",
+        Some(model) if model.model_id.starts_with("orb-v3-") => " [Rhodes2025OrbV3]",
+        // A local weights file can have an arbitrary name and training history.
+        _ => method_citation(method),
+    };
     let extension = if method == qcdata::XtbMethod::GfnFf
         && frame
             .numbers
             .iter()
             .any(|z| matches!(z, 57..=71 | 89..=103))
     {
-        "; Rose2024GFNFFLnAn"
+        " [Rose2024GFNFFLnAn]"
     } else {
         ""
     };
@@ -96,12 +101,12 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
         format!("{program} [Axtb]")
     };
     text.push_str(&format!(
-        " with {method_name} [{citation}{extension}] as implemented in ReShiki [ReShiki] ({engine_text})",
+        " with {method_name}{citation}{extension} using {engine_text}",
     ));
     if let Some(ep) = settings.mlip.as_ref().and_then(|m| m.electronic_properties) {
         if result.orbitals.is_some() || !result.bond_orders.is_empty() {
             text.push_str(&format!(
-                ", with single-point {} [{}] electronic properties (orbitals, bond orders, and Mulliken charges) at the final geometry while retaining MLIP energies",
+                ", with single-point {}{} electronic properties from axtb [Axtb] at the final geometry while retaining MLIP energies",
                 ep.label(),
                 method_citation(ep)
             ));
@@ -115,7 +120,7 @@ pub(crate) fn methods_text(result: &CalcResult, frame: &Frame) -> String {
                 .is_some()
         {
             text.push_str(&format!(
-                ", with {} [{}] orbitals sampled along the reaction path while retaining MLIP energies",
+                ", with {}{} orbitals from axtb [Axtb] sampled along the reaction path while retaining MLIP energies",
                 ep.label(),
                 method_citation(ep)
             ));
@@ -204,7 +209,7 @@ fn imported_methods(result: &CalcResult, program: &str) -> String {
                 format!(", written by {program}")
             };
             let citation = if format.eq_ignore_ascii_case("Molden") {
-                "; MoldenFormat; Schaftenaar2000Molden"
+                " [MoldenFormat; Schaftenaar2000Molden]"
             } else {
                 ""
             };
@@ -219,7 +224,7 @@ fn imported_methods(result: &CalcResult, program: &str) -> String {
                 ""
             };
             return format!(
-                "Geometries{energies} were read from {file_name} ({format} format{writer}){method} and imported into ReShiki [ReShiki{citation}]."
+                "Geometries{energies} were read from {file_name} ({format} format{writer}){citation}{method}."
             );
         }
     }
@@ -235,9 +240,7 @@ fn imported_methods(result: &CalcResult, program: &str) -> String {
     } else {
         ""
     };
-    format!(
-        "Results computed with {program}{citation}{method} were imported into ReShiki [ReShiki]."
-    )
+    format!("Results were computed with {program}{citation}{method}.")
 }
 
 fn optimization_details(
@@ -320,9 +323,9 @@ fn optimization_details(
 
 fn method_citation(method: qcdata::XtbMethod) -> &'static str {
     match method {
-        qcdata::XtbMethod::Gfn2Xtb => "Bannwarth2019GFN2",
-        qcdata::XtbMethod::GfnFf => "Spicher2020GFNFF",
-        qcdata::XtbMethod::GXtb => "Froitzheim2025gxTB",
-        qcdata::XtbMethod::Mlip => "OrbModels",
+        qcdata::XtbMethod::Gfn2Xtb => " [Bannwarth2019GFN2]",
+        qcdata::XtbMethod::GfnFf => " [Spicher2020GFNFF]",
+        qcdata::XtbMethod::GXtb => " [Froitzheim2025gxTB]",
+        qcdata::XtbMethod::Mlip => "",
     }
 }

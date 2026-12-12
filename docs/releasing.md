@@ -145,7 +145,7 @@ Extracted macOS archives and installed disk-image copies also run the actual app
 
 Before the native-runtime cutover, the [2026-09-20 release validation](https://github.com/Ameyanagi/ReShiki/actions/runs/35510386732) passed all five package checks, including native ARM Windows/Linux applications, fresh chemistry setup, and offline reuse. Apple Silicon also passed Developer ID signing, notarization, stapling, and Gatekeeper assessment. This manual run did not publish a release.
 
-Each release has a validation record, `docs/changes/release-<version>-validation.md`, with the release preparation, the checks run on it and its publication. The release notes link to it, and their **Build and verification** details go there, not in the notes. The newest record covers [0.17.1](changes/release-0.17.1-validation.md). [Earlier validation records](https://github.com/Ameyanagi/ReShiki/tree/main/docs/changes)
+Each release has a validation record, `docs/changes/release-<version>-validation.md`, with the release preparation, the checks run on it and its publication. The release notes link to it, and their **Build and verification** details go there, not in the notes. The newest record covers [0.18.0](changes/release-0.18.0-validation.md). [Earlier validation records](https://github.com/Ameyanagi/ReShiki/tree/main/docs/changes)
 
 ## Publish a version
 
@@ -186,7 +186,7 @@ The **npm** job then publishes the two browser packages, the editor `@ameyanagi/
 The **pypi** job publishes the Python package `reshiki` (`crates/python`) after the GitHub release. The reusable **Python wheels** workflow (`python-wheels.yml`) builds abi3 wheels for all six targets: manylinux2014 x64 and ARM64, macOS ARM64 and Intel, and Windows x64 and ARM64. It runs the Python tests against the built wheel on Linux x64, Linux ARM64, macOS ARM64 and Windows x64; the tests' RDKit has no Intel macOS or Windows ARM64 wheel. The wheel version is the app's version from `Cargo.toml`, which maturin writes in PEP 440 form, so `v0.13.1` publishes `0.13.1` and `v0.13.1-rc.1` publishes `0.13.1rc1`. pip and uv skip prereleases unless asked for one. There is no sdist: the package compiles assets, presets and vendored crates from the repository root, which a maturin source distribution cannot include. Nightly builds never publish to PyPI, and files already on PyPI are skipped, so rerunning a release is safe. Pull requests that change `crates/python` or that workflow build and test the same wheels without publishing. See [Configure PyPI publishing](#configure-pypi-publishing).
 
 That workflow also builds the separate LGPL `reshiki-xtb` engine wheels for macOS
-ARM64 and Intel, and Linux x64 and ARM64. The macOS rows follow the same PR rules
+ARM64 and Intel, Linux x64 and ARM64, and Windows x64 and ARM64. The macOS rows follow the same PR rules
 as the base wheels. Both packages require macOS 14 or later. On testable targets,
 CI installs the matching base and engine wheels from a local wheelhouse with
 `--no-index --find-links dist`, checks that
@@ -354,11 +354,18 @@ Cargo builds the application and its InChI worker from the locked dependency gra
 
 Packaging checks the application's selected CPU architecture, including ARM64 on Windows and Linux, and verifies that each portable archive contains exactly one executable. Python is used for build scripts and optional reference tests only; it is not copied into packages. License packaging retains four project files and one `THIRD-PARTY-NOTICES.txt`, with full source/dependency texts and indexed attribution. Windows upgrades remove only the former app-owned worker and expanded license layout.
 
-Build runners are macOS 14 on Apple Silicon, macOS 15 on Intel, Windows Server 2022 x64, Windows 11 ARM, Ubuntu 22.04 x64, and Ubuntu 24.04 ARM. Pass `--target` to `scripts/build_release.py` to select the explicit Rust target; package names derive from that target, including when packaging Python uses a different architecture.
+Build runners are macOS 15 on Apple Silicon and Intel, Windows Server 2022 x64, Windows 11 ARM, Ubuntu 22.04 x64, and Ubuntu 24.04 ARM. Pass `--target` to `scripts/build_release.py` to select the explicit Rust target; package names derive from that target, including when packaging Python uses a different architecture.
 
 Build on the target operating system with Rust 1.99.1, a C/C++ compiler and Python 3.12. On Windows, use `python` instead of `python3`. Archives are written to `dist/releases/`.
 
-`scripts/build_release.py` builds with Cargo's `dist` profile: the `release` profile with fat link-time optimization and one codegen unit. This makes the executable smaller and the build much slower, so `cargo build --release`, `cargo test --release` and development bundles keep the `release` profile. The published binary is in `target/<target>/dist/`. The Release builds workflow sets `CARGO_PROFILE_DIST_LTO=thin` for macOS. On macOS arm64 the fat-LTO link peaks at 8.3 GB and the thin-LTO link at 7.2 GB, and the arm64 runner has 7 GB. Thin LTO makes that executable 72.6 MB instead of 67.3 MB. For Linux arm64 it sets `CARGO_PROFILE_DIST_LTO=false` and `CARGO_PROFILE_DIST_CODEGEN_UNITS=16`, the `release` profile's settings (no LTO across crates; `false` is not `off`, which would also drop it within a crate): there the fat-LTO link peaks at 18.6 GiB and the runner has 16 GB. A thin-LTO link fits (8.5 GiB) but its archive is larger than with these settings (37.3 MB against 36.7 MB). With them the build peaks at 2.8 GiB, and the executable is 89.8 MB instead of 79.1 MB. Since the xTB release, Linux x64 and Windows x64 use the same two settings: the Windows x64 fat-LTO link ran out of memory on the 16 GB windows-2022 runner, and the Linux x64 one passed 19.4 GiB, more than its 16 GB runner has. Windows arm64 still builds with fat LTO.
+`scripts/build_release.py` uses Cargo's `dist` profile and writes to
+`target/<target>/dist/`. By default it inherits `release` and uses fat link-time
+optimization (LTO) and one codegen unit. The Release builds workflow and the
+Windows package checks use the same overrides on every target,
+`CARGO_PROFILE_DIST_LTO=false` and `CARGO_PROFILE_DIST_CODEGEN_UNITS=16`.
+These settings allow parallel compilation and keep optimization within each
+crate. They reduce memory pressure on hosted runners. The corresponding source
+archive records the settings for rebuilding each target offline.
 
 Shipped executables carry no symbols. Published builds keep line tables in a separate symbol file for crash reports: `reshiki.dSYM` on macOS, `reshiki.pdb` on Windows and `reshiki.debug` on Linux, next to the binary in `target/<target>/dist/`. The Release builds workflow uploads them as the `symbols-<platform>` workflow artifact, not as a release download. Cargo strips macOS builds itself. In CI, Windows builds are not stripped, because the MSVC linker then writes no PDB, and `scripts/build_release.py` splits the Linux symbols off with `objcopy`. The Python wheel is stripped too. Never set `panic = "abort"`: the app recovers from panics.
 

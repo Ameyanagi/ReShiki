@@ -1,35 +1,46 @@
 ---
 title: How to cite
-description: What to cite when you publish results from ReShiki's xTB calculations.
+description: Cite the xTB method, OrbMol model or external calculation that produced your results.
 ---
 
-:::caution[Not released yet]
-xTB calculations are in nightly builds and not in a released version of ReShiki yet.
-:::
+You don’t need to cite ReShiki. Please cite the methods and models you used. If OrbMol supplied the optimized geometry and xTB supplied the electronic properties, cite both and say which part each contributed.
 
-If ReShiki's calculations helped your work, please cite ReShiki, the axtb engine and the method you ran. Some features add a few papers; the table below lists the minimum. Every reference, with its DOI where there is one and what ReShiki uses it for, is on the [references page](https://github.com/Ameyanagi/ReShiki/blob/main/docs/references/xtb.md), and all entries are in one BibTeX file, [xtb.bib](https://github.com/Ameyanagi/ReShiki/blob/main/docs/references/xtb.bib).
+Open **Summary → Copy methods text** to get a description of a calculation with citation keys from [xtb.bib](https://github.com/Ameyanagi/ReShiki/blob/main/docs/references/xtb.bib).
 
-## Always
+## OrbMol and Orb-v3
 
-- **ReShiki**, the release you used: [github.com/Ameyanagi/ReShiki](https://github.com/Ameyanagi/ReShiki)
-- **axtb**, the xTB engine inside ReShiki: [github.com/atomsforhumanity/axtb](https://github.com/atomsforhumanity/axtb). Cite it for results ReShiki calculated.
-- **The method:**
-  - GFN2-xTB: C. Bannwarth, S. Ehlert, S. Grimme, _J. Chem. Theory Comput._ **15**, 1652 (2019), [doi:10.1021/acs.jctc.8b01176](https://doi.org/10.1021/acs.jctc.8b01176)
-  - GFN-FF: S. Spicher, S. Grimme, _Angew. Chem. Int. Ed._ **59**, 15665 (2020), [doi:10.1002/anie.202004239](https://doi.org/10.1002/anie.202004239); for lanthanides and actinides also T. Rose, M. Bursch, J.-M. Mewes, S. Grimme, _Inorg. Chem._ **63**, 19364 (2024), [doi:10.1021/acs.inorgchem.4c03215](https://doi.org/10.1021/acs.inorgchem.4c03215)
-  - g-xTB: T. Froitzheim, M. Müller, A. Hansen, S. Grimme, ChemRxiv preprint (2025), [doi:10.26434/chemrxiv-2025-bjxvt](https://doi.org/10.26434/chemrxiv-2025-bjxvt)
-- **The xtb program**, when you ran GFN2-xTB or GFN-FF with **xtb 6.8 compatible** conventions: C. Bannwarth et al., _WIREs Comput. Mol. Sci._ **11**, e1493 (2021), [doi:10.1002/wcms.1493](https://doi.org/10.1002/wcms.1493)
+For **OrbMol-v2**, cite the [Orbital Materials model card](https://huggingface.co/Orbital-Materials/orbmol-v2) (`OrbMolV2`) and the paper on its architecture, B. Rhodes et al., [_Orb-v3: atomistic simulation at scale_](https://arxiv.org/abs/2504.06231) (2025, `Rhodes2025OrbV3`). Record whether you used the compact FP16 or full FP32 weights. For **Orb-v3 Conservative**, cite the Orb-v3 paper and identify the OMat model. For a custom model, follow its authors’ citation instructions.
+
+## xTB
+
+For **xTB**, cite the [axtb engine](https://github.com/atomsforhumanity/axtb) (`Axtb`) and the method you ran. If you selected **xtb 6.8 compatible**, also cite C. Bannwarth et al., [_Extended tight-binding quantum chemistry methods_](https://doi.org/10.1002/wcms.1493), _WIREs Comput. Mol. Sci._ **11**, e1493 (2021, `Bannwarth2021Xtb`).
+
+- **GFN2-xTB** (`Bannwarth2019GFN2`) — C. Bannwarth, S. Ehlert, S. Grimme, _J. Chem. Theory Comput._ **15**, 1652 (2019), [doi:10.1021/acs.jctc.8b01176](https://doi.org/10.1021/acs.jctc.8b01176)
+- **GFN-FF** (`Spicher2020GFNFF`) — S. Spicher, S. Grimme, _Angew. Chem. Int. Ed._ **59**, 15665 (2020), [doi:10.1002/anie.202004239](https://doi.org/10.1002/anie.202004239). For lanthanides and actinides, also cite T. Rose, M. Bursch, J.-M. Mewes, S. Grimme, _Inorg. Chem._ **63**, 19364 (2024), [doi:10.1021/acs.inorgchem.4c03215](https://doi.org/10.1021/acs.inorgchem.4c03215)
+- **g-xTB** (`Froitzheim2025gxTB`) — T. Froitzheim, M. Müller, A. Hansen, S. Grimme, ChemRxiv preprint (2025), [doi:10.26434/chemrxiv-2025-bjxvt](https://doi.org/10.26434/chemrxiv-2025-bjxvt)
+
+## Imported results
+
+If you opened a calculation from ORCA, Gaussian or another program, cite that program and its method. For ORCA 6, see F. Neese, [_Software Update: The ORCA Program System—Version 6.0_](https://doi.org/10.1002/wcms.70019) (2025, `Neese2025ORCA6`). Opening an output file or plotting its spectrum does not run xTB or OrbMol.
+
+## Optional ReShiki citation
+
+If you’d like to cite the software, use the release you actually ran. The BibTeX key is `ReShiki`. For version 0.18.0, use the following citation.
+
+> ReShiki contributors. _ReShiki_, version 0.18.0 (2026). [Release on GitHub](https://github.com/Ameyanagi/ReShiki/releases/tag/v0.18.0).
 
 ## By feature
 
-| You used                                                    | Also cite                                                                                                                                                                                                                                                                                                                                                                           |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Implicit solvent (ALPB or GBSA)                             | S. Ehlert, M. Stahn, S. Spicher, S. Grimme, _J. Chem. Theory Comput._ **17**, 4250 (2021), [doi:10.1021/acs.jctc.1c00471](https://doi.org/10.1021/acs.jctc.1c00471); for g-xTB in a solvent, also the GFN2-xTB paper, whose solvation correction it uses                                                                                                                            |
-| Optimize                                                    | Wang & Song 2016 (TRIC, the default), Baker et al. 1996 (delocalized coordinates), Lindh et al. 1995 (model Hessian), Banerjee et al. 1985 (RFO); if the run fell back to them, Grimme et al. 2017 (ANC) or Liu & Nocedal 1989 and Armijo 1966 (L-BFGS)                                                                                                                             |
-| Conformer search                                            | Riniker & Landrum 2015 and Wang et al. 2020 (ETKDG), Butina 1999, the Optimize papers, and the method that minimized the starts: Halgren 1999 (MMFF94s, the default), Halgren 1996 (MMFF94), Rappé et al. 1992 (UFF, also used in place of MMFF for molecules with a metal), or the GFN-FF or GFN2-xTB paper above                                                                  |
-| Frequencies and thermochemistry                             | Grimme 2012 (quasi-RRHO), Fernández-Ramos et al. 2007 (symmetry numbers)                                                                                                                                                                                                                                                                                                            |
-| IR spectrum, orbital energies and coefficients              | nothing beyond the method                                                                                                                                                                                                                                                                                                                                                           |
-| Orbital surfaces in a figure                                | Lorensen & Cline 1987 and Doi & Koide 1991, Taubin 1995, Garland & Heckbert 1997 (Schneider 1990 for vector outlines)                                                                                                                                                                                                                                                               |
-| Transition-state search (GFN2-xTB only, `reshiki --cli ts`) | Smidstrup et al. 2014 (IDPP), Henkelman et al. 2000 (CI-NEB) and Henkelman & Jónsson 2000 (tangent), Bitzek et al. 2006 (FIRE), Banerjee et al. 1985 and Baker 1986 (P-RFO), Bofill 1994, Page & McIver 1988 (IRC), Kolsbjerg et al. 2016 (AutoNEB-inspired midpoint recovery), McIver & Komornicki 1972 (saddle merit function), and the Optimize papers for the relaxed endpoints |
-| Data read from ORCA, Gaussian and other programs' files     | ReShiki, and that program and its method instead of axtb (for ORCA 6, Neese 2025)                                                                                                                                                                                                                                                                                                   |
+The [reference list](https://github.com/Ameyanagi/ReShiki/blob/main/docs/references/xtb.md) explains which algorithms ReShiki uses.
 
-The BibTeX keys (for example `Wang2016TRIC`) are the same in the file and in ReShiki's source code, so you can find where each method is implemented.
+| You used                                       | Also cite                                                                                                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Implicit solvent (ALPB or GBSA)                | S. Ehlert, M. Stahn, S. Spicher, S. Grimme, _J. Chem. Theory Comput._ **17**, 4250 (2021), [doi:10.1021/acs.jctc.1c00471](https://doi.org/10.1021/acs.jctc.1c00471). For g-xTB in a solvent, also cite the GFN2-xTB paper for the solvation correction                                                                                                                              |
+| Optimize                                       | Wang & Song 2016 (TRIC, the default), Baker et al. 1996 (delocalized coordinates), Lindh et al. 1995 (model Hessian), Banerjee et al. 1985 (RFO). If the optimizer switched to ANC, add Grimme et al. 2017. For L-BFGS, add Liu & Nocedal 1989 and Armijo 1966                                                                                                                      |
+| Conformer search                               | Riniker & Landrum 2015 and Wang et al. 2020 (ETKDG), Butina 1999, the Optimize papers, and the paper for the initial minimization. Cite Halgren 1999 (MMFF94s, the default), Halgren 1996 (MMFF94), Rappé et al. 1992 (UFF, also used in place of MMFF for molecules with a metal), or the GFN-FF or GFN2-xTB paper above                                                           |
+| Frequencies and thermochemistry                | Grimme 2012 (quasi-RRHO), Fernández-Ramos et al. 2007 (symmetry numbers)                                                                                                                                                                                                                                                                                                            |
+| IR spectrum, orbital energies and coefficients | nothing beyond the method                                                                                                                                                                                                                                                                                                                                                           |
+| Orbital surfaces in a figure                   | Lorensen & Cline 1987 and Doi & Koide 1991, Taubin 1995, Garland & Heckbert 1997 (Schneider 1990 for vector outlines)                                                                                                                                                                                                                                                               |
+| Transition-state search                        | Smidstrup et al. 2014 (IDPP), Henkelman et al. 2000 (CI-NEB) and Henkelman & Jónsson 2000 (tangent), Bitzek et al. 2006 (FIRE), Banerjee et al. 1985 and Baker 1986 (P-RFO), Bofill 1994, Page & McIver 1988 (IRC), Kolsbjerg et al. 2016 (AutoNEB-inspired midpoint recovery), McIver & Komornicki 1972 (saddle merit function), and the Optimize papers for the relaxed endpoints |
+
+Search the source code for an algorithm’s BibTeX key, such as `Wang2016TRIC`, to find its implementation.

@@ -287,7 +287,7 @@ their contributor credits and links to their issues and reviews.
   tested by typing it on a bond end. **Contract common groups** can now prefer
   a larger group such as NHCbz, OTMS or SO2Ph. Aliases such as TBDMS, MPM and
   Trt create their groups.
-  [Group list](abbreviations.md#chemical-abbreviations) ·
+  [Group list](abbreviations.md) ·
   [PR #348](https://github.com/Ameyanagi/ReShiki/pull/348),
   [#362](https://github.com/Ameyanagi/ReShiki/pull/362),
   [#364](https://github.com/Ameyanagi/ReShiki/pull/364) · @Ameyanagi.
@@ -303,7 +303,7 @@ their contributor credits and links to their issues and reviews.
   and the label editor suggests the label to type ("Did you mean Morph?"). A
   group typed over a label that reads to the left keeps that side, so **OBn**
   typed on glucose's C4 **HO** reads **BnO**.
-  [Typing groups](abbreviations.md#chemical-abbreviations) ·
+  [Typing groups](abbreviations.md) ·
   [Issues #376](https://github.com/Ameyanagi/ReShiki/issues/376),
   [#377](https://github.com/Ameyanagi/ReShiki/issues/377) · @Ameyanagi.
 - **Bonds meet the attachment atom.** In labels such as MeO, AcS or SPh, the

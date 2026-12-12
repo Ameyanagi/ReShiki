@@ -6,6 +6,8 @@ See also [template placement](template-placement.md). Templates retain explicitl
 
 ## Search
 
+Open **Add** and use **Name, SMILES or template**. Choose a template card for interactive placement, or press **Enter** to insert the molecule described by the name or SMILES. The **⋯** button opens library import, export and **Save selection as template…**. See [Build with templates](https://reshiki.com/guide/templates/).
+
 Search matches names, collections, SMILES and keywords. Exact names and keyword
 codes rank ahead of prefix and substring matches. IUPAC aliases such as
 `1,3-oxazole`, `oxolane` and von Baeyer names are searchable, and superscript

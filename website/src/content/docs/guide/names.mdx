@@ -5,11 +5,11 @@ description: Insert a structure from its name, and label a molecule with its sys
 
 import Screenshot from "../../../components/Screenshot.astro";
 
-ReShiki reads and generates chemical names on your computer. No internet connection is needed.
+ReShiki reads and generates names locally. An optional PubChem lookup can help with unfamiliar common names.
 
 ## Insert a structure from a name
 
-1. Open **Import** and choose **Name**.
+1. In the right inspector, open **Add → ⋯ → More import options…** and choose **Name**.
 2. Type a name such as `ethanol`.
 3. Choose **Insert**, or press **Enter**.
 
@@ -17,11 +17,15 @@ The structure appears beside your drawing and stays selected. **Add name below**
 
 **Preview** is optional. It shows the structure before you insert it. Drag atoms to arrange the layout, or edit the SMILES and choose **Apply**. **Reset** returns to the parsed structure. If you change the chemistry, the name no longer matches, so ReShiki inserts the structure without it.
 
+For one-letter amino-acid codes, turn on **Peptide sequence**. For example, `AGF` gives Ala-Gly-Phe. The preview shows how the sequence was read.
+
+If a name fails locally, choose **Look up online…** and review the name before choosing **Send name**. ReShiki sends only that name to PubChem and asks each time. Check the returned structure before inserting it. [Lookup details](/developer/chemical-naming-rust/#look-up-a-common-name-online)
+
 ### Find other names for the structure
 
 Choose **▸ Details** to read the name without inserting it. If Details is already open, choose **Resolve name**.
 
-**CURATED ALIASES · OFFLINE** lists other names from a small catalog that ships with ReShiki, each with its source and license. For ethanol it also shows `ethyl alcohol`.
+**Aliases** lists names from the bundled catalog. Hover over an alias to see its source. For ethanol it also shows `ethyl alcohol`.
 
 - **Copy** copies one name.
 - **Use below** makes that name the caption of the next insertion. The panel then shows, for example, **Name below: ethyl alcohol**.
@@ -31,34 +35,36 @@ Aliases are not offered after you edit the structure in the preview.
 
 <Screenshot
   src="/manual/name-import.webp"
-  alt="Import → Name with ethanol typed and Details open: the curated aliases ethanol and ethyl alcohol with Copy and Use below, and the generated name ethan-1-ol for the selected molecule."
+  alt="Import → Name with ethanol entered and the alias ethyl alcohol available under Details."
 />
 
 ## Label a molecule with its name
 
 Right-click a molecule and choose **Show chemical name**. ReShiki places the systematic name centered below the molecule; for ethanol it is `ethanol`. **Hide chemical name** in the same menu removes it. Each is one Undo step.
 
-The caption moves with the molecule. If you change the molecule's chemistry, ReShiki removes the caption in the same Undo step. Editing or dragging the caption turns it into ordinary text that stays.
+The name appears at the top of the molecule's linked property caption. It moves with the molecule and updates when its chemistry changes. To use your own name, type it under **Properties → Identity → Name options** and press Return. A custom name stays in place after a chemical change, with a warning. Captions spanning several ions of a salt and legacy name captions are removed when the chemistry changes.
 
-To copy a name without placing it, select one whole molecule. In **Import → Name → ▸ Details**, choose **Generate selected name**. **GENERATED SYSTEMATIC NAME** shows the name with **Copy name** and **Insert caption**. Catalog aliases for the molecule appear below it, each with **Copy** and **Insert caption**. An alias caption replaces the molecule's name caption instead of adding a second one. Undo removes an inserted caption in one step.
+For a quick check, select a complete molecule or charge-balanced salt and choose **Generate** in **Properties → Identity**. Click a name to copy it or choose **Add name below**.
+
+To copy a name without placing it, select one whole molecule. In **Add → ⋯ → More import options… → Name → ▸ Details**, choose **Generate selected name**. Choose **Copy name**, **Copy formatted name** or **Insert caption**. Catalog aliases for the molecule appear below it, each with **Copy** and **Insert caption**. An alias caption replaces the molecule's name caption instead of adding a second one. Undo removes an inserted caption in one step.
 
 ### Open the Chemical names inspector
 
-Right-click a molecule and choose **Chemical names…**. ReShiki selects the molecule and opens the **Chemical names** inspector, which holds both directions:
+Right-click a molecule and choose **Chemical names…**. ReShiki selects the molecule and opens the **Chemical names** inspector. With a molecule selected, **Structure → name** comes first.
 
 - **NAME → STRUCTURE**: type a name and choose **Parse name**. Drag atoms in the preview, or edit its SMILES and choose **Update**. **Restore** returns to the parsed structure. If the result has warnings, check **I reviewed these warnings and the structure**. **Insert** adds the structure without a caption.
 - **STRUCTURE → NAME**: choose **Generate selected name**, then **Copy name** or **Insert caption**.
 
-**‹ Properties** returns to the Properties inspector.
+Changing the selection returns to **Properties**.
 
 ## What is supported
 
-- ReShiki rejects an ambiguous name with a reason. It also rejects names with unsupported stereo, relative or racemic descriptors, radicals, polymers, queries and disconnected salts. A rejected name leaves the drawing unchanged.
-- A salt or mixture name such as `sodium chloride` says so: "Salts and mixtures aren't supported yet. Draw the ions, or paste SMILES under Import → Structure." For example, paste `[Na+].[Cl-]` under **Structure**.
+- ReShiki rejects an ambiguous name with a reason. It also rejects names with unsupported stereo, relative or racemic descriptors, radicals, polymers and queries. A rejected name leaves the drawing unchanged.
+- Local parsing accepts salts and mixtures, such as `sodium chloride`. The components are inserted separately, with **Add name below** disabled. PubChem lookup accepts one connected molecule only.
 - Optical rotation signs are not turned into R or S. The one exception is `(+)-lactic acid`, which reads as (S)-lactic acid, `(2S)-2-hydroxypropanoic acid`.
-- Generated names cover one connected molecule, including ring assemblies, spiro, bridged and fused ring systems, charges, and R/S and E/Z stereo. Salts, mixtures and isotope-labeled molecules give an error. They come from a Rust port of openclatura (MIT), and each name is shown only after ReShiki parses it back to the same structure.
+- Name generation supports one molecule or a charge-balanced salt, including supported ring systems, radicals, isotopes and R/S and E/Z stereo. Mixtures and unbalanced sets of ions cannot be named together.
 - Generated names are systematic. They are not always the preferred IUPAC name.
-- The alias catalog holds 40 names for 30 molecules. It matches the exact structure, so stereo, charge and isotopes count: `(+)-lactic acid` is listed only for (S)-lactic acid. **No curated aliases available in the bundled catalog.** means only that the catalog has no entry.
+- The offline alias catalog matches the exact structure, including stereo, charge and isotopes. For example, `(+)-lactic acid` is listed only for (S)-lactic acid.
 - Only `.rsk` files keep the link between a caption and its molecule. Figures and CDXML/CDX files keep the caption as text.
 
 [Implementation notes and the full list of limits →](/developer/chemical-naming-rust/)
