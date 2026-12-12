@@ -110,6 +110,35 @@ fn matches_request(
     Ok(())
 }
 
+async fn expected_response(
+    reference: &PythonEngine,
+    request: &Request,
+) -> anyhow::Result<Response> {
+    let mut expected = reference
+        .execute(request.clone())
+        .await
+        .map_err(anyhow::Error::msg)?;
+    // The frozen worker drops map provenance when it rebuilds a drawing.
+    // Recover it from the input only for the same atom and map number.
+    // Clean still runs through the frozen worker on both sides of this bridge.
+    if matches!(
+        request.operation.as_str(),
+        "analyze" | "export" | "abbreviate"
+    ) && let (Some(source), Some(result)) = (&request.document, &mut expected.document)
+    {
+        for atom in &mut result.atoms {
+            if atom.map_num != 0
+                && atom.map_origin == crate::document::MapOrigin::Unspecified
+                && let Some(original) = source.atom(atom.id)
+                && original.map_num == atom.map_num
+            {
+                atom.map_origin = original.map_origin;
+            }
+        }
+    }
+    Ok(expected)
+}
+
 async fn compare(
     local: &LocalEngine<PythonEngine>,
     reference: &PythonEngine,
@@ -119,10 +148,7 @@ async fn compare(
     let operation = request.operation.clone();
     let format = request.format.clone();
     let context = format!("Operation {} ({:?})", request.operation, request.format);
-    let expected = reference
-        .execute(request.clone())
-        .await
-        .map_err(anyhow::Error::msg)?;
+    let expected = expected_response(reference, &request).await?;
     let actual = local.execute(request).await.map_err(anyhow::Error::msg)?;
     matches_request(&actual, &expected, &operation, format.as_deref()).context(context)?;
     if let (Some(before), Some(after)) = (before, &actual.document) {
@@ -202,10 +228,7 @@ async fn native_cip_is_never_called_for_migrated_app_operations() -> anyhow::Res
         .await?;
         responses += 1;
         let request = Request::molecule("analyze", doc);
-        let expected = reference
-            .execute(request.clone())
-            .await
-            .map_err(anyhow::Error::msg)?;
+        let expected = expected_response(&reference, &request).await?;
         let engine = local.clone();
         concurrent.spawn(async move { (engine.execute(request).await, expected) });
     }
@@ -306,10 +329,7 @@ async fn native_inchikey_is_never_called_for_any_analysis_path() -> anyhow::Resu
             responses += 1;
         }
         let request = Request::molecule("analyze", doc);
-        let expected = reference
-            .execute(request.clone())
-            .await
-            .map_err(anyhow::Error::msg)?;
+        let expected = expected_response(&reference, &request).await?;
         let engine = local.clone();
         concurrent.spawn(async move { (engine.execute(request).await, expected) });
     }

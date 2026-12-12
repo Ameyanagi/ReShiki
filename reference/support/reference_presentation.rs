@@ -100,13 +100,11 @@ pub fn compare_export_with_source(
     ) else {
         return Ok(());
     };
-    if a == e {
-        return Ok(());
-    }
     // The original worker predates the absolute-stereochemistry MOL flag
     // added with Haworth interchange. Check that one explicit distinction;
     // the caller still compares every other byte and all chemical properties.
-    if a.lines().nth(3).is_some_and(|line| line.ends_with("V2000"))
+    if a != e
+        && a.lines().nth(3).is_some_and(|line| line.ends_with("V2000"))
         && e.lines().nth(3).is_some_and(|line| line.ends_with("V2000"))
     {
         let absolute = actual["document"]["atoms"]
@@ -142,6 +140,19 @@ pub fn compare_export_with_source(
     } else {
         return Ok(());
     };
+    // Equal legacy output is a regression if the source requires a
+    // reaction step or map provenance that the old writer couldn't encode.
+    if a == e {
+        let reaction = source_document.and_then(|doc| doc.pointer("/reactions/0"));
+        let atoms = source_document
+            .and_then(|doc| doc.get("atoms"))
+            .and_then(Value::as_array);
+        let marked = format == "cdxml"
+            && atoms.is_some_and(|atoms| atoms.iter().any(|atom| atom.get("map_origin").is_some()));
+        if reaction.is_none() && !marked {
+            return Ok(());
+        }
+    }
     // The root crate's reference targets and reshiki-io (crates/io) both
     // include this file; resolve the checkout that holds the oracle.
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -172,6 +183,20 @@ pub fn compare_export_with_source(
         "Independent presentation comparison failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    // Only the independent check of a complete CDXML/CDX step proves
+    // that the old worker's loss-of-roles notice no longer applies.
+    if output.stdout.trim_ascii() == b"reaction-scheme" {
+        const LEGACY_NOTICE: &str = "This drawing or molecule format does not retain reaction roles. Use RXN/reaction SMILES for reaction data, or .rsk for the complete scheme.";
+        let warnings = expected
+            .get_mut("warnings")
+            .and_then(Value::as_array_mut)
+            .context("Missing reaction export warnings")?;
+        let index = warnings
+            .iter()
+            .position(|warning| warning == LEGACY_NOTICE)
+            .context("Missing historical reaction roles notice")?;
+        warnings.remove(index);
+    }
     *expected
         .get_mut("output")
         .context("Missing reference output")? = Value::String(a.into());

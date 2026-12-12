@@ -89,6 +89,26 @@ fn reference_python(
 }
 
 impl PythonEngine {
+    /// Serialize inputs for the historical worker and the direct drawing oracle.
+    pub fn request_value(request: &Request) -> serde_json::Result<serde_json::Value> {
+        let mut value = serde_json::to_value(request)?;
+        // The legacy JACS style is omitted, so Python already reads decimal
+        // defaults. Send the same shared decimals for the explicit current
+        // default: widening 14.4f32 here changes the scale of every coordinate.
+        // Custom styles and drawing coordinates retain their stored precision.
+        if request.operation == "export"
+            && matches!(request.format.as_deref(), Some("cdxml" | "cdx"))
+            && request
+                .document
+                .as_ref()
+                .is_some_and(|doc| doc.drawing_style.is_default())
+            && let Some(style) = value.pointer_mut("/document/drawing_style")
+        {
+            *style = serde_json::from_str(include_str!("../../../../assets/drawing_style.json"))?;
+        }
+        Ok(value)
+    }
+
     async fn spawn() -> Result<Worker, String> {
         let root = crate::compatibility::environment("ROOT")
             .map(PathBuf::from)
@@ -273,7 +293,7 @@ impl PythonEngine {
         } else {
             None
         };
-        let mut message = serde_json::to_value(request).map_err(|e| e.to_string())?;
+        let mut message = Self::request_value(&request).map_err(|e| e.to_string())?;
         let reference_colors = colors::prepare(&mut message)?;
         let envelope = message
             .as_object_mut()

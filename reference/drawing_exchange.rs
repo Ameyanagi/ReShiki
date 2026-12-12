@@ -6,7 +6,7 @@ mod query_nicknames;
 use anyhow::Context;
 use reshiki::{
     document::{Annotation, Document, Point},
-    engine::Request,
+    engine::{PythonEngine, Request},
     exchange::drawing,
 };
 use serde_json::Value;
@@ -44,7 +44,7 @@ impl Oracle {
         Ok(Self { child, output })
     }
     fn request(&mut self, request: &Request) -> anyhow::Result<Value> {
-        let mut value = serde_json::to_value(request)?;
+        let mut value = PythonEngine::request_value(request)?;
         if let Some(doc) = &request.document {
             // Caption advances accompany source paths; the Python oracle does not load fonts.
             let advances: std::collections::BTreeMap<_, _> = doc
@@ -387,6 +387,35 @@ fn compare_attribute(value: &str, expected: &str, name: &str, color: bool) -> an
 }
 
 #[test]
+fn reference_request_uses_decimal_dimensions_only_for_default_drawing_exports() -> anyhow::Result<()>
+{
+    let mut doc = Document::default();
+    doc.add_atom("C", Point::new(14.4, 0.6));
+    let mut request = Request::molecule("export", doc.clone());
+    let style: Value = serde_json::from_str(include_str!("../assets/drawing_style.json"))?;
+    for format in ["cdxml", "cdx"] {
+        request.format = Some(format.into());
+        let mut expected = serde_json::to_value(&request)?;
+        expected["document"]["drawing_style"] = style.clone();
+        assert_eq!(PythonEngine::request_value(&request)?, expected);
+    }
+    request.format = Some("mol".into());
+    assert_eq!(
+        PythonEngine::request_value(&request)?,
+        serde_json::to_value(&request)?
+    );
+
+    doc.drawing_style.line_width_pt = doc.drawing_style.line_width_pt.next_up();
+    let mut custom = Request::molecule("export", doc);
+    custom.format = Some("cdxml".into());
+    assert_eq!(
+        PythonEngine::request_value(&custom)?,
+        serde_json::to_value(&custom)?
+    );
+    Ok(())
+}
+
+#[test]
 fn rotation_angle_comparison_accepts_signed_zero_only_as_equal_numbers() -> anyhow::Result<()> {
     let expected = r#"<CDXML><page><embeddedobject id="1" RotationAngle="0"/></page></CDXML>"#;
     let actual = expected.replace("RotationAngle=\"0\"", "RotationAngle=\"-0\"");
@@ -679,7 +708,8 @@ fn retrosynthesis_drawing_output_matches_reference() -> anyhow::Result<()> {
                     layout: None,
                 });
             }
-            let request = Request::molecule("export", doc.clone());
+            let mut request = Request::molecule("export", doc.clone());
+            request.format = Some("cdxml".into());
             let expected = oracle.request(&request)?;
             let actual = drawing::write(&doc, drawing::Options::from(&request));
             assert_eq!(actual.is_ok(), supported, "{actual:?}");
@@ -900,7 +930,8 @@ fn editable_drawing_output_matches_original_writer() -> anyhow::Result<()> {
         (0, 0, 0, 0, 0);
     let mut failures = Vec::new();
     for (name, doc) in docs {
-        let request = Request::molecule("export", doc.clone());
+        let mut request = Request::molecule("export", doc.clone());
+        request.format = Some("cdxml".into());
         // Both engine backends validate the Rust document before dispatch.
         // The direct Python function alone accepts some forbidden displays.
         if doc.validate().is_err() {
