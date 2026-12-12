@@ -1210,13 +1210,13 @@ impl App {
                                 if !is_post_edit_relax {
                                     studio.push_undo();
                                 }
-                                for (atom, &xyz) in
-                                    studio.structure.atoms.iter_mut().zip(outcome.coords.iter())
-                                {
-                                    if !atom.frozen {
-                                        atom.xyz = xyz;
+                                let mut coords = outcome.coords;
+                                for (atom, xyz) in studio.structure.atoms.iter().zip(&mut coords) {
+                                    if atom.frozen {
+                                        *xyz = atom.xyz;
                                     }
                                 }
+                                studio.structure.apply_frame(&coords, None);
                                 if is_post_edit_relax {
                                     studio.allocate_state_id(true);
                                     studio.compute_result = None;
@@ -3609,16 +3609,14 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             if let Some((idx, coords, cell)) = snapshot
                 && coords.len() == studio.structure.atoms.len()
             {
-                if studio.pre_apply_structure.is_none() {
+                studio.push_undo_keeping_compute();
+                // Always rebase from the run's original image indices when scrubbing.
+                if let Some(source) = &studio.pre_apply_structure {
+                    studio.structure.clone_from(source);
+                } else {
                     studio.pre_apply_structure = Some(studio.structure.clone());
                 }
-                studio.push_undo_keeping_compute();
-                for (atom, xyz) in studio.structure.atoms.iter_mut().zip(coords) {
-                    atom.xyz = xyz;
-                }
-                if let Some(lat) = cell {
-                    studio.structure.cell = Some(lat);
-                }
+                studio.structure.apply_frame(&coords, cell);
                 if let Some(res) = &mut studio.compute_result {
                     res.applied_frame = Some(idx);
                 }

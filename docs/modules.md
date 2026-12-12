@@ -222,6 +222,7 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/mod.rs`: ReShiki 3D Studio (POC v2)
 - `src/app/studio3d/structure.rs`: 3D molecular and periodic structure state, lattice math, supercells, Miller slabs, coordination polyhedra, fragment builder, internal-coordinate editing, Unicode chemical formulas, presets, and round-trip conversion with ReShiki `Document`.
+- `src/app/studio3d/structure/images.rs`: Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 - `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.
 - `src/app/studio3d/view.rs`: Native ReShiki-styled 3D Studio workspace (`view(&Studio) -> Element<Action>`).
 - `src/app/studio3d/viewport.rs`: Interactive 3D viewport for ReShiki 3D Studio powered directly by ReShiki's native `models3d` + `resvg` (`ModelImage`) renderer — guaranteeing visual parity with ReShiki's "Show as 3D" mode (radial-gradient shading, crisp CYLview Flat / Glossy looks, depth sorting, periodic crossing bonds via `Model3d::with_cell`, unit cell edges, and translucent supercell repeats).

@@ -1,5 +1,7 @@
 mod charges;
+mod connectivity;
 mod constraints;
+mod periodic_frames;
 mod transfer;
 
 use super::compute::{ComputeConfig, ComputeTask, run_local_calculation};

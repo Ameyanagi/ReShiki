@@ -379,8 +379,12 @@ pub(super) fn viewport(
         } else {
             Vec::new()
         };
+    // Read-only previews use the same starting image indices as Apply.
+    let structure = preview_frame
+        .and(studio.pre_apply_structure.as_ref())
+        .unwrap_or(&studio.structure);
     Viewport {
-        structure: &studio.structure,
+        structure,
         state_id: studio.state_id,
         image_owner: studio.image_owner,
         compute_result_rev: studio.compute_result_rev,

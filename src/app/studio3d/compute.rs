@@ -1928,7 +1928,7 @@ impl PotentialEval {
         let mut virial = 0.0_f64;
 
         let mut bonded_pairs = std::collections::HashSet::new();
-        for bond in &structure.bonds {
+        for (bond, image) in structure.bonded_images() {
             let (Some(a), Some(b)) = (structure.atoms.get(bond.a), structure.atoms.get(bond.b))
             else {
                 continue;
@@ -1940,9 +1940,14 @@ impl PotentialEval {
             };
             bonded_pairs.insert((lo, hi));
             let r0 = ideal_bond_length(&a.element, &b.element, bond.order);
-            let d = match &structure.cell {
-                Some(cell) => cell.minimum_image(a.xyz, b.xyz),
-                None => sub3(b.xyz, a.xyz),
+            // Imported crystals identify every image explicitly. A direct
+            // bond and a crossing of the same pair are different springs.
+            let d = match (structure.cell, image) {
+                (Some(cell), Some(offset)) => {
+                    add3(sub3(b.xyz, a.xyz), cell.cartesian(offset.map(f64::from)))
+                }
+                (Some(cell), None) => cell.minimum_image(a.xyz, b.xyz),
+                (None, _) => sub3(b.xyz, a.xyz),
             };
             let r = len3(d).max(1e-4);
             let dr = r - r0;

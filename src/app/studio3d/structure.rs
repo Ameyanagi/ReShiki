@@ -1,6 +1,8 @@
 //! 3D molecular and periodic structure state, lattice math, supercells, Miller
 //! slabs, coordination polyhedra, fragment builder, internal-coordinate editing,
 //! Unicode chemical formulas, presets, and round-trip conversion with ReShiki `Document`.
+mod images;
+
 use reshiki::document::{Document, Point as World};
 use reshiki::models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Placed};
 use reshiki::qcdata::Frame;
@@ -827,9 +829,9 @@ impl CoordMoveMode {
 /// same pair (and an atom bonded to its own image) are distinct edges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(super) struct ImageBond {
-    a: usize,
-    b: usize,
-    image: [i8; 3],
+    pub(super) a: usize,
+    pub(super) b: usize,
+    pub(super) image: [i8; 3],
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1617,32 +1619,9 @@ impl Structure {
     /// `(start, blocked)` is cut. If another path reaches `blocked` (i.e. they share
     /// a ring), falls back to `[start]` so ring edits never drag the rest of the molecule.
     fn connected_fragment(&self, start: usize, blocked: usize) -> Vec<usize> {
-        let mut visited = HashSet::new();
-        let mut queue = VecDeque::new();
-        visited.insert(start);
-        queue.push_back(start);
-        while let Some(u) = queue.pop_front() {
-            for bond in &self.bonds {
-                let next = if bond.a == u {
-                    bond.b
-                } else if bond.b == u {
-                    bond.a
-                } else {
-                    continue;
-                };
-                if next == blocked {
-                    if u != start {
-                        // Reached `blocked` via an alternate ring path.
-                        return vec![start];
-                    }
-                    continue;
-                }
-                if visited.contains(&next) {
-                    continue;
-                }
-                visited.insert(next);
-                queue.push_back(next);
-            }
+        let visited = bfs_component(&self.adjacency(), start, Some((start, blocked)));
+        if visited.contains(&blocked) {
+            return vec![start];
         }
         visited.into_iter().collect()
     }
@@ -1901,21 +1880,16 @@ impl Structure {
         true
     }
 
-    /// Build an undirected adjacency list from explicit bonds.
+    /// Collapse multiple images of a neighbor to one site for graph traversal.
     pub(super) fn adjacency(&self) -> Vec<Vec<usize>> {
         let mut adj = vec![Vec::new(); self.atoms.len()];
-        for b in &self.bonds {
-            if b.a < self.atoms.len() && b.b < self.atoms.len() && b.a != b.b {
-                if let Some(list) = adj.get_mut(b.a)
-                    && !list.contains(&b.b)
-                {
-                    list.push(b.b);
-                }
-                if let Some(list) = adj.get_mut(b.b)
-                    && !list.contains(&b.a)
-                {
-                    list.push(b.a);
-                }
+        for (Bond3 { a, b, .. }, _) in self.bonded_images() {
+            // Self-images have no second site to visit.
+            if let Ok([left, right]) = adj.get_disjoint_mut([a, b])
+                && !left.contains(&b)
+            {
+                left.push(b);
+                right.push(a);
             }
         }
         adj
@@ -1939,6 +1913,22 @@ impl Structure {
         }
         let valid_seed: Vec<usize> = seed.iter().copied().filter(|&i| i < n).collect();
         let adj = self.adjacency();
+        let is_metal = |i: usize| {
+            self.atoms
+                .get(i)
+                .is_some_and(|a| is_metal_element(&a.element))
+        };
+        let nonmetal_adjacency = || {
+            let mut graph = adj.clone();
+            for (i, neighbors) in graph.iter_mut().enumerate() {
+                if is_metal(i) {
+                    neighbors.clear();
+                } else {
+                    neighbors.retain(|&j| !is_metal(j));
+                }
+            }
+            graph
+        };
 
         let preserve_order = |set: &HashSet<usize>| -> Vec<usize> {
             let mut out = Vec::with_capacity(set.len());
@@ -2176,43 +2166,13 @@ impl Structure {
                 let Some(&anchor) = valid_seed.last() else {
                     return Err("Pick a ligand or metal atom first".into());
                 };
-                // Build nonmetal-only graph (dropping all bonds touching a metal).
-                let mut nm_adj = vec![Vec::new(); n];
-                for b in &self.bonds {
-                    if b.a < n
-                        && b.b < n
-                        && b.a != b.b
-                        && self
-                            .atoms
-                            .get(b.a)
-                            .is_some_and(|a| !is_metal_element(&a.element))
-                        && self
-                            .atoms
-                            .get(b.b)
-                            .is_some_and(|a| !is_metal_element(&a.element))
-                    {
-                        if let Some(list) = nm_adj.get_mut(b.a) {
-                            list.push(b.b);
-                        }
-                        if let Some(list) = nm_adj.get_mut(b.b) {
-                            list.push(b.a);
-                        }
-                    }
-                }
-                let anchor_is_metal = self
-                    .atoms
-                    .get(anchor)
-                    .is_some_and(|a| is_metal_element(&a.element));
-                if anchor_is_metal {
+                let nm_adj = nonmetal_adjacency();
+                if is_metal(anchor) {
                     // From a metal center, select all directly coordinated nonmetal ligands.
                     let mut set = HashSet::new();
                     if let Some(nbs) = adj.get(anchor) {
                         for &nb in nbs {
-                            if self
-                                .atoms
-                                .get(nb)
-                                .is_some_and(|a| !is_metal_element(&a.element))
-                            {
+                            if !is_metal(nb) {
                                 set.extend(bfs_component(&nm_adj, nb, None));
                             }
                         }
@@ -2229,11 +2189,7 @@ impl Structure {
                     for &u in &lig {
                         if let Some(nbs) = adj.get(u) {
                             for &v in nbs {
-                                if self
-                                    .atoms
-                                    .get(v)
-                                    .is_some_and(|a| is_metal_element(&a.element))
-                                {
+                                if is_metal(v) {
                                     metals.insert(v);
                                 }
                             }
@@ -2260,32 +2216,11 @@ impl Structure {
                     return Err("Pick an atom in a ring first".into());
                 };
                 // Prefer nonmetal edges so chelates / metallacycles don't merge separate ligands.
-                let mut ring_adj = vec![Vec::new(); n];
-                let anchor_is_metal = self
-                    .atoms
-                    .get(anchor)
-                    .is_some_and(|a| is_metal_element(&a.element));
-                for b in &self.bonds {
-                    if b.a < n && b.b < n && b.a != b.b {
-                        let skip = !anchor_is_metal
-                            && (self
-                                .atoms
-                                .get(b.a)
-                                .is_some_and(|a| is_metal_element(&a.element))
-                                || self
-                                    .atoms
-                                    .get(b.b)
-                                    .is_some_and(|a| is_metal_element(&a.element)));
-                        if !skip {
-                            if let Some(list) = ring_adj.get_mut(b.a) {
-                                list.push(b.b);
-                            }
-                            if let Some(list) = ring_adj.get_mut(b.b) {
-                                list.push(b.a);
-                            }
-                        }
-                    }
-                }
+                let ring_adj = if is_metal(anchor) {
+                    adj
+                } else {
+                    nonmetal_adjacency()
+                };
                 let comp = bfs_component(&ring_adj, anchor, None);
                 let bridges = tarjan_bridges(&ring_adj, &comp);
                 let mut set = HashSet::new();
@@ -3683,53 +3618,6 @@ impl Structure {
         Ok(())
     }
 
-    /// Wrap into the current or a reduced basis. When just one endpoint
-    /// wraps, the image index must change to keep the same physical bond.
-    pub(super) fn wrap_into_cell(&mut self, cell: Lattice) -> Result<(), String> {
-        let old = self
-            .cell
-            .ok_or("Enable a periodic unit cell before wrapping.")?;
-        let fractional = |xyz| cell.fractional(xyz).ok_or("Degenerate unit cell.");
-        let mut wrapped = Vec::with_capacity(self.atoms.len());
-        for atom in &self.atoms {
-            let frac = fractional(atom.xyz)?;
-            let shift = frac.map(|f| (f + 1e-6).floor());
-            let xyz = cell.cartesian(sub3(frac, shift).map(|f| f.max(0.)));
-            wrapped.push((xyz, shift));
-        }
-        let mut crossings = Vec::with_capacity(self.crossings.len());
-        let mut direct = Vec::new();
-        for edge in &self.crossings {
-            let (Some(&(_, a)), Some(&(_, b))) = (wrapped.get(edge.a), wrapped.get(edge.b)) else {
-                return Err("Invalid crystal bond.".into());
-            };
-            let offset = fractional(old.cartesian(edge.image.map(f64::from)))?;
-            let image = add3(offset, sub3(b, a)).map(f64::round);
-            if image.iter().any(|x| x.abs() > 3.) {
-                return Err(
-                    "Wrapping would move a bonded image beyond the supported cell range.".into(),
-                );
-            }
-            let mut image = image.map(|x| x as i8);
-            if image == [0; 3] {
-                direct.push(Bond3::normalized(edge.a, edge.b, 1));
-            } else {
-                if edge.a == edge.b && image < [0; 3] {
-                    image = image.map(|n| -n);
-                }
-                crossings.push(ImageBond { image, ..*edge });
-            }
-        }
-        for (atom, (xyz, _)) in self.atoms.iter_mut().zip(wrapped) {
-            atom.xyz = xyz;
-        }
-        self.cell = Some(cell);
-        self.crossings = crossings;
-        self.bonds.extend(direct);
-        self.normalize_bonds();
-        Ok(())
-    }
-
     pub(super) fn center_in_cell_or_origin(&mut self) {
         if self.atoms.is_empty() {
             return;
@@ -4074,6 +3962,14 @@ impl Structure {
             }
         }
         self.bonds.extend(new_bonds);
+        let mut new_crossings = Vec::new();
+        for edge in &self.crossings {
+            if let (Some(&a), Some(&b)) = (old_to_new.get(&edge.a), old_to_new.get(&edge.b)) {
+                // Keep the direction of the image vector even when selection reverses the indices.
+                new_crossings.push(ImageBond { a, b, ..*edge });
+            }
+        }
+        self.crossings.extend(new_crossings);
         created
     }
 
@@ -5662,97 +5558,6 @@ impl Structure {
         };
         frame.validate().ok()?;
         Some(frame)
-    }
-
-    /// Use the same direct bonds and periodic images in the viewport and the drawing.
-    /// An implicit hydrogen has no drawing ID and stays attached to its parent.
-    pub(super) fn drawing_bonds(
-        &self,
-        cell: Option<Lattice>,
-        xyz: impl Fn(usize, &Atom3) -> [f64; 3],
-        id: impl Fn(usize) -> Option<u64>,
-    ) -> (std::borrow::Cow<'_, [Bond3]>, Vec<Crossing>) {
-        let Some(cell) = cell else {
-            return (std::borrow::Cow::Borrowed(&self.bonds), Vec::new());
-        };
-        let oriented = |a, b, image: [i8; 3]| {
-            if a <= b {
-                Crossing { a, b, image }
-            } else {
-                Crossing {
-                    a: b,
-                    b: a,
-                    image: image.map(|n| -n),
-                }
-            }
-        };
-        let mut direct = Vec::new();
-        let mut crossing: Vec<_> = self
-            .crossings
-            .iter()
-            .filter_map(|edge| Some(oriented(id(edge.a)?, id(edge.b)?, edge.image)))
-            .collect();
-        let mut seen: std::collections::HashSet<_> = crossing.iter().copied().collect();
-        let mut add_images = |i: usize, j: usize, pa: [f64; 3], pb: [f64; 3], cutoff: f64| {
-            let (Some(a), Some(b)) = (id(i), id(j)) else {
-                return;
-            };
-            for x in -1_i8..=1 {
-                for y in -1_i8..=1 {
-                    for z in -1_i8..=1 {
-                        let image = [x, y, z];
-                        if image == [0; 3] || (i == j && image < [0; 3]) {
-                            continue;
-                        }
-                        let shift = cell.cartesian(image.map(f64::from));
-                        let d = len3(sub3(add3(pb, shift), pa));
-                        if d > 0.4 && d <= cutoff {
-                            let edge = oriented(a, b, image);
-                            if seen.insert(edge) {
-                                crossing.push(edge);
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        for bond in &self.bonds {
-            let (Some(a), Some(b)) = (self.atoms.get(bond.a), self.atoms.get(bond.b)) else {
-                continue;
-            };
-            let pa = xyz(bond.a, a);
-            let pb = xyz(bond.b, b);
-            let nearest = len3(cell.minimum_image(pa, pb));
-            if len3(sub3(pb, pa)) <= nearest + 0.05 || id(bond.a).is_none() || id(bond.b).is_none()
-            {
-                direct.push(*bond);
-            } else {
-                add_images(
-                    bond.a,
-                    bond.b,
-                    pa,
-                    pb,
-                    pair_bond_cutoff(&a.element, &b.element).max(nearest + 0.05),
-                );
-            }
-        }
-        // Only infer additional images for cells without stored connectivity.
-        if self.crossings.is_empty() && self.atoms.len() <= 400 {
-            for (i, a) in self.atoms.iter().enumerate() {
-                for (j, b) in self.atoms.iter().enumerate().skip(i) {
-                    if !should_skip_ionic_pair(&a.element, &b.element) {
-                        add_images(
-                            i,
-                            j,
-                            xyz(i, a),
-                            xyz(j, b),
-                            pair_bond_cutoff(&a.element, &b.element),
-                        );
-                    }
-                }
-            }
-        }
-        (std::borrow::Cow::Owned(direct), crossing)
     }
 
     pub(super) fn to_reshiki_document(&self, opts: RenderSceneOptions<'_>) -> Document {
