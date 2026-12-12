@@ -324,7 +324,15 @@ impl App {
 
     pub(super) fn workspace(&self) -> Element<'_, Message> {
         if let Some(studio_body) = self.studio3d_body() {
-            return column![self.command_bar(), studio_body]
+            // Keep file results above Studio's own bottom status bar.
+            let studio = iced::widget::Stack::with_children([studio_body]).extend(
+                self.file_feedback_view().map(|feedback| {
+                    container(feedback)
+                        .padding(iced::Padding::default().bottom(36))
+                        .into()
+                }),
+            );
+            return column![self.command_bar(), studio]
                 .height(Length::Fill)
                 .into();
         }

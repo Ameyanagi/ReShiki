@@ -619,6 +619,43 @@ fn corrupt_studio_import_reports_to_the_originating_tab() {
     }
 }
 
+#[tokio::test]
+async fn studio_shows_file_open_errors_until_dismissal_or_success() {
+    use crate::app::{Message, drawing_polish_qa::Ui, files::prepare_contents};
+    let (mut app, _) = App::new();
+    app.recovered.clear();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let original = app.tab.id;
+    let saved = app
+        .tab
+        .studio3d
+        .as_ref()
+        .unwrap()
+        .to_recovery_json()
+        .unwrap();
+    let mut ui = Ui::with_backend(iced::Size::new(1024., 700.), false, Some("tiny-skia")).await;
+    let visible = |ui: &mut Ui, app: &App| {
+        ui.semantics(app)
+            .nodes
+            .iter()
+            .any(|node| node.id == "file-feedback-action")
+    };
+    for dismiss in [true, false] {
+        let failed = prepare_contents("bad.rsk3d.json".into(), Ok(b"{bad".to_vec())).await;
+        let _ = app.update(Message::FilePrepared(failed));
+        assert_eq!(app.tab.id, original);
+        assert!(app.error && visible(&mut ui, &app));
+        if dismiss {
+            ui.activate(&mut app, "file-feedback-dismiss");
+            assert!(!visible(&mut ui, &app));
+        }
+    }
+    let opened = prepare_contents("good.rsk3d.json".into(), Ok(saved.into_bytes())).await;
+    let _ = app.update(Message::FilePrepared(opened));
+    assert_ne!(app.tab.id, original);
+    assert!(!app.error && app.file_feedback.is_none());
+}
+
 #[test]
 fn trajectory_energy_difference_requires_both_measurements() {
     for (first, next, expected) in [

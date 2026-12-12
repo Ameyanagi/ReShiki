@@ -1476,6 +1476,7 @@ impl super::App {
                 }
             }
             Ok(Prepared::Studio3d(text)) => {
+                self.clear_file_open_error();
                 self.open_studio3d_from_file(path, text);
                 return Task::none();
             }
