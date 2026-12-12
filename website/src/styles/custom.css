@@ -481,6 +481,31 @@
   border-radius: 0.65rem;
 }
 
+.frontier-example .manual-shot {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 0.75rem;
+}
+.frontier-example .frontier-list {
+  display: block;
+  overflow: hidden;
+  aspect-ratio: 576 / 520;
+  width: min(100%, 23rem);
+  margin-inline: auto;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 0.65rem;
+}
+.frontier-example .frontier-list img {
+  /* Show the canonical list at (1952, 1040) in the 2560 × 2340 capture. */
+  width: calc(100% * 2560 / 576);
+  max-width: none;
+  max-height: none;
+  border: 0;
+  transform: translate(calc(-100% * 1952 / 2560), calc(-100% * 1040 / 2340));
+}
+
 .home-tour .manual-shot {
   margin-block: 0;
 }
