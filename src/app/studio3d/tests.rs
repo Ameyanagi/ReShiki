@@ -1673,6 +1673,31 @@ fn full_frequency_stationarity_includes_forces_on_frozen_atoms() {
     assert!(!stationary_for_thermochemistry(full));
     assert!(!stationary_for_thermochemistry(None));
     assert!(stationary_for_thermochemistry(Some(0.0)));
+
+    // A converged relaxation can still leave large forces on the frozen atoms.
+    let mut result = run_local_calculation(
+        &structure,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..ComputeConfig::default()
+        },
+    );
+    result.task = ComputeTask::GeometryOpt;
+    result.converged = true;
+    result.fmax_is_component = true;
+    result.fmax_target = 0.01;
+    let frame = result.frames.last_mut().unwrap();
+    frame.fmax_comp_ev_a = movable;
+    frame.fmax_ev_a = full;
+    assert_eq!(
+        result.frame_criterion(result.final_frame().unwrap()),
+        movable
+    );
+    assert_eq!(result.force_target(), 0.01);
+    result.task = ComputeTask::Frequencies;
+    assert!(result.converged && result.non_stationary_frequencies());
+    assert_eq!(result.frame_criterion(result.final_frame().unwrap()), full);
+    assert_eq!(result.force_target(), 0.05);
 }
 
 #[test]

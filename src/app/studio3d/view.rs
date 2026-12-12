@@ -91,7 +91,7 @@ fn context_bar(studio: &Studio) -> Element<'_, Action> {
             format!("{short} #{}", res.active_frame)
         };
         let label = match res.frame_criterion(frame) {
-            Some(fm) if res.fmax_is_component => format!(
+            Some(fm) if res.uses_projected_force() => format!(
                 "{engine_short}: ΔE {:+.2} eV · |Fα| {fm:.3} eV/Å",
                 frame.delta_e_ev
             ),
@@ -101,7 +101,7 @@ fn context_bar(studio: &Studio) -> Element<'_, Action> {
             ),
             None => format!("{engine_short}: ΔE {:+.2} eV", frame.delta_e_ev),
         };
-        let badge_style = if res.converged {
+        let badge_style = if res.converged && !res.non_stationary_frequencies() {
             neutral_pill_surface
         } else {
             amber_pill_surface
@@ -3119,17 +3119,14 @@ fn compute_page<'a>(
     {
         let max_frame = res.frames.len().saturating_sub(1);
         let final_criterion = res.final_frame().and_then(|f| res.frame_criterion(f));
-        let crit_label = if res.fmax_is_component {
+        let crit_label = if res.uses_projected_force() {
             "max |Fα|"
         } else {
             "Fmax"
         };
         let is_scan = frame.scan_value.is_some();
         let imag_count = res.modes.iter().filter(|m| m.freq_cm1 < -25.0).count();
-        let freq_non_stationary = res.task == ComputeTask::Frequencies
-            && !super::compute::stationary_for_thermochemistry(
-                res.final_frame().and_then(|f| f.fmax_ev_a),
-            );
+        let freq_non_stationary = res.non_stationary_frequencies();
         let (banner_title, banner_detail) = if is_scan {
             let title = if res.converged {
                 format!("Relaxed PES · {} points", res.frames.len())
@@ -3144,10 +3141,7 @@ fn compute_page<'a>(
             match res.task {
                 ComputeTask::Frequencies => {
                     let title = if freq_non_stationary {
-                        format!(
-                            "Local curvature · {} modes (unrelaxed geometry)",
-                            res.modes.len()
-                        )
+                        format!("Local curvature · {} modes", res.modes.len())
                     } else if imag_count > 0 {
                         format!(
                             "Freq / IR · {} modes ({imag_count} imaginary)",
@@ -3156,14 +3150,19 @@ fn compute_page<'a>(
                     } else {
                         format!("Freq / IR · {} modes", res.modes.len())
                     };
-                    let detail = if freq_non_stationary {
-                        format!(
-                            "{} · thermochemistry withheld until stationary",
-                            res.executed_backend
-                        )
+                    let relaxation = if res.converged {
+                        "Relaxation converged"
                     } else {
-                        res.executed_backend.clone()
+                        "Relaxation reached the step limit"
                     };
+                    let warning = if !freq_non_stationary {
+                        ""
+                    } else if final_criterion.is_some() {
+                        " · Residual forces exceed the full-molecule limit. Thermochemistry withheld."
+                    } else {
+                        " · Final forces unavailable. Thermochemistry withheld."
+                    };
+                    let detail = format!("{} · {relaxation}{warning}", res.executed_backend);
                     (title, detail)
                 }
                 ComputeTask::SinglePoint => (
@@ -3187,10 +3186,10 @@ fn compute_page<'a>(
                 ComputeTask::GeometryOpt | ComputeTask::CellOpt => {
                     let fmax_part = match final_criterion {
                         Some(fm) => {
-                            let cmp_op = if fm <= res.fmax_target { "≤" } else { ">" };
+                            let cmp_op = if fm <= res.force_target() { "≤" } else { ">" };
                             format!(
                                 " · {crit_label} {fm:.3} {cmp_op} {:.3} eV/Å",
-                                res.fmax_target
+                                res.force_target()
                             )
                         }
                         None => String::new(),
@@ -3229,7 +3228,7 @@ fn compute_page<'a>(
         } else {
             "final".into()
         };
-        let fmax_row_label = if res.fmax_is_component {
+        let fmax_row_label = if res.uses_projected_force() {
             format!("Projected max |Fα| ({frame_tag})")
         } else {
             format!("Max force ({frame_tag})")
@@ -3342,7 +3341,7 @@ fn compute_page<'a>(
             ]);
         }
 
-        if res.task != ComputeTask::Frequencies {
+        if res.task != ComputeTask::Frequencies || max_frame > 0 {
             res_col = res_col.push(
                 canvas(ConvergenceChart { result: res })
                     .width(Length::Fill)

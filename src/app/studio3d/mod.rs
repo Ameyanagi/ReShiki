@@ -1342,7 +1342,7 @@ impl App {
                             let final_idx = res.active_frame;
                             let final_crit =
                                 res.current_frame().and_then(|f| res.frame_criterion(f));
-                            let crit_lbl = if res.fmax_is_component {
+                            let crit_lbl = if res.uses_projected_force() {
                                 "max |Fα|"
                             } else {
                                 "Fmax"

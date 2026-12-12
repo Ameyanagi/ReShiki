@@ -630,6 +630,7 @@ pub(crate) struct ComputeResult {
     pub(super) smax_target_gpa: Option<f64>,
     /// True when convergence is checked on Cartesian component max `max |F_α|` (native MLIP/xTB).
     pub(super) fmax_is_component: bool,
+    /// Optimizer status. Full-molecule stationarity is checked separately for frequencies.
     pub(super) converged: bool,
     pub(super) frames: Vec<TrajectoryFrame>,
     pub(super) modes: Vec<VibrationalMode>,
@@ -664,11 +665,27 @@ impl ComputeResult {
         self.frames.last()
     }
 
-    /// Force metric matching this engine's convergence criterion: optimizer-projected Cartesian
-    /// component max `max |F_α|` when `fmax_is_component` is true, or atomic vector norm `max ||F_i||`
-    /// otherwise. Never falls back to raw vector norm under a component-max label.
+    pub(super) fn non_stationary_frequencies(&self) -> bool {
+        self.task == ComputeTask::Frequencies
+            && !stationary_for_thermochemistry(self.final_frame().and_then(|f| f.fmax_ev_a))
+    }
+
+    // A frequency run still records the optimizer's projected criterion, but
+    // its plot and readout describe stationarity of the full molecule.
+    pub(super) fn uses_projected_force(&self) -> bool {
+        self.task != ComputeTask::Frequencies && self.fmax_is_component
+    }
+
+    pub(super) fn force_target(&self) -> f64 {
+        if self.task == ComputeTask::Frequencies {
+            STATIONARY_FMAX_EV_A
+        } else {
+            self.fmax_target
+        }
+    }
+
     pub(super) fn frame_criterion(&self, frame: &TrajectoryFrame) -> Option<f64> {
-        if self.fmax_is_component {
+        if self.uses_projected_force() {
             frame.fmax_comp_ev_a
         } else {
             frame.fmax_ev_a
@@ -1890,27 +1907,19 @@ pub(super) fn run_native_xtb_or_mlip(
         None
     };
     let active_frame = frames.len().saturating_sub(1);
-    // The frequency chart reports full-molecule stationarity, even when
-    // pre-optimization converged in a smaller subspace of movable atoms.
-    let fmax_is_component = !frequencies && frames.iter().any(|f| f.fmax_comp_ev_a.is_some());
-    let fmax_target = if frequencies {
-        STATIONARY_FMAX_EV_A
+    let level = if tight {
+        reshiki_optimize::Level::Tight
     } else {
-        let level = if tight {
-            reshiki_optimize::Level::Tight
-        } else {
-            reshiki_optimize::Level::Normal
-        };
-        level.criteria().max_gradient * EV_PER_ANG_PER_HA_BOHR
+        reshiki_optimize::Level::Normal
     };
     Ok(ComputeResult {
         executed_backend: resolved_backend_tag,
         target_engine,
         task: config.task,
-        fmax_target,
+        fmax_target: level.criteria().max_gradient * EV_PER_ANG_PER_HA_BOHR,
         smax_target_gpa: None,
-        fmax_is_component,
-        converged: report.converged && is_stationary,
+        fmax_is_component: frames.iter().any(|f| f.fmax_comp_ev_a.is_some()),
+        converged: report.converged,
         frames,
         modes,
         zpe_ev: thermo.map(|t| t.zero_point_energy_hartree * HARTREE_TO_EV),
@@ -2793,6 +2802,16 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
                 .any(|s| s.stress_max_gpa.is_some());
         let has_temp_series = self.result.task == ComputeTask::MolecularDynamics
             && self.result.frames.iter().any(|s| s.temperature_k.is_some());
+        let sec_target = if has_stress_series {
+            self.result.smax_target_gpa
+        } else if matches!(
+            self.result.task,
+            ComputeTask::GeometryOpt | ComputeTask::CellOpt | ComputeTask::Frequencies
+        ) {
+            Some(self.result.force_target())
+        } else {
+            None
+        };
         let secondary_val = |s: &TrajectoryFrame| -> Option<f64> {
             if has_stress_series {
                 s.stress_max_gpa
@@ -2816,20 +2835,17 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
         });
         if has_secondary {
             let f_legend = if has_stress_series {
-                match self.result.smax_target_gpa {
+                match sec_target {
                     Some(t) => format!("● σmax (GPa, ≤ {t:.2})"),
                     None => "● σmax (GPa)".to_owned(),
                 }
             } else if has_temp_series {
                 "● T (K)".to_owned()
-            } else if matches!(
-                self.result.task,
-                ComputeTask::GeometryOpt | ComputeTask::CellOpt
-            ) {
-                if self.result.fmax_is_component {
-                    format!("● max |Fα| (eV/Å, ≤ {:.3})", self.result.fmax_target)
+            } else if let Some(target) = sec_target {
+                if self.result.uses_projected_force() {
+                    format!("● max |Fα| (eV/Å, ≤ {target:.3})")
                 } else {
-                    format!("● Fmax (eV/Å, ≤ {:.3})", self.result.fmax_target)
+                    format!("● Fmax (eV/Å, ≤ {target:.3})")
                 }
             } else {
                 "● Fmax (eV/Å)".to_owned()
@@ -2878,18 +2894,6 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             }
         };
 
-        let sec_target = if has_stress_series {
-            self.result.smax_target_gpa
-        } else if has_temp_series {
-            None
-        } else if matches!(
-            self.result.task,
-            ComputeTask::GeometryOpt | ComputeTask::CellOpt
-        ) {
-            Some(self.result.fmax_target)
-        } else {
-            None
-        };
         let sec_max = steps
             .iter()
             .filter_map(secondary_val)
@@ -2953,7 +2957,7 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             Point::new(px, f_y(val))
         };
 
-        // Target threshold dashed line (only for optimization tasks with a threshold)
+        // Use the same threshold for the dashed line and the legend.
         if has_secondary && let Some(target_val) = sec_target {
             let target_y = f_y(target_val);
             let mut x = pad_l;

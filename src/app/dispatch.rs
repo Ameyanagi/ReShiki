@@ -396,7 +396,10 @@ impl App {
             Message::EngineFinished { key, result } => return self.engine_finished(key, *result),
             Message::Exported(result) => self.structure_exported(result),
             Message::QcExport(action) => return self.qc_export_action(action),
-            _ => {}
+            other => debug_assert!(
+                !super::tabs::document_result(&other),
+                "Missing background handler for a document completion"
+            ),
         }
         Task::none()
     }
