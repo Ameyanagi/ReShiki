@@ -35,6 +35,34 @@ async fn mesh_completion(work: Task<Message>) -> Message {
     panic!("the model's mesh worker returned no surface");
 }
 
+#[test]
+fn studio_preserves_cube_fields_until_geometry_changes_and_undo_restores_them() {
+    use crate::app::studio3d::Action as Studio;
+
+    let data = synthetic(|x, y, z| 1. - (x * x + y * y + z * z));
+    let cube = prepare(Path::new("sample.scfp.cube"), &data).unwrap();
+    for edit in [
+        Studio::NudgeSelected([0.2, 0., 0.]),
+        Studio::SetPeriodic(true),
+    ] {
+        let (mut app, _) = App::new();
+        app.tab.doc = cube.drawing.clone();
+        let original = app.tab.doc.models[0].volume.clone().unwrap();
+        let _ = app.studio3d_action(Studio::OpenLinkedFromSelection);
+        let _ = app.studio3d_action(Studio::SendTo2d);
+        assert_eq!(app.tab.doc.models[0].volume.as_ref(), Some(&original));
+
+        let _ = app.studio3d_action(Studio::OpenLinkedFromSelection);
+        let _ = app.studio3d_action(Studio::SelectAllAtoms);
+        let _ = app.studio3d_action(edit);
+        let _ = app.studio3d_action(Studio::SendTo2d);
+        assert_eq!(app.tab.doc.models.len(), 1);
+        assert!(app.tab.doc.models[0].volume.is_none());
+        let _ = app.update(Message::Undo);
+        assert_eq!(app.tab.doc.models[0].volume.as_ref(), Some(&original));
+    }
+}
+
 #[tokio::test]
 async fn cube_opening_merges_fields_and_exports_the_esp_colours() {
     let (mut app, _) = App::new();

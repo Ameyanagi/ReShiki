@@ -1765,8 +1765,8 @@ impl App {
             } else {
                 structure.atoms.iter().map(|a| a.xyz).collect()
             };
-            // Orbital figures belong to the original molecular coordinates. Keep
-            // them on camera/style edits, but never on a different geometry.
+            // Both orbital figures and sampled fields belong to the original
+            // molecular geometry. Keep them on camera and style edits.
             if structure.cell.is_some()
                 || model
                     .frame_positions()
@@ -1776,6 +1776,7 @@ impl App {
             {
                 model.panels.clear();
                 model.surface = None;
+                model.volume = None;
             }
             let _ = model.set_frame_positions(&positions);
             model.rotation = rotation;

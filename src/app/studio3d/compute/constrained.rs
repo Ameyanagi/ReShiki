@@ -389,14 +389,15 @@ fn with_worker<T>(
         cancel,
         backend: opened.numerics,
     };
-    let result = operation(&mut potential)?;
+    let result = operation(&mut potential);
+    let _ = potential.session.close(cancel);
     let resolved = super::format_native_backend_tag(
         &label,
         &potential.backend,
         config.family,
         structure.cell.is_some(),
     );
-    Ok((result, resolved))
+    Ok((result?, resolved))
 }
 
 /// Evaluate an operation using strictly the user's selected backend family (honoring

@@ -883,12 +883,12 @@ impl App {
                 Some(settings.clone()),
                 self.settings.open
             ),
-            drawing.then(|| icon_button(
+            icon_button(
                 Icon::Inspector,
                 "Show/hide side panel",
                 Some(Message::ToggleInspector),
                 self.inspector_open
-            ))
+            )
         ]
         // Keep three ordinary tabs beside Search at the minimum window size,
         // including the longer Ctrl+K hint on Windows and Linux.
