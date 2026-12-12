@@ -869,6 +869,8 @@ impl Studio {
 
 impl Drop for Studio {
     fn drop(&mut self) {
+        self.cancel_compute_if_running("Studio closed");
+        self.cancel_clean_if_running();
         crate::canvas::forget_model_images(self.image_owner);
     }
 }

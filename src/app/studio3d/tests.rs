@@ -2600,3 +2600,33 @@ fn reloading_the_same_preset_preserves_the_dirty_tab() {
     assert!(studio.is_dirty());
     assert_eq!(studio.structure.atoms[0].xyz, edited);
 }
+
+#[test]
+fn closing_studio_cancels_clean_and_compute_workers() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let (mut app, _) = crate::app::App::new();
+    let _ = app.studio3d_action(super::Action::OpenNewTab);
+    let compute = Arc::new(AtomicBool::new(false));
+    let clean = Arc::new(AtomicBool::new(false));
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    studio.compute_running = true;
+    studio.compute_cancel = Some(compute.clone());
+    studio.clean_running = true;
+    studio.clean_cancel = Some(clean.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    let native = {
+        let compute = reshiki_xtb_worker::client::Cancel::default();
+        let clean = reshiki_xtb_worker::client::Cancel::default();
+        studio.compute_xtb_cancel = Some(compute.clone());
+        studio.clean_xtb_cancel = Some(clean.clone());
+        (compute, clean)
+    };
+    let _ = app.close_active_tab();
+    assert!(compute.load(Ordering::Relaxed));
+    assert!(clean.load(Ordering::Relaxed));
+    #[cfg(not(target_arch = "wasm32"))]
+    assert!(native.0.is_cancelled() && native.1.is_cancelled());
+}
