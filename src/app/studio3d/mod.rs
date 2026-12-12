@@ -345,6 +345,7 @@ struct Origin {
     /// Maps each `Model3d` frame atom slot `k` to its Studio atom index `model_frame_order[k]`.
     model_frame_order: Vec<usize>,
     original_nuclei: Vec<(String, Option<u16>)>,
+    original_bonds: Vec<structure::Bond3>,
 }
 
 impl Origin {

@@ -32,6 +32,7 @@ impl App {
                     source_atom_ids,
                     model_frame_order: (0..s.atoms.len()).collect(),
                     original_nuclei: Origin::nuclei(&s),
+                    original_bonds: s.bonds.clone(),
                 });
                 s
             } else if !self.tab.selected.is_empty()
@@ -44,6 +45,7 @@ impl App {
                     source_atom_ids: s.atoms.iter().map(|a| a.source).collect(),
                     model_frame_order: (0..s.atoms.len()).collect(),
                     original_nuclei: Origin::nuclei(&s),
+                    original_bonds: s.bonds.clone(),
                 });
                 s
             } else {
@@ -113,22 +115,19 @@ impl App {
             {
                 return None;
             }
-            let preferred = orig.model?;
-            if self
-                .tab
-                .doc
-                .models
-                .get(preferred)
-                .is_some_and(|m| m.frame_sources() == orig.source_atom_ids)
-            {
-                return Some(preferred);
+            // If another model was deleted, the linked model may have moved.
+            let models = &self.tab.doc.models;
+            let matches_source = |m: &Model3d| m.frame_sources() == orig.source_atom_ids;
+            let index = orig
+                .model
+                .filter(|&i| models.get(i).is_some_and(matches_source))
+                .or_else(|| models.iter().position(matches_source))?;
+            // Drawing edits invalidate file-derived geometry on a topology change.
+            // Keep the original and insert a separate model with the edited bonds.
+            if models.get(index)?.is_file_derived() && orig.original_bonds != structure.bonds {
+                return None;
             }
-            // If an earlier model was deleted, locate the original model by its source atom IDs.
-            self.tab
-                .doc
-                .models
-                .iter()
-                .position(|m| m.frame_sources() == orig.source_atom_ids)
+            Some(index)
         });
 
         let before = self.tab.doc.clone();
@@ -155,7 +154,6 @@ impl App {
                     .copied()
                     .ne(positions.iter().map(|p| p.map(|x| x as f32)));
             let _ = model.set_frame_positions(&positions);
-            model.rotation = rotation;
             model.style = render_style.to_model3d_style();
             model.notes.retain(|n| !n.starts_with("studio_name:"));
             // Map charges and bonds through the recorded frame order so
@@ -183,7 +181,9 @@ impl App {
                     let cell = Some(lattice.to_cell(crossing));
                     if model.generated.is_some() {
                         // Periodic models use drawing IDs, including hydrogen parents.
+                        let size = model.size;
                         *model = model.clone().with_cell(&before, cell, Vec::new());
+                        model.size = size;
                     } else {
                         model.cell = cell;
                     }
@@ -194,6 +194,7 @@ impl App {
                     model.cell = None;
                     model.repeat = [1, 1, 1];
                 }
+                model.rotation = rotation;
                 let linked_charges: std::collections::HashMap<_, _> = studio_to_doc
                     .iter()
                     .zip(&structure.atoms)
@@ -295,6 +296,11 @@ impl App {
             self.error = false;
             self.commit_model(before, false);
             if !self.error {
+                if let Some(studio) = self.studio3d_for_tab_mut(studio_tab_id)
+                    && let Some(origin) = &mut studio.origin
+                {
+                    origin.original_bonds = structure.bonds;
+                }
                 self.status = format!(
                     "Updated linked 3D model ({})",
                     plural(structure.atoms.len(), "atom", "atoms")
@@ -412,14 +418,14 @@ impl App {
         } else {
             Display::TwoD
         };
-        model.rotation = rotation;
-        model.style = render_style.to_model3d_style();
-        model.size = 190.0;
         if let Some(lattice) = structure.cell {
             model = model.with_cell(&self.tab.doc, Some(lattice.to_cell(crossing)), Vec::new());
             model.repeat = repeat.map(|r| r.clamp(1, 4));
             model.copy_opacity = copy_opacity;
         }
+        model.rotation = rotation;
+        model.style = render_style.to_model3d_style();
+        model.size = 190.0;
         let source_atom_ids = model.frame_sources();
         let inserted_model_idx = self.tab.doc.models.len();
         self.tab.doc.models.push(model);
@@ -454,6 +460,7 @@ impl App {
                 source_atom_ids,
                 model_frame_order,
                 original_nuclei: Origin::nuclei(&structure),
+                original_bonds: structure.bonds,
             });
         }
 

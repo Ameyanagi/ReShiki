@@ -33,9 +33,13 @@ fn cross_boundary_bonds_survive_new_and_linked_periodic_sends() {
         s.add_atom("C", [9.3, 0., 0.], Some(a));
         let cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.).unwrap();
         s.cell = start_periodic.then_some(cell);
-        app.tab.studio3d.as_mut().unwrap().structure = s;
+        let rotation = [0.5, 0.5, 0.5, 0.5];
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        studio.structure = s;
+        studio.camera.rotation = rotation;
         let _ = app.studio3d_action(Action::SendTo2d);
         if !start_periodic {
+            app.tab.doc.models[0].size = 250.;
             app.select_tab(tab);
             app.tab.studio3d.as_mut().unwrap().structure.cell = Some(cell);
             let _ = app.studio3d_action(Action::SendTo2d);
@@ -45,10 +49,39 @@ fn cross_boundary_bonds_survive_new_and_linked_periodic_sends() {
         assert_eq!(reopened.models.len(), 1);
         assert!(reopened.bonds.is_empty(), "no diagonal through the cell");
         let model = &reopened.models[0];
+        assert_eq!(model.rotation, rotation);
+        assert_eq!(model.size, if start_periodic { 190. } else { 250. });
         let crossing = &model.cell.as_ref().unwrap().crossing;
         assert_eq!(crossing.len(), 1);
         assert_eq!(crossing[0].image, [-1, 0, 0]);
         assert_eq!(crossing[0].a, model.atoms[0].id);
         assert_eq!(crossing[0].b, model.atoms[1].id);
     }
+}
+
+#[test]
+fn periodic_bond_edits_keep_the_original_and_send_a_new_crystal() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let tab = app.tab_index(app.tab.id).unwrap();
+    let s = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    let a = s.add_atom("C", [0.; 3], None);
+    let b = s.add_atom("C", [1.4, 0., 0.], Some(a));
+    s.cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    app.select_tab(tab);
+    app.tab
+        .studio3d
+        .as_mut()
+        .unwrap()
+        .structure
+        .set_bond_order(a, b, 2);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let reopened = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(reopened.models.len(), 2);
+    assert!(reopened.models.iter().all(|m| m.cell.is_some()));
+    assert_eq!(
+        reopened.bonds.iter().map(|b| b.order).collect::<Vec<_>>(),
+        [1, 2]
+    );
 }
