@@ -6,12 +6,12 @@ use std::borrow::Cow;
 
 // Project the cutoff sphere onto each reciprocal axis to bound the
 // search. Studio stores image shifts through ±3 cells.
-pub(super) fn neighbor_images(
+pub(super) fn images_within(
     cell: Lattice,
     reciprocal: [[f64; 3]; 3],
     delta: [f64; 3],
     cutoff: f64,
-) -> impl Iterator<Item = [i8; 3]> {
+) -> impl Iterator<Item = ([i8; 3], f64)> {
     let [xs, ys, zs] = reciprocal.map(|axis| {
         let center = -super::dot3(delta, axis) / std::f64::consts::TAU;
         let radius = cutoff * len3(axis) / std::f64::consts::TAU;
@@ -22,10 +22,20 @@ pub(super) fn neighbor_images(
         ys.clone()
             .flat_map(move |y| zs.clone().map(move |z| [x, y, z]))
     })
-    .filter(move |image| {
+    .filter_map(move |image| {
         let d = len3(add3(delta, cell.cartesian(image.map(f64::from))));
-        d > 0.4 && d <= cutoff
+        (d <= cutoff).then_some((image, d))
     })
+}
+
+pub(super) fn neighbor_images(
+    cell: Lattice,
+    reciprocal: [[f64; 3]; 3],
+    delta: [f64; 3],
+    cutoff: f64,
+) -> impl Iterator<Item = [i8; 3]> {
+    images_within(cell, reciprocal, delta, cutoff)
+        .filter_map(|(image, d)| (d > 0.4).then_some(image))
 }
 
 impl Structure {

@@ -517,8 +517,11 @@ fn preset_pt111_slab() -> Structure {
     if let Some(top_pt) = atoms.get(8).map(|a3| a3.xyz) {
         // Place CO slightly perturbed from equilibrium (Pt–C 1.91 Å, C≡O 1.19 Å)
         // so relaxation converges smoothly and monotonically to Pt–C 1.86 Å, C≡O 1.15 Å.
-        atoms.push(atom("C", [top_pt[0] + 0.04, top_pt[1], top_pt[2] + 1.91]));
-        atoms.push(atom("O", [top_pt[0] + 0.07, top_pt[1], top_pt[2] + 3.10]));
+        for (el, dx, dz) in [("C", 0.04, 1.91), ("O", 0.07, 3.10)] {
+            let mut site = atom(el, [top_pt[0] + dx, top_pt[1], top_pt[2] + dz]);
+            site.adsorbate = true;
+            atoms.push(site);
+        }
     }
     let mut s = Structure {
         name: "Pt(111) + CO".into(),

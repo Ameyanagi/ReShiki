@@ -51,18 +51,25 @@ impl Structure {
                 let Some(cell) = self.cell else {
                     return Err("Adsorbate selection requires a periodic slab".into());
                 };
-                let n_hat = cell.surface_normal()?;
-                let surface = self.surface_atoms(cell);
-                let max_sub_h = surface
-                    .iter()
-                    .filter(|(el, _)| is_metal_element(el))
-                    .map(|(_, p)| dot3(*p, n_hat))
-                    .reduce(f64::max)
-                    .ok_or("No metal substrate found")?;
+                let exposed = self.outside_metal_layers(cell);
+                let surface = self.slab_surface(cell);
+                // Imported ligands can include elements outside the template
+                // palette. On an oxide, avoid traversing the lattice instead.
+                let candidate = |i| {
+                    surface.adsorbates.contains(&i)
+                        || (surface.metallic
+                            && self
+                                .atoms
+                                .get(i)
+                                .is_some_and(|a| !is_metal_element(&a.element)))
+                };
                 let mut set = HashSet::new();
                 let mut queue = VecDeque::new();
-                for (i, &(el, pos)) in surface.iter().enumerate() {
-                    if !is_metal_element(el) && dot3(pos, n_hat) > max_sub_h + 0.55 {
+                for (i, atom) in self.atoms.iter().enumerate() {
+                    if atom.adsorbate
+                        || (candidate(i)
+                            && exposed.as_ref().is_some_and(|outside| outside(atom.xyz)))
+                    {
                         set.insert(i);
                         queue.push_back(i);
                     }
@@ -70,12 +77,7 @@ impl Structure {
                 while let Some(u) = queue.pop_front() {
                     if let Some(nbs) = adj.get(u) {
                         for &v in nbs {
-                            if !set.contains(&v)
-                                && self
-                                    .atoms
-                                    .get(v)
-                                    .is_some_and(|a| !is_metal_element(&a.element))
-                            {
+                            if candidate(v) && !set.contains(&v) {
                                 set.insert(v);
                                 queue.push_back(v);
                             }
@@ -83,7 +85,7 @@ impl Structure {
                     }
                 }
                 if set.is_empty() {
-                    return Err("No surface adsorbates found above the top slab layer".into());
+                    return Err("No surface adsorbates found".into());
                 }
                 let out = preserve_order(&set);
                 let cnt = out.len();
@@ -448,7 +450,8 @@ impl Structure {
         let n_hat = cell.surface_normal()?;
         let has_metal = self.has_metals();
         let mut ordered: Vec<_> = self
-            .surface_atoms(cell)
+            .slab_surface(cell)
+            .atoms
             .into_iter()
             .enumerate()
             .filter(|(_, (el, _))| !has_metal || is_metal_element(el))

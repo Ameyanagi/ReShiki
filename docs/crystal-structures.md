@@ -180,7 +180,9 @@ Studio remembers which atoms you place with the adsorbate tool in
 `.rsk3d.json` files. Auto-bond and site markers use this information
 even when one adsorbate has more atoms than the surface cell. Enter a finite height
 and tilt for placement. The preview and the placed molecule use the
-same limits of 0.8 to 5 Å and −75° to 75°.
+same limits of 0.8 to 5 Å and −75° to 75°. Placement stops if a
+periodic copy of the molecule would fall within Auto-bond range.
+Change the tilt or bake a larger supercell to separate the copies.
 
 **Bake supercell** copies atoms, frozen atom flags and bonds into the
 enlarged cell. Internal
@@ -226,10 +228,13 @@ The two C–O bonds in the CO₂ solvent template remain double bonds.
 
 Coordinate files such as POSCAR and extXYZ lack Studio's adsorbate
 labels. On neutral group 8–11 metal surfaces, Studio treats bare oxygen
-and OH as adsorbates if all the nonmolecular oxygen contacts lie above
-the exposed metal layer. Check inferred bonds on polar oxide monolayers,
-at defects and on densely covered surfaces. Coordinates alone can leave
-the distinction between lattice oxygen and an adsorbate ambiguous.
+and OH as adsorbates if all the nonmolecular oxygen contacts lie more
+than 0.45 Å outside the metal layers. For multilayer slabs, this
+includes both faces. For a single metal layer, Studio only uses the
+upper face so oxygen enclosing it on both sides can still form an oxide.
+Check inferred bonds on polar oxide monolayers, at defects and on
+densely covered surfaces. Coordinates alone can leave the distinction
+between lattice oxygen and an adsorbate ambiguous.
 
 When importing periodic coordinates from extXYZ or POSCAR, Studio restores
 missing metal–metal contacts even if solvent fills the vacuum gap. It

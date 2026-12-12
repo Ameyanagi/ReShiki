@@ -271,6 +271,76 @@ fn placed_oxygen_and_hydroxyl_stay_above_the_metal_after_auto_bond() {
 }
 
 #[test]
+fn tilted_ooh_must_clear_its_own_periodic_copies() {
+    use super::super::structure::{AdsorbateKind::Ooh, AdsorbateSite::Top};
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+    slab.add_atom("Pt", [0.; 3], None);
+    slab.detect_bonds();
+    let original = slab.clone();
+    for tilt in [30., 75.] {
+        assert!(slab.resolve_adsorbate_site(Top, Ooh, 2.1, tilt).is_err());
+        for result in [
+            slab.place_adsorbate_on_slab(Top, Ooh, 2.1, tilt),
+            slab.place_adsorbate_at_position([0., 0., 2.1], [0., 0., 1.], Ooh, tilt),
+        ] {
+            assert!(result.unwrap_err().contains("periodic copy"));
+        }
+        assert_eq!(slab, original);
+    }
+    slab.bake_supercell([2, 2, 1]).unwrap();
+    slab.place_adsorbate_on_slab(Top, Ooh, 2.1, 30.).unwrap();
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    assert_eq!(
+        slab.bonded_images()
+            .filter(|(b, _)| b.a >= 4 && b.b >= 4)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn adsorbate_selection_includes_non_template_elements_on_metals() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    slab.delete_atoms(&[12, 13]);
+    let [x, y, z] = slab.atoms[8].xyz;
+    let chlorine = slab.add_atom("Cl", [x, y, z + 2.3], Some(8));
+    let (selection, _) = slab.smart_select(&[], SmartSelectKind::Adsorbate).unwrap();
+    assert_eq!(selection, [chlorine]);
+}
+
+#[test]
+fn oxygen_on_both_faces_of_a_multilayer_slab_keeps_metal_bonds() {
+    let mut slab = Structure::empty();
+    let cell = Lattice::from_parameters(2.775, 2.775, 22., 90., 90., 60.).unwrap();
+    slab.cell = Some(cell);
+    for layer in 0..4 {
+        slab.add_atom("Pt", [0., 0., f64::from(layer) * 2.27], None);
+    }
+    for z in [22. - 1.3, 3. * 2.27 + 1.3] {
+        slab.add_atom("O", cell.cartesian([1. / 3., 1. / 3., z / 22.]), None);
+    }
+    for s in auto_bond_and_reimport(slab) {
+        let (selected, _) = s.smart_select(&[], SmartSelectKind::Adsorbate).unwrap();
+        assert_eq!(selected.len(), 2);
+        assert!(selected.iter().all(|&i| s.atoms[i].element == "O"));
+        for (i, a) in s
+            .atoms
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.element == "Pt")
+        {
+            assert_eq!(
+                s.bonded_images().filter(|(b, _)| b.connects(i, i)).count(),
+                3,
+                "{a:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn oxygen_on_both_sides_of_a_metal_layer_is_not_a_surface_adsorbate() {
     // Wrapped O–Pt–O layer. Both oxygen sites touch three Pt images,
     // but the lower one lies across the periodic boundary.
@@ -333,13 +403,13 @@ fn adsorption_keeps_every_contact_to_periodic_copies_of_one_metal_site() {
         slab.store_periodic_bonds();
         let original = slab.crossings.clone().unwrap();
         let mut picked = slab.clone();
-        let (_, base, axes) = slab
+        let (_, base, _) = slab
             .resolve_adsorbate_site(site, AdsorbateKind::Co, height, 0.)
             .unwrap();
         slab.place_adsorbate_on_slab(site, AdsorbateKind::Co, height, 0.)
             .unwrap();
         picked
-            .place_adsorbate_at_position(base, axes[2], AdsorbateKind::Co, 0.)
+            .place_adsorbate_at_position(base, [0., 0., 1.], AdsorbateKind::Co, 0.)
             .unwrap();
         for placed in [slab, picked] {
             let contacts: std::collections::HashSet<_> = placed
@@ -654,6 +724,7 @@ fn polar_nacl_monolayer_keeps_only_three_opposite_neighbors_per_site() {
 
 #[test]
 fn polar_oxide_excludes_metal_self_images_without_halides_or_charge_labels() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
     let mut slab = Structure::empty();
     let cell = Lattice::from_parameters(3., 3., 12., 90., 90., 60.).unwrap();
     slab.cell = Some(cell);
@@ -664,6 +735,15 @@ fn polar_oxide_excludes_metal_self_images_without_halides_or_charge_labels() {
     // The oxygen sits over the center of a triangle of magnesium sites.
     assert_eq!(slab.total_bond_count(), 3);
     assert!(slab.bonded_images().all(|(b, _)| b.connects(0, 1)));
+    // Both placement paths use the exposed oxygen, not the buried Mg.
+    let (_, base, _) = slab
+        .resolve_adsorbate_site(AdsorbateSite::Top, AdsorbateKind::H, 1.5, 0.)
+        .unwrap();
+    assert!((base[2] - 2.7).abs() < 1e-9);
+    let sites = slab.enumerated_adsorption_sites(1.5);
+    assert!(!sites.is_empty());
+    assert!(sites.iter().all(|s| s.anchor_atoms == [1]));
+    assert!(slab.smart_select(&[], SmartSelectKind::Adsorbate).is_err());
 }
 
 #[test]

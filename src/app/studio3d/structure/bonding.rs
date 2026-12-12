@@ -130,41 +130,28 @@ impl Structure {
                 _ => {}
             }
         }
-        // Coordinate formats lose template membership. For a neutral
-        // late-transition-metal slab, treat an exposed layer of O or OH
-        // as adsorbates only when no lattice oxygen lies among or below
-        // the metals. A polar oxide monolayer can still be ambiguous.
-        let surface_oxygen = |i: usize| {
+        // Coordinate formats lack template membership. Only bare O and
+        // hydroxyl outside the metal stack qualify for this fallback.
+        let bare_or_oh = |i: usize| {
             light_neighbors.get(&i).is_none_or(|neighbors| {
                 neighbors.len() == 1 && neighbors.iter().all(|j| element(j) == Some("H"))
             })
         };
         if contacts
             .iter()
-            .any(|(_, j, _, a)| a.element == "O" && surface_oxygen(*j))
-            && let Some(origin) = self.slab_gap_origin()
-        {
-            let height =
-                |p| (dot3(p, reciprocal[2]) / std::f64::consts::TAU - origin).rem_euclid(1.);
-            let top = self
-                .atoms
-                .iter()
-                .filter(|a| is_metal_element(&a.element))
-                .map(|a| height(a.xyz))
-                .fold(f64::NEG_INFINITY, f64::max);
-            let margin = Self::SURFACE_TOLERANCE_ANG * len3(reciprocal[2]) / std::f64::consts::TAU;
-            if contacts.iter().all(|(_, j, _, a)| {
+            .any(|(_, j, _, a)| a.element == "O" && bare_or_oh(*j))
+            && let Some(exposed) = self.outside_metal_layers(cell)
+            && contacts.iter().all(|(_, j, _, a)| {
                 a.element != "O"
                     || (a.charge == 0
-                        && (molecular.contains(j)
-                            || (surface_oxygen(*j) && height(a.xyz) > top + margin)))
-            }) {
-                contacts.retain(|(_, _, metal, ion)| {
-                    !(ion.element == "O"
-                        && metal.charge == 0
-                        && matches!(element_info(&metal.element).0, 26..=29 | 44..=47 | 76..=79))
-                });
-            }
+                        && (molecular.contains(j) || (bare_or_oh(*j) && exposed(a.xyz))))
+            })
+        {
+            contacts.retain(|(_, _, metal, ion)| {
+                let late_transition_metal =
+                    matches!(element_info(&metal.element).0, 26..=29 | 44..=47 | 76..=79);
+                !(ion.element == "O" && metal.charge == 0 && late_transition_metal)
+            });
         }
         let mut coordinated = HashSet::new();
         for (i, j, metal, ion) in contacts {
@@ -198,6 +185,32 @@ impl Structure {
             }
         }
         ionic
+    }
+
+    /// Measure from the vacuum gap so the whole metal stack is continuous.
+    /// On a single layer, keep oxygen enclosing the metal on both sides
+    /// available for coordination (for example an O–Pt–O oxide layer).
+    pub(super) fn outside_metal_layers(
+        &self,
+        cell: Lattice,
+    ) -> Option<impl Fn([f64; 3]) -> bool + use<>> {
+        let origin = self.slab_gap_origin()?;
+        let normal = cell.reciprocal()?[2];
+        let period = std::f64::consts::TAU / len3(normal);
+        let height =
+            move |p| (dot3(p, normal) / std::f64::consts::TAU - origin).rem_euclid(1.) * period;
+        let mut heights = self
+            .atoms
+            .iter()
+            .filter(|a| is_metal_element(&a.element))
+            .map(|a| height(a.xyz));
+        let first = heights.next()?;
+        let (bottom, top) = heights.fold((first, first), |(lo, hi), h| (lo.min(h), hi.max(h)));
+        let margin = Self::SURFACE_TOLERANCE_ANG;
+        Some(move |p| {
+            let h = height(p);
+            h > top + margin || (top - bottom > margin && h < bottom - margin)
+        })
     }
 
     fn nonmetal_degrees(&self, pairs: impl Iterator<Item = Bond3>) -> Vec<usize> {

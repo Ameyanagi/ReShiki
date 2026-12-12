@@ -224,11 +224,12 @@ explains how the crates and modules fit together.
 - `src/app/studio3d/input.rs`: Unified molecular & periodic calculation input generator for ReShiki 3D Studio.
 - `src/app/studio3d/mod.rs`: ReShiki 3D Studio (POC v2)
 - `src/app/studio3d/structure.rs`: Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
+- `src/app/studio3d/structure/adsorption.rs`: Surface layers, adsorption sites and periodic clearance for molecular templates.
 - `src/app/studio3d/structure/bonding.rs`: Bond inference for molecules, metal surfaces and ionic crystals.
 - `src/app/studio3d/structure/fragments.rs`: Element and fragment placement, valence and hydrogen completion.
 - `src/app/studio3d/structure/geometry.rs`: Internal coordinates, stereochemistry and molecular symmetry.
 - `src/app/studio3d/structure/images.rs`: Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
-- `src/app/studio3d/structure/materials.rs`: Periodic cell construction, Miller slabs, adsorption and crystal modifications.
+- `src/app/studio3d/structure/materials.rs`: Periodic cell construction, Miller slabs and crystal modifications.
 - `src/app/studio3d/structure/presets.rs`: Built-in molecular, crystal and slab structures.
 - `src/app/studio3d/structure/selection.rs`: Smart selection by connectivity, chemistry and slab layers.
 - `src/app/studio3d/transfer.rs`: Transfers between Studio and drawing tabs, including source links and atom order.

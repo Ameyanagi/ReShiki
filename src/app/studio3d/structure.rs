@@ -1,4 +1,5 @@
 //! Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
+mod adsorption;
 mod bonding;
 mod fragments;
 mod geometry;
