@@ -60,6 +60,68 @@ fn imported_boundary_spring_matches_direct_forces_and_local_relaxation() {
 }
 
 #[test]
+fn applying_cell_parameters_preserves_the_edited_network() {
+    let mut s = boundary_pair(0.7, 9.3);
+    s.set_bond_order(0, 1, 3);
+    let a = s.add_atom("C", [1., 4., 0.], None);
+    let b = s.add_atom("C", [2.4, 4., 0.], Some(a));
+    s.set_bond_order(a, b, 2);
+    let c = s.add_atom("C", [3.8, 4., 0.], Some(b));
+    s.remove_bond(b, c);
+    let mut studio = super::Studio::new(None, s.clone(), None, None, [1; 3]);
+    for length in ["10", "12"] {
+        studio.cell_inputs[0] = length.into();
+        handle_studio_local_action(&mut studio, Action::ApplyCellParameters);
+        assert_eq!(studio.structure.crossings, s.crossings);
+        assert_eq!(studio.structure.bonds, s.bonds);
+    }
+    assert!((studio.structure.atoms[a].xyz[0] - 1.2).abs() < 1e-8);
+}
+
+#[test]
+fn slab_vacuum_is_independent_of_origin_and_in_plane_tilt() {
+    let mut s = boundary_pair(0.7, 9.3);
+    s.cell = Lattice::from_parameters(10., 10., 20., 90., 90., 90.);
+    for (a, b) in [(1., 19.), (11., 9.)] {
+        s.atoms[0].xyz[2] = a;
+        s.atoms[1].xyz[2] = b;
+        assert!(s.is_slab());
+    }
+    // A tilted c vector is long, but the planes are only 10 Å apart.
+    s.cell.as_mut().unwrap().vectors[2] = [18., 0., 10.];
+    s.atoms[0].xyz[2] = 2.;
+    s.atoms[1].xyz[2] = 7.;
+    assert!(!s.is_slab());
+}
+
+#[test]
+fn local_slab_cell_optimization_keeps_vacuum_and_frozen_fractional_positions() {
+    let mut s = boundary_pair(0.7, 8.8);
+    let cell = Lattice::from_parameters(10., 10., 20., 90., 90., 90.).unwrap();
+    s.cell = Some(cell);
+    for atom in &mut s.atoms {
+        atom.xyz[2] = 5.;
+        atom.frozen = true;
+    }
+    let result = run_local_calculation(
+        &s,
+        &ComputeConfig {
+            task: ComputeTask::CellOpt,
+            ..Default::default()
+        },
+    );
+    let last = result.frames.last().unwrap();
+    let relaxed = last.cell.unwrap();
+    assert!(relaxed.parameters()[0] < 10.);
+    assert_eq!(relaxed.vectors[2], cell.vectors[2]);
+    for (atom, &pos) in s.atoms.iter().zip(&last.coords) {
+        let before = cell.fractional(atom.xyz).unwrap();
+        let after = relaxed.fractional(pos).unwrap();
+        assert!(before.iter().zip(after).all(|(a, b)| (a - b).abs() < 1e-9));
+    }
+}
+
+#[test]
 fn opposite_images_cancel_forces_but_both_contribute_to_strain_energy() {
     let mut s = boundary_pair(0., 1.4);
     s.cell = Lattice::from_parameters(2.8, 10., 10., 90., 90., 90.);
@@ -69,6 +131,20 @@ fn opposite_images_cancel_forces_but_both_contribute_to_strain_energy() {
         ..Default::default()
     };
     let both = run_local_calculation(&s, &config);
+    let mut inferred = s.clone();
+    inferred.detect_bonds();
+    assert_eq!(inferred.total_bond_count(), 2);
+    let preview = run_local_calculation(&inferred, &config);
+    assert!(inferred.crossings.is_none());
+    assert_eq!(preview.frames[0].forces, both.frames[0].forces);
+    assert_eq!(preview.frames[0].energy_ev, both.frames[0].energy_ev);
+    let mut duplicate = inferred.clone();
+    assert_eq!(duplicate.duplicate_atoms(&[0, 1], [0., 4., 0.]), [2, 3]);
+    assert_eq!(duplicate.bonds.len(), 2);
+    assert_eq!(duplicate.crossings.unwrap().len(), 2);
+    inferred.bake_supercell([2, 1, 1]).unwrap();
+    let baked = run_local_calculation(&inferred, &config);
+    assert!((baked.frames[0].energy_ev - 2. * preview.frames[0].energy_ev).abs() < 1e-7);
     s.crossings.as_mut().unwrap().clear();
     let single = run_local_calculation(&s, &config);
     assert!(both.frames[0].fmax_ev_a.unwrap() < 1e-5);

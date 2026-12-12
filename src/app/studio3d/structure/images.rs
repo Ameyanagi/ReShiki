@@ -174,9 +174,21 @@ impl Structure {
         (Cow::Owned(direct), crossing)
     }
 
+    /// Count the same direct and boundary bonds as the viewport.
+    pub(in super::super) fn total_bond_count(&self) -> usize {
+        if let Some(edges) = &self.crossings {
+            return self.bonds.len() + edges.len();
+        }
+        if let Some(cell) = self.cell {
+            let (direct, images) = self.inferred_bonds(cell, |_, atom| atom.xyz, |_| true);
+            return direct.len() + images.len();
+        }
+        self.bonds.len()
+    }
+
     /// Capture the displayed network before an edit so newly added sites
     /// cannot change which other bonds are inferred.
-    pub(super) fn store_periodic_bonds(&mut self) {
+    pub(in super::super) fn store_periodic_bonds(&mut self) {
         if let Some(cell) = self.cell
             && self.crossings.is_none()
         {

@@ -3166,6 +3166,9 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
             {
                 studio.push_undo();
                 if let Some(old_cell) = studio.structure.cell {
+                    // Fractional positions and bond image indices are invariant
+                    // under a change of cell parameters.
+                    studio.structure.store_periodic_bonds();
                     for atom in &mut studio.structure.atoms {
                         if let Some(frac) = old_cell.fractional(atom.xyz) {
                             atom.xyz = new_cell.cartesian(frac);
@@ -3174,7 +3177,6 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 }
                 studio.structure.cell = Some(new_cell);
                 studio.structure.space_group = Some("P1 (modified)".into());
-                studio.structure.detect_bonds();
                 studio.compute_result = None;
                 studio.sync_cell_inputs();
                 studio

@@ -620,16 +620,15 @@ fn cell_opt_preserves_frozen_atoms_and_relaxes_pressurized_symmetric_crystal() {
         "CellOpt should shrink stretched cell ({start_a:.3} -> {end_a:.3})"
     );
 
-    // With atom 0 frozen, CellOpt must preserve its exact Cartesian coordinates.
-    stretched.atoms[0].frozen = true;
-    let frozen_xyz = stretched.atoms[0].xyz;
+    // Frozen sites follow the cell without moving relative to its lattice.
+    stretched.atoms[1].frozen = true;
+    let frozen = cell.fractional(stretched.atoms[1].xyz).unwrap();
     let res_frozen = run_local_calculation(&stretched, &cfg);
+    assert!(res_frozen.frames.len() > 1);
     for frame in &res_frozen.frames {
-        let p = frame.coords[0];
-        assert!(
-            super::structure::len3(super::structure::sub3(p, frozen_xyz)) < 1e-9,
-            "frozen atom moved during CellOpt: {frozen_xyz:?} -> {p:?}"
-        );
+        let frac = frame.cell.unwrap().fractional(frame.coords[1]).unwrap();
+        assert!(super::structure::len3(super::structure::sub3(frac, frozen)) < 1e-9);
+        assert_eq!(frame.forces[1], [0.; 3]);
     }
 }
 

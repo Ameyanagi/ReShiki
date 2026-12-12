@@ -34,7 +34,10 @@ fn baking_copies_benzene_orders_without_recreating_removed_bonds() {
     s.remove_bond(0, 6);
     let original = s.bonds.clone();
     let n = s.atoms.len();
+    assert!(s.toggle_internal_freeze(&[0, 1]));
     s.bake_supercell([2, 1, 1]).unwrap();
+    assert!(s.notes.last().unwrap().contains("original cell only"));
+    assert_eq!(s.constraints.len(), 1);
     assert_eq!(s.total_bond_count(), 2 * original.len());
     assert_eq!(s.bonds.iter().filter(|bond| bond.order == 2).count(), 6);
     for offset in [0, n] {
@@ -60,6 +63,7 @@ fn baking_maps_crossings_to_the_right_copy_and_preserves_self_images() {
     });
     let n = s.atoms.len();
     s.bake_supercell([2, 3, 1]).unwrap();
+    assert!(!s.notes.last().unwrap().contains("constraints"));
     assert_eq!(s.total_bond_count(), 6 * 4);
     // Copies are ordered by x, then y, then z. From (1,0,0), the
     // neighboring (0,1,0) copy lies inside the enlarged cell.
@@ -84,6 +88,30 @@ fn baking_maps_crossings_to_the_right_copy_and_preserves_self_images() {
             order: 1,
         }));
     }
+}
+
+#[test]
+fn vacuum_only_severs_bonds_across_the_opened_faces() {
+    let mut s = imported_ligand();
+    s.set_bond_order(0, 1, 2);
+    s.set_bond_order(1, 2, 3);
+    s.crossings.as_mut().unwrap().push(ImageBond {
+        a: 0,
+        b: 3,
+        image: [0, 0, 1],
+        order: 1,
+    });
+    s.add_vacuum_slab(2, 10.).unwrap();
+    assert_eq!(s.bonds[0].order, 2);
+    assert_eq!(
+        s.crossings.unwrap(),
+        [ImageBond {
+            a: 1,
+            b: 2,
+            image: [1, 0, 0],
+            order: 3,
+        }]
+    );
 }
 
 #[test]

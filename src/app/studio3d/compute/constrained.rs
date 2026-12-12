@@ -2,11 +2,12 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::structure::{self, CoordMoveMode};
+use super::local::{CellMotion, evaluate_potential_cancellable, is_canceled, working_copy};
 use super::{
     ANGSTROM_PER_BOHR, BackendFamily, CleanOutcome, ComputeConfig, ComputeTask,
     EV_PER_ANG_PER_HA_BOHR, EV_PER_KCAL, ForceFieldKind, HARTREE_TO_EV, InternalConstraint,
-    MlipModel, Structure, TrajectoryFrame, element_info, evaluate_potential_cancellable,
-    forcefield_request, is_canceled, len3, scale3, validate_clean_frame,
+    MlipModel, Structure, TrajectoryFrame, element_info, forcefield_request, len3, scale3,
+    validate_clean_frame,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{XtbMethod, native_job};
@@ -131,8 +132,9 @@ impl Potential for LocalPotential<'_> {
         {
             atom.xyz = scale3(*xyz, ANGSTROM_PER_BOHR);
         }
-        let (energy, forces, _) = evaluate_potential_cancellable(&self.structure, self.cancel)
-            .map_err(|_| EvalError::Cancelled)?;
+        let (energy, forces, _) =
+            evaluate_potential_cancellable(&self.structure, CellMotion::Fixed, self.cancel)
+                .map_err(|_| EvalError::Cancelled)?;
         for (g, &force) in gradient.as_chunks_mut::<3>().0.iter_mut().zip(&forces) {
             *g = scale3(force, -1.0 / EV_PER_ANG_PER_HA_BOHR);
         }
@@ -470,7 +472,7 @@ fn with_selected_potential<T>(
         }
         BackendFamily::Mlip if config.mlip_model == MlipModel::LocalDemo => {
             let mut local = LocalPotential {
-                structure: structure.clone(),
+                structure: working_copy(structure),
                 cancel: Some(cancel_flag),
             };
             let result = operation(&mut local)?;
@@ -596,7 +598,7 @@ fn with_classical_or_local<T>(
         }
     }
     let mut local = LocalPotential {
-        structure: structure.clone(),
+        structure: working_copy(structure),
         cancel,
     };
     operation(&mut local).map(|result| (result, "Local Preview (Harmonic+LJ)".into()))
