@@ -207,8 +207,9 @@ leaves the metal bonds intact even at a step edge.
 Check inferred bonds for dense adsorbates and metal-rich oxides, whose
 compositions can be ambiguous.
 
-Studio applies the same bond detection when importing a metal slab from
-extXYZ or POSCAR. Reopening a Studio file or a drawing keeps saved bonds.
+When importing a metal slab from extXYZ or POSCAR, Studio keeps the
+reader's molecular bond orders and restores missing metal–metal contacts.
+Reopening a Studio file or a drawing keeps saved bonds.
 Bridge and hollow sites can bond to several periodic copies of one atom.
 Inserting an interstitial preserves edited bonds between existing atoms.
 

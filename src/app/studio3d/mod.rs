@@ -1804,12 +1804,7 @@ impl App {
             match reshiki::crystal::read(format, &text) {
                 Ok((doc, warnings)) => {
                     if let Some(mut s) = Structure::from_document_model(&doc, 0) {
-                        // Crystal files infer connectivity from coordinates.
-                        // Use the same surface rules as a trajectory import.
-                        // Native drawings and Studio files keep authored bonds.
-                        if s.has_metals() && s.is_slab() {
-                            s.detect_bonds();
-                        }
+                        s.restore_imported_slab_contacts();
                         s.name = name.clone();
                         s.notes.extend(warnings);
                         studio.push_undo();

@@ -1,6 +1,7 @@
 //! Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 use super::{
-    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, len3, pair_bond_cutoff, sub3,
+    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, is_metal_element, len3,
+    pair_bond_cutoff, sub3,
 };
 use std::borrow::Cow;
 
@@ -288,13 +289,44 @@ impl Structure {
         self.resolve_images(cell, &self.bonds, 0..self.atoms.len(), xyz, has_id)
     }
 
-    /// Add only the neighbors of newly inserted sites. The old network
-    /// may have authored bond orders, deleted edges and multiple images.
+    /// The crystal reader suppresses all metal pairs when it finds a
+    /// potential anion. Restore just that network for metallic surfaces,
+    /// keeping the reader's unwrapped molecules and valence assignments.
+    /// Only coordinate-file imports use this path, never saved drawings.
+    pub(in super::super) fn restore_imported_slab_contacts(&mut self) {
+        let Some(cell) = self.cell else { return };
+        if !self.is_slab() {
+            return;
+        }
+        let metals: Vec<_> = self
+            .atoms
+            .iter()
+            .map(|a| is_metal_element(&a.element))
+            .collect();
+        let metal_pair =
+            |bond: &Bond3| metals.get(bond.a) == Some(&true) && metals.get(bond.b) == Some(&true);
+        if !metals.contains(&true)
+            || self.bonded_images().any(|(b, _)| metal_pair(&b))
+            || self.is_ionic_crystal()
+        {
+            return;
+        }
+        let mut pairs = self.detected_bonds(0);
+        pairs.retain(metal_pair);
+        let sites = metals
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, metal)| metal.then_some(i));
+        self.extend_periodic_bonds(cell, &pairs, sites);
+    }
+
+    /// Append the selected pairs and periodic copies of the specified
+    /// sites without rebuilding unrelated bonds or changing their orders.
     pub(super) fn extend_periodic_bonds(
         &mut self,
         cell: Lattice,
         pairs: &[Bond3],
-        self_sites: std::ops::Range<usize>,
+        self_sites: impl Iterator<Item = usize>,
     ) {
         let (direct, images) =
             self.resolve_images(cell, pairs, self_sites, |_, atom| atom.xyz, |_| true);
@@ -306,7 +338,7 @@ impl Structure {
         &self,
         cell: Lattice,
         bonds: &[Bond3],
-        self_sites: std::ops::Range<usize>,
+        self_sites: impl Iterator<Item = usize>,
         xyz: impl Fn(usize, &Atom3) -> [f64; 3],
         has_id: impl Fn(usize) -> bool,
     ) -> (Vec<Bond3>, Vec<ImageBond>) {

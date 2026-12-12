@@ -70,6 +70,77 @@ fn non_single_hydrogen_bonds_keep_their_order_on_new_and_linked_sends() {
 }
 
 #[test]
+fn slab_import_preserves_the_readers_benzene_bonds_through_send_to_2d() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    slab.delete_atoms(&[12, 13]);
+    slab.bake_supercell([2, 2, 1]).unwrap();
+    let metal_sites = slab.atoms.len();
+    // The ring straddles the cell boundary. The reader unwraps it and
+    // assigns alternating double bonds before Studio restores Pt contacts.
+    for mut atom in Structure::preset(Preset::Benzene).atoms {
+        atom.xyz[2] = 10.;
+        slab.atoms.push(atom);
+    }
+    let text = super::super::input::write_extxyz(&slab);
+    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+    let reader = Structure::from_document_model(&doc, 0).unwrap();
+    let ring = |s: &Structure| {
+        let mut bonds = s
+            .bonded_images()
+            .filter_map(|(b, image)| {
+                (b.a >= metal_sites && b.b >= metal_sites).then_some((b.a, b.b, b.order, image))
+            })
+            .collect::<Vec<_>>();
+        bonds.sort_unstable();
+        bonds
+    };
+    let expected = ring(&reader);
+    assert_eq!(expected.len(), 12);
+    assert_eq!(expected.iter().filter(|b| b.2 == 2).count(), 3);
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let name = "benzene-on-pt.extxyz";
+    let _ = app.studio3d_action(Action::ImportedFile(
+        app.tab.id,
+        Ok(Some((name.into(), name.into(), text))),
+    ));
+    let imported = &mut app.tab.studio3d.as_mut().unwrap().structure;
+    imported.store_periodic_bonds();
+    assert_eq!(ring(imported), expected);
+    assert_eq!(imported.total_bond_count(), 240 + 12);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let reopened = Structure::from_document_model(&app.tab.doc, 0).unwrap();
+    assert_eq!(ring(&reopened), expected);
+    assert_eq!(reopened.total_bond_count(), 240 + 12);
+}
+
+#[test]
+fn primitive_slab_import_restores_missing_self_images_only_once() {
+    let mut slab = Structure::empty();
+    slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+    slab.add_atom("Pt", [0.; 3], None);
+    for with_co in [false, true] {
+        if with_co {
+            slab.add_atom("C", [0., 0., 1.86], None);
+            slab.add_atom("O", [0., 0., 3.01], None);
+        }
+        let text = super::super::input::write_extxyz(&slab);
+        let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+        let mut s = Structure::from_document_model(&doc, 0).unwrap();
+        let metal_count = |s: &Structure| {
+            s.bonded_images()
+                .filter(|(b, _)| b.a == 0 && b.b == 0)
+                .count()
+        };
+        assert_eq!(metal_count(&s), if with_co { 0 } else { 3 });
+        let direct = s.bonds.clone();
+        s.restore_imported_slab_contacts();
+        assert_eq!(metal_count(&s), 3);
+        assert_eq!(s.bonds, direct);
+    }
+}
+
+#[test]
 fn single_frame_slab_import_recovers_the_metal_network_under_co() {
     use super::super::input::{InputFormat, write_extxyz};
     use super::{ComputeConfig, InputConfig, generate_files};
