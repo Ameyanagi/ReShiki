@@ -2,11 +2,14 @@
 //! rather than the frozen worker's 36-world-unit participant padding.
 //!
 //! The frozen document is the sole source of chemistry and internal geometry.
-//! Predict only the specified horizontal placement, then compare the complete
-//! response normally. Never align to actual coordinates or remove coordinates.
+//! Predict imported map provenance and the specified horizontal placement,
+//! then compare the complete response. Never align to actual coordinates.
 use anyhow::{Context, ensure};
 use reshiki_model::{document::Document, reactions::Participant};
 use serde_json::Value;
+
+#[path = "imported_maps.rs"]
+mod imported_maps;
 
 /// Call only with the original request, before the ordinary strict comparison.
 #[allow(dead_code)] // The direct drawing target has an explicit RXN boundary.
@@ -16,13 +19,19 @@ pub fn adapt_import(
     actual: &Value,
     expected: &mut Value,
 ) -> anyhow::Result<()> {
-    if operation == "import" && matches!(format, Some("rxn" | "rsmi")) {
-        adapt_document(&actual["document"], &mut expected["document"])?;
+    if operation != "import" {
+        return Ok(());
+    }
+    match format {
+        Some("smiles" | "mol") => imported_maps::adapt(&mut expected["document"]),
+        Some("rxn" | "rsmi") => adapt_document(&actual["document"], &mut expected["document"])?,
+        _ => (),
     }
     Ok(())
 }
 
 pub fn adapt_document(actual: &Value, expected: &mut Value) -> anyhow::Result<()> {
+    imported_maps::adapt(expected);
     let source: Document = serde_json::from_value(expected.clone())?;
     ensure!(
         source.reactions.len() == 1,
@@ -383,6 +392,40 @@ mod tests {
             !accepts(&swapped, &expected),
             "accepted participant reordering"
         );
+    }
+
+    #[test]
+    fn only_nonzero_imported_maps_gain_provenance() {
+        let mut source = fixture();
+        source.atom_labels.maps = false;
+        source.atoms[0].map_num = 123456;
+        let expected = json!({"document": source});
+        let mut actual = json!({"document": project(source).unwrap()});
+        assert!(!accepts(&actual, &expected));
+        actual["document"]["atoms"][0]["map_origin"] = json!("imported");
+        assert!(accepts(&actual, &expected));
+        for (index, origin) in [(0, "automatic"), (0, "user"), (1, "imported")] {
+            let mut changed = actual.clone();
+            changed["document"]["atoms"][index]["map_origin"] = json!(origin);
+            assert!(!accepts(&changed, &expected));
+        }
+
+        let mut mapped = expected.clone();
+        mapped["document"]["atoms"][0]["map_origin"] = json!("imported");
+        for format in ["mol", "smiles"] {
+            let mut adapted = expected.clone();
+            adapt_import("import", Some(format), &actual, &mut adapted).unwrap();
+            assert_eq!(adapted, mapped);
+        }
+        for (operation, format) in [
+            ("export", "mol"),
+            ("analyze", "smiles"),
+            ("import", "inchi"),
+        ] {
+            let mut unchanged = expected.clone();
+            adapt_import(operation, Some(format), &actual, &mut unchanged).unwrap();
+            assert_eq!(unchanged, expected);
+        }
     }
 
     #[test]

@@ -423,7 +423,7 @@ window_clipboard = { path = "vendor/window_clipboard" }
 
 # Every other file under tests/ is a module of `it`. release.yml builds
 # agent_api_windows_pipes alone in the release profile, metafile_worker has its
-# own main and picture_memory its own global allocator.
+# own main, picture_memory its own global allocator, and xtb_packaged needs xtb.
 [[test]]
 name = "it"
 path = "tests/it.rs"

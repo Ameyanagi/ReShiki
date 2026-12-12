@@ -16,6 +16,7 @@ from scripts.run_reference_shard import (
     SHARD_SECONDS,
     TARGET_SECONDS,
     assign_targets,
+    commands_for,
     integration_targets,
 )
 
@@ -44,6 +45,37 @@ class ReferenceShardTests(unittest.TestCase):
         # Shard 0's fixed workspace load must still leave it integration targets.
         self.assertTrue(all(assign_targets(targets, 4)))
 
+    def test_packaged_app_runs_last_without_an_empty_cargo_batch(self):
+        commands = commands_for(["xtb_packaged"], 1)
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0][-4:], ["--features", "xtb", "--test", "xtb_packaged"])
+        self.assertEqual(commands_for(["it", "xtb_packaged"], 0)[-1], commands[0])
+
+    def test_root_targets_run_once_with_their_required_features(self):
+        metadata = self.metadata()
+        root = next(p for p in metadata["packages"] if p["name"] == "reshiki")
+        commands = [
+            command
+            for index, shard in enumerate(assign_targets(integration_targets(metadata), 4))
+            for command in commands_for(shard, index)
+            if "--package" in command and command[command.index("--package") + 1] == "reshiki"
+        ]
+        for target in root["targets"]:
+            if "test" not in target["kind"]:
+                continue
+            with self.subTest(target=target["name"]):
+                matches = [
+                    cmd
+                    for cmd in commands
+                    for i, arg in enumerate(cmd)
+                    if arg == "--test" and cmd[i + 1] == target["name"]
+                ]
+                self.assertEqual(len(matches), 1)
+                command = matches[0]
+                features = command[command.index("--features") + 1].split(",")
+                self.assertLessEqual(set(target.get("required-features", [])), set(features))
+                self.assertEqual("xtb" in features, target["name"] == "xtb_packaged")
+
     def test_an_unassigned_target_is_named(self):
         metadata = self.metadata()
         package = next(
@@ -56,8 +88,6 @@ class ReferenceShardTests(unittest.TestCase):
             integration_targets(metadata)
 
     def test_mlip_workspace_targets_enable_required_features(self):
-        from scripts.run_reference_shard import commands_for
-
         cmds = commands_for(["it"], 0)
         self.assertIn(
             [

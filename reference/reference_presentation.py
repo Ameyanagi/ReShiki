@@ -150,6 +150,88 @@ def dative_export_bonds(source_document):
     return result
 
 
+def project_reaction_scheme(expected, source, format):
+    """The native response/routing fixture CCO.O>O>CC=O.O retains its step.
+
+    Qualify the single explicit reaction by persistent source IDs. The frozen
+    writer instead assigns IDs in atom, bond, caption and arrow order. Move its
+    original elements intact so all chemistry, text and geometry still compare.
+    """
+    if not isinstance(source, dict) or source.get("reactions") != [
+        dict(
+            arrow=7,
+            reactants=[dict(atoms=[1, 2, 3], coefficient=1), dict(atoms=[4], coefficient=1)],
+            agents=[dict(atoms=[6], coefficient=1)],
+            products=[dict(atoms=[8, 9, 10], coefficient=1), dict(atoms=[11], coefficient=1)],
+            annotations=[5, 12],
+        )
+    ]:
+        return False
+    atoms = source["atoms"]
+    if (
+        [(a["id"], a["element"]) for a in atoms]
+        != list(zip([1, 2, 3, 4, 6, 8, 9, 10, 11], "CCOOOCCOO"))
+        or any(a.get("map_num") for a in atoms)
+        or [(b["a"], b["b"], b["order"]) for b in source["bonds"]]
+        != [(1, 2, 1), (2, 3, 1), (8, 9, 1), (9, 10, 2)]
+        or [(a["id"], a["text"]) for a in source["annotations"]] != [(5, "+"), (12, "+")]
+        or [(a["id"], a["kind"]) for a in source["arrows"]] != [(7, "forward")]
+    ):
+        return False
+    arrow = source["arrows"][0]
+    if not (
+        arrow["start"]["x"] < arrow["end"]["x"]
+        and atoms[4]["position"]["y"] < arrow["start"]["y"] == arrow["end"]["y"]
+    ):
+        return False
+
+    page = expected.find("page")
+    if page is None or [(n.tag, n.get("id")) for n in page] != [
+        ("fragment", "2"),
+        ("t", "16"),
+        ("t", "17"),
+        ("arrow", "18"),
+    ]:
+        raise ValueError("[reaction-scheme] Unexpected frozen drawing objects")
+    fragment = page[0]
+    if (
+        [(n.tag, n.get("id")) for n in fragment]
+        != [("n" if i < 12 else "b", str(i)) for i in range(3, 16)]
+        or [(b.get("B"), b.get("E")) for b in fragment.findall("b")]
+        != [("3", "4"), ("4", "5"), ("8", "9"), ("9", "10")]
+        or any("".join(t.itertext()) != "+" for t in page.findall("t"))
+    ):
+        raise ValueError("[reaction-scheme] Unexpected frozen participants or separators")
+
+    # The first molecule keeps fragment 2. New fragments follow source order
+    # after the arrow, then the scheme and its step take the next two IDs.
+    objects = {int(n.attrib["id"]): n for n in fragment}
+    for fragment_id, members in enumerate(((6,), (7,), (8, 9, 10, 14, 15), (11,)), 19):
+        part = ET.SubElement(page, "fragment", id=str(fragment_id), Z=fragment.attrib["Z"])
+        for member in members:
+            fragment.remove(objects[member])
+            part.append(objects[member])
+    scheme = ET.SubElement(page, "scheme", id="23")
+    ET.SubElement(
+        scheme,
+        "step",
+        id="24",
+        ReactionStepReactants="2 19",
+        ReactionStepProducts="21 22",
+        ReactionStepObjectsAboveArrow="20",
+        ReactionStepPlusses="16 17",
+        ReactionStepArrows="18",
+    )
+    if format == "cdx":
+        # The binary codec assigns otherwise anonymous atom labels IDs after
+        # every explicit ID. The four fragments, scheme and step add six.
+        for label_id, label in enumerate(page.findall("fragment/n/t"), 19):
+            if label.get("id") != str(label_id):
+                raise ValueError("[reaction-scheme] Unexpected frozen atom label ID")
+            label.set("id", str(label_id + 6))
+    return True
+
+
 def compare(actual, expected, format, source_atoms=None, source_document=None):
     changed = 0
     failures = []
@@ -159,6 +241,19 @@ def compare(actual, expected, format, source_atoms=None, source_document=None):
     actual = ET.fromstring(actual)
     expected = ET.fromstring(expected)
     source_dative = dative_export_bonds(source_document)
+    scheme = project_reaction_scheme(expected, source_document, format)
+    changed += scheme
+    if format == "cdxml":
+        # Native CDXML retains map provenance as a private node attribute.
+        # The frozen writer numbers atoms in input order, starting at 3.
+        for index, atom in enumerate(source_atoms or [], 3):
+            origin = atom.get("map_origin")
+            if atom.get("map_num") and origin in ("imported", "automatic", "user"):
+                nodes = expected.findall(f".//n[@id='{index}']")
+                if len(nodes) != 1 or "ReShikiMapOrigin" in nodes[0].attrib:
+                    raise ValueError("[map-origin] Expected one unmarked legacy node")
+                nodes[0].set("ReShikiMapOrigin", origin)
+                changed += 1
     # The old writer widens f32 before multiplying by 100, yielding values
     # such as 18.000000715255737 instead of 18. Only the document percentage
     # may differ, and both spellings must represent exactly the same f32.
@@ -315,21 +410,23 @@ def compare(actual, expected, format, source_atoms=None, source_document=None):
     failures.extend(differences(actual, expected))
     if not changed:
         failures.append(
-            "[contract] No documented hidden-dummy, zero-hydrogen, dative-order, bond-spacing, RGB, caption, or arrow correction"
+            "[contract] No documented hidden-dummy, zero-hydrogen, dative-order, bond-spacing, RGB, caption, arrow, or reaction scheme correction"
         )
     if failures:
         fail(failures)
+    return scheme
 
 
 def main():
     request = json.load(sys.stdin)
-    compare(
+    if compare(
         request["actual"],
         request["expected"],
         request["format"],
         request.get("source_atoms"),
         request.get("source_document"),
-    )
+    ):
+        print("reaction-scheme")
 
 
 if __name__ == "__main__":

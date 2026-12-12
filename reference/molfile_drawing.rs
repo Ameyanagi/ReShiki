@@ -4,6 +4,8 @@ mod axial_extension;
 mod cx_lenience;
 #[path = "support/cx_stereo_groups.rs"]
 mod cx_stereo_groups;
+#[path = "support/imported_maps.rs"]
+mod imported_maps;
 #[path = "support/ring_basis.rs"]
 mod ring_basis;
 use anyhow::Context;
@@ -199,7 +201,7 @@ fn imported_drawings_match_native_coordinates_wedges_and_labels() -> anyhow::Res
                 || generic.document.validate().is_err())
             .then(|| "Generic drawing addition changed the complete original drawing".to_owned())
         });
-        let expected_document = case
+        let mut expected_document = case
             .generic
             .as_ref()
             .map(|generic| serde_json::to_value(&generic.document))
@@ -254,6 +256,7 @@ fn imported_drawings_match_native_coordinates_wedges_and_labels() -> anyhow::Res
                     for atom in actual["atoms"].as_array_mut().into_iter().flatten() {
                         atom.as_object_mut().map(|a| a.remove("singlet"));
                     }
+                    imported_maps::adapt(&mut expected_document);
                     let document = difference(&actual, &expected_document, "drawing");
                     let differences = [state, labeling, document]
                         .into_iter()

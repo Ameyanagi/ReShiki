@@ -1,9 +1,10 @@
 //! The root package's integration tests, built as one test binary. Each file
 //! under `tests/` is a module here, so the application library links once and
 //! not once per file. To run one file's tests: `cargo test --test it cli::`.
-//! Three files stay separate targets in Cargo.toml: `metafile_worker` has its
-//! own `main`, `picture_memory` its own global allocator, and release.yml
-//! builds `agent_api_windows_pipes` alone in the release profile.
+//! Four targets run separately. `metafile_worker` has its own `main`,
+//! `picture_memory` has its own global allocator, `xtb_packaged` requires
+//! the `xtb` feature, and release.yml builds `agent_api_windows_pipes` alone
+//! in the release profile.
 
 #[path = "common/fixture.rs"]
 mod fixture;

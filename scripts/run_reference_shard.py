@@ -181,8 +181,9 @@ def commands_for(targets: list[str], index: int) -> list[list[str]]:
     common = ["cargo", "test", "--locked", "--features", "rdkit-reference", "--no-fail-fast"]
     integration = common + ["--package", "reshiki"]
     for name in targets:
-        integration.extend(["--test", name])
-    commands = [integration]
+        if name != "xtb_packaged":
+            integration.extend(["--test", name])
+    commands = [integration] if "--test" in integration else []
     if index == 0:
         commands.extend(
             [common + ["--workspace", "--lib", "--bins"], common + ["--workspace", "--doc"]]
@@ -194,6 +195,22 @@ def commands_for(targets: list[str], index: int) -> list[list[str]]:
             commands.append(
                 ["cargo", "test", "--locked", "--package", package, *feature_args, "--test", target]
             )
+    # Build the packaged-app test last. Its xTB-enabled executable replaces
+    # the reference-only naming helper used by the workspace tests above.
+    if "xtb_packaged" in targets:
+        commands.append(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "--package",
+                "reshiki",
+                "--features",
+                "xtb",
+                "--test",
+                "xtb_packaged",
+            ]
+        )
     return commands
 
 
