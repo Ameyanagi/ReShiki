@@ -1731,51 +1731,58 @@ fn full_frequency_stationarity_includes_forces_on_frozen_atoms() {
 }
 
 #[test]
-fn a_successful_background_clean_is_an_undoable_edit_to_its_own_tab() {
+fn clean_under_updates_is_undoable_in_front_and_background_studio_tabs() {
     use crate::app::Message;
-    let (mut app, _) = crate::app::App::new();
-    let drawing = app.tab.id;
-    let drawing_revision = app.tab.revision;
-    let _ = app.studio3d_action(super::Action::OpenNewTab);
-    let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Ethanol));
-    let id = app.tab.id;
-    let revision = app.tab.revision;
-    let studio = app.tab.studio3d.as_mut().unwrap();
-    let mut coords: Vec<_> = studio.structure.atoms.iter().map(|a| a.xyz).collect();
-    let original = coords[0];
-    coords[0][0] += 0.1;
-    let edited = coords[0];
-    studio.clean_running = true;
-    let result = Message::Studio3d(super::Action::CleanFinished(
-        id,
-        studio.clean_job_id,
-        studio.geometry_state_id,
-        false,
-        Ok(super::CleanOutcome {
-            coords,
-            engine_label: "Test".into(),
-            delta_e_ev: -0.1,
-            fallback_note: None,
-            internal_constraint_count: 0,
-            held_frozen: 0,
-        }),
-    ));
-    app.select_tab(app.tab_index(drawing).unwrap());
-    app.updates.open = true;
-    let _ = app.update(Message::Tab(id, Box::new(result)));
-    assert!(app.updates.open);
-    assert_eq!((app.tab.id, app.tab.revision), (drawing, drawing_revision));
-    let _ = app.update(Message::Escape);
-    app.select_tab(app.tab_index(id).unwrap());
-    assert_eq!(app.tab.revision, revision + 1);
-    let studio = app.tab.studio3d.as_ref().unwrap();
-    assert!(!studio.clean_running && studio.is_dirty());
-    assert_eq!(studio.structure.atoms[0].xyz, edited);
-    let _ = app.update(Message::Undo);
-    assert_eq!(
-        app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz,
-        original
-    );
+    for background in [false, true] {
+        let (mut app, _) = crate::app::App::new();
+        let drawing = app.tab.id;
+        let drawing_revision = app.tab.revision;
+        let _ = app.studio3d_action(super::Action::OpenNewTab);
+        let _ = app.studio3d_action(super::Action::LoadPreset(Preset::Ethanol));
+        let id = app.tab.id;
+        let revision = app.tab.revision;
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        let mut coords: Vec<_> = studio.structure.atoms.iter().map(|a| a.xyz).collect();
+        let original = coords[0];
+        coords[0][0] += 0.1;
+        let edited = coords[0];
+        studio.clean_running = true;
+        let result = Message::Studio3d(super::Action::CleanFinished(
+            id,
+            studio.clean_job_id,
+            studio.geometry_state_id,
+            false,
+            Ok(super::CleanOutcome {
+                coords,
+                engine_label: "Test".into(),
+                delta_e_ev: -0.1,
+                fallback_note: None,
+                internal_constraint_count: 0,
+                held_frozen: 0,
+            }),
+        ));
+        if background {
+            app.select_tab(app.tab_index(drawing).unwrap());
+        }
+        app.updates.open = true;
+        let _ = app.update(Message::Tab(id, Box::new(result)));
+        assert!(app.updates.open);
+        assert_eq!(app.tab.id, if background { drawing } else { id });
+        let _ = app.update(Message::Escape);
+        if background {
+            assert_eq!(app.tab.revision, drawing_revision);
+            app.select_tab(app.tab_index(id).unwrap());
+        }
+        assert_eq!(app.tab.revision, revision + 1);
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert!(!studio.clean_running && studio.is_dirty());
+        assert_eq!(studio.structure.atoms[0].xyz, edited);
+        let _ = app.update(Message::Undo);
+        assert_eq!(
+            app.tab.studio3d.as_ref().unwrap().structure.atoms[0].xyz,
+            original
+        );
+    }
 }
 
 #[cfg(all(feature = "xtb", not(target_arch = "wasm32")))]
