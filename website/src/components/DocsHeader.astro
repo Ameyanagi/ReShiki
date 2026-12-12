@@ -20,11 +20,11 @@ const links = [
       <a class={group} href={href} aria-current={current === href ? "page" : undefined}>{name}</a>
     ))}
     {isHome && <details class="compact">
-      <summary>Guides</summary>
+      <summary><span class="more">More</span><span class="guides">Guides</span></summary>
       <div>
-        <a href="/guide/install/">Download ReShiki</a>
-        <a href="/guide/first-molecule/">Draw a molecule</a>
-        <a href="/guide/calculations/">Calculate with xTB</a>
+        <a class="download-copy" href="/guide/install/">Download ReShiki</a>
+        <a class="primary-copy" href="/guide/first-molecule/">Draw a molecule</a>
+        <a class="primary-copy" href="/guide/calculations/">Calculate with xTB</a>
         <a href="/guide/calculation-mlip/">Try OrbMol</a>
         <a href="/guide/sharing/">Export a figure</a>
         <a href="/guide/assistant/">Assistant</a>
@@ -66,13 +66,17 @@ const links = [
   .tools { margin-left: auto; gap: 1rem; }
   .social { gap: .75rem; padding-left: .5rem; }
   .compact { display: none; position: relative; }
-  .compact summary { cursor: pointer; line-height: 2.75rem; font-size: .85rem; font-weight: 600; }
+  .compact .guides, .compact .primary-copy, .compact .download-copy { display: none; }
+  .compact summary::-webkit-details-marker { display: none; }
+  .compact summary::after { content: ""; display: inline-block; width: .42rem; height: .42rem; margin: 0 .15rem .16rem .45rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+  .compact[open] summary::after { transform: rotate(225deg); margin-bottom: -.05rem; }
+  .compact summary { list-style: none; cursor: pointer; line-height: 2.75rem; font-size: .85rem; font-weight: 600; }
   .compact div { display: grid; position: absolute; top: 100%; right: -1.5rem; min-width: 12rem; padding: .5rem 1rem; background: var(--sl-color-bg-nav); border: 1px solid var(--sl-color-hairline); border-radius: .5rem; box-shadow: 0 .5rem 1.4rem #0002; }
   @media (max-width: 80rem) { nav .wide, .guide-label { display: none; } .compact { display: block; } }
   @media (max-width: 67rem) { .social { display: none; } .docs-header { gap: 1rem; } }
   @media (max-width: 50rem) { .docs-header { gap: .8rem; } .tools { gap: .3rem; } .social { display: none; } nav { gap: .8rem; } }
-  @media (max-width: 42rem) { nav .download { color: var(--sl-color-text-accent); text-decoration: underline; text-underline-offset: .2em; padding-inline: .4rem; } nav > a:not(.download) { display: none; } .wordmark { font-size: 1.25rem; } }
-  @media (max-width: 32rem) { .home-header .download { display: none; } .compact div { right: auto; left: -3rem; } }
+  @media (max-width: 42rem) { .compact .more { display: none; } .compact .guides, .compact .primary-copy { display: inline-flex; } nav .download { color: var(--sl-color-text-accent); text-decoration: underline; text-underline-offset: .2em; padding-inline: .4rem; } nav > a:not(.download) { display: none; } .wordmark { font-size: 1.25rem; } }
+  @media (max-width: 32rem) { .compact .download-copy { display: inline-flex; } .home-header .download { display: none; } .compact div { right: auto; left: -3rem; } }
   @media (max-width: 26rem) { .brand-mark { display: none; } .docs-header { gap: .5rem; } }
   /* The mobile drawer already includes a theme selector on guide pages. */
   @media (width < 50rem) {

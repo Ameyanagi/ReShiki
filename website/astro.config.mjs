@@ -279,7 +279,7 @@ export default defineConfig({
           label: "Help",
           items: [
             { label: "Shortcuts and examples", slug: "guide/shortcuts" },
-            { label: "Windows", slug: "guide/windows" },
+            { label: "Windows, Office and printing", slug: "guide/windows" },
           ],
         },
         {

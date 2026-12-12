@@ -14,23 +14,3 @@ const { width, height } = await imageMetadata(await readFile(join("public", src)
 <a class="manual-shot" href={src} aria-label={`${alt} Open full-size screenshot.`} style={{ maxWidth: `${width}px` }}>
   <img src={src} alt={alt} width={width} height={height} loading="lazy" decoding="async" />
 </a>
-
-<style>
-  .manual-shot {
-    display: block;
-    margin: 1.25rem auto;
-    cursor: zoom-in;
-  }
-  .manual-shot img {
-    display: block;
-    width: 100%;
-    height: auto;
-    max-height: 75vh;
-    object-fit: contain;
-  }
-  .manual-shot:focus-visible {
-    outline: 2px solid var(--sl-color-text-accent);
-    outline-offset: 4px;
-    border-radius: 0.65rem;
-  }
-</style>

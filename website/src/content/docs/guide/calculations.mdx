@@ -9,21 +9,21 @@ In the desktop app, open **Predict → Calculations** in the right-hand inspecto
 
 ## Run a calculation
 
-To reproduce the screenshots, open a blank drawing in the [desktop app](/guide/install/), type `benzene` in **Add** and press **Enter**. You can also continue with [your ethanol drawing](/guide/first-molecule/#draw-ethanol). Expect different energies and orbital shapes for ethanol.
+To reproduce the screenshots, open a blank drawing in the [desktop app](/guide/install/). Open **Add** in the right-hand inspector, type `benzene` in **Name, SMILES or template** and press **Enter**. You can also continue with [your ethanol drawing](/guide/first-molecule/#draw-ethanol). Expect different energies and orbital shapes for ethanol.
 
 1. Select the molecule. If the drawing holds only one molecule, you can leave the selection empty.
 2. Choose **Predict → Calculations** in the right-hand inspector. If an earlier result is visible, choose **Edit setup**.
 3. Choose **Energy** to evaluate the current geometry or **Optimize** to relax it. For other tasks, see [frequencies and IR spectra](/guide/calculation-frequencies/) and [conformer search](/guide/calculation-conformers/).
 4. Choose a method under **Level** and a medium under **Solvent**. New drawings start with **GFN2-xTB** in the **Gas phase**. The drawing saves these choices and uses them for reactions too.
 5. Check **Charge** and **Unpaired electrons**. ReShiki starts with the charges and radicals you drew. Once the molecule has a 3D model, the line below checks the electron count and multiplicity.
-6. Check **Starting geometry** and click **Run · Optimize** or **Run · Energy**. The Run button stays visible when you scroll through **Advanced**.
+6. Check **Starting geometry**. ReShiki builds a 3D model from a new drawing or uses the **Current 3D model** if one is already present, as shown below. Click **Run · Optimize** or **Run · Energy**. The Run button stays visible when you scroll through **Advanced**.
 
 <Screenshot
   src="/manual/xtb-card.webp"
   alt="Benzene with the Calculations inspector open to Optimize. Level is GFN2-xTB in the gas phase, and Run · Optimize is at the bottom."
 />
 
-When the run finishes, check **Converged** and the energy in [Summary](#read-the-results). For this benzene example the gap is **4.93 eV**. For a first orbital figure, open [Orbitals](/guide/calculation-orbitals/) and click [Place HOMO + LUMO](/guide/calculation-orbitals/#homo-and-lumo-side-by-side). In [Export → Picture](/guide/sharing/#choose-an-export), choose SVG, PDF or PNG and click **Export…**. Only placed or pinned orbitals appear in the exported figure.
+When the run finishes, check **Converged** and the energy in [Summary](#read-the-results). For this benzene example the gap is **4.93 eV**. For a first orbital figure, open the **Orbitals** tab in **Results** and click [Place HOMO + LUMO](/guide/calculation-orbitals/#homo-and-lumo-side-by-side). In [Export → Picture](/guide/sharing/#choose-an-export), choose SVG, PDF or PNG and click **Export…**. Only placed or pinned orbitals appear in the exported figure.
 
 ### Shortcuts
 

@@ -462,6 +462,24 @@
   margin: 0;
   min-width: 0;
 }
+.manual-shot {
+  display: block;
+  margin: 1.25rem auto;
+  cursor: zoom-in;
+}
+.manual-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 75vh;
+  object-fit: contain;
+}
+.manual-shot:focus-visible {
+  outline: 2px solid var(--sl-color-text-accent);
+  outline-offset: 4px;
+  border-radius: 0.65rem;
+}
+
 .home-tour .manual-shot {
   margin-block: 0;
 }

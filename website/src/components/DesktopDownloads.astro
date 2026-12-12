@@ -10,7 +10,8 @@ const packages = [
 ---
 
 <section class="packages not-content" aria-label="Stable desktop packages">
-  <p id="package-status">Find the file ending shown for your computer in the <a href="https://github.com/Ameyanagi/ReShiki/releases/latest">latest stable release</a>.</p>
+  <p id="package-status" aria-live="polite">Find the file ending shown for your computer in the <a href="https://github.com/Ameyanagi/ReShiki/releases/latest">latest stable release</a>.</p>
+  <div class="headings" aria-hidden="true"><span>Computer</span><span>File ending</span><span>After downloading</span></div>
   <ul>
     {packages.map(([platform, suffix, instruction]) => (
       <li>
@@ -34,6 +35,8 @@ const packages = [
     const mobile = /Android|iPhone|iPad|CrOS/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
     const os = mobile ? null : /Windows/.test(ua) ? "windows" : /Macintosh/.test(ua) ? "macos" : /Linux/.test(ua) ? "linux" : null;
     if (os) {
+      const label = { macos: "macOS", windows: "Windows", linux: "Linux" }[os];
+      status.after(Object.assign(document.createElement("p"), { textContent: `Both ${label} options are listed first. Check your processor before downloading.` }));
       const matches = links.filter(link => link.dataset.package?.startsWith(os + "-"));
       document.querySelector(".packages ul")?.prepend(...matches.map(link => link.closest("li")!));
     }
@@ -71,7 +74,8 @@ const packages = [
 
 <style>
   .packages ul { padding: 0; list-style: none; }
-  .packages li {
+  .headings { font-weight: 600; }
+  .headings, .packages li {
     display: grid;
     align-items: center;
     grid-template-columns: 1.2fr 1.45fr 1.6fr;
@@ -91,6 +95,7 @@ const packages = [
     overflow-wrap: anywhere;
   }
   @media(max-width: 42rem) {
+    .headings { display: none; }
     .packages li { grid-template-columns: 1fr; gap: 0; padding: .85rem 0; }
   }
 </style>

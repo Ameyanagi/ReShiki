@@ -89,7 +89,7 @@ Codex supports account sign-in through ChatGPT and API-key authentication. Avail
 4. A connected footer shows a filled dot and **Codex**, and the model menu shows the catalog returned by Codex. A listed model does not guarantee account access; sending a request checks access for that model. Clicking **Codex** refreshes the connection and model list.
 5. Type a drawing request or attach an image, then click **Send**. Review the preview and choose **Apply** when satisfied. Applying is undoable.
 
-<a href="../website/public/manual/assistant-connected.webp"><img src="../website/public/manual/assistant-connected.webp" alt="The Assistant panel shows the Codex connection, model menu and Review first option." width="2560" height="1904" loading="lazy" /></a>
+<a class="manual-shot" aria-label="The Assistant panel shows the Codex connection, model menu and Review first option. Open full-size screenshot." href="../website/public/manual/assistant-connected.webp"><img src="../website/public/manual/assistant-connected.webp" alt="The Assistant panel shows the Codex connection, model menu and Review first option." width="2560" height="1904" loading="lazy" /></a>
 
 This example uses a simulated connection to show the controls. **GPT-6.2 Sol** is selected when available; another account may offer different models. You can close the terminal after login. See [drawing with the assistant](assistant.md) for image input, review modes, and follow-up edits.
 
