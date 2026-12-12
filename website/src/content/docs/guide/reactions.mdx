@@ -5,6 +5,8 @@ description: Arrange molecules, add arrows and conditions, and define reactants 
 
 import Screenshot from "../../../components/Screenshot.astro";
 
+[Download the editable Diels–Alder reaction from the home page (.rsk)](/examples/diels-alder.rsk). Open it in ReShiki to adjust the arrow, change bond colors or export the scheme. The straight arrow points from butadiene and maleic anhydride to the product. The teal bonds trace the four carbons of butadiene into the new ring.
+
 ## Put the reaction on the page
 
 1. Draw or import the molecules. Put reactants on the left and products on the right.
@@ -31,7 +33,7 @@ Each side holds one label; press **Enter** in the text for more lines. Bending t
 
 ## Bend an arrow
 
-Click the arrow tool to reuse the current style. Hold it briefly or click its lower-right triangle to open the palette. Choose **Curved / electron pair**, **Single electron**, or **Bent / elbow** for electron flow and bent arrows. The palette also offers bold, dashed, hollow, and unequal equilibrium arrows.
+Click the arrow tool to reuse the current style. Hold it briefly or click its lower-right triangle to open the palette. Choose **Curved / electron pair** for an electron pair or **Single electron** for a single electron. **Bent / elbow** draws a reaction arrow with a corner. The palette also offers bold, dashed, hollow, and unequal equilibrium arrows.
 
 <Screenshot
   src="/manual/arrow-palette.webp"
@@ -133,7 +135,11 @@ Select an arrow and open **Predict → Calculations**. Choose **Level** and **So
 
 Before a barrier search, check **Which bonds change?** when it appears. Click a reactant atom and its product partner to pin a correction. If moving hydrogens are highlighted in amber, choose the transfer route. **Run** applies the map in one Undo step and starts the calculation. For hydrogenations, the calculation can read H₂ and its coefficient from the conditions when only hydrogen is missing.
 
-Use **Path** to inspect the result. **Place energy profile** adds a linked diagram. If only the endpoints are available, **Place endpoint energies** shows them without a barrier. Under **Localized**, **Place curly arrows** adds editable suggestions from orbital changes. Check the proposed electron flow before using it. [Review a transition state and follow the path](/guide/calculation-transition-states/).
+Use **Path** to inspect the result. **Place energy profile** adds a linked diagram. If only the endpoints are available, **Place endpoint energies** shows them without a barrier. [Review a transition state and follow the path](/guide/calculation-transition-states/).
+
+### Check suggested curved arrows
+
+Under **Localized**, **Place curly arrows** suggests electron flow from changes in the orbitals. Check the source and destination of each arrow. For a forming bond, the arrowhead points halfway between the two atoms. If it lands on a plus sign, move the sign clear of the arrow. If two heads overlap, check the atom map and arrange the reactants so the atoms that form each bond face each other. [Adjust an arrow](#bend-an-arrow) or undo the placement if the suggestion doesn’t fit the reaction.
 
 [Let the assistant draft a scheme →](/guide/assistant/)
 

@@ -24,6 +24,7 @@ const links = [
       <div>
         <a class="download-copy" href="/guide/install/">Download ReShiki</a>
         <a class="primary-copy" href="/guide/first-molecule/">Draw a molecule</a>
+        <a href="/guide/reactions/">Draw a reaction</a>
         <a class="primary-copy" href="/guide/calculations/">Calculate with xTB</a>
         <a href="/guide/calculation-mlip/">Try OrbMol</a>
         <a href="/guide/sharing/">Export a figure</a>
@@ -71,7 +72,7 @@ const links = [
   .compact summary::after { content: ""; display: inline-block; width: .42rem; height: .42rem; margin: 0 .15rem .16rem .45rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
   .compact[open] summary::after { transform: rotate(225deg); margin-bottom: -.05rem; }
   .compact summary { list-style: none; cursor: pointer; line-height: 2.75rem; font-size: .85rem; font-weight: 600; }
-  .compact div { display: grid; position: absolute; top: 100%; right: -1.5rem; min-width: 12rem; padding: .5rem 1rem; background: var(--sl-color-bg-nav); border: 1px solid var(--sl-color-hairline); border-radius: .5rem; box-shadow: 0 .5rem 1.4rem #0002; }
+  .compact div { display: grid; position: absolute; top: 100%; right: -1.5rem; min-width: 12rem; max-height: calc(100dvh - var(--sl-nav-height) - 1rem); overflow-y: auto; padding: .5rem 1rem; background: var(--sl-color-bg-nav); border: 1px solid var(--sl-color-hairline); border-radius: .5rem; box-shadow: 0 .5rem 1.4rem #0002; }
   @media (max-width: 80rem) { nav .wide, .guide-label { display: none; } .compact { display: block; } }
   @media (max-width: 67rem) { .social { display: none; } .docs-header { gap: 1rem; } }
   @media (max-width: 50rem) { .docs-header { gap: .8rem; } .tools { gap: .3rem; } .social { display: none; } nav { gap: .8rem; } }

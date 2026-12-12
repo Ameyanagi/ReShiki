@@ -10,22 +10,23 @@ const steps = [
     href: "/guide/first-molecule/#draw-ethanol",
   },
   {
-    title: "Optimize the structure",
-    text: "In the desktop inspector, open Predict → Calculations. Choose Optimize, keep GFN2-xTB and click Run · Optimize.",
-    action: "Run your first calculation",
-    href: "/guide/calculations/#run-a-calculation",
+    title: "Draw a reaction",
+    text: "Place the reactants on the left and the product on the right. Drag an arrow between them and add the conditions with Text.",
+    action: "Build a reaction scheme",
+    href: "/guide/reactions/",
   },
   {
-    title: "Export the orbitals",
-    text: "In Results → Orbitals, choose Place HOMO + LUMO. Under Export → Picture, choose SVG or PDF and click Export…",
+    title: "Export your figure",
+    text: "Save an editable .rsk copy. In Export → Picture, choose SVG or PDF for a paper, or SVG for Office for a slide. Click Export…",
     action: "Choose an export format",
     href: "/guide/sharing/#choose-an-export",
   },
 ];
 
 const guides = [
-  ["Draw a reaction", "/guide/reactions/"],
   ["Use a template", "/guide/templates/"],
+  ["Calculate with xTB", "/guide/calculations/#run-a-calculation"],
+  ["Animate a vibration", "/guide/calculation-frequencies/"],
   ["Try OrbMol", "/guide/calculation-mlip/"],
   ["Map electrostatic potential", "/guide/calculation-orbitals/#electrostatic-potential"],
   ["Import Gaussian or ORCA files", "/guide/calculation-files/"],
@@ -40,7 +41,7 @@ const guides = [
   </div>
   <section class="home-manual" aria-labelledby="manual-title">
     <div class="home-section-heading">
-      <h2 id="manual-title">From two bonds to your first figure</h2>
+      <h2 id="manual-title">From sketch to finished figure</h2>
       <a href="/guide/first-molecule/">Open the drawing guide <span aria-hidden="true">→</span></a>
     </div>
     <ol class="home-workflows">
@@ -59,20 +60,20 @@ const guides = [
   </section>
 
   <section class="home-tour" aria-labelledby="tour-title">
-    <div class="home-section-heading"><h2 id="tour-title">Explore a result</h2></div>
+    <div class="home-section-heading"><h2 id="tour-title">Explore calculations on the desktop</h2></div>
     <div class="home-tour-grid">
       <figure>
-        <Screenshot src="/manual/xtb-vibrations.webp" alt="The Vibrations view shows an infrared spectrum and its selected mode." />
+        <Screenshot src="/manual/xtb-frontier-detail.webp" alt="Benzene’s HOMO and LUMO side by side, labeled with their orbital energies." />
         <figcaption>
-          <a href="/guide/calculation-frequencies/">Animate a vibration <span aria-hidden="true">→</span></a>
-          <span>Select a peak in the IR spectrum to see which atoms move.</span>
+          <a href="/guide/calculation-orbitals/#homo-and-lumo-side-by-side">Compare molecular orbitals <span aria-hidden="true">→</span></a>
+          <span>Place the HOMO and LUMO on your drawing and export them together.</span>
         </figcaption>
       </figure>
       <figure>
-        <Screenshot src="/manual/ts-irc.webp" alt="The Diels–Alder reaction with an energy profile and playback controls in the Path tab." />
+        <Screenshot src="/manual/claisen-transition-state.webp" alt="Ball-and-stick model of the six-membered transition state of a Claisen rearrangement." />
         <figcaption>
           <a href="/guide/calculation-transition-states/">Follow a reaction path <span aria-hidden="true">→</span></a>
-          <span>Inspect the transition state, then play the path from reactants to products.</span>
+          <span>Inspect the transition state and play the path from reactant to product.</span>
         </figcaption>
       </figure>
     </div>
