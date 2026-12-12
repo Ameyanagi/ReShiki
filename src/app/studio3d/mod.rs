@@ -1861,6 +1861,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
         Action::Undo
             | Action::Redo
             | Action::LoadPreset(_)
+            | Action::ApplyTrajectoryFrame
             | Action::RevertTrajectory
             | Action::WrapToCell
             | Action::CenterStructure
@@ -3225,13 +3226,16 @@ fn apply_local_action(studio: &mut Studio, action: Action) {
                 && coords.len() == studio.structure.atoms.len()
             {
                 studio.push_undo_keeping_compute();
-                // Always rebase from the run's original image indices when scrubbing.
-                if let Some(source) = &studio.pre_apply_structure {
+                // Both image indices and symmetry refer to the run's starting
+                // structure, even when the previous frame is on the undo stack.
+                let source = if let Some(source) = &studio.pre_apply_structure {
                     studio.structure.clone_from(source);
+                    source
                 } else {
-                    studio.pre_apply_structure = Some(studio.structure.clone());
-                }
+                    studio.pre_apply_structure.insert(studio.structure.clone())
+                };
                 studio.structure.apply_frame(&coords, cell);
+                studio.structure.retire_changed_symmetry(source);
                 if let Some(res) = &mut studio.compute_result {
                     res.applied_frame = Some(idx);
                 }

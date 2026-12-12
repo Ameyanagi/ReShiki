@@ -318,6 +318,53 @@ fn opposite_images_cancel_forces_but_both_contribute_to_strain_energy() {
 }
 
 #[test]
+fn trajectory_symmetry_follows_the_original_structure_across_applies() {
+    use super::{Preset, Studio, StudioDocument};
+    let original = Structure::preset(Preset::NaCl);
+    let mut tab = Studio::new(None, original.clone(), None, None, [1; 3]);
+    let mut result = run_local_calculation(
+        &original,
+        &ComputeConfig {
+            task: ComputeTask::SinglePoint,
+            ..Default::default()
+        },
+    );
+    let mut displaced = result.frames[0].clone();
+    displaced.coords[0][0] += 0.2;
+    let mut strained = result.frames[0].clone();
+    strained.cell = original.cell;
+    strained.cell.as_mut().unwrap().vectors[0][0] += 0.2;
+    result.frames.extend([displaced, strained]);
+    tab.compute_result = Some(result);
+    tab.compute_source_state_id = Some(tab.geometry_state_id);
+
+    for index in [1, 2, 2, 0, 1, 2] {
+        handle_studio_local_action(&mut tab, Action::ScrubTrajectory(index));
+        handle_studio_local_action(&mut tab, Action::ApplyTrajectoryFrame);
+        let expected = if index == 0 {
+            original.space_group.as_deref()
+        } else {
+            Some("P1 (modified)")
+        };
+        assert_eq!(
+            tab.structure.space_group.as_deref(),
+            expected,
+            "frame {index}"
+        );
+        let text = StudioDocument::from_studio(&tab).to_json_pretty().unwrap();
+        let reopened = StudioDocument::from_json(&text).unwrap();
+        assert_eq!(reopened.structure.space_group.as_deref(), expected);
+    }
+    let applied = tab.structure.clone();
+    handle_studio_local_action(&mut tab, Action::RevertTrajectory);
+    assert_eq!(tab.structure, original);
+    handle_studio_local_action(&mut tab, Action::Undo);
+    assert_eq!(tab.structure, applied);
+    handle_studio_local_action(&mut tab, Action::Redo);
+    assert_eq!(tab.structure, original);
+}
+
+#[test]
 fn wrapped_preview_apply_revert_and_drawing_use_the_same_short_bond() {
     let (mut app, _) = App::new();
     let _ = app.studio3d_action(Action::OpenNewTab);
