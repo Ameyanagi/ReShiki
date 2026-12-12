@@ -10,6 +10,58 @@ use crate::editing::covalent_radius;
 type V3 = [f64; 3];
 type M3 = [[f64; 3]; 3];
 
+/// Sites in one connected component, each with its cell offset from the first site.
+pub struct PeriodicComponent {
+    pub sites: Vec<(usize, [i32; 3])>,
+    /// A bond path connects a site to its own periodic image. In that case
+    /// no choice of offsets can unwrap this network into a finite molecule.
+    pub extended: bool,
+}
+
+/// Each bond joins site a to the indicated image of site b. A single
+/// boundary crossing is compatible with a finite molecule. Only a cycle
+/// with a nonzero net lattice translation establishes a periodic network.
+pub fn periodic_components(
+    n: usize,
+    links: impl IntoIterator<Item = (usize, usize, [i32; 3])>,
+) -> impl Iterator<Item = PeriodicComponent> {
+    let mut neighbours: Vec<Vec<(usize, [i32; 3])>> = vec![vec![]; n];
+    for (a, b, image) in links {
+        if let Some(list) = neighbours.get_mut(a) {
+            list.push((b, image));
+        }
+        if let Some(list) = neighbours.get_mut(b) {
+            list.push((a, image.map(|v| -v)));
+        }
+    }
+    let mut offset: Vec<Option<[i32; 3]>> = vec![None; n];
+    (0..n).filter_map(move |start| {
+        let first = offset.get_mut(start)?;
+        if first.is_some() {
+            return None;
+        }
+        *first = Some([0; 3]);
+        let mut sites = vec![(start, [0; 3])];
+        let mut extended = false;
+        let mut cursor = 0;
+        while let Some(&(i, ti)) = sites.get(cursor) {
+            cursor += 1;
+            for &(j, image) in neighbours.get(i).into_iter().flatten() {
+                let want = [ti[0] + image[0], ti[1] + image[1], ti[2] + image[2]];
+                match offset.get_mut(j) {
+                    Some(slot @ None) => {
+                        *slot = Some(want);
+                        sites.push((j, want));
+                    }
+                    Some(Some(tj)) => extended |= *tj != want,
+                    None => {}
+                }
+            }
+        }
+        Some(PeriodicComponent { sites, extended })
+    })
+}
+
 const LATERAL_SHIFTS: [(f64, f64); 9] = [
     (-1., -1.),
     (-1., 0.),
@@ -363,17 +415,44 @@ const NEIGHBOR_FACTOR: f64 = 1.15;
 /// An adsorbate within this lateral distance occupies a site.
 const OCCUPIED_RADIUS: f64 = 1.8;
 
-struct Surface {
+/// Periodic geometry in the slab plane, retaining the input cell for display.
+pub struct SurfaceLattice {
     cell: M3,
-    normal: V3,
+    plane: Plane,
     /// In-plane lattice translations, as Cartesian vectors.
     lateral: [V3; 9],
 }
 
-impl Surface {
-    fn lateral_distance(&self, p: V3, q: V3) -> f64 {
-        let d = sub(q, p);
-        let d = sub(d, scale(self.normal, dot(d, self.normal)));
+impl SurfaceLattice {
+    pub fn new(cell: M3) -> Option<Self> {
+        fractional(cell, [0.; 3])?;
+        // In a sheared input cell a nearest neighbor can be several tiles
+        // away. Search adjacent images in the equivalent reduced basis.
+        let plane = Plane::new(reduce_slab_in_plane(cell).0)?;
+        let lateral = LATERAL_SHIFTS.map(|(i, j)| add(scale(plane.a, i), scale(plane.b, j)));
+        Some(Self {
+            cell,
+            plane,
+            lateral,
+        })
+    }
+
+    fn centered(&self, p: V3) -> V3 {
+        let (u, v) = self.plane.in_plane(p);
+        sub(
+            p,
+            add(
+                scale(self.plane.a, u.round()),
+                scale(self.plane.b, v.round()),
+            ),
+        )
+    }
+
+    /// Shortest in-plane separation, independent of height above the slab.
+    pub fn lateral_distance(&self, p: V3, q: V3) -> f64 {
+        let d = self.centered(sub(q, p));
+        let normal = self.plane.normal;
+        let d = sub(d, scale(normal, dot(d, normal)));
         self.lateral
             .iter()
             .map(|t| norm(add(d, *t)))
@@ -505,39 +584,26 @@ pub fn adsorption_sites_on_substrate(
     surface_sites(surface, positions, &heights, substrate, height_ang)
 }
 
-fn slab_geometry(positions: &[V3], cell: M3) -> Option<(Surface, Vec<f64>)> {
-    let n = cross(cell[0], cell[1]);
-    let length = norm(n);
-    if positions.is_empty()
-        || !length.is_finite()
-        || length < 1e-9
-        || fractional(cell, [0.; 3]).is_none()
-    {
+fn slab_geometry(positions: &[V3], cell: M3) -> Option<(SurfaceLattice, Vec<f64>)> {
+    if positions.is_empty() {
         return None;
     }
-    let mut normal = scale(n, 1. / length);
-    if dot(normal, cell[2]) < 0. {
-        normal = scale(normal, -1.);
-    }
-    let lateral = LATERAL_SHIFTS.map(|(i, j)| add(scale(cell[0], i), scale(cell[1], j)));
-    let surface = Surface {
-        cell,
-        normal,
-        lateral,
-    };
-    let heights: Vec<f64> = positions.iter().map(|p| dot(*p, normal)).collect();
-
+    let surface = SurfaceLattice::new(cell)?;
+    let heights = positions
+        .iter()
+        .map(|p| dot(*p, surface.plane.normal))
+        .collect();
     Some((surface, heights))
 }
 
 fn surface_sites(
-    surface: Surface,
+    surface: SurfaceLattice,
     positions: &[V3],
     heights: &[f64],
     substrate: &[bool],
     height_ang: f64,
 ) -> Vec<SurfaceSite> {
-    let normal = surface.normal;
+    let normal = surface.plane.normal;
     let lateral = &surface.lateral;
     let substrate_heights = || {
         heights
@@ -547,13 +613,13 @@ fn surface_sites(
             .map(|(h, _)| *h)
     };
     let top_height = substrate_heights().fold(f64::NEG_INFINITY, f64::max);
-    let top: Vec<usize> = (0..positions.len())
-        .filter(|i| {
-            substrate.get(*i) == Some(&true)
-                && heights
-                    .get(*i)
-                    .is_some_and(|h| top_height - h < LAYER_TOLERANCE)
-        })
+    let top: Vec<_> = positions
+        .iter()
+        .zip(heights)
+        .zip(substrate)
+        .enumerate()
+        .filter(|(_, ((_, h), keep))| **keep && top_height - **h < LAYER_TOLERANCE)
+        .map(|(i, ((p, _), _))| (i, surface.centered(*p)))
         .collect();
     let second_height = substrate_heights()
         .filter(|h| top_height - h >= LAYER_TOLERANCE)
@@ -572,11 +638,10 @@ fn surface_sites(
         .map(|(p, _)| *p)
         .collect();
 
-    let position = |i: usize| positions.get(i).copied().unwrap_or([0.; 3]);
     // Every in-plane neighbor image of every top atom: (atom, image position).
     let images: Vec<(usize, V3)> = top
         .iter()
-        .flat_map(|i| lateral.iter().map(move |t| (*i, add(position(*i), *t))))
+        .flat_map(|&(i, p)| lateral.iter().map(move |t| (i, add(p, *t))))
         .collect();
 
     let mut sites: Vec<SurfaceSite> = Vec::new();
@@ -604,11 +669,10 @@ fn surface_sites(
         });
     };
 
-    for i in &top {
-        push(SurfaceSiteKind::Top, &[(*i, position(*i))]);
+    for anchor in &top {
+        push(SurfaceSiteKind::Top, std::slice::from_ref(anchor));
     }
-    for i in &top {
-        let p = position(*i);
+    for &(i, p) in &top {
         // Islands on the same terrace can have different lattice spacings.
         // Find this anchor's first shell, still limiting contacts to 5 Å.
         let mut around: Vec<_> = images
@@ -625,7 +689,7 @@ fn surface_sites(
         let cutoff = (nearest * NEIGHBOR_FACTOR).min(5.);
         around.retain(|&(_, _, d)| d <= cutoff);
         for &(j, q, _) in &around {
-            push(SurfaceSiteKind::Bridge, &[(*i, p), (j, q)]);
+            push(SurfaceSiteKind::Bridge, &[(i, p), (j, q)]);
         }
         for (k, &(j, q, pq)) in around.iter().enumerate() {
             for &(l, r, pr) in around.iter().skip(k + 1) {
@@ -643,14 +707,14 @@ fn surface_sites(
                     } else {
                         SurfaceSiteKind::HollowFcc
                     };
-                    push(kind, &[(*i, p), (j, q), (l, r)]);
+                    push(kind, &[(i, p), (j, q), (l, r)]);
                 } else if (dot(u, v) / (pq * pr)).abs() < 0.2 {
                     // A right angle: the fourth corner closes a square.
                     let corner = add(q, v);
                     if let Some((m, s)) = images.iter().find(|(_, s)| norm(sub(*s, corner)) < 0.3) {
                         push(
                             SurfaceSiteKind::Hollow4Fold,
-                            &[(*i, p), (j, q), (l, r), (*m, *s)],
+                            &[(i, p), (j, q), (l, r), (*m, *s)],
                         );
                     }
                 }

@@ -5,7 +5,7 @@ use crate::{
     document::{Document, Point},
     models3d::{self, Cell, Crossing, Display, ForceField, Model3d, Placed, Site},
 };
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use reshiki_model::editing::BOND_TOLERANCE as TOLERANCE;
 /// Closer atoms are the same site, or overlapping alternatives.
@@ -265,48 +265,14 @@ struct Arranged {
 /// that leave the cell are kept apart.
 fn arrange(atoms: &[Atom], links: &[Link], lattice: Option<&Lattice>) -> Arranged {
     let n = atoms.len();
-    let mut neighbours: Vec<Vec<(usize, [i32; 3])>> = vec![vec![]; n];
-    for l in links {
-        if let Some(list) = neighbours.get_mut(l.a) {
-            list.push((l.b, l.image));
-        }
-        if let Some(list) = neighbours.get_mut(l.b) {
-            list.push((l.a, l.image.map(|v| -v)));
-        }
-    }
-    let mut offset: Vec<Option<[i32; 3]>> = vec![None; n];
     let mut xyz: Vec<V3> = atoms.iter().map(|a| a.xyz).collect();
     let mut network = vec![false; n];
-    for start in 0..n {
-        if offset.get(start).is_some_and(Option::is_some) {
-            continue;
-        }
-        let mut members = vec![start];
-        let mut periodic = false;
-        if let Some(o) = offset.get_mut(start) {
-            *o = Some([0; 3]);
-        }
-        let mut queue = VecDeque::from([start]);
-        while let Some(i) = queue.pop_front() {
-            let Some(ti) = offset.get(i).copied().flatten() else {
-                continue;
-            };
-            for &(j, image) in neighbours.get(i).into_iter().flatten() {
-                let want = [ti[0] + image[0], ti[1] + image[1], ti[2] + image[2]];
-                match offset.get_mut(j) {
-                    Some(slot @ None) => {
-                        *slot = Some(want);
-                        members.push(j);
-                        queue.push_back(j);
-                    }
-                    Some(Some(tj)) => periodic |= *tj != want,
-                    None => {}
-                }
-            }
-        }
+    let edges = links.iter().map(|l| (l.a, l.b, l.image));
+    for group in reshiki_model::materials3d::periodic_components(n, edges) {
+        let members = group.sites;
         let Some(lattice) = lattice else { continue };
-        if periodic {
-            for &m in &members {
+        if group.extended {
+            for &(m, _) in &members {
                 if let Some(flag) = network.get_mut(m) {
                     *flag = true;
                 }
@@ -314,19 +280,19 @@ fn arrange(atoms: &[Atom], links: &[Link], lattice: Option<&Lattice>) -> Arrange
             continue;
         }
         // Unwrap the molecule, then move it whole so its centre is inside.
-        for &m in &members {
-            if let (Some(p), Some(Some(t))) = (xyz.get_mut(m), offset.get(m)) {
+        for &(m, t) in &members {
+            if let Some(p) = xyz.get_mut(m) {
                 *p = add(*p, lattice.cartesian(t.map(f64::from)));
             }
         }
         let count = members.len() as f64;
         let center = members
             .iter()
-            .filter_map(|m| xyz.get(*m))
+            .filter_map(|(m, _)| xyz.get(*m))
             .fold([0.; 3], |c, p| add(c, scale(*p, 1. / count)));
         let f = lattice.fractional(center);
         let back = lattice.cartesian(f.map(|v| -(v + WRAP).floor()));
-        for &m in &members {
+        for &(m, _) in &members {
             if let Some(p) = xyz.get_mut(m) {
                 *p = add(*p, back);
             }

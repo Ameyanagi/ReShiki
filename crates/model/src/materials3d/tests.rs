@@ -166,6 +166,38 @@ fn in_primary_cell(cell: M3, p: V3) -> bool {
 }
 
 #[test]
+fn wrapped_molecules_and_extended_networks_have_different_cycle_offsets() {
+    let groups: Vec<_> = periodic_components(
+        5,
+        [
+            (0, 1, [1, 0, 0]),
+            (1, 2, [-1, 0, 0]),
+            (2, 0, [0; 3]),
+            (3, 4, [0; 3]),
+            (3, 4, [0, 1, 0]),
+        ],
+    )
+    .collect();
+    assert_eq!(groups.len(), 2);
+    assert!(!groups[0].extended);
+    assert_eq!(groups[0].sites, [(0, [0; 3]), (1, [1, 0, 0]), (2, [0; 3])]);
+    assert!(groups[1].extended);
+}
+
+#[test]
+fn adsorption_registry_survives_shear_and_unwrapped_atoms() {
+    let (elements, mut positions, mut cell) = fcc111();
+    cell[1] = add(cell[1], scale(cell[0], 3.));
+    positions[8] = add(positions[8], scale(cell[0], 4.));
+    let sites = enumerate_adsorption_sites(&elements, &positions, &[], cell, 1.5);
+    assert_eq!(count(&sites, SurfaceSiteKind::Top), 4);
+    assert_eq!(count(&sites, SurfaceSiteKind::Bridge), 12);
+    assert_eq!(count(&sites, SurfaceSiteKind::HollowFcc), 4);
+    assert_eq!(count(&sites, SurfaceSiteKind::HollowHcp), 4);
+    assert!(sites.iter().all(|s| in_primary_cell(cell, s.position)));
+}
+
+#[test]
 fn fcc111_has_top_bridge_fcc_and_hcp_sites() {
     let (elements, positions, cell) = fcc111();
     let sites = enumerate_adsorption_sites(&elements, &positions, &[], cell, 1.5);
@@ -189,19 +221,12 @@ fn fcc111_has_top_bridge_fcc_and_hcp_sites() {
         assert_eq!(site.anchor_atoms.len(), anchors);
     }
     // Hcp hollows sit over the second layer, fcc hollows over the third.
-    let lateral = |p: V3, q: V3| {
-        let surface = Surface {
-            cell,
-            normal: [0., 0., 1.],
-            lateral: LATERAL_SHIFTS.map(|(i, j)| add(scale(cell[0], i), scale(cell[1], j))),
-        };
-        surface.lateral_distance(p, q)
-    };
+    let surface = SurfaceLattice::new(cell).unwrap();
     for site in &sites {
         let over = |layer: std::ops::Range<usize>| {
             positions[layer]
                 .iter()
-                .any(|p| lateral(*p, site.position) < 0.1)
+                .any(|p| surface.lateral_distance(*p, site.position) < 0.1)
         };
         match site.kind {
             SurfaceSiteKind::HollowHcp => assert!(over(4..8)),
