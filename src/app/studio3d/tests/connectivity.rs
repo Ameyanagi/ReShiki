@@ -135,6 +135,17 @@ fn auto_bond_keeps_the_metal_network_beneath_co_after_doping() {
 }
 
 #[test]
+fn a_single_nickel_layer_with_co_keeps_its_in_plane_neighbors() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    slab.delete_atoms(&(0..8).collect::<Vec<_>>());
+    slab.substitute_doping("Pt", "Ni", 4).unwrap();
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    let nickel_bonds = slab.bonded_images().filter(|(b, _)| b.a < 4 && b.b < 4);
+    assert_eq!(nickel_bonds.count(), 12);
+}
+
+#[test]
 fn auto_bond_excludes_metal_pairs_inside_ionic_slabs() {
     for preset in [Preset::NaCl, Preset::TiO2Rutile] {
         let mut slab = Structure::preset(preset);
@@ -147,6 +158,53 @@ fn auto_bond_excludes_metal_pairs_inside_ionic_slabs() {
                 .all(|(bond, _)| slab.atoms[bond.a].element != slab.atoms[bond.b].element)
         );
     }
+}
+
+#[test]
+fn polar_nacl_monolayer_keeps_only_three_opposite_neighbors_per_site() {
+    for charged in [true, false] {
+        let mut slab = Structure::preset(Preset::NaCl);
+        if !charged {
+            // Imported cells need not carry oxidation states.
+            for atom in &mut slab.atoms {
+                atom.charge = 0;
+            }
+        }
+        slab.cleave_miller_slab(1, 1, 1, 1, 10.).unwrap();
+        for copies in [1, 2] {
+            if copies == 2 {
+                slab.bake_supercell([2, 1, 1]).unwrap();
+                slab.detect_bonds();
+            }
+            slab.store_periodic_bonds();
+            assert_eq!(slab.total_bond_count(), 12 * copies);
+            let mut degree = vec![0; slab.atoms.len()];
+            for (bond, _) in slab.bonded_images() {
+                assert_ne!(slab.atoms[bond.a].element, slab.atoms[bond.b].element);
+                degree[bond.a] += 1;
+                degree[bond.b] += 1;
+            }
+            assert!(degree.iter().all(|&n| n == 3));
+        }
+        slab.create_vacancy("Cl").unwrap();
+        slab.detect_bonds();
+        slab.store_periodic_bonds();
+        assert_eq!(slab.total_bond_count(), 21);
+    }
+}
+
+#[test]
+fn polar_oxide_excludes_metal_self_images_without_halides_or_charge_labels() {
+    let mut slab = Structure::empty();
+    let cell = Lattice::from_parameters(3., 3., 12., 90., 90., 60.).unwrap();
+    slab.cell = Some(cell);
+    slab.add_atom("Mg", [0.; 3], None);
+    slab.add_atom("O", cell.cartesian([1. / 3., 1. / 3., 0.1]), None);
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    // The oxygen sits over the center of a triangle of magnesium sites.
+    assert_eq!(slab.total_bond_count(), 3);
+    assert!(slab.bonded_images().all(|(b, _)| b.connects(0, 1)));
 }
 
 #[test]

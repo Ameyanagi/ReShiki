@@ -87,8 +87,17 @@ fn thin_slab_survives_studio_and_drawing_round_trips() {
     );
     let _ = app.studio3d_action(Action::SendTo2d);
     let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
-    let reopened = Structure::from_document_model(&doc, 0).unwrap();
+    let mut reopened = Structure::from_document_model(&doc, 0).unwrap();
     assert!(reopened.is_slab());
+    assert_eq!(reopened.total_bond_count(), 12);
+    reopened.detect_bonds();
+    reopened.store_periodic_bonds();
+    assert_eq!(reopened.total_bond_count(), 12);
+    assert!(
+        reopened
+            .bonded_images()
+            .all(|(bond, _)| reopened.atoms[bond.a].element != reopened.atoms[bond.b].element)
+    );
 }
 
 #[test]

@@ -1330,8 +1330,8 @@ impl Structure {
         Some(self.molar_mass() * 1.660_539_066_6 / vol)
     }
 
-    /// Follow the crystal importer's salt rule for bulk cells. In slabs,
-    /// species outside the metal layers can be adsorbates on either face.
+    /// Follow the crystal importer's salt rule unless there is evidence
+    /// of a metal substrate with adsorbates on its outer faces.
     fn bond_exclusions(&self) -> impl Fn(&str, &str) -> bool + use<> {
         let mut anions = self
             .atoms
@@ -1346,17 +1346,41 @@ impl Structure {
         let salt = self.cell.is_some()
             && anions.peek().is_some()
             && self.slab_heights().is_none_or(|height| {
-                let (bottom, top) = self
-                    .atoms
-                    .iter()
-                    .filter(|a| is_metal_element(&a.element))
-                    .map(&height)
-                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), z| {
-                        (lo.min(z), hi.max(z))
-                    });
+                let mut bottom = f64::INFINITY;
+                let mut top = f64::NEG_INFINITY;
+                let mut metals = 0;
+                let mut has_cation = false;
+                let mut has_alkali = false;
+                for atom in self.atoms.iter().filter(|a| is_metal_element(&a.element)) {
+                    let z = height(atom);
+                    bottom = bottom.min(z);
+                    top = top.max(z);
+                    metals += 1;
+                    has_cation |= atom.charge > 0;
+                    has_alkali |= matches!(
+                        atom.element.as_str(),
+                        "Li" | "Na" | "K" | "Rb" | "Cs" | "Fr"
+                    );
+                }
                 let substrate =
                     bottom - Self::SURFACE_TOLERANCE_ANG..=top + Self::SURFACE_TOLERANCE_ANG;
-                anions.any(|a| substrate.contains(&height(a)))
+                let mut exterior = 0;
+                for atom in anions {
+                    // Opposite charges and alkali halide pairs remain
+                    // evidence of a salt even at a surface vacancy.
+                    let halide = matches!(atom.element.as_str(), "F" | "Cl" | "Br" | "I");
+                    if (has_cation && atom.charge < 0)
+                        || (has_alkali && halide)
+                        || substrate.contains(&height(atom))
+                    {
+                        return true;
+                    }
+                    exterior += 1;
+                }
+                // A polar cut such as NaCl (111) separates the two ions
+                // into distinct planes. Even without formal charges, a
+                // full opposing layer is not a dilute adsorbate.
+                top - bottom <= Self::SURFACE_TOLERANCE_ANG && exterior >= metals
             });
         move |a, b| {
             should_skip_ionic_pair(a, b) || (salt && is_metal_element(a) && is_metal_element(b))

@@ -190,9 +190,14 @@ vacuum. Compare it only between cells with the same vacuum thickness.
 **Auto-bond** checks the periodic copies of each neighboring pair and
 each atom's own copies, including in crystals larger than 400 atoms.
 Studio excludes metal-metal contacts in salts and oxides such as NaCl
-and rutile. On a slab, Studio treats potential anions more than 0.45 Å
-outside either face of the metal layers as adsorbates. This keeps the
-metal bonds under CO even after you substitute nickel for platinum.
+and rutile. On a slab, it checks the composition as well as the layer
+heights. Oppositely charged ions and alkali halides still count as salts
+when a cut separates the ions into different planes. For a single metal
+layer, Studio also treats an opposing layer with at least as many potential
+anions as metal atoms as part of the crystal. Sparse adsorbates more than
+0.45 Å outside the metal layers, such as CO on nickel, leave the metal
+bonds intact. Check the inferred bonds for dense adsorbate layers, which
+can resemble ionic surfaces.
 Inserting an interstitial preserves edited bonds between existing atoms.
 
 ### Exporting a calculation
