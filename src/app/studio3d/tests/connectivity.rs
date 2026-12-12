@@ -221,6 +221,88 @@ fn primitive_surface_markers_stay_on_platinum_for_every_template() {
 }
 
 #[test]
+fn placed_oxygen_and_hydroxyl_stay_above_the_metal_after_auto_bond() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    use super::super::{Studio, StudioDocument};
+    for kind in [AdsorbateKind::Oh, AdsorbateKind::O] {
+        for (site, height, layers) in [
+            (AdsorbateSite::Bridge, 1.5, 1),
+            (AdsorbateSite::Hollow, 1.3, 1),
+            (AdsorbateSite::Bridge, 1.95, 2),
+        ] {
+            let mut slab = Structure::empty();
+            slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+            for layer in 0..layers {
+                slab.add_atom("Pt", [0., 0., layer as f64 * 2.27], None);
+            }
+            slab.detect_bonds();
+            slab.place_adsorbate_on_slab(site, kind, height, 0.)
+                .unwrap();
+            let studio = Studio::new(None, slab.clone(), None, None, [1; 3]);
+            let json = StudioDocument::from_studio(&studio)
+                .to_json_pretty()
+                .unwrap();
+            let reopened = StudioDocument::from_json(&json).unwrap().structure;
+            assert!(reopened.atoms[layers].adsorbate);
+            let [redetected, imported] = auto_bond_and_reimport(reopened);
+            for s in [slab, redetected, imported] {
+                let (metal, _) = s
+                    .atoms
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, a)| a.element == "Pt")
+                    .max_by(|(_, a), (_, b)| a.xyz[2].total_cmp(&b.xyz[2]))
+                    .unwrap();
+                let sites = s.enumerated_adsorption_sites(height);
+                assert!(!sites.is_empty());
+                assert!(
+                    sites.iter().all(|s| s.anchor_atoms == [metal]),
+                    "{kind} {site:?}"
+                );
+                assert_eq!(
+                    s.bonded_images()
+                        .filter(|(b, _)| b.connects(metal, metal))
+                        .count(),
+                    3
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn oxygen_on_both_sides_of_a_metal_layer_is_not_a_surface_adsorbate() {
+    // Wrapped O–Pt–O layer. Both oxygen sites touch three Pt images,
+    // but the lower one lies across the periodic boundary.
+    let mut slab = Structure::empty();
+    let cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 60.).unwrap();
+    slab.cell = Some(cell);
+    slab.add_atom("Pt", [0.; 3], None);
+    for sign in [-1., 1.] {
+        let z = (sign * 1.3_f64).rem_euclid(18.);
+        slab.add_atom("O", cell.cartesian([sign / 3., sign / 3., z / 18.]), None);
+    }
+    for s in auto_bond_and_reimport(slab) {
+        assert_eq!(s.total_bond_count(), 6);
+        assert!(s.bonded_images().all(|(b, _)| b.a != b.b));
+    }
+}
+
+#[test]
+fn packed_carbon_dioxide_keeps_two_double_bonds_after_auto_bond() {
+    use super::super::structure::SolventKind;
+    let mut s = Structure::empty();
+    s.cell = Lattice::from_parameters(15., 15., 15., 90., 90., 90.);
+    assert_eq!(s.pack_solvent(SolventKind::Co2, 1).unwrap(), 1);
+    s.detect_bonds();
+    s.store_periodic_bonds();
+    assert_eq!(
+        s.bonded_images().map(|(b, _)| b.order).collect::<Vec<_>>(),
+        [2, 2]
+    );
+}
+
+#[test]
 fn stacking_a_wrapped_slab_preserves_its_thickness() {
     let mut slab = Structure::preset(Preset::Pt111Slab);
     let cell = slab.cell.unwrap();
@@ -332,6 +414,17 @@ fn bridge_and_hollow_ooh_keep_the_platinum_network() {
         );
         for s in auto_bond_and_reimport(slab) {
             let pt = |i: usize| s.atoms[i].element == "Pt";
+            let mut molecule = s
+                .bonded_images()
+                .filter(|(b, _)| !pt(b.a) && !pt(b.b))
+                .map(|(b, _)| {
+                    let mut pair = [s.atoms[b.a].element.as_str(), s.atoms[b.b].element.as_str()];
+                    pair.sort_unstable();
+                    (pair, b.order)
+                })
+                .collect::<Vec<_>>();
+            molecule.sort_unstable();
+            assert_eq!(molecule, [(["H", "O"], 1), (["O", "O"], 1)]);
             assert_eq!(
                 s.bonded_images()
                     .filter(|(b, _)| pt(b.a) && pt(b.b))

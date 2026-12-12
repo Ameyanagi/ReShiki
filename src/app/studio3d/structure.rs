@@ -1,4 +1,5 @@
 //! Studio atoms, bonds, lattice math, coordination polyhedra and document conversion.
+mod bonding;
 mod fragments;
 mod geometry;
 mod images;
@@ -31,6 +32,10 @@ pub(super) struct Atom3 {
     /// Original 2D drawing atom ID when opened from a ReShiki document.
     pub source: Option<u64>,
     pub label: String,
+    /// Placed from a surface template. A bridging oxygen can otherwise
+    /// look identical to a lattice anion in a small periodic cell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adsorbate: bool,
     /// Frozen constraint flag (exported as VASP `F F F`, Gaussian `-1`, ORCA Constraints).
     pub frozen: bool,
     /// Initial atomic magnetic moment (μB) for spin-polarized DFT (VASP `MAGMOM`).
@@ -1070,6 +1075,7 @@ impl Structure {
             let source = sources.get(frame_idx).copied().flatten();
             atoms.push(Atom3 {
                 element,
+                adsorbate: false,
                 xyz: pos.map(f64::from),
                 charge,
                 source,
@@ -1192,6 +1198,7 @@ impl Structure {
             let z = if idx % 2 == 0 { 0.04 } else { -0.04 };
             atoms.push(Atom3 {
                 element: clean_element(&atom.element),
+                adsorbate: false,
                 xyz: [
                     (f64::from(atom.position.x) - cx) * scale,
                     -(f64::from(atom.position.y) - cy) * scale,
@@ -1341,43 +1348,6 @@ impl Structure {
         self.crossings = None;
     }
 
-    /// Only consider pairs involving at least one atom at or after `start`.
-    fn detected_bonds(&self, start: usize) -> (Vec<Bond3>, HashSet<usize>) {
-        let mut bonds = Vec::new();
-        let image = reshiki::materials3d::minimum_image_search(self.cell.map(|cell| cell.vectors));
-        let n = self.atoms.len();
-        for i in 0..n {
-            let Some(ai) = self.atoms.get(i) else {
-                continue;
-            };
-            for j in (i + 1).max(start)..n {
-                let Some(aj) = self.atoms.get(j) else {
-                    continue;
-                };
-                if should_skip_ionic_pair(&ai.element, &aj.element) {
-                    continue;
-                }
-                let dist = len3(image(sub3(aj.xyz, ai.xyz)));
-                let max_bond = pair_bond_cutoff(&ai.element, &aj.element);
-                if dist > 0.4 && dist <= max_bond {
-                    let order = inferred_order(&ai.element, &aj.element, dist);
-                    bonds.push(Bond3 { a: i, b: j, order });
-                }
-            }
-        }
-        // An interstitial can neighbor a cation whose other contacts
-        // are already stored. Use them for classification only.
-        let existing = self
-            .bonded_images()
-            .map(|(b, _)| b)
-            .filter(|b| b.a < start && b.b < start);
-        let ionic = self.ionic_metals(existing.chain(bonds.iter().copied()));
-        if !ionic.is_empty() {
-            bonds.retain(|b| !ionic.contains(&b.a) || !ionic.contains(&b.b));
-        }
-        (bonds, ionic)
-    }
-
     pub(super) fn has_polyhedra(&self) -> bool {
         !self.coordination_polyhedra().is_empty()
     }
@@ -1473,16 +1443,7 @@ impl Structure {
         self.store_periodic_bonds();
         self.display_formula = None;
         let idx = self.atoms.len();
-        self.atoms.push(Atom3 {
-            element: clean_element(element),
-            xyz,
-            charge: 0,
-            source: None,
-            label: String::new(),
-            frozen: false,
-            magmom: 0.0,
-            isotope: None,
-        });
+        self.atoms.push(atom(&clean_element(element), xyz));
         if let Some(parent) = bond_to
             && parent < idx
         {
@@ -1632,14 +1593,9 @@ impl Structure {
             if let Some(atom) = self.atoms.get(old_idx).cloned() {
                 let new_idx = self.atoms.len();
                 self.atoms.push(Atom3 {
-                    element: atom.element,
                     xyz: add3(atom.xyz, shift),
-                    charge: atom.charge,
                     source: None,
-                    label: atom.label,
-                    frozen: atom.frozen,
-                    magmom: atom.magmom,
-                    isotope: atom.isotope,
+                    ..atom
                 });
                 old_to_new.insert(old_idx, new_idx);
                 created.push(new_idx);
@@ -2154,14 +2110,6 @@ fn should_skip_ionic_pair(e1: &str, e2: &str) -> bool {
     matches!(e1, "Cs" | "K") || matches!(e2, "Cs" | "K")
 }
 
-fn inferred_order(a: &str, b: &str, distance: f64) -> u8 {
-    if matches!((a, b), ("C", "O") | ("O", "C")) && distance < 1.24 {
-        if distance < 1.17 { 3 } else { 2 }
-    } else {
-        1
-    }
-}
-
 pub(super) fn pair_bond_cutoff(e1: &str, e2: &str) -> f64 {
     match (e1, e2) {
         ("Pb", "I") | ("I", "Pb") => 3.45,
@@ -2432,6 +2380,7 @@ pub(super) fn len3(a: [f64; 3]) -> f64 {
 fn atom(element: &str, xyz: [f64; 3]) -> Atom3 {
     Atom3 {
         element: element.into(),
+        adsorbate: false,
         xyz,
         charge: 0,
         source: None,

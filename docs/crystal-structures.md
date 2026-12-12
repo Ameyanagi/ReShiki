@@ -176,8 +176,9 @@ cuts the bonds across the faces you separate. For an existing slab, it
 opens the widest gap, keeping the slab together even when it crosses a
 cell boundary. Adsorption markers, automatic placement, interface
 stacking and layer selection use the same gap to find the exposed face.
-On a metal surface, markers stay on the substrate even when a single
-adsorbate has more atoms than the surface cell. Enter a finite height
+Studio remembers which atoms you place with the adsorbate tool in
+`.rsk3d.json` files. Auto-bond and site markers use this information
+even when one adsorbate has more atoms than the surface cell. Enter a finite height
 and tilt for placement. The preview and the placed molecule use the
 same limits of 0.8 to 5 Å and −75° to 75°.
 
@@ -219,9 +220,16 @@ from the anion count. It identifies water by two distinct hydrogen
 neighbors on oxygen and excludes both oxygens of an O–O–H adsorbate.
 A lone O–H bond in a hydroxide such as Mg(OH)₂ or an O–O bond in a
 peroxide salt still lets oxygen count toward metal coordination.
-Carbonate and nitrate oxygens also count, even in files without charge
-labels. Check inferred bonds at defects and densely covered surfaces,
-where local coordination can be ambiguous.
+Carbonate, carboxylate and nitrate oxygens also count, even in files
+without charge labels. Studio reserves C≡O for short terminal CO units.
+The two C–O bonds in the CO₂ solvent template remain double bonds.
+
+Coordinate files such as POSCAR and extXYZ lack Studio's adsorbate
+labels. On neutral group 8–11 metal surfaces, Studio treats bare oxygen
+and OH as adsorbates if all the nonmolecular oxygen contacts lie above
+the exposed metal layer. Check inferred bonds on polar oxide monolayers,
+at defects and on densely covered surfaces. Coordinates alone can leave
+the distinction between lattice oxygen and an adsorbate ambiguous.
 
 When importing periodic coordinates from extXYZ or POSCAR, Studio restores
 missing metal–metal contacts even if solvent fills the vacuum gap. It

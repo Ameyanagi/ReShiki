@@ -208,14 +208,10 @@ impl Structure {
                         ));
                     }
                     slab_atoms.push(Atom3 {
-                        element: atom.element.clone(),
                         xyz: candidate,
-                        charge: atom.charge,
                         source: None,
-                        label: atom.label.clone(),
                         frozen: z_rel < d_hkl - z_eps,
-                        magmom: atom.magmom,
-                        isotope: atom.isotope,
+                        ..atom.clone()
                     });
                 }
             }
@@ -666,6 +662,9 @@ impl Structure {
             .into_iter()
             .map(|(el, pos)| self.add_atom(el, pos, None))
             .collect();
+        for atom in self.atoms.iter_mut().skip(start) {
+            atom.adsorbate = true;
+        }
         for (a, b, order) in local_bonds {
             self.set_bond_order(start + a, start + b, order);
         }
@@ -706,6 +705,12 @@ impl Structure {
             self.surface_co(cell)
                 .into_iter()
                 .flat_map(|b| [b.a, b.b])
+                .chain(
+                    self.atoms
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, a)| a.adsorbate.then_some(i)),
+                )
                 .collect()
         };
         reshiki::materials3d::enumerate_adsorption_sites(
@@ -1291,7 +1296,9 @@ fn adsorbate_template(
             vec![
                 ("O", [0.0, 0.0, 0.0]),
                 ("O", [0.95, 0.0, 1.05]),
-                ("H", [1.75, 0.0, 0.50]),
+                // Point H away from the surface and the neighboring
+                // O image in a primitive cell, preserving the O–O–H bend.
+                ("H", [0.32, 0.0, 1.79]),
             ],
             vec![(0, 1, 1), (1, 2, 1)],
         ),

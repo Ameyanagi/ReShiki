@@ -1,14 +1,12 @@
 //! Periodic bond connectivity for calculation, trajectory frames and drawing transfers.
 use super::{
-    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, is_metal_element, len3,
-    pair_bond_cutoff, sub3,
+    Atom3, Bond3, Crossing, ImageBond, Lattice, Structure, add3, len3, pair_bond_cutoff, sub3,
 };
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
 
 // Project the cutoff sphere onto each reciprocal axis to bound the
 // search. Studio stores image shifts through ±3 cells.
-fn neighbor_images(
+pub(super) fn neighbor_images(
     cell: Lattice,
     reciprocal: [[f64; 3]; 3],
     delta: [f64; 3],
@@ -314,181 +312,6 @@ impl Structure {
         let ionic = self.ionic_metals(self.bonds.iter().copied());
         let sites = (0..self.atoms.len()).filter(|i| !ionic.contains(i));
         self.resolve_images(cell, &self.bonds, sites, xyz, has_id)
-    }
-
-    /// Classify each cation from its own coordination, so a metal
-    /// cluster and its oxide support can have different bonding rules.
-    /// Inferred pairs may only list the nearest contact to a repeated site.
-    pub(super) fn ionic_metals(&self, pairs: impl Iterator<Item = Bond3>) -> HashSet<usize> {
-        let mut ionic = HashSet::new();
-        let Some(cell) = self.cell else { return ionic };
-        let Some(reciprocal) = cell.reciprocal() else {
-            return ionic;
-        };
-        let mut light_neighbors: HashMap<usize, HashSet<usize>> = HashMap::new();
-        let mut contacts = Vec::new();
-        for bond in pairs {
-            let (i, j) = (bond.a, bond.b);
-            let (Some(a), Some(b)) = (self.atoms.get(i), self.atoms.get(j)) else {
-                continue;
-            };
-            match (is_metal_element(&a.element), is_metal_element(&b.element)) {
-                (true, false) => contacts.push((i, j, a, b)),
-                (false, true) => contacts.push((j, i, b, a)),
-                (false, false)
-                    if super::is_template_element(&a.element)
-                        && super::is_template_element(&b.element) =>
-                {
-                    light_neighbors.entry(i).or_default().insert(j);
-                    light_neighbors.entry(j).or_default().insert(i);
-                }
-                _ => {}
-            }
-        }
-        // Distinct atom indices avoid counting a second periodic copy as
-        // the other hydrogen of water. Keep hydroxide and oxyanion oxygen
-        // available for cation coordination, even without charge labels.
-        let element = |i: &usize| self.atoms.get(*i).map(|a| a.element.as_str());
-        let mut molecular = HashSet::new();
-        for (&i, neighbors) in &light_neighbors {
-            match element(&i) {
-                Some("O") => {
-                    let hydrogens = neighbors.iter().filter(|j| element(j) == Some("H")).count();
-                    let mut oxygens = neighbors
-                        .iter()
-                        .filter(|j| element(j) == Some("O"))
-                        .peekable();
-                    // Exclude both ends of O–O–H, even when only the
-                    // unprotonated end contacts the surface. An O–O
-                    // bond alone can also belong to a peroxide salt.
-                    if hydrogens >= 2 || (hydrogens == 1 && oxygens.peek().is_some()) {
-                        molecular.insert(i);
-                        molecular.extend(oxygens);
-                    }
-                }
-                Some(center @ ("C" | "N")) => {
-                    molecular.insert(i);
-                    let oxygens = neighbors.iter().filter(|j| element(j) == Some("O"));
-                    let count = oxygens.clone().count();
-                    // Carbonates, nitrates and carboxylates retain their
-                    // oxygen contacts. A two-coordinate O=C=O is solvent.
-                    let oxyanion =
-                        count >= 3 || (count == 2 && (center == "N" || neighbors.len() > 2));
-                    if !oxyanion {
-                        molecular.extend(oxygens);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut coordinated = HashSet::new();
-        for (i, j, metal, ion) in contacts {
-            if ionic.contains(&i)
-                || !matches!(
-                    ion.element.as_str(),
-                    "C" | "N" | "O" | "F" | "P" | "S" | "Cl" | "Se" | "Br" | "Te" | "I"
-                )
-                || (ion.charge == 0 && molecular.contains(&j))
-            {
-                continue;
-            }
-            // Count distinct neighbors, including repeated images in a
-            // primitive surface cell. A single adsorbate is insufficient.
-            if (metal.charge > 0 && ion.charge < 0)
-                || matches!(
-                    metal.element.as_str(),
-                    "Li" | "Na" | "K" | "Rb" | "Cs" | "Fr"
-                )
-                || !coordinated.insert(i)
-                || neighbor_images(
-                    cell,
-                    reciprocal,
-                    sub3(ion.xyz, metal.xyz),
-                    pair_bond_cutoff(&metal.element, &ion.element),
-                )
-                .nth(1)
-                .is_some()
-            {
-                ionic.insert(i);
-            }
-        }
-        ionic
-    }
-
-    /// Find short, neutral CO units on a metal surface. Each end can
-    /// contact several metal images, but no other nonmetal atom.
-    pub(super) fn surface_co(&self, cell: Lattice) -> Vec<Bond3> {
-        let mut degree = vec![0; self.atoms.len()];
-        let mut candidates = Vec::new();
-        for (bond, image) in self.bonded_images() {
-            let (Some(a), Some(b)) = (self.atoms.get(bond.a), self.atoms.get(bond.b)) else {
-                continue;
-            };
-            if is_metal_element(&a.element) || is_metal_element(&b.element) {
-                continue;
-            }
-            for i in [bond.a, bond.b] {
-                if let Some(n) = degree.get_mut(i) {
-                    *n += 1;
-                }
-            }
-            if a.charge != 0 || b.charge != 0 {
-                continue;
-            }
-            let delta = match image {
-                Some(offset) => add3(sub3(b.xyz, a.xyz), cell.cartesian(offset.map(f64::from))),
-                None => cell.minimum_image(a.xyz, b.xyz),
-            };
-            let order = super::inferred_order(&a.element, &b.element, len3(delta));
-            if order > 1 {
-                candidates.push(Bond3 { order, ..bond });
-            }
-        }
-        candidates.retain(|b| degree.get(b.a) == Some(&1) && degree.get(b.b) == Some(&1));
-        candidates
-    }
-
-    /// The crystal reader suppresses all metal pairs when it finds a
-    /// potential anion. Restore missing contacts using local coordination,
-    /// even when solvent fills the gap above a metal surface.
-    /// Only coordinate-file imports use this path, never saved drawings.
-    pub(in super::super) fn restore_imported_metal_contacts(&mut self) {
-        let Some(cell) = self.cell else { return };
-        let metals: Vec<_> = self
-            .atoms
-            .iter()
-            .map(|a| is_metal_element(&a.element))
-            .collect();
-        let metal_pair =
-            |bond: &Bond3| metals.get(bond.a) == Some(&true) && metals.get(bond.b) == Some(&true);
-        if !metals.contains(&true) || self.bonded_images().any(|(b, _)| metal_pair(&b)) {
-            return;
-        }
-        // The reader leaves single bonds when neutral valences cannot
-        // be filled exactly. For terminal CO use the same length rule as
-        // Auto-bond, without replacing any assigned multiple bond.
-        for co in self.surface_co(cell) {
-            if let Some(b) = self.bonds.iter_mut().find(|b| b.connects(co.a, co.b)) {
-                if b.order == 1 {
-                    b.order = co.order;
-                }
-            } else if let Some(b) = self
-                .crossings
-                .iter_mut()
-                .flatten()
-                .find(|b| (b.a == co.a && b.b == co.b) || (b.a == co.b && b.b == co.a))
-                && b.order == 1
-            {
-                b.order = co.order;
-            }
-        }
-        let (mut pairs, ionic) = self.detected_bonds(0);
-        pairs.retain(metal_pair);
-        let sites = metals
-            .into_iter()
-            .enumerate()
-            .filter_map(|(i, metal)| (metal && !ionic.contains(&i)).then_some(i));
-        self.extend_periodic_bonds(cell, &pairs, sites);
     }
 
     /// Append the selected pairs and periodic copies of the specified
