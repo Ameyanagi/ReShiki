@@ -219,8 +219,8 @@ fn relax_point_with_trace(
             gradient.as_chunks::<3>().0,
         );
         TrajectoryFrame {
-            energy_ev: energy * HARTREE_TO_EV,
-            delta_e_ev: (energy - initial) * HARTREE_TO_EV,
+            energy_ev: Some(energy * HARTREE_TO_EV),
+            delta_e_ev: Some((energy - initial) * HARTREE_TO_EV),
             fmax_ev_a,
             fmax_comp_ev_a: Some(projected),
             pressure: None,
@@ -806,7 +806,9 @@ pub(in super::super) fn run_relaxed_scan_cancellable(
                     ));
                 }
                 converged &= point_converged;
-                frame.delta_e_ev = frame.energy_ev - *e0.get_or_insert(frame.energy_ev);
+                frame.delta_e_ev = frame
+                    .energy_ev
+                    .map(|energy| energy - *e0.get_or_insert(energy));
                 frame.scan_value = Some(value);
                 frame.scan_unit = Some(unit.into());
                 frame.point_converged = Some(point_converged);

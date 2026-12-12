@@ -74,18 +74,27 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
                 self.result.frame_criterion(s)
             }
         };
-        let has_secondary = self
-            .result
-            .frames
+        let steps = &self.result.frames;
+        let secondary: Vec<_> = steps
             .iter()
-            .any(|s| secondary_val(s).is_some());
-        frame.fill_text(Text {
-            content: "● ΔE (eV)".into(),
-            position: Point::new(8.0, 4.0),
-            color: teal,
-            size: iced::Pixels(10.0),
-            ..Text::default()
-        });
+            .enumerate()
+            .filter_map(|(i, s)| secondary_val(s).map(|v| (i, v)))
+            .collect();
+        let has_secondary = !secondary.is_empty();
+        let energies: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.delta_e_ev.map(|v| (i, v)))
+            .collect();
+        if !energies.is_empty() {
+            frame.fill_text(Text {
+                content: "● ΔE (eV)".into(),
+                position: Point::new(8.0, 4.0),
+                color: teal,
+                size: iced::Pixels(10.0),
+                ..Text::default()
+            });
+        }
         if has_secondary {
             let f_legend = if has_stress_series {
                 match sec_target {
@@ -121,20 +130,17 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             );
         }
 
-        let steps = &self.result.frames;
         if steps.is_empty() {
             return vec![frame.into_geometry()];
         }
 
         let n_max = (steps.len().saturating_sub(1)).max(1) as f32;
-        let e_min = steps
+        // Every energy series includes the zero change at its first frame.
+        let (e_min, e_max) = energies
             .iter()
-            .map(|s| s.delta_e_ev)
-            .fold(f64::INFINITY, f64::min);
-        let e_max = steps
-            .iter()
-            .map(|s| s.delta_e_ev)
-            .fold(f64::NEG_INFINITY, f64::max);
+            .fold((0.0_f64, 0.0_f64), |(lo, hi), &(_, e)| {
+                (lo.min(e), hi.max(e))
+            });
         let e_span = (e_max - e_min).max(1e-4);
         let e_bot = e_max - e_span;
         let fmt_e = |v: f64| -> String {
@@ -147,29 +153,31 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
             }
         };
 
-        let sec_max = steps
+        let sec_max = secondary
             .iter()
-            .filter_map(secondary_val)
+            .map(|&(_, v)| v)
             .fold(sec_target.unwrap_or(0.05) * 2.0, f64::max)
             .max(if has_temp_series { 50.0 } else { 0.1 });
 
         // Numeric Left Y-axis (ΔE eV) & Right Y-axis (Fmax / σmax / T)
-        frame.fill_text(Text {
-            content: fmt_e(e_max),
-            position: Point::new(pad_l - 4.0, pad_t - 4.0),
-            color: teal,
-            size: iced::Pixels(9.0),
-            align_x: iced::widget::text::Alignment::Right,
-            ..Text::default()
-        });
-        frame.fill_text(Text {
-            content: fmt_e(e_bot),
-            position: Point::new(pad_l - 4.0, pad_t + ph - 6.0),
-            color: teal,
-            size: iced::Pixels(9.0),
-            align_x: iced::widget::text::Alignment::Right,
-            ..Text::default()
-        });
+        if !energies.is_empty() {
+            frame.fill_text(Text {
+                content: fmt_e(e_max),
+                position: Point::new(pad_l - 4.0, pad_t - 4.0),
+                color: teal,
+                size: iced::Pixels(9.0),
+                align_x: iced::widget::text::Alignment::Right,
+                ..Text::default()
+            });
+            frame.fill_text(Text {
+                content: fmt_e(e_bot),
+                position: Point::new(pad_l - 4.0, pad_t + ph - 6.0),
+                color: teal,
+                size: iced::Pixels(9.0),
+                align_x: iced::widget::text::Alignment::Right,
+                ..Text::default()
+            });
+        }
         if has_secondary {
             let (top_lbl, bot_lbl) = if has_temp_series {
                 (format!("{sec_max:.0}"), "0".to_owned())
@@ -227,59 +235,56 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
         }
 
         if steps.len() > 1 {
-            let e_area = Path::new(|b| {
-                b.move_to(Point::new(pad_l, pad_t + ph));
-                for (i, s) in steps.iter().enumerate() {
-                    b.line_to(e_pt(i, s.delta_e_ev));
-                }
-                b.line_to(Point::new(pad_l + pw, pad_t + ph));
-                b.close();
-            });
-            frame.fill(
-                &e_area,
-                Color {
-                    a: if dark { 0.22 } else { 0.18 },
-                    ..teal
-                },
-            );
-
-            let e_path = Path::new(|b| {
-                for (i, s) in steps.iter().enumerate() {
-                    let p = e_pt(i, s.delta_e_ev);
-                    if i == 0 {
-                        b.move_to(p);
-                    } else {
-                        b.line_to(p);
+            // Draw only consecutive measurements. A gap has no implied value.
+            let mut trace = |samples: &[(usize, f64)],
+                             point: &dyn Fn(usize, f64) -> Point,
+                             color: Color,
+                             width: f32,
+                             shade: bool| {
+                for run in samples.chunk_by(|a, b| b.0 == a.0 + 1) {
+                    let Some((&(start, value), rest)) = run.split_first() else {
+                        continue;
+                    };
+                    if rest.is_empty() {
+                        frame.fill(&Path::circle(point(start, value), 3.0), color);
+                        continue;
                     }
-                }
-            });
-            frame.stroke(&e_path, Stroke::default().with_width(2.0).with_color(teal));
-
-            let measured_f: Vec<(usize, f64)> = steps
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| secondary_val(s).map(|v| (i, v)))
-                .collect();
-            if measured_f.len() >= 2 {
-                let f_path = Path::new(|b| {
-                    for (k, &(i, v)) in measured_f.iter().enumerate() {
-                        let p = f_pt(i, v);
-                        if k == 0 {
-                            b.move_to(p);
-                        } else {
-                            b.line_to(p);
+                    if shade {
+                        let area = Path::new(|b| {
+                            b.move_to(point(start, e_bot));
+                            for &(i, v) in run {
+                                b.line_to(point(i, v));
+                            }
+                            b.line_to(point(start + run.len() - 1, e_bot));
+                            b.close();
+                        });
+                        frame.fill(
+                            &area,
+                            Color {
+                                a: if dark { 0.22 } else { 0.18 },
+                                ..color
+                            },
+                        );
+                    }
+                    let path = Path::new(|b| {
+                        b.move_to(point(start, value));
+                        for &(i, v) in rest {
+                            b.line_to(point(i, v));
                         }
-                    }
-                });
-                frame.stroke(&f_path, Stroke::default().with_width(1.7).with_color(amber));
-            } else if let Some(&(i, v)) = measured_f.first() {
-                frame.fill(&Path::circle(f_pt(i, v), 3.0), amber);
-            }
+                    });
+                    frame.stroke(&path, Stroke::default().with_width(width).with_color(color));
+                }
+            };
+            trace(&energies, &e_pt, teal, 2.0, true);
+            trace(&secondary, &f_pt, amber, 1.7, false);
 
             // Highlight unconverged PES scan points with hollow amber-ringed dots.
             for (i, s) in steps.iter().enumerate() {
-                if s.scan_value.is_some() && s.point_converged == Some(false) {
-                    let p = e_pt(i, s.delta_e_ev);
+                if s.scan_value.is_some()
+                    && s.point_converged == Some(false)
+                    && let Some(energy) = s.delta_e_ev
+                {
+                    let p = e_pt(i, energy);
                     frame.fill(&Path::circle(p, 3.3), bg);
                     frame.stroke(
                         &Path::circle(p, 3.3),
@@ -298,7 +303,9 @@ impl<Message> canvas::Program<Message> for ConvergenceChart<'_> {
                     .with_width(1.0)
                     .with_color(Color { a: 0.45, ..muted }),
             );
-            frame.fill(&Path::circle(e_pt(active, st.delta_e_ev), 3.6), teal);
+            if let Some(energy) = st.delta_e_ev {
+                frame.fill(&Path::circle(e_pt(active, energy), 3.6), teal);
+            }
             if let Some(fv) = secondary_val(st) {
                 frame.fill(&Path::circle(f_pt(active, fv), 3.2), amber);
             }

@@ -498,6 +498,7 @@ fn reopening_a_studio_path_reuses_the_unsaved_tab() {
     let text = StudioDocument::from_studio(&salt).to_json_pretty().unwrap();
     std::fs::write(&path, &text).unwrap();
     app.open_studio3d_from_file(path, text.clone());
+    assert_eq!(app.tab.name(), "salt.rsk3d.json");
     let original = app.tab.id;
     let _ = app.studio3d_action(Action::SelectAtomFromList(0));
     let _ = app.studio3d_action(Action::NudgeSelected([0.25, 0., 0.]));
@@ -537,13 +538,17 @@ fn invalid_trajectory_geometry_preserves_the_open_document() {
     let studio = app.tab.studio3d.as_mut().unwrap();
     studio.compute_running = true;
     let before = studio.structure.clone();
-    let name = "broken.extxyz";
-    for (comment, atom) in [
-        ("", "H NaN 0 0"),
-        ("", "H 0 inf 0"),
-        ("", "H 0 0 -inf"),
-        ("Lattice=\"inf 0 0 0 5 0 0 0 5\"", "H 0 0 0"),
+    for (name, comment, atom) in [
+        ("broken.XYZ", "", "H NaN 0 0"),
+        ("broken.extxyz", "", "H 0 inf 0"),
+        ("broken.xyz", "", "H 0 0 -inf"),
         (
+            "broken.ExtXYZ",
+            "Lattice=\"inf 0 0 0 5 0 0 0 5\"",
+            "H 0 0 0",
+        ),
+        (
+            "broken.extxyz",
             "Properties=species:S:1:pos:R:3:forces:R:3",
             "H 0 0 0 1 NaN 0",
         ),
@@ -555,12 +560,33 @@ fn invalid_trajectory_geometry_preserves_the_open_document() {
         ));
         let studio = app.tab.studio3d.as_ref().unwrap();
         assert!(
-            studio.status.contains("frame 2"),
+            studio.status.contains("frame 2") && studio.status.contains(name),
             "{}: {comment} {atom}",
             studio.status
         );
         assert_eq!(studio.structure, before);
         assert!(studio.compute_running && studio.compute_result.is_none());
+    }
+}
+
+#[test]
+fn xyz_import_preserves_isotopes_in_single_frames_and_trajectories() {
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let frame = "2\nheavy water fragment\nD 0 0 0\n18O 0 0 0.97\n";
+    for (name, count) in [("heavy.XYZ", 2), ("heavy.extxyz", 1)] {
+        let _ = app.studio3d_action(Action::ImportedFile(
+            app.tab.id,
+            Ok(Some((name.into(), name.into(), frame.repeat(count)))),
+        ));
+        let studio = app.tab.studio3d.as_ref().unwrap();
+        assert_eq!(studio.structure.name, name, "{}", studio.status);
+        let out = studio.structure.to_qc_frame(0, 2).unwrap();
+        assert_eq!(out.isotopes, [2, 18]);
+        assert_eq!(
+            studio.compute_result.as_ref().map(|r| r.frames.len()),
+            (count > 1).then_some(count)
+        );
     }
 }
 
@@ -590,6 +616,28 @@ fn corrupt_studio_import_reports_to_the_originating_tab() {
             status.contains("Could not read") && status.contains(name),
             "{status}"
         );
+    }
+}
+
+#[test]
+fn trajectory_energy_difference_requires_both_measurements() {
+    for (first, next, expected) in [
+        ("", "energy=-12", None),
+        ("energy=-12", "", None),
+        ("", "", None),
+        ("energy=-12", "energy=-12", Some(0.)),
+        ("energy=-12", "energy=-13", Some(-1.)),
+    ] {
+        let text = format!(
+            "1\n{first}\nH 0 0 0\n1\n{next} Properties=species:S:1:pos:R:3:forces:R:3\nH 1 0 0 0 0 0.5\n"
+        );
+        let (_, frames) = Structure::parse_multiframe_xyz("step.xyz", &text)
+            .unwrap()
+            .unwrap();
+        assert_eq!(frames[1].delta_e_ev, expected);
+        assert_eq!(frames[1].energy_change_label(3) == "—", expected.is_none());
+        assert_eq!(frames[1].fmax_ev_a, Some(0.5));
+        assert_eq!(frames[1].energy_ev.is_some(), !next.is_empty());
     }
 }
 

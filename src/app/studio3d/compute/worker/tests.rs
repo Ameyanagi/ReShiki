@@ -53,7 +53,7 @@ fn mlip_worker_protocol_validates_frames_and_excludes_frozen_forces() {
     assert_eq!(res.frames.len(), 2);
     assert_eq!(res.frames[0].fmax_ev_a, Some(0.2));
     assert_eq!(res.frames[1].fmax_ev_a, Some(0.03));
-    assert_eq!(res.frames[1].delta_e_ev, -0.25);
+    assert_eq!(res.frames[1].delta_e_ev.unwrap(), -0.25);
 
     let drift = r#"{"energy_ev":-10,"positions_angstrom":[[0,0,2.1],[0,0,4]],"forces_ev_per_angstrom":[[0,0,0],[0,0,0]]}"#;
     for task in [ComputeTask::GeometryOpt, ComputeTask::MolecularDynamics] {

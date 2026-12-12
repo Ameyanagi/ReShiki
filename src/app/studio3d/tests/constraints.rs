@@ -103,7 +103,7 @@ fn local_preview_holds_internal_coordinates_on_every_frame() {
     let result = compute::run_local_calculation_cancellable(&structure, &config, None).unwrap();
     assert!(result.executed_backend.contains("Local Preview"));
     assert!(result.frames.len() > 1);
-    assert!(result.final_frame().unwrap().delta_e_ev < 0.0);
+    assert!(result.final_frame().unwrap().delta_e_ev.unwrap() < 0.0);
     for frame in &result.frames {
         assert_constraints_held(&structure, &frame.coords);
     }

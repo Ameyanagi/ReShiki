@@ -426,8 +426,8 @@ fn parse_worker_output(
 
         last_converged = wf.converged;
         frames.push(TrajectoryFrame {
-            energy_ev: wf.energy_ev,
-            delta_e_ev: wf.energy_ev - e0,
+            energy_ev: Some(wf.energy_ev),
+            delta_e_ev: Some(wf.energy_ev - e0),
             fmax_ev_a: Some(fmax),
             fmax_comp_ev_a: None,
             pressure: wf

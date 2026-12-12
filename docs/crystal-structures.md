@@ -178,17 +178,22 @@ If you switch tabs while Studio’s **Import** picker is open, the import
 keeps your current tab in front.
 
 Studio checks all frames of a multi-frame XYZ file before replacing the
-working structure. Keep the same atoms, isotopes and periodicity in each
-frame. Cell dimensions can change. Coordinates, lattice vectors, energies
-and forces must be finite when supplied.
+working structure. Both single frames and trajectories retain isotope
+labels such as `D`, `T` and `13C`. Keep the same atoms, isotopes and
+periodicity in each frame. Cell dimensions can change. Coordinates,
+lattice vectors, energies and forces must be finite when supplied.
+Studio shows ΔE only when both the first frame and the selected frame
+include an energy. Gaps in the plot indicate missing measurements.
 
 **Apply cell** keeps fractional positions, bond orders and the full
 precision of cell parameters you leave untouched. Applying the unchanged
 cell preserves the space group and running calculations. In Build,
 editing one Cartesian coordinate preserves the full precision of the
 other two. Replacing an element clears that atom’s isotope label. Editing
-crystal sites can break symmetry, so Studio uses P1 for the modified
-structure until you undo the edit. Reapplying the same bond order, wrapping a cell whose atoms
+crystal sites can break symmetry. Studio labels a modified bulk crystal
+P1 without redetermining its symmetry. Each applied trajectory frame is
+compared with the starting structure. A slab keeps its cut label as a
+record of how it was built. Reapplying the same bond order, wrapping a cell whose atoms
 are already inside or adding hydrogens to a saturated molecule keeps
 Redo, results and running calculations intact.
 
@@ -466,8 +471,9 @@ its import provenance.
 - **POSCAR:** VASP 4 files without an element line are refused. A single
   negative scale factor is the cell volume, and three factors scale x, y and
   z.
-- **Extended XYZ:** `pbc="F F F"` makes a molecule without a cell; a partly
-  periodic structure, such as a slab, is refused.
+- **Extended XYZ:** `pbc="F F F"` makes a molecule without a cell.
+  `pbc="T T T"` requires a valid lattice. A supplied lattice must contain
+  nine finite numbers. Partly periodic structures are refused.
 - A cell thinner than 0.5 Å across a face, a CIF with more than 192 distinct
   symmetry operators, or one whose sites times operators exceed 40,000, is
   refused.

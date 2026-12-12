@@ -542,7 +542,7 @@ pub(super) fn compute_page<'a>(
                     .size(11.5)
                     .style(muted_text),
                 Space::new().width(Length::Fill),
-                text(format!("{:+.3} eV", frame.delta_e_ev))
+                text(frame.energy_change_label(3))
                     .size(12)
                     .font(Font::MONOSPACE),
             ],
@@ -632,7 +632,14 @@ pub(super) fn compute_page<'a>(
             ]);
         }
 
-        if res.task != ComputeTask::Frequencies || max_frame > 0 {
+        if (res.task != ComputeTask::Frequencies || max_frame > 0)
+            && res.frames.iter().any(|f| {
+                f.delta_e_ev.is_some()
+                    || res.frame_criterion(f).is_some()
+                    || f.temperature_k.is_some()
+                    || f.stress_max_gpa.is_some()
+            })
+        {
             res_col = res_col.push(
                 canvas(ConvergenceChart { result: res })
                     .width(Length::Fill)

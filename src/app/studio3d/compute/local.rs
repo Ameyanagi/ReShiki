@@ -407,8 +407,8 @@ pub(in super::super) fn run_local_calculation_cancellable(
     let mut fmax = forces.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
 
     let mut frames = vec![TrajectoryFrame {
-        energy_ev: energy,
-        delta_e_ev: 0.0,
+        energy_ev: Some(energy),
+        delta_e_ev: Some(0.0),
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
         pressure: local_pressure(&work, virial, is_slab, config.task),
@@ -472,8 +472,8 @@ pub(in super::super) fn run_local_calculation_cancellable(
                 break;
             }
             frames.push(TrajectoryFrame {
-                energy_ev: energy,
-                delta_e_ev: energy - e0,
+                energy_ev: Some(energy),
+                delta_e_ev: Some(energy - e0),
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
                 pressure: local_pressure(&work, virial, is_slab, config.task),
@@ -548,8 +548,8 @@ pub(in super::super) async fn run_local_calculation_async(
     let mut fmax = forces.iter().map(|f| len3(*f)).fold(0.0_f64, f64::max);
 
     let mut frames = vec![TrajectoryFrame {
-        energy_ev: energy,
-        delta_e_ev: 0.0,
+        energy_ev: Some(energy),
+        delta_e_ev: Some(0.0),
         fmax_ev_a: Some(fmax),
         fmax_comp_ev_a: None,
         pressure: local_pressure(&work, virial, is_slab, config.task),
@@ -610,8 +610,8 @@ pub(in super::super) async fn run_local_calculation_async(
                 break;
             }
             frames.push(TrajectoryFrame {
-                energy_ev: energy,
-                delta_e_ev: energy - e0,
+                energy_ev: Some(energy),
+                delta_e_ev: Some(energy - e0),
                 fmax_ev_a: Some(fmax),
                 fmax_comp_ev_a: None,
                 pressure: local_pressure(&work, virial, is_slab, config.task),

@@ -134,13 +134,19 @@ impl App {
             }
             return;
         }
-        let Ok(doc) = StudioDocument::from_json(&text) else {
-            self.status = format!("Could not read 3D Studio document {}", path.display());
-            if let Some(studio) = &mut self.tab.studio3d {
-                studio.status.clone_from(&self.status);
+        let doc = match StudioDocument::from_json(&text) {
+            Ok(doc) => doc,
+            Err(err) => {
+                self.status = format!(
+                    "Could not read 3D Studio document {}: {err}",
+                    path.display()
+                );
+                if let Some(studio) = &mut self.tab.studio3d {
+                    studio.status.clone_from(&self.status);
+                }
+                self.error = true;
+                return;
             }
-            self.error = true;
-            return;
         };
         let mut studio = Studio::new(None, doc.structure, None, None, doc.repeat);
         studio.copy_opacity = doc.copy_opacity;
@@ -226,11 +232,12 @@ impl App {
                 app.open_studio3d_from_file(path, text);
                 return;
             }
-            let trajectory = if name.ends_with(".xyz") || name.ends_with(".extxyz") {
+            let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
+            let trajectory = if format == "xyz" {
                 match Structure::parse_multiframe_xyz(&name, &text) {
                     Ok(path) => path,
                     Err(err) => {
-                        studio.status = err;
+                        studio.status = format!("Could not parse {name}: {err}");
                         return;
                     }
                 }
@@ -240,7 +247,6 @@ impl App {
             let (structure, frames) = if let Some((s, frames)) = trajectory {
                 (s, Some(frames))
             } else {
-                let format = reshiki::crystal::format_of(&name).unwrap_or("xyz");
                 let (doc, warnings) = match reshiki::crystal::read(format, &text) {
                     Ok(parsed) => parsed,
                     Err(err) => {

@@ -644,11 +644,11 @@ pub(super) enum Pressure {
 /// Complete immutable snapshot of one optimization step (coordinates + cell + forces + scalars).
 #[derive(Debug, Clone)]
 pub(super) struct TrajectoryFrame {
-    /// Physical energy (eV) from the engine (zero fabricated offsets).
+    /// Physical energy (eV), when reported by the engine or input file.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub energy_ev: f64,
-    /// Change in energy relative to step 0 (eV).
-    pub delta_e_ev: f64,
+    pub energy_ev: Option<f64>,
+    /// Change in energy (eV) when this step and step zero both report energy.
+    pub delta_e_ev: Option<f64>,
     /// Measured maximum atomic force norm `max_i ||F_i||` (eV/Å) on movable atoms (all atoms for full-molecule frequencies).
     pub fmax_ev_a: Option<f64>,
     /// Measured maximum Cartesian force component `max_{i,α} |F_{i,α}|` (eV/Å), matching `reshiki-optimize`.
@@ -663,6 +663,13 @@ pub(super) struct TrajectoryFrame {
     pub coords: Vec<[f64; 3]>,
     pub cell: Option<Lattice>,
     pub forces: Vec<[f64; 3]>,
+}
+
+impl TrajectoryFrame {
+    pub(super) fn energy_change_label(&self, precision: usize) -> String {
+        self.delta_e_ev
+            .map_or_else(|| "—".into(), |v| format!("{v:+.precision$} eV"))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -839,8 +846,8 @@ pub(super) fn run_native_forcefield(
             fmax0 = Some(max_f0);
         }
         frames.push(TrajectoryFrame {
-            energy_ev: e0,
-            delta_e_ev: 0.0,
+            energy_ev: Some(e0),
+            delta_e_ev: Some(0.0),
             fmax_ev_a: fmax0,
             fmax_comp_ev_a: None,
             pressure: None,
@@ -855,8 +862,8 @@ pub(super) fn run_native_forcefield(
             forces: if fmax0.is_some() { f0 } else { Vec::new() },
         });
         frames.push(TrajectoryFrame {
-            energy_ev: e_end,
-            delta_e_ev: e_end - e0,
+            energy_ev: Some(e_end),
+            delta_e_ev: Some(e_end - e0),
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
             pressure: None,
@@ -876,8 +883,8 @@ pub(super) fn run_native_forcefield(
         });
     } else {
         frames.push(TrajectoryFrame {
-            energy_ev: e_end,
-            delta_e_ev: 0.0,
+            energy_ev: Some(e_end),
+            delta_e_ev: Some(0.0),
             fmax_ev_a: fmax_end,
             fmax_comp_ev_a: None,
             pressure: None,
@@ -1045,11 +1052,14 @@ fn validate_clean_frame(
     if final_f.coords.len() != original.atoms.len() {
         return Err("engine returned mismatched atom count".into());
     }
-    if !final_f.delta_e_ev.is_finite() {
+    let delta = final_f
+        .delta_e_ev
+        .ok_or("engine returned no energy change")?;
+    if !delta.is_finite() {
         return Err("engine returned non-finite energy".into());
     }
-    if final_f.delta_e_ev > 1e-3 {
-        return Err(format!("energy increased ({:+.3} eV)", final_f.delta_e_ev));
+    if delta > 1e-3 {
+        return Err(format!("energy increased ({delta:+.3} eV)"));
     }
     let mut out = Vec::with_capacity(original.atoms.len());
     for (atom, &xyz) in original.atoms.iter().zip(final_f.coords.iter()) {
@@ -1067,7 +1077,7 @@ fn validate_clean_frame(
             out.push(xyz);
         }
     }
-    Ok((out, final_f.delta_e_ev))
+    Ok((out, delta))
 }
 
 /// Async MLIP-first Clean cascade:
@@ -1381,7 +1391,7 @@ pub(super) fn quick_clean_geometry(structure: &mut Structure) -> Result<String, 
                 return Ok(format!(
                     "Cleaned with {} (ΔE {:+.2} eV)",
                     ff.label(),
-                    final_f.delta_e_ev
+                    final_f.delta_e_ev.unwrap()
                 ));
             }
         }
@@ -1402,7 +1412,7 @@ pub(super) fn quick_clean_geometry(structure: &mut Structure) -> Result<String, 
         }
         Ok(format!(
             "Cleaned geometry (ΔE {:+.2} eV)",
-            final_f.delta_e_ev
+            final_f.delta_e_ev.unwrap()
         ))
     } else {
         Err("Geometry cleanup produced no frames".into())
@@ -1494,8 +1504,8 @@ pub(super) fn run_native_worker(
             .frames
             .into_iter()
             .map(|f| TrajectoryFrame {
-                energy_ev: f.energy_ev,
-                delta_e_ev: f.energy_ev - e0_ev,
+                energy_ev: Some(f.energy_ev),
+                delta_e_ev: Some(f.energy_ev - e0_ev),
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
                 fmax_comp_ev_a: None,
                 pressure: Some(Pressure::CellGpa(f.pressure_gpa)),
@@ -1555,8 +1565,8 @@ pub(super) fn run_native_worker(
             .frames
             .into_iter()
             .map(|f| TrajectoryFrame {
-                energy_ev: f.potential_ev,
-                delta_e_ev: f.potential_ev - e0_ev,
+                energy_ev: Some(f.potential_ev),
+                delta_e_ev: Some(f.potential_ev - e0_ev),
                 fmax_ev_a: Some(f.fmax_ev_per_ang),
                 fmax_comp_ev_a: None,
                 pressure: f.pressure_gpa.map(Pressure::CellGpa),
@@ -1645,8 +1655,8 @@ pub(super) fn run_native_worker(
                 (Vec::new(), None)
             };
             frames.push(TrajectoryFrame {
-                energy_ev: e_ev,
-                delta_e_ev: e_ev - e0_ev,
+                energy_ev: Some(e_ev),
+                delta_e_ev: Some(e_ev - e0_ev),
                 fmax_ev_a: fmax,
                 fmax_comp_ev_a: opt_proj_comp,
                 pressure: if is_last { final_pressure } else { None },
@@ -1669,8 +1679,8 @@ pub(super) fn run_native_worker(
             positions
         };
         frames.push(TrajectoryFrame {
-            energy_ev: e_ev,
-            delta_e_ev: 0.0,
+            energy_ev: Some(e_ev),
+            delta_e_ev: Some(0.0),
             fmax_ev_a: final_fmax,
             fmax_comp_ev_a: None,
             pressure: final_pressure,

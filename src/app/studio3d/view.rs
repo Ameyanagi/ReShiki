@@ -87,16 +87,13 @@ fn context_bar(studio: &Studio) -> Element<'_, Action> {
                 .unwrap_or(&res.executed_backend);
             format!("{short} #{}", res.active_frame)
         };
+        let energy = frame.energy_change_label(2);
         let label = match res.frame_criterion(frame) {
-            Some(fm) if res.uses_projected_force() => format!(
-                "{engine_short}: ΔE {:+.2} eV · |Fα| {fm:.3} eV/Å",
-                frame.delta_e_ev
-            ),
-            Some(fm) => format!(
-                "{engine_short}: ΔE {:+.2} eV · {fm:.3} eV/Å",
-                frame.delta_e_ev
-            ),
-            None => format!("{engine_short}: ΔE {:+.2} eV", frame.delta_e_ev),
+            Some(fm) if res.uses_projected_force() => {
+                format!("{engine_short}: ΔE {energy} · |Fα| {fm:.3} eV/Å")
+            }
+            Some(fm) => format!("{engine_short}: ΔE {energy} · {fm:.3} eV/Å"),
+            None => format!("{engine_short}: ΔE {energy}"),
         };
         let badge_style = if res.converged && !res.non_stationary_frequencies() {
             neutral_pill_surface

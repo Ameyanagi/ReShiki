@@ -347,7 +347,11 @@ impl DocumentTab {
     /// The file name, or the name of an unsaved drawing.
     pub(super) fn name(&self) -> String {
         if let Some(studio) = &self.studio3d {
-            return studio.title_name().to_owned();
+            return studio
+                .saved_path()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| studio.title_name().to_owned());
         }
         self.path
             .as_ref()

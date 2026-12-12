@@ -1783,7 +1783,7 @@ impl Structure {
             s.atoms.push(site);
         }
         s.detect_bonds();
-        let e0 = first.energy.unwrap_or(0.);
+        let e0 = first.energy;
         let traj = path
             .frames
             .into_iter()
@@ -1792,10 +1792,9 @@ impl Structure {
                 let cell = frame.lattice.map(|vectors| Lattice { vectors });
                 let forces = frame.forces;
                 let fmax_ev_a = forces.iter().copied().map(len3).reduce(f64::max);
-                let energy = frame.energy.unwrap_or(e0);
                 super::compute::TrajectoryFrame {
-                    energy_ev: energy,
-                    delta_e_ev: energy - e0,
+                    energy_ev: frame.energy,
+                    delta_e_ev: frame.energy.zip(e0).map(|(energy, start)| energy - start),
                     fmax_ev_a,
                     fmax_comp_ev_a: None,
                     pressure: None,

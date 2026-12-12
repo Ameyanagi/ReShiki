@@ -47,8 +47,8 @@ fn imported_boundary_spring_matches_direct_forces_and_local_relaxation() {
     let start = &periodic.frames[0];
     assert!(start.fmax_ev_a.unwrap() > 0.1);
     assert!(periodic.frames.len() > 1);
-    assert!(periodic.frames.last().unwrap().energy_ev < start.energy_ev);
-    assert!((start.energy_ev - reference.frames[0].energy_ev).abs() < 1e-10);
+    assert!(periodic.frames.last().unwrap().energy_ev.unwrap() < start.energy_ev.unwrap());
+    assert!((start.energy_ev.unwrap() - reference.frames[0].energy_ev.unwrap()).abs() < 1e-10);
     for (actual, expected) in start
         .forces
         .iter()
@@ -148,7 +148,9 @@ fn tilted_slab_pressure_matches_the_energy_derivative_at_fixed_vacuum() {
             task: ComputeTask::SinglePoint,
             ..Default::default()
         };
-        run_local_calculation(&strained, &sp).frames[0].energy_ev
+        run_local_calculation(&strained, &sp).frames[0]
+            .energy_ev
+            .unwrap()
     };
     let h = 1e-5;
     let slope = (strain_energy(h) - strain_energy(-h)) / (2. * h);
@@ -273,7 +275,7 @@ fn wrapping_an_asymmetric_chain_keeps_both_neighbors_and_the_same_forces() {
     let after = run_local_calculation(&wrapped, &config);
     let a = &before.frames[0];
     let b = &after.frames[0];
-    assert!((a.energy_ev - b.energy_ev).abs() < 1e-10);
+    assert!((a.energy_ev.unwrap() - b.energy_ev.unwrap()).abs() < 1e-10);
     assert!(a.fmax_ev_a.unwrap() > 0.1);
     for (f, g) in a.forces.iter().flatten().zip(b.forces.iter().flatten()) {
         assert!((f - g).abs() < 1e-10);
@@ -282,7 +284,7 @@ fn wrapping_an_asymmetric_chain_keeps_both_neighbors_and_the_same_forces() {
         chain.bake_supercell([2, 1, 1]).unwrap();
         assert_eq!(chain.total_bond_count(), 4);
         let baked = run_local_calculation(chain, &config);
-        assert!((baked.frames[0].energy_ev - 2. * a.energy_ev).abs() < 1e-10);
+        assert!((baked.frames[0].energy_ev.unwrap() - 2. * a.energy_ev.unwrap()).abs() < 1e-10);
     }
 }
 
@@ -302,19 +304,27 @@ fn opposite_images_cancel_forces_but_both_contribute_to_strain_energy() {
     let preview = run_local_calculation(&inferred, &config);
     assert!(inferred.crossings.is_none());
     assert_eq!(preview.frames[0].forces, both.frames[0].forces);
-    assert_eq!(preview.frames[0].energy_ev, both.frames[0].energy_ev);
+    assert_eq!(
+        preview.frames[0].energy_ev.unwrap(),
+        both.frames[0].energy_ev.unwrap()
+    );
     let mut duplicate = inferred.clone();
     assert_eq!(duplicate.duplicate_atoms(&[0, 1], [0., 4., 0.]), [2, 3]);
     assert_eq!(duplicate.bonds.len(), 2);
     assert_eq!(duplicate.crossings.unwrap().len(), 2);
     inferred.bake_supercell([2, 1, 1]).unwrap();
     let baked = run_local_calculation(&inferred, &config);
-    assert!((baked.frames[0].energy_ev - 2. * preview.frames[0].energy_ev).abs() < 1e-7);
+    assert!(
+        (baked.frames[0].energy_ev.unwrap() - 2. * preview.frames[0].energy_ev.unwrap()).abs()
+            < 1e-7
+    );
     s.crossings.as_mut().unwrap().clear();
     let single = run_local_calculation(&s, &config);
     assert!(both.frames[0].fmax_ev_a.unwrap() < 1e-5);
     assert!(single.frames[0].fmax_ev_a.unwrap() > 0.1);
-    assert!((both.frames[0].energy_ev - 2. * single.frames[0].energy_ev).abs() < 1e-6);
+    assert!(
+        (both.frames[0].energy_ev.unwrap() - 2. * single.frames[0].energy_ev.unwrap()).abs() < 1e-6
+    );
 }
 
 #[test]

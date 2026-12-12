@@ -207,21 +207,21 @@ fn local_optimizer_is_monotonic_read_only_and_converges_slab() {
     );
     assert!(res.frames.len() >= 2);
     // Pure physical strain energy < 5 eV with monotonically non-increasing ΔE.
-    assert!(res.frames[0].energy_ev >= 0.0 && res.frames[0].energy_ev < 5.0);
-    assert!((res.frames[0].delta_e_ev).abs() < 1e-12);
+    assert!(res.frames[0].energy_ev.unwrap() >= 0.0 && res.frames[0].energy_ev.unwrap() < 5.0);
+    assert!((res.frames[0].delta_e_ev.unwrap()).abs() < 1e-12);
     for pair in res.frames.windows(2) {
         assert!(
-            pair[1].delta_e_ev <= pair[0].delta_e_ev + 1e-9,
+            pair[1].delta_e_ev.unwrap() <= pair[0].delta_e_ev.unwrap() + 1e-9,
             "ΔE rose: {} -> {}",
-            pair[0].delta_e_ev,
-            pair[1].delta_e_ev
+            pair[0].delta_e_ev.unwrap(),
+            pair[1].delta_e_ev.unwrap()
         );
     }
     assert!(
         res.converged,
         "Pt(111)+CO preview should converge (steps={}, dE_end={:.4}, f0={:.3}, f_end={:.3})",
         res.frames.len() - 1,
-        res.frames.last().map_or(0.0, |f| f.delta_e_ev),
+        res.frames.last().map_or(0.0, |f| f.delta_e_ev.unwrap()),
         res.frames.first().and_then(|f| f.fmax_ev_a).unwrap_or(0.0),
         res.frames.last().and_then(|f| f.fmax_ev_a).unwrap_or(0.0),
     );
@@ -1450,7 +1450,7 @@ fn native_forcefield_clean_gaussview_and_materials_tools_work() {
     };
     let ff_res = run_native_forcefield(&eth, &cfg).expect("native MMFF94s");
     assert!(ff_res.executed_backend.contains("Native MMFF94s"));
-    assert!(ff_res.final_frame().unwrap().delta_e_ev < 0.0);
+    assert!(ff_res.final_frame().unwrap().delta_e_ev.unwrap() < 0.0);
     let p0 = ff_res.final_frame().unwrap().coords[0];
     assert!(super::structure::len3(super::structure::sub3(p0, frozen_pos)) < 1e-6);
 
@@ -1674,7 +1674,7 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
         .expect("traj frames");
     assert_eq!(ts.atoms.len(), 2);
     assert_eq!(frames.len(), 2);
-    assert!((frames[1].delta_e_ev - (-0.4)).abs() < 1e-6);
+    assert!((frames[1].delta_e_ev.unwrap() - (-0.4)).abs() < 1e-6);
 }
 
 #[test]
@@ -2367,7 +2367,12 @@ fn relaxed_scan_records_each_increment_and_holds_other_constraints() {
             (structure.distance_between(frame.coords[0], frame.coords[2]) - held_length).abs()
                 < 1e-6
         );
-        assert!((frame.delta_e_ev - (frame.energy_ev - result.frames[0].energy_ev)).abs() < 1e-12);
+        assert!(
+            (frame.delta_e_ev.unwrap()
+                - (frame.energy_ev.unwrap() - result.frames[0].energy_ev.unwrap()))
+            .abs()
+                < 1e-12
+        );
     }
     flag.store(true, std::sync::atomic::Ordering::Relaxed);
     assert_eq!(
@@ -2543,8 +2548,8 @@ fn materials3d_studio_actions_reduce_sites_interface_and_kabsch_align() {
             .collect();
         let forces1: Vec<[f64; 3]> = vec![[0.0, 1.0, 0.0]; coords0.len()];
         let make_frame = |coords, forces| super::compute::TrajectoryFrame {
-            energy_ev: 0.0,
-            delta_e_ev: 0.0,
+            energy_ev: Some(0.0),
+            delta_e_ev: Some(0.0),
             fmax_ev_a: Some(0.01),
             fmax_comp_ev_a: None,
             pressure: None,
