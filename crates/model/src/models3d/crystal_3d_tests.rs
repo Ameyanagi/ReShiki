@@ -34,6 +34,7 @@ fn salt() -> Document {
                 a: a.id,
                 b: b.id,
                 image,
+                order: 1,
             });
         }
     }
@@ -246,6 +247,7 @@ fn perovskite_has_titanium_on_eight_corners_and_oxygen_on_twelve_edges() {
             a: atoms[0].id,
             b: oxygen.id,
             image,
+            order: 1,
         });
     }
     let model = Model3d::new(&doc, atoms, vec![], ForceField::default()).with_cell(

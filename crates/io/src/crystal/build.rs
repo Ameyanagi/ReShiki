@@ -476,18 +476,20 @@ pub(super) fn document(structure: Structure) -> Result<Document, Error> {
                     a,
                     b,
                     image: l.image.map(narrow),
+                    order: 1,
                 }
             } else {
                 Crossing {
                     a: b,
                     b: a,
                     image: l.image.map(|v| narrow(-v)),
+                    order: 1,
                 }
             })
         })
         .collect();
     let mut seen = HashSet::new();
-    crossing.retain(|c| seen.insert(*c));
+    crossing.retain(|c| seen.insert((c.a, c.b, c.image)));
     let narrow_xyz = |p: V3| p.map(|v| v as f32);
     let placed: Vec<Placed> = ids
         .iter()

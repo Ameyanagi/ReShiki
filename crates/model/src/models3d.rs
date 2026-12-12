@@ -1849,6 +1849,7 @@ fn placement_bounds(
 }
 
 /// The document version a drawing's models need: none without models,
+/// [`crate::document::CROSSING_BOND_ORDERS`] for double or triple bonds between cells,
 /// [`crate::document::ENCOUNTER_COMPLEXES`] for a 2→2 search's encounter
 /// complex, [`crate::document::COMPUTED_ESP`] for computed ESP surfaces,
 /// [`crate::document::CUBE_SURFACES`] for sampled cube fields,
@@ -1857,6 +1858,9 @@ fn placement_bounds(
 /// [`crate::document::CRYSTALS`] for imported cells or sites, else
 /// [`crate::document::MODELS_3D`].
 pub fn required_version(models: &[Model3d]) -> Option<u32> {
+    if crystal::needs_crossing_orders(models) {
+        return Some(crate::document::CROSSING_BOND_ORDERS);
+    }
     if models.iter().any(|model| model.encounter.is_some()) {
         return Some(crate::document::ENCOUNTER_COMPLEXES);
     }
@@ -2217,6 +2221,14 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         return Err(format!(
             "Crystal structures need document version {} or later",
             crate::document::CRYSTALS
+        ));
+    }
+    if doc.version < crate::document::CROSSING_BOND_ORDERS
+        && crystal::needs_crossing_orders(&doc.models)
+    {
+        return Err(format!(
+            "Double and triple bonds between cells need document version {} or later",
+            crate::document::CROSSING_BOND_ORDERS
         ));
     }
     if doc.version < crate::document::ORTEP && doc.models.iter().any(Model3d::needs_ortep) {
@@ -5494,22 +5506,27 @@ fn ghosts(
     }
     for (a, b, source) in site_bonds(doc, model, sites) {
         let (a, b) = (a as u64 + 1, b as u64 + 1);
-        let mut bond = source
-            .cloned()
-            .unwrap_or_else(|| Bond::plain(a, b, 1, "plain"));
+        let mut bond = match source {
+            SiteBond::Drawing(bond) => bond.clone(),
+            SiteBond::Crossing(order) => Bond::plain(a, b, order, "plain"),
+        };
         (bond.a, bond.b) = (a, b);
         ghost.bonds.push(bond);
     }
     (!ghost.atoms.is_empty()).then_some((ghost, index))
 }
 
-/// Bonds within and between the shown cells, with their source drawing bond
-/// when present. Both renderers use the same copy topology.
+enum SiteBond<'a> {
+    Drawing(&'a Bond),
+    Crossing(u8),
+}
+
+/// Bonds within and between the shown cells. Both renderers use the same copy topology.
 fn site_bonds<'a>(
     doc: &'a Document,
     model: &Model3d,
     sites: &[(u64, [i32; 3])],
-) -> Vec<(usize, usize, Option<&'a Bond>)> {
+) -> Vec<(usize, usize, SiteBond<'a>)> {
     let index: HashMap<_, _> = sites
         .iter()
         .enumerate()
@@ -5523,13 +5540,13 @@ fn site_bonds<'a>(
     for c in cells {
         for bond in doc.bonds.iter().filter(|b| ids.contains(&b.a)) {
             if let (Some(&a), Some(&b)) = (index.get(&(bond.a, c)), index.get(&(bond.b, c))) {
-                out.push((a, b, Some(bond)));
+                out.push((a, b, SiteBond::Drawing(bond)));
             }
         }
         for x in model.cell.iter().flat_map(|cell| &cell.crossing) {
             let to = zip3(c, x.image.map(i32::from), |c, i| c + i);
             if let (Some(&a), Some(&b)) = (index.get(&(x.a, c)), index.get(&(x.b, to))) {
-                out.push((a, b, None));
+                out.push((a, b, SiteBond::Crossing(x.order)));
             }
         }
     }

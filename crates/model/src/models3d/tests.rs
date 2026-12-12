@@ -3604,6 +3604,7 @@ fn crystal() -> (Document, [u64; 2]) {
             a: na,
             b: cl,
             image: [-1, -1, -1],
+            order: 1,
         }],
     };
     let sites = vec![Site {
@@ -3759,6 +3760,72 @@ fn the_frame_holds_the_cell_corners() {
             "{p:?}"
         );
     }
+}
+
+#[test]
+fn crossing_bond_orders_round_trip_and_require_their_version() {
+    use crate::document::{CROSSING_BOND_ORDERS, SEPARATED_REACTANTS};
+
+    let (mut doc, _) = crystal();
+    let single_version = doc.file_version();
+    assert!(single_version < CROSSING_BOND_ORDERS);
+    let legacy = doc.file_json().unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+    assert!(
+        json["models"][0]["cell"]["crossing"][0]
+            .get("order")
+            .is_none()
+    );
+    assert_eq!(Document::from_json(&legacy).unwrap().models, doc.models);
+
+    for order in [2, 3] {
+        doc.models[0].cell.as_mut().unwrap().crossing[0].order = order;
+        doc.version = SEPARATED_REACTANTS;
+        assert!(validate(&doc).unwrap_err().contains("version 60"));
+        require_version(&mut doc);
+        assert_eq!(doc.version, CROSSING_BOND_ORDERS);
+        assert_eq!(doc.file_version(), CROSSING_BOND_ORDERS);
+        let read = Document::from_json(&doc.file_json().unwrap()).unwrap();
+        assert_eq!(read.models, doc.models);
+    }
+    doc.models[0].cell.as_mut().unwrap().crossing[0].order = 1;
+    assert_eq!(doc.file_version(), single_version);
+}
+
+#[test]
+fn crossing_bond_orders_survive_drawing_repeated_cells() {
+    let (mut doc, _) = crystal();
+    doc.models[0].cell.as_mut().unwrap().crossing[0].order = 2;
+    let model = &doc.models[0];
+    let cell = model.cell.as_ref().unwrap();
+    let fit = Flat::fit(&doc, model).unwrap();
+    let sites = shown_sites(&doc, model);
+    let (copies, _) = ghosts(&doc, model, cell, &fit, &sites).unwrap();
+    assert_eq!(copies.bonds.len(), 1);
+    assert_eq!(copies.bonds[0].order, 2);
+}
+
+#[test]
+fn crossing_bonds_reject_invalid_orders_and_duplicate_edges() {
+    let (mut doc, _) = crystal();
+    doc.require_version(crate::document::CROSSING_BOND_ORDERS);
+    for order in [0, 4] {
+        doc.models[0].cell.as_mut().unwrap().crossing[0].order = order;
+        assert!(validate(&doc).is_err());
+    }
+
+    let bonds = &mut doc.models[0].cell.as_mut().unwrap().crossing;
+    bonds[0].order = 1;
+    let first = bonds[0];
+    bonds.push(Crossing { order: 2, ..first });
+    assert!(validate(&doc).is_err());
+    doc.models[0].cell.as_mut().unwrap().crossing[1] = Crossing {
+        a: first.b,
+        b: first.a,
+        image: first.image.map(|v| -v),
+        order: 3,
+    };
+    assert!(validate(&doc).is_err());
 }
 
 #[test]

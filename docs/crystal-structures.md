@@ -217,6 +217,11 @@ Everything else in the file —
 bibliography, reflections, other data blocks, other XYZ properties or PDB
 records — is read past and not kept, so a saved drawing stays small.
 
+Studio keeps the order of a bond when its endpoints move between cells.
+Double and triple bonds that cross a unit-cell boundary require document
+version 60 so older editors cannot silently turn them into single bonds.
+Single boundary bonds still use the original file representation.
+
 Saved drawings use document version 30 or later, which retains distance-derived
 bond provenance even after the cell is removed. Atom labels on a model, and plain XYZ models
 without a unit cell or site records, require version 33 or later.

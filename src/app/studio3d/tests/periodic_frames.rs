@@ -13,6 +13,7 @@ fn boundary_pair(x: f32, y: f32) -> Structure {
     let cell = Lattice::from_parameters(10., 10., 10., 90., 90., 90.)
         .unwrap()
         .to_cell(vec![Crossing {
+            order: 1,
             a: atoms[0].id,
             b: atoms[1].id,
             image: [-1, 0, 0],
@@ -31,7 +32,7 @@ fn imported_boundary_spring_matches_direct_forces_and_local_relaxation() {
     let s = boundary_pair(0.7, 9.3);
     assert!(s.bonds.is_empty());
     let mut direct = s.clone();
-    direct.crossings.clear();
+    direct.crossings.as_mut().unwrap().clear();
     direct.atoms[1].xyz[0] -= 10.;
     direct.set_bond_order(0, 1, 1);
     let config = ComputeConfig {
@@ -65,7 +66,7 @@ fn opposite_images_cancel_forces_but_both_contribute_to_strain_energy() {
         ..Default::default()
     };
     let both = run_local_calculation(&s, &config);
-    s.crossings.clear();
+    s.crossings.as_mut().unwrap().clear();
     let single = run_local_calculation(&s, &config);
     assert!(both.frames[0].fmax_ev_a.unwrap() < 1e-5);
     assert!(single.frames[0].fmax_ev_a.unwrap() > 0.1);
@@ -101,7 +102,7 @@ fn wrapped_preview_apply_revert_and_drawing_use_the_same_short_bond() {
     studio.compute_source_state_id = Some(studio.geometry_state_id);
     let _ = app.studio3d_action(Action::ApplyTrajectoryFrame);
     let applied = &app.tab.studio3d.as_ref().unwrap().structure;
-    assert!(applied.crossings.is_empty());
+    assert!(applied.crossings.as_ref().unwrap().is_empty());
     assert_eq!(applied.bonds.len(), 1);
     assert!((applied.measure_distance(0, 1).unwrap() - 1.4).abs() < 1e-5);
     let _ = app.studio3d_action(Action::ScrubTrajectory(0));
@@ -122,12 +123,14 @@ fn wrapped_preview_apply_revert_and_drawing_use_the_same_short_bond() {
 #[test]
 fn strained_frame_translates_each_image_and_preserves_self_neighbors() {
     let mut s = boundary_pair(1.4, 9.99);
-    s.crossings.push(ImageBond {
+    s.crossings.as_mut().unwrap().push(ImageBond {
+        order: 1,
         a: 0,
         b: 1,
         image: [-1, 1, 0],
     });
-    s.crossings.push(ImageBond {
+    s.crossings.as_mut().unwrap().push(ImageBond {
+        order: 1,
         a: 1,
         b: 1,
         image: [0, 1, 0],
@@ -141,9 +144,9 @@ fn strained_frame_translates_each_image_and_preserves_self_neighbors() {
     assert_eq!(images[1].image, [0, 1, 0]);
     s.apply_frame(&coords, Some(cell));
     assert_eq!(s.bonds.len(), 1);
-    assert_eq!(s.crossings.len(), 2);
-    assert_eq!(s.crossings[0].image, [0, 1, 0]);
-    assert_eq!(s.crossings[1].image, [0, 1, 0]);
+    assert_eq!(s.crossings.as_ref().unwrap().len(), 2);
+    assert_eq!(s.crossings.as_ref().unwrap()[0].image, [0, 1, 0]);
+    assert_eq!(s.crossings.as_ref().unwrap()[1].image, [0, 1, 0]);
 }
 
 #[test]
@@ -151,7 +154,148 @@ fn drifting_pair_stays_together_when_only_one_atom_moves_over_half_a_cell() {
     let mut s = boundary_pair(0.7, 9.3);
     // The two sites move +5.1 and +4.9 Å respectively. Only the second wraps.
     s.apply_frame(&[[5.8, 0., 0.], [4.2, 0., 0.]], None);
-    assert!(s.crossings.is_empty());
+    assert!(s.crossings.as_ref().unwrap().is_empty());
     assert_eq!(s.bonds.len(), 1);
     assert!((s.measure_distance(0, 1).unwrap() - 1.6).abs() < 1e-9);
+}
+
+#[test]
+fn new_bonds_use_the_nearest_copy_even_in_an_imported_network() {
+    use super::super::structure::AdsorbateKind;
+    let mut s = boundary_pair(0.7, 9.3);
+    let a = s.add_atom("C", [0.7, 4., 0.], None);
+    let b = s.add_atom("C", [9.3, 4., 0.], None);
+    assert_eq!(s.cycle_bond_order(b, a), 1);
+    let config = ComputeConfig {
+        task: ComputeTask::SinglePoint,
+        ..Default::default()
+    };
+    let calc = run_local_calculation(&s, &config);
+    let frame = &calc.frames[0];
+    assert!((frame.forces[0][0] - frame.forces[a][0]).abs() < 1e-5);
+    assert!(frame.forces[a][0].abs() < 2.);
+    assert_eq!(s.cycle_bond_order(a, b), 2);
+    s.set_bond_order(b, a, 3);
+    let images = s.crossings.as_ref().unwrap();
+    assert!(s.bonds.is_empty());
+    assert_eq!(images.len(), 2);
+    assert_eq!(
+        images[1],
+        ImageBond {
+            a,
+            b,
+            image: [-1, 0, 0],
+            order: 3
+        }
+    );
+    s.remove_bond(b, a);
+    assert_eq!(s.crossings.as_ref().unwrap().len(), 1);
+
+    let pt = s.add_atom("Pt", [9.8, 7., 0.], None);
+    let adsorbate = s
+        .place_adsorbate_at_position([0.2, 7., 1.8], [0., 0., 1.], AdsorbateKind::Co, 0.)
+        .unwrap();
+    assert!(s.crossings.as_ref().unwrap().contains(&ImageBond {
+        a: pt,
+        b: adsorbate[0],
+        image: [1, 0, 0],
+        order: 1
+    }));
+    assert!(
+        s.bonds
+            .iter()
+            .any(|edge| edge.connects(adsorbate[0], adsorbate[1]) && edge.order == 3)
+    );
+}
+
+#[test]
+fn legacy_studio_images_default_to_single_and_count_each_bond_once() {
+    use super::{Studio, StudioDocument};
+    let studio = Studio::new(None, boundary_pair(0.7, 9.3), None, None, [1; 3]);
+    let mut doc = serde_json::to_value(StudioDocument::from_studio(&studio)).unwrap();
+    doc["structure"]["crossings"] = serde_json::json!([
+        {"a": 0, "b": 1, "image": [-1, 0, 0]},
+        {"a": 1, "b": 0, "image": [1, 0, 0]}
+    ]);
+    let restored = StudioDocument::from_json(&doc.to_string())
+        .unwrap()
+        .structure;
+    assert_eq!(restored.total_bond_count(), 1);
+    assert_eq!(restored.bond_order_sum(0), 1);
+}
+
+#[test]
+fn triple_order_survives_wrapping_studio_and_drawing_files_and_return_to_direct() {
+    use super::StudioDocument;
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let mut s = boundary_pair(0.7, 9.3);
+    let c = s.add_atom("C", [0.4, 4., 0.], None);
+    let o = s.add_atom("O", [-0.75, 4., 0.], None);
+    s.set_bond_order(c, o, 3);
+    let cell = s.cell.unwrap();
+    let coords = s.atoms.iter().map(|atom| atom.xyz).collect::<Vec<_>>();
+    s.wrap_into_cell(cell).unwrap();
+    let triple = ImageBond {
+        a: c,
+        b: o,
+        image: [-1, 0, 0],
+        order: 3,
+    };
+    assert!(s.crossings.as_ref().unwrap().contains(&triple));
+    assert_eq!(s.bond_order_sum(c), 3);
+    studio.structure = s;
+    let text = StudioDocument::from_studio(studio)
+        .to_json_pretty()
+        .unwrap();
+    studio.structure = StudioDocument::from_json(&text).unwrap().structure;
+    let _ = app.studio3d_action(Action::SendTo2d);
+    assert!(!app.error, "{}", app.status);
+    let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert_eq!(doc.file_version(), reshiki::document::CROSSING_BOND_ORDERS);
+    let mut restored = Structure::from_document_model(&doc, 0).unwrap();
+    assert!(restored.crossings.as_ref().unwrap().contains(&triple));
+    restored.apply_frame(&coords, Some(cell));
+    assert!(
+        restored
+            .bonds
+            .iter()
+            .any(|edge| edge.connects(c, o) && edge.order == 3)
+    );
+    let mut wrapped = coords.clone();
+    wrapped[o][0] += 10.;
+    restored.apply_frame(&wrapped, Some(cell));
+    assert!(restored.crossings.as_ref().unwrap().contains(&triple));
+}
+
+#[test]
+fn empty_imported_image_list_survives_save_apply_and_send_without_guessing_neighbors() {
+    use super::StudioDocument;
+    let (mut app, _) = App::new();
+    let _ = app.studio3d_action(Action::OpenNewTab);
+    let studio = app.tab.studio3d.as_mut().unwrap();
+    let mut s = boundary_pair(1.41, 9.99);
+    s.add_atom("C", [0.7, 5., 0.], None);
+    s.add_atom("C", [9.3, 5., 0.], None);
+    let mut coords = s.atoms.iter().map(|a| a.xyz).collect::<Vec<_>>();
+    coords[1][0] = 0.01;
+    s.apply_frame(&coords, None);
+    assert_eq!(s.crossings, Some(vec![]));
+    studio.structure = s;
+    let text = StudioDocument::from_studio(studio)
+        .to_json_pretty()
+        .unwrap();
+    studio.structure = StudioDocument::from_json(&text).unwrap().structure;
+    assert_eq!(studio.structure.total_bond_count(), 1);
+    let _ = app.studio3d_action(Action::SendTo2d);
+    let doc = Document::from_json(&app.tab.doc.file_json().unwrap()).unwrap();
+    assert!(doc.models[0].cell.as_ref().unwrap().crossing.is_empty());
+    let mut restored = Structure::from_document_model(&doc, 0).unwrap();
+    assert_eq!(restored.crossings, Some(vec![]));
+    assert_eq!(restored.total_bond_count(), 1);
+    coords[1][0] = 9.99;
+    restored.apply_frame(&coords, None);
+    assert!(restored.bonds.is_empty());
+    assert_eq!(restored.crossings.unwrap().len(), 1);
 }

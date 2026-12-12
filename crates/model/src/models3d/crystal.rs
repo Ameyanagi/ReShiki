@@ -28,6 +28,25 @@ pub struct Crossing {
     pub a: u64,
     pub b: u64,
     pub image: [i8; 3],
+    /// Single, double or triple. Older files only represented single bonds.
+    #[serde(default = "single_order", skip_serializing_if = "is_single")]
+    pub order: u8,
+}
+
+fn single_order() -> u8 {
+    1
+}
+
+fn is_single(order: &u8) -> bool {
+    *order == 1
+}
+
+pub(crate) fn needs_crossing_orders(models: &[super::Model3d]) -> bool {
+    models
+        .iter()
+        .filter_map(|model| model.cell.as_ref())
+        .flat_map(|cell| &cell.crossing)
+        .any(|bond| !is_single(&bond.order))
 }
 
 /// What an atom's site keeps from a crystal file besides its element and
@@ -132,7 +151,9 @@ impl Cell {
                     && ids.contains(&c.b)
                     && c.image != [0; 3]
                     && c.image.iter().all(|v| (-3..=3).contains(v))
-                    && seen.insert(*c)
+                    && (1..=3).contains(&c.order)
+                    // The opposite endpoint describes the same periodic bond.
+                    && seen.insert((c.a, c.b, c.image).min((c.b, c.a, c.image.map(|v| -v))))
             })
     }
 }

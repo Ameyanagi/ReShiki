@@ -151,8 +151,8 @@ The camera never changes stored coordinates or export size, and history and
 camera are session state.
 
 Native documents are JSON. Each drawing is saved at the lowest format version
-that holds its features, and this build reads versions 1–40; a drawing from a
-newer ReShiki reports the version it needs instead of a parse error. New
+that holds its features. This build reads versions 1–60. When a drawing needs
+a newer ReShiki, the app reports which version it requires. New
 presentation fields raise the version so older editors reject documents they
 cannot keep. [Document format versions](#document-format-versions) lists what
 each version added. Reading a dark-canvas drawing older than version 17
@@ -166,7 +166,10 @@ Enhanced stereo groups are identified by `(kind, number)` across the whole drawi
 
 `VERSION` in `crates/model/src/document.rs` is the newest format this build
 reads. Its doc comment holds the table below; update both together.
-`Document::file_version` selects version 40 for the new drawing elements and
+`Document::file_version` selects version 60 for double and triple bonds
+across a unit-cell boundary. A single boundary bond keeps its existing
+representation and does not raise the version. For drawings without features
+from versions 41–60, the app selects version 40 for the drawing elements and
 styling, or when a property caption sets its own decimal places for Mol. Wt. or
 Exact Mass. It selects version 39 when a property caption has a name
 line or a custom name, version 38 when a property caption is linked
@@ -225,6 +228,26 @@ or the whole style is absent, readers use 1.1 pt.
 | 38      | Property captions linked to their molecules (#1175).                                           |
 | 39      | Names in property captions: a name line and custom names.                                      |
 | 40      | Editable drawing elements and styling, and decimal places for Mol. Wt. or Exact Mass captions. |
+| 41      | Editable circular bends and custom routes for compression tubes.                               |
+| 42      | Calculation frames, linked results, orbital surfaces and placed IR spectra.                    |
+| 43      | Editable reaction energy profiles and atom order in 3D frames.                                 |
+| 44      | Links from individual energy profile steps to scheme arrows.                                   |
+| 45      | Elementary steps and unresolved gaps within a scheme arrow.                                    |
+| 46      | Pinned and imported atom maps and manually placed 3D model frames.                             |
+| 47      | Profile roles and references, cube and ESP fields, arrow ends, UV–vis and path animation.      |
+| 48      | Forming-distance scans, mirror labels on canonical orbitals and placed orbital path diagrams.  |
+| 49      | Method and solvent for the drawing’s calculations.                                             |
+| 50      | MO diagram frames sized for a linear energy layout.                                            |
+| 51      | Independently optimized endpoints in transition state searches.                                |
+| 52      | Compact MO diagrams with a break in the energy axis.                                           |
+| 53      | Explicit choices of MO level layout.                                                           |
+| 54      | Side-by-side groups of nearby MO levels.                                                       |
+| 55      | MO labels limited to frontier levels.                                                          |
+| 56      | Computed electrostatic potential surfaces.                                                     |
+| 57      | Localized orbitals from a single calculation.                                                  |
+| 58      | Route and calculation level for the encounter complex in a 2→2 search.                         |
+| 59      | Separated reactant reference and encounter complex barrier for a 2→2 search.                   |
+| 60      | Double and triple bonds across crystal unit-cell boundaries.                                   |
 
 ## Chemistry requests
 
@@ -248,7 +271,7 @@ Stale models disable **From the 3D view** with **Update the model first**; direc
 
 Splits and joins retain each model's surviving source links and frozen rendering chemistry. New atoms in the connected source are included in the generation target without assigning them to a model automatically. Update replaces all models linked to the updated molecule with one model, preserving the selected view's settings and the union of the saved Original drawing snapshots in the current drawing frame. Source links remain disjoint. A source spanning disconnected fragments cannot generate a conformer and leaves the model unchanged. There is no automatic fragment partitioning or model consolidation outside explicit replacement.
 
-A model read from a crystal or XYZ file (`crates/io/src/crystal.rs`, #417) may hold several whole molecules and stores the unit cell in `Model3d::cell`: the lattice vectors in ångström, with the model's Cartesian positions relative to the cell origin, and the bonds that leave the cell as atom, partner and cell offset. `Model3d::sites` keeps each atom's file label and displacement parameters (U in Å²). A model with a cell, file atom sites or an explicit `file_geometry` marker keeps imported geometry and is excluded from linked-model staleness, Update and Regenerate conformer. The cell's hidden edges and the half-bonds leaving the cell are dashed `Wire` primitives; the frame's bounding sphere holds the cell corners and labels. See [Crystal structures](crystal-structures.md).
+A model read from a crystal or XYZ file (`crates/io/src/crystal.rs`, #417) may hold several whole molecules and stores the unit cell in `Model3d::cell`: the lattice vectors in ångström, with the model's Cartesian positions relative to the cell origin, and the bonds that leave the cell as atom, partner, cell offset and bond order. `Model3d::sites` keeps each atom's file label and displacement parameters (U in Å²). A model with a cell, file atom sites or an explicit `file_geometry` marker keeps imported geometry and is excluded from linked-model staleness, Update and Regenerate conformer. The cell's hidden edges and the half-bonds leaving the cell are dashed `Wire` primitives; the frame's bounding sphere holds the cell corners and labels. See [Crystal structures](crystal-structures.md).
 
 Legacy models without a fingerprint or file-geometry provenance use the current chemistry as their initial generated baseline, unless a cell or file atom sites identify imported geometry. Update and Regenerate remain available under that policy. A legacy plain XYZ model with no cell, sites or import marker is indistinguishable from a generated conformer; replacing its coordinates requires an explicit, undoable action. Reopening the original XYZ file records its provenance.
 

@@ -13,6 +13,7 @@ fn imported_ligand() -> Structure {
     doc.add_bond(atoms[2].id, atoms[3].id, 1, "plain");
     let lattice = Lattice::from_parameters(10., 10., 10., 90., 90., 90.).unwrap();
     let cell = lattice.to_cell(vec![Crossing {
+        order: 1,
         a: atoms[1].id,
         b: atoms[2].id,
         image: [1, 0, 0],
@@ -40,7 +41,8 @@ fn imported_image_connects_selections_and_group_edits() {
     s.atoms[3].frozen = true;
     assert!(!s.set_bond_length_with_modes(0, 1, 2., CoordMoveMode::Fixed, CoordMoveMode::Group));
 
-    s.crossings.push(ImageBond {
+    s.crossings.as_mut().unwrap().push(ImageBond {
+        order: 1,
         a: 1,
         b: 3,
         image: [1, 0, 0],
@@ -51,18 +53,21 @@ fn imported_image_connects_selections_and_group_edits() {
 #[test]
 fn duplicate_preserves_each_internal_image_in_reverse_selection_order() {
     let mut s = imported_ligand();
-    s.crossings.extend([
+    s.crossings.as_mut().unwrap().extend([
         ImageBond {
+            order: 1,
             a: 1,
             b: 2,
             image: [1, 1, 0],
         },
         ImageBond {
+            order: 1,
             a: 1,
             b: 1,
             image: [0, 0, 1],
         },
         ImageBond {
+            order: 1,
             a: 1,
             b: 3,
             image: [1, 0, 0],
@@ -77,9 +82,15 @@ fn duplicate_preserves_each_internal_image_in_reverse_selection_order() {
     let (_, images) = s.drawing_bonds(s.cell, |_, atom| atom.xyz, |i| Some(i as u64 + 1));
     assert_eq!(images.len(), 7);
     for image in [[-1, 0, 0], [-1, -1, 0]] {
-        assert!(images.contains(&Crossing { a: 5, b: 6, image }));
+        assert!(images.contains(&Crossing {
+            order: 1,
+            a: 5,
+            b: 6,
+            image
+        }));
     }
     assert!(images.contains(&Crossing {
+        order: 1,
         a: 6,
         b: 6,
         image: [0, 0, 1]

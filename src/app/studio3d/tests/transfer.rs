@@ -103,11 +103,13 @@ fn large_crystal_keeps_explicit_images_across_frame_reordering_and_atom_deletion
     app.tab.doc.add_bond(placed[0].id, placed[1].id, 1, "plain");
     let edges = vec![
         Crossing {
+            order: 1,
             a: placed[0].id,
             b: placed[19].id,
             image: [-1, 0, 0],
         },
         Crossing {
+            order: 1,
             a: placed[1].id,
             b: placed[1].id,
             image: [0, 0, 1],

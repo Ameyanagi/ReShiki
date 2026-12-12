@@ -832,6 +832,12 @@ pub(super) struct ImageBond {
     pub(super) a: usize,
     pub(super) b: usize,
     pub(super) image: [i8; 3],
+    #[serde(default = "single_order")]
+    pub(super) order: u8,
+}
+
+fn single_order() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -841,8 +847,10 @@ pub(super) struct Structure {
     pub space_group: Option<String>,
     pub atoms: Vec<Atom3>,
     pub bonds: Vec<Bond3>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) crossings: Vec<ImageBond>,
+    /// None permits distance-based image detection. An empty saved list
+    /// means all known bonds are direct, even after the last image wraps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) crossings: Option<Vec<ImageBond>>,
     pub cell: Option<Lattice>,
     pub notes: Vec<String>,
     #[serde(default)]
@@ -918,7 +926,7 @@ impl Structure {
             bonds: Vec::new(),
             cell: None,
             notes: Vec::new(),
-            crossings: Vec::new(),
+            crossings: None,
             constraints: Vec::new(),
         }
     }
@@ -960,14 +968,22 @@ impl Structure {
         }
         self.bonds = normalized;
         let mut images = std::collections::HashSet::new();
-        self.crossings.retain(|edge| {
-            self.cell.is_some()
-                && edge.a < n
-                && edge.b < n
-                && edge.image != [0; 3]
-                && edge.image.iter().all(|v| (-3..=3).contains(v))
-                && images.insert(*edge)
-        });
+        if self.cell.is_none() {
+            self.crossings = None;
+        } else if let Some(crossings) = &mut self.crossings {
+            crossings.retain_mut(|edge| {
+                edge.order = edge.order.clamp(1, 3);
+                edge.a < n
+                    && edge.b < n
+                    && edge.image != [0; 3]
+                    && edge.image.iter().all(|v| (-3..=3).contains(v))
+                    && images.insert((edge.a, edge.b, edge.image).min((
+                        edge.b,
+                        edge.a,
+                        edge.image.map(|v| -v),
+                    )))
+            });
+        }
     }
 
     /// Detect whether this periodic structure is a surface slab with a vacuum gap along `c`.
@@ -1000,12 +1016,7 @@ impl Structure {
         if atom.element == "H" {
             return true;
         }
-        let bond_order_sum: i32 = self
-            .bonds
-            .iter()
-            .filter(|b| b.a == idx || b.b == idx)
-            .map(|b| i32::from(b.order))
-            .sum();
+        let bond_order_sum = self.bond_order_sum(idx);
         let max_valence: i32 = match atom.element.as_str() {
             "O" | "S" => 2,
             "F" | "Cl" | "Br" | "I" => 1,
@@ -1128,18 +1139,19 @@ impl Structure {
         }
 
         let cell = model.cell.as_ref().map(Lattice::from_cell);
-        let crossings = model
-            .cell
-            .iter()
-            .flat_map(|cell| &cell.crossing)
-            .filter_map(|edge| {
-                Some(ImageBond {
-                    a: *source_to_frame.get(&edge.a)?,
-                    b: *source_to_frame.get(&edge.b)?,
-                    image: edge.image,
+        let crossings = model.cell.as_ref().map(|cell| {
+            cell.crossing
+                .iter()
+                .filter_map(|edge| {
+                    Some(ImageBond {
+                        a: *source_to_frame.get(&edge.a)?,
+                        b: *source_to_frame.get(&edge.b)?,
+                        image: edge.image,
+                        order: edge.order,
+                    })
                 })
-            })
-            .collect();
+                .collect()
+        });
         let preserved_name = model
             .notes
             .iter()
@@ -1163,7 +1175,7 @@ impl Structure {
                 s.formula_unicode()
             };
         }
-        if s.bonds.is_empty() && s.crossings.is_empty() && s.atoms.len() > 1 {
+        if s.bonds.is_empty() && s.crossings.is_none() && s.atoms.len() > 1 {
             s.detect_bonds();
         }
         Some(s)
@@ -1231,7 +1243,7 @@ impl Structure {
             bonds,
             cell: None,
             notes: vec!["Lifted from 2D drawing — run Optimize to relax 3D geometry.".into()],
-            crossings: Vec::new(),
+            crossings: None,
             constraints: Vec::new(),
         };
         s.name = s.formula_unicode();
@@ -1342,7 +1354,7 @@ impl Structure {
 
     pub(super) fn detect_bonds(&mut self) {
         self.bonds.clear();
-        self.crossings.clear();
+        self.crossings = None;
         let n = self.atoms.len();
         for i in 0..n {
             let Some(ai) = self.atoms.get(i) else {
@@ -1445,8 +1457,11 @@ impl Structure {
             return self.bonds.len();
         };
         let n = self.atoms.len();
-        if n > 400 || !self.crossings.is_empty() {
-            return self.bonds.len() + self.crossings.len();
+        if let Some(crossings) = &self.crossings {
+            return self.bonds.len() + crossings.len();
+        }
+        if n > 400 {
+            return self.bonds.len();
         }
         let mut count = 0usize;
         for i in 0..n {
@@ -2611,10 +2626,8 @@ impl Structure {
     }
 
     pub(super) fn bond_order_sum(&self, idx: usize) -> i32 {
-        self.bonds
-            .iter()
-            .filter(|b| b.a == idx || b.b == idx)
-            .map(|b| i32::from(b.order))
+        self.bonded_images()
+            .map(|(b, _)| i32::from(b.order) * (i32::from(b.a == idx) + i32::from(b.b == idx)))
             .sum()
     }
 
@@ -3379,8 +3392,7 @@ impl Structure {
             self.add_atom(sym, to_world(loc), attach_parent);
         }
         for (a, b, order) in local_bonds {
-            self.bonds
-                .push(Bond3::normalized(base_idx + a, base_idx + b, order));
+            self.set_bond_order(base_idx + a, base_idx + b, order);
         }
         // When placed freely in empty space (no parent atom), cap the attachment valence with H
         // so the user gets a complete neutral molecule.
@@ -3676,6 +3688,7 @@ impl Structure {
         xyz: [f64; 3],
         bond_to: Option<usize>,
     ) -> usize {
+        self.store_periodic_bonds();
         self.display_formula = None;
         let idx = self.atoms.len();
         self.atoms.push(Atom3 {
@@ -3691,70 +3704,32 @@ impl Structure {
         if let Some(parent) = bond_to
             && parent < idx
         {
-            self.bonds.push(Bond3 {
-                a: parent,
-                b: idx,
-                order: 1,
-            });
+            self.set_bond_order(parent, idx, 1);
         }
         idx
     }
 
     pub(super) fn cycle_bond_order(&mut self, a: usize, b: usize) -> u8 {
-        if a == b || a >= self.atoms.len() || b >= self.atoms.len() {
-            return 1;
-        }
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        if let Some(existing) = self.bonds.iter_mut().find(|bond| bond.connects(lo, hi)) {
-            existing.a = lo;
-            existing.b = hi;
-            existing.order = (existing.order % 3) + 1;
-            existing.order
-        } else {
-            self.bonds.push(Bond3::normalized(lo, hi, 1));
-            1
-        }
+        self.edit_bond(a, b, |order| order % 3 + 1)
     }
 
-    /// Idempotently set the bond order between `a` and `b` (never toggles matching orders).
     pub(super) fn set_bond_order(&mut self, a: usize, b: usize, order: u8) {
-        if a == b || a >= self.atoms.len() || b >= self.atoms.len() {
-            return;
-        }
-        let clamped = order.clamp(1, 3);
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        if let Some(existing) = self.bonds.iter_mut().find(|bond| bond.connects(lo, hi)) {
-            existing.a = lo;
-            existing.b = hi;
-            existing.order = clamped;
-        } else {
-            self.bonds.push(Bond3::normalized(lo, hi, clamped));
-        }
+        self.edit_bond(a, b, |_| order.clamp(1, 3));
     }
 
     #[cfg(test)]
     pub(super) fn toggle_or_set_bond(&mut self, a: usize, b: usize, order: u8) {
-        if a == b || a >= self.atoms.len() || b >= self.atoms.len() {
-            return;
-        }
-        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
-        if let Some(existing) = self.bonds.iter_mut().find(|bond| bond.connects(lo, hi)) {
-            existing.a = lo;
-            existing.b = hi;
-            if existing.order == order {
-                existing.order = (existing.order % 3) + 1;
+        self.edit_bond(a, b, |old| {
+            if old == order {
+                old % 3 + 1
             } else {
-                existing.order = order.clamp(1, 3);
+                order.clamp(1, 3)
             }
-        } else {
-            self.bonds.push(Bond3::normalized(lo, hi, order));
-        }
+        });
     }
 
     pub(super) fn remove_bond(&mut self, a: usize, b: usize) {
-        self.bonds.retain(|bond| !bond.connects(a, b));
-        self.crossings
-            .retain(|edge| (edge.a, edge.b) != (a, b) && (edge.a, edge.b) != (b, a));
+        self.edit_bond(a, b, |_| 0);
     }
 
     pub(super) fn delete_atoms(&mut self, indices: &[usize]) {
@@ -3792,14 +3767,17 @@ impl Structure {
                 })
             })
             .collect();
-        self.crossings.retain_mut(|edge| {
-            let (Some(&Some(a)), Some(&Some(b))) = (remap.get(edge.a), remap.get(edge.b)) else {
-                return false;
-            };
-            edge.a = a;
-            edge.b = b;
-            true
-        });
+        if let Some(crossings) = &mut self.crossings {
+            crossings.retain_mut(|edge| {
+                let (Some(&Some(a)), Some(&Some(b))) = (remap.get(edge.a), remap.get(edge.b))
+                else {
+                    return false;
+                };
+                edge.a = a;
+                edge.b = b;
+                true
+            });
+        }
         let new_constraints = self
             .constraints
             .iter()
@@ -3857,12 +3835,7 @@ impl Structure {
                 "B" => 3,
                 _ => continue,
             };
-            let bond_order_sum: i32 = self
-                .bonds
-                .iter()
-                .filter(|b| b.a == i || b.b == i)
-                .map(|b| i32::from(b.order))
-                .sum();
+            let bond_order_sum = self.bond_order_sum(i);
             let missing = (target_valence - bond_order_sum).max(0) as usize;
             if missing == 0 {
                 continue;
@@ -3962,14 +3935,16 @@ impl Structure {
             }
         }
         self.bonds.extend(new_bonds);
-        let mut new_crossings = Vec::new();
-        for edge in &self.crossings {
-            if let (Some(&a), Some(&b)) = (old_to_new.get(&edge.a), old_to_new.get(&edge.b)) {
-                // Keep the direction of the image vector even when selection reverses the indices.
-                new_crossings.push(ImageBond { a, b, ..*edge });
+        if let Some(crossings) = &mut self.crossings {
+            let mut new_crossings = Vec::new();
+            for edge in crossings.iter() {
+                if let (Some(&a), Some(&b)) = (old_to_new.get(&edge.a), old_to_new.get(&edge.b)) {
+                    // Keep the direction of the image vector even when selection reverses the indices.
+                    new_crossings.push(ImageBond { a, b, ..*edge });
+                }
             }
+            crossings.extend(new_crossings);
         }
-        self.crossings.extend(new_crossings);
         created
     }
 
@@ -4934,7 +4909,7 @@ impl Structure {
                 iface.top_repeat[1],
                 iface.strain_percent
             )],
-            crossings: Vec::new(),
+            crossings: None,
             constraints: Vec::new(),
         };
         out.detect_bonds();
@@ -5170,8 +5145,7 @@ impl Structure {
                     self.add_atom(el, pos, None);
                 }
                 for &(a, b, order) in template.1 {
-                    self.bonds
-                        .push(Bond3::normalized(base_idx + a, base_idx + b, order));
+                    self.set_bond_order(base_idx + a, base_idx + b, order);
                 }
                 placed += 1;
             }
@@ -5284,9 +5258,8 @@ impl Structure {
             return Vec::new();
         }
         let bonded: HashSet<(usize, usize)> = self
-            .bonds
-            .iter()
-            .map(|b| (b.a.min(b.b), b.a.max(b.b)))
+            .bonded_images()
+            .map(|(b, _)| (b.a.min(b.b), b.a.max(b.b)))
             .collect();
         let mut clashes = Vec::new();
         for i in 0..n {
@@ -6210,7 +6183,7 @@ fn preset_benzene() -> Structure {
         bonds,
         cell: None,
         notes: vec!["Ideal D6h aromatic ring (r_CC = 1.395 Å).".into()],
-        crossings: Vec::new(),
+        crossings: None,
         constraints: Vec::new(),
     }
 }
@@ -6277,7 +6250,7 @@ fn preset_ethanol() -> Structure {
         bonds,
         cell: None,
         notes: vec!["Anti conformer of ethanol.".into()],
-        crossings: Vec::new(),
+        crossings: None,
         constraints: Vec::new(),
     }
 }
@@ -6326,7 +6299,7 @@ fn preset_ferrocene() -> Structure {
         bonds,
         cell: None,
         notes: vec!["Eclipsed D5h organometallic sandwich complex.".into()],
-        crossings: Vec::new(),
+        crossings: None,
         constraints: Vec::new(),
     }
 }
@@ -6495,7 +6468,7 @@ fn preset_caffeine() -> Structure {
         bonds,
         cell: None,
         notes: vec!["Purine alkaloid scaffold with Kekulé bond orders.".into()],
-        crossings: Vec::new(),
+        crossings: None,
         constraints: Vec::new(),
     }
 }
@@ -6536,7 +6509,7 @@ fn preset_nacl() -> Structure {
         bonds: Vec::new(),
         cell: Some(cell),
         notes: vec!["Rock-salt conventional cubic cell, a = 5.640 Å.".into()],
-        crossings: Vec::new(),
+        crossings: None,
         constraints: Vec::new(),
     }
 }
@@ -6568,7 +6541,7 @@ fn preset_silicon() -> Structure {
         bonds: Vec::new(),
         cell: Some(cell),
         notes: vec!["Diamond-cubic Silicon conventional cell, a = 5.431 Å.".into()],
-        crossings: Vec::new(),
+        crossings: None,
         constraints: Vec::new(),
     }
 }
@@ -6602,7 +6575,7 @@ fn preset_tio2() -> Structure {
         bonds: Vec::new(),
         cell: Some(cell),
         notes: vec!["Tetragonal rutile cell, a = 4.594 Å, c = 2.959 Å.".into()],
-        crossings: Vec::new(),
+        crossings: None,
         constraints: Vec::new(),
     }
 }
@@ -6627,7 +6600,7 @@ fn preset_perovskite() -> Structure {
         bonds: Vec::new(),
         cell: Some(cell),
         notes: vec!["Cubic halide perovskite unit cell, a = 6.290 Å.".into()],
-        crossings: Vec::new(),
+        crossings: None,
         constraints: Vec::new(),
     }
 }
@@ -6677,7 +6650,7 @@ fn preset_pt111_slab() -> Structure {
             "3-layer Pt(111) slab with ~11 Å vacuum, bottom layer frozen, and atop CO adsorbate."
                 .into(),
         ],
-        crossings: Vec::new(),
+        crossings: None,
         constraints: Vec::new(),
     };
     s.detect_bonds();

@@ -3126,7 +3126,7 @@ fn handle_studio_local_action(studio: &mut Studio, action: Action) {
                 studio.status = "Enabled periodic unit cell".into();
             } else {
                 studio.structure.cell = None;
-                studio.structure.crossings.clear();
+                studio.structure.crossings = None;
                 studio.structure.space_group = None;
                 studio.repeat = [1, 1, 1];
                 studio.show_polyhedra = false;
