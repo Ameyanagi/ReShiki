@@ -87,6 +87,8 @@ pub struct EvalOutput {
     pub latent_charges: Option<Vec<f32>>,
     /// Number of directed graph edges built within cutoff.
     pub n_edges: usize,
+    /// Backend that executed this graph batch, including Auto routing and fallback.
+    pub backend: Backend,
     /// Symmetric Cauchy stress `σ_αβ = (1/V) dE/dε_αβ` in eV/Å³ (ASE sign convention:
     /// negative under compression). Present for periodic conservative evaluations with forces.
     pub stress_ev_per_ang3: Option<[[f64; 3]; 3]>,
@@ -120,6 +122,8 @@ fn cell_volume(cell: [[f64; 3]; 3]) -> f64 {
 /// Result of a batched central-difference Hessian evaluation.
 #[derive(Debug, Clone)]
 pub struct HessianOutput {
+    /// Distinct backends used by the displacement batches, in execution order.
+    pub backends: Vec<Backend>,
     /// Symmetrized Cartesian Hessian (`3N x 3N` row-major, in `eV/Å²`).
     pub hessian_ev_per_ang2: Vec<f64>,
     /// Optional `3N x 3` Cartesian dipole derivative tensor (`∂μ/∂R` in `e = e·bohr/bohr`),
@@ -1463,11 +1467,14 @@ impl OrbModel {
         // 4. Encoder + 5x AttentionInteractionNetwork (Metal GPU, wgpu GPU, OR CPU)
         // Native Metal wins even for water. In Auto mode, wgpu needs at least 64
         // edges to amortize GPU submission and readback on DX12 and Vulkan.
-        let small_cpu_edge_threshold = if self.backend.is_wgpu() { 64 } else { 0 };
-        let prefer_cpu_small =
-            force_cpu || (self.auto_route_small_cpu && n_edges < small_cpu_edge_threshold);
-        let use_metal = !prefer_cpu_small && self.backend.is_metal();
-        let use_wgpu = !prefer_cpu_small && !use_metal && self.backend.is_wgpu();
+        let backend =
+            if force_cpu || (self.auto_route_small_cpu && self.backend.is_wgpu() && n_edges < 64) {
+                self.backend.cpu_fallback()
+            } else {
+                self.backend
+            };
+        let use_metal = backend.is_metal();
+        let use_wgpu = backend.is_wgpu();
         let use_gpu = use_metal || use_wgpu;
         #[cfg(all(target_os = "macos", feature = "metal"))]
         if use_metal {
@@ -1822,6 +1829,7 @@ impl OrbModel {
                     forces_ev_per_ang: forces,
                     latent_charges: None,
                     n_edges: ws.edge_offsets[m + 1] - ws.edge_offsets[m],
+                    backend,
                     stress_ev_per_ang3: None,
                 });
             }
@@ -2031,6 +2039,7 @@ impl OrbModel {
                     forces_ev_per_ang: Vec::new(),
                     latent_charges: latent_charges_all[m].take(),
                     n_edges: ws.edge_offsets[m + 1] - ws.edge_offsets[m],
+                    backend,
                     stress_ev_per_ang3: None,
                 });
             }
@@ -2324,6 +2333,7 @@ impl OrbModel {
                 forces_ev_per_ang: forces,
                 latent_charges: latent_charges_all[m].take(),
                 n_edges: ws.edge_offsets[m + 1] - ws.edge_offsets[m],
+                backend,
                 stress_ev_per_ang3: items[m].cell_ang.map(|cell| {
                     let w = virials[m];
                     let inv_v = 1.0 / cell_volume(cell);
@@ -2383,7 +2393,7 @@ mod pbc_tests {
         let weights = OrbWeights::load(&path).expect("load orb-v3-omat weights");
         let cpu_model =
             OrbModel::from_device(weights.clone(), ComputeDevice::Cpu, 2, MemoryMode::Fast);
-        let gpu_model = OrbModel::from_device(weights, ComputeDevice::Auto, 2, MemoryMode::Fast);
+        let gpu_model = OrbModel::from_device(weights, ComputeDevice::Gpu, 2, MemoryMode::Fast);
 
         // Displaced cubic CsPbI3 perovskite unit cell (a = 6.29 Å, 5 atoms)
         let a = 6.29;
@@ -2402,6 +2412,18 @@ mod pbc_tests {
             .expect("CPU PBC eval");
         assert!(out_cpu.energy_ev.is_finite());
         assert!(out_cpu.n_edges > 0);
+
+        // Simulate a wgpu-capable Auto session with a small isolated graph.
+        // No GPU initialization is required to exercise its CPU route.
+        #[cfg(feature = "wgpu")]
+        {
+            let mut auto = OrbModel::new(cpu_model.weights.clone(), Backend::WgpuFp32, 2);
+            auto.auto_route_small_cpu = true;
+            let small = auto.evaluate(&numbers, &pos, 0.0, 1.0).unwrap();
+            assert!(small.n_edges < 64);
+            assert_eq!(small.backend, Backend::default_cpu());
+            assert!(auto.active_backend().is_gpu());
+        }
 
         // 1. Periodic lattice-shift invariance: shifting Pb by (+a, -a, +2a) must keep E and F identical
         let mut shifted = pos;
@@ -2464,9 +2486,14 @@ mod pbc_tests {
         );
 
         // 4. GPU vs CPU parity (if Metal/wgpu active)
+        if !gpu_model.active_backend().is_gpu() {
+            eprintln!("skipping GPU parity: no GPU available");
+            return;
+        }
         let out_gpu = gpu_model
             .evaluate_periodic(&numbers, &pos, cell, 0.0, 1.0)
             .expect("GPU PBC eval");
+        assert!(out_gpu.backend.is_gpu());
         assert!(
             (out_cpu.energy_ev - out_gpu.energy_ev).abs() < 1e-3,
             "GPU vs CPU PBC energy mismatch: {} vs {}",
@@ -2497,7 +2524,7 @@ mod pbc_tests {
         };
         let weights = OrbWeights::load(&path).expect("load orb-v3-omat weights");
         let cpu = OrbModel::from_device(weights.clone(), ComputeDevice::Cpu, 2, MemoryMode::Fast);
-        let gpu = OrbModel::from_device(weights, ComputeDevice::Auto, 2, MemoryMode::Fast);
+        let gpu = OrbModel::from_device(weights, ComputeDevice::Gpu, 2, MemoryMode::Fast);
 
         // Displaced CsPbI3 perovskite in fractional coordinates (ties broken so the
         // k-nearest-neighbour graph is stable under ±1e-4 strain).
@@ -2578,11 +2605,15 @@ mod pbc_tests {
                     .is_none()
             );
 
-            let gpu_stress = gpu
+            if !gpu.active_backend().is_gpu() {
+                eprintln!("skipping GPU stress parity: no GPU available");
+                continue;
+            }
+            let gpu_eval = gpu
                 .evaluate_periodic(&numbers, &pos, cell, 0.0, 1.0)
-                .expect("GPU PBC eval")
-                .stress_ev_per_ang3
-                .expect("GPU periodic stress");
+                .expect("GPU PBC eval");
+            assert!(gpu_eval.backend.is_gpu());
+            let gpu_stress = gpu_eval.stress_ev_per_ang3.expect("GPU periodic stress");
             for (rc, rg) in stress.iter().zip(&gpu_stress) {
                 for (c, g) in rc.iter().zip(rg) {
                     assert!((c - g).abs() < 1e-3, "{label} GPU vs CPU stress {c} vs {g}");
@@ -2706,6 +2737,7 @@ where
     let inv_2h = 1.0 / (2.0 * step_ang);
 
     let mut chunk_pos: Vec<Vec<[f64; 3]>> = Vec::with_capacity(pairs_per_chunk * 2);
+    let mut backends = Vec::new();
     let mut col = 0usize;
     while col < dim {
         let end_col = (col + pairs_per_chunk).min(dim);
@@ -2721,6 +2753,10 @@ where
             chunk_pos.push(p_minus);
         }
         let outs = eval_batch(&chunk_pos)?;
+        // All geometries in a batch share one graph execution.
+        if !backends.contains(&outs[0].backend) {
+            backends.push(outs[0].backend);
+        }
         for (k, j) in (col..end_col).enumerate() {
             let f_plus = &outs[2 * k].forces_ev_per_ang;
             let f_minus = &outs[2 * k + 1].forces_ev_per_ang;
@@ -2768,6 +2804,7 @@ where
         }
     }
     Ok(HessianOutput {
+        backends,
         hessian_ev_per_ang2: hess,
         dipole_derivatives_e: dipole_derivs,
     })
@@ -2803,6 +2840,7 @@ mod dipole_fd_tests {
             forces_ev_per_ang: forces,
             latent_charges: charges,
             n_edges: 0,
+            backend: Backend::Faer,
             stress_ev_per_ang3: None,
         }
     }

@@ -183,8 +183,7 @@ fn relax_point(
     options: &Options,
     canceled: impl Fn() -> bool,
 ) -> Result<(TrajectoryFrame, bool), String> {
-    let (frame, converged) = relax_point_with_trace(potential, structure, options, canceled, None)?;
-    Ok((frame, converged))
+    relax_point_with_trace(potential, structure, options, canceled, None)
 }
 
 fn relax_point_with_trace(
@@ -208,26 +207,55 @@ fn relax_point_with_trace(
         .flat_map(|a| a.xyz.map(|x| x / ANGSTROM_PER_BOHR))
         .collect();
     let mut projected = 0.0;
-    let mut recorded: Vec<(f64, f64, Vec<[f64; 3]>)> = Vec::new();
-    let collect_trace = trace.is_some();
+    let frame = |positions: &[f64], gradient: &[f64], energy: f64, projected: f64, initial: f64| {
+        let coords = positions
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(&structure.atoms)
+            .map(|(&p, atom)| {
+                if atom.frozen {
+                    atom.xyz
+                } else {
+                    scale3(p, ANGSTROM_PER_BOHR)
+                }
+            })
+            .collect();
+        let (forces, fmax_ev_a) =
+            super::forces_from_gradient(structure, gradient.as_chunks::<3>().0);
+        TrajectoryFrame {
+            energy_ev: energy * HARTREE_TO_EV,
+            delta_e_ev: (energy - initial) * HARTREE_TO_EV,
+            fmax_ev_a,
+            fmax_comp_ev_a: Some(projected),
+            pressure_gpa: None,
+            stress_max_gpa: None,
+            temperature_k: None,
+            time_fs: None,
+            scan_value: None,
+            scan_unit: None,
+            point_converged: None,
+            coords,
+            cell: structure.cell,
+            forces,
+        }
+    };
+    let mut initial = 0.0;
     let out = reshiki_optimize::optimize(potential, &numbers, &xyz, options, |step| {
         projected = step.max_gradient * EV_PER_ANG_PER_HA_BOHR;
-        if collect_trace {
-            let step_coords: Vec<[f64; 3]> = step
-                .positions
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(&structure.atoms)
-                .map(|(&p, atom)| {
-                    if atom.frozen {
-                        atom.xyz
-                    } else {
-                        scale3(p, ANGSTROM_PER_BOHR)
-                    }
-                })
-                .collect();
-            recorded.push((step.energy, projected, step_coords));
+        if step.index == 0 {
+            initial = step.energy;
+        }
+        if let Some(frames) = trace.as_mut() {
+            // Accuracy rechecks replace the same accepted point.
+            frames.truncate(step.index);
+            frames.push(frame(
+                step.positions,
+                step.gradient,
+                step.energy,
+                projected,
+                initial,
+            ));
         }
         if canceled() {
             ControlFlow::Break(())
@@ -240,81 +268,16 @@ fn relax_point_with_trace(
         Status::Cancelled => return Err("Canceled".into()),
         Status::Failed(message) | Status::ScfFailure(message) => return Err(message.clone()),
     }
-    let coords: Vec<[f64; 3]> = out
-        .positions
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .zip(&structure.atoms)
-        .map(|(&xyz, atom)| {
-            if atom.frozen {
-                atom.xyz
-            } else {
-                scale3(xyz, ANGSTROM_PER_BOHR)
-            }
-        })
-        .collect();
-    let forces: Vec<_> = out
-        .gradient
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .zip(&structure.atoms)
-        .map(|(&g, atom)| {
-            if atom.frozen {
-                [0.0; 3]
-            } else {
-                scale3(g, -EV_PER_ANG_PER_HA_BOHR)
-            }
-        })
-        .collect();
-    let fmax = forces.iter().copied().map(len3).fold(0.0, f64::max);
-    let e0 = recorded
-        .first()
-        .map(|r| r.0)
-        .or_else(|| out.energies.first().copied())
-        .unwrap_or(out.energy);
-    if let Some(frames_out) = trace.as_mut() {
-        let total = recorded.len();
-        for (k, (eh, grad_comp, step_coords)) in recorded.into_iter().enumerate() {
-            let is_last = k + 1 == total;
-            frames_out.push(TrajectoryFrame {
-                energy_ev: eh * HARTREE_TO_EV,
-                delta_e_ev: (eh - e0) * HARTREE_TO_EV,
-                fmax_ev_a: if is_last { Some(fmax) } else { None },
-                fmax_comp_ev_a: Some(grad_comp),
-                pressure_gpa: None,
-                stress_max_gpa: None,
-                temperature_k: None,
-                time_fs: None,
-                scan_value: None,
-                scan_unit: None,
-                point_converged: None,
-                coords: step_coords,
-                cell: structure.cell,
-                forces: if is_last { forces.clone() } else { Vec::new() },
-            });
-        }
-    }
-    Ok((
-        TrajectoryFrame {
-            energy_ev: out.energy * HARTREE_TO_EV,
-            delta_e_ev: (out.energy - e0) * HARTREE_TO_EV,
-            fmax_ev_a: Some(fmax),
-            fmax_comp_ev_a: Some(projected),
-            pressure_gpa: None,
-            stress_max_gpa: None,
-            temperature_k: None,
-            time_fs: None,
-            scan_value: None,
-            scan_unit: None,
-            point_converged: Some(out.status == Status::Converged),
-            coords,
-            cell: structure.cell,
-            forces,
-        },
-        out.status == Status::Converged,
-    ))
+    let converged = out.status == Status::Converged;
+    let mut final_frame = frame(
+        &out.positions,
+        &out.gradient,
+        out.energy,
+        projected,
+        initial,
+    );
+    final_frame.point_converged = Some(converged);
+    Ok((final_frame, converged))
 }
 
 fn options_for(structure: &Structure, config: &ComputeConfig) -> Options {
@@ -339,6 +302,7 @@ fn options_for(structure: &Structure, config: &ComputeConfig) -> Options {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct WorkerPotential<'a> {
+    backend: String,
     session: reshiki_xtb_worker::client::Session,
     cancel: &'a reshiki_xtb_worker::client::Cancel,
 }
@@ -368,6 +332,7 @@ impl Potential for WorkerPotential<'_> {
                 Error::Cancelled => EvalError::Cancelled,
                 error => EvalError::Failed(error.to_string()),
             })?;
+        answer.backend_label().clone_into(&mut self.backend);
         let rows = answer
             .gradient
             .filter(|rows| rows.len() * 3 == gradient.len())
@@ -383,11 +348,12 @@ impl Potential for WorkerPotential<'_> {
 /// The job runner's optimizer doesn't take internal constraints, so the Studio
 /// owns the optimizer and supplies gradients from the same worker protocol.
 #[cfg(not(target_arch = "wasm32"))]
-fn open_worker<'a>(
+fn with_worker<T>(
     structure: &Structure,
     config: &ComputeConfig,
-    cancel: &'a reshiki_xtb_worker::client::Cancel,
-) -> Result<(WorkerPotential<'a>, String), String> {
+    cancel: &reshiki_xtb_worker::client::Cancel,
+    operation: impl FnOnce(&mut dyn Potential) -> Result<T, String>,
+) -> Result<(T, String), String> {
     use reshiki_xtb_worker::{
         client::{Limits, Session},
         protocol::{Open, Units},
@@ -415,13 +381,19 @@ fn open_worker<'a>(
     let opened =
         reshiki_xtb_jobs::run::open_valence(&executable, limits, &mut session, &mut open, cancel)
             .map_err(|e| e.to_string())?;
+    let mut potential = WorkerPotential {
+        session,
+        cancel,
+        backend: opened.numerics,
+    };
+    let result = operation(&mut potential)?;
     let resolved = super::format_native_backend_tag(
         &label,
-        &opened.numerics,
+        &potential.backend,
         config.family,
         structure.cell.is_some(),
     );
-    Ok((WorkerPotential { session, cancel }, resolved))
+    Ok((result, resolved))
 }
 
 /// Evaluate an operation using strictly the user's selected backend family (honoring
@@ -496,8 +468,7 @@ fn with_selected_potential<T>(
             }
             let mut engine = config.clone();
             engine.task = ComputeTask::GeometryOpt;
-            let (mut potential, label) = open_worker(structure, &engine, cancel)?;
-            let result = operation(&mut potential)?;
+            let (result, label) = with_worker(structure, &engine, cancel, operation)?;
             Ok((result, label, None))
         }
         BackendFamily::Mlip => {
@@ -512,8 +483,7 @@ fn with_selected_potential<T>(
             let mut engine = config.clone();
             engine.task = ComputeTask::GeometryOpt;
             if engine.mlip_model.is_native_mlip() {
-                let (mut potential, label) = open_worker(structure, &engine, cancel)?;
-                let result = operation(&mut potential)?;
+                let (result, label) = with_worker(structure, &engine, cancel, operation)?;
                 Ok((result, label, None))
             } else {
                 Err(format!(
@@ -653,9 +623,7 @@ fn with_best_potential<T>(
             return Err("Canceled".into());
         }
         engine.task = ComputeTask::GeometryOpt;
-        match open_worker(structure, &engine, cancel).and_then(|(mut potential, label)| {
-            operation(&mut potential).map(|result| (result, label))
-        }) {
+        match with_worker(structure, &engine, cancel, &mut operation) {
             Ok((result, label)) => {
                 return Ok((
                     result,

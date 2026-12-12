@@ -6882,6 +6882,12 @@ H 0.0 0.0 0.74 0.0 0.0 -0.01
             "Constrained opt must honor explicit UFF selection, got {}",
             res.executed_backend
         );
+        assert!(res.frames.len() > 1);
+        for frame in &res.frames {
+            assert_eq!(frame.forces.len(), structure.atoms.len());
+            assert!(frame.fmax_ev_a.is_some_and(f64::is_finite));
+            assert!(frame.fmax_comp_ev_a.is_some_and(f64::is_finite));
+        }
         let final_coords = &res.final_frame().unwrap().coords;
         let held = structure.distance_between(final_coords[0], final_coords[1]);
         assert!(

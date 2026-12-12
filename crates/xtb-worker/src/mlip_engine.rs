@@ -42,6 +42,9 @@ pub(crate) fn hello_only_mlip() -> Hello {
 pub(crate) struct MlipSession {
     model: OrbModel,
     model_key: ModelKey,
+    // Protocol numerics identify the Open. Backend provenance describes actual work since then.
+    numerics: String,
+    used_backends: Vec<reshiki_mlip::Backend>,
     open: Open,
     positions_ang: Vec<[f64; 3]>,
     cell_ang: Option<[[f64; 3]; 3]>,
@@ -284,6 +287,8 @@ impl MlipSession {
             Self {
                 model,
                 model_key,
+                numerics: opened.numerics.clone(),
+                used_backends: Vec::new(),
                 open,
                 positions_ang,
                 cell_ang,
@@ -400,6 +405,7 @@ impl MlipSession {
         #[cfg_attr(not(feature = "engine"), allow(unused_mut))]
         let mut extra_charges = Vec::new();
 
+        let mut hessian_backends = Vec::new();
         let mut hessian = Vec::new();
         let mut dipole_derivatives = Vec::new();
         let mut hessian_method = None;
@@ -441,6 +447,7 @@ impl MlipSession {
                     batch_size,
                 )
                 .map_err(orb_error)?;
+            hessian_backends = hess_out.backends;
             resolved_masses = Some(hess_masses);
             let scale = (ANGSTROM_PER_BOHR * ANGSTROM_PER_BOHR) / HARTREE_TO_EV;
             hessian = hess_out
@@ -713,16 +720,32 @@ impl MlipSession {
             mlip.electronic_properties = None;
         }
 
-        let numerics = self.model.device_description();
+        for backend in std::iter::once(eval.backend).chain(hessian_backends) {
+            if !self.used_backends.contains(&backend) {
+                self.used_backends.push(backend);
+            }
+        }
         if let Some(mlip) = result_settings.mlip.as_mut() {
-            mlip.backend = Some(numerics.clone());
+            mlip.backend = Some(
+                self.used_backends
+                    .iter()
+                    .map(|backend| {
+                        if backend.is_gpu() {
+                            self.numerics.as_str()
+                        } else {
+                            backend.display_label()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+            );
         }
         self.positions_ang = pos_ang;
         Ok(Computed {
             method: Method::Mlip,
             conventions: self.open.conventions,
             engine_conventions: "orb-fp32".into(),
-            numerics,
+            numerics: self.numerics.clone(),
             settings: result_settings,
             energy,
             energy_terms,
@@ -842,7 +865,18 @@ mod tests {
         let energy_only = session.compute(Compute::default()).unwrap();
         assert!(energy_only.stress_gpa.is_none());
 
-        // Reuse the checkpoint, but take the cell from the new Open.
+        // Simulate an earlier GPU dispatch before a CPU fallback. The client
+        // requires numerics to remain equal to the original Open response.
+        session.numerics = "Test GPU".into();
+        session.used_backends = vec![reshiki_mlip::Backend::WgpuFp32];
+        let mixed = session.compute(Compute::default()).unwrap();
+        assert_eq!(mixed.numerics, "Test GPU");
+        assert_eq!(
+            mixed.backend_label(),
+            format!("Test GPU + {}", at_open.backend_label())
+        );
+
+        // Reuse the checkpoint, but reset both cell and execution history.
         let mut isolated = open;
         isolated.mlip.as_mut().unwrap().cell_ang = None;
         let (mut isolated, _) = MlipSession::open(isolated, 1 << 34, Some(session)).unwrap();
@@ -853,6 +887,7 @@ mod tests {
             })
             .unwrap();
         assert!(result.stress_gpa.is_none());
+        assert_eq!(result.backend_label(), at_open.backend_label());
         assert_ne!(result.energy, at_open.energy);
     }
 

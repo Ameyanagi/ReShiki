@@ -410,6 +410,11 @@ impl Open {
             let cfg = self.mlip.as_ref().ok_or_else(|| {
                 ResponseError::new(ErrorKind::Input, "ML Potential requires MLIP configuration")
             })?;
+            if compute.is_none()
+                && let Some(cell) = cfg.cell_ang
+            {
+                validate_cell(cell)?;
+            }
             Some(MlipSettings {
                 model_id: cfg.model_id.clone(),
                 model_name: cfg.model_name.clone(),
@@ -806,6 +811,17 @@ pub struct Computed {
 }
 
 impl Computed {
+    /// Execution devices for this calculation, which can differ from the initial
+    /// session identity under automatic graph routing or runtime CPU fallback.
+    pub fn backend_label(&self) -> &str {
+        self.settings
+            .mlip
+            .as_ref()
+            .and_then(|m| m.backend.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.numerics)
+    }
+
     /// Values carried by the binary frames for an announced array.
     pub fn array_values(&self, name: ArrayName) -> &[f64] {
         match name {

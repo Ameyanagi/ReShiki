@@ -717,7 +717,7 @@ fn orbital_output_wire_forms_and_compute_defaults() {
 }
 
 #[test]
-fn compute_cell_is_mlip_only_finite_and_non_degenerate() {
+fn open_and_compute_cells_are_mlip_only_finite_and_non_degenerate() {
     let cubic = [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]];
     let compute = Compute {
         cell_ang: Some(cubic),
@@ -754,6 +754,12 @@ fn compute_cell_is_mlip_only_finite_and_non_degenerate() {
         [[5.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 5.0]],
         [[f64::NAN, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
     ] {
+        let mut invalid_open = mlip.clone();
+        invalid_open.mlip.as_mut().unwrap().cell_ang = Some(bad);
+        assert_eq!(
+            invalid_open.admit(None, None, MAX_ATOMS).unwrap_err().kind,
+            ErrorKind::Input
+        );
         let compute = Compute {
             cell_ang: Some(bad),
             ..Compute::default()

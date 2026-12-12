@@ -212,3 +212,27 @@ pub(crate) fn try_hosted(
         "the ML Potential worker host stopped unexpectedly",
     )))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn busy_host_returns_the_whole_studio_run_for_a_dedicated_worker() {
+        assert!(!BUSY.swap(true, Ordering::AcqRel));
+        let _release = ClearBusy;
+        let mut job = run::tests::job();
+        job.method = reshiki_xtb_worker::protocol::Method::Mlip;
+        let run = Run {
+            job,
+            capture_gradients: true,
+        };
+        let Err(returned) = try_hosted(Path::new("unused"), run, &Cancel::default(), &mut |_| {
+            panic!("the busy host must not emit events")
+        }) else {
+            panic!("the busy host accepted a second job");
+        };
+        assert!(returned.capture_gradients);
+        assert_eq!(returned.job.numbers, [8, 1, 1]);
+    }
+}

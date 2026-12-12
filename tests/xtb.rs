@@ -119,6 +119,69 @@ fn compute(positions: Option<Vec<[f64; 3]>>, gradient: bool) -> Compute {
 
 #[cfg(feature = "xtb")]
 #[test]
+fn studio_gradients_match_each_accepted_geometry_without_model_weights() {
+    use reshiki_xtb_jobs::run::{Job, run_with_step_gradients};
+    let mut water = molecule("water");
+    water.method = Method::Gfnff;
+    water.positions[1][1] += 0.15;
+    let job = Job {
+        optimize: true,
+        frequencies: true,
+        masses: None,
+        isotope_labels: vec![],
+        numbers: water.numbers.clone(),
+        positions: water.positions.clone(),
+        charge: 0,
+        uhf: 0,
+        method: water.method,
+        conventions: water.conventions,
+        scf: Default::default(),
+        solvent: None,
+        threads: 1,
+        fixed: vec![],
+        tight: false,
+        topology: None,
+        mlip: None,
+        max_steps: Some(50),
+        properties: None,
+        thermo: Default::default(),
+    };
+    let cancel = Cancel::default();
+    let (report, gradients) = run_with_step_gradients(executable(), job, &cancel, |_| {}).unwrap();
+    assert!(report.converged);
+    assert!(gradients.len() > 2);
+    assert_eq!(gradients.len(), report.energies.len());
+    assert_eq!(report.path.len(), 9 * gradients.len());
+    assert_eq!(
+        &gradients.last().unwrap().gradient,
+        report.computed.gradient.as_ref().unwrap()
+    );
+
+    let (mut session, _) = Session::start(executable(), limits(), &cancel).unwrap();
+    session.open(&water, &cancel).unwrap();
+    for (step, xyz) in gradients.iter().zip(report.path.chunks_exact(9)) {
+        assert_eq!(step.gradient.len(), 3);
+        assert!(step.max_projected_gradient.is_finite());
+        let request = compute(Some(xyz.as_chunks::<3>().0.to_vec()), true);
+        let reference = session
+            .compute(&request, &cancel)
+            .unwrap()
+            .gradient
+            .unwrap();
+        for (got, expected) in step
+            .gradient
+            .iter()
+            .flatten()
+            .zip(reference.iter().flatten())
+        {
+            assert!((got - expected).abs() < 1e-9, "{got} vs {expected}");
+        }
+    }
+    session.close(&cancel).unwrap();
+}
+
+#[cfg(feature = "xtb")]
+#[test]
 fn neb_retries_the_image_whose_first_scf_fails() {
     use reshiki::xtb_pool::{ScfTrace, Worker};
     use reshiki_optimize::ts::{self, Event, Search, TsError, TsOptions};

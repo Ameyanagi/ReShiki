@@ -113,7 +113,7 @@ pub fn run_cell_opt(
         Failure::Other("Cell + ions relaxation needs a periodic ML Potential cell".into())
     })?;
     check_fixed(&job)?;
-    let (mut session, engine, backend_label) = start(executable, &job, cancel)?;
+    let (mut session, engine, mut backend_label) = start(executable, &job, cancel)?;
     let (converged, frames) = cell_opt(
         job.positions.clone(),
         cell,
@@ -121,7 +121,15 @@ pub fn run_cell_opt(
         &opts,
         cancel,
         &mut on_frame,
-        |positions, cell| evaluate(&mut session, positions, Some(cell), cancel),
+        |positions, cell| {
+            evaluate(
+                &mut session,
+                &mut backend_label,
+                positions,
+                Some(cell),
+                cancel,
+            )
+        },
     )?;
     let _ = session.close(cancel);
     Ok(CellOptReport {
@@ -143,7 +151,7 @@ pub fn run_nvt_md(
     check_fixed(&job)?;
     let masses = masses(&job)?;
     let cell = job.mlip.as_ref().and_then(|m| m.cell_ang);
-    let (mut session, engine, backend_label) = start(executable, &job, cancel)?;
+    let (mut session, engine, mut backend_label) = start(executable, &job, cancel)?;
     let frames = nvt_md(
         &masses,
         job.positions.clone(),
@@ -152,7 +160,7 @@ pub fn run_nvt_md(
         &opts,
         cancel,
         &mut on_frame,
-        |positions| evaluate(&mut session, positions, None, cancel),
+        |positions| evaluate(&mut session, &mut backend_label, positions, None, cancel),
     )?;
     let _ = session.close(cancel);
     Ok(MdReport {
@@ -181,6 +189,7 @@ fn start(
 
 fn evaluate(
     session: &mut Session,
+    backend_label: &mut String,
     positions: &[[f64; 3]],
     cell_ang: Option<Mat3>,
     cancel: &Cancel,
@@ -193,6 +202,7 @@ fn evaluate(
         ..Compute::default()
     };
     let computed = session.compute(&request, cancel).map_err(worker_failure)?;
+    computed.backend_label().clone_into(backend_label);
     let gradient = computed
         .gradient
         .ok_or_else(|| Failure::Other("the worker returned no gradient".into()))?;

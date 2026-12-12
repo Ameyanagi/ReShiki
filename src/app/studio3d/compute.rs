@@ -634,6 +634,9 @@ pub(crate) struct ComputeResult {
     pub(super) applied_frame: Option<usize>,
 }
 
+/// Residual atomic force limit for reporting equilibrium thermochemistry.
+pub(super) const STATIONARY_FMAX_EV_A: f64 = 0.05;
+
 impl ComputeResult {
     pub(super) fn is_local_preview(&self) -> bool {
         self.executed_backend.contains("Local Preview")
@@ -1585,6 +1588,27 @@ pub(super) fn quick_clean_geometry(structure: &mut Structure) -> Result<String, 
     }
 }
 
+/// Cartesian forces on movable atoms, independent of the projected convergence criterion.
+fn forces_from_gradient(
+    structure: &Structure,
+    gradient: &[[f64; 3]],
+) -> (Vec<[f64; 3]>, Option<f64>) {
+    let forces: Vec<_> = structure
+        .atoms
+        .iter()
+        .zip(gradient)
+        .map(|(atom, &g)| {
+            if atom.frozen {
+                [0.0; 3]
+            } else {
+                scale3(g, -EV_PER_ANG_PER_HA_BOHR)
+            }
+        })
+        .collect();
+    let fmax = forces.iter().copied().map(len3).reduce(f64::max);
+    (forces, fmax)
+}
+
 /// Run ReShiki's built-in native Rust MLIP (`OrbMol-v2` / `Orb-v3` on Apple Metal GPU or CPU)
 /// or native `GFN2-xTB` / `GFN-FF` via ReShiki's isolated worker subprocess (`--xtb-worker`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -1728,72 +1752,24 @@ pub(super) fn run_native_xtb_or_mlip(
         reshiki_xtb_jobs::run::run_with_step_gradients(&exe, job, cancel, |_| {})
             .map_err(|f| f.to_string())?;
 
-    // Actual reshiki-optimize max-gradient criterion (Level::Normal = 4.5e-4, Level::Tight = 1.5e-5 Ha/Bohr).
-    let actual_fmax_target = if tight {
-        1.5e-5 * EV_PER_ANG_PER_HA_BOHR
+    let level = if tight {
+        reshiki_optimize::Level::Tight
     } else {
-        4.5e-4 * EV_PER_ANG_PER_HA_BOHR
+        reshiki_optimize::Level::Normal
     };
-
-    // Report the actual resolved runtime device (e.g. "Apple M4 Max (Metal)" or "CPU"), never "Auto".
-    let resolved_backend_tag = if config.family == BackendFamily::Mlip {
-        let resolved_dev = report
-            .computed
-            .settings
-            .mlip
-            .as_ref()
-            .and_then(|m| m.backend.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(report.computed.numerics.as_str());
-        let short_model = backend_tag
-            .split(" (")
-            .next()
-            .unwrap_or(&backend_tag)
-            .trim_start_matches("Native ");
-        let pbc_suffix = if original.cell.is_some() {
-            " · PBC"
-        } else {
-            ""
-        };
-        if resolved_dev.trim().is_empty() {
-            format!("{short_model}{pbc_suffix}")
-        } else {
-            format!("{short_model} · {resolved_dev}{pbc_suffix}")
-        }
-    } else {
-        backend_tag
-    };
-
-    let convert_grad = |grad: &[[f64; 3]]| -> (Vec<[f64; 3]>, Option<f64>) {
-        if grad.len() < n_atoms {
-            return (Vec::new(), None);
-        }
-        let mut forces = vec![[0.0; 3]; n_atoms];
-        let mut fmax = 0.0_f64;
-        for (i, g) in grad.iter().take(n_atoms).enumerate() {
-            let frozen = original.atoms.get(i).is_some_and(|a| a.frozen);
-            let f = if frozen {
-                [0.0, 0.0, 0.0]
-            } else {
-                [
-                    -g[0] * EV_PER_ANG_PER_HA_BOHR,
-                    -g[1] * EV_PER_ANG_PER_HA_BOHR,
-                    -g[2] * EV_PER_ANG_PER_HA_BOHR,
-                ]
-            };
-            fmax = fmax.max(len3(f));
-            if let Some(slot) = forces.get_mut(i) {
-                *slot = f;
-            }
-        }
-        (forces, Some(fmax))
-    };
+    let actual_fmax_target = level.criteria().max_gradient * EV_PER_ANG_PER_HA_BOHR;
+    let resolved_backend_tag = format_native_backend_tag(
+        &backend_tag,
+        report.computed.backend_label(),
+        config.family,
+        original.cell.is_some(),
+    );
 
     let (final_forces, final_fmax) = report
         .computed
         .gradient
         .as_deref()
-        .map(convert_grad)
+        .map(|gradient| forces_from_gradient(original, gradient))
         .unwrap_or_else(|| (Vec::new(), None));
     let final_pressure_gpa = report
         .computed
@@ -1813,15 +1789,10 @@ pub(super) fn run_native_xtb_or_mlip(
         for (k, &eh) in report.energies.iter().enumerate() {
             let e_ev = eh * HARTREE_TO_EV;
             let start = k * n_atoms * 3;
-            let mut coords = Vec::with_capacity(n_atoms);
-            for i in 0..n_atoms {
-                let base = start + i * 3;
-                coords.push([
-                    report.path.get(base).copied().unwrap_or(0.0),
-                    report.path.get(base + 1).copied().unwrap_or(0.0),
-                    report.path.get(base + 2).copied().unwrap_or(0.0),
-                ]);
-            }
+            let coords = report.path[start..start + n_atoms * 3]
+                .as_chunks::<3>()
+                .0
+                .to_vec();
             let is_last = k + 1 == total_frames;
             // Only populate `fmax_comp_ev_a` from the optimizer's actual projected `step.max_gradient`;
             // never substitute raw unprojected Cartesian gradients or vector norms under `max |Fα|`.
@@ -1837,7 +1808,7 @@ pub(super) fn run_native_xtb_or_mlip(
             } else if let Some(step_grad) = step_gradients.get(k)
                 && step_grad.gradient.len() >= n_atoms
             {
-                convert_grad(&step_grad.gradient)
+                forces_from_gradient(original, &step_grad.gradient)
             } else {
                 // Never fabricate forces from step displacement when measured gradients are absent.
                 (Vec::new(), None)
@@ -1913,7 +1884,7 @@ pub(super) fn run_native_xtb_or_mlip(
     } else {
         Vec::new()
     };
-    let is_stationary = !frequencies || final_fmax.is_none_or(|fm| fm <= 0.05);
+    let is_stationary = !frequencies || final_fmax.is_some_and(|fm| fm <= STATIONARY_FMAX_EV_A);
     let thermo = if is_stationary {
         report.computed.thermo.as_ref()
     } else {

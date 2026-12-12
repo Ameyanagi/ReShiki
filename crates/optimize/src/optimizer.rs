@@ -266,7 +266,7 @@ pub struct Step<'a> {
     pub ratio: f64,
     pub accuracy: Accuracy,
     pub positions: &'a [f64],
-    /// Full Cartesian gradient before projecting out fixed atoms and constraints.
+    /// Full Cartesian gradient before removing fixed coordinates, rigid motion and constraints.
     pub gradient: &'a [f64],
 }
 

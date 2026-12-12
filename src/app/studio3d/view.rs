@@ -3116,8 +3116,11 @@ fn compute_page<'a>(
         };
         let is_scan = frame.scan_value.is_some();
         let imag_count = res.modes.iter().filter(|m| m.freq_cm1 < -25.0).count();
-        let freq_non_stationary =
-            res.task == ComputeTask::Frequencies && final_criterion.is_some_and(|fm| fm > 0.05);
+        let freq_non_stationary = res.task == ComputeTask::Frequencies
+            && res
+                .final_frame()
+                .and_then(|f| f.fmax_ev_a)
+                .is_none_or(|fm| fm > super::compute::STATIONARY_FMAX_EV_A);
         let (banner_title, banner_detail) = if is_scan {
             let title = if res.converged {
                 format!("Relaxed PES · {} points", res.frames.len())
@@ -3218,7 +3221,7 @@ fn compute_page<'a>(
             "final".into()
         };
         let fmax_row_label = if res.fmax_is_component {
-            format!("Max |Fα| ({frame_tag})")
+            format!("Projected max |Fα| ({frame_tag})")
         } else {
             format!("Max force ({frame_tag})")
         };

@@ -174,7 +174,9 @@ pub struct StepGradient {
 /// Measured per-step gradients and optimizer convergence metrics for each accepted step.
 pub type StepGradients = Vec<StepGradient>;
 
-/// [`run`], also returning measured per-atom Cartesian gradients (Hartree/Bohr) for each accepted step.
+/// [`run`], with per-atom Cartesian gradients (Hartree/Bohr) for accepted steps.
+/// A final gradient replaces the last sample at the same geometry. The projected
+/// maximum always comes from the optimizer and is NaN for a single point.
 pub fn run_with_step_gradients(
     executable: &Path,
     job: Job,
@@ -708,10 +710,10 @@ pub fn example_computed(energy: f64, gap_ev: f64) -> Computed {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn job() -> Job {
+    pub(crate) fn job() -> Job {
         Job {
             optimize: true,
             frequencies: false,
