@@ -79,6 +79,33 @@ fn applying_cell_parameters_preserves_the_edited_network() {
 }
 
 #[test]
+fn removing_the_vacuum_restores_bulk_cell_relaxation() {
+    use super::{InputConfig, InputFormat, Preset, Studio, generate_files};
+    let mut slab = Structure::preset(Preset::NaCl);
+    slab.cleave_miller_slab(1, 1, 1, 1, 4.).unwrap();
+    let mut studio = Studio::new(None, slab, None, None, [1; 3]);
+    assert!(studio.structure.is_slab());
+    studio.cell_inputs[2] = "3.3".into();
+    handle_studio_local_action(&mut studio, Action::ApplyCellParameters);
+    assert!(!studio.structure.is_slab());
+    let compute = ComputeConfig {
+        task: ComputeTask::CellOpt,
+        ..Default::default()
+    };
+    for (format, tag) in [
+        (InputFormat::Vasp, "LATTICE_CONSTRAINTS"),
+        (InputFormat::QuantumEspresso, "cell_dofree"),
+    ] {
+        let input = InputConfig {
+            format,
+            ..Default::default()
+        };
+        let files = generate_files(&studio.structure, &input, &compute).unwrap();
+        assert!(files.iter().all(|file| !file.text.contains(tag)));
+    }
+}
+
+#[test]
 fn slab_vacuum_is_independent_of_origin_and_in_plane_tilt() {
     let mut s = boundary_pair(0.7, 9.3);
     s.cell = Lattice::from_parameters(10., 10., 20., 90., 90., 90.);

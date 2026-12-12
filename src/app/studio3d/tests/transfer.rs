@@ -70,6 +70,37 @@ fn non_single_hydrogen_bonds_keep_their_order_on_new_and_linked_sends() {
 }
 
 #[test]
+fn single_frame_slab_import_recovers_the_metal_network_under_co() {
+    use super::super::input::{InputFormat, write_extxyz};
+    use super::{ComputeConfig, InputConfig, generate_files};
+    let pt = Structure::preset(Preset::Pt111Slab);
+    let input = InputConfig {
+        format: InputFormat::Vasp,
+        ..Default::default()
+    };
+    let poscar = generate_files(&pt, &input, &ComputeConfig::default())
+        .unwrap()
+        .remove(0)
+        .text;
+    for (name, text) in [("pt.extxyz", write_extxyz(&pt)), ("POSCAR", poscar)] {
+        let (mut app, _) = App::new();
+        let _ = app.studio3d_action(Action::OpenNewTab);
+        let _ = app.studio3d_action(Action::ImportedFile(
+            app.tab.id,
+            Ok(Some((name.into(), name.into(), text))),
+        ));
+        let studio = app.tab.studio3d.as_mut().unwrap();
+        let s = &mut studio.structure;
+        assert_eq!(s.atoms.len(), 14, "{}", studio.status);
+        s.store_periodic_bonds();
+        let metal = s
+            .bonded_images()
+            .filter(|(b, _)| s.atoms[b.a].element == "Pt" && s.atoms[b.b].element == "Pt");
+        assert_eq!(metal.count(), 60, "{name}");
+    }
+}
+
+#[test]
 fn thin_slab_survives_studio_and_drawing_round_trips() {
     let (mut app, _) = App::new();
     let _ = app.studio3d_action(Action::OpenNewTab);

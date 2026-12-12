@@ -135,6 +135,70 @@ fn auto_bond_keeps_the_metal_network_beneath_co_after_doping() {
 }
 
 #[test]
+fn co_below_a_step_edge_does_not_erase_the_metal_substrate() {
+    let mut slab = Structure::preset(Preset::Pt111Slab);
+    // Raise a neighboring terrace site to the height of the adsorbed C.
+    slab.atoms[9].xyz[2] = slab.atoms[12].xyz[2];
+    slab.detect_bonds();
+    slab.store_periodic_bonds();
+    let bottom_contacts = slab.bonded_images().filter(|(b, _)| b.a == 0 || b.b == 0);
+    assert_eq!(bottom_contacts.count(), 9);
+}
+
+#[test]
+fn adsorption_keeps_every_contact_to_periodic_copies_of_one_metal_site() {
+    use super::super::structure::{AdsorbateKind, AdsorbateSite};
+    for (site, height, expected) in [
+        (AdsorbateSite::Bridge, 1.5, 2),
+        (AdsorbateSite::Hollow, 1.3, 3),
+    ] {
+        let mut slab = Structure::empty();
+        slab.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+        slab.add_atom("Pt", [0.; 3], None);
+        slab.detect_bonds();
+        slab.store_periodic_bonds();
+        let original = slab.crossings.clone().unwrap();
+        let mut picked = slab.clone();
+        let (_, base, axes) = slab
+            .resolve_adsorbate_site(site, AdsorbateKind::Co, height, 0.)
+            .unwrap();
+        slab.place_adsorbate_on_slab(site, AdsorbateKind::Co, height, 0.)
+            .unwrap();
+        picked
+            .place_adsorbate_at_position(base, axes[2], AdsorbateKind::Co, 0.)
+            .unwrap();
+        for placed in [slab, picked] {
+            let contacts: std::collections::HashSet<_> = placed
+                .bonded_images()
+                .filter(|(b, _)| b.connects(0, 1))
+                .map(|(_, image)| image.unwrap())
+                .collect();
+            assert_eq!(contacts.len(), expected);
+            assert_eq!(placed.total_bond_count(), original.len() + expected + 1);
+            assert!(placed.crossings.as_ref().unwrap().starts_with(&original));
+            assert!(
+                placed
+                    .bonds
+                    .iter()
+                    .any(|b| b.connects(1, 2) && b.order == 3)
+            );
+            // Auto-bond must keep all three independent Pt self-images
+            // even when the C and O atoms outnumber the Pt sites.
+            let mut redetected = placed;
+            redetected.detect_bonds();
+            redetected.store_periodic_bonds();
+            assert_eq!(
+                redetected
+                    .bonded_images()
+                    .filter(|(b, _)| b.a == 0 && b.b == 0)
+                    .count(),
+                3
+            );
+        }
+    }
+}
+
+#[test]
 fn a_single_nickel_layer_with_co_keeps_its_in_plane_neighbors() {
     let mut slab = Structure::preset(Preset::Pt111Slab);
     slab.delete_atoms(&(0..8).collect::<Vec<_>>());
@@ -248,6 +312,31 @@ fn interstitial_only_infers_bonds_incident_to_the_new_site() {
     reference.store_periodic_bonds();
     assert_eq!(short.bonds, reference.bonds);
     assert_eq!(short.crossings, reference.crossings);
+}
+
+#[test]
+fn vacuum_expands_the_empty_gap_even_when_the_slab_straddles_the_boundary() {
+    for wrapped in [true, false] {
+        let mut slab = Structure::empty();
+        let cell = Lattice {
+            vectors: [[10., 0., 0.], [0., 10., 0.], [4., 0., 20.]],
+        };
+        slab.cell = Some(cell);
+        let (a, b) = if wrapped {
+            ([0., 0., 1.], [4., 0., 19.])
+        } else {
+            ([0., 0., 11.], [0., 0., 9.])
+        };
+        slab.add_atom("C", a, None);
+        slab.add_atom("C", b, None);
+        slab.set_bond_order(0, 1, 2);
+        slab.add_vacuum_slab(2, 10.).unwrap();
+        assert_eq!(slab.cell.unwrap().vectors[2], [4., 0., 30.]);
+        assert_eq!(slab.total_bond_count(), 1);
+        assert_eq!(slab.bonds[0].order, 2);
+        let delta = super::super::structure::sub3(slab.atoms[0].xyz, slab.atoms[1].xyz);
+        assert!(delta[0].abs() < 1e-8 && (delta[2] - 2.).abs() < 1e-8);
+    }
 }
 
 #[test]

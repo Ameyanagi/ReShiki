@@ -285,15 +285,19 @@ impl Structure {
         xyz: impl Fn(usize, &Atom3) -> [f64; 3],
         has_id: impl Fn(usize) -> bool,
     ) -> (Vec<Bond3>, Vec<ImageBond>) {
-        self.resolve_images(cell, &self.bonds, 0, xyz, has_id)
+        self.resolve_images(cell, &self.bonds, 0..self.atoms.len(), xyz, has_id)
     }
 
     /// Add only the neighbors of newly inserted sites. The old network
     /// may have authored bond orders, deleted edges and multiple images.
-    pub(super) fn connect_new_sites(&mut self, cell: Lattice, start: usize) {
-        let pairs = self.detected_bonds(start);
+    pub(super) fn extend_periodic_bonds(
+        &mut self,
+        cell: Lattice,
+        pairs: &[Bond3],
+        self_sites: std::ops::Range<usize>,
+    ) {
         let (direct, images) =
-            self.resolve_images(cell, &pairs, start, |_, atom| atom.xyz, |_| true);
+            self.resolve_images(cell, pairs, self_sites, |_, atom| atom.xyz, |_| true);
         self.bonds.extend(direct);
         self.crossings.get_or_insert_default().extend(images);
     }
@@ -302,7 +306,7 @@ impl Structure {
         &self,
         cell: Lattice,
         bonds: &[Bond3],
-        start: usize,
+        self_sites: std::ops::Range<usize>,
         xyz: impl Fn(usize, &Atom3) -> [f64; 3],
         has_id: impl Fn(usize) -> bool,
     ) -> (Vec<Bond3>, Vec<ImageBond>) {
@@ -312,7 +316,7 @@ impl Structure {
         // cutoff. Check its other images and each site's own copies, rather
         // than repeating an all-pairs search whenever the view redraws.
         let skip = self.bond_exclusions();
-        let self_images = (start..self.atoms.len()).map(|i| Bond3 {
+        let self_images = self_sites.map(|i| Bond3 {
             a: i,
             b: i,
             order: 1,

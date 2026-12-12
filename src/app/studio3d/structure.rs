@@ -974,12 +974,13 @@ impl Structure {
     }
 
     pub(super) fn is_slab(&self) -> bool {
-        (self.slab && self.cell.is_some()) || self.slab_heights().is_some()
+        self.slab_gap_origin().is_some()
     }
 
-    /// Measure heights normal to a–b from the middle of the vacuum gap.
-    /// This keeps the layers together across a cell boundary or a tilted c.
-    fn slab_heights(&self) -> Option<impl Fn(&Atom3) -> f64 + use<>> {
+    /// Fractional c coordinate of the middle of the widest vacuum gap,
+    /// including a gap crossing the cell boundary. Measure its width
+    /// perpendicular to a–b even when c is tilted.
+    fn slab_gap_origin(&self) -> Option<f64> {
         let [_, _, normal] = self.cell?.reciprocal()?;
         let height = std::f64::consts::TAU / len3(normal);
         if !self.slab && height < 10.0 {
@@ -996,11 +997,10 @@ impl Structure {
         let &[lo, hi] = layers
             .array_windows()
             .max_by(|[a, b], [c, d]| (b - a).total_cmp(&(d - c)))?;
-        if !self.slab && (hi - lo) * height < 5.5 {
-            return None;
-        }
-        let origin = (lo + hi) * 0.5;
-        Some(move |atom: &Atom3| (fractional(atom) - origin).rem_euclid(1.0) * height)
+        // A deliberately built slab can have less vacuum than an imported
+        // one, but removing the gap must restore bulk cell behavior.
+        let minimum = if self.slab { 3.0 } else { 5.5 };
+        ((hi - lo) * height >= minimum).then_some(((lo + hi) * 0.5).rem_euclid(1.0))
     }
 
     pub(super) fn from_document_model(doc: &Document, model_index: usize) -> Option<Self> {
@@ -1330,58 +1330,69 @@ impl Structure {
         Some(self.molar_mass() * 1.660_539_066_6 / vol)
     }
 
-    /// Follow the crystal importer's salt rule unless there is evidence
-    /// of a metal substrate with adsorbates on its outer faces.
+    /// Bulk cells follow the crystal importer's anion rule. For slabs,
+    /// distinguish dilute adsorbates from lattice ions by composition:
+    /// the height of a single adsorbate varies across steps and terraces.
+    fn is_ionic_crystal(&self) -> bool {
+        if self.cell.is_none() {
+            return false;
+        }
+        let mut metals = 0;
+        let mut anions = 0;
+        let mut has_cation = false;
+        let mut has_negative = false;
+        let mut has_alkali = false;
+        let mut has_halide = false;
+        for atom in &self.atoms {
+            let el = atom.element.as_str();
+            if is_metal_element(el) {
+                metals += 1;
+                has_cation |= atom.charge > 0;
+                has_alkali |= matches!(el, "Li" | "Na" | "K" | "Rb" | "Cs" | "Fr");
+            } else if matches!(
+                el,
+                "C" | "N" | "O" | "F" | "P" | "S" | "Cl" | "Se" | "Br" | "Te" | "I"
+            ) {
+                anions += 1;
+                has_negative |= atom.charge < 0;
+                has_halide |= matches!(el, "F" | "Cl" | "Br" | "I");
+            }
+        }
+        if metals == 0 || anions == 0 {
+            return false;
+        }
+        if (has_cation && has_negative) || (has_alkali && has_halide) || !self.is_slab() {
+            return true;
+        }
+        if anions < metals {
+            return false;
+        }
+        // In a primitive surface cell even one CO can outnumber the metals.
+        // Exclude both atoms of each short, neutral C–O pair from the count.
+        let neutral = |el: &'static str| {
+            self.atoms
+                .iter()
+                .filter(move |a| a.charge == 0 && a.element == el)
+        };
+        let mut oxygen: Vec<_> = neutral("O").collect();
+        let image = reshiki::materials3d::minimum_image_search(self.cell.map(|cell| cell.vectors));
+        for carbon in neutral("C") {
+            if let Some(i) = oxygen
+                .iter()
+                .position(|o| len3(image(sub3(o.xyz, carbon.xyz))) < 1.24)
+            {
+                oxygen.swap_remove(i);
+                anions -= 2;
+                if anions < metals {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn bond_exclusions(&self) -> impl Fn(&str, &str) -> bool + use<> {
-        let mut anions = self
-            .atoms
-            .iter()
-            .filter(|a| {
-                matches!(
-                    a.element.as_str(),
-                    "C" | "N" | "O" | "F" | "P" | "S" | "Cl" | "Se" | "Br" | "Te" | "I"
-                )
-            })
-            .peekable();
-        let salt = self.cell.is_some()
-            && anions.peek().is_some()
-            && self.slab_heights().is_none_or(|height| {
-                let mut bottom = f64::INFINITY;
-                let mut top = f64::NEG_INFINITY;
-                let mut metals = 0;
-                let mut has_cation = false;
-                let mut has_alkali = false;
-                for atom in self.atoms.iter().filter(|a| is_metal_element(&a.element)) {
-                    let z = height(atom);
-                    bottom = bottom.min(z);
-                    top = top.max(z);
-                    metals += 1;
-                    has_cation |= atom.charge > 0;
-                    has_alkali |= matches!(
-                        atom.element.as_str(),
-                        "Li" | "Na" | "K" | "Rb" | "Cs" | "Fr"
-                    );
-                }
-                let substrate =
-                    bottom - Self::SURFACE_TOLERANCE_ANG..=top + Self::SURFACE_TOLERANCE_ANG;
-                let mut exterior = 0;
-                for atom in anions {
-                    // Opposite charges and alkali halide pairs remain
-                    // evidence of a salt even at a surface vacancy.
-                    let halide = matches!(atom.element.as_str(), "F" | "Cl" | "Br" | "I");
-                    if (has_cation && atom.charge < 0)
-                        || (has_alkali && halide)
-                        || substrate.contains(&height(atom))
-                    {
-                        return true;
-                    }
-                    exterior += 1;
-                }
-                // A polar cut such as NaCl (111) separates the two ions
-                // into distinct planes. Even without formal charges, a
-                // full opposing layer is not a dilute adsorbate.
-                top - bottom <= Self::SURFACE_TOLERANCE_ANG && exterior >= metals
-            });
+        let salt = self.is_ionic_crystal();
         move |a, b| {
             should_skip_ionic_pair(a, b) || (salt && is_metal_element(a) && is_metal_element(b))
         }
@@ -1396,6 +1407,7 @@ impl Structure {
     fn detected_bonds(&self, start: usize) -> Vec<Bond3> {
         let mut bonds = Vec::new();
         let skip = self.bond_exclusions();
+        let image = reshiki::materials3d::minimum_image_search(self.cell.map(|cell| cell.vectors));
         let n = self.atoms.len();
         for i in 0..n {
             let Some(ai) = self.atoms.get(i) else {
@@ -1408,7 +1420,7 @@ impl Structure {
                 if skip(&ai.element, &aj.element) {
                     continue;
                 }
-                let dist = self.distance_between(ai.xyz, aj.xyz);
+                let dist = len3(image(sub3(aj.xyz, ai.xyz)));
                 let max_bond = pair_bond_cutoff(&ai.element, &aj.element);
                 if dist > 0.4 && dist <= max_bond {
                     let order = if (ai.element == "C" && aj.element == "O"

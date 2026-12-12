@@ -2,8 +2,7 @@
 use super::{
     AdsorbateKind, AdsorbateSite, Atom3, Bond3, ImageBond, Lattice, MAX_STUDIO_ATOMS, Preset,
     SolventKind, Structure, add3, atom, clean_element, cross3, dot3, element_info, len3,
-    lookup_atomic_number, pair_bond_cutoff, rotate_around_axis, scale3, should_skip_ionic_pair,
-    sub3,
+    lookup_atomic_number, rotate_around_axis, scale3, sub3,
 };
 
 impl Structure {
@@ -250,33 +249,42 @@ impl Structure {
         let Some(mut cell) = self.cell else {
             return Err("Enable a periodic unit cell to add vacuum.".into());
         };
-        if axis > 2 || !vacuum_angstrom.is_finite() || vacuum_angstrom <= 0.0 {
+        if !vacuum_angstrom.is_finite() || vacuum_angstrom <= 0.0 {
             return Err("Vacuum thickness must be positive.".into());
         }
-        let Some(vec) = cell.vectors.get_mut(axis) else {
-            return Err("Invalid lattice axis.".into());
-        };
-        let current_len = len3(*vec);
-        if current_len < 1e-6 {
-            return Err("Degenerate lattice vector.".into());
-        }
-        let dir = scale3(*vec, 1.0 / current_len);
-        let new_len = current_len + vacuum_angstrom;
-        *vec = scale3(dir, new_len);
-        // The new vacuum separates neighboring layers along this axis.
-        // Keep all in-plane bonds, including manually assigned orders.
+        let reciprocal = cell.reciprocal().ok_or("Degenerate unit cell.")?;
+        let (&normal, vector) = reciprocal
+            .get(axis)
+            .zip(cell.vectors.get_mut(axis))
+            .ok_or("Invalid lattice axis.")?;
+        let extension = scale3(normal, vacuum_angstrom / len3(normal));
         self.store_periodic_bonds();
+        // A wrapped slab can have internal bonds across the old c face.
+        // Move the cut to the vacuum before deciding which images to drop.
+        if axis == 2
+            && let Some(origin) = self.slab_gap_origin()
+        {
+            let coords: Vec<_> = self
+                .atoms
+                .iter()
+                .map(|a| {
+                    let z = dot3(a.xyz, normal) / std::f64::consts::TAU;
+                    let shift = (z - origin).rem_euclid(1.) - z;
+                    add3(a.xyz, scale3(*vector, shift))
+                })
+                .collect();
+            self.apply_frame(&coords, None);
+        }
         if let Some(images) = &mut self.crossings {
             images.retain(|edge| edge.image.get(axis) == Some(&0));
         }
-        let shift = scale3(dir, vacuum_angstrom * 0.5);
+        *vector = add3(*vector, extension);
+        let shift = scale3(extension, 0.5);
         for atom in &mut self.atoms {
             atom.xyz = add3(atom.xyz, shift);
         }
         self.cell = Some(cell);
-        if axis == 2 {
-            self.slab = true;
-        }
+        self.slab = axis == 2;
         Ok(())
     }
 
@@ -573,35 +581,7 @@ impl Structure {
         let (local_atoms, local_bonds) = adsorbate_template(adsorbate);
         let proposed = propose_adsorbate_atoms(base, axes, &local_atoms, tilt_deg);
 
-        let start_idx = self.atoms.len();
-        let mut added = Vec::with_capacity(proposed.len());
-        for (el, pos) in proposed {
-            added.push(self.add_atom(el, pos, None));
-        }
-        // Assign explicit adsorbate internal bonds idempotently (never toggling triple -> single).
-        for (a, b, order) in local_bonds {
-            self.set_bond_order(start_idx + a, start_idx + b, order);
-        }
-        // Only infer surface-to-adsorbate bonds for newly added atoms so existing slab topology stays intact.
-        for &new_i in &added {
-            let Some(ai) = self.atoms.get(new_i).cloned() else {
-                continue;
-            };
-            for old_j in 0..start_idx {
-                let Some(aj) = self.atoms.get(old_j) else {
-                    continue;
-                };
-                if should_skip_ionic_pair(&ai.element, &aj.element) {
-                    continue;
-                }
-                let d = len3(cell.minimum_image(ai.xyz, aj.xyz));
-                let cutoff = pair_bond_cutoff(&ai.element, &aj.element);
-                if d > 0.4 && d <= cutoff {
-                    self.set_bond_order(old_j, new_i, 1);
-                }
-            }
-        }
-        Ok(added)
+        Ok(self.insert_adsorbate(cell, proposed, local_bonds))
     }
 
     /// Place an adsorbate directly at a specific enumerated surface site position & normal.
@@ -661,33 +641,29 @@ impl Structure {
             ));
         }
 
-        let start_idx = self.atoms.len();
-        let mut added = Vec::with_capacity(proposed.len());
-        for (el, pos) in proposed {
-            added.push(self.add_atom(el, pos, None));
-        }
+        Ok(self.insert_adsorbate(cell, proposed, local_bonds))
+    }
+
+    fn insert_adsorbate(
+        &mut self,
+        cell: Lattice,
+        proposed: Vec<AdsorbateAtomSeed>,
+        local_bonds: Vec<AdsorbateBondSeed>,
+    ) -> Vec<usize> {
+        let start = self.atoms.len();
+        let added = proposed
+            .into_iter()
+            .map(|(el, pos)| self.add_atom(el, pos, None))
+            .collect();
         for (a, b, order) in local_bonds {
-            self.set_bond_order(start_idx + a, start_idx + b, order);
+            self.set_bond_order(start + a, start + b, order);
         }
-        for &new_i in &added {
-            let Some(ai) = self.atoms.get(new_i).cloned() else {
-                continue;
-            };
-            for old_j in 0..start_idx {
-                let Some(aj) = self.atoms.get(old_j) else {
-                    continue;
-                };
-                if should_skip_ionic_pair(&ai.element, &aj.element) {
-                    continue;
-                }
-                let d = len3(cell.minimum_image(ai.xyz, aj.xyz));
-                let cutoff = pair_bond_cutoff(&ai.element, &aj.element);
-                if d > 0.4 && d <= cutoff {
-                    self.set_bond_order(old_j, new_i, 1);
-                }
-            }
-        }
-        Ok(added)
+        // Only infer contacts between the template and the surface. Several
+        // neighbors can be different images of the same substrate site.
+        let mut contacts = self.detected_bonds(start);
+        contacts.retain(|b| b.a < start);
+        self.extend_periodic_bonds(cell, &contacts, 0..0);
+        added
     }
 
     /// Enumerate surface Top / Bridge / Hollow adsorption sites on a periodic slab.
@@ -962,7 +938,7 @@ impl Structure {
             }
         }
         let idx = self.add_atom(&sym, best_pos, None);
-        self.connect_new_sites(cell, idx);
+        self.extend_periodic_bonds(cell, &self.detected_bonds(idx), idx..idx + 1);
         self.space_group = Some("P1 (interstitial)".into());
         Ok(idx)
     }
