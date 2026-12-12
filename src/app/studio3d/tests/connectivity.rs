@@ -274,6 +274,64 @@ fn solvent_does_not_remove_platinum_contacts_on_import_or_auto_bond() {
 }
 
 #[test]
+fn uncharged_hydroxide_keeps_oxygen_coordination_on_import_and_auto_bond() {
+    // Mg(OH)₂ with hydroxides on opposite faces of the magnesium layer.
+    // Both hollow sites touch three periodic copies of the same Mg.
+    let mut s = Structure::empty();
+    let cell = Lattice::from_parameters(3.145, 3.145, 4.77, 90., 90., 60.).unwrap();
+    s.cell = Some(cell);
+    s.add_atom("Mg", [0.; 3], None);
+    for sign in [-1., 1.] {
+        for (element, height) in [("O", 1.05), ("H", 2.02)] {
+            let xyz = cell.cartesian([sign / 3., sign / 3., sign * height / 4.77]);
+            s.add_atom(element, xyz, None);
+        }
+    }
+    let text = super::super::input::write_extxyz(&s);
+    let (doc, _) = reshiki::crystal::read("xyz", &text).unwrap();
+    let mut imported = Structure::from_document_model(&doc, 0).unwrap();
+    imported.restore_imported_metal_contacts();
+    s.detect_bonds();
+    s.store_periodic_bonds();
+    for crystal in [s, imported] {
+        let mut mg_o = 0;
+        let mut o_h = 0;
+        for (b, _) in crystal.bonded_images() {
+            let pair = (
+                crystal.atoms[b.a].element.as_str(),
+                crystal.atoms[b.b].element.as_str(),
+            );
+            match pair {
+                ("Mg", "O") | ("O", "Mg") => mg_o += 1,
+                ("O", "H") | ("H", "O") => o_h += 1,
+                _ => panic!("unexpected hydroxide bond {pair:?}"),
+            }
+        }
+        assert_eq!((mg_o, o_h), (6, 2));
+    }
+}
+
+#[test]
+fn two_coordinating_waters_leave_platinum_metallic() {
+    let mut s = Structure::empty();
+    s.cell = Lattice::from_parameters(2.775, 2.775, 18., 90., 90., 120.);
+    s.add_atom("Pt", [0.; 3], None);
+    for sign in [-1., 1.] {
+        s.add_atom("O", [0., 0., sign * 2.1], None);
+        for x in [-0.76, 0.76] {
+            s.add_atom("H", [x, 0., sign * 2.68], None);
+        }
+    }
+    s.detect_bonds();
+    s.store_periodic_bonds();
+    assert_eq!(
+        s.bonded_images().filter(|(b, _)| b.connects(0, 0)).count(),
+        3
+    );
+    assert_eq!(s.total_bond_count(), 3 + 2 + 4);
+}
+
+#[test]
 fn uncharged_li2o_has_no_metal_contacts_after_import_or_auto_bond() {
     // An O layer between two triangular Li layers in an antifluorite (111) slab.
     let mut slab = Structure::empty();

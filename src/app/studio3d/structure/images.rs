@@ -4,7 +4,7 @@ use super::{
     pair_bond_cutoff, sub3,
 };
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 // Project the cutoff sphere onto each reciprocal axis to bound the
 // search. Studio stores image shifts through ±3 cells.
@@ -326,23 +326,33 @@ impl Structure {
             return ionic;
         };
         let mut molecular = HashSet::new();
+        let mut first_hydrogen = HashMap::new();
         let mut contacts = Vec::new();
-        for b in pairs {
-            let (Some(a), Some(c)) = (self.atoms.get(b.a), self.atoms.get(b.b)) else {
+        for bond in pairs {
+            let (i, j) = (bond.a, bond.b);
+            let (Some(a), Some(b)) = (self.atoms.get(i), self.atoms.get(j)) else {
                 continue;
             };
-            match (is_metal_element(&a.element), is_metal_element(&c.element)) {
-                (true, false) => contacts.push((b.a, b.b, a, c)),
-                (false, true) => contacts.push((b.b, b.a, c, a)),
-                // Neutral solvent molecules and ligands such as water
-                // and CO do not count as lattice anions.
-                (false, false)
-                    if matches!(a.element.as_str(), "H" | "C" | "N" | "O")
-                        && matches!(c.element.as_str(), "H" | "C" | "N" | "O") =>
-                {
-                    molecular.extend([b.a, b.b]);
+            match (is_metal_element(&a.element), is_metal_element(&b.element)) {
+                (true, false) => contacts.push((i, j, a, b)),
+                (false, true) => contacts.push((j, i, b, a)),
+                (true, true) => {}
+                (false, false) => {
+                    let (oxygen, hydrogen) = match (a.element.as_str(), b.element.as_str()) {
+                        ("O", "H") => (i, j),
+                        ("H", "O") => (j, i),
+                        ("H" | "C" | "N" | "O", "H" | "C" | "N" | "O") => {
+                            molecular.extend([i, j]);
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    // A single O–H may be a lattice hydroxide. Water has
+                    // two distinct hydrogen sites even across a cell face.
+                    if *first_hydrogen.entry(oxygen).or_insert(hydrogen) != hydrogen {
+                        molecular.insert(oxygen);
+                    }
                 }
-                _ => {}
             }
         }
         let mut coordinated = HashSet::new();

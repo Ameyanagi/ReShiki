@@ -110,11 +110,13 @@ For plain XYZ models, you can add, remove or change ordinary bonds between impor
   boundary too. In whole molecules, uncharged C, N, O and S take double or
   triple bonds until each has its usual valence, so CO₂ is O=C=O and urea has
   its C=O; a molecule where that does not work out exactly, as one whose file
-  leaves out hydrogens, keeps single bonds, and so do extended networks. In a
-  structure with oxygen, nitrogen,
-  carbon, sulfur, phosphorus or a halogen, two metal atoms are never bonded, so
-  rutile's Ti–Ti at 2.96 Å is not drawn as a bond; in metals and alloys they
-  are.
+  leaves out hydrogens, keeps single bonds, and so do extended networks.
+  When you import coordinates into a drawing, the crystal reader skips
+  metal–metal bonds in structures with oxygen, nitrogen, carbon, sulfur,
+  phosphorus or a halogen.
+  This avoids drawing a Ti–Ti bond at 2.96 Å in rutile. Importing coordinates
+  directly in 3D Studio adds a local check for metallic contacts, described
+  below.
 - **Atoms** are explicit: no hydrogens are added, and a charge in a CIF type
   symbol (`Na1+`, `O2-`) or a PDB charge column stays on the atom.
 - **Properties → Molecular properties** gives the formula and mass of the
@@ -202,9 +204,13 @@ only between cells with the same vacuum thickness.
 each atom's own copies, including in crystals larger than 400 atoms.
 Studio skips bonds between two metal sites that each have at least two
 nearby anion contacts, counting periodic copies. One contact suffices
-for an alkali metal or an oppositely charged pair. It excludes neutral
-atoms in molecular groups such as water or CO from the anion count.
-This lets a metal cluster retain its bonds on an oxide support. Check
+for an alkali metal or an oppositely charged pair. This local check lets
+a metal cluster retain its bonds on an oxide support.
+
+Studio excludes neutral atoms in molecular groups such as water or CO
+from the anion count. It identifies water by two distinct hydrogen
+neighbors on oxygen. A single O–H bond still allows the oxygen to count
+toward metal coordination in a hydroxide such as Mg(OH)₂. Check
 inferred bonds at defects and densely covered surfaces, where local
 coordination can be ambiguous.
 
