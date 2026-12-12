@@ -16,20 +16,11 @@ Apple Silicon and Intel Macs require macOS 14 or later. Windows requires Windows
 
 **Which processor do I have?** On macOS, open **Apple menu → About This Mac**. An Apple M-series chip means Apple Silicon. On Windows, see **Settings → System → About → System type**. On Linux, run `uname -m`. Choose x64 for `x86_64` or ARM64 for `aarch64`.
 
-[All downloads and SHA-256 checksums](https://github.com/Ameyanagi/ReShiki/releases/latest)
-
-Windows setup installs for your account. Portable ZIP downloads are also
-available; keep a portable download’s extracted contents together. If Windows shows “Windows protected your PC,” check that the installer came from the official release and matches its SHA-256 checksum. Cancel if you can’t verify it. See the [code signing policy](/developer/code-signing-policy/) and [privacy policy](/developer/privacy-policy/).
-
-Upgrading from an earlier version? Open your existing `.reshiki` and `.moruno` drawings normally. Templates, assistant preferences, and recovery drafts are copied on first launch; the originals stay in place. New drawings use `.rsk`.
-
-### File compatibility
-
-ReShiki 0.18.0 opens older drawings. If you share a drawing with someone on an older release,
-check the [file compatibility table](/developer/changes-0.18/#file-compatibility)
-and keep a copy saved by that release.
+[All downloads and SHA-256 checksums](https://github.com/Ameyanagi/ReShiki/releases/latest) · [Windows setup help](#windows-setup) · [File compatibility](#file-compatibility)
 
 ## 2. Start drawing
+
+[Draw your first molecule →](/guide/first-molecule/)
 
 <Screenshot
   src="/manual/blank-canvas.webp"
@@ -37,8 +28,6 @@ and keep a copy saved by that release.
 />
 
 New drawings start with a blank canvas. Drag the inspector's left edge to resize it. In a narrow window the inspector opens over the drawing. Drawing, imports, molecular properties, and chemistry checks work offline from the first launch. The optional assistant needs a Codex connection and internet access. Follow [Set up Codex](/guide/assistant-setup/) to install it, sign in, and learn how the assistant uses it.
-
-[Draw your first molecule →](/guide/first-molecule/)
 
 ## Try it in your browser
 
@@ -60,6 +49,23 @@ Here’s what to expect in the browser.
 - Shortcuts are the desktop app's, with ⌘ on a Mac, except New, Close tab and
   switching tabs, which the browser keeps: use Alt+N, Alt+W and Alt+] / Alt+[
   (⌃N, ⌃W and ⌃] / ⌃[ on a Mac). Long cleanups or imports pause the page.
+
+## Installation help
+
+### Windows setup
+
+Windows setup installs for your account. Portable ZIP downloads are also
+available; keep a portable download’s extracted contents together. If Windows shows “Windows protected your PC,” check that the installer came from the official release and matches its SHA-256 checksum. Cancel if you can’t verify it. See the [code signing policy](/developer/code-signing-policy/) and [privacy policy](/developer/privacy-policy/).
+
+### Upgrading from an earlier version
+
+Open your existing `.reshiki` and `.moruno` drawings normally. Templates, assistant preferences, and recovery drafts are copied on first launch; the originals stay in place. New drawings use `.rsk`.
+
+### File compatibility
+
+ReShiki 0.18.0 opens older drawings. If you share a drawing with someone on an older release,
+check the [file compatibility table](/developer/changes-0.18/#file-compatibility)
+and keep a copy saved by that release.
 
 ## Nightly builds
 

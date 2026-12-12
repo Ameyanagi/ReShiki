@@ -228,6 +228,14 @@
   text-decoration-thickness: 1px;
 }
 
+.home-section-heading a,
+.home-tour figcaption a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.75rem;
+}
+
 .home-choice a:hover,
 .home-section-heading a:hover,
 .home-workflow a:hover,

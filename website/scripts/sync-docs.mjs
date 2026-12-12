@@ -108,6 +108,8 @@ for (const name of (await readdir(source))
   body = body.replace(/^# .+\r?\n/m, "");
   body = rewriteLinks(body, source);
   const topic = path.basename(name, ".md");
+  // The source guides use relative paths so the same images open on GitHub.
+  if (guideCopies[topic]) body = body.replaceAll('"../website/public/manual/', '"/manual/');
   if (topic === "contextual-shortcuts") {
     await writeFile(
       path.join(content, "guide/shortcuts.md"),

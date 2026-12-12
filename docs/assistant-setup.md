@@ -84,14 +84,14 @@ Codex supports account sign-in through ChatGPT and API-key authentication. Avail
 ## 3. Connect in ReShiki
 
 1. Open or restart ReShiki after installing Codex.
-2. Click **Assistant** in the top toolbar. It attempts to connect automatically.
+2. Click **Assistant** (the sparkles beside **Settings**). It attempts to connect automatically.
 3. If **Connect Codex** remains in the footer, click it after signing in.
 4. A connected footer shows a filled dot and **Codex**, and the model menu shows the catalog returned by Codex. A listed model does not guarantee account access; sending a request checks access for that model. Clicking **Codex** refreshes the connection and model list.
 5. Type a drawing request or attach an image, then click **Send**. Review the preview and choose **Apply** when satisfied. Applying is undoable.
 
-[![Connected assistant with Codex in the footer, a model selector, and Review mode](images/assistant-updates/codex-connected.png)](images/assistant-updates/codex-connected.png)
+<a href="../website/public/manual/assistant-connected.webp"><img src="../website/public/manual/assistant-connected.webp" alt="The Assistant panel shows the Codex connection, model menu and Review first option." width="2560" height="1904" loading="lazy" /></a>
 
-The screenshot shows a connected local preview build. **GPT-6.2 Sol** is selected when available; another account may offer different models. You can close the terminal after login. See [drawing with the assistant](assistant.md) for image input, review modes, and follow-up edits.
+This example uses a simulated connection to show the controls. **GPT-6.2 Sol** is selected when available; another account may offer different models. You can close the terminal after login. See [drawing with the assistant](assistant.md) for image input, review modes, and follow-up edits.
 
 ## What happens when you send a request
 

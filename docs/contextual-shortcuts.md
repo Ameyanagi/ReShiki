@@ -120,7 +120,7 @@ In Help, choose **Open shortcut examples**. This opens **one editable drawing** 
 
 The sections cover common groups; elements, variables and charges; atom growth; ring attachment; bond styles and double-line placement; ring fusion; ligands and typed labels; drawing tools; and selection transforms. The structures are editable molecular objects, not embedded pictures. Group and template definitions are the current implementation and may be extended or revised in future releases.
 
-![The editable shortcut reference on the normal canvas](images/shortcut-help/gallery.png)
+<a href="../website/public/manual/shortcut-examples.webp"><img src="../website/public/manual/shortcut-examples.webp" alt="The Shortcut examples tab shows 01 Common groups with twelve editable structures and their shortcut keys." width="2560" height="1704" loading="lazy" /></a>
 
 [View all nine example sections and the drawing gestures](changes/shortcut-help.md).
 

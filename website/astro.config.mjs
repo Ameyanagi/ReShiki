@@ -276,12 +276,18 @@ export default defineConfig({
           ],
         },
         {
+          label: "Help",
+          items: [
+            { label: "Shortcuts and examples", slug: "guide/shortcuts" },
+            { label: "Windows", slug: "guide/windows" },
+          ],
+        },
+        {
           label: "Reference",
+          collapsed: true,
           items: [
             { label: "Crystal structures", slug: "developer/crystal-structures" },
             { label: "Journal drawing presets", slug: "developer/journal-drawing-presets" },
-            { label: "Shortcuts and examples", slug: "guide/shortcuts" },
-            { label: "Windows", slug: "guide/windows" },
             { label: "Privacy policy", slug: "developer/privacy-policy" },
             { label: "Code signing policy", slug: "developer/code-signing-policy" },
           ],

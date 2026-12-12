@@ -52,16 +52,16 @@ Sample cylinders, bellows valves, the pilot adapter and braided metal hose requi
 - **Setup** offers GFN2-xTB, g-xTB 2.0.1 and GFN-FF. GFN-FF has no solvent, orbitals or open shells; g-xTB in a solvent adds the GFN2-xTB solvation energy, and the card says so. Advanced sets the SCF accuracy, electronic temperature and maximum iterations, "xtb 6.8 compatible" conventions, threads and Normal or Tight convergence. The method, solvent, conventions and SCF settings are saved with the result, and Recalculate uses them. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - **Summary** also shows the dipole, orbital levels and bond orders of 0.1 or more. **Show charges (on screen only)** previews partial charges. **Place partial charges** adds them to the drawing. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - Open **Predict → Calculations** or search for **Calculate…**. Press **⌘R** on Mac or **Ctrl+R** on Windows and Linux to run the current settings on the selected molecule. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- Failed calculations show an error card in the results palette: SCF not converged with "Retry at 1000 K", an element the method has no parameters for (with the atom), too many atoms, and a stopped calculation with "Run again" and "Copy details". GFN2-xTB lanthanide compounds whose valence spin cannot match their full electron count are refused with a message that suggests g-xTB or GFN-FF. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
+- Failed calculations show an error card in the Results panel: SCF not converged with "Retry at 1000 K", an element the method has no parameters for (with the atom), too many atoms, and a stopped calculation with "Run again" and "Copy details". GFN2-xTB lanthanide compounds whose valence spin cannot match their full electron count are refused with a message that suggests g-xTB or GFN-FF. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - **Predict → Calculations** has a Conformers task. ETKDG makes up to 300 starting structures, minimized with MMFF94s (or MMFF94, UFF, GFN-FF or GFN2-xTB); Butina clustering on symmetry-aware heavy-atom RMSD (fine / normal / coarse) picks representatives within an energy window, and GFN2-xTB (or the chosen xTB method) optimizes and ranks up to 20 of them (lowest 1 or 3 per cluster, up to 60). The card shows live progress with Cancel, which keeps the conformers already re-ranked. The lowest conformer is applied to the 3D model as one Undo step after the stereo check. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- The results palette's Conformers tab lists the kept conformers with ΔE, the start's ΔE, Boltzmann population at 298 K, RMSD to the lowest, cluster size and a stereo check. Clicking a row shows that conformer on the 3D model, "All conformers" overlays the others faintly behind it, "Use this conformer" applies it as one Undo step, and Export XYZ… / Export SDF… write the ensemble with energies. At most 32 conformers are saved, as compact frames. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
+- The Results panel's Conformers tab lists the kept conformers with ΔE, the start's ΔE, Boltzmann population at 298 K, RMSD to the lowest, cluster size and a stereo check. Clicking a row shows that conformer on the 3D model, "All conformers" overlays the others faintly behind it, "Use this conformer" applies it as one Undo step, and Export XYZ… / Export SDF… write the ensemble with energies. At most 32 conformers are saved, as compact frames. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - Windows x64 and ARM64 builds can run GFN2-xTB, g-xTB and GFN-FF from the desktop or CLI, including from an unsigned portable ZIP or installation. Python users can install the matching worker with `pip install "reshiki[xtb]"`. [PR #1495](https://github.com/Ameyanagi/ReShiki/pull/1495)
 - In builds with xTB, 3D models the force field can't be trusted for (O₂, CO, UF₆, metal complexes, radicals) are refined with GFN2-xTB or g-xTB while the model is built, with progress and Cancel. Shapes the force field gets wrong, such as ThCl₄ and XeF₄, now get a rough start refined with xTB instead of a refusal. [PR #1482](https://github.com/Ameyanagi/ReShiki/pull/1482)
 - The calculation panel keeps the 3D model's notes (UFF used, radical parent, refinement) with its result, and says why a 3D model could not be built when a calculation can't start. [PR #1482](https://github.com/Ameyanagi/ReShiki/pull/1482)
 - A failed xTB run shows only its own failure: the last successful run stays
   collapsed, greyed and timestamped, without Copy. When a lowered Max SCF
   iterations caused the failure, Reset to 250 and retry fixes it in one click. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- The xTB card and results palette show only the selected molecule's own
+- The Calculations inspector and Results panel show only the selected molecule's own
   result, and new 3D models are placed clear of reaction arrows, plus signs and
   other species. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - An outdated 3D model is greyed with an "Outdated" badge on the canvas, the
@@ -82,11 +82,11 @@ Sample cylinders, bellows valves, the pilot adapter and braided metal hose requi
   minimize, energy, frequencies, IR, HOMO, LUMO, orbitals, conformers, quantum
   or DFT. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - **Predict** reopens on the page you last used, so it no longer starts an NMR
-  prediction while you work with xTB, and NMR messages stay off the xTB card.
+  prediction while you work with xTB, and NMR messages stay out of Calculations.
   Each xTB method says what it is for, and **Run** stays at the foot of the
   inspector while **Advanced** is open. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- With nothing or several molecules selected, the xTB card says which and asks
-  you to click one; the hint clears once you do. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
+- A drawing with one molecule needs no selection. If a drawing has several
+  molecules, **Calculations** asks you to select one before you run the job. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 
 ## Orbitals and electrostatic potential
 
@@ -143,8 +143,8 @@ Sample cylinders, bellows valves, the pilot adapter and braided metal hose requi
 - Saved orbital pictures now survive generic (Markush) expansion and Move & attach. Before, they could vanish where meshes cannot be rebuilt, such as the browser. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - Dragging a molecule whose 3D model shows an orbital is smooth again, also with see-through orbitals: the surface is no longer recut and redrawn while it only moves. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - Orbitals tab: **Place HOMO + LUMO** puts two small copies of the 3D model under it, captioned with their energies (for example `HOMO (−10.95 eV)`), in one Undo step; it saves, reopens and exports with the drawing. A degenerate level says which of the set it is and offers **Show partner**. The surface settings fold under **Appearance**, degenerate levels in the diagram keep room for their electron arrows, and **Setup** lists the available tasks. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- The xTB results palette has an Orbitals tab: a level diagram (occupied levels with electron arrows, HOMO, LUMO and the gap marked, degenerate levels side by side, α and β columns for open shells) and the list around the gap. Choosing an orbital, with the list, the diagram, HOMO / LUMO or ↑ / ↓, shows its surface on the molecule's 3D model; Isovalue (with presets 0.02, 0.05, 0.10 a.u.), Look (Solid, Shaded, Outline, Mesh), Mesh lines and Opacity change it at once. **Pin to model** keeps the orbital in the drawing as one Undo step; it saves, prints and exports with the model. xTB orbitals are recomputed when shown, so files stay light. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- Opening a Molden, Gaussian fchk, Gaussian log or ORCA output keeps the calculation's result with its molecule and opens it in the results palette; Molden and fchk orbitals appear in the Orbitals tab. A job cut off after its last result opens at that result's geometry. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
+- The xTB Results panel has an Orbitals tab: a level diagram (occupied levels with electron arrows, HOMO, LUMO and the gap marked, degenerate levels side by side, α and β columns for open shells) and the list around the gap. Choosing an orbital, with the list, the diagram, HOMO / LUMO or ↑ / ↓, shows its surface on the molecule's 3D model; Isovalue (with presets 0.02, 0.05, 0.10 a.u.), Look (Solid, Shaded, Outline, Mesh), Mesh lines and Opacity change it at once. **Pin to model** keeps the orbital in the drawing as one Undo step; it saves, prints and exports with the model. xTB orbitals are recomputed when shown, so files stay light. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
+- Opening a Molden, Gaussian fchk, Gaussian log or ORCA output keeps the calculation's result with its molecule and opens it in the Results panel; Molden and fchk orbitals appear in the Orbitals tab. A job cut off after its last result opens at that result's geometry. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - Open ORCA `.gbw` files with a local ORCA installation to view and place HOMO and LUMO surfaces. Open `.cub` and `.cube` files to draw sampled surfaces, and map electrostatic potential onto a matching density surface. [PR #1527](https://github.com/Ameyanagi/ReShiki/pull/1527)
 - Select several calculation files in one **Open** dialog. Matching cube fields share a 3D model. [PR #1527](https://github.com/Ameyanagi/ReShiki/pull/1527)
 - `calc --esp` is about 19 times faster at the defaults (benzene in 6 s
@@ -158,7 +158,7 @@ Sample cylinders, bellows valves, the pilot adapter and braided metal hose requi
 - **Setup** offers **Opt + freq** (a tight final optimization, then
   frequencies) and Frequencies with GFN2-xTB, g-xTB or GFN-FF, for molecules
   of up to 200 atoms. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- The xTB results palette gains a Vibrations tab: the modes with their IR
+- The xTB Results panel gains a Vibrations tab: the modes with their IR
   intensities (imaginary modes first, in red), the selected mode animated on
   the 3D model with play/pause, amplitude, speed and displacement arrows that
   can be added to the drawing, a broadened IR spectrum (Lorentzian or
@@ -178,8 +178,8 @@ Sample cylinders, bellows valves, the pilot adapter and braided metal hose requi
   Clicking a peak selects its mode. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - The bottom results panel keeps its height when you change tabs. On shorter windows it opens collapsed unless a run failed. Chart labels are easier to read in dark mode, and the
   Steps chart names its axes. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- Exports from the results palette name the saved file, and its messages clear
-  when you close the palette or switch documents. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
+- Exports from the Results panel name the saved file, and its messages clear
+  when you close the panel or switch documents. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - The Vibrations tab's IR spectrum can be placed in the drawing as an
   editable vector figure (curve, axis, peak labels, grouped) beside the
   molecule, or exported on its own as SVG or PDF. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
@@ -305,13 +305,11 @@ Sample cylinders, bellows valves, the pilot adapter and braided metal hose requi
 ## Chemical files and scripts
 
 - Install the matching Python worker with `pip install "reshiki[xtb]"`. [PR #1487](https://github.com/Ameyanagi/ReShiki/pull/1487)
-- File → Open reads Gaussian logs and fchk files, ORCA outputs, Molden files,
-  and Gaussian, ORCA and GAMESS inputs: the last geometry of the last job that
-  ended normally opens as a 3D model, and the status bar names the job and how
-  it ended. Calculated results are read but not shown yet. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- Opening an XYZ file with several frames says how many frames it has; the
-  first is shown. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
-- Opening a multi-frame XYZ file (a trajectory, an xtb or CREST conformer file) or an SD file of 3D conformers of one molecule asks which frame to open: First, Last, Lowest energy, or any frame picked in the list with its energy and ΔE. "Keep all frames as an ensemble" also keeps up to 32 of the lowest frames with the molecule, shown in the results palette's Conformers tab. XYZ comments that are only a number with at least four decimals (CREST) are read as the frame's energy in hartree, and ReShiki's own conformer exports (XYZ and SDF) reopen with their energies, charge and spin. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
+- **File → Open** reads Gaussian logs and fchk files, ORCA outputs and Molden files.
+  The **Results** panel shows available energies, frequencies and orbitals.
+  For Gaussian and ORCA outputs, the status bar identifies the job and how it ended.
+  Gaussian, ORCA and GAMESS input files open the starting geometry. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
+- Opening a multi-frame XYZ file (a trajectory, an xtb or CREST conformer file) or an SD file of 3D conformers of one molecule asks which frame to open: First, Last, Lowest energy, or any frame picked in the list with its energy and ΔE. "Keep all frames as an ensemble" also keeps up to 32 of the lowest frames with the molecule, shown in the **Conformers** tab of the **Results** panel. XYZ comments that are only a number with at least four decimals (CREST) are read as the frame's energy in hartree, and ReShiki's own conformer exports (XYZ and SDF) reopen with their energies, charge and spin. [PR #1476](https://github.com/Ameyanagi/ReShiki/pull/1476)
 - **Export → Calculation input…** (Gaussian / ORCA / GAMESS) offers preset lists for Method (B3LYP-D3(BJ), ωB97X-D, PBE0-D3(BJ), M06-2X, CAM-B3LYP, r2SCAN-3c, B97-3c, HF, MP2, DLPNO-CCSD(T)), Basis (def2, Pople and Dunning sets) and Solvent (SMD or CPCM with 12 common solvents). You can still type anything. Each program gets its own spelling; GAMESS now writes 6-31+G(d,p), 6-311+G(d,p) and the cc-pV*Z sets natively. [PR #1508](https://github.com/Ameyanagi/ReShiki/pull/1508)
 - **Heavy-atom basis** lists the eligible elements in the molecule. Gaussian and ORCA can use a separate basis and effective core potential for those elements, with program-specific presets or a typed `Basis / ECP` pair. Templates remember the selection. [PR #1520](https://github.com/Ameyanagi/ReShiki/pull/1520)
 - Calculation input offers program-specific templates and groups additional tasks under More tasks. Program changes ask you to choose compatible settings. [PR #1537](https://github.com/Ameyanagi/ReShiki/pull/1537)
