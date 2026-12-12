@@ -504,6 +504,11 @@ impl ComputeConfig {
         }
     }
 
+    fn is_isotope_md(&self, structure: &Structure) -> bool {
+        self.task == ComputeTask::MolecularDynamics
+            && structure.atoms.iter().any(|atom| atom.isotope.is_some())
+    }
+
     pub(super) fn unavailability_for_structure(
         &self,
         structure: &Structure,
@@ -521,6 +526,9 @@ impl ComputeConfig {
             if force_local || !self.native_engine_ready(periodic) {
                 return Some(BROWSER_CONSTRAINT_ERROR);
             }
+        }
+        if !force_local && self.is_isotope_md(structure) && self.worker_is_available() {
+            return Some(WORKER_ISOTOPE_MD_ERROR);
         }
         self.unavailability_reason(periodic, force_local)
     }
@@ -621,6 +629,7 @@ pub(super) fn has_frozen_internal(structure: &Structure) -> bool {
 const CONSTRAINT_TASK_ERROR: &str =
     "Frozen internal coordinates require Optimize atoms or a relaxed scan.";
 const WORKER_CONSTRAINT_ERROR: &str = "External workers cannot hold frozen internal coordinates. Use Local Preview or a built-in engine.";
+const WORKER_ISOTOPE_MD_ERROR: &str = "External worker protocol v1 cannot send isotope masses for NVT MD. Use native MLIP or molecular xTB.";
 #[cfg(target_arch = "wasm32")]
 const BROWSER_CONSTRAINT_ERROR: &str = "Browser Local Preview cannot hold frozen internal coordinates. Use Force Field for molecules, Clean, or the desktop app.";
 

@@ -2,6 +2,34 @@ use super::super::super::structure::Preset;
 use super::*;
 
 #[test]
+fn external_worker_rejects_isotope_md_before_launch() {
+    let mut s = Structure::preset(Preset::Benzene);
+    let mut cfg = ComputeConfig {
+        task: ComputeTask::MolecularDynamics,
+        mlip_model: MlipModel::CustomStdio,
+        worker_cmd: format!("\"{}/Cargo.toml\"", env!("CARGO_MANIFEST_DIR")),
+        ..ComputeConfig::default()
+    };
+    assert_eq!(cfg.unavailability_for_structure(&s, false), None);
+    s.atoms[0].isotope = Some(13);
+    let reason = cfg.unavailability_for_structure(&s, false).unwrap();
+    assert!(reason.contains("isotope masses"));
+    assert_eq!(
+        try_run_stdio_worker_cancellable(&s, &cfg, &Default::default()).unwrap_err(),
+        reason
+    );
+
+    cfg.task = ComputeTask::GeometryOpt;
+    assert_eq!(cfg.unavailability_for_structure(&s, false), None);
+    cfg.task = ComputeTask::MolecularDynamics;
+    cfg.mlip_model = MlipModel::OrbMolV2Fp16;
+    assert_eq!(
+        cfg.unavailability_for_structure(&s, false),
+        cfg.unavailability_reason(false, false)
+    );
+}
+
+#[test]
 fn mlip_worker_protocol_validates_frames_and_excludes_frozen_forces() {
     let mut s = Structure::preset(Preset::Pt111Slab);
     s.atoms.truncate(2);
@@ -103,6 +131,34 @@ fn mlip_worker_cell_relaxation_requires_each_cell_and_final_confirmation() {
     assert!(res.converged);
     frame["forces_ev_per_angstrom"][0][0] = serde_json::json!(1.0);
     assert!(!parse(&frame.to_string()).unwrap().converged);
+}
+
+#[test]
+fn mlip_worker_cell_relaxation_holds_frozen_fractional_coordinates() {
+    let mut s = Structure::preset(Preset::NaCl);
+    s.atoms.truncate(1);
+    s.atoms[0].frozen = true;
+    s.atoms[0].xyz = [1., 2., 3.];
+    let input = [[4., 0., 0.], [0., 4., 0.], [0., 0., 4.]];
+    s.cell = Some(Lattice { vectors: input });
+    let cfg = ComputeConfig {
+        task: ComputeTask::CellOpt,
+        ..ComputeConfig::default()
+    };
+    let frame = |cell: [[f64; 3]; 3], xyz: [f64; 3]| {
+        serde_json::json!({
+            "energy_ev": 0, "positions_angstrom": [xyz],
+            "forces_ev_per_angstrom": [[1,0,0]], "cell_angstrom": cell
+        })
+    };
+    let sheared = [[6., 0., 0.], [1., 4., 0.], [0., 0., 8.]];
+    let valid = frame(sheared, [2., 2., 6.]);
+    let res = parse_worker_output(&s, &cfg, &valid.to_string()).unwrap();
+    assert_eq!(res.frames[0].fmax_ev_a, Some(0.));
+    for drift in [frame(sheared, s.atoms[0].xyz), frame(input, [1.1, 2., 3.])] {
+        let err = parse_worker_output(&s, &cfg, &format!("{valid}\n{drift}")).unwrap_err();
+        assert!(err.contains("Frame 1: frozen atom drifted"), "{err}");
+    }
 }
 
 #[cfg(unix)]

@@ -3,8 +3,8 @@
 use super::{ComputeConfig, ComputeTask, MlipModel, Structure, element_info};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{
-    ComputeResult, Lattice, TrajectoryFrame, WORKER_CONSTRAINT_ERROR, check_frozen_position,
-    has_frozen_internal, len3,
+    ComputeResult, Lattice, TrajectoryFrame, WORKER_CONSTRAINT_ERROR, WORKER_ISOTOPE_MD_ERROR,
+    check_frozen_position, has_frozen_internal, len3,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use serde::Deserialize;
@@ -177,6 +177,9 @@ pub(in super::super) fn try_run_stdio_worker_cancellable(
     original.validate_elements()?;
     if config.task != ComputeTask::SinglePoint && has_frozen_internal(original) {
         return Err(WORKER_CONSTRAINT_ERROR.into());
+    }
+    if config.is_isotope_md(original) {
+        return Err(WORKER_ISOTOPE_MD_ERROR.into());
     }
 
     let Some((exe, args)) = resolve_worker_exe(&config.worker_cmd) else {
@@ -370,15 +373,26 @@ fn parse_worker_output(
             .zip(&coords)
             .zip(wf.forces_ev_per_angstrom)
         {
-            // NVT and fixed-cell relaxation keep frozen Cartesian coordinates.
-            // Cell relaxation can rescale them along with the lattice.
             if atom.frozen
                 && matches!(
                     config.task,
-                    ComputeTask::GeometryOpt | ComputeTask::MolecularDynamics
+                    ComputeTask::GeometryOpt
+                        | ComputeTask::CellOpt
+                        | ComputeTask::MolecularDynamics
                 )
             {
-                check_frozen_position(atom.xyz, position)
+                // A changing lattice carries frozen atoms at fixed fractional coordinates.
+                let expected = if let (Some(input), Some(current)) = (original.cell, cell)
+                    && input != current
+                {
+                    let frac = input.fractional(atom.xyz).ok_or_else(|| {
+                        format!("Frame {frame_idx}: degenerate input cell_angstrom")
+                    })?;
+                    current.cartesian(frac)
+                } else {
+                    atom.xyz
+                };
+                check_frozen_position(expected, position)
                     .map_err(|message| format!("Frame {frame_idx}: {message}"))?;
             }
             let active_f = if atom.frozen { [0.0; 3] } else { f };
